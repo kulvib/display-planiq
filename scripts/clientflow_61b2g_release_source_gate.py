@@ -17,8 +17,10 @@ from clientflow_63d6_active_catalog_contract import projected_stable_1245, verif
 
 BASELINE_VERSION = (1, 3, 44)
 BASELINE_SEQUENCE = 1245
-EXPECTED_CANDIDATE_VERSION = (1, 4, 2)
-EXPECTED_CANDIDATE_SEQUENCE = 1252
+from clientflow_69f_candidate_contract import verify_candidate_base
+
+EXPECTED_CANDIDATE_VERSION = (1, 4, 3)
+EXPECTED_CANDIDATE_SEQUENCE = 1253
 SHA_RE = re.compile(r'[0-9a-f]{64}\Z')
 VERSION_RE = re.compile(r'\d+\.\d+\.\d+\Z')
 REQUIRED_SOURCES = (
@@ -41,6 +43,10 @@ REQUIRED_SOURCES = (
     'backend/service1/clientflow_pilot_1245_approval.json',
     'backend/service1/clientflow_pilot_1250_approval.json',
     'backend/service1/clientflow_pilot_1251_approval.json',
+    'backend/service1/clientflow_pilot_1252_approval.json',
+    'backend/service1/clientflow_managed_release_registry.json',
+    'client/release/rollback-trust.json',
+    'client/libexec/qualification-health-guard.py',
     'backend/service1/clientflow_1251_archive_inventory.json',
     'backend/service1/clientflow_release_catalog_1251_closed.stage.json',
     'scripts/tests/test_clientflow_68n_recovery_journal.py',
@@ -255,13 +261,25 @@ def inspect(root: Path) -> dict:
         return 'approved_1251_and_recovery_inventory_preserved'
 
     check('unchanged_approved_1251_lock', immutable_1251)
+    def immutable_1252():
+        if hashlib.sha256(_read(root, 'backend/service1/clientflow_pilot_1252_approval.json')).hexdigest() != '01e63fd2169795fd25379b918d5b23bdef5aeadb100b2f52fc45f7ef728df8fa':
+            raise ValueError('approved_1252_lock_changed')
+        return 'approved_1252_lock_preserved'
+
+    check('unchanged_approved_1252_lock', immutable_1252)
     identity = check('release_source_identity', lambda: _identity(root))
     version = identity[0] if identity is not None else None
     sequence = identity[1] if identity is not None else None
     # Only the explicitly staged NEXT candidate is eligible for build; do not
     # infer approval for arbitrary future versions from mere monotonicity.
     source_ok = all(row['pass'] for row in checks.values())
-    candidate_identity = bool(source_ok and identity is not None and
+    candidate_base_ok = False
+    try:
+        verify_candidate_base(root)
+        candidate_base_ok = True
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    candidate_identity = bool(source_ok and candidate_base_ok and identity is not None and
         tuple(int(x) for x in version.split('.')) == EXPECTED_CANDIDATE_VERSION and
         sequence == EXPECTED_CANDIDATE_SEQUENCE and
         hashes.get('backend/service1/clientflow_release_catalog.json') ==

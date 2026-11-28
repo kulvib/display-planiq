@@ -156,6 +156,10 @@ def authenticate_artifact_request(
     from .clientflow_managed_rollout import require_access
     try:
         require_access(session, deployment)
+        from .clientflow_qualification_authority import marker
+        if marker(session, deployment) is not None:
+            from .clientflow_managed_rollout import require_credential
+            require_credential(session, deployment, credential.id)
     except (ValueError, RuntimeError) as exc:
         raise ClientFlowArtifactAuthorizationError(str(exc)) from exc
     if claims.get("sub") != f"clientflow-artifact:{deployment.id}":

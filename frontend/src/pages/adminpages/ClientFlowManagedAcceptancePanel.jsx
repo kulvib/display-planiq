@@ -3,7 +3,7 @@ import { Alert, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTi
 import client from "../../api/client";
 
 const PATH = "/api/clientflow/standard-deployments/managed/physical-acceptance";
-const EMPTY = {tester:"", physical:false, recovery:false, pilot:"", recoveryRef:"", password:""};
+const EMPTY = {tester:"", physical:false, recovery:false, pilot:"", recoveryRef:"", recoveryDeployment:"", password:""};
 
 export default function ClientFlowManagedAcceptancePanel({status,onAccepted}) {
   const policy = status.managed_rollout;
@@ -34,13 +34,21 @@ export default function ClientFlowManagedAcceptancePanel({status,onAccepted}) {
       if (data.client_id !== clientId || data.target_release_id !== policy.target_release_id ||
           data.target_version !== policy.target_version || data.revision !== status.revision ||
           !/^[a-f0-9]{64}$/.test(data.bundle_sha256 || "") ||
+          !Array.isArray(data.recovery_proofs) || !data.recovery_proofs.length || data.recovery_proofs.length > 100 ||
+          data.recovery_proofs.some(row => row.client_id !== clientId ||
+            typeof row.deployment_id !== "string" || !/^[a-f0-9-]{36}$/.test(row.deployment_id) ||
+            !["incoming_failed_update","outgoing_qualification_restore"].includes(row.kind) ||
+            (row.kind==="incoming_failed_update" ?
+              row.failed_release_id!==data.target_release_id || row.failed_bundle_sha256!==data.bundle_sha256 :
+              row.restored_release_id!==data.target_release_id || row.restored_bundle_sha256!==data.bundle_sha256)) ||
+          new Set(data.recovery_proofs.map(row=>row.deployment_id)).size !== data.recovery_proofs.length ||
           !Array.isArray(data.testers) || !data.testers.length || data.testers.length > 100 ||
           data.testers.some(row => !Number.isSafeInteger(row.id) || row.id <= 0 || typeof row.name !== "string" ||
             !["self","independent"].includes(row.approval_mode)) ||
           data.testers.filter(row=>row.approval_mode==="self").length !== 1 ||
           new Set(data.testers.map(row=>row.id)).size !== data.testers.length)
         throw new Error("Acceptgrundlaget er ændret.");
-      setForm({...EMPTY,tester:data.testers.length===1 ? String(data.testers[0].id) : ""});setPreview(data);
+      setForm({...EMPTY,tester:data.testers.length===1 ? String(data.testers[0].id) : "",recoveryDeployment:data.recovery_proofs.length===1 ? data.recovery_proofs[0].deployment_id : ""});setPreview(data);
     } catch (err) {
       if (!controller.signal.aborted) setError(err?.message || "Acceptgrundlaget kunne ikke hentes.");
     } finally {if (request.current === controller) request.current = null;if (!controller.signal.aborted) setBusy(false);}
@@ -52,7 +60,7 @@ export default function ClientFlowManagedAcceptancePanel({status,onAccepted}) {
   const selectedTester = preview?.testers.find(row=>String(row.id)===form.tester);
   const valid = stillValid && form.physical && form.recovery && form.password &&
     referenceValid(form.pilot) && referenceValid(form.recoveryRef) && form.pilot !== form.recoveryRef &&
-    Boolean(selectedTester);
+    Boolean(selectedTester) && preview.recovery_proofs.some(row=>row.deployment_id===form.recoveryDeployment);
   const submit = async event => {
     event.preventDefault();
     if (!valid || busy || request.current) return;
@@ -62,7 +70,7 @@ export default function ClientFlowManagedAcceptancePanel({status,onAccepted}) {
       approval_mode:selectedTester.approval_mode,
       expected_revision:preview.revision,target_release_id:preview.target_release_id,
       expected_bundle_sha256:preview.bundle_sha256,physical_verified:form.physical,recovery_verified:form.recovery,
-      pilot_reference:form.pilot,recovery_reference:form.recoveryRef,password:form.password};
+      pilot_reference:form.pilot,recovery_reference:form.recoveryRef,recovery_deployment_id:form.recoveryDeployment,password:form.password};
     update("password","");setBusy(true);setError("");
     try {
       const {data} = await client.post(PATH,body,{signal:controller.signal});
@@ -98,7 +106,7 @@ export default function ClientFlowManagedAcceptancePanel({status,onAccepted}) {
         <DialogTitle>Registrér fysisk accept · {preview?.target_version}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{pt:1}}>
-            <Alert severity="warning">Bekræftelse er en menneskelig attestation. Systemet kan verificere installeret release og status, men ikke udføre eller bevise den fysiske test.</Alert>
+            <Alert severity="warning">Bekræftelse er en menneskelig attestation. Systemet verificerer installeret release og det autentificerede recoveryforløb. Den fysiske test skal stadig bekræftes af dig.</Alert>
             {!stillValid && <Alert severity="error">Releasegrundlaget er ændret. Luk dialogen og hent status igen.</Alert>}
             <TextField select label="Ansvarlig tester" value={form.tester} disabled={busy} onChange={e=>update("tester",e.target.value)}>
               <MenuItem value="">Vælg ansvarlig tester</MenuItem>
@@ -106,6 +114,10 @@ export default function ClientFlowManagedAcceptancePanel({status,onAccepted}) {
             </TextField>
             {selectedTester?.approval_mode==="self" && <Alert severity="info">Egen godkendelse registreres med din brugeridentitet og uden uafhængig persongodkendelse. Kravene til fysisk test og recovery er uændrede.</Alert>}
             <TextField label="Reference til fysisk test" value={form.pilot} disabled={busy} onChange={e=>update("pilot",e.target.value)} inputProps={{maxLength:160}} />
+            <TextField select label="Verificeret recovery" value={form.recoveryDeployment} disabled={busy} onChange={e=>update("recoveryDeployment",e.target.value)}>
+              <MenuItem value="">Vælg recoveryforløb</MenuItem>
+              {(preview?.recovery_proofs || []).map(row=><MenuItem key={row.deployment_id} value={row.deployment_id}>{row.kind==="outgoing_qualification_restore" ? "Gendannelse af den aktuelle release" : "Rollback ved fejlet opdatering"} · {row.deployment_id.slice(0,8)}</MenuItem>)}
+            </TextField>
             <TextField label="Reference til recoverytest" value={form.recoveryRef} disabled={busy} onChange={e=>update("recoveryRef",e.target.value)} inputProps={{maxLength:160}} />
             <FormControlLabel control={<Checkbox checked={form.physical} disabled={busy} onChange={e=>update("physical",e.target.checked)} />} label="Jeg har gennemgået den gennemførte fysiske test." />
             <FormControlLabel control={<Checkbox checked={form.recovery} disabled={busy} onChange={e=>update("recovery",e.target.checked)} />} label="Jeg har gennemgået det gennemførte recoveryforløb." />

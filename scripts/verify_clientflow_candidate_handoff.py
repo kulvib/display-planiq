@@ -87,6 +87,18 @@ def _verify_original_catalog(repo: Path, release_id: str, sequence: int) -> None
         mode = verified_mode(repo)
     except ActiveCatalogDenied as exc:
         raise HandoffError("stable_catalog_changed") from exc
+    # The first forward qualification candidate is built while the standard
+    # and managed registry remain exactly closed. Historical 1252 handoffs
+    # can still be checked in their own historical source checkout.
+    if sequence == 1253 or release_id.startswith("clientflow-1.4.3-"):
+        _require(mode == "closed_1251_standard" and sequence == 1253
+                 and release_id == "clientflow-1.4.3-seq-1253", "stable_catalog_changed")
+        try:
+            from clientflow_69f_candidate_contract import verify_candidate_base
+            verify_candidate_base(repo)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise HandoffError("stable_catalog_changed") from exc
+        return
     # The current candidate has a separate, exact closed-standard contract.
     # Do not let a valid historical catalog become an alternate 1252 base,
     # or allow arbitrary successors simply because their sequence is higher.

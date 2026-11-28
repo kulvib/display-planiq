@@ -230,9 +230,9 @@ def test_workflows_run_same_strict_handoff_gate_before_attestation_and_manual_ap
 
 
 def test_actual_source_catalog_preserves_stable_1245_and_only_update_only_1248():
-    assert (ROOT / 'client/VERSION').read_text().strip() == '1.4.2'
+    assert (ROOT / 'client/VERSION').read_text().strip() == '1.4.3'
     inputs = json.loads((ROOT / 'client/release/release-input.json').read_text())
-    assert inputs['release_sequence'] == 1252
+    assert inputs['release_sequence'] == 1253
     cat = json.loads((ROOT / 'backend/service1/clientflow_release_catalog_1248_pilot.stage.json').read_text())
     assert cat['latest_stable'] == cat['default_install_version'] == '1.3.44'
     assert cat['catalog_sequence'] == 1248
@@ -347,14 +347,13 @@ def test_actual_current_source_passes_handoff_preflight():
     result = handoff_gate.source_preflight(ROOT)
     assert result == {
         'result': 'HANDOFF_SOURCE_PREFLIGHT_ONLY',
-        'release_id': 'clientflow-1.4.2-seq-1252',
+        'release_id': 'clientflow-1.4.3-seq-1253',
         'artifact_verified': False, 'release_approved': False,
         'deployment_authorized': False, 'physical_pilot_accepted': False,
     }
 
 
-@pytest.fixture
-def scenario_1252(scenario):
+def _scenario_closed(scenario, version, seq):
     repo, handoff = scenario
     # Copy the actual current source catalog and every historical pin required
     # by verified_mode; never mock the catalog check.
@@ -377,9 +376,16 @@ def scenario_1252(scenario):
     )
     for name in names:
         shutil.copy2(ROOT / name, repo / name)
-    version = (repo / 'client/VERSION').read_text().strip()
-    seq = json.loads((repo / 'client/release/release-input.json').read_text())['release_sequence']
-    assert (version, seq) == ('1.4.2', 1252)
+    (repo / 'client/VERSION').write_text(version + '\n')
+    input_path = repo / 'client/release/release-input.json'
+    inputs = json.loads(input_path.read_text())
+    inputs['release_sequence'] = seq
+    _save(input_path, inputs)
+    if seq == 1253:
+        for name in ('backend/service1/clientflow_managed_release_registry.json',
+                     'backend/service1/clientflow_pilot_1252_approval.json',
+                     'client/release/rollback-trust.json'):
+            shutil.copy2(ROOT / name, repo / name)
     rid = f'clientflow-{version}-seq-{seq}'
     candidate = rid + '-candidate.tar'
     installer = f'clientflow-installer-{version}.pyz'
@@ -410,6 +416,43 @@ def scenario_1252(scenario):
     }
     _save(record_path, record)
     return repo, handoff, candidate, installer
+
+
+@pytest.fixture
+def scenario_1252(scenario):
+    return _scenario_closed(scenario, '1.4.2', 1252)
+
+
+@pytest.fixture
+def scenario_1253(scenario):
+    return _scenario_closed(scenario, '1.4.3', 1253)
+
+
+def test_full_1253_unsigned_handoff_matches_exact_closed_1252_base(scenario_1253):
+    repo, handoff, candidate, installer = scenario_1253
+    result = handoff_gate.verify(repo, handoff, source_sha=SHA,
+        candidate_sha256=_hash((handoff / candidate).read_bytes()),
+        installer_sha256=_hash((handoff / installer).read_bytes()),
+        runtime_transport_sha256=TRANSPORT)
+    assert result['release_id'] == 'clientflow-1.4.3-seq-1253'
+    assert result['result'] == 'VERIFIED_UNSIGNED_HANDOFF_ONLY'
+    assert result['release_approved'] is False
+    assert result['deployment_authorized'] is False
+    assert result['physical_pilot_accepted'] is False
+
+
+@pytest.mark.parametrize('name', [
+    'backend/service1/clientflow_managed_release_registry.json',
+    'backend/service1/clientflow_pilot_1252_approval.json',
+])
+def test_1253_handoff_rejects_modified_immutable_base(scenario_1253, name):
+    repo, handoff, _, _ = scenario_1253
+    path = repo / name
+    path.write_bytes(path.read_bytes() + b'\n')
+    with pytest.raises(handoff_gate.HandoffError, match='stable_catalog_changed'):
+        handoff_gate.source_preflight(repo)
+    with pytest.raises(handoff_gate.HandoffError, match='stable_catalog_changed'):
+        handoff_gate.verify(repo, handoff, source_sha=SHA)
 
 
 def test_full_1252_unsigned_handoff_matches_actual_closed_1251(scenario_1252):

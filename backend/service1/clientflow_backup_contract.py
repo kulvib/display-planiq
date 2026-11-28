@@ -31,6 +31,8 @@ def profile(registry, catalog, control):
             re.fullmatch(r"[a-zA-Z0-9_]{1,128}", control["migration"])
             and type(control["active_deployments"]) is int and control["active_deployments"] == 0,
             "DATABASE_NOT_QUIESCENT")
+    from .clientflow_qualification_planning import qualification_pending
+    require(not qualification_pending(registry), "QUALIFICATION_PENDING_ROTATION")
     ids = registry["retained_release_ids"]
     require(len(ids) == 3 and rid in ids, "RETAINED_CONTRACT")
     rows = {i + ".tar": (release_record(registry, i)["snapshot"]["bundle_sha256"],

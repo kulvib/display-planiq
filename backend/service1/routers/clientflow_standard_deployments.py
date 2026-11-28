@@ -652,6 +652,10 @@ def preview_managed_physical_acceptance(client_id: int, request: Request, respon
         if rows:
             return {"available": False, "acceptance_id": rows[0].id,
                     "decision": rows[0].decision}
+        from ..clientflow_qualification_evidence import observed_recoveries
+        recovery_proofs = observed_recoveries(session, client_id, policy)
+        if not recovery_proofs:
+            return {"available": False, "reason": "Verificeret recovery-deployment mangler"}
         testers = session.exec(select(User.id, User.username).where(
             User.role == "superadmin", User.is_active.is_(True))
             .order_by(User.id).limit(101)).all()
@@ -661,6 +665,7 @@ def preview_managed_physical_acceptance(client_id: int, request: Request, respon
             "target_release_id": policy.target["target_release_id"],
             "target_version": policy.target["target_version"],
             "bundle_sha256": policy.target["bundle_sha256"], "revision": policy.revision,
+            "recovery_proofs": recovery_proofs,
             "testers": [{"id": uid, "name": name, "approval_mode": "self" if uid == user.id else "independent"}
                         for uid, name in testers], "reason": None}
     except (ValueError, RuntimeError, OSError):
@@ -679,6 +684,7 @@ class ManagedPhysicalAcceptanceRequest(BaseModel):
     recovery_verified: bool = Field(strict=True)
     pilot_reference: str = Field(min_length=1, max_length=160)
     recovery_reference: str = Field(min_length=1, max_length=160)
+    recovery_deployment_id: str = Field(min_length=36, max_length=36)
     password: str = Field(min_length=1, max_length=256)
 
 
@@ -697,7 +703,7 @@ def record_managed_physical_acceptance(body: ManagedPhysicalAcceptanceRequest, r
             expected_revision=body.expected_revision, expected_release_id=body.target_release_id,
             expected_bundle_sha256=body.expected_bundle_sha256, pilot_reference=body.pilot_reference,
             recovery_reference=body.recovery_reference, now=datetime.now(timezone.utc),
-            approval_mode=body.approval_mode)
+            approval_mode=body.approval_mode, recovery_deployment_id=body.recovery_deployment_id)
         session.commit()
         return {"acceptance_id": row.id, "release_id": row.release_id, "client_id": row.client_id,
                 "approval_mode": row.evidence["approval_mode"],
@@ -709,3 +715,84 @@ def record_managed_physical_acceptance(body: ManagedPhysicalAcceptanceRequest, r
     except (ValueError, RuntimeError, IntegrityError, OSError) as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail="Fysisk accept kunne ikke verificeres") from exc
+
+
+class QualificationOrder(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_id: int = Field(strict=True, gt=0)
+    expected_source_version: str = Field(min_length=5, max_length=40)
+    expected_organization_id: int | None = Field(default=None, strict=True, gt=0)
+    expected_revision: int = Field(strict=True, ge=1)
+    target_release_id: str = Field(min_length=1, max_length=160)
+    expected_bundle_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    confirmed: bool = Field(strict=True)
+    local_console_ready: bool = Field(strict=True)
+    password: str = Field(min_length=1, max_length=256)
+
+
+@router.post("/qualification", status_code=201)
+def authorize_qualification(body: QualificationOrder, request: Request, response: Response,
+    session: Session = Depends(get_session), user=Depends(get_current_superadmin_user)):
+    from .. import clientflow_managed_rollout as managed
+    from ..clientflow_qualification_authority import require_enabled_control, WINDOW_SECONDS
+    from ..clientflow_qualification_planning import QUALIFICATION_AUTHORITY
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        _, policy, control = require_enabled_control(session)
+        managed.require(body.confirmed is True and body.local_console_ready is True
+                        and body.expected_revision == control.revision
+                        and body.target_release_id == policy.target["target_release_id"]
+                        and body.expected_bundle_sha256 == policy.target["bundle_sha256"],
+                        "Kvalificering kræver eksakt release og fysisk recoveryberedskab")
+        _reauth(request, session, user, body.password)
+        deployment = create_authorized_deployment(session, client_id=body.client_id,
+            requested_by_user_id=int(user.id), **policy.target, allow_downgrade=False,
+            reason="Kontrolleret fysisk releasekvalificering",
+            managed_authority=QUALIFICATION_AUTHORITY,
+            managed_expected_source_version=body.expected_source_version,
+            managed_expected_organization_id=body.expected_organization_id)
+        add_audit_log(session, action="clientflow_qualification_prepared", request=request,
+            actor=user, target_organization_id=body.expected_organization_id,
+            entity_type="clientflow_deployment", entity_id=body.client_id,
+            entity_label=body.target_release_id, severity="critical", is_critical=True,
+            details={"deployment_id":deployment.id, "source":dict(policy.source),
+                     "target":dict(policy.target), "policy_revision":policy.revision,
+                     "window_seconds":WINDOW_SECONDS, "local_console_ready":True,
+                     "awaiting_client_arm":True, "allow_downgrade":False})
+        result = {"deployment_id":deployment.id, "client_id":body.client_id,
+                  "source":dict(policy.source), "target":dict(policy.target),
+                  "window_seconds":WINDOW_SECONDS, "awaiting_client_arm":True,
+                  "ordinary_rollout_authorized":False}
+        session.commit()
+        return result
+    except HTTPException:
+        session.rollback()
+        raise
+    except (ValueError, RuntimeError, IntegrityError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Kvalificering kunne ikke verificeres") from exc
+
+
+@router.get("/qualification/clients/{client_id}/preview")
+def preview_qualification_order(client_id: int, request: Request, response: Response,
+    session: Session = Depends(get_session), user=Depends(get_current_superadmin_user)):
+    """Explicit, on-demand review; never poll or grant deployment authority."""
+    from .. import clientflow_managed_rollout as managed
+    from ..clientflow_qualification_authority import require_enabled_control, WINDOW_SECONDS
+    from ..clientflow_qualification_artifact import open_qualification_artifact
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        primary, policy, control = require_enabled_control(session)
+        managed.require_quiescent_release_authority(session, now=datetime.now(timezone.utc))
+        client = managed.require_client(session, client_id, policy, lock=False)
+        managed.require_store(primary)
+        _, handle = open_qualification_artifact(policy.target)
+        handle.close()
+        return {"available": True, "client_id": client.id, "organization_id": client.organization_id,
+                "source": dict(policy.source), "target": dict(policy.target), "revision": control.revision,
+                "window_seconds": WINDOW_SECONDS, "ordinary_rollout_authorized": False}
+    except (ValueError, RuntimeError, OSError):
+        return {"available": False, "ordinary_rollout_authorized": False,
+                "reason": "Kvalificering, klientstatus eller privat releasepakke er ikke verificeret"}

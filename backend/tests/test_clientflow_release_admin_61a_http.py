@@ -1019,6 +1019,7 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
     session.commit()
     assert not managed.admit_queued_deployment(session, second, credentials[second.client_id])
     session.rollback()
+    recovery_deployment_id = None
     for result_row in rows:
         deployment = session.get(ClientFlowDeployment, result_row["deployment_id"])
         if not managed.has_slot(session, deployment):
@@ -1052,6 +1053,31 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
         report_updater_event(session, deployment_id=deployment.id,
             credential_id=credentials[deployment.client_id], event_id=str(uuid4()),
             event_type="health_check_started", payload={"release_id":policy.target["target_release_id"]})
+        if not recover and deployment.client_id == 7:
+            # Exercise the actual authenticated incoming rollback, then retry
+            # the ordinary update. Acceptance must not invent this evidence.
+            recovery_deployment_id = deployment.id
+            recovery = {"failed_release_id": policy.target["target_release_id"],
+                        "restored_release_id": policy.source["target_release_id"]}
+            for event_type in ("rollback_started", "rolled_back"):
+                report_updater_event(session, deployment_id=deployment.id,
+                    credential_id=credentials[7], event_id=str(uuid4()), event_type=event_type,
+                    payload=recovery)
+            session.commit()
+            retry_payload = {**payload, "targets": [row for row in payload["targets"] if row["client_id"] == 7]}
+            retry = http.post(path, json=retry_payload)
+            assert retry.status_code == 201, retry.text
+            deployment = session.get(ClientFlowDeployment, retry.json()["deployments"][0]["deployment_id"])
+            assert managed.admit_queued_deployment(session, deployment, credentials[7])
+            session.commit()
+            for event_type in ("download_started", "bundle_verified", "staged"):
+                report_updater_event(session, deployment_id=deployment.id, credential_id=credentials[7],
+                    event_id=str(uuid4()), event_type=event_type)
+            authorize_activation(session, deployment_id=deployment.id,
+                credential_id=credentials[7], event_id=str(uuid4()))
+            report_updater_event(session, deployment_id=deployment.id,
+                credential_id=credentials[7], event_id=str(uuid4()),
+                event_type="health_check_started", payload={"release_id":policy.target["target_release_id"]})
         if recover and deployment.client_id == 8:
             recovery = {"failed_release_id": policy.target["target_release_id"],
                         "restored_release_id": policy.source["target_release_id"]}
@@ -1076,7 +1102,7 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
         with pytest.raises(managed.ManagedRolloutDenied):
             managed.require_source_evidence(session, session.get(Client, deployment.client_id), policy)
     assert len(session.exec(select(AuditLog).where(
-        AuditLog.action == "clientflow_managed_deployment_authorized")).all()) == 2
+        AuditLog.action == "clientflow_managed_deployment_authorized")).all()) == (2 if recover else 3)
     if recover:
         payload["targets"] = [payload["targets"][0]]
         retry = http.post(path, json=payload)
@@ -1088,7 +1114,8 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
             "target_release_id":policy.target["target_release_id"],
             "expected_bundle_sha256":policy.target["bundle_sha256"],"physical_verified":True,
             "recovery_verified":True,"pilot_reference":"ci-physical-test-001",
-            "recovery_reference":"ci-recovery-test-001","password":"correct-password"}
+            "recovery_reference":"ci-recovery-test-001","recovery_deployment_id":recovery_deployment_id,
+            "password":"correct-password"}
         if single_admin:
             acceptance.update(tested_by_user_id=1, approval_mode="self")
         else:
@@ -1108,6 +1135,8 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
         assert [(row["id"], row["approval_mode"]) for row in preview["testers"]] == (
             [(1, "self")] if single_admin else [(1, "self"), (2, "independent")])
         assert preview["bundle_sha256"] == policy.target["bundle_sha256"]
+        assert [row["deployment_id"] for row in preview["recovery_proofs"]] == [recovery_deployment_id]
+        assert http.post(accept_path,json={**acceptance,"recovery_deployment_id":str(uuid4())}).status_code == 409
         assert http.get(accept_path + "/clients/8/preview").json()["available"] is False
         assert http.post(accept_path,json={**acceptance,"tested_by_user_id":1,"approval_mode":"independent"}).status_code == 409
         assert http.post(accept_path,json={**acceptance,"tested_by_user_id":2,"approval_mode":"self"}).status_code == 409
@@ -1120,6 +1149,7 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
         from service1.clientflow_release_admin_models import ClientFlowPhysicalAcceptance
         record = session.get(ClientFlowPhysicalAcceptance, accepted.json()["acceptance_id"])
         assert record.actor_user_id == 1
+        assert record.evidence["machine_recovery"]["deployment_id"] == recovery_deployment_id
         assert record.evidence["tested_by_user_id"] == (1 if single_admin else 2)
         assert record.evidence["independent_review"] is (not single_admin)
         log = session.exec(select(AuditLog).where(
@@ -1156,3 +1186,135 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
         assert managed.apply_closed_promotion(session, **args)["control_changed"] is False
         assert len(session.exec(select(AuditLog).where(
             AuditLog.action == "clientflow_managed_closed_standard_promoted")).all()) == 1
+
+
+def test_forward_qualification_order_arm_rollback_and_acceptance(environment, monkeypatch):
+    """Real DB/order/events/acceptance; only binary artifact inspection is mocked."""
+    from datetime import timedelta, timezone
+    from io import BytesIO
+    from uuid import uuid4
+    from service1 import clientflow_managed_rollout as managed
+    from service1 import clientflow_qualification_authority as qualification
+    from service1 import clientflow_qualification_artifact as artifacts
+    from service1.clientflow_closed_standard_1251 import closed_standard_catalog
+    from service1.clientflow_deployments import append_event, authorize_activation, report_updater_event
+    from service1.clientflow_qualification_evidence import classify_recovery
+
+    http, session = environment
+    registry = managed.load_registry()
+    primary = managed.current_policy()
+    registry["active"]["enabled"] = False
+    candidate = deepcopy(registry["releases"][-1])
+    incoming = "clientflow-1.4.3-seq-1253"
+    candidate["snapshot"].update(target_release_id=incoming, target_version="1.4.3",
+                                 target_release_sequence=1253, bundle_sha256="b"*64)
+    candidate["release"].update(release_id=incoming, revision=incoming, version="1.4.3",
+                                release_sequence=1253, min_current_version="1.4.2", max_current_version="1.4.2")
+    candidate["approval"]["github_release_tag"] = incoming + "-fixture"
+    registry["releases"].append(candidate)
+    registry["transitions"].append({"source_release_id":primary.target["target_release_id"],
+        "target_release_id":incoming,"revision":primary.revision+1})
+    monkeypatch.setattr(managed,"load_registry",lambda:deepcopy(registry))
+    monkeypatch.setattr(managed,"load_catalog",closed_standard_catalog)
+    monkeypatch.setattr(managed,"require_store",lambda p:dict(p.target))
+    monkeypatch.setattr(artifacts,"open_qualification_artifact",lambda snapshot:(None,BytesIO(b"fixture")))
+    monkeypatch.setenv("CLIENTFLOW_FRESH_INSTALL_SUSPENDED","1")
+    monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED","false")
+    from service1.clientflow_pilot_1251 import CONFLICTING_FLAGS
+    for flag in CONFLICTING_FLAGS:
+        monkeypatch.delenv(flag,raising=False)
+    monkeypatch.delenv(qualification.ENABLE_FLAG,raising=False)
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    control = session.get(ClientFlowReleaseControl,1)
+    control.stable_release_id = primary.source["target_release_id"]
+    control.stable_bundle_sha256 = primary.source["bundle_sha256"]
+    control.revision = primary.revision
+    session.add(control)
+    status_row = session.get(ClientDomainStatus,"test-status-row-3")
+    status_row.agent_version = primary.target["target_version"]
+    status_row.reported_at = now
+    session.add(status_row)
+    credential = str(uuid4())
+    session.add(ClientFlowUpdateCredential(id=credential,client_id=3,key_id="qualification-test-key",
+                    public_key_pem="fixture-only",created_at=now))
+    original = ClientFlowDeployment(id=str(uuid4()),client_id=3,**primary.target,
+        requested_by_user_id=1,requested_at=now-timedelta(hours=2),state_updated_at=now-timedelta(hours=1),
+        completed_at=now-timedelta(hours=1),state="succeeded",allow_downgrade=False,
+        observed_release_id=primary.target["target_release_id"],
+        observed_release_sequence=primary.target["target_release_sequence"],
+        observed_previous_release_id=primary.source["target_release_id"])
+    session.add(original)
+    session.flush()
+    append_event(session,deployment_id=original.id,event_type="managed_forward_authorized",
+                 payload=managed.authorization_payload(primary))
+    append_event(session,deployment_id=original.id,event_type="succeeded",credential_id=credential,
+                 payload={"observed_release_id":original.observed_release_id,
+                    "observed_release_sequence":original.observed_release_sequence,
+                    "observed_previous_release_id":original.observed_previous_release_id})
+    session.commit()
+
+    path = "/api/clientflow/standard-deployments/qualification"
+    preview_path = path+"/clients/3/preview"
+    body = {"client_id":3,"expected_source_version":primary.target["target_version"],
+            "expected_organization_id":None,"expected_revision":primary.revision,
+            "target_release_id":incoming,"expected_bundle_sha256":"b"*64,
+            "confirmed":True,"local_console_ready":True,"password":"correct-password"}
+    assert http.get(preview_path).json()["available"] is False
+    assert http.post(path,json=body).status_code == 409
+    monkeypatch.setenv(qualification.ENABLE_FLAG,"1")
+    preview = http.get(preview_path).json()
+    assert preview["available"] is True, preview
+    assert preview["ordinary_rollout_authorized"] is False
+    assert http.post(path,json={**body,"local_console_ready":False}).status_code == 409
+    assert http.post(path,json={**body,"expected_bundle_sha256":"c"*64}).status_code == 409
+    result = http.post(path,json=body)
+    assert result.status_code == 201,result.text
+    data = result.json()
+    assert data["awaiting_client_arm"] is True and data["ordinary_rollout_authorized"] is False
+    row = session.get(ClientFlowDeployment,data["deployment_id"])
+    assert not qualification.visible_to_updater(session,row,credential)
+    assert not managed.admit_queued_deployment(session,row,credential)
+    with pytest.raises(managed.ManagedRolloutDenied):
+        managed.require_access(session,row)
+    session.rollback()
+    assert http.post(path,json=body).status_code == 409
+    row = session.get(ClientFlowDeployment,data["deployment_id"])
+    document = qualification.preview_arm(session,row,credential)
+    with pytest.raises(managed.ManagedRolloutDenied):
+        qualification.preview_arm(session,row,str(uuid4()))
+    session.rollback()
+    with pytest.raises(managed.ManagedRolloutDenied):
+        qualification.arm(session,row,credential,"c"*64)
+    session.rollback()
+    row = qualification.arm(session,row,credential,qualification.receipt_digest(document))
+    session.commit()
+    assert qualification.visible_to_updater(session,row,credential)
+    assert managed.admit_queued_deployment(session,row,credential)
+    managed.require_access(session,row)
+    for event_type in ("download_started","bundle_verified","staged"):
+        report_updater_event(session,deployment_id=row.id,credential_id=credential,
+                            event_id=str(uuid4()),event_type=event_type)
+    authorize_activation(session,deployment_id=row.id,credential_id=credential,event_id=str(uuid4()))
+    # Closing the window must not prevent authentic reporting of real rollback.
+    monkeypatch.delenv(qualification.ENABLE_FLAG)
+    report_updater_event(session,deployment_id=row.id,credential_id=credential,event_id=str(uuid4()),
+                         event_type="health_check_started",payload={"release_id":incoming})
+    recovery = {"failed_release_id":incoming,"restored_release_id":primary.target["target_release_id"]}
+    for event_type in ("rollback_started","rolled_back"):
+        report_updater_event(session,deployment_id=row.id,credential_id=credential,
+                             event_id=str(uuid4()),event_type=event_type,payload=recovery)
+    session.commit()
+    assert classify_recovery(session,row,primary)["kind"] == "outgoing_qualification_restore"
+    managed.require_physical_target(session,3,primary)
+    accept_path="/api/clientflow/standard-deployments/managed/physical-acceptance"
+    assert http.get(accept_path+"/clients/3/preview").json()["available"] is True
+    accepted=http.post(accept_path,json={"client_id":3,"tested_by_user_id":1,"approval_mode":"self",
+        "expected_revision":primary.revision,"target_release_id":primary.target["target_release_id"],
+        "expected_bundle_sha256":primary.target["bundle_sha256"],"physical_verified":True,
+        "recovery_verified":True,"pilot_reference":"ci-physical-test-001","recovery_reference":"ci-recovery-test-001",
+        "recovery_deployment_id":row.id,"password":"correct-password"})
+    assert accepted.status_code == 201, accepted.text
+    proposal=managed.review_promotion(session,now=datetime.now(timezone.utc))
+    assert proposal["machine_recovery"]["deployment_id"] == row.id
+    assert session.get(ClientFlowReleaseControl,1).revision == primary.revision

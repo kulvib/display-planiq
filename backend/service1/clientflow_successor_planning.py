@@ -30,21 +30,33 @@ def propose_successor(current, *, catalog, control, candidate, certified_sources
     require(isinstance(candidate["snapshot"], dict), "Invalid candidate snapshot")
     incoming = candidate["snapshot"].get("target_release_id")
     old_ids = {row["snapshot"]["target_release_id"] for row in current["releases"]}
-    require(isinstance(incoming, str) and incoming not in old_ids, "Candidate already registered")
+    require(isinstance(incoming, str), "Invalid candidate identity")
+    preregistered = incoming in old_ids
+    if preregistered:
+        # A reviewed qualification may have appended this exact immutable
+        # record and its future edge before standard promotion. No overwrite.
+        require(release_record(current, incoming) == candidate
+                and incoming not in current["retained_release_ids"]
+                and {"source_release_id": stable, "target_release_id": incoming,
+                     "revision": control["revision"]} in current["transitions"],
+                "Candidate is not the exact preregistered successor")
     require(type(candidate["snapshot"].get("target_release_sequence")) is int
             and candidate["snapshot"]["target_release_sequence"] >
-            max(row["snapshot"]["target_release_sequence"] for row in current["releases"]),
+            max(row["snapshot"]["target_release_sequence"] for row in current["releases"]
+                if row["snapshot"]["target_release_id"] != incoming),
             "Candidate must advance registered sequence")
     require(isinstance(certified_sources, (list, tuple))
             and all(isinstance(rid, str) and rid in old_ids for rid in certified_sources)
             and len(set(certified_sources)) == len(certified_sources)
             and stable in certified_sources, "Explicit certified stable source required")
     proposed = deepcopy(current)
-    proposed["releases"].append(deepcopy(candidate))
+    if not preregistered:
+        proposed["releases"].append(deepcopy(candidate))
     revision = control["revision"]
-    proposed["transitions"].extend(
-        {"source_release_id": rid, "target_release_id": incoming, "revision": revision}
-        for rid in sorted(certified_sources))
+    for rid in sorted(certified_sources):
+        edge = {"source_release_id": rid, "target_release_id": incoming, "revision": revision}
+        if edge not in proposed["transitions"]:
+            proposed["transitions"].append(edge)
     proposed["active"] = {"source_release_id": stable, "target_release_id": incoming,
                           "revision": revision, "enabled": False}
     oldest = min(current["retained_release_ids"], key=lambda rid:

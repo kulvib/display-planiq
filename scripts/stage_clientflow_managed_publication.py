@@ -181,15 +181,20 @@ def ensure_ready(stage, stage_fd, row, source):
         os.close(src)
 
 
-def execute(root, registry, *, release_id, source=None, publish=False):
+def execute(root, registry, *, release_id, source=None, publish=False, qualification=False):
     """Serialize with existing publisher/pruner and preserve all active bytes."""
     row = release_record(registry, release_id)
     snap = row["snapshot"]
     require_centrally_eligible_release(release_id=release_id,
         release_sequence=snap["target_release_sequence"])
-    require(type(publish) is bool, "Invalid publication mode")
-    require(release_id in registry["retained_release_ids"],
-            "Only the reviewed retained contract may be staged")
+    require(type(publish) is bool and type(qualification) is bool, "Invalid publication mode")
+    if qualification:
+        from service1.clientflow_qualification_planning import registered_qualification
+        _, target, _ = registered_qualification(registry)
+        require(not publish and row == target, "Qualification is private staging only")
+    else:
+        require(release_id in registry["retained_release_ids"],
+                "Only the reviewed retained contract may be staged")
     root_fd = _open_secure_directory(root)
     stage_fd = None
     try:
@@ -198,12 +203,18 @@ def execute(root, registry, *, release_id, source=None, publish=False):
         current = inventory(root, root_fd, registry)
         desired = set(registry["retained_release_ids"])
         require(len(current) <= CAPACITY, "Unexpected active store capacity")
+        if qualification:
+            require(current == desired and len(current) == CAPACITY, "Qualification requires exact retained store")
         if release_id in current:
             return report(release_id, current, desired, "already_published", False)
         stage, stage_fd = secure_stage(root, root_fd)
         ready, resumed = ensure_ready(stage, stage_fd, row, source)
         if not publish:
-            return report(release_id, current, desired, "staged", resumed)
+            result = report(release_id, current, desired, "staged", resumed)
+            if qualification:
+                result.update(qualification_only=True, public_artifact_created=False,
+                              ordinary_store_unchanged=True)
+            return result
         # A full store or a historical extra needs a separate reviewed rotation.
         # Never silently remove an old artifact to create a free slot.
         require(current <= desired and len(current) < CAPACITY,
@@ -261,10 +272,12 @@ def main():
     parser.add_argument("--source", type=Path)
     parser.add_argument("--publish", action="store_true",
                         help="Explicit additive publication into a free registered slot")
+    parser.add_argument("--qualification", action="store_true",
+                        help="Stage the one preregistered future qualification privately; never publish")
     args = parser.parse_args()
     try:
         result = execute(_artifact_root(), load_registry(), release_id=args.release_id,
-                         source=args.source, publish=args.publish)
+                         source=args.source, publish=args.publish, qualification=args.qualification)
         print(json.dumps(result, indent=2, sort_keys=True))
         print("PHASE_69_MANAGED_PUBLICATION=PASS")
         return 0
