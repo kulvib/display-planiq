@@ -235,6 +235,10 @@ def create_authorized_deployment(
                      event_type="managed_forward_authorized", payload=managed_evidence)
         append_event(session, deployment_id=deployment.id, event_type=SCOPE_EVENT,
                      payload={"organization_id": managed_expected_organization_id})
+        from .clientflow_qualification_planning import QUALIFICATION_AUTHORITY
+        if managed_authority == QUALIFICATION_AUTHORITY:
+            from .clientflow_qualification_authority import record_authority
+            record_authority(session, deployment, managed_evidence)
     try:
         session.flush()
     except IntegrityError as exc:

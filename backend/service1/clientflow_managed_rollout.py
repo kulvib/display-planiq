@@ -571,6 +571,13 @@ def authorization_payload(policy):
 
 def authorize_creation(session, *, snapshot, client_id, requested_by_user_id, allow_downgrade, authority,
                        expected_source_version=None, expected_organization_id=None):
+    from .clientflow_qualification_planning import QUALIFICATION_AUTHORITY
+    if authority == QUALIFICATION_AUTHORITY:
+        from .clientflow_qualification_authority import require_creation
+        return require_creation(session, snapshot=snapshot, client_id=client_id,
+            requested_by_user_id=requested_by_user_id, allow_downgrade=allow_downgrade,
+            expected_source_version=expected_source_version,
+            expected_organization_id=expected_organization_id)
     policy = current_policy()
     managed = registered_managed_target(snapshot["target_release_id"], snapshot["target_version"],
                                         snapshot["target_release_sequence"])
@@ -695,6 +702,10 @@ def admit_queued_deployment(session, deployment, credential_id):
     policy = current_policy()
     if not is_managed(deployment, policy):
         return True
+    from .clientflow_qualification_authority import marker, visible_to_updater
+    if marker(session, deployment) is not None:
+        require_credential(session, deployment, credential_id)
+        return deployment.completed_at is None and visible_to_updater(session, deployment, credential_id)
     if has_slot(session, deployment):
         # Recovery/reporting must remain possible if new orders are suspended.
         historical_order_policy(session, deployment)
@@ -737,6 +748,11 @@ def require_access(session, deployment):
     policy = current_policy()
     if not is_managed(deployment, policy):
         return
+    from .clientflow_qualification_authority import marker, require_access as qualification_access
+    qualified = marker(session, deployment)
+    if qualified is not None:
+        qualification_access(session, deployment, qualified)
+        return
     require_control(session, policy)
     historical = historical_order_policy(session, deployment)
     policy = policy_for_source(historical.source["target_version"], policy)
@@ -750,3 +766,6 @@ def require_credential(session, deployment, credential_id):
     credential = session.get(ClientFlowUpdateCredential, credential_id) if credential_id is not None else None
     require(credential is not None and credential.client_id == deployment.client_id
             and credential.revoked_at is None, "Aktiv Update-identitet matcher ikke deployment")
+    from .clientflow_qualification_authority import marker, credential_binding
+    if marker(session, deployment) is not None:
+        credential_binding(session, deployment, credential_id)

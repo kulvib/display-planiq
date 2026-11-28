@@ -35,6 +35,9 @@ def classify_recovery(session, deployment, policy):
                         and markers[0].payload == expected,
                         "Separate qualification authorization missing")
         kind = "outgoing_qualification_restore"
+    from .clientflow_qualification_authority import require_recovery_arm
+    if kind == "outgoing_qualification_restore" or managed._events(session, deployment.id, QUALIFICATION_EVENT):
+        require_recovery_arm(session, deployment)
     # The existing verifier binds the immutable historic edge and the same
     # updater credential for rollback_started and rolled_back.
     managed.require_restored_source(session, deployment, historical)

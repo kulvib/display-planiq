@@ -19,7 +19,9 @@ def setup(monkeypatch, direction="outgoing"):
     marker = SimpleNamespace(credential_id=None, payload=qualification_order_payload(
         source=historic.source, target=historic.target, revision=historic.revision, client_id=19))
     monkeypatch.setattr(managed, "historical_order_policy", lambda *a: historic)
-    monkeypatch.setattr(managed, "_events", lambda *a: [marker])
+    monkeypatch.setattr(managed, "_events", lambda *a: [marker] if direction == "outgoing" else [])
+    from service1 import clientflow_qualification_authority as authority
+    monkeypatch.setattr(authority, "require_recovery_arm", lambda *a: None)
     calls = []
     monkeypatch.setattr(managed, "require_restored_source", lambda *a: calls.append(a))
     return policy, row, marker, calls

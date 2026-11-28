@@ -715,3 +715,60 @@ def record_managed_physical_acceptance(body: ManagedPhysicalAcceptanceRequest, r
     except (ValueError, RuntimeError, IntegrityError, OSError) as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail="Fysisk accept kunne ikke verificeres") from exc
+
+
+class QualificationOrder(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_id: int = Field(strict=True, gt=0)
+    expected_source_version: str = Field(min_length=5, max_length=40)
+    expected_organization_id: int | None = Field(default=None, strict=True, gt=0)
+    expected_revision: int = Field(strict=True, ge=1)
+    target_release_id: str = Field(min_length=1, max_length=160)
+    expected_bundle_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    confirmed: bool = Field(strict=True)
+    local_console_ready: bool = Field(strict=True)
+    password: str = Field(min_length=1, max_length=256)
+
+
+@router.post("/qualification", status_code=201)
+def authorize_qualification(body: QualificationOrder, request: Request, response: Response,
+    session: Session = Depends(get_session), user=Depends(get_current_superadmin_user)):
+    from .. import clientflow_managed_rollout as managed
+    from ..clientflow_qualification_authority import require_enabled_control, WINDOW_SECONDS
+    from ..clientflow_qualification_planning import QUALIFICATION_AUTHORITY
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        _, policy, control = require_enabled_control(session)
+        managed.require(body.confirmed is True and body.local_console_ready is True
+                        and body.expected_revision == control.revision
+                        and body.target_release_id == policy.target["target_release_id"]
+                        and body.expected_bundle_sha256 == policy.target["bundle_sha256"],
+                        "Kvalificering kræver eksakt release og fysisk recoveryberedskab")
+        _reauth(request, session, user, body.password)
+        deployment = create_authorized_deployment(session, client_id=body.client_id,
+            requested_by_user_id=int(user.id), **policy.target, allow_downgrade=False,
+            reason="Kontrolleret fysisk releasekvalificering",
+            managed_authority=QUALIFICATION_AUTHORITY,
+            managed_expected_source_version=body.expected_source_version,
+            managed_expected_organization_id=body.expected_organization_id)
+        add_audit_log(session, action="clientflow_qualification_prepared", request=request,
+            actor=user, target_organization_id=body.expected_organization_id,
+            entity_type="clientflow_deployment", entity_id=body.client_id,
+            entity_label=body.target_release_id, severity="critical", is_critical=True,
+            details={"deployment_id":deployment.id, "source":dict(policy.source),
+                     "target":dict(policy.target), "policy_revision":policy.revision,
+                     "window_seconds":WINDOW_SECONDS, "local_console_ready":True,
+                     "awaiting_client_arm":True, "allow_downgrade":False})
+        result = {"deployment_id":deployment.id, "client_id":body.client_id,
+                  "source":dict(policy.source), "target":dict(policy.target),
+                  "window_seconds":WINDOW_SECONDS, "awaiting_client_arm":True,
+                  "ordinary_rollout_authorized":False}
+        session.commit()
+        return result
+    except HTTPException:
+        session.rollback()
+        raise
+    except (ValueError, RuntimeError, IntegrityError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Kvalificering kunne ikke verificeres") from exc

@@ -8,6 +8,7 @@ Type=oneshot
 RemainAfterExit=yes
 User=root
 Group=clientflow-updater
+ExecStartPre=/opt/clientflow/active/runtime/bin/python -I /opt/clientflow/active/client-runtime/libexec/qualification-health-guard.py
 ExecStart=/opt/clientflow/active/release/bin/clientflow-release-transaction promote-rollback-host
 StateDirectory=planiq-rollback-outbox
 StateDirectoryMode=0750

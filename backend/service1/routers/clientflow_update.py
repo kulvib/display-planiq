@@ -239,6 +239,13 @@ def issue_clientflow_update_token(
             if include_active
             else None
         )
+        if bootstrap_deployment is not None:
+            from ..clientflow_qualification_authority import visible_to_updater
+            try:
+                if not visible_to_updater(session, bootstrap_deployment, credential.id):
+                    bootstrap_deployment = None
+            except (ValueError, RuntimeError):
+                bootstrap_deployment = None
         # Materialize the public deployment projection before commit. SQLAlchemy
         # may expire ORM rows on commit; serializing afterwards could otherwise
         # trigger a hidden refresh SELECT on this hot idle path.
@@ -449,13 +456,25 @@ def authorize_clientflow_artifact_download(
             require_access(session, deployment)
         except (ValueError, RuntimeError) as exc:
             raise ClientFlowArtifactAuthorizationError(str(exc)) from exc
-        verify_artifact_matches_deployment(
-            release,
-            deployment_release_id=deployment.target_release_id,
-            bundle_sha256=deployment.bundle_sha256,
-            bundle_size=deployment.bundle_size,
-            approval_reference=deployment.release_approval_reference,
-        )
+        from ..clientflow_qualification_authority import marker
+        qualified = marker(session, deployment)
+        if qualified is not None:
+            from ..clientflow_managed_rollout import require_credential
+            from ..clientflow_qualification_artifact import open_qualification_artifact
+            try:
+                require_credential(session, deployment, principal.credential.id)
+            except (ValueError, RuntimeError) as exc:
+                raise ClientFlowArtifactAuthorizationError(str(exc)) from exc
+            _, handle = open_qualification_artifact(qualified.target)
+            handle.close()
+        else:
+            verify_artifact_matches_deployment(
+                release,
+                deployment_release_id=deployment.target_release_id,
+                bundle_sha256=deployment.bundle_sha256,
+                bundle_size=deployment.bundle_size,
+                approval_reference=deployment.release_approval_reference,
+            )
         token, ttl = issue_artifact_access_token(principal=principal, deployment=deployment)
     except ClientFlowReleaseArtifactError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -483,21 +502,27 @@ def download_clientflow_release_artifact(
             request=request,
             release_id=release_id,
         )
+        from ..clientflow_qualification_authority import marker
+        qualified = marker(session, principal.deployment)
         # DPoP replay consumption and credential last_used belong to auth and
         # remain consumed even if the separately published artifact is missing.
         session.commit()
         deployment = principal.deployment
-        artifact, artifact_handle = open_artifact_matches_deployment(
-            {
-                "release_id": deployment.target_release_id,
-                "version": deployment.target_version,
-                "release_sequence": deployment.target_release_sequence,
-            },
-            deployment_release_id=deployment.target_release_id,
-            bundle_sha256=deployment.bundle_sha256,
-            bundle_size=deployment.bundle_size,
-            approval_reference=deployment.release_approval_reference,
-        )
+        if qualified is not None:
+            from ..clientflow_qualification_artifact import open_qualification_artifact
+            artifact, artifact_handle = open_qualification_artifact(qualified.target)
+        else:
+            artifact, artifact_handle = open_artifact_matches_deployment(
+                {
+                    "release_id": deployment.target_release_id,
+                    "version": deployment.target_version,
+                    "release_sequence": deployment.target_release_sequence,
+                },
+                deployment_release_id=deployment.target_release_id,
+                bundle_sha256=deployment.bundle_sha256,
+                bundle_size=deployment.bundle_size,
+                approval_reference=deployment.release_approval_reference,
+            )
     except ClientFlowArtifactAuthorizationError as exc:
         session.rollback()
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
@@ -610,3 +635,41 @@ def start_clientflow_update_activation(
     except (ValueError, ClientFlowDeploymentConflict, ClientFlowDeploymentNotFound) as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+class QualificationArmRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    receipt_sha256: str = PydanticField(pattern=r"^[a-f0-9]{64}$")
+
+
+@router.get("/clientflow-update/deployments/{deployment_id}/qualification-arm")
+def preview_qualification_arm(deployment_id: str, request: Request,
+                              session: Session = Depends(get_session)):
+    from ..clientflow_qualification_authority import preview_arm
+    principal = _principal(session, request, scope="deployment:report")
+    deployment = _deployment_for_principal(session, deployment_id=deployment_id,
+                                          client_id=int(principal.client.id))
+    try:
+        result = preview_arm(session, deployment, principal.credential.id)
+        session.commit()
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Kvalificering kunne ikke verificeres") from exc
+
+
+@router.post("/clientflow-update/deployments/{deployment_id}/qualification-arm")
+def arm_qualification(deployment_id: str, body: QualificationArmRequest, request: Request,
+                      session: Session = Depends(get_session)):
+    from ..clientflow_qualification_authority import arm
+    principal = _principal(session, request, scope="deployment:report")
+    deployment = _deployment_for_principal(session, deployment_id=deployment_id,
+                                          client_id=int(principal.client.id))
+    try:
+        row = arm(session, deployment, principal.credential.id, body.receipt_sha256)
+        result = {"deployment_id":row.id, "armed":True}
+        session.commit()
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Kvalificering kunne ikke armeres") from exc
