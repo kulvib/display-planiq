@@ -108,18 +108,72 @@ def latest_order(session, client_id):
         .order_by(ClientFlowDeployment.requested_at.desc(), ClientFlowDeployment.id.desc()).limit(1)).first()
 
 
+def _credential_event(session, deployment, event_type):
+    """Historical signed evidence stays valid across ordinary key rotation."""
+    rows = session.exec(select(ClientFlowDeploymentEvent).where(
+        ClientFlowDeploymentEvent.deployment_id == deployment.id,
+        ClientFlowDeploymentEvent.event_type == event_type).limit(2)).all()
+    require(len(rows) == 1 and rows[0].credential_id is not None,
+            "Entydigt updater-bevis mangler")
+    credential = session.get(ClientFlowUpdateCredential, rows[0].credential_id)
+    require(credential is not None and credential.client_id == deployment.client_id,
+            "Updater-bevis matcher ikke klient")
+    return rows[0]
+
+
+def require_restored_source(session, deployment, policy):
+    """Terminal failure is not by itself proof of a restored installation."""
+    require_order_evidence(session, deployment, policy)
+    require(deployment.completed_at is not None, "Deployment er ikke afsluttet")
+    if deployment.state in {"failed", "cancelled"}:
+        # Backend state machine only allows these before activation.
+        return
+    require(deployment.state == "rolled_back", "Genopretning er ikke verificeret")
+    start = _credential_event(session, deployment, "rollback_started")
+    finish = _credential_event(session, deployment, "rolled_back")
+    for event in (start, finish):
+        require(event.payload.get("failed_release_id") == policy.target["target_release_id"]
+                and event.payload.get("restored_release_id") == policy.source["target_release_id"],
+                "Recovery matcher ikke autoriseret releasepar")
+    require(start.credential_id == finish.credential_id, "Recovery-identitet er ændret")
+
+
 def require_source_evidence(session, client, policy):
     from .native_rdp_admission import matches_completed_update, matches_completed_enrollment
-    latest = latest_order(session, client.id)
-    if latest is not None:
-        require(latest.allow_downgrade is False and matches_completed_update(
-            latest, client_id=client.id, artifact=dict(policy.source)), "Kilderelease mangler verificeret deployment")
-        return
+    # Inspect only the bounded tail through the newest success. Never skip
+    # ambiguous or failed recovery to select an older convenient success.
+    history = session.exec(select(ClientFlowDeployment).where(
+        ClientFlowDeployment.client_id == client.id).order_by(
+        ClientFlowDeployment.requested_at.desc(), ClientFlowDeployment.id.desc()).limit(101)).all()
+    for row in history:
+        if row.state == "succeeded":
+            require(row.allow_downgrade is False and matches_completed_update(
+                row, client_id=client.id, artifact=dict(policy.source)),
+                "Kilderelease mangler verificeret deployment")
+            return
+        require_restored_source(session, row, policy)
+    require(len(history) < 101, "Deploymenthistorik kræver sikker afklaring")
     token = session.get(EnrollmentToken, client.enrollment_token_id) if client.enrollment_token_id is not None else None
     receipts = session.exec(select(ClientEnrollmentReceipt).where(
         ClientEnrollmentReceipt.client_id == client.id).limit(2)).all()
     require(len(receipts) == 1 and matches_completed_enrollment(
         token, receipts[0], client=client, artifact=dict(policy.source)), "Kilderelease mangler installationsbevis")
+
+
+def require_target_evidence(session, client, policy):
+    from .native_rdp_admission import matches_completed_update
+    latest = latest_order(session, client.id)
+    require(matches_completed_update(latest, client_id=client.id, artifact=dict(policy.target)),
+            "Målrelease mangler verificeret deployment")
+    require_order_evidence(session, latest, policy)
+    require(latest.observed_previous_release_id == policy.source["target_release_id"],
+            "Målrelease mangler eksakt forgænger")
+    event = _credential_event(session, latest, "succeeded")
+    require(event.payload.get("observed_release_id") == policy.target["target_release_id"]
+            and type(event.payload.get("observed_release_sequence")) is int
+            and event.payload["observed_release_sequence"] == policy.target["target_release_sequence"]
+            and event.payload.get("observed_previous_release_id") == policy.source["target_release_id"],
+            "Målrelease mangler signeret resultatbevis")
 
 
 def require_client(session, client_id, policy):

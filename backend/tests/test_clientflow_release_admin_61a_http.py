@@ -915,7 +915,8 @@ def test_1250_pilot_exact_one_shot_does_not_open_cutover(environment, monkeypatc
     assert session.exec(select(AuditLog).where(AuditLog.action == "clientflow_1250_pilot_authorized")).first() is not None
 
 
-def test_managed_forward_order_is_atomic_across_organizations(environment, monkeypatch):
+@pytest.mark.parametrize("recover", [False, True])
+def test_managed_forward_order_is_atomic_across_organizations(environment, monkeypatch, recover):
     from dataclasses import replace
     from datetime import timedelta, timezone
     from uuid import uuid4
@@ -1001,6 +1002,19 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
         report_updater_event(session, deployment_id=deployment.id,
             credential_id=credentials[deployment.client_id], event_id=str(uuid4()),
             event_type="health_check_started", payload={"release_id":policy.target["target_release_id"]})
+        if recover and deployment.client_id == 8:
+            recovery = {"failed_release_id": policy.target["target_release_id"],
+                        "restored_release_id": policy.source["target_release_id"]}
+            for event_type in ("rollback_started", "rolled_back"):
+                report_updater_event(session, deployment_id=deployment.id,
+                    credential_id=credentials[8], event_id=str(uuid4()), event_type=event_type,
+                    payload=recovery)
+            session.commit()
+            assert deployment.state == "rolled_back"
+            managed.require_source_evidence(session, session.get(Client, 8), policy)
+            with pytest.raises(managed.ManagedRolloutDenied):
+                managed.require_target_evidence(session, session.get(Client, 8), policy)
+            continue
         report_updater_event(session, deployment_id=deployment.id,
             credential_id=credentials[deployment.client_id], event_id=str(uuid4()), event_type="succeeded",
             payload={"observed_release_id":policy.target["target_release_id"],
@@ -1008,5 +1022,13 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
                      "observed_previous_release_id":policy.source["target_release_id"]})
         session.commit()
         assert deployment.state == "succeeded"
+        managed.require_target_evidence(session, session.get(Client, deployment.client_id), policy)
+        with pytest.raises(managed.ManagedRolloutDenied):
+            managed.require_source_evidence(session, session.get(Client, deployment.client_id), policy)
     assert len(session.exec(select(AuditLog).where(
         AuditLog.action == "clientflow_managed_deployment_authorized")).all()) == 2
+    if recover:
+        payload["targets"] = [payload["targets"][0]]
+        retry = http.post(path, json=payload)
+        assert retry.status_code == 201, retry.text
+        assert retry.json()["deployments"][0]["client_id"] == 8

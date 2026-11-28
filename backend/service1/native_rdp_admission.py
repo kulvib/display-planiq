@@ -174,6 +174,46 @@ def _closed_standard_eligibility(session, *, client, catalog, control, latest, v
     return "physical_test_eligible"
 
 
+@lru_cache(maxsize=3)
+def _verified_managed_artifact(path: Path, fingerprint: tuple, identity: tuple, *, source: bool) -> dict:
+    from .clientflow_managed_rollout import current_policy
+    policy = current_policy()
+    expected = policy.source if source else policy.target
+    if tuple(sorted(expected.items())) != identity:
+        raise ValueError("managed policy changed")
+    release = successor_release() if source else dict(policy.release)
+    artifact = {**deployment_release_snapshot(release),
+                "target_version": release["version"], "target_release_sequence": release["release_sequence"]}
+    if artifact != dict(expected):
+        raise ValueError("managed artifact mismatch")
+    if _artifact_path(expected["target_release_id"]) != path or _artifact_fingerprint(path) != fingerprint:
+        raise ValueError("managed artifact changed during verification")
+    return artifact
+
+
+def _managed_eligibility(session, *, client, policy, version):
+    from . import clientflow_managed_rollout as managed
+    managed.require_control(session, policy)
+    managed.require(client.ubuntu_version in policy.release["ubuntu_compatibility"]["certified_versions"],
+                    "Ikke certificeret platform")
+    if version == policy.source["target_version"]:
+        managed.require_source_evidence(session, client, policy)
+        expected = policy.source
+        source = True
+    elif version == policy.target["target_version"]:
+        managed.require_target_evidence(session, client, policy)
+        expected = policy.target
+        source = False
+    else:
+        return "canonical_runtime_unavailable"
+    path = _artifact_path(expected["target_release_id"])
+    fingerprint = _artifact_fingerprint(path)
+    artifact = _verified_managed_artifact(path, fingerprint, tuple(sorted(expected.items())), source=source)
+    if artifact != dict(expected) or _artifact_fingerprint(path) != fingerprint:
+        raise ValueError("managed artifact changed after verification")
+    return "eligible"
+
+
 ADMITTED_RELEASE_MODES = frozenset({"eligible", "physical_test_eligible", "legacy_pilot_eligible"})
 
 
@@ -207,6 +247,11 @@ def release_eligibility(session: Session, *, client_id: int) -> str:
             ClientFlowDeployment.client_id == client_id,
         ).order_by(ClientFlowDeployment.requested_at.desc(), ClientFlowDeployment.id.desc()).limit(1)).first()
         if catalog.get("catalog_sequence") == SUCCESSOR_SEQUENCE:
+            from .clientflow_managed_rollout import current_policy
+            policy = current_policy()
+            if policy.enabled:
+                return _managed_eligibility(session, client=client, policy=policy,
+                    version=presence.agent_version)
             return _closed_standard_eligibility(session, client=client, catalog=catalog,
                 control=control, latest=latest, version=presence.agent_version)
         if control.stable_release_id != BASELINE_ID:
