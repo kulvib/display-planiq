@@ -10,6 +10,7 @@ import { useTheme, alpha } from "@mui/material/styles";
 import { useAuth } from "../../auth/AuthProvider";
 import { apiUrl, authenticatedFetch, authHeaders, getAuthSessionSignal, updateClient } from "../../api";
 import { MOBILE_LIVESTREAM_DURATIONS } from "../../utils/mobileLivestreamTiming.mjs";
+import { isPlayableHlsHealth } from "../../utils/livestreamHealth.mjs";
 import { createLivestreamBrowserTiming, createHlsReserveController, latestManifestSegment, hlsHttpTransportLabel, livestreamLatencyStatus } from "./livestreamBrowserTiming.mjs";
 import { useMobileLivestreamSession } from "../../utils/useMobileLivestreamSession";
 import { createHlsGenerationObserver, createPilotTransport, generationFromHeartbeat, pilotGenerationFromHeartbeat } from "./livestreamPilotTransport.mjs";
@@ -1225,7 +1226,7 @@ export default function ClientDetailsLivestreamSection({
           if (resp.ok) {
             const data = await resp.json();
             if (!stop) setHealthInfo(data || null);
-            if (data.has_segments && !data.is_stale) {
+            if (isPlayableHlsHealth(data)) {
               if (!stop) {
                 observedReady = true;
                 setServerReady(true);
@@ -1240,7 +1241,7 @@ export default function ClientDetailsLivestreamSection({
               // segmenter findes på den nye backend-proces/generation.
               observedReady = false;
               setServerReady(false);
-              setStreamStale(data.has_segments && data.is_stale);
+              setStreamStale(data?.has_segments === true && data?.is_stale === true);
             }
 
             // Viewer-heartbeat ejer nu auto-start via backendens Livestream-v2

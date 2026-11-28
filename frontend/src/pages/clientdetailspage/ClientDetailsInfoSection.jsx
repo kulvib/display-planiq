@@ -34,9 +34,10 @@ import SystemUpdateAltIcon from "@mui/icons-material/SystemUpdateAlt";
 import DeleteSweepIcon from "@mui/icons-material/DeleteSweep";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import { buildClientflowUpdateRequest } from "./clientflowUpdateRequest.mjs";
+import { editConfigurationDraft, reconcileConfigurationDraft } from "./configurationDraft.mjs";
 import apiClient from "../../api/client";
 import { BASELINE_ID, BASELINE_VERSION, validateManagedPreview, validateOrderAvailability, verifyOrderResult } from "../adminpages/clientflowStandardOrders.mjs";
-import { normalizeClientflowReleaseCatalog, selectableClientflowUpdateReleases, compatibleClientflowUpdateReleases } from "./clientflowCatalogOptions.mjs";
+import { normalizeClientflowReleaseCatalog, selectableClientflowUpdateReleases, compatibleClientflowUpdateReleases, managedUpdateNotice } from "./clientflowCatalogOptions.mjs";
 import { getOrganizations as apiGetOrganizations, updateClient as apiUpdateClient, changeClientOrganization as apiChangeClientOrganization, getClientflowReleases, getActiveClientflowDeployment, getClientflowRecoveryGate, acknowledgeClientflowRecovery, requestClientflowDeployment, cancelClientflowDeployment, requestOsUpdate, requestFirmwareUpdate, requestCfadminPasswordChange as apiRequestCfadminPasswordChange, requestLocalHostnameChange as apiRequestLocalHostnameChange, getClientLocalManagement as apiGetClientLocalManagement } from "../../api";
 import { useAuth } from "../../auth/AuthProvider";
 import { compactDarkChipSx } from "../../utils/chipStyles";
@@ -183,12 +184,39 @@ function UpdateStepTimeline({ steps, currentIndex = -1, terminal = false, error 
   );
 }
 
+// Shared visual contract for all three update mechanisms. Data, permission
+// and actual command states remain owned by their respective controllers.
+function UpdateSummary({ title, installedLabel, installed, targetLabel, target, status, statusColor, action, helper }) {
+  return (
+    <Stack spacing={1.2}>
+      <Typography variant="subtitle2" sx={{ color: TEXT, fontWeight: 950 }}>{title}</Typography>
+      <Box sx={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: 1.25 }}>
+        <Box sx={{ minWidth: 0 }}>
+          <Typography variant="caption" sx={{ color: MUTED }}>{installedLabel}</Typography>
+          <Typography variant="h6" component="div" sx={{ fontWeight: 850, color: TEXT, overflowWrap: "anywhere" }}>{installed}</Typography>
+        </Box>
+        <Box sx={{ minWidth: 0 }}>
+          <Typography variant="caption" sx={{ color: MUTED }}>{targetLabel}</Typography>
+          <Box sx={{ minWidth: 0, color: statusColor, fontWeight: 850, fontSize: "1.25rem", overflowWrap: "anywhere" }}>{target}</Box>
+        </Box>
+      </Box>
+      <Stack direction="row" alignItems="center" spacing={0.75} role="status">
+        <Box aria-hidden="true" sx={{ width: 8, height: 8, flexShrink: 0, borderRadius: "50%", bgcolor: statusColor }} />
+        <Typography variant="body2" sx={{ color: statusColor, fontWeight: 750, overflowWrap: "anywhere" }}>{status}</Typography>
+      </Stack>
+      {helper && <Typography variant="caption" sx={{ color: MUTED }}>{helper}</Typography>}
+      {action && <Stack spacing={0.75}>{action}</Stack>}
+    </Stack>
+  );
+}
+
 function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendingOsUpdate, pendingFirmwareUpdate, showSnackbar, onFinished, deployment, onDeploymentChange }) {
   const { user } = useAuth();
   const isSuperadmin = user?.role === "superadmin";
   const [standardIntent, setStandardIntent] = React.useState(null);
   const [standardPassword, setStandardPassword] = React.useState("");
   const [managedPreview, setManagedPreview] = React.useState(null);
+  const [managedPreviewState, setManagedPreviewState] = React.useState({ phase: "idle" });
   const standardRequest = React.useRef(null);
   const standardMounted = React.useRef(false);
   React.useEffect(() => {
@@ -246,17 +274,27 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
   const standardEligible = legacyStandardEligible || managedEligible;
   React.useEffect(() => {
     setManagedPreview(null);
+    setManagedPreviewState({ phase: "idle" });
     if (!standardBaseline || !isSuperadmin || !clientId || !clientOnline || inProgress || !installedVersion) return undefined;
     const controller = new AbortController();
+    setManagedPreviewState({ phase: "loading" });
     apiClient.get("/api/clientflow/standard-deployments/managed/clients/" + Number(clientId) + "/preview", { signal: controller.signal })
       .then(({data}) => {
-        if (!controller.signal.aborted) setManagedPreview(validateManagedPreview(data, Number(clientId), installedVersion));
-      }).catch(() => { if (!controller.signal.aborted) setManagedPreview(null); });
+        if (controller.signal.aborted) return;
+        const preview = validateManagedPreview(data, Number(clientId), installedVersion);
+        setManagedPreview(preview);
+        setManagedPreviewState(preview ? { phase: "ready" } : { phase: "denied", code: data.reason_code });
+      }).catch(() => {
+        if (!controller.signal.aborted) {
+          setManagedPreview(null);
+          setManagedPreviewState({ phase: "error" });
+        }
+      });
     return () => controller.abort();
   }, [standardBaseline, isSuperadmin, clientId, clientOnline, installedVersion, inProgress, catalogRetryKey, recoveryRefreshKey]);
-  const selectedReleaseRequiresReboot = selectedRelease?.requires_reboot === true;
+  const selectedReleaseRequiresReboot = managedEligible ? managedPreview.requires_reboot === true : selectedRelease?.requires_reboot === true;
   const deploymentRelease = catalogUpdateReleases.find((release) => release.version === deployment?.target_version) || null;
-  const deploymentRequiresReboot = deploymentRelease?.requires_reboot === true;
+  const deploymentRequiresReboot = deployment?.requires_reboot === true || deploymentRelease?.requires_reboot === true;
   const isDowngrade = Boolean(
     installedVersion && resolvedSelectedVersion && compareClientflowVersions(resolvedSelectedVersion, installedVersion) < 0
   );
@@ -497,42 +535,38 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
   const stateIsError = state === "failed" || state === "recovery_failed";
   const stateIsWarning = state === "cancelled" || state === "rolled_back" || state === "rolling_back";
   const stateIsSuccess = state === "succeeded";
-  const statusColor = stateIsError ? "#f87171" : stateIsSuccess ? "#22c55e" : stateIsWarning ? "#fbbf24" : inProgress ? "#38bdf8" : MUTED;
-  const statusText = starting ? "Autoriserer deployment" : deployment ? meta.label : otherUpdateInProgress ? "Afventer anden opdatering" : managedEligible ? "Opdatering tilgængelig" : releaseCatalog && selectableReleases.length === 0 ? "Ingen kompatibel opdatering" : "Klar";
+  const managedNotice = managedUpdateNotice({ standardBaseline, legacyStandardEligible, managedEligible,
+    isSuperadmin, clientOnline, installedVersion, inProgress, previewState: managedPreviewState });
+  const statusColor = inProgress ? "#38bdf8" : otherUpdateInProgress ? "#fbbf24" : managedEligible && !disabled ? "#22c55e" : stateIsError && showPanel ? "#f87171" : stateIsSuccess && showPanel ? "#22c55e" : stateIsWarning && showPanel ? "#fbbf24" : MUTED;
+  const statusText = starting ? "Autoriserer deployment" : inProgress ? meta.label : otherUpdateInProgress ? "Afventer anden opdatering" : recoveryGate?.blocked ? "Recovery kræver kontrol" : managedEligible && !disabled ? "Opdatering tilgængelig" : managedEligible ? "Afventer sikkerhedskontrol" : showPanel && deployment ? meta.label : managedNotice?.text || (releaseCatalog && selectableReleases.length === 0 ? "Ingen kompatibel opdatering" : "Klar");
+  const targetVersionLabel = inProgress && deployment?.target_version ? deployment.target_version : managedEligible ? managedPreview.target_version : resolvedSelectedVersion;
 
   return (
     <Box sx={{ p: 1.15, borderRadius: 2, background: FIELD_BG, border: `1px solid ${BORDER}` }}>
-      <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ alignItems: { xs: "stretch", sm: "center" }, justifyContent: "space-between" }}>
-        <Box sx={{ minWidth: 0 }}>
-          <Typography variant="subtitle2" sx={{ color: TEXT, fontWeight: 950 }}>ClientFlow</Typography>
-          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap", mt: 0.45 }}>
-            <Typography variant="caption" sx={{ color: MUTED }}>
-              Installeret: {installedVersion ? `v${String(installedVersion).replace(/^v/i, "")}` : "ikke rapporteret"}
-            </Typography>
-            {latestVersion && <Typography variant="caption" sx={{ color: MUTED }}>Stabil standard: v{String(latestVersion).replace(/^v/i, "")}</Typography>}
-            {installedVersion && latestVersion && compareClientflowVersions(installedVersion, latestVersion) > 0 && <Typography variant="caption" sx={{ color: "#38bdf8" }}>Nyere end standard</Typography>}
-            {inProgress && deployment?.target_version && <Typography variant="caption" sx={{ color: MUTED }}>Mål: v{String(deployment.target_version).replace(/^v/i, "")}</Typography>}
-            <Typography variant="caption" sx={{ color: statusColor, fontWeight: 850 }}>{statusText}</Typography>
-          </Stack>
-        </Box>
-        <Stack direction={{ xs: "column", sm: "row" }} spacing={0.8} sx={{ alignItems: { xs: "stretch", sm: "center" } }}>
-          {managedEligible ? <TextField size="small" label="Målversion" value={managedPreview.target_version} slotProps={{input:{readOnly:true}}} sx={{minWidth:{xs:"100%",sm:245}}} /> : <TextField select size="small" label="Målversion" value={resolvedSelectedVersion || ""} onChange={(event) => setSelectedVersion(event.target.value)} disabled={starting || inProgress || otherUpdateInProgress || catalogLoading || !releaseCatalog || selectableReleases.length === 0} slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }} sx={{ minWidth: { xs: "100%", sm: 245 } }}>
+      <UpdateSummary
+        title="ClientFlow-opdatering"
+        installedLabel="Installeret version"
+        installed={installedVersion ? String(installedVersion).replace(/^v/i, "") : "Ukendt"}
+        targetLabel="Målversion"
+        target={managedEligible || inProgress ? (targetVersionLabel || "Afventer") : standardBaseline && !legacyStandardEligible ? "—" : (
+          <TextField select size="small" fullWidth aria-label="Målversion" value={resolvedSelectedVersion || ""} onChange={(event) => setSelectedVersion(event.target.value)} disabled={starting || inProgress || otherUpdateInProgress || catalogLoading || !releaseCatalog || selectableReleases.length === 0} slotProps={{ select: { displayEmpty: true } }}>
             <MenuItem value="">{catalogLoading ? "Henter versioner…" : !releaseCatalog ? "Versioner ikke tilgængelige" : selectableReleases.length === 0 ? "Ingen kompatible versioner" : "Vælg målversion"}</MenuItem>
             {latestVersion && selectableReleases.some((release) => release.version === latestVersion) && <MenuItem value={latestVersion}>Seneste stabile (v{latestVersion})</MenuItem>}
             {selectableReleases.filter((release) => release.version !== latestVersion).map((release) => (
               <MenuItem key={release.version} value={release.version}>v{release.version} · {release.status === "supported" ? "understøttet" : release.status}</MenuItem>
             ))}
-          </TextField>}
-          {canCancel && (
-            <Button size="small" variant="outlined" color="warning" disabled={cancelling} onClick={cancelDeployment} sx={{ borderRadius: 2, fontWeight: 850, whiteSpace: "nowrap" }}>
-              {cancelling ? "Annullerer…" : "Annuller deployment"}
-            </Button>
-          )}
-          <Button size="small" variant="outlined" color={isDowngrade ? "warning" : "info"} startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />} disabled={disabled} type="button" onClick={startClientFlowUpdate} sx={{ borderRadius: 2, fontWeight: 850, whiteSpace: "nowrap" }}>
+          </TextField>
+        )}
+        status={statusText}
+        statusColor={statusColor}
+        helper={latestVersion ? `Stabil standard: v${String(latestVersion).replace(/^v/i, "")}` : null}
+        action={<>
+          {canCancel && <Button fullWidth size="small" variant="outlined" color="warning" disabled={cancelling} onClick={cancelDeployment}>{cancelling ? "Annullerer…" : "Annuller deployment"}</Button>}
+          <Button fullWidth size="medium" variant="contained" color={isDowngrade ? "warning" : "primary"} startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />} disabled={disabled} type="button" onClick={startClientFlowUpdate} sx={{ borderRadius: 2, fontWeight: 850 }}>
             {starting || inProgress ? "Opdaterer ClientFlow…" : managedEligible ? "Opdater ClientFlow" : sameVersionSelected ? "Versionen er installeret" : isDowngrade ? `Nedgrader til v${resolvedSelectedVersion}` : "Opdater ClientFlow"}
           </Button>
-        </Stack>
-      </Stack>
+        </>}
+      />
       {recoveryGateLoading && <Typography variant="caption" sx={{ color: MUTED, mt: 1 }}>Kontrollerer tidligere recovery-fejl…</Typography>}
       {recoveryGateError && (
         <Alert severity="warning" sx={{ mt: 1 }} action={
@@ -587,12 +621,15 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
           Kunne ikke hente ClientFlow-versionskataloget: {catalogError}
         </Alert>
       )}
-      {!catalogLoading && !catalogError && releaseCatalog && selectableReleases.length === 0 && (
+      {!catalogLoading && !catalogError && releaseCatalog && !standardBaseline && selectableReleases.length === 0 && (
         <Alert severity="info" sx={{ mt: 1 }}>{installedVersion ? "Ingen kompatibel ClientFlow-opdatering i det aktuelle katalog." : "Installeret version er endnu ikke verificeret."}</Alert>
+      )}
+      {managedNotice?.retry && !inProgress && !catalogLoading && !catalogError && (
+        <Button size="small" color="info" onClick={() => setCatalogRetryKey((previous) => previous + 1)} sx={{ mt: 1 }}>Kontrollér opdatering igen</Button>
       )}
       {selectedReleaseRequiresReboot && !disabled && !sameVersionSelected && !showPanel && (
         <Alert severity="info" sx={{ mt: 1 }}>
-          v{resolvedSelectedVersion} kræver én kontrolleret genstart efter grøn ClientFlow-activation, før reboot/reconnect-gaten er afsluttet.
+          v{targetVersionLabel} kræver én kontrolleret genstart efter grøn ClientFlow-activation, før reboot/reconnect-gaten er afsluttet.
         </Alert>
       )}
       {showPanel && (
@@ -634,9 +671,7 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
         </Box>
       )}
       <ClientFlowHistoryOnDemand clientId={clientId} />
-      {standardBaseline && !standardEligible && !sameVersionSelected && !inProgress && (
-        <Alert severity="info" sx={{ mt: 1 }}>Opdatering kræver en online, kompatibel klient og godkendelse af superadministrator. Manuel rollback er ikke tilgængelig.</Alert>
-      )}
+
       <Dialog open={Boolean(standardIntent)} onClose={closeStandardUpdate} maxWidth="sm" fullWidth>
         <DialogTitle>Bekræft ClientFlow {standardIntent?.authority.target_version}-opdatering</DialogTitle>
         <DialogContent>
@@ -1158,54 +1193,19 @@ function UbuntuUpdateControl({ client, clientOnline, showSnackbar, onStarted, cl
 
   return (
     <Box sx={{ p: 1.15, borderRadius: 2, background: FIELD_BG, border: `1px solid ${BORDER}` }}>
-      <Stack
-        direction={{ xs: "column", sm: "row" }}
-        spacing={1}
-        sx={{
-          alignItems: { xs: "stretch", sm: "center" },
-          justifyContent: "space-between"
-        }}>
-        <Box sx={{
-          minWidth: 0
-        }}>
-          <Typography variant="subtitle2" sx={{ color: TEXT, fontWeight: 950 }}>
-            Ubuntu-opdatering
-          </Typography>
-          <Stack
-            direction="row"
-            spacing={1}
-            useFlexGap
-            sx={{
-              flexWrap: "wrap",
-              mt: 0.45
-            }}>
-            <Typography variant="caption" sx={{ color: MUTED }}>
-              Version: {ubuntuVersion}
-            </Typography>
-            <Typography variant="caption" sx={{ color: inventoryView.level === "warn" ? "#fbbf24" : inventoryView.level === "ok" ? "#22c55e" : MUTED, fontWeight: 850 }}>
-              {inventoryView.label}
-            </Typography>
-            {client?.ubuntu_update_inventory?.checked_at && <Typography variant="caption" sx={{ color: MUTED }}>
-              Kontrolleret: {formatUpdateDateTime(client.ubuntu_update_inventory.checked_at)}
-            </Typography>}
-            <Typography variant="caption" sx={{ color: statusColor, fontWeight: 850 }}>
-              {statusText}
-            </Typography>
-          </Stack>
-        </Box>
-        <Button
-          size="small"
-          variant="outlined"
-          color="warning"
-          startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />}
-          disabled={disabled}
-          type="button"
-          onClick={startUbuntuUpdate}
-          sx={{ borderRadius: 2, fontWeight: 850, whiteSpace: "nowrap" }}
-        >
+      <UpdateSummary
+        title="Ubuntu-opdatering"
+        installedLabel="Installeret Ubuntu"
+        installed={ubuntuVersion}
+        targetLabel="Tilgængelige pakker"
+        target={updateCount === null ? "Ukendt" : updateCount}
+        status={inProgress || phase === "error" || otherUpdateInProgress ? statusText : inventoryView.label}
+        statusColor={inProgress || phase === "error" || otherUpdateInProgress ? statusColor : inventoryView.level === "ok" || inventoryView.level === "warn" ? "#22c55e" : MUTED}
+        helper={client?.ubuntu_update_inventory?.checked_at ? "Kontrolleret: " + formatUpdateDateTime(client.ubuntu_update_inventory.checked_at) : null}
+        action={<Button fullWidth size="medium" variant="contained" color="primary" startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />} disabled={disabled} type="button" onClick={startUbuntuUpdate} sx={{ borderRadius: 2, fontWeight: 850 }}>
           {starting || inProgress ? "Opdaterer Ubuntu…" : "Installer Ubuntu-opdateringer"}
-        </Button>
-      </Stack>
+        </Button>}
+      />
       {showPanel && (
         <Box
           sx={{
@@ -1396,7 +1396,7 @@ function isCanonicalKioskUrl(value) {
 
 
 function normalizeLocalManagementStatus(value) {
-  return String(value || "ready").trim().toLowerCase();
+  return String(value ?? "unknown").trim().toLowerCase();
 }
 
 function getLocalManagementMeta(status) {
@@ -1405,20 +1405,22 @@ function getLocalManagementMeta(status) {
   if (st === "running") return { label: "Udføres", color: "info" };
   if (st === "success") return { label: "Gennemført", color: "success" };
   if (st === "error") return { label: "Fejl", color: "error" };
-  return { label: "Klar", color: "default" };
+  if (st === "ready") return { label: "Ingen aktiv handling", color: "default" };
+  return { label: "Ikke verificeret", color: "default" };
 }
 
-function pickLocalManagementFields(source = {}) {
+function pickLocalManagementFields(source = {}, commandResponse = false) {
+  const field = (name) => source?.[commandResponse ? name : "local_management_" + name] ?? null;
   return {
-    action: source?.local_management_action ?? source?.action ?? null,
-    request_id: source?.local_management_request_id ?? source?.request_id ?? null,
-    desired_hostname: source?.local_management_desired_hostname ?? source?.desired_hostname ?? null,
-    status: source?.local_management_status ?? source?.status ?? "ready",
-    message: source?.local_management_message ?? source?.message ?? null,
-    requested_at: source?.local_management_requested_at ?? source?.requested_at ?? null,
-    started_at: source?.local_management_started_at ?? source?.started_at ?? null,
-    finished_at: source?.local_management_finished_at ?? source?.finished_at ?? null,
-    error: source?.local_management_error ?? source?.error ?? null,
+    action: field("action"),
+    request_id: field("request_id"),
+    desired_hostname: field("desired_hostname"),
+    status: field("status"),
+    message: field("message"),
+    requested_at: field("requested_at"),
+    started_at: field("started_at"),
+    finished_at: field("finished_at"),
+    error: field("error"),
   };
 }
 
@@ -1981,29 +1983,26 @@ function FirmwareUpdateControl({ client, clientOnline, showSnackbar, onStarted, 
 
   return (
     <Box sx={{ p: 1.15, borderRadius: 2, background: FIELD_BG, border: `1px solid ${BORDER}` }}>
-      <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ alignItems: { xs: "stretch", sm: "center" }, justifyContent: "space-between" }}>
-        <Box sx={{ minWidth: 0 }}>
-          <Typography variant="subtitle2" sx={{ color: TEXT, fontWeight: 950 }}>Firmware</Typography>
-          <Typography variant="caption" sx={{ color: statusColor, fontWeight: 850 }}>{statusText}</Typography>
-          <Typography variant="caption" sx={{ color: MUTED, display: "block", mt: 0.35 }}>{helper}</Typography>
-          {firmware?.checked_at && <Typography variant="caption" sx={{ color: MUTED, display: "block" }}>Senest kontrolleret: {formatUpdateDateTime(firmware.checked_at)}</Typography>}
-          {firmware?.stale === false && !firmware?.error && Array.isArray(firmware?.devices) && firmware.devices.slice(0,32).map((device, index) => <Typography key={device.device_id || index} variant="caption" sx={{ color: MUTED, display: "block" }}>{device.name}: {device.version || "ukendt"}{Array.isArray(device.available_versions) && device.available_versions.length ? ` → ${device.available_versions.join(", ")}` : ""}</Typography>)}
+      <UpdateSummary
+        title="Firmware-opdatering"
+        installedLabel="Registrerede enheder"
+        installed={firmware?.stale === false && !firmware?.error && Array.isArray(firmware?.devices) ? firmware.devices.length : "Ukendt"}
+        targetLabel="Tilgængelige opdateringer"
+        target={updateCount === null ? "Ukendt" : updateCount}
+        status={statusText}
+        statusColor={updateAvailable && !disabled ? "#22c55e" : statusColor}
+        helper={firmware?.checked_at ? "Kontrolleret: " + formatUpdateDateTime(firmware.checked_at) : null}
+        action={isSuperadmin && <Button fullWidth size="medium" variant="contained" color="primary" startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />} disabled={disabled} type="button" onClick={() => setConfirmation({clientId: client.id, checkedAt: firmware?.checked_at})} sx={{ borderRadius: 2, fontWeight: 850 }}>
+          {starting || inProgress ? "Opdaterer firmware…" : "Installer firmwareopdateringer"}
+        </Button>}
+      />
+      <Typography variant="caption" sx={{ color: MUTED, display: "block", mt: 0.75 }}>{helper}</Typography>
+      {firmware?.stale === false && !firmware?.error && Array.isArray(firmware?.devices) && firmware.devices.length > 0 && (
+        <Box component="details" sx={{ mt: 0.75 }}>
+          <Box component="summary" sx={{ cursor: "pointer", color: MUTED, fontSize: "0.8rem" }}>Enheder og firmwareversioner</Box>
+          {firmware.devices.slice(0,32).map((device, index) => <Typography key={device.device_id || index} variant="caption" sx={{ color: MUTED, display: "block" }}>{device.name}: {device.version || "ukendt"}{Array.isArray(device.available_versions) && device.available_versions.length ? ` → ${device.available_versions.join(", ")}` : ""}</Typography>)}
         </Box>
-        {isSuperadmin && (
-          <Button
-            size="small"
-            variant="outlined"
-            color="warning"
-            startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />}
-            disabled={disabled}
-            type="button"
-            onClick={() => setConfirmation({clientId: client.id, checkedAt: firmware?.checked_at})}
-            sx={{ borderRadius: 2, fontWeight: 850, whiteSpace: "nowrap" }}
-          >
-            {starting || inProgress ? "Opdaterer firmware…" : "Installer firmwareopdateringer"}
-          </Button>
-        )}
-      </Stack>
+      )}
       <Dialog open={Boolean(confirmation)} onClose={() => setConfirmation(null)} fullWidth maxWidth="sm">
         <DialogTitle>Bekræft firmwareopdatering</DialogTitle>
         <DialogContent>
@@ -2184,6 +2183,21 @@ function getConfigFormFromClient(client) {
   };
 }
 
+function ConfigurationGroup({ title, description }) {
+  return <Box sx={{ gridColumn: "1 / -1", mt: 0.75, minWidth: 0 }}>
+    <Typography component="h3" variant="subtitle1" sx={{ fontWeight: 850, color: TEXT }}>{title}</Typography>
+    <Typography variant="body2" sx={{ color: MUTED }}>{description}</Typography>
+  </Box>;
+}
+
+function ConfigurationSectionHeader({ title, dirty = false, readOnly = false }) {
+  return <Stack direction="row" gap={1} alignItems="center" justifyContent="space-between" flexWrap="wrap" sx={{ mb: 1.5 }}>
+    <Typography component="h4" variant="subtitle2" sx={{ color: TEXT, fontWeight: 900 }}>{title}</Typography>
+    {dirty ? <Chip size="small" label="Ikke gemt" sx={compactDarkChipSx("warning")} /> :
+      readOnly ? <Chip size="small" label="Læs" sx={compactDarkChipSx("neutral")} /> : null}
+  </Stack>;
+}
+
 function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleClientAction, clientOnline }) {
   const { user } = useAuth();
   const role = user?.role || "";
@@ -2197,7 +2211,8 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
   const { organizations, loading, error } = useOrganizationsList(canChangeOrganization);
 
   const initialForm = React.useMemo(() => getConfigFormFromClient(client), [client]);
-  const [form, setForm] = React.useState(initialForm);
+  const [draft, setDraft] = React.useState({});
+  const form = { ...initialForm, ...draft };
   const [savingDomain, setSavingDomain] = React.useState("");
   const [resetConfirmOpen, setResetConfirmOpen] = React.useState(false);
   const [resettingBrowser, setResettingBrowser] = React.useState(false);
@@ -2213,6 +2228,9 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
     setCfadminPasswordRepeat("");
   };
   const [localManagementSnapshot, setLocalManagementSnapshot] = React.useState(() => pickLocalManagementFields(client));
+  const [localManagementRefresh, setLocalManagementRefresh] = React.useState(false);
+  const [localManagementReadError, setLocalManagementReadError] = React.useState("");
+  const [configRefreshing, setConfigRefreshing] = React.useState(false);
 
   React.useEffect(() => {
     setLocalManagementSnapshot((prev) => ({ ...prev, ...pickLocalManagementFields(client) }));
@@ -2222,10 +2240,20 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
   // The explicit endpoint below is only used by the operator-triggered status refresh.
   const refreshLocalManagement = React.useCallback(async () => {
     if (!client?.id) return null;
-    const data = await apiGetClientLocalManagement(client.id);
-    const next = pickLocalManagementFields(data);
-    setLocalManagementSnapshot(next);
-    return next;
+    setLocalManagementRefresh(true);
+    setLocalManagementReadError("");
+    try {
+      const data = await apiGetClientLocalManagement(client.id);
+      if (!["ready", "pending", "running", "success", "error"].includes(data?.status)) throw new Error("Ugyldig status");
+      const next = pickLocalManagementFields(data, true);
+      setLocalManagementSnapshot(next);
+      return next;
+    } catch {
+      setLocalManagementReadError("Status kunne ikke opdateres. Senest viste oplysninger er ikke genverificeret.");
+      return null;
+    } finally {
+      setLocalManagementRefresh(false);
+    }
   }, [client?.id]);
 
   const localityDirty = String(form.locality || "").trim() !== String(initialForm.locality || "").trim();
@@ -2238,17 +2266,28 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
   const hasDraftChanges = localityDirty || identityDirty || kioskDirty || organizationDirty;
   const saving = Boolean(savingDomain);
 
-  // Silent refresh may update runtime/status fields, but must never overwrite an
-  // operator's in-progress draft in one of the explicit configuration domains.
+  // Only edited fields are kept as drafts. Unedited domains always follow
+  // canonical server data, even while another domain has unsaved changes.
   React.useEffect(() => {
-    if (!hasDraftChanges && !saving) setForm(initialForm);
-  }, [initialForm, hasDraftChanges, saving]);
+    if (saving) return;
+    setDraft((prev) => reconcileConfigurationDraft(prev, initialForm));
+  }, [initialForm, draft, saving]);
 
   const setField = (field) => (event) => {
-    setForm((prev) => ({ ...prev, [field]: event.target.value }));
+    const value = event.target.value;
+    setDraft((prev) => editConfigurationDraft(prev, initialForm, field, value));
   };
 
   const notifySaved = React.useCallback(async (payload) => {
+    // Submitted values may be trimmed by the write path. Retain them until
+    // canonical data arrives, rather than reverting to an older snapshot.
+    setDraft((prev) => {
+      const next = { ...prev };
+      for (const [field, value] of Object.entries(payload)) {
+        if (Object.hasOwn(prev, field)) next[field] = value == null ? "" : String(value);
+      }
+      return next;
+    });
     try {
       await onSaved?.(payload);
     } catch {
@@ -2282,7 +2321,7 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
     setSavingDomain("identity");
     try {
       const response = await apiRequestLocalHostnameChange(client.id, name);
-      setLocalManagementSnapshot(pickLocalManagementFields(response));
+      setLocalManagementSnapshot(pickLocalManagementFields(response, true));
       showSnackbar?.({ message: "Nyt klientnavn er sendt til klienten", severity: "success" });
       await notifySaved({ name });
     } catch (err) {
@@ -2368,7 +2407,6 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
     setSavingDomain("lockdown");
     try {
       await apiUpdateClient(client.id, { desktop_lockdown_enabled: desktopLockdownEnabled });
-      setForm((prev) => ({ ...prev, desktop_lockdown_enabled: desktopLockdownEnabled }));
       setLockdownConfirmTarget(null);
       showSnackbar?.({
         message: desktopLockdownEnabled ? "Kiosk lockdown er bestilt og afventer klienten" : "Deaktivering af kiosk lockdown er bestilt og afventer klienten",
@@ -2417,7 +2455,7 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
     setSavingCfadminPassword(true);
     try {
       const response = await apiRequestCfadminPasswordChange(client.id, cfadminPassword);
-      setLocalManagementSnapshot(pickLocalManagementFields(response));
+      setLocalManagementSnapshot(pickLocalManagementFields(response, true));
       setCfadminPassword("");
       setCfadminPasswordRepeat("");
       showSnackbar?.({ message: "Ændring af cfadmin-adgangskode er sendt til klienten", severity: "success" });
@@ -2433,18 +2471,21 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
   };
 
   const refreshConfigNow = async () => {
-    if (typeof onRefresh !== "function" || saving || hasDraftChanges) return;
+    if (typeof onRefresh !== "function" || saving || configRefreshing || hasDraftChanges) return;
+    setConfigRefreshing(true);
     try {
       await onRefresh();
     } catch {
-      // Manual header refresh remains available if a silent refresh fails.
+      showSnackbar?.({ message: "Konfigurationen kunne ikke opdateres", severity: "warning" });
+    } finally {
+      setConfigRefreshing(false);
     }
   };
 
   const resetDomain = (fields) => {
-    setForm((prev) => {
+    setDraft((prev) => {
       const next = { ...prev };
-      fields.forEach((field) => { next[field] = initialForm[field]; });
+      fields.forEach((field) => delete next[field]);
       return next;
     });
   };
@@ -2452,7 +2493,7 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
   const localManagementStatus = normalizeLocalManagementStatus(localManagementSnapshot.status);
   const localManagementMeta = getLocalManagementMeta(localManagementStatus);
   const localManagementActionLabel = getLocalManagementActionLabel(localManagementSnapshot.action);
-  const localManagementMessage = localManagementSnapshot.message || localManagementSnapshot.error || "Ingen lokal klienthandling i gang";
+  const localManagementMessage = localManagementSnapshot.message || localManagementSnapshot.error || "Ingen verificeret status for lokal klienthandling";
   const localManagementBusy = localManagementStatus === "pending" || localManagementStatus === "running";
   const localManagementNeedsAttention = localManagementBusy || localManagementStatus === "error";
   const cfadminPasswordsMismatch = !!cfadminPasswordRepeat && cfadminPassword !== cfadminPasswordRepeat;
@@ -2472,25 +2513,26 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
     "& .Mui-focused .MuiOutlinedInput-notchedOutline": { borderColor: "#7dd3fc" },
     "& .MuiSelect-icon": { color: MUTED },
   };
-  const sectionSx = { minWidth: 0, p: 1.5, borderRadius: 1.5, background: "rgba(15,23,42,0.72)", border: "1px solid rgba(148,163,184,0.24)" };
-  const actionRowSx = { mt: 1.15, display: "flex", gap: 1, flexWrap: "wrap", alignItems: "center" };
+  const sectionSx = { minWidth: 0, p: { xs: 1.5, sm: 2 }, borderRadius: 2, background: "rgba(15,23,42,0.72)", border: "1px solid rgba(148,163,184,0.24)", height: "100%", boxSizing: "border-box" };
+  const actionRowSx = { mt: 1.5, display: "flex", gap: 1, flexWrap: "wrap", alignItems: "center", "& .MuiButton-root": { minHeight: 40, flex: { xs: "1 1 100%", sm: "0 0 auto" } } };
 
   return (
     <>
       <DataPanel
         title="Konfiguration"
-        description="Gem ændringer i den relevante sektion."
+        description="Klientens identitet, kiosk og sikkerhed. Hver sektion gemmes separat."
         action={onRefresh ? (
-          <Button size="small" variant="outlined" startIcon={<RefreshIcon />} onClick={refreshConfigNow} disabled={saving || hasDraftChanges} sx={{ borderRadius: 999, color: TEXT, borderColor: BORDER }}>
+          <Button size="small" variant="outlined" startIcon={<RefreshIcon />} onClick={refreshConfigNow} loading={configRefreshing} disabled={saving || configRefreshing || hasDraftChanges} sx={{ borderRadius: 999, color: TEXT, borderColor: BORDER }}>
             Opdater
           </Button>
         ) : null}
       >
         {error && <Alert severity="warning" sx={{ mb: 1.5 }}>{error}</Alert>}
-        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "minmax(0, 1fr)", lg: "repeat(2, minmax(0, 1fr))" }, gap: 2, alignItems: "start" }}>
-          {hasDraftChanges && <Alert severity="info" sx={{ gridColumn: "1 / -1" }}>Du har ikke-gemte ændringer.</Alert>}
+        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "minmax(0, 1fr)", lg: "repeat(2, minmax(0, 1fr))" }, gap: 2, alignItems: "stretch" }}>
+          {hasDraftChanges && <Alert severity="info" sx={{ gridColumn: "1 / -1" }}>Du har ikke-gemte ændringer i de markerede sektioner.</Alert>}
+          <ConfigurationGroup title="Identitet og tilknytning" description="Navn, fysisk lokation og organisatorisk tilhørsforhold." />
           <Box sx={sectionSx}>
-            <Typography sx={{ color: TEXT, fontWeight: 950, mb: 1 }}>Stamdata</Typography>
+            <ConfigurationSectionHeader title="Stamdata" dirty={localityDirty} readOnly={!canEditKioskUrlAndLocality} />
 
             <TextField size="small" fullWidth label="Lokation" value={form.locality} onChange={setField("locality")} disabled={saving || !canEditKioskUrlAndLocality} helperText="Valgfri tekst, fx lokale, afdeling eller adresse." sx={textFieldSx} />
             {canEditKioskUrlAndLocality && (
@@ -2504,7 +2546,7 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
           </Box>
 
           <Box sx={sectionSx}>
-            <Typography sx={{ color: TEXT, fontWeight: 950, mb: 1 }}>Klientidentitet</Typography>
+            <ConfigurationSectionHeader title="Klientidentitet" dirty={identityDirty} readOnly={!canEditClientName} />
 
             <TextField size="small" fullWidth label="Klientnavn" value={form.name} onChange={setField("name")} disabled={saving || !canEditClientName || localManagementBusy} helperText={canEditClientName ? "Mellemrum er tilladt. Linux-hostname dannes automatisk." : "Kun superadministrator kan ændre klientnavn"} sx={textFieldSx} />
             {canEditClientName && (
@@ -2517,44 +2559,9 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
             )}
           </Box>
 
-          <Box sx={{ ...sectionSx, gridColumn: "1 / -1" }}>
-            <Typography sx={{ color: TEXT, fontWeight: 950, mb: 1 }}>Kioskvisning</Typography>
-
-            <Grid container spacing={1.25}>
-              <Grid size={12}>
-                <TextField size="small" fullWidth label="Kiosk URL" value={form.kiosk_url} onChange={setField("kiosk_url")} disabled={saving || !canEditKioskUrlAndLocality} helperText={canEditKioskUrlAndLocality ? "Domæne uden scheme normaliseres til HTTPS. HTTP er kun tilladt til localhost eller 127.0.0.1." : "Du har kun læseadgang til kiosk URL"} sx={textFieldSx} />
-              </Grid>
-              <Grid size={{ xs: 12, md: 6 }}>
-                <TextField size="small" fullWidth type="number" label="Automatisk browser refresh (sek.)" value={form.browser_refresh_interval_sec} onChange={setField("browser_refresh_interval_sec")} disabled={saving || !canEditBrowserMaintenance} inputProps={{ min: 0, max: 86400, step: 1 }} helperText={canEditBrowserMaintenance ? "0 = slået fra. Ellers 60–86400 sekunder." : "Du har kun læseadgang til browser refresh"} sx={textFieldSx} />
-              </Grid>
-              <Grid size={{ xs: 12, md: 6 }}>
-                <Box sx={{ height: "100%", p: 1.25, borderRadius: 2, background: FIELD_BG, border: `1px solid ${BORDER}` }}>
-                  <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ alignItems: { xs: "stretch", sm: "center" }, justifyContent: "space-between" }}>
-                    <Box sx={{ minWidth: 0 }}>
-                      <Typography variant="caption" sx={{ color: MUTED, fontWeight: 900, textTransform: "uppercase", letterSpacing: 0.45 }}>Browser vedligeholdelse</Typography>
-                      <Typography variant="body2" sx={{ color: MUTED, mt: 0.25 }}>Ryd profil, cookies og cache, når kiosksiden hænger eller login er gået i stykker.</Typography>
-                    </Box>
-                    <Button variant="outlined" color="warning" startIcon={resettingBrowser ? <CircularProgress size={16} color="inherit" /> : <DeleteSweepIcon />} type="button" onClick={openResetBrowserDialog} disabled={!canResetBrowser} sx={{ borderRadius: 2, fontWeight: 900, flexShrink: 0 }}>
-                      {resettingBrowser ? "Nulstiller…" : "Nulstil browser"}
-                    </Button>
-                  </Stack>
-                  {!canResetBrowser && <Typography variant="caption" sx={{ display: "block", mt: 0.75, color: MUTED }}>Kræver online klient og ingen anden aktiv handling.</Typography>}
-                </Box>
-              </Grid>
-            </Grid>
-            {canEditKioskUrlAndLocality && (
-              <Box sx={actionRowSx}>
-                <Button size="small" variant="contained" type="button" onClick={saveKioskDisplay} disabled={saving || !kioskDirty} startIcon={savingDomain === "kiosk" ? <CircularProgress size={16} color="inherit" /> : <SaveIcon />} sx={{ borderRadius: 2, fontWeight: 900 }}>
-                  {savingDomain === "kiosk" ? "Gemmer…" : "Gem kioskvisning"}
-                </Button>
-                {kioskDirty && <Button size="small" variant="outlined" type="button" onClick={() => resetDomain(["kiosk_url", "browser_refresh_interval_sec"])} disabled={saving} sx={{ borderRadius: 2, fontWeight: 900 }}>Fortryd</Button>}
-              </Box>
-            )}
-          </Box>
-
           {canChangeOrganization && (
             <Box sx={sectionSx}>
-              <Typography sx={{ color: TEXT, fontWeight: 950, mb: 1 }}>Organisation</Typography>
+              <ConfigurationSectionHeader title="Organisation" dirty={organizationDirty} />
 
               <TextField size="small" select fullWidth label="Organisation" value={form.organization_id || ""} onChange={setField("organization_id")} disabled={loading || saving || Boolean(error)} helperText="Standardtider kan ændres ved flytning." sx={textFieldSx}>
                 <MenuItem value=""><em>Ingen organisation</em></MenuItem>
@@ -2568,9 +2575,43 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
             </Box>
           )}
 
+          <ConfigurationGroup title="Kiosk og browser" description="Visning, automatisk genindlæsning og særskilt browservedligeholdelse." />
+          <Box sx={sectionSx}>
+            <ConfigurationSectionHeader title="Kioskvisning" dirty={kioskDirty} readOnly={!canEditKioskUrlAndLocality} />
+
+            <Grid container spacing={1.25}>
+              <Grid size={12}>
+                <TextField size="small" fullWidth label="Kiosk URL" value={form.kiosk_url} onChange={setField("kiosk_url")} disabled={saving || !canEditKioskUrlAndLocality} helperText={canEditKioskUrlAndLocality ? "Domæne uden scheme normaliseres til HTTPS. HTTP er kun tilladt til localhost eller 127.0.0.1." : "Du har kun læseadgang til kiosk URL"} sx={textFieldSx} />
+              </Grid>
+              <Grid size={12}>
+                <TextField size="small" fullWidth type="number" label="Automatisk browser refresh (sek.)" value={form.browser_refresh_interval_sec} onChange={setField("browser_refresh_interval_sec")} disabled={saving || !canEditBrowserMaintenance} inputProps={{ min: 0, max: 86400, step: 1 }} helperText={canEditBrowserMaintenance ? "0 = slået fra. Ellers 60–86400 sekunder." : "Du har kun læseadgang til browser refresh"} sx={textFieldSx} />
+              </Grid>
+            </Grid>
+            {canEditKioskUrlAndLocality && (
+              <Box sx={actionRowSx}>
+                <Button size="small" variant="contained" type="button" onClick={saveKioskDisplay} disabled={saving || !kioskDirty} startIcon={savingDomain === "kiosk" ? <CircularProgress size={16} color="inherit" /> : <SaveIcon />} sx={{ borderRadius: 2, fontWeight: 900 }}>
+                  {savingDomain === "kiosk" ? "Gemmer…" : "Gem kioskvisning"}
+                </Button>
+                {kioskDirty && <Button size="small" variant="outlined" type="button" onClick={() => resetDomain(["kiosk_url", "browser_refresh_interval_sec"])} disabled={saving} sx={{ borderRadius: 2, fontWeight: 900 }}>Fortryd</Button>}
+              </Box>
+            )}
+          </Box>
+
+          {canEditBrowserMaintenance && <Box sx={sectionSx}>
+            <ConfigurationSectionHeader title="Browservedligeholdelse" />
+            <Typography variant="body2" sx={{ color: MUTED, mb: 1.5 }}>Nulstilling rydder browserprofil, cookies og cache. Brug kun handlingen ved fejl i kioskvisningen eller login.</Typography>
+            <Box sx={actionRowSx}>
+              <Button variant="outlined" color="warning" startIcon={resettingBrowser ? <CircularProgress size={16} color="inherit" /> : <DeleteSweepIcon />} type="button" onClick={openResetBrowserDialog} disabled={!canResetBrowser} sx={{ borderRadius: 2, fontWeight: 850 }}>
+                {resettingBrowser ? "Nulstiller…" : "Nulstil browser"}
+              </Button>
+            </Box>
+            {!canResetBrowser && <Typography variant="caption" sx={{ display: "block", mt: 1, color: MUTED }}>Kræver online klient og tilgængelig handling.</Typography>}
+          </Box>}
+
+          {(canViewSecuritySection || canViewLocalManagementSection) && <ConfigurationGroup title="Sikkerhed og lokal administration" description="Beskyttelse af kioskbrugeren og status for lokale klienthandlinger." />}
           {canViewSecuritySection && (
             <Box sx={sectionSx}>
-              <Typography sx={{ color: TEXT, fontWeight: 950, mb: 1 }}>Sikkerhed på klienten</Typography>
+              <ConfigurationSectionHeader title="Kiosk lockdown" readOnly={!isSuperadmin} />
 
               <Box sx={{ p: 1.2, borderRadius: 2, background: FIELD_BG, border: `1px solid ${BORDER}` }}>
                 <Stack direction={{ xs: "column", sm: "row" }} spacing={1.2} sx={{ alignItems: { xs: "flex-start", sm: "center" }, justifyContent: "space-between" }}>
@@ -2587,7 +2628,7 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
                             ? `${lockdownDesired ? "Aktivering" : "Deaktivering"} afventer eller anvendes af klienten`
                             : lockdownDesired
                               ? "Ønsket Til – afventer klientstatus"
-                              : "Fra – cfadmin påvirkes ikke"}
+                              : lockdownDisabled ? "Deaktiveret – cfadmin påvirkes ikke" : "Ønsket Fra – endnu ikke verificeret"}
                     </Typography>
                   </Box>
                   <Chip
@@ -2598,25 +2639,27 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
                 </Stack>
               </Box>
 
-              {isSuperadmin && (
-                <Box sx={{ mt: 1.25 }}>
+            </Box>
+          )}
+
+          {isSuperadmin && (
+                <Box sx={sectionSx}>
+                  <ConfigurationSectionHeader title="Lokal administrator" />
+                  <Typography variant="body2" sx={{ color: MUTED, mb: 1.5 }}>Skift adgangskode for cfadmin. Ændringen sendes som en separat klienthandling.</Typography>
                   <Button variant="outlined" size="small" aria-expanded={showPasswordFields} disabled={savingCfadminPassword}
                     onClick={() => showPasswordFields ? closePasswordFields() : setShowPasswordFields(true)}>
                     {showPasswordFields ? "Annullér adgangskodeændring" : "Skift cfadmin-adgangskode"}
                   </Button>
                   {showPasswordFields && <Grid container spacing={1.25} sx={{ mt: 1 }}>
-                  <Grid size={12}><Typography variant="body2" sx={{ color: MUTED }}>Ændringen sendes til klienten.</Typography></Grid>
-                  <Grid size={{ xs: 12, md: 5 }}><TextField size="small" fullWidth label="Ny cfadmin-adgangskode" type="password" value={cfadminPassword} onChange={(event) => setCfadminPassword(event.target.value)} disabled={savingCfadminPassword || localManagementBusy} autoComplete="new-password" helperText="Min. 8 tegn med stort bogstav, lille bogstav og tal" sx={textFieldSx} /></Grid>
-                  <Grid size={{ xs: 12, md: 5 }}><TextField size="small" fullWidth label="Gentag adgangskode" type="password" value={cfadminPasswordRepeat} onChange={(event) => setCfadminPasswordRepeat(event.target.value)} disabled={savingCfadminPassword || localManagementBusy} error={cfadminPasswordsMismatch} autoComplete="new-password" helperText={cfadminPasswordsMismatch ? "Adgangskoderne matcher ikke" : " "} sx={textFieldSx} /></Grid>
-                  <Grid sx={{ display: "flex", alignItems: "flex-start" }} size={{ xs: 12, md: 2 }}>
+                  <Grid size={12}><TextField size="small" fullWidth label="Ny cfadmin-adgangskode" type="password" value={cfadminPassword} onChange={(event) => setCfadminPassword(event.target.value)} disabled={savingCfadminPassword || localManagementBusy} autoComplete="new-password" helperText="Min. 8 tegn med stort bogstav, lille bogstav og tal" sx={textFieldSx} /></Grid>
+                  <Grid size={12}><TextField size="small" fullWidth label="Gentag adgangskode" type="password" value={cfadminPasswordRepeat} onChange={(event) => setCfadminPasswordRepeat(event.target.value)} disabled={savingCfadminPassword || localManagementBusy} error={cfadminPasswordsMismatch} autoComplete="new-password" helperText={cfadminPasswordsMismatch ? "Adgangskoderne matcher ikke" : " "} sx={textFieldSx} /></Grid>
+                  <Grid sx={{ display: "flex", alignItems: "flex-start" }} size={12}>
                     <Button fullWidth variant="contained" type="button" onClick={saveCfadminPassword} disabled={saving || savingCfadminPassword || localManagementBusy || !cfadminPassword || !cfadminPasswordRepeat || cfadminPasswordsMismatch} startIcon={savingCfadminPassword ? <CircularProgress size={16} color="inherit" /> : <SaveIcon />} sx={{ borderRadius: 2, fontWeight: 900, minHeight: 40 }}>
                       {savingCfadminPassword ? "Sender…" : "Skift"}
                     </Button>
                   </Grid>
                 </Grid>}
                 </Box>
-              )}
-            </Box>
           )}
 
           {canViewLocalManagementSection && (
@@ -2627,11 +2670,12 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
                   <Typography sx={{ color: TEXT, fontWeight: 950, lineHeight: 1.2 }}>{localManagementActionLabel}</Typography>
                 </Box>
                 <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap" }}>
-                  <Chip size="small" label={localManagementMeta.label} sx={compactDarkChipSx(localManagementMeta.color)} />
+                  <Chip size="small" label={localManagementReadError ? "Ikke genverificeret" : localManagementMeta.label} sx={compactDarkChipSx(localManagementReadError ? "warning" : localManagementMeta.color)} />
                   {localManagementBusy && <CircularProgress size={18} />}
-                  <Button size="small" type="button" variant="outlined" onClick={refreshLocalManagement} disabled={!client?.id} sx={{ borderRadius: 999, color: TEXT, borderColor: BORDER, fontWeight: 900 }}>Opdater status</Button>
+                  <Button size="small" type="button" variant="outlined" onClick={refreshLocalManagement} loading={localManagementRefresh} disabled={!client?.id || localManagementRefresh} sx={{ borderRadius: 999, color: TEXT, borderColor: BORDER, fontWeight: 900 }}>Opdater status</Button>
                 </Stack>
               </Stack>
+              {localManagementReadError && <Alert severity="warning" sx={{ mt: 1 }}>{localManagementReadError}</Alert>}
               {localManagementNeedsAttention && <Alert severity={localManagementStatus === "error" ? "error" : "info"} sx={{ mt: 1 }}>
                 {localManagementMessage}
               </Alert>}
@@ -3541,6 +3585,7 @@ export default function ClientDetailsInfoSection({
 
       {currentTab === "config" && (
         <ConfigurationPanel
+          key={client?.id}
           client={client}
           showSnackbar={showSnackbar}
           onSaved={onConfigSaved || onDiagnosticsRefresh}

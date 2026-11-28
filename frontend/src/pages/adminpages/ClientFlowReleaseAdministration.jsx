@@ -332,7 +332,7 @@ export default function ClientFlowReleaseAdministration() {
       {!status ? (loading ? <Box sx={{ p: 3 }}><CircularProgress aria-label="Henter releaseadministration" /></Box>
         : <Alert severity="error">Release- og klientdata er ikke verificeret. Alle handlinger er spærret.</Alert>) : (
         <>
-          <ClientFlowFleetOverview clients={available} release={release} stableVersion={status.stable_version} activeRows={activeRows} activeComplete={activeComplete} />
+          <ClientFlowFleetOverview clients={available} release={release} stableVersion={status.stable_version} activeRows={activeRows} activeComplete={activeComplete} managedPolicy={status.managed_rollout} />
           {status.phase === "standard_baseline" && status.stable_release_id === BASELINE_ID && <ClientFlowStandardOrderPanel status={status} onAuthorized={refresh} /> }
           {status.managed_rollout && <ClientFlowStandardOrderPanel managed status={status} onAuthorized={refresh} />}
           {status.managed_rollout && !status.managed_rollout.review_available && !status.closed_standard_transition_pending && status.stable_release_id !== status.managed_rollout.target_release_id && <ClientFlowManagedAcceptancePanel status={status} onAccepted={refresh} />}

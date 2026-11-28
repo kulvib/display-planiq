@@ -200,3 +200,11 @@ test("finished deployment history is separate from active operations", () => {
   const ui = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
   assert.match(ui, /<Accordion disableGutters defaultExpanded=\{false\} sx=\{panelSx\}>\s*<AccordionSummary[^>]*>.*Afsluttede opdateringer · historik/);
 });
+
+test("fleet shows managed target separately from approved stable and respects deployment queue", () => {
+  const fleet = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowFleetOverview.jsx", import.meta.url), "utf8");
+  assert.match(fleet, /managedPolicy\.target_version !== stableVersion/);
+  assert.match(fleet, /managedPolicy\.review_available === true/);
+  assert.match(fleet, /deployment\.queue_status === "queued" && deployment\.state === "authorized"/);
+  assert.match(fleet, /Afventer udrulningskø/);
+});

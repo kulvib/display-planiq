@@ -23,6 +23,7 @@ import { compactDarkChipSx } from "../../utils/chipStyles";
 import AdminRefreshButton from "../../components/AdminRefreshButton";
 import { clientMatchesSearch, clientPresenceState, organizationNamesById, sortLivestreamClients } from "../../utils/clientSearchSort.mjs";
 import { MOBILE_LIVESTREAM_DURATIONS } from "../../utils/mobileLivestreamTiming.mjs";
+import { isPlayableHlsHealth } from "../../utils/livestreamHealth.mjs";
 import { useMobileLivestreamSession } from "../../utils/useMobileLivestreamSession";
 import { createHlsReserveController, hlsHttpTransportLabel, livestreamLatencyStatus } from "../clientdetailspage/livestreamBrowserTiming.mjs";
 import { createHlsGenerationObserver, createPilotTransport, generationFromHeartbeat, pilotGenerationFromHeartbeat } from "../clientdetailspage/livestreamPilotTransport.mjs";
@@ -415,7 +416,7 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
         });
         if (resp.ok) {
           const health = await resp.json();
-          if (health?.has_segments && !health?.is_stale) {
+          if (isPlayableHlsHealth(health)) {
             await startPlayer();
             return;
           }

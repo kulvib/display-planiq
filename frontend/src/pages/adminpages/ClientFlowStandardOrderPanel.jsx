@@ -99,7 +99,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
   };
   return <Paper elevation={0} sx={{p:{xs:2,md:2.5},borderRadius:2,bgcolor:"rgba(15,23,42,0.74)",border:"1px solid rgba(148,163,184,0.30)"}}>
     <Stack spacing={2}>
-      <Typography variant="h6" fontWeight={850}>Installer standardrelease</Typography>
+      <Typography variant="h6" fontWeight={850}>{managed ? "ClientFlow-opdatering til " + targetVersion : "Installer standardrelease"}</Typography>
       <Typography color="text.secondary">Vælg klienter enkeltvis eller efter organisation. Backend kontrollerer den præcise releasepakke, online-version og samtidige opdateringer inden bestilling.</Typography>
       {!allowed && <Alert severity="warning">Udrulning er lukket, eller klientstatus er ufuldstændig. Ingen installation kan bestilles.</Alert>}
       <Stack direction={{xs:"column",sm:"row"}} gap={1.5}>
@@ -122,9 +122,9 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
           <Box sx={{minWidth:0}}><Typography fontWeight={750}>{row.name}</Typography>
             <Typography variant="caption" color="text.secondary">{[row.organization_name,row.locality,"v"+row.reported_version].filter(Boolean).join(" · ")}</Typography></Box>
         </Box>)}
-        {!filtered.length && <Typography sx={{p:2}} color="text.secondary">Ingen kompatible klienter i visningen.</Typography>}
+        {!filtered.length && <Typography sx={{p:2}} color="text.secondary">{allowed ? "Ingen klienter med en kompatibel rapporteret version i visningen." : "Klientvalg afventer verificeret udrulningsstatus."}</Typography>}
       </Box>
-      <Typography variant="caption" color="text.secondary">{filtered.length} kompatible klienter i visningen. Skift af organisation eller søgning rydder valget. Højst {max} klienter pr. bestilling.</Typography>
+      <Typography variant="caption" color="text.secondary">{filtered.length} klienter med matchende version i visningen. Backend verificerer kompatibilitet og online-status før bestilling. Skift af organisation eller søgning rydder valget. Højst {max} klienter pr. bestilling.</Typography>
       {managed && <Typography variant="caption" color="text.secondary">Højst {policy.max_concurrent} klienter behandles samtidigt. Øvrige afventer i køen.</Typography>}
       <Typography variant="caption" color="text.secondary">Manuel rollback er ikke autoriseret.</Typography>
       {error && <Alert severity="error">{error}</Alert>}

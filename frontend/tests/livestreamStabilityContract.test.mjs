@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { isPlayableHlsHealth } from "../src/utils/livestreamHealth.mjs";
 
 function read(relativePath) {
   return readFileSync(new URL(`../${relativePath}`, import.meta.url), "utf8");
@@ -200,4 +201,14 @@ test("HLS startup has bounded browser-only recovery after verified backend readi
   assert.doesNotMatch(block, /ensureStreamStarted|sendLivestreamCommand|livestream_restart/);
   const health = source.slice(source.indexOf("// Poll /health"), source.indexOf("// HLS.js lifecycle"));
   assert.match(health, /else if \(!stop\) \{\s*\/\/ HTTP errors[\s\S]*?observedReady = false;\s*setServerReady\(false\)/);
+});
+
+test("both livestream views require explicit fresh segment evidence", () => {
+  assert.equal(isPlayableHlsHealth({has_segments:true,is_stale:false}), true);
+  for (const health of [null, {}, {has_segments:true}, {has_segments:true,is_stale:true},
+    {has_segments:"true",is_stale:false}, {has_segments:true,is_stale:0}]) {
+    assert.equal(isPlayableHlsHealth(health), false);
+  }
+  assert.match(source, /isPlayableHlsHealth\(data\)/);
+  assert.match(read("src/pages/adminpages/LivestreamOverview.jsx"), /isPlayableHlsHealth\(health\)/);
 });

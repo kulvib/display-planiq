@@ -50,3 +50,13 @@ test("historical update results are collapsed and only fetched when requested", 
   assert.match(page, /if \(!historyOpen\) return/);
   assert.match(page, /historisk resultat er ikke i sig selv en aktiv driftsfejl/);
 });
+
+test("malformed incident timelines and retention results never become verified zero counts", () => {
+  assert.match(page, /if \(!Array\.isArray\(data\?\.items\)\) throw new Error\("Ugyldigt svar fra hændelseshistorikken"\)/);
+  assert.doesNotMatch(page, /data\.items \|\| \[\]/);
+  const audit = readFileSync(path.join(root, "frontend/src/pages/adminpages/AuditLog.jsx"), "utf8");
+  assert.match(audit, /Number\.isSafeInteger\(expiredCount\) && expiredCount >= 0/);
+  assert.match(audit, /if \(!cleanupAllowed \|\| cleanupLoading\) return/);
+  assert.match(audit, /if \(!Number\.isSafeInteger\(deletedCount\) \|\| deletedCount < 0\)/);
+  assert.doesNotMatch(audit, /expired_count \|\| 0|deleted_count \|\| 0/);
+});

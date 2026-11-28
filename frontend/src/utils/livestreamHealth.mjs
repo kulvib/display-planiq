@@ -6,3 +6,9 @@ export function hasActiveLivestreamError(client) {
   const process = String(client?.livestream_process_status ?? "").trim().toLowerCase();
   return !(status === "running" && process === "running");
 }
+
+// Both Control Room and Administration require an explicit positive health
+// observation. Missing or malformed booleans are not evidence of fresh media.
+export function isPlayableHlsHealth(health) {
+  return health?.has_segments === true && health?.is_stale === false;
+}

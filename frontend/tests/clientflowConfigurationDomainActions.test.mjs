@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { editConfigurationDraft, reconcileConfigurationDraft } from "../src/pages/clientdetailspage/configurationDraft.mjs";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -81,4 +82,31 @@ test("configuration keeps rare sensitive fields closed and distinguishes queued 
   assert.doesNotMatch(panel, /LinearProgress|localManagementProgress/);
   assert.match(panel, /loading \|\| error \|\| !organizationDirty/);
   assert.match(panel, /try \{ await onRefresh\?\.\(\); \} catch \{\}/);
+});
+
+test("configuration groups independent actions and retains only edited draft fields", () => {
+  const panel = configurationPanelSource();
+  for (const title of ["Identitet og tilknytning", "Kiosk og browser", "Sikkerhed og lokal administration"]) {
+    assert.ok(panel.includes(title));
+  }
+  assert.match(panel, /const form = \{ \.\.\.initialForm, \.\.\.draft \}/);
+  assert.match(panel, /fields\.forEach\(\(field\) => delete next\[field\]\)/);
+  assert.match(panel, /title="Browservedligeholdelse"/);
+  assert.match(panel, /title="Lokal administrator"/);
+  assert.match(panel, /localManagementReadError && <Alert/);
+  assert.match(info, /commandResponse \? name : "local_management_" \+ name/);
+  assert.doesNotMatch(info, /source\?\.local_management_status \?\? source\?\.status/);
+  assert.match(info, /Ønsket Fra – endnu ikke verificeret/);
+});
+
+test("configuration draft preserves spaces and follows unrelated canonical fields", () => {
+  const baseline = { name: "Viborg", locality: "Rum 1" };
+  let draft = editConfigurationDraft({}, baseline, "name", "Viborg ");
+  assert.equal(draft.name, "Viborg ");
+  assert.equal(reconcileConfigurationDraft(draft, baseline), draft);
+  draft = editConfigurationDraft(draft, baseline, "name", "Viborg 2");
+  const refreshed = { name: "Viborg", locality: "Rum 3" };
+  assert.deepEqual({ ...refreshed, ...reconcileConfigurationDraft(draft, refreshed) }, { name: "Viborg 2", locality: "Rum 3" });
+  assert.deepEqual(reconcileConfigurationDraft(draft, { ...refreshed, name: "Viborg 2" }), {});
+  assert.deepEqual(editConfigurationDraft(draft, baseline, "name", "Viborg"), {});
 });
