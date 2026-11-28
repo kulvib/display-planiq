@@ -116,9 +116,24 @@ def ensure_ready(stage, stage_fd, row, source):
     except FileNotFoundError:
         pass
     else:
-        os.close(fd)
-        verify_download(stage / ready, row)
-        return ready, True
+        try:
+            verify_download(stage / ready, row)
+            # A crash after linking ready but before unlinking partial leaves
+            # two names for the same verified inode. Remove only that alias.
+            try:
+                leftover = os.stat(partial, dir_fd=stage_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                pinned = os.fstat(fd)
+                require(stat.S_ISREG(leftover.st_mode)
+                        and (leftover.st_dev, leftover.st_ino) == (pinned.st_dev, pinned.st_ino),
+                        "Unexpected partial beside verified ready")
+                os.unlink(partial, dir_fd=stage_fd)
+                os.fsync(stage_fd)
+            return ready, True
+        finally:
+            os.close(fd)
 
     require(source is not None, "No verified staged package; provide the approved TAR")
     require(source.is_absolute(), "Source TAR must be an absolute path")
@@ -210,6 +225,16 @@ def execute(root, registry, *, release_id, source=None, publish=False):
                 os.close(final_fd)
             after = inventory(root, root_fd, registry)
             require(after == current | {release_id}, "Unexpected post-publication inventory")
+            # The active link was fsynced and reverified. A redundant ready
+            # hardlink must not pin the inode forever after later rotation.
+            active_now = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+            ready_now = os.stat(ready, dir_fd=stage_fd, follow_symlinks=False)
+            pinned = os.fstat(ready_fd)
+            require((active_now.st_dev, active_now.st_ino) ==
+                    (ready_now.st_dev, ready_now.st_ino) ==
+                    (pinned.st_dev, pinned.st_ino), "Publication alias changed")
+            os.unlink(ready, dir_fd=stage_fd)
+            os.fsync(stage_fd)
             return report(release_id, after, desired, "published", resumed)
         finally:
             os.close(ready_fd)

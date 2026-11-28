@@ -40,6 +40,8 @@ def test_stage_resume_and_additive_publication(tmp_path, monkeypatch):
     result = publication.execute(root, registry, release_id=rid, publish=True)
     assert result["state"] == "published" and result["resumed"]
     assert not result["deletion_authorized"]
+    assert not (root / publication.STAGING / (rid + ".ready")).exists()
+    assert (root / (rid + ".tar")).read_bytes() == b"synthetic immutable approved bytes"
     assert publication.execute(root, registry, release_id=rid, publish=True)["state"] == "already_published"
 
 
@@ -77,3 +79,16 @@ def test_shared_directory_lock_blocks_concurrent_publication(tmp_path, monkeypat
         assert not (root / publication.STAGING).exists()
     finally:
         os.close(fd)
+
+def test_resume_cleans_only_same_inode_partial_alias(tmp_path, monkeypatch):
+    registry, root, source, rid = setup(tmp_path, monkeypatch)
+    publication.execute(root, registry, release_id=rid, source=source)
+    stage = root / publication.STAGING
+    ready, partial = stage / (rid + ".ready"), stage / (rid + ".partial")
+    os.link(ready, partial)
+    result = publication.execute(root, registry, release_id=rid)
+    assert result["resumed"] and ready.exists() and not partial.exists()
+    partial.write_bytes(ready.read_bytes())
+    with pytest.raises(publication.PublicationDenied, match="Unexpected partial"):
+        publication.execute(root, registry, release_id=rid)
+    assert partial.exists() and ready.exists()
