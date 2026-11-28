@@ -350,3 +350,26 @@ exclusive runtime maintenance and reviewed registry cutover is still required.
 The next physical evidence window must use an approved subsequent candidate
 and preserve Viborg1's current 1252 installation until a real repair path has
 been demonstrated. No downgrade or synthesized human acceptance.
+
+## Operator-managed Dropbox ZIP backups
+
+Operator explicitly chose a plain, unencrypted ZIP, manual Dropbox upload and
+no paid backup service. The generic backup command binds a consistent logical
+database dump and all three exact retained TARs to a trusted clean source
+checkout, catalog, release registry and security policy. A source ZIP is the
+tracked snapshot, not Git history. The package is private on disk (0600), uses
+SHA256, and is verified by extraction into an isolated temporary directory
+with a strict fixed entry inventory. No path traversal or archive-provided
+code execution. The Mac command --create collects using SSH/SCP with host-key
+verification; it requires the matching deployed source and configured SSH.
+--verify-zip verifies from a matching trusted checkout; --restore-test calls
+the existing network-isolated Docker restore test, never a production restore.
+All commands remain untested on the actual Mac/Render workflow until CI and
+operator acceptance. No automatic server secret export: preserve necessary
+environment variables and signing keys separately in a protected location.
+The SQL dump itself contains confidential data; private Dropbox folder, MFA
+and restricted device access are recommended. ZIP hashes detect corruption,
+not malicious substitution by someone with write access. Remote temporary
+capture remains for explicit operator cleanup. No off-site durability, real
+restore, atomic database/filesystem snapshot or rotation authority is claimed
+by creation. No live execution, deployment or new service is authorized.
