@@ -282,3 +282,22 @@ their respective destinations. A historical registry edge and a proposed copy
 do not authorize publication or rollout. The existing strict three-release
 publisher remains unchanged; a safe locked rotation executor, independent
 database restore and live dependency reconciliation remain to be implemented.
+
+## Resumable staging and additive publication
+
+The managed publication command is an actual non-destructive executor. It uses
+the same active-store flock as the existing publisher/pruner, verifies the
+registered immutable approved TAR, stages in a private same-filesystem directory,
+and makes the ready copy durable before exposing it. An interrupted partial
+copy can be retried; a verified ready copy can be resumed without another source
+download. No-replace hard linking and postflight inventory bind publication to
+the verified bytes. Only an explicit publication into a free slot of the current
+reviewed retained contract can expose a package; the three-package cap remains.
+The staged copy is retained (a hard link after publication) and no active package
+is removed. The legacy destructive cleanup now denies any store containing a
+managed registered release even if both old operator attestations are present.
+A full store requires the separately reviewed rotation path, not an automatic
+deletion. Neither the staging command nor CI opens deployment authority.
+This is not yet a full rotation executor; dependency locks spanning database
+and both stores, independent restore and protected historical archive removal
+remain open. No live execution is implied by these source changes.

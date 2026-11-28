@@ -1,0 +1,79 @@
+import fcntl
+import hashlib
+import os
+from copy import deepcopy
+
+import pytest
+
+from scripts import stage_clientflow_managed_publication as publication
+
+
+def setup(tmp_path, monkeypatch):
+    registry = publication.load_registry()
+    row = registry["releases"][-1]
+    snap = row["snapshot"]
+    rid = snap["target_release_id"]
+    raw = b"synthetic immutable approved bytes"
+    snap.update(bundle_size=len(raw), bundle_sha256=hashlib.sha256(raw).hexdigest())
+    root = tmp_path / "store"
+    root.mkdir(mode=0o700)
+    source = tmp_path / "download.tar"
+    source.write_bytes(raw)
+    monkeypatch.setattr(publication, "release_record",
+                        lambda reg, ident: deepcopy(next(r for r in reg["releases"]
+                            if r["snapshot"]["target_release_id"] == ident)))
+    monkeypatch.setattr(publication, "verify_download", lambda path, record: None)
+    monkeypatch.setattr(publication, "require_centrally_eligible_release", lambda **k: None)
+    monkeypatch.setattr(publication, "inventory", lambda path, fd, reg:
+                        {p.stem for p in path.glob("clientflow-*.tar")})
+    return registry, root, source, rid
+
+
+def test_stage_resume_and_additive_publication(tmp_path, monkeypatch):
+    registry, root, source, rid = setup(tmp_path, monkeypatch)
+    first = publication.execute(root, registry, release_id=rid, source=source)
+    assert first["state"] == "staged" and not first["resumed"]
+    assert not list(root.glob("*.tar"))
+    source.unlink()
+    resumed = publication.execute(root, registry, release_id=rid)
+    assert resumed["resumed"]
+    result = publication.execute(root, registry, release_id=rid, publish=True)
+    assert result["state"] == "published" and result["resumed"]
+    assert not result["deletion_authorized"]
+    assert publication.execute(root, registry, release_id=rid, publish=True)["state"] == "already_published"
+
+
+def test_full_store_preserves_every_active_file(tmp_path, monkeypatch):
+    registry, root, source, rid = setup(tmp_path, monkeypatch)
+    for n in range(3):
+        (root / f"clientflow-1.0.{n}.tar").write_bytes(str(n).encode())
+    before = {p.name: p.read_bytes() for p in root.glob("*.tar")}
+    with pytest.raises(publication.PublicationDenied, match="Rotation required"):
+        publication.execute(root, registry, release_id=rid, source=source, publish=True)
+    assert before == {p.name: p.read_bytes() for p in root.glob("*.tar")}
+    assert (root / publication.STAGING / (rid + ".ready")).exists()
+
+
+def test_interrupted_partial_and_corrupt_ready(tmp_path, monkeypatch):
+    registry, root, source, rid = setup(tmp_path, monkeypatch)
+    stage = root / publication.STAGING
+    stage.mkdir(mode=0o700)
+    (stage / (rid + ".partial")).write_bytes(b"interrupted")
+    assert publication.execute(root, registry, release_id=rid, source=source)["state"] == "staged"
+    assert not (stage / (rid + ".partial")).exists()
+    (stage / (rid + ".ready")).write_bytes(b"wrong")
+    with pytest.raises(publication.PublicationDenied, match="Artifact bytes differ"):
+        publication.execute(root, registry, release_id=rid, source=source, publish=True)
+    assert not list(root.glob("*.tar"))
+
+
+def test_shared_directory_lock_blocks_concurrent_publication(tmp_path, monkeypatch):
+    registry, root, source, rid = setup(tmp_path, monkeypatch)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(BlockingIOError):
+            publication.execute(root, registry, release_id=rid, source=source)
+        assert not (root / publication.STAGING).exists()
+    finally:
+        os.close(fd)
