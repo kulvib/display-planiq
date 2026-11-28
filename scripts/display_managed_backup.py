@@ -156,7 +156,7 @@ def checkout_commit():
 
 def verify_repo_checkout(repo_zip, commit):
     """Validate all tracked files against trusted matching checkout, no extraction."""
-    tracked = command(["git", "-C", str(ROOT), "ls-files", "-z"]).decode().split("\\0")
+    tracked = command(["git", "-C", str(ROOT), "ls-files", "-z"]).decode().split(chr(0))
     expected = {name for name in tracked if name}
     with zipfile.ZipFile(repo_zip) as archive:
         require(archive.comment == commit.encode() and len(archive.infolist()) == len(expected)

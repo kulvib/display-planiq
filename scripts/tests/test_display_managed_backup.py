@@ -101,3 +101,25 @@ def test_zip_rejects_bad_inventory_or_digest(fixture, tmp_path, attack):
     with pytest.raises((backup.BackupStop, ValueError, RuntimeError)):
         backup.extract_verified(bad, dest, commit)
     assert not (tmp_path / "outside").exists()
+
+def test_repo_zip_exact_tracked_inventory(tmp_path, monkeypatch):
+    import subprocess
+    root = tmp_path / "source"
+    root.mkdir()
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(root), *args])
+    git("init", "-q")
+    git("config", "user.name", "CI fixture")
+    git("config", "user.email", "ci@example.invalid")
+    (root / "a.txt").write_text("first")
+    (root / "b.txt").write_text("second")
+    git("add", "a.txt", "b.txt")
+    git("commit", "-qm", "fixture")
+    commit = git("rev-parse", "HEAD").decode().strip()
+    archive = tmp_path / "repo.zip"
+    git("archive", "--format=zip", "--output=" + str(archive), commit)
+    monkeypatch.setattr(backup, "ROOT", root)
+    backup.verify_repo_checkout(archive, commit)
+    (root / "b.txt").write_text("tamper")
+    with pytest.raises(backup.BackupStop, match="REPO_FILE_SIZE|REPO_FILE_HASH"):
+        backup.verify_repo_checkout(archive, commit)

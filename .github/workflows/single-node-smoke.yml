@@ -200,6 +200,7 @@ jobs:
           set -euo pipefail
           # Only the disposable single-node CI container, never Render.
           docker exec -u display_app -e DISPLAY_BACKUP_CI_FIXTURE=1 -e RENDER=true \
+            -e PYTHONPATH=/opt/display/backend -e DATABASE_URL="postgresql:///display?host=/run/display-postgres" \
             -e RENDER_GIT_COMMIT="$(git rev-parse HEAD)" display-single-node-ci \
             python /opt/display/scripts/test_display_browser_backup_ci.py
           docker cp display-single-node-ci:/tmp/display-ci-browser.pgdump "$RUNNER_TEMP/browser.pgdump"
