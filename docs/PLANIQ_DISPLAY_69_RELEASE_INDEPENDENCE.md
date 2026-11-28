@@ -492,3 +492,29 @@ is a hard stop. Interrupted publication after the active link but before
 ready cleanup still requires explicit reconciliation; no automatic removal
 of arbitrary staged files. Actual successor rotation and GitHub deletion
 remain separate reviewed execution work.
+
+## 69C: operator-reported actual independent restore and automatic download
+
+Operator reported PHASE69_BACKUP_VERIFICATION=PASS from a local Mac
+Docker run of the separately delivered verification tool v4. Full ZIP
+and all three TARs, exact GitHub tree, dump integrity, isolated PostgreSQL
+restore, restored policy, client and deployment history, and container
+removal passed; production writes NONE, physical recovery NOT_RUN.
+This is operator-provided evidence, not a new independent CI execution or
+proof of Dropbox durability. Do not copy backup data into this repo.
+
+The backup UI now reserves the native browser download target during
+the confirmation gesture, before the asynchronous password request.
+After a valid session-bound one-use grant it immediately submits the
+existing same-origin native POST without a second click. No new endpoint,
+CSP exception, URL token, storage or buffered ZIP. Blocked popups stop
+before grant issuance, invalid grants and logout cancel the reserved
+window, and a closed window does not trigger an automatic retry. An
+unused grant still expires under the existing server policy. Browsers
+may present their own download/save dialog. Physical Safari/Chrome
+download acceptance remains required; frontend regression tests
+exercise the native submission contract and cancellation with fixtures.
+
+1252 remains installed on the test client; no physical failure recovery
+has been attested. No registry, release-control, store or client mutation
+is included in this UI change.
