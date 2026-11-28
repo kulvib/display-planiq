@@ -651,3 +651,18 @@ reviewer or downgrade Viborg1 just to generate proof. The 1252 stable
 promotion and real successor rotation remain blocked until a supported
 recovery exercise and independent acceptance are established. No 1253
 registration or executable startup rotation is included.
+
+### 69E: permanent managed single-administrator approval
+
+The operator confirmed that one active superadministrator is sufficient
+in test AND production. Managed acceptance supports explicit self
+approval with the authenticated reviewer also recorded as tester, or
+independent approval with a distinct active superadministrator. Evidence
+and audit rows bind approval_mode and independent_review; historical
+independent records remain valid. No self approval is represented as
+independent review. Existing managed HTTP step-up, exact artifact,
+closed policy, physical test/recovery attestations, client provenance,
+duplicate protection and separate closed promotion remain mandatory.
+Legacy wave controls are unchanged. CI covers the full managed closed
+promotion with one and two administrators and invalid mode/recovery cases.
+Actual physical recovery has not been performed or attested.

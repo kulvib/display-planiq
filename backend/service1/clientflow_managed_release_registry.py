@@ -253,7 +253,7 @@ def plan_closed_promotion(document, control, acceptance, *, now):
             and all(control.get(flag) is False for flag in ("cutover_enabled", "fleet_open", "fresh_install_open")),
             "Promovering kræver lukket eksakt forgænger")
     require_approved_physical_evidence(acceptance=acceptance, release_id=dst["target_release_id"],
-        bundle_sha256=dst["bundle_sha256"], now=now)
+        bundle_sha256=dst["bundle_sha256"], now=now, allow_self_approval=True)
     require(acceptance["evidence"].get("observed_version") == dst["target_version"],
             "Fysisk accept matcher ikke målversion")
     catalog = closed_managed_catalog(document, dst["target_release_id"])

@@ -35,10 +35,12 @@ export default function ClientFlowManagedAcceptancePanel({status,onAccepted}) {
           data.target_version !== policy.target_version || data.revision !== status.revision ||
           !/^[a-f0-9]{64}$/.test(data.bundle_sha256 || "") ||
           !Array.isArray(data.testers) || !data.testers.length || data.testers.length > 100 ||
-          data.testers.some(row => !Number.isSafeInteger(row.id) || row.id <= 0 || typeof row.name !== "string") ||
+          data.testers.some(row => !Number.isSafeInteger(row.id) || row.id <= 0 || typeof row.name !== "string" ||
+            !["self","independent"].includes(row.approval_mode)) ||
+          data.testers.filter(row=>row.approval_mode==="self").length !== 1 ||
           new Set(data.testers.map(row=>row.id)).size !== data.testers.length)
         throw new Error("Acceptgrundlaget er ændret.");
-      setForm(EMPTY);setPreview(data);
+      setForm({...EMPTY,tester:data.testers.length===1 ? String(data.testers[0].id) : ""});setPreview(data);
     } catch (err) {
       if (!controller.signal.aborted) setError(err?.message || "Acceptgrundlaget kunne ikke hentes.");
     } finally {if (request.current === controller) request.current = null;if (!controller.signal.aborted) setBusy(false);}
@@ -47,15 +49,17 @@ export default function ClientFlowManagedAcceptancePanel({status,onAccepted}) {
     status.revision === preview.revision && policy.target_release_id === preview.target_release_id &&
     status.closed_standard_transition_pending !== true;
   const referenceValid = value => /^[A-Za-z0-9][A-Za-z0-9._:/-]{11,159}$/.test(value);
+  const selectedTester = preview?.testers.find(row=>String(row.id)===form.tester);
   const valid = stillValid && form.physical && form.recovery && form.password &&
     referenceValid(form.pilot) && referenceValid(form.recoveryRef) && form.pilot !== form.recoveryRef &&
-    preview.testers.some(row=>String(row.id)===form.tester);
+    Boolean(selectedTester);
   const submit = async event => {
     event.preventDefault();
     if (!valid || busy || request.current) return;
     const controller = new AbortController();
     request.current = controller;
     const body = {client_id:preview.client_id,tested_by_user_id:Number(form.tester),
+      approval_mode:selectedTester.approval_mode,
       expected_revision:preview.revision,target_release_id:preview.target_release_id,
       expected_bundle_sha256:preview.bundle_sha256,physical_verified:form.physical,recovery_verified:form.recovery,
       pilot_reference:form.pilot,recovery_reference:form.recoveryRef,password:form.password};
@@ -64,6 +68,7 @@ export default function ClientFlowManagedAcceptancePanel({status,onAccepted}) {
       const {data} = await client.post(PATH,body,{signal:controller.signal});
       if (controller.signal.aborted) return;
       if (!data?.acceptance_id || data.client_id !== body.client_id || data.release_id !== body.target_release_id ||
+          data.approval_mode !== body.approval_mode || data.independent_review !== (body.approval_mode==="independent") ||
           data.deployment_authorized !== false || data.promotion_applied !== false)
         throw new Error("Backendresultatet kunne ikke verificeres.");
       setMessage("Fysisk accept registreret. Standardpromovering kræver fortsat særskilt driftsreview.");
@@ -78,7 +83,7 @@ export default function ClientFlowManagedAcceptancePanel({status,onAccepted}) {
   if (!candidates.length) return null;
   return <Stack spacing={1.5} sx={{p:2,border:1,borderColor:"divider",borderRadius:2}}>
     <Typography variant="h6" fontWeight={850}>Fysisk releaseaccept</Typography>
-    <Typography color="text.secondary">Registrér kun en faktisk gennemført fysisk test og dokumenteret recovery, gennemgået af en anden superadministrator. Dette bestiller ikke en opdatering.</Typography>
+    <Typography color="text.secondary">Registrér kun en faktisk gennemført fysisk test og dokumenteret recovery. Du kan godkende din egen test eller gennemgå en anden superadministrators test. Dette bestiller ikke en opdatering.</Typography>
     <Stack direction={{xs:"column",sm:"row"}} gap={1}>
       <TextField select size="small" fullWidth label="Klient" value={clientId ? selected : ""} onChange={event=>setSelected(event.target.value)} disabled={busy || Boolean(preview)}>
         <MenuItem value="">Vælg klient</MenuItem>
@@ -96,9 +101,10 @@ export default function ClientFlowManagedAcceptancePanel({status,onAccepted}) {
             <Alert severity="warning">Bekræftelse er en menneskelig attestation. Systemet kan verificere installeret release og status, men ikke udføre eller bevise den fysiske test.</Alert>
             {!stillValid && <Alert severity="error">Releasegrundlaget er ændret. Luk dialogen og hent status igen.</Alert>}
             <TextField select label="Ansvarlig tester" value={form.tester} disabled={busy} onChange={e=>update("tester",e.target.value)}>
-              <MenuItem value="">Vælg anden superadministrator</MenuItem>
-              {(preview?.testers || []).map(row=><MenuItem key={row.id} value={String(row.id)}>{row.name}</MenuItem>)}
+              <MenuItem value="">Vælg ansvarlig tester</MenuItem>
+              {(preview?.testers || []).map(row=><MenuItem key={row.id} value={String(row.id)}>{row.name}{row.approval_mode==="self" ? " (egen godkendelse)" : " (uafhængig godkendelse)"}</MenuItem>)}
             </TextField>
+            {selectedTester?.approval_mode==="self" && <Alert severity="info">Egen godkendelse registreres med din brugeridentitet og uden uafhængig persongodkendelse. Kravene til fysisk test og recovery er uændrede.</Alert>}
             <TextField label="Reference til fysisk test" value={form.pilot} disabled={busy} onChange={e=>update("pilot",e.target.value)} inputProps={{maxLength:160}} />
             <TextField label="Reference til recoverytest" value={form.recoveryRef} disabled={busy} onChange={e=>update("recoveryRef",e.target.value)} inputProps={{maxLength:160}} />
             <FormControlLabel control={<Checkbox checked={form.physical} disabled={busy} onChange={e=>update("physical",e.target.checked)} />} label="Jeg har gennemgået den gennemførte fysiske test." />

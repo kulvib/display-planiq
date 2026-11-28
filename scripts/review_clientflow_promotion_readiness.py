@@ -35,8 +35,8 @@ def summarize(policy, database, *, target_verified, store_verified,
         blockers.append("physical_target_provenance_unverified")
     if not store_verified:
         blockers.append("retained_store_unverified")
-    if active_superadmins < 2:
-        blockers.append("distinct_tester_and_reviewer_unavailable")
+    if active_superadmins < 1:
+        blockers.append("active_superadministrator_unavailable")
     if any(row["release_id"] is None for row in database["clients"].values()):
         blockers.append("unclassified_client_dependencies")
     if not verified_rollbacks:
@@ -47,6 +47,8 @@ def summarize(policy, database, *, target_verified, store_verified,
         "target_release_id": policy.target["target_release_id"], "policy_revision": policy.revision,
         "database": database, "physical_target_provenance_verified": target_verified,
         "retained_store_verified": store_verified, "active_superadmin_count": active_superadmins,
+        "self_approval_available": active_superadmins >= 1,
+        "independent_review_available": active_superadmins >= 2,
         "verified_signed_rollback_count": verified_rollbacks,
         "physical_acceptance_count": acceptance_count, "blockers": sorted(set(blockers)),
         "physical_recovery_human_attestation_verified": False,

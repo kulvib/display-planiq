@@ -277,7 +277,7 @@ def require_physical_target(session, client_id, policy):
 
 def record_physical_acceptance(session, *, client_id, tester_id, reviewer_id, expected_revision,
                                expected_release_id, expected_bundle_sha256, pilot_reference,
-                               recovery_reference, now):
+                               recovery_reference, now, approval_mode="independent"):
     """Reviewed human attestation, not an automated physical/recovery proof."""
     from uuid import uuid4
     from .models import User
@@ -296,7 +296,8 @@ def record_physical_acceptance(session, *, client_id, tester_id, reviewer_id, ex
     evidence = physical_evidence_payload(client_id=client_id, release_id=expected_release_id,
         bundle_sha256=expected_bundle_sha256, tested_by_user_id=tester_id,
         reviewer_user_id=reviewer_id, observed_version=policy.target["target_version"],
-        pilot_reference=pilot_reference, recovery_reference=recovery_reference)
+        pilot_reference=pilot_reference, recovery_reference=recovery_reference,
+        approval_mode=approval_mode)
     require_store(policy)
     lock_system_client(session, client_id)
     require_control_binding(session, policy, lock=True)
