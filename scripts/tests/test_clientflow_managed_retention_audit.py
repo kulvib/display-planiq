@@ -96,3 +96,33 @@ def test_mixed_120_client_fleet_never_grants_execution():
     database["clients"][120]["release_id"] = None
     report = audit.build_report(registry, database, snapshots, {}, security)
     assert "client_without_verified_path:120" in report["plan"]["blockers"]
+
+def test_retention_contract_is_not_a_permanent_dependency(monkeypatch):
+    registry = audit.load_registry()
+    stable = registry["active"]["source_release_id"]
+    control = SimpleNamespace(stable_release_id=stable, revision=registry["active"]["revision"])
+    monkeypatch.setattr(audit, "review_stable_control", lambda *a: control)
+    monkeypatch.setattr(audit.managed, "require_quiescent_release_authority", lambda *a, **k: None)
+    monkeypatch.setattr(audit, "load_catalog", lambda: {"releases": [{"release_id": stable}]})
+    session = SimpleNamespace(exec=lambda q: SimpleNamespace(all=lambda: []))
+    result = audit.collect_database(session, registry, now=datetime.now(timezone.utc))
+    assert result["required_artifacts"] == [stable]
+    assert set(result["retained_contract"]) == set(registry["retained_release_ids"])
+    assert result["stable_release_id"] == stable
+    assert result["control_revision"] == registry["active"]["revision"]
+
+
+def test_audit_recognizes_closed_promoted_control_without_granting_orders(monkeypatch):
+    registry = audit.load_registry()
+    registry["active"]["enabled"] = False
+    target = registry["active"]["target_release_id"]
+    control = SimpleNamespace(stable_release_id=target, revision=registry["active"]["revision"] + 1)
+    session = SimpleNamespace(exec=lambda q: SimpleNamespace(one_or_none=lambda: control))
+    calls = []
+    monkeypatch.setattr(audit, "load_catalog", lambda: {"test": "catalog"})
+    monkeypatch.setattr(audit.managed, "require_managed_binding", lambda catalog, row: calls.append(row))
+    assert audit.review_stable_control(session, registry) is control
+    assert calls == [control]
+    registry["active"]["enabled"] = True
+    with pytest.raises(audit.managed.ManagedRolloutDenied):
+        audit.review_stable_control(session, registry)

@@ -31,6 +31,7 @@ from service1.clientflow_release_security_policy import (  # noqa: E402
 from service1.clientflow_releases import load_catalog  # noqa: E402
 from service1.clientflow_retention_planning import plan_retention  # noqa: E402
 from service1.clientflow_update_models import ClientFlowDeployment  # noqa: E402
+from service1.clientflow_release_admin_models import ClientFlowReleaseControl  # noqa: E402
 from service1.models import Client, EnrollmentToken  # noqa: E402
 
 MAX_CLIENTS = 10000
@@ -105,12 +106,38 @@ def installed_observation(session, client, registry, *, now):
             "online": presence.is_online}
 
 
+def review_stable_control(session, registry):
+    """Observe either exact current source or already promoted closed target.
+
+    Never weaken the production order gate: require_control_binding is still
+    source-only. The target binding is valid for an inventory audit only.
+    """
+    control = session.exec(select(ClientFlowReleaseControl).where(
+        ClientFlowReleaseControl.id == 1)).one_or_none()
+    managed.require(control is not None, "Releasekontrol mangler")
+    active = registry["active"]
+    if control.stable_release_id == active["source_release_id"]:
+        return managed.require_control_binding(session, managed.current_policy())
+    managed.require(active["enabled"] is False
+                    and control.stable_release_id == active["target_release_id"],
+                    "Ukendt eller åben standardbinding")
+    managed.require_managed_binding(load_catalog(), control)
+    return control
+
+
 def collect_database(session, registry, *, now):
     blockers = []
-    required = set(registry["retained_release_ids"])
+    # Retention is the current store contract, not an irreversible dependency.
+    # An outstanding authorization blocks the whole review below; do not infer
+    # a free slot merely from this smaller set of direct catalog/control pins.
+    required = set()
+    stable = None
+    revision = None
     try:
-        control = managed.require_control_binding(session, managed.current_policy())
-        required.add(control.stable_release_id)
+        control = review_stable_control(session, registry)
+        stable = control.stable_release_id
+        revision = control.revision
+        required.add(stable)
     except EVIDENCE_DENIED:
         blockers.append("release_control_unverified")
     try:
@@ -127,6 +154,8 @@ def collect_database(session, registry, *, now):
     observations = {client.id: installed_observation(session, client, registry, now=now)
                     for client in clients}
     return {"clients": observations, "required_artifacts": sorted(required),
+            "retained_contract": sorted(registry["retained_release_ids"]),
+            "stable_release_id": stable, "control_revision": revision,
             "blockers": blockers, "database_snapshot_complete": True}
 
 

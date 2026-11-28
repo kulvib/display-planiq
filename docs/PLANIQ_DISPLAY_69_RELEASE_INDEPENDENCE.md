@@ -462,3 +462,33 @@ PostgreSQL container and compares the captured policy and durable marker.
 No real release, production backup, physical recovery or transfer proof
 is fabricated by CI. The browser backup still requires a real Render
 acceptance, including capacity and same-origin download behavior.
+
+## 69B: actual backup acceptance and rotation prerequisites
+
+Operator reported 17/17 acceptance on 28 November: administration 4/4,
+browser backup 7/7, Viborg1 6/6. Main 8abab51adc044a9a91a00840aead72bdcb0a8568
+is deployed on backend and frontend. Actual backup metadata observes the
+closed catalog/control at stable 1251 revision 3 with all three retained
+packages and a database-policy snapshot binding. Viborg1 remains 1252.
+This is not a recorded independent physical failure-recovery acceptance
+or an independently restored actual database. The operator's complete
+ZIP stays local/Dropbox; never commit a dump or actual backup manifest.
+
+Separate the current retained contract from direct active catalog/control
+dependencies in the audit. Outstanding authorization still blocks the
+whole review. The inventory path recognizes a fully bound closed promoted
+target without weakening source-only production order authority. The new
+read-only rotation readiness report also distinguishes installed target,
+current stable control, policy closure, actual free disk capacity, unknown
+client inventory and outstanding independent execution evidence. It
+holds a shared store flock during observation, not an exclusive runtime
+maintenance gate. It never authorizes rotation, deletion or promotion.
+No new registry entry or policy switch. No live invocation or merge here.
+
+Additive publication removes a verified redundant staging hardlink after
+the active copy is fsynced and verified. Resume removes only a partial
+alias of the same verified ready inode; an unexpected independent partial
+is a hard stop. Interrupted publication after the active link but before
+ready cleanup still requires explicit reconciliation; no automatic removal
+of arbitrary staged files. Actual successor rotation and GitHub deletion
+remain separate reviewed execution work.
