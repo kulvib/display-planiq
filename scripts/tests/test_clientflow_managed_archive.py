@@ -1,0 +1,99 @@
+from copy import deepcopy
+from pathlib import Path
+
+import pytest
+
+from scripts import verify_clientflow_managed_archive as audit
+
+
+def fixture():
+    registry = audit.load_registry()
+    row = registry["releases"][-1]
+    snap, approval = row["snapshot"], row["approval"]
+    tag = approval["github_release_tag"]
+    prefix = f"repos/{audit.REPOSITORY}"
+    endpoints = {
+        f"{prefix}/releases/tags/{tag}": {
+            "id": 100, "tag_name": tag, "prerelease": True, "draft": False,
+            "target_commitish": snap["source_commit"],
+            "assets": [{"id": 101, "name": f"clientflow-approved-{snap['target_version']}-{snap['target_release_sequence']}.tar",
+                        "state": "uploaded", "size": snap["bundle_size"],
+                        "digest": "sha256:" + snap["bundle_sha256"]}]},
+        f"{prefix}/git/ref/tags/{tag}": {
+            "ref": f"refs/tags/{tag}",
+            "object": {"type": "commit", "sha": snap["source_commit"]}},
+        f"{prefix}/actions/runs/{approval['approval_run_id']}": {
+            "id": approval["approval_run_id"], "head_sha": snap["source_commit"],
+            "path": ".github/workflows/release-approve.yml", "event": "workflow_dispatch",
+            "status": "completed", "conclusion": "success",
+            "head_repository": {"full_name": audit.REPOSITORY}},
+        f"{prefix}/releases?per_page=100&page=1": [
+            {"tag_name": tag}, {"tag_name": "clientflow-1.3.47-1248-approved-transport"},
+            {"tag_name": "runtime-inputs-1251-transport"}],
+    }
+    return registry, row, endpoints
+
+
+def test_metadata_requires_actual_tag_and_approval():
+    _, row, endpoints = fixture()
+    assert audit.metadata(row, endpoints.__getitem__)["asset_id"] == 101
+    for key, field, value in [
+        ("releases/tags/", "target_commitish", "main"),
+        ("git/ref/tags/", "object", {"type": "commit", "sha": "0"*40}),
+        ("actions/runs/", "conclusion", "failure"),
+        ("actions/runs/", "head_repository", {"full_name": "other/repo"}),
+    ]:
+        changed = deepcopy(endpoints)
+        endpoint = next(k for k in changed if key in k)
+        changed[endpoint][field] = value
+        with pytest.raises(ValueError):
+            audit.metadata(row, changed.__getitem__)
+
+
+def test_verified_download_matches_all_locked_fields(monkeypatch):
+    _, row, _ = fixture()
+    snap, approval = row["snapshot"], row["approval"]
+    manifest = dict(release_id=snap["target_release_id"], version=snap["target_version"],
+        release_sequence=snap["target_release_sequence"],
+        source={"commit": snap["source_commit"], "dirty": False},
+        release_approval={"reference": snap["release_approval_reference"],
+                          "candidate_sha256": snap["release_candidate_sha256"]},
+        fresh_installer={"sha256": approval["installer_sha256"]})
+    monkeypatch.setattr(audit, "verify_bundle_structure",
+                        lambda *a, **k: (manifest, snap["bundle_size"], snap["bundle_sha256"]))
+    audit.verify_download(Path("unused"), row)
+    manifest["fresh_installer"]["sha256"] = "0"*64
+    with pytest.raises(audit.ArchiveDenied):
+        audit.verify_download(Path("unused"), row)
+
+
+def test_archive_rechecks_identity_and_cleans_stage(tmp_path, monkeypatch):
+    _, row, endpoints = fixture()
+    monkeypatch.setattr(audit, "verify_download", lambda *a: None)
+    def fetch(asset, path, size):
+        assert asset == 101
+        path.write_bytes(b"synthetic")
+    result = audit.verify_one(row, tmp_path, get=endpoints.__getitem__, fetch=fetch)
+    assert result["downloaded_bytes_verified"]
+    assert not list(tmp_path.iterdir())
+    def change(asset, path, size):
+        fetch(asset, path, size)
+        endpoint = next(k for k in endpoints if "/releases/tags/" in k)
+        endpoints[endpoint]["assets"][0]["id"] = 102
+    with pytest.raises(audit.ArchiveDenied):
+        audit.verify_one(row, tmp_path, get=endpoints.__getitem__, fetch=change)
+    assert not list(tmp_path.iterdir())
+
+
+def test_legacy_inventory_is_not_deletion_authority(monkeypatch):
+    registry, row, endpoints = fixture()
+    monkeypatch.setattr(audit, "verify_download", lambda *a: None)
+    def fetch(asset, path, size):
+        path.write_bytes(b"synthetic")
+    result = audit.audit(registry, release_ids=[row["snapshot"]["target_release_id"]],
+                         get=endpoints.__getitem__, fetch=fetch)
+    assert result["unclassified_approved_archive_tags"] == ["clientflow-1.3.47-1248-approved-transport"]
+    assert not any(result[k] for k in ("deletion_authorized", "publication_authorized",
+                                       "promotion_authorized", "deployment_authorized"))
+    with pytest.raises(audit.ArchiveDenied):
+        audit.audit(registry, release_ids=["unknown"], get=endpoints.__getitem__, fetch=fetch)

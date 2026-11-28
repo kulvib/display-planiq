@@ -80,3 +80,21 @@ def test_exact_verified_bytes_and_available_destination_are_required():
     result = plan_retention(registry, **options)
     assert "unverified_destination_artifact" in result["blockers"]
     assert not result["archive_removal_candidates"]
+
+def test_publication_plan_blocks_removal_until_both_destinations_verified():
+    registry, old, source, stable, target = fixture()
+    options = args(registry, {3: stable})
+    options["verified_archive"] = {rid: snap for rid, snap in options["verified_archive"].items()
+                                    if rid != stable}
+    options["verified_render"] = {rid: snap for rid, snap in options["verified_render"].items()
+                                   if rid != target}
+    result = plan_retention(registry, **options)
+    assert result["archive_copy_required"] == [stable]
+    assert result["render_copy_required"] == [target]
+    assert result["publication_plan"][0]["source"] == "verified_archive"
+    assert result["publication_plan"][1]["source"] == "verified_render"
+    assert not result["publication_authorized"]
+    assert not result["render_removal_candidates"]
+    assert not result["archive_removal_candidates"]
+    assert "archive_copy_pending" in result["blockers"]
+    assert "render_copy_pending" in result["blockers"]

@@ -263,3 +263,22 @@ lists remain empty and all operation authority flags remain false. A PASS
 marker means the observation completed, not that pruning or promotion is safe.
 The script is not a live endpoint or an executor. Publication/cleanup execution,
 independent archive proof, and real recovery/restore acceptance remain open.
+
+## Independent GitHub archive observation and publication planning
+
+The read-only managed archive workflow downloads each registered retained TAR
+from its exact GitHub asset ID, checks the actual tag commit and canonical
+successful approval run, verifies all bytes and inner manifest/payload/installer
+against the reviewed registry, and rechecks remote identity after download.
+Temporary files are removed. A bounded paginated listing reports unclassified
+legacy approved archives, without granting removal authority. Runtime-input
+transport artifacts are a separate inventory. A successful workflow is a
+point-in-time independent archive observation, not a database restore or
+durable execution token. All mutation permissions remain absent.
+
+The planner now exposes explicit verified-copy requirements for both stores
+and refuses to report removal candidates until the required copies exist at
+their respective destinations. A historical registry edge and a proposed copy
+do not authorize publication or rollout. The existing strict three-release
+publisher remains unchanged; a safe locked rotation executor, independent
+database restore and live dependency reconciliation remain to be implemented.

@@ -114,6 +114,29 @@ def plan_retention(document, *, installed, verified_render, verified_archive,
     if not keep_archive <= available:
         blockers.append("archive_retention_requires_verified_copy")
 
+    # The existence of bytes in one store is not proof of the required
+    # destination copy. Do not propose removing anything until every retained
+    # destination is actually verified. Keep publication separate from pruning.
+    render_copy = keep_render - render
+    archive_copy = keep_archive - archive
+    if render_copy:
+        blockers.append("render_copy_pending")
+    if archive_copy:
+        blockers.append("archive_copy_pending")
+    publication = []
+    for rid in sorted(render_copy, key=sequence):
+        publication.append({
+            "release_id": rid, "source": "verified_archive" if rid in archive else None,
+            "destination": "render", "snapshot": rows[rid]["snapshot"],
+            "execution_authorized": False,
+        })
+    for rid in sorted(archive_copy, key=sequence):
+        publication.append({
+            "release_id": rid, "source": "verified_render" if rid in render else None,
+            "destination": "archive", "snapshot": rows[rid]["snapshot"],
+            "execution_authorized": False,
+        })
+
     return {
         "mode": "read_only_planning",
         "target_release_id": target,
@@ -121,7 +144,10 @@ def plan_retention(document, *, installed, verified_render, verified_archive,
         "proposed_archive_ids": sorted(keep_archive, key=sequence),
         "render_removal_candidates": sorted(render - keep_render, key=sequence) if not blockers else [],
         "archive_removal_candidates": sorted(archive - keep_archive, key=sequence) if not blockers else [],
-        "archive_copy_required": sorted(keep_archive - archive, key=sequence),
+        "archive_copy_required": sorted(archive_copy, key=sequence),
+        "render_copy_required": sorted(render_copy, key=sequence),
+        "publication_plan": publication,
+        "publication_authorized": False,
         "client_paths": routes,
         "blockers": blockers,
         "deletion_authorized": False,
