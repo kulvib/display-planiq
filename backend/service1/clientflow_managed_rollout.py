@@ -513,6 +513,10 @@ def registered_runtime_record(client, version, *, expected=None):
 def require_target_evidence(session, client, policy):
     from .native_rdp_admission import matches_completed_update
     latest = latest_order(session, client.id)
+    if latest is not None and latest.state == "rolled_back":
+        from .clientflow_qualification_evidence import require_restored_target_tail
+        require_restored_target_tail(session, client, latest, policy)
+        return
     require(matches_completed_update(latest, client_id=client.id, artifact=dict(policy.target)),
             "Målrelease mangler verificeret deployment")
     historical = historical_order_policy(session, latest)

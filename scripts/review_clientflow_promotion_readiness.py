@@ -17,7 +17,6 @@ from sqlalchemy import text
 from sqlmodel import Session, select
 from service1 import clientflow_managed_rollout as managed
 from service1.clientflow_release_admin_models import ClientFlowPhysicalAcceptance
-from service1.clientflow_update_models import ClientFlowDeployment
 from service1.models import User
 from scripts.audit_clientflow_managed_retention import collect_database
 from scripts.publish_clientflow_release import _open_secure_directory
@@ -25,7 +24,7 @@ from scripts.reconcile_clientflow_1251_store import STORE
 
 
 def summarize(policy, database, *, target_verified, store_verified,
-              active_superadmins, verified_rollbacks, acceptance_count):
+              active_superadmins, verified_rollbacks, acceptance_count, qualified_restorations=0):
     blockers = list(database["blockers"])
     if policy.enabled:
         blockers.append("current_order_policy_open")
@@ -39,7 +38,7 @@ def summarize(policy, database, *, target_verified, store_verified,
         blockers.append("active_superadministrator_unavailable")
     if any(row["release_id"] is None for row in database["clients"].values()):
         blockers.append("unclassified_client_dependencies")
-    if not verified_rollbacks:
+    if not verified_rollbacks and not qualified_restorations:
         blockers.append("signed_target_rollback_not_observed")
     if acceptance_count != 1:
         blockers.append("unique_physical_acceptance_not_observed")
@@ -50,6 +49,7 @@ def summarize(policy, database, *, target_verified, store_verified,
         "self_approval_available": active_superadmins >= 1,
         "independent_review_available": active_superadmins >= 2,
         "verified_signed_rollback_count": verified_rollbacks,
+        "verified_qualification_restore_count": qualified_restorations,
         "physical_acceptance_count": acceptance_count, "blockers": sorted(set(blockers)),
         "physical_recovery_human_attestation_verified": False,
         "promotion_authorized": False, "rotation_authorized": False, "deletion_authorized": False}
@@ -74,27 +74,16 @@ def observe(session, client_id, *, store_verified):
     except (ValueError, RuntimeError, OSError):
         pass
     admin_count = active_superadmin_count(session)
-    rows = session.exec(select(ClientFlowDeployment).where(
-        ClientFlowDeployment.client_id == client_id,
-        ClientFlowDeployment.target_release_id == policy.target["target_release_id"],
-        ClientFlowDeployment.state == "rolled_back").limit(101)).all()
-    if len(rows) > 100:
-        raise RuntimeError("Recovery inventory exceeds bound")
-    verified = 0
-    for row in rows:
-        try:
-            historical = managed.historical_order_policy(session, row)
-            managed.require(historical.source == policy.source and historical.target == policy.target,
-                            "Recovery does not bind exact transition")
-            managed.require_restored_source(session, row, policy)
-        except (ValueError, RuntimeError, OSError):
-            continue
-        verified += 1
+    from service1.clientflow_qualification_evidence import observed_recoveries
+    proofs = observed_recoveries(session, client_id, policy)
+    verified = sum(p["kind"] == "incoming_failed_update" for p in proofs)
+    qualified = sum(p["kind"] == "outgoing_qualification_restore" for p in proofs)
     acceptances = session.exec(select(ClientFlowPhysicalAcceptance.id).where(
         ClientFlowPhysicalAcceptance.release_id == policy.target["target_release_id"],
         ClientFlowPhysicalAcceptance.bundle_sha256 == policy.target["bundle_sha256"]).limit(2)).all()
     return summarize(policy, database, target_verified=target_verified, store_verified=store_verified,
-        active_superadmins=admin_count, verified_rollbacks=verified, acceptance_count=len(acceptances))
+        active_superadmins=admin_count, verified_rollbacks=verified, acceptance_count=len(acceptances),
+        qualified_restorations=qualified)
 
 
 def main():
