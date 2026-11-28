@@ -73,42 +73,98 @@ artifact validation at publication/download/activation remains unchanged.
 No historical direct edge has been added to the live registry; no new
 compatibility certification is implied by synthetic tests.
 
-## Proposed subsequent client lifecycle: suspend and selective retire
+## Phase 71 proposed client lifecycle: suspend, resume and selective retire
 
-Keep reversible subscription suspension separate from irreversible retirement
-and backend record purge. Existing local wipe.py and lifecycle.py are
-building blocks, not a remote retirement protocol: permanent backend deletion
-can remove credentials and deployment evidence before a remote client
-acknowledges local cleanup. Do not expose the current local wipe as a remote
-shell command or call it from an unpaid-invoice trigger.
+Operator decision: suspension disables customer use and kiosk content, NOT
+PlanIQ superadministrator management. Keep subscription entitlement distinct
+from enrolled device identity, connectivity, authorization and release safety.
+This replaces the earlier proposal to fence ordinary administrative domains
+at suspension. No runtime, schema, client package or destructive command is
+changed by this documentation.
 
-Recommended future design (requires review of hardware ownership, customer
-contract, and privacy retention):
-- Suspend ordinary access first; retain the client identity and audit record.
-- Explicit irreversible retire request, superadmin step-up, exact client and
-  organization confirmation, reason, second-person approval for high-impact
-  requests, immutable idempotency ID, bounded validity and cancellation before
-  claim. No arbitrary commands, paths or bulk action by default.
-- Durable restricted retirement channel with an identity-bound authenticated
-  command; fence all ordinary sessions and new commands, without disabling
-  the only channel capable of completing retirement. Offline stays pending,
-  not verified. Retry/reconnect without executing a stale request against a
-  re-enrolled client.
-- Local least-privilege cleanup worker verifies its own enrollment generation
-  and owned resources, preserves OS and unrelated customer accounts/data,
-  removes only ClientFlow-owned credentials, cached content/browser profile,
+### Reversible suspension
+
+- Model desired and observed entitlement separately, with monotonic revision,
+  immutable client/organization and enrollment generation, authenticated
+  acknowledgements, retry/reconciliation and audit. Connectivity is orthogonal:
+  an offline client is not a suspended client, and a pending suspension is
+  not a confirmed local suspension.
+- Suspended denies customer/organization access and customer content delivery,
+  including existing customer sessions and cached/alternate content routes.
+  Keep enrolled device identity, status, system and management credentials,
+  update authority and superadministrator access to all existing management
+  functions (RD, Livestream, Terminal/files, diagnostics, configuration, power,
+  ClientFlow/Ubuntu/firmware updates). Existing security, step-up, compatibility
+  and recovery gates continue to apply. No automatic privilege elevation.
+  Access must remain contractually authorized and restricted to device
+  administration; do not extend access to unrelated customer data.
+- Stop the kiosk browser and prevent kiosk watchdogs, autostart, power schedules,
+  reconnect and reboot from starting customer content while suspended.
+  Preserve the managed graphical session and capture infrastructure needed
+  by RD/Livestream. Show only a neutral locked non-customer screen, not an
+  interactive desktop or cached content. Administrative maintenance is allowed
+  but must not bypass customer entitlement. Ensure kiosk does not reappear
+  merely because an administrator restarts the browser or device.
+- Persist authenticated suspension locally across restarts and loss of network.
+  Deny customer content centrally immediately. Offline suspension remains
+  pending until local acknowledgement; cannot guarantee immediate removal of
+  already cached content on a disconnected machine. An offline entitlement
+  lease may bound cached playback if explicitly designed and agreed, but
+  ordinary outages must not themselves silently trigger destructive action.
+  Lease duration and outage grace remain separate design decisions.
+- Resume only on a newer authorized revision, with fresh local acknowledgement
+  and normal runtime/security gates. Restore normal kiosk/calendar behavior
+  without reinstalling or rotating identity merely because of suspension.
+  Do not resume a claimed retirement or retired enrollment.
+
+### Irreversible retirement (separate from subscription and purge)
+
+Existing local wipe.py and lifecycle.py are building blocks, not a remote
+retirement protocol. Permanent backend deletion can remove credentials and
+deployment evidence before a remote client acknowledges cleanup. Do not expose
+the current local wipe as a remote shell command, or call it from an unpaid
+invoice, ordinary suspension or subscription cancellation automatically.
+
+- Final contractual offboarding: check ownership, continued authority to
+  administer, exact client/organization, enrollment generation and local
+  customer access. A superadmin explicitly requests selective retirement,
+  reauthenticates, supplies reason and confirms irreversible consequences.
+  Recommend independent approval for destructive/high-impact actions.
+  No arbitrary commands, paths or bulk action by default.
+- Durable idempotent retirement request, bounded validity and cancellation
+  only before claim. While awaiting claim, keep suspension and authorized
+  management access. At irreversible claim, fence concurrent ordinary sessions
+  and new commands (including admin operations that conflict with cleanup);
+  preserve only the restricted identity-bound retirement/receipt channel.
+  Block during active activation/recovery or other conflicting operations.
+  Offline remains pending; expired or superseded requests must not run.
+- Local least-privilege cleanup worker verifies the exact enrollment
+  generation, command authorization and owned resources, preserves OS,
+  networking, unrelated customer accounts/data and legitimate owner access.
+  Remove only ClientFlow-owned credentials, cached content/browser profile,
   managed runtime/state and proven owned service/autologin/sudoers definitions.
   Restore only settings ClientFlow changed, with ownership/conflict checks.
-  Never remove customer access or change networking indiscriminately.
-- Durable progress and authenticated completion receipt; separate final
-  credential revocation/tombstone. If final receipt is lost, status remains
-  unverified and requires local evidence; no claim that an offline/unreachable
-  host was wiped. No automatic re-enrollment with old credentials.
-- Local unlink is not forensic disk sanitization. If stronger erasure is
-  required, independently design encrypted managed-data storage and key
-  destruction or an owner-approved device disposal procedure.
-- Keep minimal necessary audit evidence per contractual/legal retention;
-  purge customer content and credentials separately, not before evidence is
-  captured. Add fault, replay, cross-tenant, offline and partial-cleanup tests
-  on disposable hardware. No production retirement operation is authorized
-  or implemented by this batch.
+  Verify customer access before removing any ClientFlow-created local admin
+  account that may be the only working administration path.
+- Durable progress and authenticated completion receipt, then final credential
+  revocation/tombstone. The protocol must accurately distinguish completed
+  managed-data cleanup from any final local removal that cannot be observed
+  remotely. Lost receipt or partial cleanup remains unverified; require
+  trusted local evidence rather than claim success. Never run old requests
+  against a new enrollment. Reuse requires fresh explicit enrollment.
+- Separate retirement from backend record purge. Keep minimal necessary audit
+  and status evidence per contractual/legal retention; purge customer content
+  and credentials separately, not before evidence is captured. Local unlink
+  is not forensic disk sanitization. Stronger erasure requires independently
+  designed encrypted managed-data storage/key destruction or an owner-approved
+  disposal procedure.
+- Acceptance: active/suspended/resumed, role/tenant isolation, admin RD and
+  Livestream while kiosk is stopped, reboot/reconnect/watchdog persistence,
+  updates while suspended, offline and stale-command handling, conflicting
+  actions, replay, partial cleanup and failed receipt on disposable hardware.
+  No production retirement operation is authorized or implemented by this batch.
+
+Future UI: client status and observed state in Control Room and client list;
+separate Suspend/Resume actions, and a clearly segregated irreversible
+retirement workflow. The customer-facing neutral screen, exact offline policy,
+retention durations and approval roles need explicit review before implementation.
