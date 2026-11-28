@@ -1201,7 +1201,8 @@ def test_forward_qualification_order_arm_rollback_and_acceptance(environment, mo
     from service1.clientflow_qualification_evidence import classify_recovery
 
     http, session = environment
-    registry = managed.load_registry()
+    from scripts.tests.qualification_registry_fixture import baseline_registry
+    registry = baseline_registry()
     primary = managed.current_policy()
     registry["active"]["enabled"] = False
     candidate = deepcopy(registry["releases"][-1])

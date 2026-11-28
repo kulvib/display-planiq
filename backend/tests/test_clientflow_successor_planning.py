@@ -10,7 +10,8 @@ from service1.clientflow_archive_retention_review import review_archive_retentio
 
 
 def fixture():
-    current = load_registry()
+    from scripts.tests.qualification_registry_fixture import baseline_registry
+    current = baseline_registry()
     current["active"]["enabled"] = False
     stable = current["active"]["target_release_id"]
     source = release_record(current, stable)

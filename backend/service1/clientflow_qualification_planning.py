@@ -38,6 +38,7 @@ def propose_qualification(current, *, control, candidate, client_id,
     validate_registry(current)
     active = current["active"]
     require(active["enabled"] is False, "Close ordinary rollout first")
+    require(not qualification_pending(current), "Existing qualification must be reconciled first")
     require(len(current["retained_release_ids"]) == 3, "Exact three-package baseline required")
     source = release_record(current, active["target_release_id"])["snapshot"]
     stable = release_record(current, active["source_release_id"])["snapshot"]
