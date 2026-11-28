@@ -6,6 +6,15 @@ export const MAX_ORDER_CLIENTS = 25;
 export const CLOSED_STANDARD_ID = "clientflow-1.4.1-seq-1251";
 export const CLOSED_STANDARD_VERSION = "1.4.1";
 
+function sourceVersions(policy) {
+  const versions = policy.source_versions ?? [policy.source_version];
+  if (!Array.isArray(versions) || !versions.length || versions.length > 3 ||
+      new Set(versions).size !== versions.length || !versions.includes(policy.source_version) ||
+      versions.some(v => !/^\d+\.\d+\.\d+$/.test(v || "") || v === policy.target_version))
+    throw new Error("Ugyldige kompatible kildeversioner");
+  return versions;
+}
+
 export function validateStandardBaselineResponse(data) {
   const successor = data?.stable_release_id === CLOSED_STANDARD_ID;
   const expectedId = successor ? CLOSED_STANDARD_ID : BASELINE_ID;
@@ -36,6 +45,7 @@ export function validateStandardBaselineResponse(data) {
       !Number.isSafeInteger(p.max_concurrent) || p.max_concurrent < 1 || p.max_concurrent > p.max_clients)) {
     throw new Error("Ugyldig managed releasepolitik");
   }
+  if (p != null) sourceVersions(p);
   validateActiveDeployments(data.active_deployments, data.active_deployments_complete);
   validateDeploymentHistory(data.recent_deployments);
   const ids = new Set();
@@ -56,7 +66,7 @@ export function eligibleOrderClients(status, managed = false) {
     if (policy?.review_available !== true || status?.client_inventory_complete !== true ||
         status?.active_deployments_complete !== true) return [];
     const active = new Set(status.active_deployments.map(row=>row.client_id));
-    return status.available_clients.filter(row=>row.reported_version === policy.source_version && !active.has(row.id));
+    return status.available_clients.filter(row=>sourceVersions(policy).includes(row.reported_version) && !active.has(row.id));
   }
   if (status?.standard_order_review_available !== true || status?.client_inventory_complete !== true ||
       status?.active_deployments_complete !== true) return [];
@@ -84,7 +94,8 @@ export function validateManagedPreview(data, clientId, installedVersion) {
 export function validateOrderAvailability(data, policy = null) {
   if (policy) {
     if (data?.available !== true || data.target_release_id !== policy.target_release_id ||
-        data.target_version !== policy.target_version || data.source_version !== policy.source_version ||
+        data.target_version !== policy.target_version || !sourceVersions(data).includes(policy.source_version) ||
+        (policy.source_versions != null && JSON.stringify([...sourceVersions(data)].sort()) !== JSON.stringify([...sourceVersions(policy)].sort())) ||
         data.revision !== policy.revision || data.max_clients !== policy.max_clients ||
         data.max_concurrent !== policy.max_concurrent || data.rollback_available !== false ||
         !/^[a-f0-9]{64}$/.test(data.bundle_sha256 || "")) throw new Error("Releaseautorisation er ændret eller lukket");

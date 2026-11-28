@@ -288,8 +288,8 @@ def authorize_activation(
     if existing is not None:
         return deployment
     try:
-        from .clientflow_managed_rollout import require_access, require_credential
-        if is_candidate_order(deployment):
+        from .clientflow_managed_rollout import require_access, require_credential, is_managed
+        if is_managed(deployment):
             require_access(session, deployment)
             require_credential(session, deployment, credential_id)
         require_centrally_eligible_release(
@@ -353,11 +353,20 @@ def report_updater_event(
     """Apply one authenticated updater observation through backend-owned transitions."""
     deployment = deployment_for_update(session, deployment_id)
     data = dict(payload or {})
+    from . import clientflow_managed_rollout as managed
     candidate = is_candidate_order(deployment)
-    if candidate:
+    managed_order = managed.is_managed(deployment)
+    if managed_order or candidate:
         try:
-            require_candidate_observation(deployment, event_type, data)
-        except Candidate1252Denied as exc:
+            # Preserve the closed 1252 observation-only contract for legacy
+            # synthetic rows. All real managed orders require durable evidence.
+            if managed_order and (deployment.requested_by_user_id is not None or not candidate):
+                managed.require_slot(session, deployment)
+                managed.require_credential(session, deployment, credential_id)
+                managed.require_observation(session, deployment, event_type, data)
+            else:
+                require_candidate_observation(deployment, event_type, data)
+        except (ValueError, RuntimeError) as exc:
             raise ClientFlowDeploymentConflict(str(exc)) from exc
     existing = _idempotent_event(
         session,
@@ -367,7 +376,7 @@ def report_updater_event(
         event_type=event_type,
     )
     if existing is not None:
-        if candidate and existing.payload != data:
+        if (candidate or managed_order) and existing.payload != data:
             raise ClientFlowDeploymentConflict("1252 event replay matcher ikke original payload")
         return deployment, existing, True
 
@@ -400,7 +409,7 @@ def report_updater_event(
             raise ClientFlowDeploymentConflict(
                 f"Event {event_type!r} er ikke gyldig fra state {deployment.state!r}"
             )
-        if candidate and event_type == "rolled_back":
+        if (candidate or managed_order) and event_type == "rolled_back":
             # The authenticated terminal report must complete the original
             # rollback-start observation, not invent a different restored ID
             # or silently cross to a re-provisioned updater credential.

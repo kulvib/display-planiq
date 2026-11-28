@@ -101,3 +101,45 @@ def test_registry_cross_checks_bootstrap_and_preserves_history():
     proposed["releases"][0]["snapshot"]["bundle_sha256"] = "b"*64
     with pytest.raises(RegistryDenied):
         validate_successor_registry(registry, proposed)
+
+
+def test_historical_order_policy_is_independent_of_active_revision(monkeypatch):
+    from copy import deepcopy
+    from service1.clientflow_managed_release_registry import load_registry
+    policy = managed.current_policy()
+    registry = load_registry()
+    new = deepcopy(registry["releases"][-1])
+    rid = "clientflow-1.4.3-seq-1253"
+    new["snapshot"].update(target_release_id=rid, target_version="1.4.3",
+        target_release_sequence=1253, bundle_sha256="a"*64)
+    new["release"].update(release_id=rid, revision=rid, version="1.4.3",
+        release_sequence=1253, min_current_version="1.4.1", max_current_version="1.4.2")
+    registry["releases"].append(new)
+    for predecessor in (policy.source["target_release_id"], policy.target["target_release_id"]):
+        registry["transitions"].append(dict(source_release_id=predecessor,
+            target_release_id=rid, revision=4))
+    registry["active"] = dict(source_release_id=policy.target["target_release_id"],
+        target_release_id=rid, revision=4, enabled=False)
+    registry["retained_release_ids"] = [policy.source["target_release_id"], policy.target["target_release_id"], rid]
+    monkeypatch.setattr(managed, "load_registry", lambda: registry)
+    current = managed.current_policy()
+    assert managed.source_versions(current) == ["1.4.1", "1.4.2"]
+    assert managed.policy_for_source("1.4.1", current).source == policy.source
+    assert len(managed.select_targets(current, [target(3), target(4, "1.4.2")])) == 2
+    row = SimpleNamespace(**policy.target, id="historical", requested_by_user_id=1, allow_downgrade=False)
+    event = SimpleNamespace(credential_id=None, payload=managed.authorization_payload(policy))
+    events = [event]
+    session = SimpleNamespace(exec=lambda query: SimpleNamespace(all=lambda:events))
+    assert managed.is_managed(row)
+    historical = managed.historical_order_policy(session, row)
+    assert historical.source == policy.source and historical.revision == policy.revision
+    managed.require_observation(session, row, "succeeded", {
+        "observed_release_id":policy.target["target_release_id"],
+        "observed_release_sequence":policy.target["target_release_sequence"],
+        "observed_previous_release_id":policy.source["target_release_id"]})
+    with pytest.raises(managed.ManagedRolloutDenied):
+        managed.require_observation(session, row, "rolled_back", {
+            "failed_release_id":policy.target["target_release_id"], "restored_release_id":rid})
+    with pytest.raises(ClientFlowDeploymentConflict):
+        create_authorized_deployment(None, client_id=7, requested_by_user_id=1,
+            **policy.target, allow_downgrade=False, reason="historical bypass")

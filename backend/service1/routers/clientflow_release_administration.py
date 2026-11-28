@@ -443,6 +443,7 @@ def _closed_1251_status(session: Session, catalog: dict) -> dict:
             "target_release_id": policy.target["target_release_id"],
             "target_version": policy.target["target_version"],
             "source_version": policy.source["target_version"],
+            "source_versions": managed.source_versions(policy),
             "revision": policy.revision, "max_clients": managed.MAX_ORDER_CLIENTS,
             "max_concurrent": managed.MAX_CONCURRENT_DEPLOYMENTS},
         "phase": "standard_baseline",

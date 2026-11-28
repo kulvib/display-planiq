@@ -63,6 +63,54 @@ def current_policy() -> ReleasePolicy:
                          active["revision"], active["enabled"])
 
 
+def active_policies(primary=None):
+    primary = primary or current_policy()
+    registry = load_registry()
+    retained = set(registry["retained_release_ids"])
+    result = [primary]
+    for edge in registry["transitions"]:
+        if (edge["target_release_id"] != primary.target["target_release_id"]
+                or edge["revision"] != primary.revision
+                or edge["source_release_id"] == primary.source["target_release_id"]
+                or edge["source_release_id"] not in retained):
+            continue
+        source, target = transition_record(registry, source=edge["source_release_id"],
+            target=edge["target_release_id"], revision=edge["revision"])
+        require(target["snapshot"] == primary.target, "Aktiv releasebinding er tvetydig")
+        result.append(ReleasePolicy(source["snapshot"], target["snapshot"],
+            target["release"], primary.revision, primary.enabled))
+    return result
+
+
+def source_versions(primary=None):
+    return sorted(p.source["target_version"] for p in active_policies(primary))
+
+
+def policy_for_source(version, primary=None):
+    policies = [p for p in active_policies(primary) if p.source["target_version"] == version]
+    require(len(policies) == 1, "Klienten har ikke en kompatibel kildeversion")
+    return policies[0]
+
+
+def policy_for_client(session, client_id, primary=None):
+    client = session.get(Client, client_id)
+    require(client is not None, "Klient findes ikke")
+    session.refresh(client)
+    return policy_for_source(load_client_presence(session, client).status.agent_version, primary)
+
+
+def registered_managed_target(release_id, version, sequence):
+    registry = load_registry()
+    targets = {edge["target_release_id"] for edge in registry["transitions"]}
+    for row in registry["releases"]:
+        snapshot = row["snapshot"]
+        if snapshot["target_release_id"] in targets and (
+                release_id == snapshot["target_release_id"] or version == snapshot["target_version"]
+                or sequence == snapshot["target_release_sequence"]):
+            return True
+    return False
+
+
 def matches_target(policy, release_id, version, sequence):
     target = policy.target
     return (release_id == target["target_release_id"] or version == target["target_version"]
@@ -83,9 +131,11 @@ def require_control(session, policy, *, lock=False):
     require(control is not None, "Releasekontrol mangler")
     if lock:
         session.refresh(control)
-    require(control.revision == policy.revision
-            and control.stable_release_id == policy.source["target_release_id"]
-            and control.stable_bundle_sha256 == policy.source["bundle_sha256"],
+    primary = current_policy()
+    require(policy in active_policies(primary), "Releaseovergang er ikke aktiv")
+    require(control.revision == primary.revision
+            and control.stable_release_id == primary.source["target_release_id"]
+            and control.stable_bundle_sha256 == primary.source["bundle_sha256"],
             "Releasekontrol er ændret")
     require(require_closed_standard_control(load_catalog(), control.model_dump()) == "bound",
             "Eksakt standardbinding mangler")
@@ -123,8 +173,7 @@ def select_targets(policy, targets):
     for target in targets:
         require(type(target.client_id) is int and target.client_id > 0 and target.client_id not in ids,
                 "Ugyldigt eller dubleret klient-ID")
-        require(target.expected_source_version == policy.source["target_version"],
-                "Klienten har ikke en kompatibel kildeversion")
+        policy_for_source(target.expected_source_version, policy)
         ids.add(target.client_id)
     return sorted(targets, key=lambda target: target.client_id)
 
@@ -149,7 +198,9 @@ def _credential_event(session, deployment, event_type):
 
 def require_restored_source(session, deployment, policy):
     """Terminal failure is not by itself proof of a restored installation."""
-    require_order_evidence(session, deployment, policy)
+    historical = historical_order_policy(session, deployment)
+    require(historical.source == policy.source, "Recovery gendanner ikke forventet kilde")
+    policy = historical
     require(deployment.completed_at is not None, "Deployment er ikke afsluttet")
     if deployment.state in {"failed", "cancelled"}:
         # Backend state machine only allows these before activation.
@@ -178,6 +229,8 @@ def require_source_evidence(session, client, policy, *, exclude_deployment_id=No
             require(row.allow_downgrade is False and matches_completed_update(
                 row, client_id=client.id, artifact=dict(policy.source)),
                 "Kilderelease mangler verificeret deployment")
+            if is_managed(row):
+                require_success_evidence(session, row, historical_order_policy(session, row))
             return
         require_restored_source(session, row, policy)
     require(len(history) < 101, "Deploymenthistorik kræver sikker afklaring")
@@ -193,7 +246,12 @@ def require_target_evidence(session, client, policy):
     latest = latest_order(session, client.id)
     require(matches_completed_update(latest, client_id=client.id, artifact=dict(policy.target)),
             "Målrelease mangler verificeret deployment")
-    require_order_evidence(session, latest, policy)
+    historical = historical_order_policy(session, latest)
+    require(historical.target == policy.target, "Målrelease matcher ikke historisk bevis")
+    require_success_evidence(session, latest, historical)
+
+
+def require_success_evidence(session, latest, policy):
     require(latest.observed_previous_release_id == policy.source["target_release_id"],
             "Målrelease mangler eksakt forgænger")
     event = _credential_event(session, latest, "succeeded")
@@ -234,8 +292,8 @@ def authorization_payload(policy):
 
 def authorize_creation(session, *, snapshot, client_id, requested_by_user_id, allow_downgrade, authority):
     policy = current_policy()
-    managed = matches_target(policy, snapshot["target_release_id"], snapshot["target_version"],
-                             snapshot["target_release_sequence"])
+    managed = registered_managed_target(snapshot["target_release_id"], snapshot["target_version"],
+                                        snapshot["target_release_sequence"])
     if not managed:
         require(authority is None, "Managed autorisation matcher ikke releaseidentitet")
         return None
@@ -244,6 +302,7 @@ def authorize_creation(session, *, snapshot, client_id, requested_by_user_id, al
     require_snapshot(policy, snapshot)
     lock_system_client(session, client_id)
     require_control(session, policy, lock=True)
+    policy = policy_for_client(session, client_id, policy)
     require_client(session, client_id, policy)
     return authorization_payload(policy)
 
@@ -259,10 +318,41 @@ def require_order_evidence(session, deployment, policy):
             and events[0].payload == authorization_payload(policy), "Managed autorisationsbevis mangler")
 
 
+def historical_order_policy(session, deployment):
+    events = _events(session, deployment.id, "managed_forward_authorized")
+    require(len(events) == 1 and events[0].credential_id is None, "Historisk autorisationsbevis mangler")
+    payload = events[0].payload
+    require(isinstance(payload, dict) and isinstance(payload.get("source"), dict)
+            and isinstance(payload.get("target"), dict), "Ugyldigt historisk autorisationsbevis")
+    source, target = transition_record(load_registry(),
+        source=payload["source"].get("target_release_id"),
+        target=payload["target"].get("target_release_id"), revision=payload.get("policy_revision"))
+    policy = ReleasePolicy(source["snapshot"], target["snapshot"], target["release"],
+        payload["policy_revision"], False)
+    require_order_evidence(session, deployment, policy)
+    return policy
+
+
+def require_observation(session, deployment, event_type, payload):
+    policy = historical_order_policy(session, deployment)
+    if event_type == "succeeded":
+        require(payload.get("observed_release_id") == policy.target["target_release_id"]
+                and type(payload.get("observed_release_sequence")) is int
+                and payload["observed_release_sequence"] == policy.target["target_release_sequence"]
+                and payload.get("observed_previous_release_id") == policy.source["target_release_id"],
+                "Success matcher ikke autoriseret releasepar")
+    elif event_type in {"rollback_started", "rolled_back"}:
+        require(payload.get("failed_release_id") == policy.target["target_release_id"]
+                and payload.get("restored_release_id") == policy.source["target_release_id"],
+                "Recovery matcher ikke autoriseret releasepar")
+    elif event_type == "health_check_started":
+        require(payload.get("release_id") == policy.target["target_release_id"],
+                "Health-check matcher ikke autoriseret release")
+
+
 def is_managed(deployment, policy=None):
-    policy = policy or current_policy()
-    return matches_target(policy, deployment.target_release_id, deployment.target_version,
-                          deployment.target_release_sequence)
+    return registered_managed_target(deployment.target_release_id, deployment.target_version,
+                                     deployment.target_release_sequence)
 
 
 def _events(session, deployment_id, event_type):
@@ -322,6 +412,8 @@ def admit_queued_deployment(session, deployment, credential_id):
     session.refresh(deployment)
     if deployment.completed_at is not None:
         return False
+    historical = historical_order_policy(session, deployment)
+    policy = policy_for_source(historical.source["target_version"], policy)
     require_order_evidence(session, deployment, policy)
     require_credential(session, deployment, credential_id)
     if has_slot(session, deployment):
@@ -350,10 +442,11 @@ def admit_queued_deployment(session, deployment, credential_id):
 
 def require_access(session, deployment):
     policy = current_policy()
-    if not matches_target(policy, deployment.target_release_id, deployment.target_version,
-                          deployment.target_release_sequence):
+    if not is_managed(deployment, policy):
         return
     require_control(session, policy)
+    historical = historical_order_policy(session, deployment)
+    policy = policy_for_source(historical.source["target_version"], policy)
     require_order_evidence(session, deployment, policy)
     require_slot(session, deployment)
 

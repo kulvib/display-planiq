@@ -176,13 +176,13 @@ def _closed_standard_eligibility(session, *, client, catalog, control, latest, v
 
 @lru_cache(maxsize=3)
 def _verified_managed_artifact(path: Path, fingerprint: tuple, identity: tuple, *, source: bool) -> dict:
-    from .clientflow_managed_rollout import current_policy
-    policy = current_policy()
-    expected = policy.source if source else policy.target
-    if tuple(sorted(expected.items())) != identity:
-        raise ValueError("managed policy changed")
     from .clientflow_managed_release_registry import load_registry, release_record
-    release = release_record(load_registry(), expected["target_release_id"])["release"]
+    expected = dict(identity)
+    registry = load_registry()
+    record = release_record(registry, expected["target_release_id"])
+    if record["snapshot"] != expected or expected["target_release_id"] not in registry["retained_release_ids"]:
+        raise ValueError("managed release registration changed")
+    release = record["release"]
     artifact = {**deployment_release_snapshot(release),
                 "target_version": release["version"], "target_release_sequence": release["release_sequence"]}
     if artifact != dict(expected):
@@ -197,7 +197,8 @@ def _managed_eligibility(session, *, client, policy, version):
     managed.require_control(session, policy)
     managed.require(client.ubuntu_version in policy.release["ubuntu_compatibility"]["certified_versions"],
                     "Ikke certificeret platform")
-    if version == policy.source["target_version"]:
+    if version in managed.source_versions(policy):
+        policy = managed.policy_for_source(version, policy)
         managed.require_source_evidence(session, client, policy)
         expected = policy.source
         source = True
