@@ -128,3 +128,25 @@ def test_physical_evidence_payload_never_normalizes_invalid_input(changed):
     payload.update(changed)
     with pytest.raises(GovernanceDenied):
         physical_evidence_payload(**payload)
+
+def test_explicit_self_approval_is_only_accepted_by_opted_in_managed_policy():
+    payload = dict(client_id=3, release_id=RID, bundle_sha256=SHA,
+                   tested_by_user_id=1, reviewer_user_id=1, observed_version='1.3.45',
+                   pilot_reference='pilot-viborg1-20261118', recovery_reference='recovery-viborg1-20261118')
+    with pytest.raises(GovernanceDenied):
+        physical_evidence_payload(**payload)
+    evidence = physical_evidence_payload(**payload, approval_mode="self")
+    acceptance = dict(decision="accepted", release_id=RID, bundle_sha256=SHA,
+                      client_id=3, actor_user_id=1, evidence=evidence, created_at=NOW)
+    args = dict(acceptance=acceptance, release_id=RID, bundle_sha256=SHA, now=NOW)
+    with pytest.raises(GovernanceDenied):
+        require_approved_physical_evidence(**args)
+    require_approved_physical_evidence(**args, allow_self_approval=True)
+    for changed in (dict(evidence, independent_review=True), dict(evidence, approval_mode="independent"),
+                    dict(evidence, recovery_verified=False), dict(evidence, tested_by_user_id=2),
+                    dict(evidence, recovery_reference=evidence["pilot_reference"])):
+        with pytest.raises(GovernanceDenied):
+            require_approved_physical_evidence(**{**args, "acceptance":dict(acceptance,evidence=changed)},
+                                              allow_self_approval=True)
+    with pytest.raises(GovernanceDenied):
+        physical_evidence_payload(**{**payload, "reviewer_user_id":2}, approval_mode="self")

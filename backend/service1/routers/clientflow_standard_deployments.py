@@ -653,15 +653,16 @@ def preview_managed_physical_acceptance(client_id: int, request: Request, respon
             return {"available": False, "acceptance_id": rows[0].id,
                     "decision": rows[0].decision}
         testers = session.exec(select(User.id, User.username).where(
-            User.role == "superadmin", User.is_active.is_(True), User.id != user.id)
+            User.role == "superadmin", User.is_active.is_(True))
             .order_by(User.id).limit(101)).all()
         managed.require(len(testers) <= 100, "For mange reviewbrugere")
-        return {"available": bool(testers), "client_id": client_id,
+        managed.require(any(uid == user.id for uid, _ in testers), "Aktiv superadministrator mangler")
+        return {"available": True, "client_id": client_id,
             "target_release_id": policy.target["target_release_id"],
             "target_version": policy.target["target_version"],
             "bundle_sha256": policy.target["bundle_sha256"], "revision": policy.revision,
-            "testers": [{"id": uid, "name": name} for uid, name in testers],
-            "reason": None if testers else "En anden aktiv superadministrator kræves"}
+            "testers": [{"id": uid, "name": name, "approval_mode": "self" if uid == user.id else "independent"}
+                        for uid, name in testers], "reason": None}
     except (ValueError, RuntimeError, OSError):
         return {"available": False, "reason": "Fysisk accept er ikke tilgængelig"}
 
@@ -670,6 +671,7 @@ class ManagedPhysicalAcceptanceRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     client_id: int = Field(strict=True, gt=0)
     tested_by_user_id: int = Field(strict=True, gt=0)
+    approval_mode: str = Field(default="independent", pattern=r"^(self|independent)$")
     expected_revision: int = Field(strict=True, ge=1)
     target_release_id: str = Field(min_length=1, max_length=160)
     expected_bundle_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -694,9 +696,12 @@ def record_managed_physical_acceptance(body: ManagedPhysicalAcceptanceRequest, r
             tester_id=body.tested_by_user_id, reviewer_id=int(user.id),
             expected_revision=body.expected_revision, expected_release_id=body.target_release_id,
             expected_bundle_sha256=body.expected_bundle_sha256, pilot_reference=body.pilot_reference,
-            recovery_reference=body.recovery_reference, now=datetime.now(timezone.utc))
+            recovery_reference=body.recovery_reference, now=datetime.now(timezone.utc),
+            approval_mode=body.approval_mode)
         session.commit()
         return {"acceptance_id": row.id, "release_id": row.release_id, "client_id": row.client_id,
+                "approval_mode": row.evidence["approval_mode"],
+                "independent_review": row.evidence["independent_review"],
                 "deployment_authorized": False, "promotion_applied": False}
     except HTTPException:
         session.rollback()

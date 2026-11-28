@@ -631,3 +631,38 @@ An older image must not serve a new inventory; a failed deployment or
 rollback must be included in the live test plan. Any recovery hold may
 be removed only after separate verified retention review. No production
 journal creation, automatic deletion or live rotation is authorized yet.
+
+## 69E: close completed order policy before promotion
+
+69D operator operational acceptance 7/7 PASS, deployed main
+b893cc4706e135ec37e97a5496c80d3e97275317 on both services. Close the
+revision-3 managed new-order policy only; preserve all registrations,
+historical edges, stable catalog and retained artifacts. Before deploying
+this closure, independently check that no deployment or outstanding
+authority remains. The read-only promotion readiness command reports
+actual local PostgreSQL dependency, signed rollback, active superadmin
+count, target provenance and physical acceptance inventory under the
+store observation lock. It never writes an acceptance or asserts that
+an observed rollback is a human physical recovery attestation.
+
+The prior operational acceptance and independent backup restore do not
+prove physical failed-update recovery of 1252. Do not invent a second
+reviewer or downgrade Viborg1 just to generate proof. The 1252 stable
+promotion and real successor rotation remain blocked until a supported
+recovery exercise and independent acceptance are established. No 1253
+registration or executable startup rotation is included.
+
+### 69E: permanent managed single-administrator approval
+
+The operator confirmed that one active superadministrator is sufficient
+in test AND production. Managed acceptance supports explicit self
+approval with the authenticated reviewer also recorded as tester, or
+independent approval with a distinct active superadministrator. Evidence
+and audit rows bind approval_mode and independent_review; historical
+independent records remain valid. No self approval is represented as
+independent review. Existing managed HTTP step-up, exact artifact,
+closed policy, physical test/recovery attestations, client provenance,
+duplicate protection and separate closed promotion remain mandatory.
+Legacy wave controls are unchanged. CI covers the full managed closed
+promotion with one and two administrators and invalid mode/recovery cases.
+Actual physical recovery has not been performed or attested.

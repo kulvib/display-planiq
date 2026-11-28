@@ -48,7 +48,7 @@ def require_revisions(*, control: Mapping[str, Any], wave: Mapping[str, Any],
 
 def require_approved_physical_evidence(*, acceptance: Mapping[str, Any] | None,
                                        release_id: str, bundle_sha256: str,
-                                       now: datetime) -> None:
+                                       now: datetime, allow_self_approval: bool = False) -> None:
     if (not isinstance(acceptance, Mapping)
             or acceptance.get("decision") != "accepted"
             or acceptance.get("release_id") != release_id
@@ -67,12 +67,21 @@ def require_approved_physical_evidence(*, acceptance: Mapping[str, Any] | None,
             or evidence.get("bundle_sha256") != bundle_sha256
             or type(evidence.get("tested_by_user_id")) is not int
             or evidence["tested_by_user_id"] <= 0
-            or evidence["tested_by_user_id"] == acceptance["actor_user_id"]
             or not isinstance(evidence.get("pilot_reference"), str)
             or _REF.fullmatch(evidence["pilot_reference"]) is None
             or not isinstance(evidence.get("recovery_reference"), str)
-            or _REF.fullmatch(evidence["recovery_reference"]) is None):
-        raise GovernanceDenied("physical_evidence_incomplete_or_not_independent")
+            or _REF.fullmatch(evidence["recovery_reference"]) is None
+            or evidence["pilot_reference"] == evidence["recovery_reference"]):
+        raise GovernanceDenied("physical_evidence_incomplete")
+    same_actor = evidence["tested_by_user_id"] == acceptance["actor_user_id"]
+    mode = evidence.get("approval_mode", "independent")
+    if mode == "self":
+        if (allow_self_approval is not True or not same_actor
+                or evidence.get("independent_review") is not False):
+            raise GovernanceDenied("physical_self_approval_invalid")
+    elif (mode != "independent" or same_actor
+          or evidence.get("independent_review", True) is not True):
+        raise GovernanceDenied("physical_independent_approval_invalid")
     if utc(acceptance.get("created_at")) > utc(now):
         raise GovernanceDenied("physical_acceptance_in_future")
 
@@ -80,12 +89,14 @@ def require_approved_physical_evidence(*, acceptance: Mapping[str, Any] | None,
 def physical_evidence_payload(*, client_id: int, release_id: str,
                               bundle_sha256: str, tested_by_user_id: int,
                               reviewer_user_id: int, observed_version: str,
-                              pilot_reference: str, recovery_reference: str) -> dict[str, Any]:
+                              pilot_reference: str, recovery_reference: str,
+                              approval_mode: str = "independent") -> dict[str, Any]:
     """Prepare bounded evidence; no logs, secrets or unrestricted operator text."""
     if (type(client_id) is not int or client_id <= 0
             or type(tested_by_user_id) is not int or tested_by_user_id <= 0
             or type(reviewer_user_id) is not int or reviewer_user_id <= 0
-            or tested_by_user_id == reviewer_user_id
+            or approval_mode not in ("self", "independent")
+            or (tested_by_user_id == reviewer_user_id) != (approval_mode == "self")
             or not isinstance(release_id, str) or not release_id
             or not isinstance(bundle_sha256, str) or _SHA.fullmatch(bundle_sha256) is None
             or not isinstance(observed_version, str) or _VERSION.fullmatch(observed_version) is None
@@ -98,6 +109,7 @@ def physical_evidence_payload(*, client_id: int, release_id: str,
         raise GovernanceDenied("physical_evidence_reference_invalid")
     return {
         "physical_pilot_verified": True, "recovery_verified": True,
+        "approval_mode": approval_mode, "independent_review": approval_mode == "independent",
         "pilot_client_id": client_id, "release_id": release_id,
         "bundle_sha256": bundle_sha256, "tested_by_user_id": tested_by_user_id,
         "observed_version": observed_version,

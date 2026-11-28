@@ -4,7 +4,7 @@
     "source_release_id": "clientflow-1.4.1-seq-1251",
     "target_release_id": "clientflow-1.4.2-seq-1252",
     "revision": 3,
-    "enabled": true
+    "enabled": false
   },
   "retained_release_ids": [
     "clientflow-1.4.0-seq-1250",

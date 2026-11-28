@@ -13,7 +13,7 @@ def target(client_id, version="1.4.1"):
 
 def test_current_registration_is_exact_and_reviewed():
     policy = managed.current_policy()
-    assert policy.enabled is True
+    assert policy.enabled is False
     assert policy.target["target_release_sequence"] == 1252
     assert policy.source["target_release_sequence"] == 1251
     assert policy.target["bundle_sha256"] == "8ddabdb5429f116b93a4b3ee7433c09572bcc8d8cbeda18160ececb5dde130a1"
@@ -69,7 +69,7 @@ def test_registry_cross_checks_bootstrap_and_preserves_history():
         target=active["target_release_id"], revision=active["revision"])
     assert source["snapshot"] == policy.source and target["snapshot"] == policy.target
     assert len(registry["retained_release_ids"]) == 3
-    assert active["enabled"] is True
+    assert active["enabled"] is False
     for mutate in (
         lambda d: d["releases"][0]["snapshot"].update(bundle_size=True),
         lambda d: d["releases"][0]["release"].update(installable=True),
@@ -208,6 +208,8 @@ def test_creation_cannot_substitute_a_different_reviewed_source_or_scope(monkeyp
 
 def test_activation_review_never_enables_or_orders(monkeypatch):
     live = managed.current_policy()
+    # Exercise the open-state denial independently of the deployed policy.
+    monkeypatch.setattr(managed, "current_policy", lambda: replace(live, enabled=True))
     with pytest.raises(managed.ManagedRolloutDenied):
         managed.review_activation(None)
     policy = replace(live, enabled=False)

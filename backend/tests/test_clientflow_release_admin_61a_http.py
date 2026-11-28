@@ -920,8 +920,8 @@ def test_1250_pilot_exact_one_shot_does_not_open_cutover(environment, monkeypatc
     assert session.exec(select(AuditLog).where(AuditLog.action == "clientflow_1250_pilot_authorized")).first() is not None
 
 
-@pytest.mark.parametrize("recover", [False, True])
-def test_managed_forward_order_is_atomic_across_organizations(environment, monkeypatch, recover):
+@pytest.mark.parametrize("recover,single_admin", [(False, False), (False, True), (True, False)])
+def test_managed_forward_order_is_atomic_across_organizations(environment, monkeypatch, recover, single_admin):
     from dataclasses import replace
     from datetime import timedelta, timezone
     from uuid import uuid4
@@ -932,10 +932,12 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
     from service1.clientflow_deployments import authorize_activation, ClientFlowDeploymentConflict, report_updater_event
 
     http, session = environment
-    enabled = managed.current_policy()
-    assert enabled.enabled is True
+    # The reviewed runtime can be closed while this fixture still exercises
+    # the complete open-order and subsequent closed-acceptance paths.
+    enabled = replace(managed.current_policy(), enabled=True)
     policy = replace(enabled, enabled=False)
-    registry = managed.load_registry()
+    registry = deepcopy(managed.load_registry())
+    registry["active"]["enabled"] = True
     closed_registry = deepcopy(registry)
     closed_registry["active"]["enabled"] = False
     monkeypatch.setattr(managed, "current_policy", lambda: policy)
@@ -1087,8 +1089,11 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
             "expected_bundle_sha256":policy.target["bundle_sha256"],"physical_verified":True,
             "recovery_verified":True,"pilot_reference":"ci-physical-test-001",
             "recovery_reference":"ci-recovery-test-001","password":"correct-password"}
-        session.add(User(id=2, username="test-independent", email="tester@example.invalid",
-                         hashed_password="stored", role="superadmin", is_active=True))
+        if single_admin:
+            acceptance.update(tested_by_user_id=1, approval_mode="self")
+        else:
+            session.add(User(id=2, username="test-independent", email="tester@example.invalid",
+                             hashed_password="stored", role="superadmin", is_active=True))
         status_row = session.get(ClientDomainStatus, "test-status-row-7")
         status_row.agent_version = policy.target["target_version"]
         status_row.reported_at = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -1099,14 +1104,28 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
         monkeypatch.setattr(managed, "load_registry", lambda: closed_registry)
         preview_path = accept_path + "/clients/7/preview"
         preview = http.get(preview_path).json()
-        assert preview["available"] is True and preview["testers"] == [{"id":2,"name":"test-independent"}]
+        assert preview["available"] is True
+        assert [(row["id"], row["approval_mode"]) for row in preview["testers"]] == (
+            [(1, "self")] if single_admin else [(1, "self"), (2, "independent")])
         assert preview["bundle_sha256"] == policy.target["bundle_sha256"]
         assert http.get(accept_path + "/clients/8/preview").json()["available"] is False
-        assert http.post(accept_path,json={**acceptance,"tested_by_user_id":1}).status_code == 409
+        assert http.post(accept_path,json={**acceptance,"tested_by_user_id":1,"approval_mode":"independent"}).status_code == 409
+        assert http.post(accept_path,json={**acceptance,"tested_by_user_id":2,"approval_mode":"self"}).status_code == 409
         assert http.post(accept_path,json={**acceptance,"recovery_verified":False}).status_code == 409
         accepted = http.post(accept_path,json=acceptance)
         assert accepted.status_code == 201, accepted.text
         assert accepted.json()["promotion_applied"] is False
+        assert accepted.json()["approval_mode"] == ("self" if single_admin else "independent")
+        assert accepted.json()["independent_review"] is (not single_admin)
+        from service1.clientflow_release_admin_models import ClientFlowPhysicalAcceptance
+        record = session.get(ClientFlowPhysicalAcceptance, accepted.json()["acceptance_id"])
+        assert record.actor_user_id == 1
+        assert record.evidence["tested_by_user_id"] == (1 if single_admin else 2)
+        assert record.evidence["independent_review"] is (not single_admin)
+        log = session.exec(select(AuditLog).where(
+            AuditLog.action == "clientflow_managed_physical_acceptance")).one()
+        assert log.details["approval_mode"] == accepted.json()["approval_mode"]
+        assert log.details["independent_review"] is (not single_admin)
         assert http.post(accept_path,json=acceptance).status_code == 409
         assert session.get(ClientFlowReleaseControl, 1).revision == policy.revision
         assert http.get(preview_path).json()["acceptance_id"] == accepted.json()["acceptance_id"]
