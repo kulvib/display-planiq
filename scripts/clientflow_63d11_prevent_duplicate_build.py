@@ -71,6 +71,21 @@ def verify(expected_source_sha: str, root: Path = ROOT) -> None:
             raise ValueError("1251 is already approved: refuse changed-source duplicate build")
 
 
+    if release.get("release_sequence") == 1252 or version == "1.4.2":
+        raw = (root / "backend/service1/clientflow_pilot_1252_approval.json").read_bytes()
+        locked = json.loads(raw)
+        if (
+            version != "1.4.2"
+            or type(release.get("release_sequence")) is not int
+            or release["release_sequence"] != 1252
+            or hashlib.sha256(raw).hexdigest() != "01e63fd2169795fd25379b918d5b23bdef5aeadb100b2f52fc45f7ef728df8fa"
+            or locked.get("release_id") != "clientflow-1.4.2-seq-1252"
+            or locked.get("approved") is not True
+            or locked.get("source_commit") != expected_source_sha
+        ):
+            raise ValueError("1252 is already approved: refuse changed-source duplicate build")
+
+
 def require_unpublished_inventory(tags, releases, *, version: str, sequence: int) -> None:
     """Fail closed on visible published/draft release, tag or asset collisions."""
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or type(sequence) is not int:
