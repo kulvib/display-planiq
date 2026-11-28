@@ -18,7 +18,9 @@ export default function ClientFlowDeploymentHistory({ rows = [], showClient = tr
   return (
     <Stack spacing={compact ? 1 : 2}>
       {rows.map((item) => {
-        const state = deploymentPresentation(item.state);
+        const state = item.queue_status === "queued" && item.state === "authorized"
+          ? { ...deploymentPresentation(item.state), label: "Afventer udrulningskø" }
+          : deploymentPresentation(item.state);
         if (compact && state.terminal) {
           return <Box key={item.id} sx={{ borderBottom: 1, borderColor: "divider", pb: 1 }}>
             <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap">

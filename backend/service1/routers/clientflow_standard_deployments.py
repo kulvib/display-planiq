@@ -57,6 +57,9 @@ class Target(BaseModel):
     expected_organization_id: int | None = Field(default=None, strict=True, gt=0)
 
 
+from ..clientflow_managed_rollout import MAX_ORDER_CLIENTS as MANAGED_MAX_CLIENTS
+
+
 class StandardOrder(BaseModel):
     model_config = ConfigDict(extra="forbid")
     target_release_id: str = Field(min_length=1, max_length=160)
@@ -66,6 +69,11 @@ class StandardOrder(BaseModel):
     organization_scope: RolloutScope | None = None
     confirmed: bool = Field(strict=True)
     password: str = Field(min_length=1, max_length=256)
+
+
+class ManagedOrder(StandardOrder):
+    targets: list[Target] = Field(min_length=1, max_length=MANAGED_MAX_CLIENTS)
+    organization_scope: RolloutScope
 
 
 def _control(session: Session, *, lock: bool) -> ClientFlowReleaseControl:
@@ -531,7 +539,8 @@ def managed_deployment_availability(
         return {"available": True, "target_release_id": artifact["target_release_id"],
                 "target_version": artifact["target_version"], "source_version": policy.source["target_version"],
                 "bundle_sha256": artifact["bundle_sha256"], "revision": control.revision,
-                "max_clients": MAX_REQUEST_CLIENTS, "rollback_available": False}
+                "max_clients": managed.MAX_ORDER_CLIENTS, "max_concurrent": managed.MAX_CONCURRENT_DEPLOYMENTS,
+                "rollback_available": False}
     except (ValueError, RuntimeError, OSError):
         return {"available": False, "reason": "Managed releaseautorisation eller lager afventer verificering",
                 "rollback_available": False}
@@ -539,7 +548,7 @@ def managed_deployment_availability(
 
 @router.post("/managed", status_code=201)
 def authorize_managed_deployments(
-    body: StandardOrder, request: Request, response: Response,
+    body: ManagedOrder, request: Request, response: Response,
     session: Session = Depends(get_session), user=Depends(get_current_superadmin_user),
 ):
     from .. import clientflow_managed_rollout as managed
@@ -568,6 +577,9 @@ def authorize_managed_deployments(
             deployment = create_authorized_deployment(session, client_id=client.id,
                 requested_by_user_id=int(user.id), **artifact, allow_downgrade=False,
                 reason=reason, managed_authority=managed.MANAGED_AUTHORITY)
+            from ..clientflow_deployments import append_event
+            append_event(session, deployment_id=deployment.id, event_type=managed.SCOPE_EVENT,
+                         payload={"organization_id": client.organization_id})
             add_audit_log(session, action="clientflow_managed_deployment_authorized", request=request,
                 actor=user, target_organization_id=client.organization_id, entity_type="clientflow_deployment",
                 entity_id=client.id, entity_label=f"{client.name} → {artifact['target_version']}",

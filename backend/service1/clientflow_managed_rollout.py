@@ -24,7 +24,10 @@ from .enrollment_models import ClientEnrollmentReceipt
 from .system_control import active_system_command, lock_system_client
 
 MANAGED_AUTHORITY = "managed_forward_update_v1"
-MAX_ORDER_CLIENTS = 25
+MAX_ORDER_CLIENTS = 200
+MAX_CONCURRENT_DEPLOYMENTS = 4
+SLOT_EVENT = "managed_slot_admitted"
+SCOPE_EVENT = "managed_scope_bound"
 
 
 class ManagedRolloutDenied(ValueError):
@@ -93,7 +96,7 @@ def require_store(policy):
 
 def select_targets(policy, targets):
     ids = set()
-    require(1 <= len(targets) <= MAX_ORDER_CLIENTS, "Vælg 1–25 klienter")
+    require(1 <= len(targets) <= MAX_ORDER_CLIENTS, f"Vælg 1–{MAX_ORDER_CLIENTS} klienter")
     for target in targets:
         require(type(target.client_id) is int and target.client_id > 0 and target.client_id not in ids,
                 "Ugyldigt eller dubleret klient-ID")
@@ -138,12 +141,14 @@ def require_restored_source(session, deployment, policy):
     require(start.credential_id == finish.credential_id, "Recovery-identitet er ændret")
 
 
-def require_source_evidence(session, client, policy):
+def require_source_evidence(session, client, policy, *, exclude_deployment_id=None):
     from .native_rdp_admission import matches_completed_update, matches_completed_enrollment
     # Inspect only the bounded tail through the newest success. Never skip
     # ambiguous or failed recovery to select an older convenient success.
-    history = session.exec(select(ClientFlowDeployment).where(
-        ClientFlowDeployment.client_id == client.id).order_by(
+    query = select(ClientFlowDeployment).where(ClientFlowDeployment.client_id == client.id)
+    if exclude_deployment_id is not None:
+        query = query.where(ClientFlowDeployment.id != exclude_deployment_id)
+    history = session.exec(query.order_by(
         ClientFlowDeployment.requested_at.desc(), ClientFlowDeployment.id.desc()).limit(101)).all()
     for row in history:
         if row.state == "succeeded":
@@ -231,6 +236,87 @@ def require_order_evidence(session, deployment, policy):
             and events[0].payload == authorization_payload(policy), "Managed autorisationsbevis mangler")
 
 
+def is_managed(deployment, policy=None):
+    policy = policy or current_policy()
+    return matches_target(policy, deployment.target_release_id, deployment.target_version,
+                          deployment.target_release_sequence)
+
+
+def _events(session, deployment_id, event_type):
+    return session.exec(select(ClientFlowDeploymentEvent).where(
+        ClientFlowDeploymentEvent.deployment_id == deployment_id,
+        ClientFlowDeploymentEvent.event_type == event_type).limit(2)).all()
+
+
+def has_slot(session, deployment):
+    rows = _events(session, deployment.id, SLOT_EVENT)
+    if not rows:
+        return False
+    require(len(rows) == 1 and rows[0].credential_id is None
+            and rows[0].payload == {"authority": MANAGED_AUTHORITY}, "Ugyldigt købevis")
+    return True
+
+
+def require_slot(session, deployment):
+    if is_managed(deployment):
+        require(has_slot(session, deployment), "Deployment afventer udrulningskø")
+
+
+def admit_queued_deployment(session, deployment, credential_id):
+    """Claim on authenticated updater demand, never on a background timer.
+
+    Existing active rows are durable queue entries. A server-owned event reserves
+    a slot until terminal completion. A lost connection never releases a slot
+    automatically: activation may already be running on the host.
+    """
+    from sqlalchemy import exists, or_
+    from .clientflow_deployments import append_event, deployment_for_update
+    policy = current_policy()
+    if not is_managed(deployment, policy):
+        return True
+    if has_slot(session, deployment):
+        # Recovery/reporting must remain possible if new orders are suspended.
+        require_credential(session, deployment, credential_id)
+        return deployment.completed_at is None
+    lock_system_client(session, deployment.client_id)
+    require_control(session, policy, lock=True)
+    deployment = deployment_for_update(session, deployment.id)
+    session.refresh(deployment)
+    if deployment.completed_at is not None:
+        return False
+    require_order_evidence(session, deployment, policy)
+    require_credential(session, deployment, credential_id)
+    if has_slot(session, deployment):
+        return True
+    require(deployment.state == "authorized", "Manglende købevis for aktiv deployment")
+    client = session.get(Client, deployment.client_id)
+    session.refresh(client)
+    require(client.status == "approved" and client.deleted_at is None,
+            "Klient er ikke godkendt")
+    scopes = _events(session, deployment.id, SCOPE_EVENT)
+    require(len(scopes) == 1 and scopes[0].credential_id is None
+            and scopes[0].payload == {"organization_id": client.organization_id},
+            "Klientens organisation er ændret")
+    presence = load_client_presence(session, client).status
+    if (not presence.is_online or presence.agent_version != policy.source["target_version"]
+            or client.ubuntu_version not in policy.release["ubuntu_compatibility"]["certified_versions"]):
+        return False
+    require_source_evidence(session, client, policy, exclude_deployment_id=deployment.id)
+    admitted = exists(select(ClientFlowDeploymentEvent.id).where(
+        ClientFlowDeploymentEvent.deployment_id == ClientFlowDeployment.id,
+        ClientFlowDeploymentEvent.event_type == SLOT_EVENT))
+    busy = session.exec(select(ClientFlowDeployment.id).where(
+        ClientFlowDeployment.completed_at.is_(None),
+        or_(ClientFlowDeployment.state != "authorized", admitted))
+        .limit(MAX_CONCURRENT_DEPLOYMENTS)).all()
+    if len(busy) >= MAX_CONCURRENT_DEPLOYMENTS:
+        return False
+    append_event(session, deployment_id=deployment.id, event_type=SLOT_EVENT,
+                 payload={"authority": MANAGED_AUTHORITY})
+    session.flush()
+    return True
+
+
 def require_access(session, deployment):
     policy = current_policy()
     if not matches_target(policy, deployment.target_release_id, deployment.target_version,
@@ -238,6 +324,7 @@ def require_access(session, deployment):
         return
     require_control(session, policy)
     require_order_evidence(session, deployment, policy)
+    require_slot(session, deployment)
 
 
 def require_credential(session, deployment, credential_id):

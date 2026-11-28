@@ -27,6 +27,15 @@ export function validateStandardBaselineResponse(data) {
       !Array.isArray(data.waves) || data.waves.length !== 0) {
     throw new Error("Standardrelease-oversigten kunne ikke verificeres");
   }
+  const p = data.managed_rollout;
+  if (p != null && (typeof p.review_available !== "boolean" ||
+      !/^clientflow-\d+\.\d+\.\d+-seq-\d+$/.test(p.target_release_id || "") ||
+      !/^\d+\.\d+\.\d+$/.test(p.target_version || "") || p.source_version !== data.stable_version ||
+      (p.review_available && p.revision !== data.revision) ||
+      !Number.isSafeInteger(p.max_clients) || p.max_clients < 1 || p.max_clients > 1000 ||
+      !Number.isSafeInteger(p.max_concurrent) || p.max_concurrent < 1 || p.max_concurrent > p.max_clients)) {
+    throw new Error("Ugyldig managed releasepolitik");
+  }
   validateActiveDeployments(data.active_deployments, data.active_deployments_complete);
   validateDeploymentHistory(data.recent_deployments);
   const ids = new Set();
@@ -41,14 +50,29 @@ export function validateStandardBaselineResponse(data) {
   return data;
 }
 
-export function eligibleOrderClients(status) {
+export function eligibleOrderClients(status, managed = false) {
+  if (managed) {
+    const policy = status?.managed_rollout;
+    if (policy?.review_available !== true || status?.client_inventory_complete !== true ||
+        status?.active_deployments_complete !== true) return [];
+    const active = new Set(status.active_deployments.map(row=>row.client_id));
+    return status.available_clients.filter(row=>row.reported_version === policy.source_version && !active.has(row.id));
+  }
   if (status?.standard_order_review_available !== true || status?.client_inventory_complete !== true ||
       status?.active_deployments_complete !== true) return [];
   const active = new Set(status.active_deployments.map((row) => row.client_id));
   return status.available_clients.filter((row) => row.reported_version === "1.3.47" && !active.has(row.id));
 }
 
-export function validateOrderAvailability(data) {
+export function validateOrderAvailability(data, policy = null) {
+  if (policy) {
+    if (data?.available !== true || data.target_release_id !== policy.target_release_id ||
+        data.target_version !== policy.target_version || data.source_version !== policy.source_version ||
+        data.revision !== policy.revision || data.max_clients !== policy.max_clients ||
+        data.max_concurrent !== policy.max_concurrent || data.rollback_available !== false ||
+        !/^[a-f0-9]{64}$/.test(data.bundle_sha256 || "")) throw new Error("Releaseautorisation er ændret eller lukket");
+    return data;
+  }
   if (data?.available !== true || data.target_release_id !== BASELINE_ID ||
       data.target_version !== BASELINE_VERSION || !/^[a-f0-9]{64}$/.test(data.bundle_sha256 || "") ||
       !Number.isSafeInteger(data.revision) || data.revision < 1 ||
@@ -58,9 +82,10 @@ export function validateOrderAvailability(data) {
   return data;
 }
 
-export function prepareOrderTargets(status, ids) {
-  const available = new Map(eligibleOrderClients(status).map((row) => [row.id, row]));
-  if (!Array.isArray(ids) || !ids.length || ids.length > MAX_ORDER_CLIENTS ||
+export function prepareOrderTargets(status, ids, managed = false) {
+  const max = managed ? status.managed_rollout.max_clients : MAX_ORDER_CLIENTS;
+  const available = new Map(eligibleOrderClients(status, managed).map((row) => [row.id, row]));
+  if (!Array.isArray(ids) || !ids.length || ids.length > max ||
       new Set(ids).size !== ids.length || ids.some((id) => !available.has(id))) {
     throw new Error("Klientvalget er ændret eller ikke tilgængeligt – kontrollér oversigten igen");
   }
@@ -69,8 +94,8 @@ export function prepareOrderTargets(status, ids) {
   }));
 }
 
-export function verifyOrderResult(result, targets) {
-  if (result?.target_release_id !== BASELINE_ID || !Array.isArray(result.deployments) ||
+export function verifyOrderResult(result, targets, releaseId = BASELINE_ID) {
+  if (result?.target_release_id !== releaseId || !Array.isArray(result.deployments) ||
       result.deployments.length !== targets.length) throw new Error("Bestillingens resultat er ukendt – hent status før nyt forsøg");
   const expected = new Set(targets.map((row) => row.client_id));
   const deployments = new Set();

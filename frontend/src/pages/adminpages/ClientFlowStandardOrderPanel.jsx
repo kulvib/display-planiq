@@ -7,7 +7,12 @@ import { organizationOptions, organizationScope, filterRolloutClients, visibleSe
 
 const ORDER_PATH = "/api/clientflow/standard-deployments";
 
-export default function ClientFlowStandardOrderPanel({status, onAuthorized}) {
+export default function ClientFlowStandardOrderPanel({status, onAuthorized, managed = false}) {
+  const policy = managed ? status.managed_rollout : null;
+  const max = policy?.max_clients ?? MAX_ORDER_CLIENTS;
+  const targetVersion = policy?.target_version ?? BASELINE_VERSION;
+  const targetId = policy?.target_release_id ?? BASELINE_ID;
+  const orderPath = ORDER_PATH + (managed ? "/managed" : "");
   const [query, setQuery] = React.useState("");
   const [organization, setOrganization] = React.useState("all");
   const [selected, setSelected] = React.useState([]);
@@ -22,31 +27,31 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized}) {
     mounted.current = true;
     return () => { mounted.current = false; request.current?.abort(); };
   }, []);
-  const eligible = React.useMemo(() => eligibleOrderClients(status), [status]);
+  const eligible = React.useMemo(() => eligibleOrderClients(status, managed), [status, managed]);
   const organizations = React.useMemo(() => organizationOptions(status.available_clients || []), [status.available_clients]);
   const filtered = React.useMemo(() => filterRolloutClients(eligible, organization, query), [eligible, organization, query]);
   const ids = React.useMemo(() => new Set(filtered.map(row=>row.id)), [filtered]);
-  const visible = visibleSelection(selected, filtered, MAX_ORDER_CLIENTS);
+  const visible = visibleSelection(selected, filtered, max);
   React.useEffect(() => {
-    setSelected(previous => visibleSelection(previous, filtered, MAX_ORDER_CLIENTS));
-  }, [filtered]);
+    setSelected(previous => visibleSelection(previous, filtered, max));
+  }, [filtered, max]);
   const selectOrganization = value => {setOrganization(value);setSelected([]);setError("");};
   const selectQuery = value => {setQuery(value);setSelected([]);setError("");};
-  const allowed = status.standard_order_review_available === true && status.active_deployments_complete === true;
+  const allowed = (managed ? policy?.review_available === true : status.standard_order_review_available === true) && status.active_deployments_complete === true;
   const toggle = (id) => setSelected((previous) => previous.includes(id) ? previous.filter((value) => value !== id) :
-    previous.length < MAX_ORDER_CLIENTS && ids.has(id) ? [...previous,id] : previous);
+    previous.length < max && ids.has(id) ? [...previous,id] : previous);
   const close = () => { if (!busy) {setIntent(null);setPassword("");} };
   const review = async () => {
     if (busy || request.current || !allowed) return;
     let targets;
-    try { targets = bindOrganizationTargets(prepareOrderTargets(status, visible), filtered, organization); }
+    try { targets = bindOrganizationTargets(prepareOrderTargets(status, visible, managed), filtered, organization); }
     catch (err) {setError(err.message);return;}
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);setError("");setMessage("");
     try {
-      const {data} = await client.get(ORDER_PATH + "/availability", {signal:controller.signal});
-      const authority = validateOrderAvailability(data);
+      const {data} = await client.get(orderPath + "/availability", {signal:controller.signal});
+      const authority = validateOrderAvailability(data, policy);
       if (!mounted.current || controller.signal.aborted) return;
       if (authority.revision !== status.revision) throw new Error("Releasekontrollen er ændret – hent status igen");
       setIntent({authority, targets, scope:organizationScope(organization), scopeKey:organization,
@@ -66,18 +71,18 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized}) {
     if (busy || request.current || !intent || !password || !allowed) return;
     let targets;
     try {
-      targets = bindOrganizationTargets(prepareOrderTargets(status, intent.targets.map(row=>row.client_id)), filtered, organization);
+      targets = bindOrganizationTargets(prepareOrderTargets(status, intent.targets.map(row=>row.client_id), managed), filtered, organization);
       if (intent.scopeKey !== organization || intent.authority.revision !== status.revision ||
           JSON.stringify(targets)!==JSON.stringify(intent.targets)) throw new Error("Klientvalget, organisationen eller releasekontrollen er ændret");
     } catch (err) {setError(err.message);setIntent(null);setPassword("");return;}
     const controller = new AbortController();
     request.current = controller;
-    const body = {target_release_id:BASELINE_ID, expected_bundle_sha256:intent.authority.bundle_sha256,
+    const body = {target_release_id:targetId, expected_bundle_sha256:intent.authority.bundle_sha256,
       expected_revision:intent.authority.revision, organization_scope:intent.scope, targets, confirmed:true, password};
     setPassword("");setBusy(true);setError("");
     try {
-      const {data} = await client.post(ORDER_PATH, body, {signal:controller.signal});
-      verifyOrderResult(data, targets);
+      const {data} = await client.post(orderPath, body, {signal:controller.signal});
+      verifyOrderResult(data, targets, targetId);
       if (!mounted.current || controller.signal.aborted) return;
       setSelected([]);setMessage(targets.length + " opdatering(er) bestilt. Følg den faktiske status nedenfor.");
     } catch (err) {
@@ -105,32 +110,33 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized}) {
         </TextField>
       </Stack>
       <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
-        <Chip label={visible.length + " / " + MAX_ORDER_CLIENTS + " valgt"} />
-        <Button size="small" disabled={!allowed || busy || visible.length>=MAX_ORDER_CLIENTS || !filtered.length}
-          onClick={()=>setSelected([...new Set([...visible,...filtered.map(row=>row.id)])].slice(0,MAX_ORDER_CLIENTS))}>{filtered.length > MAX_ORDER_CLIENTS ? "Vælg op til "+MAX_ORDER_CLIENTS : "Vælg alle viste klienter"}</Button>
+        <Chip label={visible.length + " / " + max + " valgt"} />
+        <Button size="small" disabled={!allowed || busy || visible.length>=max || !filtered.length}
+          onClick={()=>setSelected([...new Set([...visible,...filtered.map(row=>row.id)])].slice(0,max))}>{filtered.length > max ? "Vælg op til "+max : "Vælg alle viste klienter"}</Button>
         <Button size="small" disabled={busy || !visible.length} onClick={()=>setSelected([])}>Ryd valg</Button>
       </Stack>
       <Box sx={{maxHeight:340,overflowY:"auto",border:1,borderColor:"divider",borderRadius:2}}>
         {filtered.map((row)=><Box key={row.id} component="label" sx={{display:"flex",alignItems:"center",gap:1,p:1,borderBottom:1,borderColor:"divider"}}>
-          <Checkbox checked={visible.includes(row.id)} disabled={!allowed || busy || (!visible.includes(row.id) && visible.length>=MAX_ORDER_CLIENTS)}
+          <Checkbox checked={visible.includes(row.id)} disabled={!allowed || busy || (!visible.includes(row.id) && visible.length>=max)}
             onChange={()=>toggle(row.id)} inputProps={{"aria-label":"Vælg " + row.name}}/>
           <Box sx={{minWidth:0}}><Typography fontWeight={750}>{row.name}</Typography>
             <Typography variant="caption" color="text.secondary">{[row.organization_name,row.locality,"v"+row.reported_version].filter(Boolean).join(" · ")}</Typography></Box>
         </Box>)}
         {!filtered.length && <Typography sx={{p:2}} color="text.secondary">Ingen kompatible klienter i visningen.</Typography>}
       </Box>
-      <Typography variant="caption" color="text.secondary">{filtered.length} kompatible klienter i visningen. Skift af organisation eller søgning rydder valget. Højst {MAX_ORDER_CLIENTS} klienter pr. bestilling.</Typography>
+      <Typography variant="caption" color="text.secondary">{filtered.length} kompatible klienter i visningen. Skift af organisation eller søgning rydder valget. Højst {max} klienter pr. bestilling.</Typography>
+      {managed && <Typography variant="caption" color="text.secondary">Højst {policy.max_concurrent} klienter behandles samtidigt. Øvrige afventer i køen.</Typography>}
       <Typography variant="caption" color="text.secondary">Manuel rollback er ikke autoriseret.</Typography>
       {error && <Alert severity="error">{error}</Alert>}
       {message && <Alert severity="success">{message}</Alert>}
-      <Button variant="contained" disabled={!allowed || busy || !visible.length} onClick={review}>Gennemgå installation af ClientFlow {BASELINE_VERSION}</Button>
+      <Button variant="contained" disabled={!allowed || busy || !visible.length} onClick={review}>Gennemgå installation af ClientFlow {targetVersion}</Button>
     </Stack>
     <Dialog open={Boolean(intent)} onClose={close} fullWidth maxWidth="sm">
       <Box component="form" onSubmit={confirm}>
         <DialogTitle>Bekræft ClientFlow-opdatering</DialogTitle>
         <DialogContent>
           <Alert severity="warning" sx={{mb:2}}>Kioskbrowseren kan blive lukket, og klienterne genstarter under opdateringen.</Alert>
-          <Typography fontWeight={750}>{intent?.targets.length || 0} klienter → {BASELINE_VERSION}</Typography>
+          <Typography fontWeight={750}>{intent?.targets.length || 0} klienter → {targetVersion}</Typography>
           <Typography sx={{mb:2}} color="text.secondary">{intent?.names.join(", ")}</Typography>
           <TextField autoFocus fullWidth type="password" autoComplete="current-password" label="Genbekræft din adgangskode" value={password}
             onChange={(event)=>setPassword(event.target.value)} disabled={busy} />

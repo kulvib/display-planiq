@@ -24,9 +24,9 @@ def test_current_registration_is_exact_and_default_closed():
 def test_selection_accepts_arbitrary_compatible_client_ids():
     policy = managed.current_policy()
     assert [row.client_id for row in managed.select_targets(policy, [target(80), target(7)])] == [7,80]
-    assert len(managed.select_targets(policy, [target(i) for i in range(1,26)])) == 25
+    assert len(managed.select_targets(policy, [target(i) for i in range(1,201)])) == 200
     for invalid in ([], [target(7),target(7)], [target(True)], [target(0)], [target(7,"1.4.0")],
-                    [target(i) for i in range(1,27)]):
+                    [target(i) for i in range(1,202)]):
         with pytest.raises(managed.ManagedRolloutDenied):
             managed.select_targets(policy, invalid)
 

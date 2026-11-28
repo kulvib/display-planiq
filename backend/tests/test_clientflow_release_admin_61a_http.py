@@ -988,8 +988,21 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
     rows = result.json()["deployments"]
     assert [row["client_id"] for row in rows] == [7,8]
     assert http.post(path, json=payload).status_code == 409
+    monkeypatch.setattr(managed, "MAX_CONCURRENT_DEPLOYMENTS", 1)
+    first = session.get(ClientFlowDeployment, rows[0]["deployment_id"])
+    second = session.get(ClientFlowDeployment, rows[1]["deployment_id"])
+    assert managed.admit_queued_deployment(session, first, credentials[first.client_id])
+    session.commit()
+    assert not managed.admit_queued_deployment(session, second, credentials[second.client_id])
+    session.rollback()
     for result_row in rows:
         deployment = session.get(ClientFlowDeployment, result_row["deployment_id"])
+        if not managed.has_slot(session, deployment):
+            with pytest.raises(managed.ManagedRolloutDenied):
+                managed.require_access(session, deployment)
+        assert managed.admit_queued_deployment(session, deployment, credentials[deployment.client_id])
+        session.commit()
+        assert managed.admit_queued_deployment(session, deployment, credentials[deployment.client_id])
         managed.require_access(session, deployment)
         for event_type in ("download_started", "bundle_verified", "staged"):
             report_updater_event(session, deployment_id=deployment.id,

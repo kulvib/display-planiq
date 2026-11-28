@@ -531,7 +531,17 @@ def get_updater_active_deployment(
     session: Session = Depends(get_session),
 ):
     principal = _principal(session, request, scope="deployment:read")
-    return active_deployment(session, client_id=int(principal.client.id))
+    deployment = active_deployment(session, client_id=int(principal.client.id))
+    if deployment is None:
+        return None
+    from ..clientflow_managed_rollout import admit_queued_deployment
+    try:
+        admitted = admit_queued_deployment(session, deployment, principal.credential.id)
+        session.commit()
+        return deployment if admitted else None
+    except (ValueError, RuntimeError):
+        session.rollback()
+        return None
 
 
 @router.post(
@@ -545,12 +555,14 @@ def report_clientflow_update_event(
     session: Session = Depends(get_session),
 ):
     principal = _principal(session, request, scope="deployment:report")
-    _deployment_for_principal(
+    deployment = _deployment_for_principal(
         session,
         deployment_id=deployment_id,
         client_id=int(principal.client.id),
     )
     try:
+        from ..clientflow_managed_rollout import require_slot
+        require_slot(session, deployment)
         deployment, _event, replayed = report_updater_event(
             session,
             deployment_id=deployment_id,
