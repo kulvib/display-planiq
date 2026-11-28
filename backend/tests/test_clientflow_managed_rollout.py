@@ -143,3 +143,43 @@ def test_historical_order_policy_is_independent_of_active_revision(monkeypatch):
     with pytest.raises(ClientFlowDeploymentConflict):
         create_authorized_deployment(None, client_id=7, requested_by_user_id=1,
             **policy.target, allow_downgrade=False, reason="historical bypass")
+
+
+def test_closed_promotion_contract_never_grants_new_installation_or_order():
+    from datetime import datetime, timezone
+    from copy import deepcopy
+    from service1.clientflow_managed_release_registry import (
+        load_registry, plan_closed_promotion, require_closed_managed_binding, RegistryDenied,
+    )
+    from service1.clientflow_release_governance_policy import physical_evidence_payload, GovernanceDenied
+    registry = load_registry()
+    policy = managed.current_policy()
+    control = {"stable_release_id": policy.source["target_release_id"],
+        "stable_bundle_sha256": policy.source["bundle_sha256"], "revision": policy.revision,
+        "cutover_enabled": False, "fleet_open": False, "fresh_install_open": False}
+    now = datetime.now(timezone.utc)
+    evidence = physical_evidence_payload(client_id=7, release_id=policy.target["target_release_id"],
+        bundle_sha256=policy.target["bundle_sha256"], tested_by_user_id=1, reviewer_user_id=2,
+        observed_version=policy.target["target_version"], pilot_reference="ci-physical-test-001",
+        recovery_reference="ci-recovery-test-001")
+    acceptance = dict(id="synthetic", decision="accepted", client_id=7, actor_user_id=2,
+        release_id=policy.target["target_release_id"], bundle_sha256=policy.target["bundle_sha256"],
+        created_at=now, evidence=evidence)
+    proposal = plan_closed_promotion(registry, control, acceptance, now=now)
+    assert proposal["control"]["revision"] == policy.revision + 1
+    assert proposal["catalog"]["default_install_version"] is None
+    assert proposal["catalog"]["releases"][0]["installable"] is False
+    assert proposal["catalog"]["releases"][0]["update_allowed"] is False
+    assert all(proposal[key] is False for key in ("mutation_authorized", "deployment_authorized", "fresh_install_authorized"))
+    assert require_closed_managed_binding(registry, proposal["catalog"], proposal["control"]) == policy.target
+    for changes in ({"fresh_install_open": True}, {"revision": 99}, {"stable_bundle_sha256": "0"*64}):
+        with pytest.raises(RegistryDenied):
+            require_closed_managed_binding(registry, proposal["catalog"], {**proposal["control"], **changes})
+    bad = deepcopy(proposal["catalog"])
+    bad["releases"][0]["installable"] = True
+    with pytest.raises(RegistryDenied):
+        require_closed_managed_binding(registry, bad, proposal["control"])
+    with pytest.raises(GovernanceDenied):
+        plan_closed_promotion(registry, control, {**acceptance, "actor_user_id":1}, now=now)
+    with pytest.raises(GovernanceDenied):
+        plan_closed_promotion(registry, control, {**acceptance, "bundle_sha256":"0"*64}, now=now)

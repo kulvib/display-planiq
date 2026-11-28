@@ -16,9 +16,15 @@ function sourceVersions(policy) {
 }
 
 export function validateStandardBaselineResponse(data) {
-  const successor = data?.stable_release_id === CLOSED_STANDARD_ID;
-  const expectedId = successor ? CLOSED_STANDARD_ID : BASELINE_ID;
-  const expectedVersion = successor ? CLOSED_STANDARD_VERSION : BASELINE_VERSION;
+  const generic = data?.managed_catalog === true;
+  const successor = !generic && data?.stable_release_id === CLOSED_STANDARD_ID;
+  const expectedId = generic ? data.stable_release_id : successor ? CLOSED_STANDARD_ID : BASELINE_ID;
+  const expectedVersion = generic ? data.stable_version : successor ? CLOSED_STANDARD_VERSION : BASELINE_VERSION;
+  if (generic && (!/^\d+\.\d+\.\d+$/.test(expectedVersion || "") ||
+      !new RegExp("^clientflow-" + expectedVersion.replaceAll(".", "\\.") + "-seq-[1-9]\\d*$").test(expectedId || "") ||
+      data.cutover_enabled !== false || data.fleet_open !== false || data.standard_order_review_available !== false ||
+      data.successor_pilot_review_available !== false || !Number.isSafeInteger(data.revision) || data.revision < 1 ||
+      !data.managed_rollout)) throw new Error("Ugyldigt lukket managed katalog");
   if (!data || data.phase !== "standard_baseline" || data.stable_release_id !== expectedId ||
       data.stable_version !== expectedVersion || data.authorization_active !== false ||
       (successor && (data.cutover_enabled !== false || data.fleet_open !== false ||
@@ -39,7 +45,8 @@ export function validateStandardBaselineResponse(data) {
   const p = data.managed_rollout;
   if (p != null && (typeof p.review_available !== "boolean" ||
       !/^clientflow-\d+\.\d+\.\d+-seq-\d+$/.test(p.target_release_id || "") ||
-      !/^\d+\.\d+\.\d+$/.test(p.target_version || "") || p.source_version !== data.stable_version ||
+      !/^\d+\.\d+\.\d+$/.test(p.target_version || "") ||
+      ((!generic || p.review_available) && p.source_version !== data.stable_version) ||
       (p.review_available && p.revision !== data.revision) ||
       !Number.isSafeInteger(p.max_clients) || p.max_clients < 1 || p.max_clients > 1000 ||
       !Number.isSafeInteger(p.max_concurrent) || p.max_concurrent < 1 || p.max_concurrent > p.max_clients)) {

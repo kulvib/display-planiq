@@ -6,7 +6,8 @@ No new release may fall through to a generic legacy order.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import os
 from collections.abc import Mapping
 
 from sqlmodel import select
@@ -14,7 +15,8 @@ from sqlmodel import select
 from .clientflow_closed_standard_1251 import require_closed_standard_control
 from .clientflow_pilot_1251 import successor_snapshot
 from .clientflow_pilot_1252 import candidate_snapshot
-from .clientflow_managed_release_registry import load_registry, release_record, transition_record
+from .clientflow_managed_release_registry import (load_registry, release_record, transition_record,
+    require_closed_managed_binding, plan_closed_promotion)
 from .clientflow_release_admin_models import ClientFlowReleaseControl
 from .clientflow_release_security_policy import require_centrally_eligible_release
 from .clientflow_releases import load_catalog
@@ -137,14 +139,67 @@ def require_control(session, policy, *, lock=False):
             and control.stable_release_id == primary.source["target_release_id"]
             and control.stable_bundle_sha256 == primary.source["bundle_sha256"],
             "Releasekontrol er ændret")
-    require(require_closed_standard_control(load_catalog(), control.model_dump()) == "bound",
-            "Eksakt standardbinding mangler")
+    catalog = load_catalog()
+    if catalog.get("managed_closed_standard") is True:
+        require_managed_binding(catalog, control)
+    else:
+        require(require_closed_standard_control(catalog, control.model_dump()) == "bound",
+                "Eksakt standardbinding mangler")
     for snapshot in (policy.source, policy.target):
         require_centrally_eligible_release(release_id=snapshot["target_release_id"],
                                           release_sequence=snapshot["target_release_sequence"])
     require(policy.target["target_release_sequence"] > policy.source["target_release_sequence"],
             "Kun fremadrettet opdatering")
     return control
+
+
+def require_managed_binding(catalog, control):
+    from .clientflow_pilot_1250 import CONFLICTING_FLAGS
+    snapshot = require_closed_managed_binding(load_registry(), catalog, control.model_dump())
+    require(os.environ.get("CLIENTFLOW_FRESH_INSTALL_SUSPENDED") == "1"
+            and os.environ.get("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED", "false").strip().lower() == "false"
+            and not any(os.environ.get(flag) for flag in CONFLICTING_FLAGS),
+            "Lukkede installation- og rollback-interlocks mangler")
+    require_centrally_eligible_release(release_id=snapshot["target_release_id"],
+        release_sequence=snapshot["target_release_sequence"])
+    return snapshot
+
+
+def review_promotion(session, *, now):
+    """Read-only database and artifact preflight. Does not apply the proposal."""
+    from .clientflow_release_admin_models import ClientFlowPhysicalAcceptance
+    from .clientflow_deployments import unacknowledged_recovery_failure, active_deployment
+    policy = current_policy()
+    require(policy.enabled is False, "Luk nye bestillinger før promovering")
+    control = session.get(ClientFlowReleaseControl, 1)
+    require(control is not None, "Releasekontrol mangler")
+    catalog = load_catalog()
+    if catalog.get("managed_closed_standard") is True:
+        require_managed_binding(catalog, control)
+    else:
+        require(require_closed_standard_control(catalog, control.model_dump()) == "bound",
+                "Eksakt standardbinding mangler")
+    require(session.exec(select(ClientFlowDeployment.id).where(
+        ClientFlowDeployment.completed_at.is_(None)).limit(1)).first() is None,
+        "Aktive deployments forhindrer promovering")
+    rows = session.exec(select(ClientFlowPhysicalAcceptance).where(
+        ClientFlowPhysicalAcceptance.release_id == policy.target["target_release_id"],
+        ClientFlowPhysicalAcceptance.bundle_sha256 == policy.target["bundle_sha256"]).limit(2)).all()
+    require(len(rows) == 1, "Entydig fysisk accept mangler")
+    acceptance = rows[0]
+    client = session.get(Client, acceptance.client_id)
+    require(client is not None and client.status == "approved" and client.deleted_at is None,
+            "Fysisk accepteret klient mangler")
+    require(active_deployment(session, client_id=client.id) is None
+            and unacknowledged_recovery_failure(session, client_id=client.id) is None,
+            "Fysisk klient har uafklaret deployment")
+    presence = load_client_presence(session, client).status
+    require(presence.is_online and presence.agent_version == policy.target["target_version"],
+            "Fysisk klient rapporterer ikke accepteret version")
+    require_target_evidence(session, client, policy)
+    result = plan_closed_promotion(load_registry(), control.model_dump(), acceptance.model_dump(), now=now)
+    require_store(policy)
+    return {**result, "verified_artifact_store": True}
 
 
 def require_store(policy):
@@ -239,6 +294,11 @@ def require_source_evidence(session, client, policy, *, exclude_deployment_id=No
         ClientEnrollmentReceipt.client_id == client.id).limit(2)).all()
     require(len(receipts) == 1 and matches_completed_enrollment(
         token, receipts[0], client=client, artifact=dict(policy.source)), "Kilderelease mangler installationsbevis")
+
+
+def require_installed_evidence(session, client, snapshot):
+    policy = current_policy()
+    require_source_evidence(session, client, replace(policy, source=snapshot))
 
 
 def require_target_evidence(session, client, policy):

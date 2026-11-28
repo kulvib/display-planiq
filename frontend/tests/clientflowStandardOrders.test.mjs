@@ -76,3 +76,24 @@ test("managed orders use server-provided release metadata and support a 100+ cli
   for(const delta of [{client_id:8},{organization_id:"7"},{source_version:"1.4.1"},{rollback_available:true}])
     assert.throws(()=>validateManagedPreview({...preview,...delta},7,"1.4.0"));
 });
+
+
+test("closed managed standard and multiple certified source versions remain non-authorizing",()=>{
+  const policy={review_available:true,target_release_id:"clientflow-1.4.3-seq-1253",
+    target_version:"1.4.3",source_version:"1.4.2",source_versions:["1.4.1","1.4.2"],
+    revision:4,max_clients:200,max_concurrent:4};
+  const status={...base,managed_catalog:true,stable_release_id:"clientflow-1.4.2-seq-1252",
+    stable_version:"1.4.2",revision:4,cutover_enabled:false,fleet_open:false,
+    standard_order_review_available:false,successor_pilot_review_available:false,managed_rollout:policy,
+    available_releases:[{release_id:"clientflow-1.4.2-seq-1252",version:"1.4.2",status:"stable",deployment_authorized:false}],
+    available_clients:[{id:7,name:"A",reported_version:"1.4.1"},{id:8,name:"B",reported_version:"1.4.2"},
+      {id:9,name:"C",reported_version:"1.4.0"}]};
+  assert.equal(validateStandardBaselineResponse(status),status);
+  assert.deepEqual(prepareOrderTargets(status,[7,8],true),[
+    {client_id:7,expected_source_version:"1.4.1"},{client_id:8,expected_source_version:"1.4.2"}]);
+  assert.throws(()=>prepareOrderTargets(status,[9],true));
+  assert.throws(()=>validateStandardBaselineResponse({...status,fresh_install_open:true}));
+  const authority={...policy,available:true,bundle_sha256:"a".repeat(64),rollback_available:false};
+  assert.equal(validateOrderAvailability(authority,policy),authority);
+  assert.throws(()=>validateOrderAvailability({...authority,source_versions:["1.4.2"]},policy));
+});

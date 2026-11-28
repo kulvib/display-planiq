@@ -248,6 +248,26 @@ def release_eligibility(session: Session, *, client_id: int) -> str:
         latest = session.exec(select(ClientFlowDeployment).where(
             ClientFlowDeployment.client_id == client_id,
         ).order_by(ClientFlowDeployment.requested_at.desc(), ClientFlowDeployment.id.desc()).limit(1)).first()
+        if catalog.get("managed_closed_standard") is True:
+            from . import clientflow_managed_rollout as managed
+            from .clientflow_managed_release_registry import load_registry
+            managed.require_managed_binding(catalog, control)
+            registry = load_registry()
+            rows = [row for row in registry["releases"] if row["snapshot"]["target_version"] == presence.agent_version
+                    and row["snapshot"]["target_release_id"] in registry["retained_release_ids"]]
+            if len(rows) != 1:
+                return "canonical_runtime_unavailable"
+            record = rows[0]
+            expected = record["snapshot"]
+            managed.require(client.ubuntu_version in record["release"]["ubuntu_compatibility"]["certified_versions"],
+                            "Ikke certificeret platform")
+            require_centrally_eligible_release(release_id=expected["target_release_id"],
+                release_sequence=expected["target_release_sequence"])
+            managed.require_installed_evidence(session, client, expected)
+            path = _artifact_path(expected["target_release_id"])
+            fingerprint = _artifact_fingerprint(path)
+            artifact = _verified_managed_artifact(path, fingerprint, tuple(sorted(expected.items())), source=True)
+            return "eligible" if artifact == expected and _artifact_fingerprint(path) == fingerprint else "release_evidence_unavailable"
         if catalog.get("catalog_sequence") == SUCCESSOR_SEQUENCE:
             from .clientflow_managed_rollout import current_policy
             policy = current_policy()

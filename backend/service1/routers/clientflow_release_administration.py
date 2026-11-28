@@ -459,6 +459,36 @@ def _closed_1251_status(session: Session, catalog: dict) -> dict:
     }
 
 
+def _managed_standard_status(session, catalog):
+    from .. import clientflow_managed_rollout as managed
+    control = session.get(ClientFlowReleaseControl, 1)
+    if control is None:
+        raise HTTPException(status_code=503, detail="Releasebinding mangler")
+    try:
+        stable = managed.require_managed_binding(catalog, control)
+        policy = managed.current_policy()
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=503, detail="Managed standardbinding kunne ikke verificeres") from exc
+    available = False
+    try:
+        managed.require_control(session, policy)
+        available = True
+    except (ValueError, RuntimeError, OSError):
+        pass
+    return {**_release_inventory(session), "phase": "standard_baseline", "managed_catalog": True,
+        "stable_release_id": stable["target_release_id"], "stable_version": stable["target_version"],
+        "revision": control.revision, "cutover_enabled": False, "fleet_open": False,
+        "authorization_active": False, "standard_order_review_available": False,
+        "successor_pilot_review_available": False, "fresh_install_open": False, "rollback_available": False,
+        "available_releases": [{"release_id": stable["target_release_id"],
+            "version": stable["target_version"], "status": "stable", "deployment_authorized": False}],
+        "managed_rollout": {"review_available": available, "target_release_id": policy.target["target_release_id"],
+            "target_version": policy.target["target_version"], "source_version": policy.source["target_version"],
+            "source_versions": managed.source_versions(policy), "revision": policy.revision,
+            "max_clients": managed.MAX_ORDER_CLIENTS, "max_concurrent": managed.MAX_CONCURRENT_DEPLOYMENTS},
+        "waves": []}
+
+
 @router.get("")
 def read_release_administration(
     request: Request,
@@ -472,6 +502,8 @@ def read_release_administration(
         catalog = load_catalog()
     except ClientFlowCatalogError as exc:
         raise HTTPException(status_code=503, detail="Releasekatalogets kryptografiske autoritet er utilgængelig") from exc
+    if catalog.get("managed_closed_standard") is True:
+        return _managed_standard_status(session, catalog)
     if catalog.get("catalog_sequence") == SUCCESSOR_SEQUENCE:
         return _closed_1251_status(session, catalog)
     if catalog.get("catalog_sequence") == BASELINE_SEQUENCE:

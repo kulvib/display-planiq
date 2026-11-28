@@ -166,3 +166,81 @@ def validate_successor_registry(previous, proposed):
             "Ny registerrevision kræves")
     require(proposed["active"]["enabled"] is False, "Promoveringsforslag skal være lukket")
     return proposed
+
+
+def closed_managed_catalog(document, stable_release_id):
+    """Generate a closed selector, not fresh-install or update authority.
+
+    Only a registered managed target or the current registered predecessor can
+    be the closed standard. Old physical artifacts are not public selectors.
+    """
+    validate_registry(document)
+    active = document["active"]
+    require(stable_release_id in {active["source_release_id"], active["target_release_id"]}
+            and stable_release_id in document["retained_release_ids"],
+            "Standardrelease er ikke registreret og retained")
+    record = release_record(document, stable_release_id)
+    snap = record["snapshot"]
+    require(snap["target_release_sequence"] >= 1252, "Historisk katalog kræver original adapter")
+    release = {**record["release"], "status": "stable", "client_version": snap["target_version"],
+               "installable": False, "update_allowed": False}
+    return {"manifest_schema": 4, "channel": "canonical-release-catalog",
+            "managed_closed_standard": True, "catalog_sequence": snap["target_release_sequence"],
+            "latest_stable": snap["target_version"], "default_install_version": None,
+            "retention_policy": {"max_selectable_versions": 1, "max_installable_versions": 0,
+                                 "keep_blocked_metadata": False},
+            "releases": [release]}
+
+
+def validate_closed_managed_catalog(document, catalog):
+    require(isinstance(catalog, dict) and isinstance(catalog.get("releases"), list)
+            and len(catalog["releases"]) == 1 and isinstance(catalog["releases"][0], dict),
+            "Ugyldigt managed standardkatalog")
+    expected = closed_managed_catalog(document, catalog["releases"][0].get("release_id"))
+    # Canonical JSON comparison also distinguishes true from 1.
+    require(json.dumps(catalog, sort_keys=True) == json.dumps(expected, sort_keys=True),
+            "Managed standardkatalog matcher ikke release-register")
+    return release_record(document, expected["releases"][0]["release_id"])["snapshot"]
+
+
+def require_closed_managed_binding(document, catalog, control):
+    snapshot = validate_closed_managed_catalog(document, catalog)
+    active = document["active"]
+    source_bound = snapshot["target_release_id"] == active["source_release_id"]
+    expected_revision = active["revision"] if source_bound else active["revision"] + 1
+    require(source_bound or active["enabled"] is False,
+            "Ny standard kræver lukket udrulningspolitik")
+    require(control.get("stable_release_id") == snapshot["target_release_id"]
+            and control.get("stable_bundle_sha256") == snapshot["bundle_sha256"]
+            and type(control.get("revision")) is int and control["revision"] == expected_revision
+            and all(control.get(flag) is False for flag in ("cutover_enabled", "fleet_open", "fresh_install_open")),
+            "Managed standardbinding matcher ikke katalog")
+    return snapshot
+
+
+def plan_closed_promotion(document, control, acceptance, *, now):
+    """Pure proposal, never changes the live catalog, DB or artifact store."""
+    from .clientflow_release_governance_policy import require_approved_physical_evidence
+    validate_registry(document)
+    active = document["active"]
+    source, target = transition_record(document, source=active["source_release_id"],
+        target=active["target_release_id"], revision=active["revision"])
+    src, dst = source["snapshot"], target["snapshot"]
+    require(active["enabled"] is False and control.get("stable_release_id") == src["target_release_id"]
+            and control.get("stable_bundle_sha256") == src["bundle_sha256"]
+            and type(control.get("revision")) is int and control["revision"] == active["revision"]
+            and all(control.get(flag) is False for flag in ("cutover_enabled", "fleet_open", "fresh_install_open")),
+            "Promovering kræver lukket eksakt forgænger")
+    require_approved_physical_evidence(acceptance=acceptance, release_id=dst["target_release_id"],
+        bundle_sha256=dst["bundle_sha256"], now=now)
+    require(acceptance["evidence"].get("observed_version") == dst["target_version"],
+            "Fysisk accept matcher ikke målversion")
+    catalog = closed_managed_catalog(document, dst["target_release_id"])
+    proposed_control = {"stable_release_id": dst["target_release_id"],
+        "stable_bundle_sha256": dst["bundle_sha256"], "revision": active["revision"] + 1,
+        "cutover_enabled": False, "fleet_open": False, "fresh_install_open": False}
+    require_closed_managed_binding(document, catalog, proposed_control)
+    return {"catalog": catalog, "control": proposed_control,
+            "physical_acceptance_id": acceptance.get("id"), "requires_live_dependency_review": True,
+            "requires_verified_artifact_store": True, "mutation_authorized": False,
+            "deployment_authorized": False, "fresh_install_authorized": False}
