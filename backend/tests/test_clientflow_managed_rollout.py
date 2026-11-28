@@ -199,3 +199,27 @@ def test_creation_cannot_substitute_a_different_reviewed_source_or_scope(monkeyp
                                        expected_organization_id=organization)
     assert managed.authorize_creation(None, **args, expected_source_version="1.4.1",
         expected_organization_id=70) == managed.authorization_payload(policy)
+
+
+def test_activation_review_never_enables_or_orders(monkeypatch):
+    policy = managed.current_policy()
+    monkeypatch.setattr(managed, "require_control_binding", lambda *a: SimpleNamespace(
+        revision=policy.revision, stable_release_id=policy.source["target_release_id"]))
+    monkeypatch.setattr(managed, "require_store", lambda p: p.target)
+    monkeypatch.setattr(managed, "policy_for_client", lambda *a: policy)
+    def require_client(session, cid, p, *, lock):
+        assert lock is False
+        if cid == 8:
+            raise managed.ManagedRolloutDenied("offline")
+    monkeypatch.setattr(managed, "require_client", require_client)
+    from service1 import clientflow_deployments
+    monkeypatch.setattr(clientflow_deployments, "unacknowledged_recovery_failure", lambda *a, **k: None)
+    session = SimpleNamespace(exec=lambda query: SimpleNamespace(first=lambda:None,
+        all=lambda:[SimpleNamespace(id=7), SimpleNamespace(id=8)]))
+    result = managed.review_activation(session)
+    assert result["eligible_client_ids"] == [7] and result["blocked_client_ids"] == [8]
+    assert result["store_verified"] is True
+    assert result["policy_enabled"] is result["deployment_authorized"] is False
+    monkeypatch.setattr(clientflow_deployments, "unacknowledged_recovery_failure", lambda *a, **k: object())
+    with pytest.raises(managed.ManagedRolloutDenied):
+        managed.review_activation(session)

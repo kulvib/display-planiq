@@ -7,3 +7,33 @@ The 1251 updater source at 16bfb850aea148894b6d1cb28a09c7e6e188323c uses the exa
 New operator script defaults to dry run and accepts only exact original 1248/1250/1251, intermediate 1250/1251, or final 1250/1251/1252 states. It reuses the already verified closed 1251 PostgreSQL dependency gate and the existing file-locking prune/publish implementation. Apply requires explicit local dependency attestation, fresh sole Viborg1, revision 3, no deployment, rollout, system command, live enrollment/provisioning or rollback authority. It fetches and verifies both the outgoing 1248 external archive and the incoming 1252 TAR before pruning, validates the incoming manifest including installer hash, and rechecks DB and store before mutations. The local old archive is removed only after the external copy is byte-verified. No deletion from GitHub. Interrupted state with exactly two predecessors is resumable; if publication succeeds but audit transaction fails, the exact final store can be verified on retry but the original success audit may be absent. No automatic recovery claim is made.
 
 This batch adds artifact-bound source and rotation machinery; no execution is authorized by CI or by merging this PR. No new deployment route or Remote Desktop admission is opened. Do not execute rotation until the follow-on 1252 authorization/admission, operator recovery and frontend integration have been reviewed, CI is green, and Render runtime plus local dependency preflight have been independently confirmed. No new client release build. Active standard remains 1251. Do not modify the approved candidate bytes.
+
+
+## Managed rollout release gate (follow-on implementation)
+
+The registry, catalog and DB remain closed. No activation is implied by a green
+CI, a successfully published TAR or a successful review. Before merging, review
+the entire draft and CI. Deploy reviewed source while still closed, verify the
+actual Render commit and exact pre-rotation store. Capture/verify recovery
+evidence for the existing `closed-1251-r3` profile if staging capacity and
+operator-approved private storage are available. Run the existing
+`scripts/reconcile_clientflow_1252_store.py` dry run, then only after the actual
+local dependency check and explicit authorization use its apply mode. Never
+reuse the 1251 profile after rotation: select
+`closed-1251-r3-1252-retained` with `scripts/display_recovery_68n.py`.
+This retains exact 1250/1251/1252 while control/catalog remain 1251 revision 3.
+
+After the exact store is verified, run
+`python scripts/review_clientflow_managed_activation.py --activation` on Render
+with the reviewed deployed source. It uses a read-only repeatable-read
+transaction. It checks the source control/catalog/interlocks, all three stored
+artifacts, active deployments, unresolved recovery and per-client compatibility.
+It cannot attest offline host dependencies, accept recovery, enable a policy,
+or make a deployment. The explicit Git-reviewed registry enabled flag and
+updated pin require a separate reviewed source change after the actual checks.
+Only a superadmin's reauthenticated ordinary managed order can then authorize
+one or several compatible clients. Four simultaneous slots, 200 clients per
+order. First physical acceptance exercises the old 1251 updater, not 1252's
+future recovery capabilities. Promotion requires genuine independent physical
+and recovery evidence; `--promotion` only produces a proposal, not a DB rebind.
+Do not invent a second reviewer or claim a recovery exercise that did not occur.

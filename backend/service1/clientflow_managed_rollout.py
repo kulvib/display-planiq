@@ -170,6 +170,45 @@ def require_managed_binding(catalog, control):
     return snapshot
 
 
+def review_activation(session):
+    """Read-only preflight for the reviewed registry flag change.
+
+    No mutation, no order and no offline-client dependency attestation.
+    Rotation must have its independent dependency proof before this review.
+    """
+    from .clientflow_deployments import unacknowledged_recovery_failure
+    policy = current_policy()
+    require(policy.enabled is False, "Aktiveringsreview kræver lukket politik")
+    control = require_control_binding(session, policy)
+    require(session.exec(select(ClientFlowDeployment.id).where(
+        ClientFlowDeployment.completed_at.is_(None)).limit(1)).first() is None,
+        "Aktive deployments forhindrer aktivering")
+    artifact = require_store(policy)
+    clients = session.exec(select(Client).where(Client.deleted_at.is_(None))
+        .order_by(Client.id).limit(1001)).all()
+    require(len(clients) <= 1000, "Klientinventar overstiger reviewgrænse")
+    eligible = []
+    blocked = []
+    for client in clients:
+        require(unacknowledged_recovery_failure(session, client_id=client.id) is None,
+                "Uafklaret klientrecovery forhindrer aktivering")
+        try:
+            candidate = policy_for_client(session, client.id, policy)
+            require_client(session, client.id, candidate, lock=False)
+        except (ValueError, RuntimeError, OSError):
+            blocked.append(client.id)
+            continue
+        eligible.append(client.id)
+    require(bool(eligible), "Ingen verificeret kompatibel klient")
+    return {"revision": control.revision, "stable_release_id": control.stable_release_id,
+        "target_release_id": artifact["target_release_id"], "bundle_sha256": artifact["bundle_sha256"],
+        "retained_release_ids": load_registry()["retained_release_ids"],
+        "eligible_client_ids": eligible, "blocked_client_ids": blocked,
+        "store_verified": True, "policy_enabled": False, "deployment_authorized": False,
+        "fresh_install_authorized": False, "rollback_authorized": False,
+        "offline_local_dependency_attested": False}
+
+
 def review_promotion(session, *, now):
     """Read-only database and artifact preflight. Does not apply the proposal."""
     from .clientflow_release_admin_models import ClientFlowPhysicalAcceptance

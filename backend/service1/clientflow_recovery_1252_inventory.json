@@ -1,0 +1,22 @@
+{
+  "releases": {
+    "clientflow-1.4.0-seq-1250": {
+      "sequence": 1250,
+      "version": "1.4.0",
+      "size": 223897600,
+      "sha256": "cf4a3077975b9740ef7d1e34a58731a83f2f4b1e43f4ab0f2fad54772e35b446"
+    },
+    "clientflow-1.4.1-seq-1251": {
+      "sequence": 1251,
+      "version": "1.4.1",
+      "size": 223897600,
+      "sha256": "835610b0a59510b2119601468ad47c0aa1fb418b96c4cfaaa8cdd81042dc1ab6"
+    },
+    "clientflow-1.4.2-seq-1252": {
+      "sequence": 1252,
+      "version": "1.4.2",
+      "size": 223897600,
+      "sha256": "8ddabdb5429f116b93a4b3ee7433c09572bcc8d8cbeda18160ececb5dde130a1"
+    }
+  }
+}
