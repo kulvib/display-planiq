@@ -181,7 +181,8 @@ def _verified_managed_artifact(path: Path, fingerprint: tuple, identity: tuple, 
     expected = policy.source if source else policy.target
     if tuple(sorted(expected.items())) != identity:
         raise ValueError("managed policy changed")
-    release = successor_release() if source else dict(policy.release)
+    from .clientflow_managed_release_registry import load_registry, release_record
+    release = release_record(load_registry(), expected["target_release_id"])["release"]
     artifact = {**deployment_release_snapshot(release),
                 "target_version": release["version"], "target_release_sequence": release["release_sequence"]}
     if artifact != dict(expected):

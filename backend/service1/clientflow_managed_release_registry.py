@@ -1,0 +1,165 @@
+"""Reviewed, immutable ClientFlow release registrations.
+
+The source-controlled manifest records approved bytes, explicit compatibility
+edges and retained artifacts. It does not activate a catalog, grant fresh
+install, or create orders. Historical transition registrations are append-only.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from functools import lru_cache
+import hashlib
+import json
+from pathlib import Path
+import re
+
+REGISTRY_PATH = Path(__file__).with_name("clientflow_managed_release_registry.json")
+REGISTRY_SHA256 = "26016fa5188ef86244ddba0d4e3e2dc9bd4252b885eebd7ecb09feab6ef5b1ad"
+_SHA = re.compile(r"[0-9a-f]{64}")
+_COMMIT = re.compile(r"[0-9a-f]{40}")
+_VERSION = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
+_SNAPSHOT_KEYS = frozenset({
+    "target_release_id", "target_version", "target_release_sequence",
+    "bundle_sha256", "bundle_size", "release_approval_reference",
+    "release_candidate_sha256", "source_commit",
+})
+
+
+class RegistryDenied(ValueError):
+    pass
+
+
+def require(condition, reason):
+    if not condition:
+        raise RegistryDenied(reason)
+
+
+def _version(value):
+    require(isinstance(value, str) and _VERSION.fullmatch(value), "Ugyldig releaseversion")
+    return tuple(map(int, value.split(".")))
+
+
+def validate_registry(document):
+    require(isinstance(document, dict) and set(document) == {
+        "schema_version", "active", "retained_release_ids", "releases", "transitions"
+    } and type(document["schema_version"]) is int and document["schema_version"] == 1,
+        "Ugyldigt release-register")
+    rows = document["releases"]
+    require(isinstance(rows, list) and 1 <= len(rows) <= 500, "Ugyldig registerstørrelse")
+    ids, versions, sequences = {}, set(), set()
+    for row in rows:
+        require(isinstance(row, dict) and set(row) == {"snapshot", "release", "approval"},
+                "Ugyldig release-registrering")
+        snap, release, approval = row["snapshot"], row["release"], row["approval"]
+        require(isinstance(snap, dict) and set(snap) == _SNAPSHOT_KEYS
+                and isinstance(release, dict) and isinstance(approval, dict), "Ugyldig releasebinding")
+        version, seq, rid = snap["target_version"], snap["target_release_sequence"], snap["target_release_id"]
+        _version(version)
+        require(type(seq) is int and seq > 0 and rid == f"clientflow-{version}-seq-{seq}"
+                and rid not in ids and version not in versions and seq not in sequences, "Tvetydig releaseidentitet")
+        require(all(isinstance(snap[k], str) and _SHA.fullmatch(snap[k])
+                    for k in ("bundle_sha256", "release_candidate_sha256"))
+                and isinstance(snap["source_commit"], str) and _COMMIT.fullmatch(snap["source_commit"])
+                and type(snap["bundle_size"]) is int and snap["bundle_size"] > 0
+                and isinstance(snap["release_approval_reference"], str)
+                and 0 < len(snap["release_approval_reference"]) <= 200, "Ugyldigt artifact-bevis")
+        require(release.get("release_id") == release.get("revision") == rid
+                and release.get("version") == version and type(release.get("release_sequence")) is int
+                and release["release_sequence"] == seq
+                and release.get("artifact_type") == "runtime_release"
+                and release.get("install_modes") == ["in_place_update"]
+                and release.get("installable") is False and release.get("update_allowed") is True
+                and release.get("rollback_allowed") is False
+                and release.get("requires_explicit_downgrade") is False
+                and release.get("requires_reboot") is True, "Ugyldig update-only-politik")
+        minimum = _version(release.get("min_current_version"))
+        maximum = _version(release.get("max_current_version"))
+        require(minimum <= maximum < _version(version), "Ugyldig fremadrettet kompatibilitet")
+        ubuntu = release.get("ubuntu_compatibility")
+        require(isinstance(ubuntu, dict) and ubuntu.get("policy") == "ubuntu-desktop-lts-minimum"
+                and ubuntu.get("requires_platform_preflight") is True
+                and ubuntu.get("architecture") == "amd64" and ubuntu.get("desktop") == "gnome"
+                and ubuntu.get("display_stack") == "wayland"
+                and isinstance(ubuntu.get("certified_versions"), list)
+                and bool(ubuntu["certified_versions"])
+                and all(isinstance(v, str) and re.fullmatch(r"\d{2}\.04", v) for v in ubuntu["certified_versions"]),
+                "Ugyldig platformscertificering")
+        require(set(approval) == {"approval_run_id", "github_release_tag", "installer_sha256"}
+                and type(approval["approval_run_id"]) is int and approval["approval_run_id"] > 0
+                and isinstance(approval["github_release_tag"], str)
+                and bool(approval["github_release_tag"])
+                and isinstance(approval["installer_sha256"], str)
+                and _SHA.fullmatch(approval["installer_sha256"]), "Ugyldig godkendelse")
+        ids[rid] = row
+        versions.add(version)
+        sequences.add(seq)
+    retained = document["retained_release_ids"]
+    require(isinstance(retained, list) and 1 <= len(retained) <= 3
+            and all(isinstance(rid, str) and rid in ids for rid in retained)
+            and len(set(retained)) == len(retained), "Ugyldig lagerretention")
+    edges = document["transitions"]
+    require(isinstance(edges, list) and 1 <= len(edges) <= 1000, "Ugyldige releaseovergange")
+    keys = set()
+    for edge in edges:
+        require(isinstance(edge, dict) and set(edge) == {
+            "source_release_id", "target_release_id", "revision"
+        }, "Ugyldig releaseovergang")
+        source, target, revision = edge["source_release_id"], edge["target_release_id"], edge["revision"]
+        require(isinstance(source, str) and source in ids and isinstance(target, str) and target in ids
+                and type(revision) is int and revision > 0, "Ukendt overgang")
+        src, dst = ids[source]["snapshot"], ids[target]["snapshot"]
+        release = ids[target]["release"]
+        require(src["target_release_sequence"] < dst["target_release_sequence"]
+                and _version(release["min_current_version"]) <= _version(src["target_version"])
+                <= _version(release["max_current_version"]), "Ikke certificeret releaseovergang")
+        key = (source, target, revision)
+        require(key not in keys, "Dubleret releaseovergang")
+        keys.add(key)
+    active = document["active"]
+    require(isinstance(active, dict) and set(active) == {
+        "source_release_id", "target_release_id", "revision", "enabled"
+    } and type(active["enabled"]) is bool and type(active["revision"]) is int
+        and isinstance(active["source_release_id"], str) and isinstance(active["target_release_id"], str)
+        and (active["source_release_id"], active["target_release_id"], active["revision"]) in keys
+        and {active["source_release_id"], active["target_release_id"]} <= set(retained), "Aktiv overgang mangler")
+    return document
+
+
+@lru_cache(maxsize=1)
+def _load():
+    require(not REGISTRY_PATH.is_symlink() and REGISTRY_PATH.is_file()
+            and REGISTRY_PATH.stat().st_size <= 2_000_000, "Release-register mangler")
+    raw = REGISTRY_PATH.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == REGISTRY_SHA256, "Release-register matcher ikke godkendte bytes")
+    return validate_registry(json.loads(raw))
+
+
+def load_registry():
+    return deepcopy(_load())
+
+
+def release_record(document, release_id):
+    rows = [row for row in document["releases"] if row["snapshot"]["target_release_id"] == release_id]
+    require(len(rows) == 1, "Entydig registreret release mangler")
+    return deepcopy(rows[0])
+
+
+def transition_record(document, *, source, target, revision):
+    require(type(revision) is int and {"source_release_id": source, "target_release_id": target,
+            "revision": revision} in document["transitions"], "Historisk releaseovergang mangler")
+    return release_record(document, source), release_record(document, target)
+
+
+def validate_successor_registry(previous, proposed):
+    """Pure review gate: preserve all old evidence across future promotion."""
+    validate_registry(previous)
+    validate_registry(proposed)
+    for row in previous["releases"]:
+        require(release_record(proposed, row["snapshot"]["target_release_id"]) == row,
+                "Historisk godkendelse må ikke ændres")
+    require(all(edge in proposed["transitions"] for edge in previous["transitions"]),
+            "Historisk releaseovergang må ikke fjernes")
+    require(proposed["active"]["revision"] > previous["active"]["revision"],
+            "Ny registerrevision kræves")
+    require(proposed["active"]["enabled"] is False, "Promoveringsforslag skal være lukket")
+    return proposed

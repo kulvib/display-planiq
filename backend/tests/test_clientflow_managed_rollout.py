@@ -54,3 +54,50 @@ def test_exact_order_evidence_rejects_missing_or_mixed_snapshot():
     event.payload = {"authority":managed.MANAGED_AUTHORITY}
     with pytest.raises(managed.ManagedRolloutDenied):
         managed.require_order_evidence(session, row, policy)
+
+
+def test_registry_cross_checks_bootstrap_and_preserves_history():
+    from copy import deepcopy
+    from service1.clientflow_managed_release_registry import (
+        load_registry, release_record, transition_record, validate_registry,
+        validate_successor_registry, RegistryDenied,
+    )
+    registry = load_registry()
+    active = registry["active"]
+    policy = managed.current_policy()
+    source, target = transition_record(registry, source=active["source_release_id"],
+        target=active["target_release_id"], revision=active["revision"])
+    assert source["snapshot"] == policy.source and target["snapshot"] == policy.target
+    assert len(registry["retained_release_ids"]) == 3
+    assert active["enabled"] is False
+    for mutate in (
+        lambda d: d["releases"][0]["snapshot"].update(bundle_size=True),
+        lambda d: d["releases"][0]["release"].update(installable=True),
+        lambda d: d["transitions"][0].update(source_release_id=active["target_release_id"]),
+        lambda d: d["retained_release_ids"].append(active["target_release_id"]),
+        lambda d: d["active"].update(enabled="true"),
+    ):
+        invalid = deepcopy(registry)
+        mutate(invalid)
+        with pytest.raises(RegistryDenied):
+            validate_registry(invalid)
+    # A future registration can be reviewed without new client-specific code.
+    proposed = deepcopy(registry)
+    new = deepcopy(target)
+    rid = "clientflow-1.4.3-seq-1253"
+    new["snapshot"].update(target_release_id=rid, target_version="1.4.3",
+        target_release_sequence=1253, bundle_sha256="a"*64)
+    new["release"].update(release_id=rid, revision=rid, version="1.4.3",
+        release_sequence=1253, min_current_version="1.4.1", max_current_version="1.4.2")
+    proposed["releases"].append(new)
+    for predecessor in (active["source_release_id"], active["target_release_id"]):
+        proposed["transitions"].append(dict(source_release_id=predecessor,
+            target_release_id=rid, revision=4))
+    proposed["active"] = dict(source_release_id=active["target_release_id"],
+        target_release_id=rid, revision=4, enabled=False)
+    proposed["retained_release_ids"] = [active["source_release_id"], active["target_release_id"], rid]
+    assert validate_successor_registry(registry, proposed) == proposed
+    assert release_record(proposed, active["source_release_id"]) == source
+    proposed["releases"][0]["snapshot"]["bundle_sha256"] = "b"*64
+    with pytest.raises(RegistryDenied):
+        validate_successor_registry(registry, proposed)

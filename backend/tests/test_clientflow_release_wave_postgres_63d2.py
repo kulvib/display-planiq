@@ -168,3 +168,84 @@ def test_two_simultaneous_deployment_attempts_only_one_consumes(postgres):
         assert targets[0].state=='consumed'
         assert targets[0].consumed_deployment_id==deployments[0].id
         assert waves[0].state=='running' and waves[0].revision==3
+
+
+def test_managed_queue_100_clients_real_postgresql(postgres, monkeypatch):
+    """Real singleton row lock under 100 competing updater claims.
+
+    Synthetic approved orders, no external artifacts, no real devices.
+    Each worker uses a separate session/transaction, including after release.
+    """
+    from dataclasses import replace
+    from datetime import timezone
+    from service1 import clientflow_managed_rollout as managed
+    from service1.clientflow_closed_standard_1251 import closed_standard_catalog
+    from service1.clientflow_pilot_1251 import CONFLICTING_FLAGS
+    from service1.clientflow_deployments import append_event, cancel_deployment
+    policy = replace(managed.current_policy(), enabled=True)
+    monkeypatch.setattr(managed, "current_policy", lambda: policy)
+    monkeypatch.setattr(managed, "load_catalog", closed_standard_catalog)
+    monkeypatch.setenv("CLIENTFLOW_FRESH_INSTALL_SUSPENDED", "1")
+    monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED", "false")
+    for flag in CONFLICTING_FLAGS:
+        monkeypatch.delenv(flag, raising=False)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    orders = []
+    with Session(postgres) as session:
+        control = session.get(ClientFlowReleaseControl, 1)
+        control.stable_release_id = policy.source["target_release_id"]
+        control.stable_bundle_sha256 = policy.source["bundle_sha256"]
+        control.revision = policy.revision
+        control.cutover_enabled = control.fleet_open = False
+        session.add(control)
+        for cid in range(1000, 1100):
+            credential, status_credential, order = str(uuid4()), str(uuid4()), str(uuid4())
+            session.add(Client(id=cid, name=f"queue-ci-{cid}", status="approved", ubuntu_version="26.04"))
+            session.flush()
+            session.add_all([
+                ClientDomainCredential(id=status_credential, client_id=cid, domain="status",
+                    secret_hash="ci-only", created_at=now),
+                ClientFlowUpdateCredential(id=credential, client_id=cid, key_id=f"queue-ci-{cid}",
+                    public_key_pem="fixture-only", created_at=now),
+                ClientFlowDeployment(id=str(uuid4()), client_id=cid, **policy.source,
+                    requested_at=now-timedelta(hours=2), state_updated_at=now-timedelta(hours=1),
+                    completed_at=now-timedelta(hours=1), state="succeeded", allow_downgrade=False,
+                    observed_release_id=policy.source["target_release_id"],
+                    observed_release_sequence=policy.source["target_release_sequence"]),
+                ClientFlowDeployment(id=order, client_id=cid, **policy.target, requested_by_user_id=1,
+                    requested_at=now, state_updated_at=now, state="authorized", allow_downgrade=False),
+            ])
+            session.flush()
+            session.add(ClientDomainStatus(id=str(uuid4()), client_id=cid, domain="status",
+                credential_id=status_credential, agent_version=policy.source["target_version"],
+                observed_state="online", reported_at=now))
+            append_event(session, deployment_id=order, event_type="managed_forward_authorized",
+                         payload=managed.authorization_payload(policy))
+            append_event(session, deployment_id=order, event_type=managed.SCOPE_EVENT,
+                         payload={"organization_id": None})
+            orders.append((order, credential))
+        session.commit()
+    def claim(pair):
+        with Session(postgres) as session:
+            row = session.get(ClientFlowDeployment, pair[0])
+            result = managed.admit_queued_deployment(session, row, pair[1])
+            session.commit()
+            return result
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        results = list(pool.map(claim, orders))
+    assert sum(results) == managed.MAX_CONCURRENT_DEPLOYMENTS == 4
+    admitted = [pair for pair, result in zip(orders, results) if result]
+    waiting = [pair for pair, result in zip(orders, results) if not result]
+    # New sessions still see durable occupancy and idempotent slot ownership.
+    assert claim(admitted[0]) is True
+    assert claim(waiting[0]) is False
+    with Session(postgres) as session:
+        cancel_deployment(session, deployment_id=admitted[0][0], reason="CI-only cancellation")
+        session.commit()
+    assert claim(waiting[0]) is True
+    assert claim(waiting[1]) is False
+    with Session(postgres) as session:
+        events = session.exec(select(ClientFlowDeploymentEvent).where(
+            ClientFlowDeploymentEvent.event_type == managed.SLOT_EVENT)).all()
+        assert len(events) == 5
+        assert len({event.deployment_id for event in events}) == 5

@@ -13,7 +13,8 @@ from sqlmodel import select
 
 from .clientflow_closed_standard_1251 import require_closed_standard_control
 from .clientflow_pilot_1251 import successor_snapshot
-from .clientflow_pilot_1252 import candidate_release, candidate_snapshot, require_rotated_store
+from .clientflow_pilot_1252 import candidate_snapshot
+from .clientflow_managed_release_registry import load_registry, release_record, transition_record
 from .clientflow_release_admin_models import ClientFlowReleaseControl
 from .clientflow_release_security_policy import require_centrally_eligible_release
 from .clientflow_releases import load_catalog
@@ -49,9 +50,17 @@ class ReleasePolicy:
 
 
 def current_policy() -> ReleasePolicy:
-    # Single release registration, not a new endpoint or client-specific
-    # implementation. The bootstrap control/catalog adapter is transitional.
-    return ReleasePolicy(successor_snapshot(), candidate_snapshot(), candidate_release(), 3, False)
+    registry = load_registry()
+    active = registry["active"]
+    source, target = transition_record(registry, source=active["source_release_id"],
+        target=active["target_release_id"], revision=active["revision"])
+    # The first registration independently cross-checks the previously
+    # approved immutable artifacts. Subsequent registrations use the same schema.
+    if active["revision"] == 3:
+        require(source["snapshot"] == successor_snapshot() and target["snapshot"] == candidate_snapshot(),
+                "Bootstrap-register matcher ikke godkendte releases")
+    return ReleasePolicy(source["snapshot"], target["snapshot"], target["release"],
+                         active["revision"], active["enabled"])
 
 
 def matches_target(policy, release_id, version, sequence):
@@ -89,9 +98,23 @@ def require_control(session, policy, *, lock=False):
 
 
 def require_store(policy):
-    snapshot = require_rotated_store()
-    require_snapshot(policy, snapshot)
-    return dict(snapshot)
+    from .clientflow_release_artifacts import _artifact_root
+    from .clientflow_releases import deployment_release_snapshot
+    registry = load_registry()
+    ids = registry["retained_release_ids"]
+    root = _artifact_root()
+    names = {path.name for path in root.iterdir()
+             if path.name.startswith("clientflow-") and path.name.endswith(".tar")}
+    require(names == {rid + ".tar" for rid in ids}, "Eksakt registreret lager mangler")
+    for rid in ids:
+        record = release_record(registry, rid)
+        release, expected = record["release"], record["snapshot"]
+        actual = {**deployment_release_snapshot(release),
+                  "target_version": release["version"], "target_release_sequence": release["release_sequence"]}
+        require(actual == expected, "Lagerets artifact matcher ikke godkendelse")
+    target = release_record(registry, policy.target["target_release_id"])["snapshot"]
+    require_snapshot(policy, target)
+    return target
 
 
 def select_targets(policy, targets):
