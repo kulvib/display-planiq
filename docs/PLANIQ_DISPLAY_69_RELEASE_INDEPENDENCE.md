@@ -101,8 +101,11 @@ changed by this documentation.
 - Stop the kiosk browser and prevent kiosk watchdogs, autostart, power schedules,
   reconnect and reboot from starting customer content while suspended.
   Preserve the managed graphical session and capture infrastructure needed
-  by RD/Livestream. Show only a neutral locked non-customer screen, not an
-  interactive desktop or cached content. Administrative maintenance is allowed
+  by RD/Livestream. Operator decision: show an explicit local suspension screen
+  ("Klienten er suspenderet"), without access to the Ubuntu desktop or cached
+  customer content. The screen must work offline after acknowledged suspension.
+  Suggested neutral help text: contact the administrator; do not disclose
+  billing details or the reason for suspension. Administrative maintenance is allowed
   but must not bypass customer entitlement. Ensure kiosk does not reappear
   merely because an administrator restarts the browser or device.
 - Persist authenticated suspension locally across restarts and loss of network.
@@ -166,5 +169,6 @@ invoice, ordinary suspension or subscription cancellation automatically.
 
 Future UI: client status and observed state in Control Room and client list;
 separate Suspend/Resume actions, and a clearly segregated irreversible
-retirement workflow. The customer-facing neutral screen, exact offline policy,
-retention durations and approval roles need explicit review before implementation.
+retirement workflow. The explicit local suspension screen is approved in
+principle; its exact visual design, offline policy, retention durations and
+approval roles need review before implementation.
