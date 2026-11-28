@@ -269,11 +269,32 @@ def release_eligibility(session: Session, *, client_id: int) -> str:
             artifact = _verified_managed_artifact(path, fingerprint, tuple(sorted(expected.items())), source=True)
             return "eligible" if artifact == expected and _artifact_fingerprint(path) == fingerprint else "release_evidence_unavailable"
         if catalog.get("catalog_sequence") == SUCCESSOR_SEQUENCE:
-            from .clientflow_managed_rollout import current_policy
-            policy = current_policy()
+            from . import clientflow_managed_rollout as managed
+            policy = managed.current_policy()
             if policy.enabled:
                 return _managed_eligibility(session, client=client, policy=policy,
                     version=presence.agent_version)
+            # Pausing new orders must not revoke already proven runtimes. Only
+            # an authenticated historical managed outcome may cross this gate.
+            if latest is not None and managed.is_managed(latest):
+                require_closed_standard_control(catalog, control.model_dump())
+                if presence.agent_version == policy.target["target_version"]:
+                    expected = policy.target
+                    managed.require_target_evidence(session, client, policy)
+                elif presence.agent_version in managed.source_versions(policy):
+                    source_policy = managed.policy_for_source(presence.agent_version, policy)
+                    expected = source_policy.source
+                    managed.require_source_evidence(session, client, source_policy)
+                else:
+                    return "canonical_runtime_unavailable"
+                managed.require(client.ubuntu_version in policy.release["ubuntu_compatibility"]["certified_versions"],
+                                "Ikke certificeret platform")
+                require_centrally_eligible_release(release_id=expected["target_release_id"],
+                    release_sequence=expected["target_release_sequence"])
+                path = _artifact_path(expected["target_release_id"])
+                fingerprint = _artifact_fingerprint(path)
+                artifact = _verified_managed_artifact(path, fingerprint, tuple(sorted(expected.items())), source=True)
+                return "eligible" if artifact == expected and _artifact_fingerprint(path) == fingerprint else "release_evidence_unavailable"
             return _closed_standard_eligibility(session, client=client, catalog=catalog,
                 control=control, latest=latest, version=presence.agent_version)
         if control.stable_release_id != BASELINE_ID:

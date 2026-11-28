@@ -421,6 +421,19 @@ def _events(session, deployment_id, event_type):
         ClientFlowDeploymentEvent.event_type == event_type).limit(2)).all()
 
 
+def require_scope_binding(session, deployment, client=None):
+    if client is None:
+        client = session.get(Client, deployment.client_id)
+    require(client is not None, "Klient findes ikke")
+    session.refresh(client)
+    require(client.status == "approved" and client.deleted_at is None,
+            "Klient er ikke godkendt")
+    scopes = _events(session, deployment.id, SCOPE_EVENT)
+    require(len(scopes) == 1 and scopes[0].credential_id is None
+            and scopes[0].payload == {"organization_id": client.organization_id},
+            "Klientens organisation er ændret")
+
+
 def has_slot(session, deployment):
     rows = _events(session, deployment.id, SLOT_EVENT)
     if not rows:
@@ -480,13 +493,7 @@ def admit_queued_deployment(session, deployment, credential_id):
         return True
     require(deployment.state == "authorized", "Manglende købevis for aktiv deployment")
     client = session.get(Client, deployment.client_id)
-    session.refresh(client)
-    require(client.status == "approved" and client.deleted_at is None,
-            "Klient er ikke godkendt")
-    scopes = _events(session, deployment.id, SCOPE_EVENT)
-    require(len(scopes) == 1 and scopes[0].credential_id is None
-            and scopes[0].payload == {"organization_id": client.organization_id},
-            "Klientens organisation er ændret")
+    require_scope_binding(session, deployment, client)
     presence = load_client_presence(session, client).status
     if (not presence.is_online or presence.agent_version != policy.source["target_version"]
             or client.ubuntu_version not in policy.release["ubuntu_compatibility"]["certified_versions"]):
@@ -509,6 +516,7 @@ def require_access(session, deployment):
     policy = policy_for_source(historical.source["target_version"], policy)
     require_order_evidence(session, deployment, policy)
     require_slot(session, deployment)
+    require_scope_binding(session, deployment)
 
 
 def require_credential(session, deployment, credential_id):

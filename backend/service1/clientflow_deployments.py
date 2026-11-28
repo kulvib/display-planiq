@@ -14,7 +14,7 @@ from .clientflow_release_security_policy import (
 )
 from .realtime_wakeup import queue_release_admin_wakeup
 from .clientflow_1252_transition import (
-    Candidate1252Denied, is_candidate_order, require_candidate_observation,
+    is_candidate_order, require_candidate_observation,
 )
 from .clientflow_update_models import (
     CLIENTFLOW_DEPLOYMENT_CANCELLABLE_STATES,

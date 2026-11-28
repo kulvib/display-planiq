@@ -1010,6 +1010,19 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
         session.commit()
         assert managed.admit_queued_deployment(session, deployment, credentials[deployment.client_id])
         managed.require_access(session, deployment)
+        # Organization movement after queue admission must also stop artifact
+        # access and activation, not just the initial queue claim.
+        client = session.get(Client, deployment.client_id)
+        original_org = client.organization_id
+        client.organization_id = 80 if original_org == 70 else 70
+        session.add(client)
+        session.flush()
+        with pytest.raises(managed.ManagedRolloutDenied):
+            managed.require_access(session, deployment)
+        client.organization_id = original_org
+        session.add(client)
+        session.flush()
+        managed.require_access(session, deployment)
         for event_type in ("download_started", "bundle_verified", "staged"):
             report_updater_event(session, deployment_id=deployment.id,
                 credential_id=credentials[deployment.client_id], event_id=str(uuid4()), event_type=event_type)
