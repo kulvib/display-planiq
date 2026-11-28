@@ -9,6 +9,7 @@ from __future__ import annotations
 import fcntl
 import os
 from pathlib import Path
+from copy import deepcopy
 import re
 import stat
 from tempfile import TemporaryDirectory
@@ -17,7 +18,7 @@ from clientflow_release_format.crypto import sha256_fd
 from clientflow_release_format.constants import MAX_BUNDLE_BYTES
 from .clientflow_rotation_planning import reconcile_rotation
 from .clientflow_rotation_journal import (
-    create_intent, intent_document, present, reconcile_intent,
+    completion_present, create_intent, finish_rehearsal, intent_document, present, reconcile_intent,
 )
 
 RID = re.compile(r"clientflow-\d+\.\d+\.\d+-seq-[1-9]\d*\Z")
@@ -84,10 +85,10 @@ class IsolatedRotation:
     Closing the context removes only its private temporary rehearsal tree.
     """
     def __init__(self, plan, snapshots, payloads):
-        self.plan = plan
-        self.snapshots = snapshots
-        self.payloads = payloads
-        self.intent = intent_document(plan, snapshots)
+        self.plan = deepcopy(plan)
+        self.snapshots = deepcopy(snapshots)
+        self.payloads = dict(payloads)
+        self.intent = intent_document(self.plan, self.snapshots)
         self.temp = None
         self.root = None
         self.fds = {}
@@ -195,6 +196,7 @@ class IsolatedRotation:
     def _ensure_intent(self):
         fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
+            require(not completion_present(fd, self.plan), "Rotation already finalized; no further mutation")
             require(present(fd) or self.observe()["state"] == "ready",
                     "Missing journal for noninitial rotation state")
             create_intent(fd, self.intent)
@@ -264,4 +266,17 @@ class IsolatedRotation:
                     "outgoing_parked": bool(self._observe("parked")),
                     "incoming_staged": bool(self._observe("staged")),
                     "production_authorized": False}
+        return self._locked(run)
+
+    def finalize(self, *, binding, control, disposition, checkpoint=lambda state: None):
+        """Close the isolated rehearsal only, after exact terminal re-observation."""
+        def run():
+            fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                return finish_rehearsal(fd, self.plan, self.snapshots,
+                    active=self._observe("active"), staged=self._observe("staged"),
+                    parked=self._observe("parked"), registry_fingerprint=binding,
+                    control=control, disposition=disposition, checkpoint=checkpoint)
+            finally:
+                os.close(fd)
         return self._locked(run)

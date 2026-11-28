@@ -19,7 +19,9 @@ def test_intent_no_replace_and_exact_common_snapshot_binding(tmp_path):
         assert result == read_exact(fd, intent)
         changed = deepcopy(snapshots)
         changed[plan["stable_release_id"]]["bundle_sha256"] = "0"*64
-        altered = intent_document(plan, changed)
+        with pytest.raises(JournalDenied, match="reviewed plan"):
+            intent_document(plan, changed)
+        altered = {**intent, "snapshots": changed}
         with pytest.raises(JournalDenied, match="differs"):
             create_intent(fd, altered)
         assert result == read_exact(fd, intent)

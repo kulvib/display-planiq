@@ -89,6 +89,8 @@ def plan_rotation(current, proposed, *, stable_release_id, control_revision,
         "outgoing": outgoing, "incoming": incoming,
         "outgoing_snapshot": release_record(proposed, outgoing)["snapshot"],
         "incoming_snapshot": release_record(proposed, incoming)["snapshot"],
+        "rotation_snapshots": {rid: release_record(proposed, rid)["snapshot"]
+                               for rid in sorted(old | new)},
         "archive_preserve_ids": sorted(archive_preserve),
         "archive_review_only_ids": archive_review,
         "unclassified_archive_tags_preserved": sorted(set(unclassified_archive_tags)),

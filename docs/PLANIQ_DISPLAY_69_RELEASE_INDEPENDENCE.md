@@ -596,3 +596,38 @@ covered. No production journal writer CLI, clearance executor, actual
 registry cutover or archive deletion is enabled. A supported Render
 offline execution environment and independent execution evidence still
 need verification; do not write a pending journal on live Render.
+
+### 69D terminal completion and selected Render integration topology
+
+The rotation plan itself now binds all four exact snapshots. A common
+retained artifact cannot be substituted in the journal. Terminal
+completion requires exact verified inventory, the appropriate old/new
+registry fingerprint, unchanged stable release and bundle digest,
+expected control revision and all three control gates closed. Persist a
+no-replace completion receipt and fsync its directory before unlinking
+the pending intent. Verify idempotent recovery from a real process kill
+on either side of journal removal, for both forward and restored state.
+No staged or parked recovery bytes are removed at completion. A completed
+fixture cannot be advanced/restored again. This code only closes the
+isolated rehearsal, not a live Render journal.
+
+Render's persistent-disk documentation (https://render.com/docs/disks)
+explicitly excludes build, pre-deploy and one-off job disk access; only
+the single running instance has the disk. Its disk-backed deploy stops
+the old instance before starting the new one. Use the existing service's
+startup path as the intended future maintenance window, before opening
+HTTP/WS or admitting orders, rather than buying a separate worker or
+assuming shell access to a stopped instance. A planned redeploy has
+downtime. No production startup override has been added in this PR.
+
+Next production integration must use a reviewed source-bound transition
+with actual approved successor bytes, old/new immutable registry binding,
+closed promotion, current database dependency locks and fresh independent
+archive/restore/recovery/inventory evidence. The startup supervisor must
+retain the mount lease, acquire the store lease, verify the existing
+database without silently initializing/migrating it during a pending
+rotation, reconcile durable state, record completion, then admit traffic.
+An older image must not serve a new inventory; a failed deployment or
+rollback must be included in the live test plan. Any recovery hold may
+be removed only after separate verified retention review. No production
+journal creation, automatic deletion or live rotation is authorized yet.

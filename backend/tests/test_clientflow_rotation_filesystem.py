@@ -7,7 +7,7 @@ import os
 import pytest
 
 from service1.clientflow_rotation_filesystem import IsolatedRotation, RotationStop
-from service1.clientflow_rotation_journal import JOURNAL_NAME, JournalDenied
+from service1.clientflow_rotation_journal import JOURNAL_NAME, JournalDenied, receipt_name
 from service1.clientflow_rotation_planning import plan_rotation
 from service1.clientflow_managed_release_registry import load_registry
 
@@ -192,4 +192,101 @@ def test_verified_final_inventory_is_not_startup_clearance():
         assert result["intent_verified"] and result["journal_preserved"]
         assert not result["startup_clearance_authorized"]
         assert not result["deletion_authorized"]
+        assert (store.root / JOURNAL_NAME).exists()
+
+def closed_control(plan, snapshots):
+    stable = plan["stable_release_id"]
+    return dict(stable_release_id=stable, stable_bundle_sha256=snapshots[stable]["bundle_sha256"],
+                revision=plan["control_revision"], cutover_enabled=False,
+                fleet_open=False, fresh_install_open=False)
+
+
+def test_same_bytes_different_inode_with_valid_intent_never_unlinks_active():
+    plan, snapshots, payloads = fixture()
+    with IsolatedRotation(plan, snapshots, payloads) as store:
+        store._ensure_intent()
+        outgoing = plan["outgoing"]
+        (store.root / "parked" / (outgoing + ".tar")).write_bytes(payloads[outgoing])
+        with pytest.raises(RotationStop, match="No identical durable recovery link"):
+            store.advance()
+        assert set(store._observe("active")) == set(plan["before"])
+
+
+def test_finalization_refuses_old_registry_open_control_and_unknown_bytes():
+    plan, snapshots, payloads = fixture()
+    with IsolatedRotation(plan, snapshots, payloads) as store:
+        store.advance()
+        control = closed_control(plan, snapshots)
+        old = plan["current_registry_fingerprint"]
+        new = plan["proposed_registry_fingerprint"]
+        with pytest.raises(JournalDenied, match="new registry"):
+            store.finalize(binding=old, control=control, disposition="forward")
+        with pytest.raises(JournalDenied, match="gates open"):
+            store.finalize(binding=new, control={**control, "fleet_open": True}, disposition="forward")
+        with pytest.raises(JournalDenied, match="gates open"):
+            store.finalize(binding=new, control={**control, "revision": control["revision"]+1}, disposition="forward")
+        assert (store.root / JOURNAL_NAME).is_file()
+        assert not (store.root / receipt_name(plan)).exists()
+        (store.root / "staged" / (plan["incoming"] + ".tar")).write_bytes(b"corrupt")
+        with pytest.raises(RotationStop, match="digest mismatch"):
+            store.finalize(binding=new, control=control, disposition="forward")
+        assert (store.root / JOURNAL_NAME).is_file()
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX real process kill test")
+@pytest.mark.parametrize("cut", ["completion_receipt_durable", "pending_intent_cleared"])
+@pytest.mark.parametrize("disposition", ["forward", "restore"])
+def test_completion_sigkill_then_reopen_is_idempotent(cut, disposition):
+    import signal
+    plan, snapshots, payloads = fixture()
+    with IsolatedRotation(plan, snapshots, payloads) as store:
+        store.advance()
+        if disposition == "restore":
+            store.restore_before()
+        binding = plan["proposed_registry_fingerprint" if disposition == "forward"
+                       else "current_registry_fingerprint"]
+        control = closed_control(plan, snapshots)
+        pid = os.fork()
+        if pid == 0:
+            try:
+                def kill_at(state):
+                    if state == cut:
+                        os.kill(os.getpid(), signal.SIGKILL)
+                store.finalize(binding=binding, control=control, disposition=disposition,
+                               checkpoint=kill_at)
+            finally:
+                os._exit(91)
+        _, status = os.waitpid(pid, 0)
+        assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
+        store.reopen_descriptors()
+        assert (store.root / receipt_name(plan)).is_file()
+        assert (store.root / JOURNAL_NAME).exists() == (cut == "completion_receipt_durable")
+        result = store.finalize(binding=binding, control=control, disposition=disposition)
+        assert result["pending_intent_cleared"] and not result["production_authorized"]
+        assert result == store.finalize(binding=binding, control=control, disposition=disposition)
+        assert not (store.root / JOURNAL_NAME).exists()
+        assert len(store._observe("active")) == 3
+        assert store._observe("parked") and store._observe("staged")
+        with pytest.raises(RotationStop, match="already finalized"):
+            store.advance()
+        with pytest.raises(RotationStop, match="already finalized"):
+            store.restore_before()
+
+
+def test_completed_receipt_never_overwritten(tmp_path):
+    plan, snapshots, payloads = fixture()
+    with IsolatedRotation(plan, snapshots, payloads) as store:
+        store.advance()
+        kwargs = dict(binding=plan["proposed_registry_fingerprint"],
+                      control=closed_control(plan, snapshots), disposition="forward")
+        def stop(state):
+            if state == "completion_receipt_durable":
+                raise Interrupted(state)
+        with pytest.raises(Interrupted):
+            store.finalize(**kwargs, checkpoint=stop)
+        receipt = store.root / receipt_name(plan)
+        receipt.write_bytes(b"tampered")
+        with pytest.raises(JournalDenied, match="differs"):
+            store.finalize(**kwargs)
+        assert receipt.read_bytes() == b"tampered"
         assert (store.root / JOURNAL_NAME).exists()
