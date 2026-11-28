@@ -1,0 +1,130 @@
+"""Phase 69 read-only retention planning, not deletion or rollout authority.
+
+Inputs are reviewed registrations and explicit inventory observations. Runtime
+integration must establish those observations under the real dependency locks.
+A historical installed source is not a package dependency by itself.
+"""
+from __future__ import annotations
+
+from collections import deque
+from collections.abc import Mapping
+
+from .clientflow_managed_release_registry import validate_registry, require
+
+
+def plan_retention(document, *, installed, verified_render, verified_archive,
+                   required_artifacts, security_policy, inventory_complete):
+    """Plan a steady-state inventory and explain blockers; never mutate.
+
+    The registry's current retained list is the actual runtime contract, not
+    the proposed future inventory. Edges are reviewed historical compatibility,
+    not authority to execute intermediate updates. Only verified destination
+    bytes count as a possible update step. Revocation is not bypassed.
+    """
+    validate_registry(document)
+    rows = {r["snapshot"]["target_release_id"]: r for r in document["releases"]}
+    require(type(inventory_complete) is bool, "Ugyldigt inventarbevis")
+    require(isinstance(installed, Mapping) and len(installed) <= 10000
+            and all(type(cid) is int and cid > 0 and
+                    (rid is None or isinstance(rid, str)) for cid, rid in installed.items()),
+            "Ugyldigt klientinventar")
+    require(isinstance(security_policy, dict)
+            and type(security_policy.get("minimum_safe_release_sequence")) is int
+            and security_policy["minimum_safe_release_sequence"] > 0
+            and isinstance(security_policy.get("revoked_release_ids"), list)
+            and all(isinstance(rid, str) for rid in security_policy["revoked_release_ids"]),
+            "Ugyldig sikkerhedspolitik")
+
+    def verified_ids(observations):
+        require(isinstance(observations, Mapping), "Ugyldigt artifact-inventar")
+        for rid, snapshot in observations.items():
+            require(rid in rows and snapshot == rows[rid]["snapshot"],
+                    "Artifact-inventar matcher ikke register")
+        return set(observations)
+
+    render = verified_ids(verified_render)
+    archive = verified_ids(verified_archive)
+    require(isinstance(required_artifacts, (list, tuple, set, frozenset))
+            and all(isinstance(rid, str) and rid in rows for rid in required_artifacts),
+            "Ukendt aktiv artifact-afhængighed")
+    required = set(required_artifacts)
+    revoked = set(security_policy["revoked_release_ids"])
+
+    def safe(rid):
+        return (rid in rows and rid not in revoked
+                and rows[rid]["snapshot"]["target_release_sequence"] >=
+                security_policy["minimum_safe_release_sequence"])
+
+    def sequence(rid):
+        return rows[rid]["snapshot"]["target_release_sequence"]
+
+    stable = document["active"]["source_release_id"]
+    target = document["active"]["target_release_id"]
+    required.update((stable, target))
+    keep_render = set(sorted((rid for rid in rows if safe(rid)),
+                             key=sequence, reverse=True)[:3])
+    # Never choose a different target or silently remove a protected artifact.
+    blockers = []
+    if not inventory_complete:
+        blockers.append("client_inventory_incomplete")
+    if len(keep_render) != 3:
+        blockers.append("three_safe_releases_unavailable")
+    if not required <= keep_render:
+        blockers.append("protected_artifacts_outside_latest_three")
+    if not keep_render <= render | archive:
+        blockers.append("unverified_destination_artifact")
+    if not required <= render | archive:
+        blockers.append("required_artifact_unavailable")
+    if not safe(target):
+        blockers.append("target_not_safe")
+
+    edges = {}
+    for edge in document["transitions"]:
+        edges.setdefault(edge["source_release_id"], set()).add(edge["target_release_id"])
+
+    def path(source, destinations):
+        if not safe(source) or not safe(target):
+            return None
+        queue = deque([(source,)])
+        visited = {source}
+        while queue:
+            route = queue.popleft()
+            if route[-1] == target:
+                return list(route)
+            for nxt in sorted(edges.get(route[-1], ()), key=sequence, reverse=True):
+                if nxt not in visited and nxt in destinations and safe(nxt):
+                    visited.add(nxt)
+                    queue.append((*route, nxt))
+        return None
+
+    # Archive base is the same three, plus exact protected packages and
+    # intermediates genuinely needed by a known installed source.
+    keep_archive = keep_render | required
+    available = render | archive
+    routes = {}
+    for cid, source in sorted(installed.items()):
+        direct = path(source, keep_render & available)
+        route = direct if direct is not None else path(source, available)
+        if route is None:
+            blockers.append("client_without_verified_path:" + str(cid))
+            routes[cid] = {"source": source, "path": None, "execution_authorized": False}
+            continue
+        keep_archive.update(route[1:])
+        routes[cid] = {"source": source, "path": route, "execution_authorized": False}
+    if not keep_archive <= available:
+        blockers.append("archive_retention_requires_verified_copy")
+
+    return {
+        "mode": "read_only_planning",
+        "target_release_id": target,
+        "proposed_render_ids": sorted(keep_render, key=sequence),
+        "proposed_archive_ids": sorted(keep_archive, key=sequence),
+        "render_removal_candidates": sorted(render - keep_render, key=sequence) if not blockers else [],
+        "archive_removal_candidates": sorted(archive - keep_archive, key=sequence) if not blockers else [],
+        "archive_copy_required": sorted(keep_archive - archive, key=sequence),
+        "client_paths": routes,
+        "blockers": blockers,
+        "deletion_authorized": False,
+        "deployment_authorized": False,
+        "promotion_authorized": False,
+    }
