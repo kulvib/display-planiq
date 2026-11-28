@@ -172,3 +172,76 @@ separate Suspend/Resume actions, and a clearly segregated irreversible
 retirement workflow. The explicit local suspension screen is approved in
 principle; its exact visual design, offline policy, retention durations and
 approval roles need review before implementation.
+
+
+### Central administration, client list and removal authority (phase 71)
+
+Operator requires a dedicated offboarding module in Administration and a
+redesign of the client-list delete flow. Proposed navigation name:
+Klientlivscyklus (superadministrator only). Include overview of active,
+suspended, pending suspension/resume, retirement requested/in progress,
+unverified/failed cleanup and verified retired enrollments, with organization
+filter (all/specific/unassigned), search, explicit observed status, online
+state, last acknowledgement and audit timeline. Individual Control Room
+configuration and central module must use the same backend lifecycle service;
+the list links to that workflow rather than exposing a separate delete path.
+Bulk reversible actions may be considered with exact scope/review; no bulk
+destructive retirement by default.
+
+Source review at 7ad523a:
+- frontend/src/pages/ClientInfoPage.jsx contains remove-to-trash, restore
+  and permanent purge actions, including an online-client warning.
+- backend/service1/routers/clients.py exposes DELETE /clients/{id}/remove,
+  POST /clients/{id}/restore and DELETE /clients/{id}/purge. Soft deletion
+  sets deleted_at and status=deleted, keeps secrets and enrollment data;
+  this is not subscription suspension and does not prove local cleanup.
+  Purge requires trash state, invokes prepare_client_for_permanent_delete,
+  and protects existing TOMBSTONE_REASON identities. Neither is remote
+  selective retirement.
+- backend/service1/routers/organizations.py DELETE /organizations/{id}/
+  unlinks enrollment associations and invokes permanent deletion for each
+  associated client. This is a separate path that must be guarded too.
+- frontend/src/pages/adminpages/AdminPage.jsx has Installation and
+  ClientFlow Releases sections but no central lifecycle module.
+
+Required redesign (proposal, not deployed behavior):
+- Active and suspended enrolled clients stay in the operational list for
+  authorized superadmins. Separate subscription/lifecycle state, local
+  observed state and connection status. Customer views respect entitlement.
+  Show normal Control Room access for suspended clients; retirement actions
+  deep-link to the central module. Retired entries move to a separate
+  history view; do not treat them as restorable live enrollments.
+- Remove ordinary trash/purge affordances for enrolled clients. Server-side
+  authorization must reject old direct API calls as well, including from
+  stale frontend versions. A verified never-enrolled erroneous registration
+  may be discarded via an audited, narrowly scoped path only after proving
+  absence of consumed enrollment, device identity, local installation and
+  outstanding commands; unknown is not never-enrolled.
+- Review historical trash without automatically restoring, purging,
+  re-enrolling or sending wipes. Classify from durable identity evidence.
+  Legacy retired tombstones remain non-restorable. Unverified offline or
+  unreachable clients remain visible as outstanding cases; do not silently
+  erase the evidence that local ClientFlow may still be installed.
+- Block organization deletion before unlinking any identity, if it has
+  unresolved enrollments, retirement work or required retained evidence.
+  Offer organization suspension/archiving and reviewed resolution instead.
+  Use common service and transaction/locking rules across all deletion,
+  organization and enrollment paths. Do not cascade local destruction.
+- Separate a legally authorized forced administrative closure for a lost
+  or inaccessible device, if needed, from verified retirement. Revoke
+  access but keep a minimal non-restorable tombstone, record that local
+  cleanup is unverified, and do not claim wipe success. This is an exception
+  requiring explicit design and approval, not a way around normal retirement.
+- Backend data minimization/purge is a subsequent bounded process according
+  to approved retention requirements, not a user-facing hard-delete button
+  for active clients. Preserve necessary audit and security evidence without
+  retaining customer content indefinitely.
+- Test direct API bypass, cross-organization requests, stale UI, consumed
+  enrollment with no current connection, old trash records, organization
+  cascade, concurrent transfer/update/retire, restart and recovery,
+  authorization revocation and preservation of old tombstones. Migrate
+  non-destructively, with no automatic cleanup of existing records.
+
+No live lifecycle operation is authorized by this documentation; phase 69
+continues independently. Exact approval rules, retention periods, archive
+migration and lost-device exception require review in phase 71.
