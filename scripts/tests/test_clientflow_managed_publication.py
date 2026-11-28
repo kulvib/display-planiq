@@ -92,3 +92,37 @@ def test_resume_cleans_only_same_inode_partial_alias(tmp_path, monkeypatch):
     with pytest.raises(publication.PublicationDenied, match="Unexpected partial"):
         publication.execute(root, registry, release_id=rid)
     assert partial.exists() and ready.exists()
+
+
+def test_qualification_only_stages_fourth_candidate_without_publishing(tmp_path, monkeypatch):
+    registry, root, source, _ = setup(tmp_path, monkeypatch)
+    from service1.clientflow_qualification_planning import registered_qualification
+    registry["active"]["enabled"] = False
+    baseline = registry["active"]["target_release_id"]
+    row = deepcopy(registry["releases"][-1])
+    seq = row["snapshot"]["target_release_sequence"] + 1
+    version = row["snapshot"]["target_version"]
+    parts = version.split(".")
+    parts[-1] = str(int(parts[-1]) + 1)
+    target_version = ".".join(parts)
+    rid = f"clientflow-{target_version}-seq-{seq}"
+    row["snapshot"].update(target_release_id=rid, target_version=target_version, target_release_sequence=seq)
+    row["release"].update(release_id=rid, revision=rid, version=target_version, release_sequence=seq,
+                          min_current_version=version, max_current_version=version)
+    registry["releases"].append(row)
+    registry["transitions"].append(dict(source_release_id=baseline, target_release_id=rid,
+                                        revision=registry["active"]["revision"]+1))
+    assert registered_qualification(registry)[1] == row
+    for retained in registry["retained_release_ids"]:
+        (root / (retained + ".tar")).write_bytes(retained.encode())
+    before = {p.name:p.read_bytes() for p in root.glob("*.tar")}
+    with pytest.raises(publication.PublicationDenied):
+        publication.execute(root, registry, release_id=rid, source=source)
+    with pytest.raises(publication.PublicationDenied):
+        publication.execute(root, registry, release_id=rid, source=source, publish=True, qualification=True)
+    result = publication.execute(root, registry, release_id=rid, source=source, qualification=True)
+    assert result["qualification_only"] and not result["public_artifact_created"]
+    assert result["ordinary_store_unchanged"] and not result["deployment_authorized"]
+    assert before == {p.name:p.read_bytes() for p in root.glob("*.tar")}
+    assert (root / publication.STAGING / (rid + ".ready")).read_bytes() == source.read_bytes()
+    assert publication.execute(root, registry, release_id=rid, qualification=True)["resumed"]

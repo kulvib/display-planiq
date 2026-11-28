@@ -652,6 +652,10 @@ def preview_managed_physical_acceptance(client_id: int, request: Request, respon
         if rows:
             return {"available": False, "acceptance_id": rows[0].id,
                     "decision": rows[0].decision}
+        from ..clientflow_qualification_evidence import observed_recoveries
+        recovery_proofs = observed_recoveries(session, client_id, policy)
+        if not recovery_proofs:
+            return {"available": False, "reason": "Verificeret recovery-deployment mangler"}
         testers = session.exec(select(User.id, User.username).where(
             User.role == "superadmin", User.is_active.is_(True))
             .order_by(User.id).limit(101)).all()
@@ -661,6 +665,7 @@ def preview_managed_physical_acceptance(client_id: int, request: Request, respon
             "target_release_id": policy.target["target_release_id"],
             "target_version": policy.target["target_version"],
             "bundle_sha256": policy.target["bundle_sha256"], "revision": policy.revision,
+            "recovery_proofs": recovery_proofs,
             "testers": [{"id": uid, "name": name, "approval_mode": "self" if uid == user.id else "independent"}
                         for uid, name in testers], "reason": None}
     except (ValueError, RuntimeError, OSError):
@@ -679,6 +684,7 @@ class ManagedPhysicalAcceptanceRequest(BaseModel):
     recovery_verified: bool = Field(strict=True)
     pilot_reference: str = Field(min_length=1, max_length=160)
     recovery_reference: str = Field(min_length=1, max_length=160)
+    recovery_deployment_id: str = Field(min_length=36, max_length=36)
     password: str = Field(min_length=1, max_length=256)
 
 
@@ -697,7 +703,7 @@ def record_managed_physical_acceptance(body: ManagedPhysicalAcceptanceRequest, r
             expected_revision=body.expected_revision, expected_release_id=body.target_release_id,
             expected_bundle_sha256=body.expected_bundle_sha256, pilot_reference=body.pilot_reference,
             recovery_reference=body.recovery_reference, now=datetime.now(timezone.utc),
-            approval_mode=body.approval_mode)
+            approval_mode=body.approval_mode, recovery_deployment_id=body.recovery_deployment_id)
         session.commit()
         return {"acceptance_id": row.id, "release_id": row.release_id, "client_id": row.client_id,
                 "approval_mode": row.evidence["approval_mode"],

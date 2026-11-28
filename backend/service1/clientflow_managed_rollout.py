@@ -277,7 +277,7 @@ def require_physical_target(session, client_id, policy):
 
 def record_physical_acceptance(session, *, client_id, tester_id, reviewer_id, expected_revision,
                                expected_release_id, expected_bundle_sha256, pilot_reference,
-                               recovery_reference, now, approval_mode="independent"):
+                               recovery_reference, now, approval_mode="independent", recovery_deployment_id=None):
     """Reviewed human attestation, not an automated physical/recovery proof."""
     from uuid import uuid4
     from .models import User
@@ -302,6 +302,9 @@ def record_physical_acceptance(session, *, client_id, tester_id, reviewer_id, ex
     lock_system_client(session, client_id)
     require_control_binding(session, policy, lock=True)
     require_physical_target(session, client_id, policy)
+    from .clientflow_qualification_evidence import require_selected_recovery
+    evidence["machine_recovery"] = require_selected_recovery(
+        session, client_id, policy, recovery_deployment_id)
     require(session.exec(select(ClientFlowPhysicalAcceptance.id).where(
         ClientFlowPhysicalAcceptance.release_id == expected_release_id,
         ClientFlowPhysicalAcceptance.bundle_sha256 == expected_bundle_sha256).limit(1)).first() is None,
@@ -355,6 +358,8 @@ def review_promotion(session, *, now, lock=False):
     require(len(rows) == 1, "Entydig fysisk accept mangler")
     acceptance = rows[0]
     require_physical_target(session, acceptance.client_id, policy)
+    from .clientflow_qualification_evidence import require_acceptance_recovery
+    recovery_proof = require_acceptance_recovery(session, acceptance, policy)
     for snapshot in (policy.source, policy.target):
         require_centrally_eligible_release(release_id=snapshot["target_release_id"],
                                           release_sequence=snapshot["target_release_sequence"])
@@ -365,7 +370,7 @@ def review_promotion(session, *, now, lock=False):
     result = plan_closed_promotion(registry, control_snapshot, acceptance.model_dump(), now=now)
     require_store(policy)
     return {**result, "verified_artifact_store": True, "mode": mode,
-            "database_dependencies_verified": True}
+            "database_dependencies_verified": True, "machine_recovery": recovery_proof}
 
 
 def apply_closed_promotion(session, *, now, expected_acceptance_id, expected_revision):

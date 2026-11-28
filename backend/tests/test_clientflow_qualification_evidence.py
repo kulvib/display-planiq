@@ -72,3 +72,26 @@ def test_restored_target_reproves_original_installation_without_rewriting_histor
     assert proof["kind"] == "outgoing_qualification_restore"
     assert installed == [(None, client, policy.target)]
     assert row.state == "rolled_back"
+
+
+def test_selected_recovery_binds_client_and_acceptance(monkeypatch):
+    from datetime import datetime, timedelta
+    from service1.clientflow_qualification_evidence import require_selected_recovery, require_acceptance_recovery
+    policy, row, _, _ = setup(monkeypatch)
+    row.completed_at = datetime(2026, 11, 28, 12, 0)
+    session = SimpleNamespace(get=lambda model, key: row if key == row.id else None)
+    proof = require_selected_recovery(session, 19, policy, row.id)
+    acceptance = SimpleNamespace(client_id=19, evidence={"machine_recovery":proof},
+                                 created_at=row.completed_at+timedelta(seconds=1))
+    assert require_acceptance_recovery(session, acceptance, policy) == proof
+    with pytest.raises(managed.ManagedRolloutDenied):
+        require_selected_recovery(session, 20, policy, row.id)
+    with pytest.raises(managed.ManagedRolloutDenied):
+        require_selected_recovery(session, 19, policy, "other")
+    acceptance.created_at = row.completed_at-timedelta(seconds=1)
+    with pytest.raises(managed.ManagedRolloutDenied):
+        require_acceptance_recovery(session, acceptance, policy)
+    acceptance.created_at = row.completed_at+timedelta(seconds=1)
+    acceptance.evidence = {"machine_recovery":{**proof, "restored_bundle_sha256":"a"*64}}
+    with pytest.raises(managed.ManagedRolloutDenied):
+        require_acceptance_recovery(session, acceptance, policy)

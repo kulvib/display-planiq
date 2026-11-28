@@ -1019,6 +1019,7 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
     session.commit()
     assert not managed.admit_queued_deployment(session, second, credentials[second.client_id])
     session.rollback()
+    recovery_deployment_id = None
     for result_row in rows:
         deployment = session.get(ClientFlowDeployment, result_row["deployment_id"])
         if not managed.has_slot(session, deployment):
@@ -1052,6 +1053,31 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
         report_updater_event(session, deployment_id=deployment.id,
             credential_id=credentials[deployment.client_id], event_id=str(uuid4()),
             event_type="health_check_started", payload={"release_id":policy.target["target_release_id"]})
+        if not recover and deployment.client_id == 7:
+            # Exercise the actual authenticated incoming rollback, then retry
+            # the ordinary update. Acceptance must not invent this evidence.
+            recovery_deployment_id = deployment.id
+            recovery = {"failed_release_id": policy.target["target_release_id"],
+                        "restored_release_id": policy.source["target_release_id"]}
+            for event_type in ("rollback_started", "rolled_back"):
+                report_updater_event(session, deployment_id=deployment.id,
+                    credential_id=credentials[7], event_id=str(uuid4()), event_type=event_type,
+                    payload=recovery)
+            session.commit()
+            retry_payload = {**payload, "targets": [row for row in payload["targets"] if row["client_id"] == 7]}
+            retry = http.post(path, json=retry_payload)
+            assert retry.status_code == 201, retry.text
+            deployment = session.get(ClientFlowDeployment, retry.json()["deployments"][0]["deployment_id"])
+            assert managed.admit_queued_deployment(session, deployment, credentials[7])
+            session.commit()
+            for event_type in ("download_started", "bundle_verified", "staged"):
+                report_updater_event(session, deployment_id=deployment.id, credential_id=credentials[7],
+                    event_id=str(uuid4()), event_type=event_type)
+            authorize_activation(session, deployment_id=deployment.id,
+                credential_id=credentials[7], event_id=str(uuid4()))
+            report_updater_event(session, deployment_id=deployment.id,
+                credential_id=credentials[7], event_id=str(uuid4()),
+                event_type="health_check_started", payload={"release_id":policy.target["target_release_id"]})
         if recover and deployment.client_id == 8:
             recovery = {"failed_release_id": policy.target["target_release_id"],
                         "restored_release_id": policy.source["target_release_id"]}
@@ -1076,7 +1102,7 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
         with pytest.raises(managed.ManagedRolloutDenied):
             managed.require_source_evidence(session, session.get(Client, deployment.client_id), policy)
     assert len(session.exec(select(AuditLog).where(
-        AuditLog.action == "clientflow_managed_deployment_authorized")).all()) == 2
+        AuditLog.action == "clientflow_managed_deployment_authorized")).all()) == (2 if recover else 3)
     if recover:
         payload["targets"] = [payload["targets"][0]]
         retry = http.post(path, json=payload)
@@ -1088,7 +1114,8 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
             "target_release_id":policy.target["target_release_id"],
             "expected_bundle_sha256":policy.target["bundle_sha256"],"physical_verified":True,
             "recovery_verified":True,"pilot_reference":"ci-physical-test-001",
-            "recovery_reference":"ci-recovery-test-001","password":"correct-password"}
+            "recovery_reference":"ci-recovery-test-001","recovery_deployment_id":recovery_deployment_id,
+            "password":"correct-password"}
         if single_admin:
             acceptance.update(tested_by_user_id=1, approval_mode="self")
         else:
@@ -1108,6 +1135,8 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
         assert [(row["id"], row["approval_mode"]) for row in preview["testers"]] == (
             [(1, "self")] if single_admin else [(1, "self"), (2, "independent")])
         assert preview["bundle_sha256"] == policy.target["bundle_sha256"]
+        assert [row["deployment_id"] for row in preview["recovery_proofs"]] == [recovery_deployment_id]
+        assert http.post(accept_path,json={**acceptance,"recovery_deployment_id":str(uuid4())}).status_code == 409
         assert http.get(accept_path + "/clients/8/preview").json()["available"] is False
         assert http.post(accept_path,json={**acceptance,"tested_by_user_id":1,"approval_mode":"independent"}).status_code == 409
         assert http.post(accept_path,json={**acceptance,"tested_by_user_id":2,"approval_mode":"self"}).status_code == 409
@@ -1120,6 +1149,7 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
         from service1.clientflow_release_admin_models import ClientFlowPhysicalAcceptance
         record = session.get(ClientFlowPhysicalAcceptance, accepted.json()["acceptance_id"])
         assert record.actor_user_id == 1
+        assert record.evidence["machine_recovery"]["deployment_id"] == recovery_deployment_id
         assert record.evidence["tested_by_user_id"] == (1 if single_admin else 2)
         assert record.evidence["independent_review"] is (not single_admin)
         log = session.exec(select(AuditLog).where(

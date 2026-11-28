@@ -74,16 +74,28 @@ def observe(session, client_id, *, store_verified):
     except (ValueError, RuntimeError, OSError):
         pass
     admin_count = active_superadmin_count(session)
-    from service1.clientflow_qualification_evidence import observed_recoveries
+    from service1.clientflow_qualification_evidence import observed_recoveries, require_acceptance_recovery
     proofs = observed_recoveries(session, client_id, policy)
     verified = sum(p["kind"] == "incoming_failed_update" for p in proofs)
     qualified = sum(p["kind"] == "outgoing_qualification_restore" for p in proofs)
-    acceptances = session.exec(select(ClientFlowPhysicalAcceptance.id).where(
+    acceptances = session.exec(select(ClientFlowPhysicalAcceptance).where(
         ClientFlowPhysicalAcceptance.release_id == policy.target["target_release_id"],
         ClientFlowPhysicalAcceptance.bundle_sha256 == policy.target["bundle_sha256"]).limit(2)).all()
-    return summarize(policy, database, target_verified=target_verified, store_verified=store_verified,
-        active_superadmins=admin_count, verified_rollbacks=verified, acceptance_count=len(acceptances),
+    bound = 0
+    for acceptance in acceptances:
+        if acceptance.client_id != client_id or acceptance.decision != "accepted":
+            continue
+        try:
+            require_acceptance_recovery(session, acceptance, policy)
+        except (ValueError, RuntimeError, OSError):
+            continue
+        bound += 1
+    report = summarize(policy, database, target_verified=target_verified, store_verified=store_verified,
+        active_superadmins=admin_count, verified_rollbacks=verified, acceptance_count=bound,
         qualified_restorations=qualified)
+    if len(acceptances) != bound:
+        report["blockers"] = sorted(set(report["blockers"] + ["physical_acceptance_recovery_binding_unverified"]))
+    return {**report, "physical_acceptance_row_count": len(acceptances), "recovery_proofs": proofs}
 
 
 def main():

@@ -122,3 +122,33 @@ def propose_qualification(current, *, control, candidate, client_id,
         "deployment_authorized": False, "promotion_authorized": False,
         "rotation_authorized": False, "deletion_authorized": False,
     }
+
+
+def registered_qualification(current):
+    """Exactly one reviewed future edge; never infer a candidate from a version."""
+    validate_registry(current)
+    active = current["active"]
+    require(active["enabled"] is False, "Ordinary order policy must be closed")
+    edges = [edge for edge in current["transitions"]
+             if edge["source_release_id"] == active["target_release_id"]
+             and edge["revision"] == active["revision"] + 1
+             and edge["target_release_id"] not in current["retained_release_ids"]]
+    require(len(edges) == 1, "Exactly one reviewed qualification edge required")
+    edge = edges[0]
+    source = release_record(current, edge["source_release_id"])
+    target = release_record(current, edge["target_release_id"])
+    require(target["snapshot"]["target_release_sequence"] >
+            max(release_record(current, rid)["snapshot"]["target_release_sequence"]
+                for rid in current["retained_release_ids"]),
+            "Qualification candidate must be newer than retained releases")
+    return source, target, edge["revision"]
+
+
+def qualification_pending(current):
+    """A pre-registered future qualification is a separate backup/rotation hold."""
+    validate_registry(current)
+    active = current["active"]
+    return any(edge["source_release_id"] == active["target_release_id"]
+               and edge["revision"] == active["revision"] + 1
+               and edge["target_release_id"] not in current["retained_release_ids"]
+               for edge in current["transitions"])

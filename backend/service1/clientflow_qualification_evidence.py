@@ -75,3 +75,26 @@ def require_restored_target_tail(session, client, latest, policy):
                     "Latest deployment is not a qualified restoration")
     managed.require_installed_evidence(session, client, policy.target)
     return proof
+
+
+def require_selected_recovery(session, client_id, policy, deployment_id):
+    """Select a concrete, authenticated recovery, not an operator string."""
+    managed.require(isinstance(deployment_id, str) and 0 < len(deployment_id) <= 36,
+                    "Vælg en verificeret recovery-deployment")
+    deployment = session.get(ClientFlowDeployment, deployment_id)
+    managed.require(deployment is not None and deployment.client_id == client_id,
+                    "Recovery matcher ikke den valgte klient")
+    return classify_recovery(session, deployment, policy)
+
+
+def require_acceptance_recovery(session, acceptance, policy):
+    evidence = acceptance.evidence
+    managed.require(isinstance(evidence, dict) and isinstance(evidence.get("machine_recovery"), dict),
+                    "Fysisk accept mangler bundet recoverybevis")
+    recorded = evidence["machine_recovery"]
+    actual = require_selected_recovery(session, acceptance.client_id, policy, recorded.get("deployment_id"))
+    managed.require(actual == recorded, "Fysisk accept matcher ikke recoverybevis")
+    deployment = session.get(ClientFlowDeployment, actual["deployment_id"])
+    managed.require(deployment.completed_at <= acceptance.created_at,
+                    "Recovery blev ikke afsluttet før accept")
+    return actual
