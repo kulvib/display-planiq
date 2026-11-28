@@ -662,6 +662,10 @@ export default function AuditLog() {
   const [refreshTick, setRefreshTick] = React.useState(0);
   const [retentionStatus, setRetentionStatus] = React.useState(null);
   const [retentionLoading, setRetentionLoading] = React.useState(false);
+  const [retentionError, setRetentionError] = React.useState("");
+  const expiredCount = retentionStatus?.expired_count;
+  const retentionVerified = Number.isSafeInteger(expiredCount) && expiredCount >= 0;
+  const cleanupAllowed = isSuperadmin && !retentionLoading && retentionVerified && expiredCount > 0;
   const [cleanupConfirmOpen, setCleanupConfirmOpen] = React.useState(false);
   const [cleanupLoading, setCleanupLoading] = React.useState(false);
   const [cleanupMessage, setCleanupMessage] = React.useState("");
@@ -738,12 +742,17 @@ export default function AuditLog() {
 
     async function loadRetention() {
       setRetentionLoading(true);
+      setRetentionStatus(null);
+      setRetentionError("");
       try {
         const data = await fetchAuditLogRetention(token, { signal: controller.signal });
-        setRetentionStatus(data || null);
+        if (controller.signal.aborted) return;
+        if (!Number.isSafeInteger(data?.expired_count) || data.expired_count < 0) throw new Error("Ugyldig retention-status");
+        setRetentionStatus(data);
       } catch (err) {
-        if (err?.name !== "AbortError") {
+        if (!controller.signal.aborted && err?.name !== "AbortError") {
           setRetentionStatus(null);
+          setRetentionError("Retention-status kunne ikke verificeres. Hent status igen.");
         }
       } finally {
         if (!controller.signal.aborted) setRetentionLoading(false);
@@ -755,12 +764,19 @@ export default function AuditLog() {
   }, [authLoading, canViewAudit, refreshTick]);
 
   const handleCleanupExpiredLogs = async () => {
+    if (!cleanupAllowed || cleanupLoading) return;
     setCleanupLoading(true);
     setCleanupMessage("");
     setCleanupSeverity("success");
     try {
       const result = await cleanupExpiredAuditLogs(token);
-      const deletedCount = Number(result?.deleted_count || 0);
+      const deletedCount = result?.deleted_count;
+      if (!Number.isSafeInteger(deletedCount) || deletedCount < 0) {
+        setRetentionStatus(null);
+        setCleanupConfirmOpen(false);
+        setRefreshTick((v) => v + 1);
+        throw new Error("Oprydningens resultat kunne ikke verificeres. Hent status før et nyt forsøg.");
+      }
       setCleanupSeverity("success");
       setCleanupMessage(
         deletedCount === 1
@@ -851,7 +867,7 @@ export default function AuditLog() {
             <Typography variant="body2" sx={{ ...mutedTextSx }}>
               {retentionLoading
                 ? "Tjekker udløbne audit-log rækker..."
-                : `${Number(retentionStatus?.expired_count || 0)} udløbne audit-log rækker kan ryddes.`}
+                : retentionVerified ? `${expiredCount} udløbne audit-log rækker kan ryddes.` : (retentionError || "Retention-status er endnu ikke verificeret.")}
             </Typography>
           </Box>
           <Button
@@ -859,7 +875,7 @@ export default function AuditLog() {
             color="warning"
             startIcon={<DeleteSweepIcon />}
             onClick={() => setCleanupConfirmOpen(true)}
-            disabled={!isSuperadmin || cleanupLoading || retentionLoading || !Number(retentionStatus?.expired_count || 0)}
+            disabled={!cleanupAllowed || cleanupLoading}
           >
             Ryd udløbne logs
           </Button>
@@ -1134,7 +1150,7 @@ export default function AuditLog() {
               Denne handling sletter kun audit-log rækker, hvor retention-perioden på 90 dage er udløbet.
             </Alert>
             <Typography>
-              Der er {Number(retentionStatus?.expired_count || 0)} udløbne audit-log rækker klar til oprydning.
+              {retentionVerified ? `Der er ${expiredCount} udløbne audit-log rækker klar til oprydning.` : "Retention-status er ikke verificeret. Ingen oprydning kan bestilles."}
               Handlingen kan ikke fortrydes, men selve oprydningen bliver gemt som en ny audit-log.
             </Typography>
           </Stack>
@@ -1150,7 +1166,7 @@ export default function AuditLog() {
             loading={cleanupLoading}
             loadingPosition="start"
             onClick={handleCleanupExpiredLogs}
-            disabled={cleanupLoading}
+            disabled={!cleanupAllowed || cleanupLoading}
           >
             Ryd udløbne logs
           </Button>

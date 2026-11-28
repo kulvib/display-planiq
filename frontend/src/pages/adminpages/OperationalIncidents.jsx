@@ -117,7 +117,8 @@ export default function OperationalIncidents() {
       const { data } = await client.get(`/api/superadmin/operational-incidents/${encodeURIComponent(id)}/events`, {
         headers: { "Cache-Control": "no-cache" },
       });
-      setEvents((old) => ({ ...old, [id]: data.items || [] }));
+      if (!Array.isArray(data?.items)) throw new Error("Ugyldigt svar fra hændelseshistorikken");
+      setEvents((old) => ({ ...old, [id]: data.items }));
     } catch {
       setDetailsError("Hændelserne kunne ikke hentes. Prøv igen.");
     }
