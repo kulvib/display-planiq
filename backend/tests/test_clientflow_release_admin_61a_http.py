@@ -1064,3 +1064,23 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
         retry = http.post(path, json=payload)
         assert retry.status_code == 201, retry.text
         assert retry.json()["deployments"][0]["client_id"] == 8
+    else:
+        accept_path = path + "/physical-acceptance"
+        acceptance = {"client_id":7,"tested_by_user_id":2,"expected_revision":policy.revision,
+            "target_release_id":policy.target["target_release_id"],
+            "expected_bundle_sha256":policy.target["bundle_sha256"],"physical_verified":True,
+            "recovery_verified":True,"pilot_reference":"ci-physical-test-001",
+            "recovery_reference":"ci-recovery-test-001","password":"correct-password"}
+        session.add(User(id=2, username="test-independent", email="tester@example.invalid",
+                         hashed_password="stored", role="superadmin", is_active=True))
+        _record_status_version(session, client_id=7, version=policy.target["target_version"])
+        session.commit()
+        assert http.post(accept_path,json=acceptance).status_code == 409  # policy still enabled
+        monkeypatch.setattr(managed, "current_policy", lambda: policy)
+        assert http.post(accept_path,json={**acceptance,"tested_by_user_id":1}).status_code == 409
+        assert http.post(accept_path,json={**acceptance,"recovery_verified":False}).status_code == 409
+        accepted = http.post(accept_path,json=acceptance)
+        assert accepted.status_code == 201, accepted.text
+        assert accepted.json()["promotion_applied"] is False
+        assert http.post(accept_path,json=acceptance).status_code == 409
+        assert session.get(ClientFlowReleaseControl, 1).revision == policy.revision

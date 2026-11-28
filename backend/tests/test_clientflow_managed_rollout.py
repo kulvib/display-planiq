@@ -149,7 +149,7 @@ def test_closed_promotion_contract_never_grants_new_installation_or_order():
     from datetime import datetime, timezone
     from copy import deepcopy
     from service1.clientflow_managed_release_registry import (
-        load_registry, plan_closed_promotion, require_closed_managed_binding, RegistryDenied,
+        load_registry, plan_closed_promotion, require_closed_managed_binding, closed_promotion_mode, RegistryDenied,
     )
     from service1.clientflow_release_governance_policy import physical_evidence_payload, GovernanceDenied
     registry = load_registry()
@@ -172,6 +172,10 @@ def test_closed_promotion_contract_never_grants_new_installation_or_order():
     assert proposal["catalog"]["releases"][0]["update_allowed"] is False
     assert all(proposal[key] is False for key in ("mutation_authorized", "deployment_authorized", "fresh_install_authorized"))
     assert require_closed_managed_binding(registry, proposal["catalog"], proposal["control"]) == policy.target
+    assert closed_promotion_mode(registry, proposal["catalog"], control) == "pending"
+    assert closed_promotion_mode(registry, proposal["catalog"], proposal["control"]) == "bound"
+    with pytest.raises(RegistryDenied):
+        closed_promotion_mode(registry, proposal["catalog"], {**control, "fleet_open": True})
     for changes in ({"fresh_install_open": True}, {"revision": 99}, {"stable_bundle_sha256": "0"*64}):
         with pytest.raises(RegistryDenied):
             require_closed_managed_binding(registry, proposal["catalog"], {**proposal["control"], **changes})
@@ -223,3 +227,42 @@ def test_activation_review_never_enables_or_orders(monkeypatch):
     monkeypatch.setattr(clientflow_deployments, "unacknowledged_recovery_failure", lambda *a, **k: object())
     with pytest.raises(managed.ManagedRolloutDenied):
         managed.review_activation(session)
+
+
+def test_apply_requires_live_git_catalog_and_exact_acceptance(monkeypatch):
+    from datetime import datetime, timezone
+    from service1.clientflow_release_admin_models import ClientFlowReleaseControl
+    from service1.clientflow_managed_release_registry import closed_managed_catalog
+    from service1 import audit
+    policy = managed.current_policy()
+    catalog = closed_managed_catalog(managed.load_registry(), policy.target["target_release_id"])
+    control = ClientFlowReleaseControl(id=1, stable_release_id=policy.source["target_release_id"],
+        stable_bundle_sha256=policy.source["bundle_sha256"], revision=policy.revision,
+        updated_at=datetime.now(timezone.utc).replace(tzinfo=None))
+    proposal = {"mode": "source", "physical_acceptance_id": "test-acceptance", "catalog": catalog,
+        "control": {"stable_release_id": policy.target["target_release_id"],
+            "stable_bundle_sha256": policy.target["bundle_sha256"], "revision": policy.revision + 1,
+            "fleet_open": False, "fresh_install_open": False, "cutover_enabled": False}}
+    monkeypatch.setattr(managed, "review_promotion", lambda *a, **k: dict(proposal))
+    monkeypatch.setattr(managed, "load_catalog", lambda: catalog)
+    monkeypatch.setattr(managed, "require_managed_binding", lambda *a: None)
+    writes = []
+    session = SimpleNamespace(get=lambda *a: control, add=lambda row: writes.append(row),
+                              flush=lambda: None)
+    monkeypatch.setattr(audit, "add_audit_log", lambda *a, **k: writes.append(k))
+    args = dict(now=datetime.now(timezone.utc), expected_acceptance_id="test-acceptance",
+                expected_revision=policy.revision + 1)
+    with pytest.raises(managed.ManagedRolloutDenied):
+        managed.apply_closed_promotion(session, **args)
+    proposal["mode"] = "pending"
+    with pytest.raises(managed.ManagedRolloutDenied):
+        managed.apply_closed_promotion(session, **{**args, "expected_acceptance_id":"different"})
+    assert not writes and control.revision == policy.revision
+    result = managed.apply_closed_promotion(session, **args)
+    assert result["control_changed"] is True and control.revision == policy.revision + 1
+    assert control.stable_release_id == policy.target["target_release_id"]
+    assert not any((control.fleet_open, control.fresh_install_open, control.cutover_enabled))
+    assert len(writes) == 2 and writes[-1]["details"]["deployment_authorized"] is False
+    proposal["mode"] = "bound"
+    assert managed.apply_closed_promotion(session, **args)["control_changed"] is False
+    assert len(writes) == 2

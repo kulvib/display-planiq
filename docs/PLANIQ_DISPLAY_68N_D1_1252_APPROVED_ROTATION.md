@@ -37,3 +37,30 @@ order. First physical acceptance exercises the old 1251 updater, not 1252's
 future recovery capabilities. Promotion requires genuine independent physical
 and recovery evidence; `--promotion` only produces a proposal, not a DB rebind.
 Do not invent a second reviewer or claim a recovery exercise that did not occur.
+
+
+## Closed standard promotion implementation
+
+After actual physical and recovery acceptance, close new managed orders with
+the reviewed registry flag. A reauthenticated superadmin may record a human
+review at POST /api/clientflow/standard-deployments/managed/physical-acceptance.
+The tester must be another active superadmin and the physical and recovery
+references must be distinct. This is the existing two-person governance
+contract; it is a reviewer attestation, not an independently authenticated
+tester submission or an automated physical/recovery test. Never invent
+references or identities. The exact target installation and canonical status
+must already be verified. No catalog, control or order is changed here.
+
+Run the read-only --promotion review, obtain the exact proposed closed
+catalog and acceptance ID, then activate the catalog only through Git review
+and normal deployment. The exact predecessor control is recognized as pending,
+not open; verified installed runtimes may retain Remote Desktop. The operator
+then runs the same script with --apply-promotion --confirm-dependency-review
+--expected-acceptance-id ID --expected-revision REVISION. The source must be
+the reviewed deployed target catalog. The transaction locks client rows then
+release control, checks pending/bound identity, real acceptance, exact store,
+all active deployments and outstanding release/system authorities, and writes
+only closed release control and audit. No artifact removal, fresh install,
+rollback, client order or policy opening occurs. Retry on an already bound
+exact state is read-only. Independent local dependency review remains mandatory.
+No source catalog or registry flag is changed by this PR.

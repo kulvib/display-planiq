@@ -16,7 +16,7 @@ from .clientflow_closed_standard_1251 import require_closed_standard_control
 from .clientflow_pilot_1251 import successor_snapshot
 from .clientflow_pilot_1252 import candidate_snapshot
 from .clientflow_managed_release_registry import (load_registry, release_record, transition_record,
-    require_closed_managed_binding, plan_closed_promotion)
+    require_closed_managed_binding, closed_promotion_mode, plan_closed_promotion)
 from .clientflow_release_admin_models import ClientFlowReleaseControl
 from .clientflow_release_security_policy import require_centrally_eligible_release
 from .clientflow_releases import load_catalog
@@ -158,13 +158,16 @@ def require_control_binding(session, policy, *, lock=False):
     return control
 
 
-def require_managed_binding(catalog, control):
+def require_managed_interlocks():
     from .clientflow_pilot_1250 import CONFLICTING_FLAGS
-    snapshot = require_closed_managed_binding(load_registry(), catalog, control.model_dump())
     require(os.environ.get("CLIENTFLOW_FRESH_INSTALL_SUSPENDED") == "1"
             and os.environ.get("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED", "false").strip().lower() == "false"
             and not any(os.environ.get(flag) for flag in CONFLICTING_FLAGS),
             "Lukkede installation- og rollback-interlocks mangler")
+
+def require_managed_binding(catalog, control):
+    require_managed_interlocks()
+    snapshot = require_closed_managed_binding(load_registry(), catalog, control.model_dump())
     require_centrally_eligible_release(release_id=snapshot["target_release_id"],
         release_sequence=snapshot["target_release_sequence"])
     return snapshot
@@ -209,41 +212,183 @@ def review_activation(session):
         "offline_local_dependency_attested": False}
 
 
-def review_promotion(session, *, now):
-    """Read-only database and artifact preflight. Does not apply the proposal."""
-    from .clientflow_release_admin_models import ClientFlowPhysicalAcceptance
+def require_quiescent_release_authority(session, *, now):
+    """No outstanding deployment, install, legacy wave or rollback authority."""
+    from sqlalchemy import exists
+    from .clientflow_release_admin_models import ClientFlowRolloutTarget, ClientFlowRolloutWave
+    from .clientflow_update_models import ClientFlowUpdateProvisioningToken
+    from .clientflow_rollback_models import ClientFlowRollbackPermit
+    from .clientflow_deployments import utcnow
+    from .client_domain_models import ClientCommand
+    from .system_control import SYSTEM_DOMAIN, SYSTEM_ACTIVE_STATUSES
+    now = now.replace(tzinfo=None)
+    acknowledgement = exists(select(ClientFlowDeploymentEvent.id).where(
+        ClientFlowDeploymentEvent.deployment_id == ClientFlowDeployment.id,
+        ClientFlowDeploymentEvent.event_type == "operator_recovery_acknowledged"))
+    checks = [
+        (select(ClientFlowDeployment.id).where(ClientFlowDeployment.completed_at.is_(None)),
+         "Aktive deployments forhindrer promovering"),
+        (select(ClientFlowDeployment.id).where(ClientFlowDeployment.state == "recovery_failed",
+             ~acknowledgement), "Uafklaret recovery forhindrer promovering"),
+        (select(EnrollmentToken.id).where(EnrollmentToken.used_at.is_(None),
+             EnrollmentToken.revoked_at.is_(None), EnrollmentToken.expires_at > now), "Aktiv enrollment"),
+        (select(ClientEnrollmentReceipt.install_id).where(ClientEnrollmentReceipt.completed_at.is_(None),
+             ClientEnrollmentReceipt.expires_at > now), "Uafsluttet enrollment"),
+        (select(ClientFlowUpdateProvisioningToken.id).where(ClientFlowUpdateProvisioningToken.used_at.is_(None),
+             ClientFlowUpdateProvisioningToken.revoked_at.is_(None),
+             ClientFlowUpdateProvisioningToken.expires_at > now), "Aktiv provisioning"),
+        (select(ClientFlowRollbackPermit.id).where(ClientFlowRollbackPermit.state == "issued",
+             ClientFlowRollbackPermit.expires_at > now), "Aktiv rollback-tilladelse"),
+        (select(ClientFlowRolloutTarget.id).where(ClientFlowRolloutTarget.state.in_(["approved", "consumed"])),
+         "Historisk rollout-autoritet"),
+        (select(ClientFlowRolloutWave.id).where(ClientFlowRolloutWave.state.in_(["approved", "running"])),
+         "Aktiv historisk rollout"),
+        (select(ClientFlowRolloutWave.id).where(ClientFlowRolloutWave.state.in_(["draft", "paused"]),
+             ClientFlowRolloutWave.expires_at > now), "Uafsluttet historisk rollout"),
+        (select(ClientCommand.id).where(ClientCommand.domain == SYSTEM_DOMAIN,
+             ClientCommand.status.in_(tuple(SYSTEM_ACTIVE_STATUSES)), ClientCommand.expires_at > utcnow()),
+         "Aktiv System-handling"),
+    ]
+    for query, reason in checks:
+        require(session.exec(query.limit(1)).first() is None, reason)
+
+
+def require_physical_target(session, client_id, policy):
     from .clientflow_deployments import unacknowledged_recovery_failure, active_deployment
+    client = session.get(Client, client_id)
+    require(client is not None and client.status == "approved" and client.deleted_at is None,
+            "Fysisk accepteret klient mangler")
+    session.refresh(client)
+    require(client.ubuntu_version in policy.release["ubuntu_compatibility"]["certified_versions"],
+            "Fysisk klient har ikke certificeret platform")
+    require(active_deployment(session, client_id=client.id) is None
+            and active_system_command(session, client.id) is None
+            and unacknowledged_recovery_failure(session, client_id=client.id) is None,
+            "Fysisk klient har uafklaret deployment eller systemhandling")
+    presence = load_client_presence(session, client).status
+    require(presence.is_online and presence.agent_version == policy.target["target_version"],
+            "Fysisk klient rapporterer ikke accepteret version")
+    require_target_evidence(session, client, policy)
+    return client
+
+
+def record_physical_acceptance(session, *, client_id, tester_id, reviewer_id, expected_revision,
+                               expected_release_id, expected_bundle_sha256, pilot_reference,
+                               recovery_reference, now):
+    """Reviewed human attestation, not an automated physical/recovery proof."""
+    from uuid import uuid4
+    from .models import User
+    from .audit import add_audit_log
+    from .clientflow_release_admin_models import ClientFlowPhysicalAcceptance
+    from .clientflow_release_governance_policy import physical_evidence_payload
+    policy = current_policy()
+    require(policy.enabled is False and expected_revision == policy.revision
+            and expected_release_id == policy.target["target_release_id"]
+            and expected_bundle_sha256 == policy.target["bundle_sha256"],
+            "Accept kræver lukket eksakt releasepolitik")
+    for actor_id in (tester_id, reviewer_id):
+        actor = session.get(User, actor_id)
+        require(actor is not None and actor.is_superadmin is True and actor.is_active is True,
+                "Fysisk accept kræver aktive superadministratorer")
+    evidence = physical_evidence_payload(client_id=client_id, release_id=expected_release_id,
+        bundle_sha256=expected_bundle_sha256, tested_by_user_id=tester_id,
+        reviewer_user_id=reviewer_id, observed_version=policy.target["target_version"],
+        pilot_reference=pilot_reference, recovery_reference=recovery_reference)
+    require_store(policy)
+    lock_system_client(session, client_id)
+    require_control_binding(session, policy, lock=True)
+    require_physical_target(session, client_id, policy)
+    require(session.exec(select(ClientFlowPhysicalAcceptance.id).where(
+        ClientFlowPhysicalAcceptance.release_id == expected_release_id,
+        ClientFlowPhysicalAcceptance.bundle_sha256 == expected_bundle_sha256).limit(1)).first() is None,
+        "Fysisk accept er allerede registreret")
+    row = ClientFlowPhysicalAcceptance(id=str(uuid4()), release_id=expected_release_id,
+        bundle_sha256=expected_bundle_sha256, client_id=client_id, actor_user_id=reviewer_id,
+        decision="accepted", evidence=evidence, created_at=now.replace(tzinfo=None))
+    session.add(row)
+    add_audit_log(session, action="clientflow_managed_physical_acceptance",
+        actor=session.get(User, reviewer_id), entity_type="clientflow_physical_acceptance",
+        entity_id=client_id, entity_label=expected_release_id, severity="critical", is_critical=True,
+        details={"acceptance_id": row.id, "policy_revision": policy.revision, **evidence,
+                 "human_attestation": True, "deployment_authorized": False})
+    session.flush()
+    return row
+
+
+def review_promotion(session, *, now, lock=False):
+    """Read-only proposal, or a repeatable dependency check under apply locks."""
+    from .clientflow_release_admin_models import ClientFlowPhysicalAcceptance
     policy = current_policy()
     require(policy.enabled is False, "Luk nye bestillinger før promovering")
-    control = session.get(ClientFlowReleaseControl, 1)
+    if lock:
+        # Match the order path: sorted client locks, then singleton control.
+        ids = session.exec(select(Client.id).order_by(Client.id).limit(1001)).all()
+        require(len(ids) <= 1000, "Klientinventar overstiger reviewgrænse")
+        for client_id in ids:
+            lock_system_client(session, client_id)
+    query = select(ClientFlowReleaseControl).where(ClientFlowReleaseControl.id == 1)
+    if lock:
+        query = query.with_for_update()
+    control = session.exec(query).one_or_none()
     require(control is not None, "Releasekontrol mangler")
+    if lock:
+        session.refresh(control)
+        require(session.exec(select(Client.id).order_by(Client.id).limit(1001)).all() == ids,
+                "Klientinventar ændret")
     catalog = load_catalog()
-    if catalog.get("managed_closed_standard") is True:
-        require_managed_binding(catalog, control)
+    registry = load_registry()
+    require_managed_interlocks()
+    control_snapshot = control.model_dump()
+    mode = "source"
+    if catalog.get("managed_closed_standard") is True and catalog.get("catalog_sequence") == policy.target["target_release_sequence"]:
+        mode = closed_promotion_mode(registry, catalog, control_snapshot)
     else:
-        require(require_closed_standard_control(catalog, control.model_dump()) == "bound",
-                "Eksakt standardbinding mangler")
-    require(session.exec(select(ClientFlowDeployment.id).where(
-        ClientFlowDeployment.completed_at.is_(None)).limit(1)).first() is None,
-        "Aktive deployments forhindrer promovering")
+        require_control_binding(session, policy)
+    require_quiescent_release_authority(session, now=now)
     rows = session.exec(select(ClientFlowPhysicalAcceptance).where(
         ClientFlowPhysicalAcceptance.release_id == policy.target["target_release_id"],
         ClientFlowPhysicalAcceptance.bundle_sha256 == policy.target["bundle_sha256"]).limit(2)).all()
     require(len(rows) == 1, "Entydig fysisk accept mangler")
     acceptance = rows[0]
-    client = session.get(Client, acceptance.client_id)
-    require(client is not None and client.status == "approved" and client.deleted_at is None,
-            "Fysisk accepteret klient mangler")
-    require(active_deployment(session, client_id=client.id) is None
-            and unacknowledged_recovery_failure(session, client_id=client.id) is None,
-            "Fysisk klient har uafklaret deployment")
-    presence = load_client_presence(session, client).status
-    require(presence.is_online and presence.agent_version == policy.target["target_version"],
-            "Fysisk klient rapporterer ikke accepteret version")
-    require_target_evidence(session, client, policy)
-    result = plan_closed_promotion(load_registry(), control.model_dump(), acceptance.model_dump(), now=now)
+    require_physical_target(session, acceptance.client_id, policy)
+    for snapshot in (policy.source, policy.target):
+        require_centrally_eligible_release(release_id=snapshot["target_release_id"],
+                                          release_sequence=snapshot["target_release_sequence"])
+    if mode == "bound":
+        # Reconstruct only the exact prior closed binding for idempotent review.
+        control_snapshot = {**control_snapshot, "stable_release_id": policy.source["target_release_id"],
+            "stable_bundle_sha256": policy.source["bundle_sha256"], "revision": policy.revision}
+    result = plan_closed_promotion(registry, control_snapshot, acceptance.model_dump(), now=now)
     require_store(policy)
-    return {**result, "verified_artifact_store": True}
+    return {**result, "verified_artifact_store": True, "mode": mode,
+            "database_dependencies_verified": True}
+
+
+def apply_closed_promotion(session, *, now, expected_acceptance_id, expected_revision):
+    """Operator-only, explicit Git catalog first, no filesystem mutation."""
+    from .audit import add_audit_log
+    result = review_promotion(session, now=now, lock=True)
+    require(result["mode"] in {"pending", "bound"}, "Git-reviewet målkatalog skal være aktivt")
+    require(result["physical_acceptance_id"] == expected_acceptance_id
+            and result["control"]["revision"] == expected_revision,
+            "Promoveringsaccept eller revision er ændret")
+    require(load_catalog() == result["catalog"], "Aktivt katalog matcher ikke promoveringsforslag")
+    if result["mode"] == "bound":
+        return {**result, "control_changed": False}
+    control = session.get(ClientFlowReleaseControl, 1)
+    for key, value in result["control"].items():
+        setattr(control, key, value)
+    control.updated_at = now.replace(tzinfo=None)
+    control.updated_by_user_id = None
+    require_managed_binding(load_catalog(), control)
+    session.add(control)
+    add_audit_log(session, action="clientflow_managed_closed_standard_promoted",
+        entity_type="clientflow_release_control", entity_id=1,
+        entity_label=control.stable_release_id, severity="critical", is_critical=True,
+        details={"authority": "render_operator_shell", "acceptance_id": expected_acceptance_id,
+                 **result["control"], "deployment_authorized": False, "fresh_install_authorized": False})
+    session.flush()
+    return {**result, "control_changed": True}
 
 
 def require_store(policy):

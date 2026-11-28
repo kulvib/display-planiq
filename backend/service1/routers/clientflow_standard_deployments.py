@@ -624,3 +624,43 @@ def authorize_managed_deployments(
     except (ValueError, RuntimeError, IntegrityError, OSError) as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail="Managed bestilling kunne ikke verificeres") from exc
+
+
+class ManagedPhysicalAcceptanceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_id: int = Field(strict=True, gt=0)
+    tested_by_user_id: int = Field(strict=True, gt=0)
+    expected_revision: int = Field(strict=True, ge=1)
+    target_release_id: str = Field(min_length=1, max_length=160)
+    expected_bundle_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    physical_verified: bool = Field(strict=True)
+    recovery_verified: bool = Field(strict=True)
+    pilot_reference: str = Field(min_length=1, max_length=160)
+    recovery_reference: str = Field(min_length=1, max_length=160)
+    password: str = Field(min_length=1, max_length=256)
+
+
+@router.post("/managed/physical-acceptance", status_code=201)
+def record_managed_physical_acceptance(body: ManagedPhysicalAcceptanceRequest, request: Request,
+    response: Response, session: Session = Depends(get_session), user=Depends(get_current_superadmin_user)):
+    from .. import clientflow_managed_rollout as managed
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        managed.require(body.physical_verified is True and body.recovery_verified is True,
+                        "Fysisk test og recovery skal være dokumenteret")
+        _reauth(request, session, user, body.password)
+        row = managed.record_physical_acceptance(session, client_id=body.client_id,
+            tester_id=body.tested_by_user_id, reviewer_id=int(user.id),
+            expected_revision=body.expected_revision, expected_release_id=body.target_release_id,
+            expected_bundle_sha256=body.expected_bundle_sha256, pilot_reference=body.pilot_reference,
+            recovery_reference=body.recovery_reference, now=datetime.now(timezone.utc))
+        session.commit()
+        return {"acceptance_id": row.id, "release_id": row.release_id, "client_id": row.client_id,
+                "deployment_authorized": False, "promotion_applied": False}
+    except HTTPException:
+        session.rollback()
+        raise
+    except (ValueError, RuntimeError, IntegrityError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Fysisk accept kunne ikke verificeres") from exc

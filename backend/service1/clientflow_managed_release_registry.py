@@ -218,6 +218,28 @@ def require_closed_managed_binding(document, catalog, control):
     return snapshot
 
 
+def closed_promotion_mode(document, catalog, control):
+    """Recognize the exact Git-reviewed target catalog before/after DB rebind.
+
+    Pending is *not* an active standard binding or update authority.
+    """
+    snapshot = validate_closed_managed_catalog(document, catalog)
+    active = document["active"]
+    require(active["enabled"] is False
+            and snapshot["target_release_id"] == active["target_release_id"],
+            "Promovering kræver lukket målkatalog")
+    source = release_record(document, active["source_release_id"])["snapshot"]
+    require(all(control.get(flag) is False for flag in (
+        "cutover_enabled", "fleet_open", "fresh_install_open"))
+        and type(control.get("revision")) is int, "Releaseporte er ikke lukkede")
+    if (control.get("stable_release_id") == source["target_release_id"]
+            and control.get("stable_bundle_sha256") == source["bundle_sha256"]
+            and control["revision"] == active["revision"]):
+        return "pending"
+    require_closed_managed_binding(document, catalog, control)
+    return "bound"
+
+
 def plan_closed_promotion(document, control, acceptance, *, now):
     """Pure proposal, never changes the live catalog, DB or artifact store."""
     from .clientflow_release_governance_policy import require_approved_physical_evidence

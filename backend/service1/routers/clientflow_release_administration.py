@@ -465,8 +465,13 @@ def _managed_standard_status(session, catalog):
     if control is None:
         raise HTTPException(status_code=503, detail="Releasebinding mangler")
     try:
-        stable = managed.require_managed_binding(catalog, control)
         policy = managed.current_policy()
+        pending = False
+        if not policy.enabled and catalog.get("catalog_sequence") == policy.target["target_release_sequence"]:
+            from ..clientflow_managed_release_registry import closed_promotion_mode
+            managed.require_managed_interlocks()
+            pending = closed_promotion_mode(managed.load_registry(), catalog, control.model_dump()) == "pending"
+        stable = policy.source if pending else managed.require_managed_binding(catalog, control)
     except (ValueError, RuntimeError, OSError) as exc:
         raise HTTPException(status_code=503, detail="Managed standardbinding kunne ikke verificeres") from exc
     available = False
@@ -476,6 +481,7 @@ def _managed_standard_status(session, catalog):
     except (ValueError, RuntimeError, OSError):
         pass
     return {**_release_inventory(session), "phase": "standard_baseline", "managed_catalog": True,
+        "closed_standard_transition_pending": pending,
         "stable_release_id": stable["target_release_id"], "stable_version": stable["target_version"],
         "revision": control.revision, "cutover_enabled": False, "fleet_open": False,
         "authorization_active": False, "standard_order_review_available": False,

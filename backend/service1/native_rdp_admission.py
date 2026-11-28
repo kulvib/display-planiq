@@ -251,8 +251,14 @@ def release_eligibility(session: Session, *, client_id: int) -> str:
         if catalog.get("managed_closed_standard") is True:
             from . import clientflow_managed_rollout as managed
             from .clientflow_managed_release_registry import load_registry
-            managed.require_managed_binding(catalog, control)
             registry = load_registry()
+            policy = managed.current_policy()
+            if not policy.enabled and catalog.get("catalog_sequence") == policy.target["target_release_sequence"]:
+                from .clientflow_managed_release_registry import closed_promotion_mode
+                managed.require_managed_interlocks()
+                closed_promotion_mode(registry, catalog, control.model_dump())
+            else:
+                managed.require_managed_binding(catalog, control)
             rows = [row for row in registry["releases"] if row["snapshot"]["target_version"] == presence.agent_version
                     and row["snapshot"]["target_release_id"] in registry["retained_release_ids"]]
             if len(rows) != 1:
