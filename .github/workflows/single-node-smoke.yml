@@ -90,12 +90,71 @@ jobs:
             echo 'Local PostgreSQL TCP port unexpectedly reachable' >&2
             exit 1
           fi
+      - name: Verify live runtime fence and fail-closed interrupted-rotation startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Actual shared bind mount, disposable CI container only.
+          # A second entrypoint must fail before touching PostgreSQL.
+          if docker run --rm --network none \
+            -v "$volume:/var/data/clientflow-release-artifacts" \
+            display-single-node:ci > "$RUNNER_TEMP/rotation-busy.log" 2>&1; then
+            echo 'Unexpected concurrent startup' >&2
+            exit 1
+          fi
+          grep -qx 'DISPLAY_RUNTIME_FENCE=BUSY' "$RUNNER_TEMP/rotation-busy.log"
+          docker stop --time 90 display-single-node-ci
+          docker rm display-single-node-ci
+          # Verify that a real stopped runtime releases the mount lock.
+          docker run --rm --network none --entrypoint bash \
+            -v "$volume:/var/data/clientflow-release-artifacts" \
+            display-single-node:ci -ceu '
+              exec 9</var/data/clientflow-release-artifacts
+              flock --exclusive --nonblock 9
+              echo DISPLAY_RUNTIME_FENCE_RELEASED
+              marker=/var/data/clientflow-release-artifacts/.clientflow-rotation-pending.json
+              test ! -e "$marker" && test ! -L "$marker"
+              (set -o noclobber; printf "%s\\n" "{\"ci_fixture\":true}" > "$marker")
+            '
+          if docker run --rm --network none \
+            -v "$volume:/var/data/clientflow-release-artifacts" \
+            display-single-node:ci > "$RUNNER_TEMP/rotation-pending.log" 2>&1; then
+            echo 'Unexpected startup with unresolved rotation journal' >&2
+            exit 1
+          fi
+          grep -qx 'DISPLAY_RUNTIME_FENCE=PENDING_ROTATION' "$RUNNER_TEMP/rotation-pending.log"
+          docker run --rm --network none --entrypoint bash \
+            -v "$volume:/var/data/clientflow-release-artifacts" \
+            display-single-node:ci -ceu '
+              exec 9</var/data/clientflow-release-artifacts
+              flock --exclusive --nonblock 9
+              marker=/var/data/clientflow-release-artifacts/.clientflow-rotation-pending.json
+              test "$(cat "$marker")" = "{\"ci_fixture\":true}"
+              rm -- "$marker"
+              ln -s /nonexistent-ci-fixture "$marker"
+            '
+          if docker run --rm --network none \
+            -v "$volume:/var/data/clientflow-release-artifacts" \
+            display-single-node:ci > "$RUNNER_TEMP/rotation-symlink.log" 2>&1; then
+            echo 'Unexpected startup with dangling rotation journal' >&2
+            exit 1
+          fi
+          grep -qx 'DISPLAY_RUNTIME_FENCE=PENDING_ROTATION' "$RUNNER_TEMP/rotation-symlink.log"
+          docker run --rm --network none --entrypoint bash \
+            -v "$volume:/var/data/clientflow-release-artifacts" \
+            display-single-node:ci -ceu '
+              exec 9</var/data/clientflow-release-artifacts
+              flock --exclusive --nonblock 9
+              marker=/var/data/clientflow-release-artifacts/.clientflow-rotation-pending.json
+              test -L "$marker"
+              test "$(readlink "$marker")" = /nonexistent-ci-fixture
+              rm -- "$marker"
+            '
+          echo 'DISPLAY_RUNTIME_FENCE_CI_PASS'
       - name: Restart and prove durable schema plus data
         shell: bash
         run: |
           set -euo pipefail
-          docker stop --time 90 display-single-node-ci
-          docker rm display-single-node-ci
           docker run -d --name display-single-node-ci \
             -p 127.0.0.1:18000:10000 \
             -v "$volume:/var/data/clientflow-release-artifacts" \

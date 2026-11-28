@@ -551,3 +551,25 @@ Production integration remains gated by actual physical failure recovery,
 independent superadmin acceptance, closed promotion, exclusive startup/
 maintenance fencing, real successor approval and live archive verification.
 Do not rotate or delete 1250/1251/1252 now.
+
+### 69D runtime exclusion and interrupted-rotation startup fence
+
+Single-node entrypoint now takes an exclusive flock on the persistent
+mount directory inode before initializing PostgreSQL, running migrations
+or starting the API. The shell retains its descriptor until shutdown.
+A cooperating offline maintenance operation takes the identical mount
+lock (separate from the store publication lock). A persistent pending
+rotation journal entry stops startup before any DB mutation, including
+a malformed file or dangling symlink. No implicit journal deletion,
+rollback, registry transition or startup override.
+
+CI exercises two real containers sharing one disposable mount, a normal
+shutdown releasing the lock, startup blocked by a fixture journal and
+dangling symlink, then normal restart and durable data verification.
+The helper only supplies a lease and presence check; no production
+journal writer or rotation executor. Old/non-cooperating deployments
+and legacy direct publishers are not fenced by this helper. The live
+Render backend has not been redeployed with this contract. A production
+executor still needs a supported offline maintenance/recovery path,
+fresh archive and dependency proof, journal reconciliation and reviewed
+registry cutover. Never create a live journal with this PR alone.

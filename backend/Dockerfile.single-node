@@ -15,7 +15,7 @@ RUN python scripts/build_display_backup_source.py --commit "$RENDER_GIT_COMMIT" 
 FROM postgres:18.4-bookworm
 # Python 3.13 slim's shared-library dependencies; libpq already in postgres base.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates libbz2-1.0 libffi8 libsqlite3-0 liblzma5 \
+    ca-certificates util-linux libbz2-1.0 libffi8 libsqlite3-0 liblzma5 \
     libreadline8 libncursesw6 libgdbm6 libgdbm-compat4 \
     libexpat1 libssl3 libuuid1 \
  && rm -rf /var/lib/apt/lists/* \
