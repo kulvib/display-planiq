@@ -121,6 +121,33 @@ class IsolatedRotation:
             self.temp.cleanup()
             self.temp = None
 
+    def reopen_descriptors(self):
+        """Reopen only this context's owned directories, without reseeding.
+
+        The parent test harness retains ownership of the temporary tree;
+        a killed child cannot run its cleanup. No external path is accepted.
+        """
+        require(self.temp is not None and self.root == Path(self.temp.name),
+                "No owned rehearsal workspace")
+        original = {name: (os.fstat(fd).st_dev, os.fstat(fd).st_ino)
+                    for name, fd in self.fds.items()}
+        for fd in self.fds.values():
+            os.close(fd)
+        self.fds.clear()
+        try:
+            for name in ("active", "staged", "parked"):
+                fd = os.open(self.root / name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                self.fds[name] = fd
+                info = os.fstat(fd)
+                require(original.get(name) == (info.st_dev, info.st_ino)
+                        and info.st_uid == os.geteuid()
+                        and stat.S_IMODE(info.st_mode) == 0o700, "Rehearsal directory changed")
+        except BaseException:
+            for fd in self.fds.values():
+                os.close(fd)
+            self.fds.clear()
+            raise
+
     def _seed(self, area, rid):
         fd = self.fds[area]
         name = rid + ".tar"

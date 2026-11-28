@@ -518,3 +518,36 @@ exercise the native submission contract and cancellation with fixtures.
 1252 remains installed on the test client; no physical failure recovery
 has been attested. No registry, release-control, store or client mutation
 is included in this UI change.
+
+## 69D: reusable successor and post-rotation retention contracts
+
+69C operator acceptance 6/6 PASS; main 40d6a18441790a06f1ca2fd62221e99dc3c00e70
+live on both Render services. No further backup UI change.
+
+Generate a closed successor proposal only after the previous target is
+actually promoted and the exact stable catalogue/control is observed.
+Preserve all historical registrations and edges; accept only explicitly
+certified sources, never infer compatibility from a version range. Require
+the independently observed candidate snapshot and safe latest-three policy.
+The output is a proposal, not a production registry write. No actual 1253
+registration or archive evidence is fabricated by the synthetic tests.
+
+Separate post-rotation GitHub asset retention review from Render rotation.
+Keep required compatibility paths, registered recovery holds and all
+unclassified tags. Only verified registered assets outside the final
+protection set may be reviewed, never delete tags, and never authorize
+deletion from this report. A future executor must bind fresh asset IDs
+and digests, independently verify all execution gates and revalidate
+dependencies before action.
+
+Extend the isolated filesystem regression from raised exceptions to
+actual child-process SIGKILL after each fsynced durable step. Reopen
+descriptors in the parent-owned fixture and verify forward resumption
+or restoration. This proves process interruption behavior on the CI
+filesystem, not power-loss durability, real Render rotation or physical
+client recovery.
+
+Production integration remains gated by actual physical failure recovery,
+independent superadmin acceptance, closed promotion, exclusive startup/
+maintenance fencing, real successor approval and live archive verification.
+Do not rotate or delete 1250/1251/1252 now.

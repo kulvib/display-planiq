@@ -131,3 +131,32 @@ def test_rehearsal_does_not_accept_a_live_store_path():
     plan, snapshots, payloads = fixture()
     with pytest.raises(TypeError):
         IsolatedRotation(plan, snapshots, payloads, root="/var/data/clientflow-release-artifacts")
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX real process kill test")
+@pytest.mark.parametrize("cut", ["outgoing_parked", "active_slot_empty", "published_pending_registry"])
+@pytest.mark.parametrize("resume", [True, False])
+def test_sigkill_after_durable_step_then_reopen(cut, resume):
+    import signal
+    plan, snapshots, payloads = fixture()
+    with IsolatedRotation(plan, snapshots, payloads) as store:
+        pid = os.fork()
+        if pid == 0:
+            try:
+                def kill_at(state):
+                    if state == cut:
+                        os.kill(os.getpid(), signal.SIGKILL)
+                store.advance(checkpoint=kill_at)
+            finally:
+                os._exit(91)
+        _, status = os.waitpid(pid, 0)
+        assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
+        store.reopen_descriptors()
+        assert store.observe()["state"] == cut
+        if resume:
+            assert store.advance()["state"] == "published_pending_registry"
+            assert set(store._observe("active")) == set(plan["after"])
+        else:
+            assert store.restore_before()["state"] == "old_inventory_restored"
+            assert set(store._observe("active")) == set(plan["before"])
+        assert store._observe("parked")[plan["outgoing"]] == snapshots[plan["outgoing"]]
+        assert store._observe("staged")[plan["incoming"]] == snapshots[plan["incoming"]]
