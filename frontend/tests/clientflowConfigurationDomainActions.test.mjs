@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { editConfigurationDraft, reconcileConfigurationDraft } from "../src/pages/clientdetailspage/configurationDraft.mjs";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -96,4 +97,16 @@ test("configuration groups independent actions and retains only edited draft fie
   assert.match(info, /commandResponse \? name : "local_management_" \+ name/);
   assert.doesNotMatch(info, /source\?\.local_management_status \?\? source\?\.status/);
   assert.match(info, /Ønsket Fra – endnu ikke verificeret/);
+});
+
+test("configuration draft preserves spaces and follows unrelated canonical fields", () => {
+  const baseline = { name: "Viborg", locality: "Rum 1" };
+  let draft = editConfigurationDraft({}, baseline, "name", "Viborg ");
+  assert.equal(draft.name, "Viborg ");
+  assert.equal(reconcileConfigurationDraft(draft, baseline), draft);
+  draft = editConfigurationDraft(draft, baseline, "name", "Viborg 2");
+  const refreshed = { name: "Viborg", locality: "Rum 3" };
+  assert.deepEqual({ ...refreshed, ...reconcileConfigurationDraft(draft, refreshed) }, { name: "Viborg 2", locality: "Rum 3" });
+  assert.deepEqual(reconcileConfigurationDraft(draft, { ...refreshed, name: "Viborg 2" }), {});
+  assert.deepEqual(editConfigurationDraft(draft, baseline, "name", "Viborg"), {});
 });

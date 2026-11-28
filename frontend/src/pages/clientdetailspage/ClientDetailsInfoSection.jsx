@@ -34,6 +34,7 @@ import SystemUpdateAltIcon from "@mui/icons-material/SystemUpdateAlt";
 import DeleteSweepIcon from "@mui/icons-material/DeleteSweep";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import { buildClientflowUpdateRequest } from "./clientflowUpdateRequest.mjs";
+import { editConfigurationDraft, reconcileConfigurationDraft } from "./configurationDraft.mjs";
 import apiClient from "../../api/client";
 import { BASELINE_ID, BASELINE_VERSION, validateManagedPreview, validateOrderAvailability, verifyOrderResult } from "../adminpages/clientflowStandardOrders.mjs";
 import { normalizeClientflowReleaseCatalog, selectableClientflowUpdateReleases, compatibleClientflowUpdateReleases, managedUpdateNotice } from "./clientflowCatalogOptions.mjs";
@@ -2269,26 +2270,24 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
   // canonical server data, even while another domain has unsaved changes.
   React.useEffect(() => {
     if (saving) return;
-    setDraft((prev) => {
-      const matching = Object.keys(prev).filter((field) => String(prev[field] ?? "").trim() === String(initialForm[field] ?? "").trim());
-      if (!matching.length) return prev;
-      const next = { ...prev };
-      matching.forEach((field) => delete next[field]);
-      return next;
-    });
+    setDraft((prev) => reconcileConfigurationDraft(prev, initialForm));
   }, [initialForm, draft, saving]);
 
   const setField = (field) => (event) => {
     const value = event.target.value;
-    setDraft((prev) => {
-      const next = { ...prev };
-      if (String(value ?? "").trim() === String(initialForm[field] ?? "").trim()) delete next[field];
-      else next[field] = value;
-      return next;
-    });
+    setDraft((prev) => editConfigurationDraft(prev, initialForm, field, value));
   };
 
   const notifySaved = React.useCallback(async (payload) => {
+    // Submitted values may be trimmed by the write path. Retain them until
+    // canonical data arrives, rather than reverting to an older snapshot.
+    setDraft((prev) => {
+      const next = { ...prev };
+      for (const [field, value] of Object.entries(payload)) {
+        if (Object.hasOwn(prev, field)) next[field] = value == null ? "" : String(value);
+      }
+      return next;
+    });
     try {
       await onSaved?.(payload);
     } catch {
@@ -2671,7 +2670,7 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
                   <Typography sx={{ color: TEXT, fontWeight: 950, lineHeight: 1.2 }}>{localManagementActionLabel}</Typography>
                 </Box>
                 <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap" }}>
-                  <Chip size="small" label={localManagementMeta.label} sx={compactDarkChipSx(localManagementMeta.color)} />
+                  <Chip size="small" label={localManagementReadError ? "Ikke genverificeret" : localManagementMeta.label} sx={compactDarkChipSx(localManagementReadError ? "warning" : localManagementMeta.color)} />
                   {localManagementBusy && <CircularProgress size={18} />}
                   <Button size="small" type="button" variant="outlined" onClick={refreshLocalManagement} loading={localManagementRefresh} disabled={!client?.id || localManagementRefresh} sx={{ borderRadius: 999, color: TEXT, borderColor: BORDER, fontWeight: 900 }}>Opdater status</Button>
                 </Stack>
