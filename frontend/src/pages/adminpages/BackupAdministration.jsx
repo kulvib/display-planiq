@@ -4,10 +4,11 @@ import DownloadIcon from "@mui/icons-material/Download";
 import AdminRefreshButton from "../../components/AdminRefreshButton";
 import client from "../../api/client";
 import { getAuthSessionSignal } from "../../api/api";
+import { reserveBackupDownload } from "./backupDownload.mjs";
 
 const endpoint = "/api/superadmin/backup";
 const labels = {
-  authorized: "Downloadtilladelse oprettet.",
+  authorized: "Backup godkendt. Download starter automatisk …",
   preparing: "Backup klargøres …",
   sending: "ZIP sendes til browseren …",
   response_completed: "Serveren har afsluttet overførslen. Kontrollér din downloadmappe.",
@@ -21,10 +22,10 @@ export default function BackupAdministration() {
   const [error, setError] = React.useState("");
   const [open, setOpen] = React.useState(false);
   const [password, setPassword] = React.useState("");
-  const [grant, setGrant] = React.useState(null);
   const [pending, setPending] = React.useState(false);
   const [waiting, setWaiting] = React.useState(false);
   const abort = React.useRef(null);
+  const attempt = React.useRef(null);
   const load = React.useCallback(async () => {
     abort.current?.abort();
     const controller = new AbortController();
@@ -43,33 +44,70 @@ export default function BackupAdministration() {
   }, []);
   React.useEffect(() => {
     void load();
-    return () => abort.current?.abort();
+    return () => {
+      abort.current?.abort();
+      attempt.current?.controller.abort();
+      attempt.current?.download.cancel();
+    };
   }, [load]);
   React.useEffect(() => {
     if (!waiting && !status?.busy) return undefined;
     const timer = setInterval(() => { if (document.visibilityState !== "hidden") void load(); }, 3000);
     return () => clearInterval(timer);
   }, [waiting, status?.busy, load]);
-  React.useEffect(() => {
-    if (!grant) return undefined;
-    const timer = setTimeout(() => { setGrant(null); void load(); }, grant.expires_in * 1000);
-    const signal = getAuthSessionSignal();
-    const clear = () => { setGrant(null); setPassword(""); };
-    signal.addEventListener("abort", clear, { once: true });
-    return () => { clearTimeout(timer); signal.removeEventListener("abort", clear); };
-  }, [grant, load]);
   const authorize = async (event) => {
     event.preventDefault();
-    if (!password || pending || !status?.available || status.busy) return;
+    if (!password || pending || attempt.current || !status?.available || status.busy) return;
+    const session = getAuthSessionSignal();
+    if (session.aborted) return;
+    // Open the target synchronously in the confirmation gesture, before any
+    // network await. A blocked popup must not consume a server-side grant.
+    let download;
+    try {
+      download = reserveBackupDownload();
+    } catch (e) {
+      setError(e?.message || "Kunne ikke åbne downloadvinduet");
+      setPassword("");
+      return;
+    }
+    const controller = new AbortController();
+    const current = { controller, download };
+    attempt.current = current;
+    const cancel = () => { controller.abort(); download.cancel(); };
+    session.addEventListener("abort", cancel, { once: true });
     setPending(true);
     setError("");
+    let issued = false;
     try {
-      const { data } = await client.post(endpoint + "/ticket", { password });
-      if (!/^[A-Za-z0-9_-]{43}$/.test(data?.ticket) || data.expires_in !== 90) throw new Error("Ukendt downloadtilladelse");
-      setGrant(data);
+      const { data } = await client.post(endpoint + "/ticket", { password }, { signal: controller.signal });
+      issued = true;
+      controller.signal.throwIfAborted();
+      session.throwIfAborted();
+      // Native POST to the already reserved tab. No second user action.
+      download.submit(data);
+      setWaiting(true);
+      setStatus(old => ({ ...old, busy: true, last_state: "authorized" }));
       setOpen(false);
-    } catch (e) { setError(e?.message || "Kunne ikke godkende backup"); }
-    finally { setPassword(""); setPending(false); }
+      void load();
+    } catch (e) {
+      download.cancel();
+      if (!controller.signal.aborted) {
+        setError(e?.message || "Kunne ikke godkende backup");
+        // An issued but unused grant expires on the server. Poll its status
+        // rather than automatically issuing a second authorization.
+        if (issued) {
+          setWaiting(true);
+          void load();
+        }
+      }
+    } finally {
+      session.removeEventListener("abort", cancel);
+      if (attempt.current === current) attempt.current = null;
+      if (!controller.signal.aborted) {
+        setPassword("");
+        setPending(false);
+      }
+    }
   };
   return (
     <Paper elevation={0} sx={{ p: { xs: 1.5, md: 2 }, borderRadius: 2, border: "1px solid rgba(148,163,184,0.30)", bgcolor: "rgba(15,23,42,0.74)" }}>
@@ -83,32 +121,24 @@ export default function BackupAdministration() {
         {error && <Alert severity="error">{error}</Alert>}
         {status?.available === false && <Alert severity="info">Backup er ikke tilgængelig i det aktive build.</Alert>}
         {status?.last_state && <Typography role="status">{labels[status.last_state] || "Ukendt status"}</Typography>}
-        {grant ? (
-          <Box component="form" action={endpoint + "/download"} method="post" target="_blank"
-            onSubmit={() => { setTimeout(() => setGrant(null), 0); setWaiting(true); void load(); }}>
-            <input type="hidden" name="ticket" value={grant.ticket} />
-            <Button type="submit" variant="contained" startIcon={<DownloadIcon />}>Hent ZIP-fil</Button>
-          </Box>
-        ) : (
-          <Button sx={{ alignSelf: "flex-start" }} variant="contained" startIcon={<DownloadIcon />}
-            disabled={!status?.available || status.busy || waiting || loading || pending} onClick={() => setOpen(true)}>
-            Opret komplet backup
-          </Button>
-        )}
+        <Button sx={{ alignSelf: "flex-start" }} variant="contained" startIcon={<DownloadIcon />}
+          disabled={!status?.available || status.busy || waiting || loading || pending} onClick={() => setOpen(true)}>
+          {waiting || status?.busy ? "Backup i gang …" : "Opret komplet backup"}
+        </Button>
         <Typography variant="caption" color="text.secondary">Gendannelsestest udføres separat i et isoleret miljø. Denne side ændrer ikke produktionsdatabasen.</Typography>
       </Stack>
       <Dialog open={open} onClose={pending ? undefined : () => { setOpen(false); setPassword(""); }} fullWidth maxWidth="xs">
         <Box component="form" onSubmit={authorize}>
           <DialogTitle>Bekræft backup</DialogTitle>
           <DialogContent>
-            <Typography sx={{ mb: 2 }}>Genbekræft din adgangskode. Handlingen registreres i auditloggen.</Typography>
+            <Typography sx={{ mb: 2 }}>Genbekræft din adgangskode. Download starter automatisk efter godkendelse. Handlingen registreres i auditloggen.</Typography>
             {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
             <TextField autoFocus fullWidth type="password" autoComplete="current-password" label="Adgangskode" value={password}
               onChange={(event) => setPassword(event.target.value)} />
           </DialogContent>
           <DialogActions>
             <Button disabled={pending} onClick={() => { setOpen(false); setPassword(""); }}>Annuller</Button>
-            <Button type="submit" variant="contained" disabled={!password || pending}>{pending ? "Godkender …" : "Bekræft"}</Button>
+            <Button type="submit" variant="contained" disabled={!password || pending || waiting || status?.busy}>{pending ? "Godkender …" : "Bekræft og hent backup"}</Button>
           </DialogActions>
         </Box>
       </Dialog>
