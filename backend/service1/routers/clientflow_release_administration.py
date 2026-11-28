@@ -421,6 +421,15 @@ def _standard_baseline_status(session: Session, catalog: dict) -> dict:
     }
 
 
+def _qualification_review_available(session):
+    from ..clientflow_qualification_authority import require_enabled_control
+    try:
+        require_enabled_control(session)
+        return True
+    except (ValueError, RuntimeError, OSError):
+        return False
+
+
 def _closed_1251_status(session: Session, catalog: dict) -> dict:
     control = session.get(ClientFlowReleaseControl, 1)
     if control is None:
@@ -439,6 +448,7 @@ def _closed_1251_status(session: Session, catalog: dict) -> dict:
         pass
     return {
         **_release_inventory(session),
+        "qualification_review_available": _qualification_review_available(session),
         "managed_rollout": {"review_available": managed_available,
             "target_release_id": policy.target["target_release_id"],
             "target_version": policy.target["target_version"],
@@ -488,6 +498,7 @@ def _managed_standard_status(session, catalog):
         "successor_pilot_review_available": False, "fresh_install_open": False, "rollback_available": False,
         "available_releases": [{"release_id": stable["target_release_id"],
             "version": stable["target_version"], "status": "stable", "deployment_authorized": False}],
+        "qualification_review_available": _qualification_review_available(session),
         "managed_rollout": {"review_available": available, "target_release_id": policy.target["target_release_id"],
             "target_version": policy.target["target_version"], "source_version": policy.source["target_version"],
             "source_versions": managed.source_versions(policy), "revision": policy.revision,

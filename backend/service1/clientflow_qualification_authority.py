@@ -69,6 +69,8 @@ def require_creation(session, *, snapshot, client_id, requested_by_user_id,
 
 
 def marker(session, deployment):
+    if not managed.is_managed(deployment):
+        return None
     rows = managed._events(session, deployment.id, QUALIFICATION_EVENT)
     if not rows:
         return None

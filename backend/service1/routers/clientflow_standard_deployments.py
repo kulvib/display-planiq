@@ -772,3 +772,27 @@ def authorize_qualification(body: QualificationOrder, request: Request, response
     except (ValueError, RuntimeError, IntegrityError, OSError) as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail="Kvalificering kunne ikke verificeres") from exc
+
+
+@router.get("/qualification/clients/{client_id}/preview")
+def preview_qualification_order(client_id: int, request: Request, response: Response,
+    session: Session = Depends(get_session), user=Depends(get_current_superadmin_user)):
+    """Explicit, on-demand review; never poll or grant deployment authority."""
+    from .. import clientflow_managed_rollout as managed
+    from ..clientflow_qualification_authority import require_enabled_control, WINDOW_SECONDS
+    from ..clientflow_qualification_artifact import open_qualification_artifact
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        primary, policy, control = require_enabled_control(session)
+        managed.require_quiescent_release_authority(session, now=datetime.now(timezone.utc))
+        client = managed.require_client(session, client_id, policy, lock=False)
+        managed.require_store(primary)
+        _, handle = open_qualification_artifact(policy.target)
+        handle.close()
+        return {"available": True, "client_id": client.id, "organization_id": client.organization_id,
+                "source": dict(policy.source), "target": dict(policy.target), "revision": control.revision,
+                "window_seconds": WINDOW_SECONDS, "ordinary_rollout_authorized": False}
+    except (ValueError, RuntimeError, OSError):
+        return {"available": False, "ordinary_rollout_authorized": False,
+                "reason": "Kvalificering, klientstatus eller privat releasepakke er ikke verificeret"}

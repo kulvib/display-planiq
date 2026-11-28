@@ -75,6 +75,11 @@ def receipt_directory(root, *, create=False):
     directory = root / "var/lib/clientflow/qualification"
     if create:
         directory.mkdir(mode=0o700, exist_ok=True)
+        parent_fd = os.open(directory.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(parent_fd)
+        finally:
+            os.close(parent_fd)
     if not directory.exists() and not directory.is_symlink() and not create:
         return None
     info = directory.lstat()
