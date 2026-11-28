@@ -245,3 +245,21 @@ Required redesign (proposal, not deployed behavior):
 No live lifecycle operation is authorized by this documentation; phase 69
 continues independently. Exact approval rules, retention periods, archive
 migration and lost-device exception require review in phase 71.
+
+## Phase 69 observational inventory integration
+
+The new `scripts/audit_clientflow_managed_retention.py` connects the existing
+managed installation/recovery evidence and pure retention planner to a bounded
+repeatable-read, read-only production PostgreSQL snapshot and byte-verified
+local TAR inventory. It includes all registered clients, including the trash;
+unknown or unclassified records block cleanup. Offline durable installation
+history is not treated as fresh presence. The existing quiescence check detects
+outstanding deployment, enrollment, recovery, rollback, rollout and system
+authority; the catalog and current retained contract remain protected.
+Optional staged archive copies are not independent GitHub/off-host proof.
+No cross-store execution locks, external installation census, independent
+backup or remote archive verification are claimed. Both removal candidate
+lists remain empty and all operation authority flags remain false. A PASS
+marker means the observation completed, not that pruning or promotion is safe.
+The script is not a live endpoint or an executor. Publication/cleanup execution,
+independent archive proof, and real recovery/restore acceptance remain open.
