@@ -11,14 +11,14 @@ def target(client_id, version="1.4.1"):
     return SimpleNamespace(client_id=client_id, expected_source_version=version)
 
 
-def test_current_registration_is_exact_and_default_closed():
+def test_current_registration_is_exact_and_reviewed():
     policy = managed.current_policy()
-    assert policy.enabled is False
+    assert policy.enabled is True
     assert policy.target["target_release_sequence"] == 1252
     assert policy.source["target_release_sequence"] == 1251
     assert policy.target["bundle_sha256"] == "8ddabdb5429f116b93a4b3ee7433c09572bcc8d8cbeda18160ececb5dde130a1"
     with pytest.raises(managed.ManagedRolloutDenied):
-        managed.require_control(None, policy)
+        managed.require_control(None, replace(policy, enabled=False))
 
 
 def test_selection_accepts_arbitrary_compatible_client_ids():
@@ -69,7 +69,7 @@ def test_registry_cross_checks_bootstrap_and_preserves_history():
         target=active["target_release_id"], revision=active["revision"])
     assert source["snapshot"] == policy.source and target["snapshot"] == policy.target
     assert len(registry["retained_release_ids"]) == 3
-    assert active["enabled"] is False
+    assert active["enabled"] is True
     for mutate in (
         lambda d: d["releases"][0]["snapshot"].update(bundle_size=True),
         lambda d: d["releases"][0]["release"].update(installable=True),
@@ -153,7 +153,8 @@ def test_closed_promotion_contract_never_grants_new_installation_or_order():
     )
     from service1.clientflow_release_governance_policy import physical_evidence_payload, GovernanceDenied
     registry = load_registry()
-    policy = managed.current_policy()
+    registry["active"]["enabled"] = False
+    policy = replace(managed.current_policy(), enabled=False)
     control = {"stable_release_id": policy.source["target_release_id"],
         "stable_bundle_sha256": policy.source["bundle_sha256"], "revision": policy.revision,
         "cutover_enabled": False, "fleet_open": False, "fresh_install_open": False}
@@ -206,7 +207,11 @@ def test_creation_cannot_substitute_a_different_reviewed_source_or_scope(monkeyp
 
 
 def test_activation_review_never_enables_or_orders(monkeypatch):
-    policy = managed.current_policy()
+    live = managed.current_policy()
+    with pytest.raises(managed.ManagedRolloutDenied):
+        managed.review_activation(None)
+    policy = replace(live, enabled=False)
+    monkeypatch.setattr(managed, "current_policy", lambda: policy)
     monkeypatch.setattr(managed, "require_control_binding", lambda *a: SimpleNamespace(
         revision=policy.revision, stable_release_id=policy.source["target_release_id"]))
     monkeypatch.setattr(managed, "require_store", lambda p: p.target)

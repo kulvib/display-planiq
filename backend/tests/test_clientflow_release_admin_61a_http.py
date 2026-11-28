@@ -932,14 +932,21 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
     from service1.clientflow_deployments import authorize_activation, ClientFlowDeploymentConflict, report_updater_event
 
     http, session = environment
-    policy = managed.current_policy()
+    enabled = managed.current_policy()
+    assert enabled.enabled is True
+    policy = replace(enabled, enabled=False)
+    registry = managed.load_registry()
+    closed_registry = deepcopy(registry)
+    closed_registry["active"]["enabled"] = False
+    monkeypatch.setattr(managed, "current_policy", lambda: policy)
+    monkeypatch.setattr(managed, "load_registry", lambda: closed_registry)
     path = "/api/clientflow/standard-deployments/managed"
     # Default-closed code must never read the artifact or create an order.
     monkeypatch.setattr(managed, "require_store", lambda *_: pytest.fail("disabled policy touched artifact"))
     assert http.get(path + "/availability").json()["available"] is False
     assert http.get(path + "/clients/7/preview").json()["available"] is False
-    enabled = replace(policy, enabled=True)
     monkeypatch.setattr(managed, "current_policy", lambda: enabled)
+    monkeypatch.setattr(managed, "load_registry", lambda: registry)
     monkeypatch.setattr(managed, "load_catalog", closed_standard_catalog)
     # This fixture does not contain real TAR bytes; publication contracts
     # cover those independently. All DB/client/order gates remain real.
@@ -1085,6 +1092,7 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
         session.commit()
         assert http.post(accept_path,json=acceptance).status_code == 409  # policy still enabled
         monkeypatch.setattr(managed, "current_policy", lambda: policy)
+        monkeypatch.setattr(managed, "load_registry", lambda: closed_registry)
         preview_path = accept_path + "/clients/7/preview"
         preview = http.get(preview_path).json()
         assert preview["available"] is True and preview["testers"] == [{"id":2,"name":"test-independent"}]

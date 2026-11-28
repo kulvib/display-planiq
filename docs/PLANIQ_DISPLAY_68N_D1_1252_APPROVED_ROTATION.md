@@ -64,3 +64,26 @@ only closed release control and audit. No artifact removal, fresh install,
 rollback, client order or policy opening occurs. Retry on an already bound
 exact state is read-only. Independent local dependency review remains mandatory.
 No source catalog or registry flag is changed by this PR.
+
+
+## 68N-G — reviewed managed order activation (2026-11-28)
+
+Operator-supplied 68N-E/F live evidence: local Viborg1 source and predecessor
+provenance/structure verified; no staged activation or installation coordinator
+owner; 1248 external archive bytes verified before removal; 1250/1251/1252
+exact store verified, including 1252 SHA-256
+8ddabdb5429f116b93a4b3ee7433c09572bcc8d8cbeda18160ececb5dde130a1.
+Closed revision 3 activation review returned eligible_client_ids=[3],
+blocked_client_ids=[], store_verified=true, deployment_authorized=false.
+Private capture after rotation verified manifest SHA-256
+55d70c03f090443a6af903f69ac89d906a10cdc8ebffcf4c904ba45954ec7831.
+These are operator-reported results, not an automated physical recovery proof;
+the private ephemeral captures do not establish offsite or restore acceptance.
+
+Only active.enabled changes from false to true with a new registry digest.
+Catalog, registered artifacts, compatibility edges, DB control and all
+fresh-install/downgrade interlocks remain unchanged. No deployment occurs
+until a reauthenticated human explicitly places a compatible managed order.
+Review/CI and main CI precede backend deploy. Preserve or explicitly account
+for ephemeral backup loss before replacing the running Render container.
+Do not start a new client release build. Do not mark recovery accepted.
