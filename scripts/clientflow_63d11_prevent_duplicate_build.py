@@ -86,6 +86,21 @@ def verify(expected_source_sha: str, root: Path = ROOT) -> None:
             raise ValueError("1252 is already approved: refuse changed-source duplicate build")
 
 
+    if release.get("release_sequence") == 1253 or version == "1.4.3":
+        # The approved candidate's original immutable source has its own build
+        # gate; later source must never reuse the approved release identity.
+        lock = root / "backend/service1/clientflow_1253_qualification_approval.json"
+        if lock.exists() or lock.is_symlink():
+            raw = lock.read_bytes()
+            locked = json.loads(raw)
+            if (version != "1.4.3" or type(release.get("release_sequence")) is not int
+                    or release["release_sequence"] != 1253
+                    or hashlib.sha256(raw).hexdigest() != "e1a0a7c01cd3ca2153af9920818729574d6023aa1798972ece445b0b86b381d9"
+                    or locked.get("approved") is not True
+                    or locked.get("source_commit") != expected_source_sha):
+                raise ValueError("1253 is already approved: refuse changed-source duplicate build")
+
+
 def require_unpublished_inventory(tags, releases, *, version: str, sequence: int) -> None:
     """Fail closed on visible published/draft release, tag or asset collisions."""
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or type(sequence) is not int:

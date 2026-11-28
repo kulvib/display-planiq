@@ -13,6 +13,8 @@ import zipfile
 from sqlalchemy import text
 from service1 import browser_backup as backup
 from service1.clientflow_managed_release_registry import load_registry
+from service1.clientflow_backup_contract import BackupStop
+from service1.clientflow_qualification_planning import qualification_pending
 from service1.db import engine
 
 
@@ -44,6 +46,28 @@ def main():
                      {"id": stable, "sha": rows[stable]["bundle_sha256"],
                       "revision": registry["active"]["revision"]})
     backup.load_registry = lambda: registry
+    if qualification_pending(registry):
+        try:
+            backup.prepare()
+        except BackupStop as exc:
+            assert str(exc) == "QUALIFICATION_PENDING_ROTATION"
+        else:
+            raise AssertionError("Pending qualification must block browser backup")
+        print("DISPLAY_BROWSER_ZIP_PENDING_QUALIFICATION_DENIED_PASS")
+        # Only in the explicitly disposable CI container: keep the original
+        # three-package backup/restore test with its historical registry.
+        # Preserve the synthetic payload hashes used by this test.
+        # The registry fixture is stored and independently hash-pinned.
+        raw = (Path(__file__).parent / "tests/fixtures/clientflow_69f_prequalification_registry.json").read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == "26016fa5188ef86244ddba0d4e3e2dc9bd4252b885eebd7ecb09feab6ef5b1ad"
+        historical = json.loads(raw)
+        assert historical["active"] == registry["active"]
+        assert historical["retained_release_ids"] == registry["retained_release_ids"]
+        for row in historical["releases"]:
+            snap = row["snapshot"]
+            synthetic = rows[snap["target_release_id"]]
+            snap.update(bundle_sha256=synthetic["bundle_sha256"], bundle_size=synthetic["bundle_size"])
+        backup.load_registry = lambda: historical
     temp, path, _ = backup.prepare()
     try:
         with zipfile.ZipFile(path) as z:

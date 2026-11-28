@@ -7,7 +7,8 @@ from service1.clientflow_retention_planning import plan_retention
 
 
 def fixture():
-    registry = load_registry()
+    from scripts.tests.qualification_registry_fixture import baseline_registry
+    registry = baseline_registry()
     old = registry["releases"][0]
     source = registry["active"]["source_release_id"]
     target = registry["active"]["target_release_id"]

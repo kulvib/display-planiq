@@ -385,3 +385,11 @@ def test_approved_1252_immutable_source_and_mixed_identity(tmp_path):
     version.write_text("1.4.3\n")
     release.write_text('{"schema_version":1,"release_sequence":1253}')
     verify("f" * 40, root=fixture)
+
+
+def test_approved_1253_rejects_reuse_on_new_source():
+    from scripts.clientflow_63d11_prevent_duplicate_build import verify
+    approved = json.loads((ROOT / "backend/service1/clientflow_1253_qualification_approval.json").read_text())
+    verify(approved["source_commit"], root=ROOT)
+    with pytest.raises(ValueError, match="1253 is already approved"):
+        verify("f" * 40, root=ROOT)

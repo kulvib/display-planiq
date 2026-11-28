@@ -59,8 +59,8 @@ def test_next_source_is_build_eligible_but_never_authorized():
     }
     report = gate.inspect(ROOT)
     assert report["source_verified"], report["checks"]
-    assert report["candidate_identity_advanced"] is True
-    assert report["result"] == "READY_FOR_UNSIGNED_CANDIDATE_BUILD"
+    assert report["candidate_identity_advanced"] is False
+    assert report["result"] == "STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE"
     for key in ("deployment_authorized", "release_approved", "signature_verified", "pilot_accepted", "fresh_install_concurrency_proven"):
         assert report[key] is False
 

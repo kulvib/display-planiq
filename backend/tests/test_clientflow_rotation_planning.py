@@ -7,7 +7,8 @@ from service1.clientflow_rotation_planning import plan_rotation, reconcile_rotat
 
 
 def fixture():
-    current = load_registry()
+    from scripts.tests.qualification_registry_fixture import baseline_registry
+    current = baseline_registry()
     current["active"]["enabled"] = False
     proposed = deepcopy(current)
     old = current["retained_release_ids"][0]

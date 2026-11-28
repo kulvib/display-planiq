@@ -58,7 +58,11 @@ def test_51f_source_build_identity_is_monotonic_and_catalog_never_leads_it() -> 
         assert registry["retained_release_ids"] == [
             "clientflow-1.4.0-seq-1250", "clientflow-1.4.1-seq-1251", "clientflow-1.4.2-seq-1252",
         ]
-        assert all(row["snapshot"]["target_release_sequence"] < 1253 for row in registry["releases"])
+        from service1.clientflow_qualification_planning import registered_qualification
+        source, target, revision = registered_qualification(registry)
+        assert revision == 4 and source["snapshot"]["target_release_sequence"] == 1252
+        assert target["snapshot"]["target_release_sequence"] == 1253
+        assert target["snapshot"]["source_commit"] == "1cb6253f75c1098f69f01bd77bc2380a64b922ef"
     assert len(source_tuple) == 3
 
     assert len(catalog["releases"]) == 4

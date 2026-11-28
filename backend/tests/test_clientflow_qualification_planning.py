@@ -10,7 +10,8 @@ from service1.clientflow_successor_planning import propose_successor
 
 
 def inputs():
-    current = load_registry()
+    from scripts.tests.qualification_registry_fixture import baseline_registry
+    current = baseline_registry()
     current["active"]["enabled"] = False
     active = current["active"]
     source = release_record(current, active["target_release_id"])

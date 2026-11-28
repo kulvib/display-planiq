@@ -29,6 +29,13 @@ def review_archive_retention(registry, *, installed, verified_render, verified_a
     if set(verified_render) != retained or set(plan["proposed_render_ids"]) != retained:
         blockers.append("active_store_not_final")
     protected = set(plan["proposed_archive_ids"]) | set(pending_recovery_ids)
+    from .clientflow_qualification_planning import qualification_pending
+    if qualification_pending(registry):
+        protected.update(retained)
+        protected.update(edge["target_release_id"] for edge in registry["transitions"]
+                         if edge["source_release_id"] == registry["active"]["target_release_id"]
+                         and edge["revision"] == registry["active"]["revision"] + 1)
+        blockers.append("qualification_pending_no_archive_deletion")
     if not protected <= set(verified_archive):
         blockers.append("protected_archive_bytes_missing")
     # A recovery hold is an archive-only pin, not a reason to require a fourth

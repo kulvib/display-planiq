@@ -51,11 +51,8 @@ def _rehash(root: Path, name: str):
 def test_pristine_main_source_passes_but_is_not_a_new_candidate():
     report = gate.inspect(REPO)
     assert report['source_verified'] is True
-    if report['version'] == '1.3.44' and report['release_sequence'] == 1245:
-        assert report['result'] == 'STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE'
-    else:
-        assert report['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
-        assert report['candidate_identity_advanced'] is True
+    assert report['result'] == 'STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE'
+    assert report['candidate_identity_advanced'] is False
     assert report['deployment_authorized'] is False
     assert report['pilot_accepted'] is False
     assert report['signature_verified'] is False
@@ -78,6 +75,10 @@ def test_cli_is_readonly_and_requires_explicit_candidate_gate():
 
 def test_new_unsigned_source_identity_can_pass_only_build_eligibility(tmp_path):
     root = _copy_repository(tmp_path)
+    from scripts.tests.qualification_registry_fixture import baseline_bytes
+    name = 'backend/service1/clientflow_managed_release_registry.json'
+    (root / name).write_bytes(baseline_bytes())
+    _rehash(root, name)
     (root / 'client/VERSION').write_text('1.4.3\n')
     _rehash(root, 'client/VERSION')
     release_input = root / 'client/release/release-input.json'

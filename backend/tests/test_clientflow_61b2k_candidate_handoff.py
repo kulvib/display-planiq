@@ -341,16 +341,9 @@ def test_full_unsigned_1248_handoff_with_exact_active_1248_catalog(scenario):
     assert verified['deployment_authorized'] is False
 
 
-def test_actual_current_source_passes_handoff_preflight():
-    # Always exercise the actual source identity and active catalog, not
-    # only a fixture frozen at a prior release.
-    result = handoff_gate.source_preflight(ROOT)
-    assert result == {
-        'result': 'HANDOFF_SOURCE_PREFLIGHT_ONLY',
-        'release_id': 'clientflow-1.4.3-seq-1253',
-        'artifact_verified': False, 'release_approved': False,
-        'deployment_authorized': False, 'physical_pilot_accepted': False,
-    }
+def test_actual_registered_source_denies_unsigned_handoff_preflight():
+    with pytest.raises(handoff_gate.HandoffError, match='stable_catalog_changed'):
+        handoff_gate.source_preflight(ROOT)
 
 
 def _scenario_closed(scenario, version, seq):
@@ -386,6 +379,8 @@ def _scenario_closed(scenario, version, seq):
                      'backend/service1/clientflow_pilot_1252_approval.json',
                      'client/release/rollback-trust.json'):
             shutil.copy2(ROOT / name, repo / name)
+        from scripts.tests.qualification_registry_fixture import baseline_bytes
+        (repo / 'backend/service1/clientflow_managed_release_registry.json').write_bytes(baseline_bytes())
     rid = f'clientflow-{version}-seq-{seq}'
     candidate = rid + '-candidate.tar'
     installer = f'clientflow-installer-{version}.pyz'

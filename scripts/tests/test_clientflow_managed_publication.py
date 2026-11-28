@@ -9,7 +9,8 @@ from scripts import stage_clientflow_managed_publication as publication
 
 
 def setup(tmp_path, monkeypatch):
-    registry = publication.load_registry()
+    from scripts.tests.qualification_registry_fixture import baseline_registry
+    registry = baseline_registry()
     row = registry["releases"][-1]
     snap = row["snapshot"]
     rid = snap["target_release_id"]

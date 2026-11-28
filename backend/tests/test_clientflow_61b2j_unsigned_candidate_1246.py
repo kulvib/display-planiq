@@ -48,8 +48,8 @@ def test_unsigned_candidate_has_new_source_identity_and_no_approval():
     assert json.loads((ROOT / 'client/release/release-input.json').read_text())['release_sequence'] == 1253
     result = gate.inspect(ROOT)
     assert result['source_verified'] is True, result['checks']
-    assert result['candidate_identity_advanced'] is True
-    assert result['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
+    assert result['candidate_identity_advanced'] is False
+    assert result['result'] == 'STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE'
     assert result['release_approved'] is False
     assert result['deployment_authorized'] is False
     assert result['pilot_accepted'] is False

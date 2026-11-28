@@ -82,6 +82,8 @@ def test_registry_cross_checks_bootstrap_and_preserves_history():
         with pytest.raises(RegistryDenied):
             validate_registry(invalid)
     # A future registration can be reviewed without new client-specific code.
+    from scripts.tests.qualification_registry_fixture import baseline_registry
+    registry = baseline_registry()
     proposed = deepcopy(registry)
     new = deepcopy(target)
     rid = "clientflow-1.4.3-seq-1253"
@@ -107,7 +109,8 @@ def test_historical_order_policy_is_independent_of_active_revision(monkeypatch):
     from copy import deepcopy
     from service1.clientflow_managed_release_registry import load_registry
     policy = managed.current_policy()
-    registry = load_registry()
+    from scripts.tests.qualification_registry_fixture import baseline_registry
+    registry = baseline_registry()
     new = deepcopy(registry["releases"][-1])
     rid = "clientflow-1.4.3-seq-1253"
     new["snapshot"].update(target_release_id=rid, target_version="1.4.3",
@@ -278,7 +281,8 @@ def test_apply_requires_live_git_catalog_and_exact_acceptance(monkeypatch):
 def test_active_secondary_source_need_not_be_retained(monkeypatch):
     from copy import deepcopy
     from service1.clientflow_managed_release_registry import validate_registry
-    registry = managed.load_registry()
+    from scripts.tests.qualification_registry_fixture import baseline_registry
+    registry = baseline_registry()
     old = registry["releases"][0]
     primary = registry["active"]["target_release_id"]
     future = deepcopy(registry["releases"][-1])

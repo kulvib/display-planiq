@@ -10,7 +10,8 @@ from scripts import display_managed_backup as backup
 
 
 def test_generic_registry_contract():
-    registry = backup.load_registry()
+    from scripts.tests.qualification_registry_fixture import baseline_registry
+    registry = baseline_registry()
     catalog = json.loads((backup.ROOT / backup.CATALOG).read_text())
     stable = registry["active"]["source_release_id"]
     snap = backup.release_record(registry, stable)["snapshot"]

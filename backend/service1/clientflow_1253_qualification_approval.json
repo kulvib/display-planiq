@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "release_id": "clientflow-1.4.3-seq-1253",
+  "version": "1.4.3",
+  "release_sequence": 1253,
+  "approved": true,
+  "source_commit": "1cb6253f75c1098f69f01bd77bc2380a64b922ef",
+  "release_build_run_id": 46188835480,
+  "approval_run_id": 46189519678,
+  "archive_run_id": 46189671647,
+  "github_release_id": 461859406,
+  "github_asset_id": 805999789,
+  "github_release_tag": "clientflow-1.4.3-1253-approved-transport",
+  "github_asset_name": "clientflow-approved-1.4.3-1253.tar",
+  "approved_bundle_size": 223907840,
+  "approved_bundle_sha256": "d7d63a8dedba9ac36b86c4a39e1d2ab9641e862c413213dbabfc471ccce1c3bc",
+  "candidate_sha256": "423e04b7f7832f815aa31f5a6bea099acfade1b87e44c9a7917d8fd679d0b76c",
+  "installer_sha256": "8cd559d2488691e1841619382a8075b8536e2fc5c780b160cba434ddf12de0c8",
+  "approval_reference": "ClientFlow-1.4.3-1253-PR462-build60"
+}
