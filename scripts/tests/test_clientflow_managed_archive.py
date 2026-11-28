@@ -97,3 +97,21 @@ def test_legacy_inventory_is_not_deletion_authority(monkeypatch):
                                        "promotion_authorized", "deployment_authorized"))
     with pytest.raises(audit.ArchiveDenied):
         audit.audit(registry, release_ids=["unknown"], get=endpoints.__getitem__, fetch=fetch)
+
+
+def test_default_audit_verifies_pending_candidate_as_well_as_retained(monkeypatch):
+    from service1.clientflow_qualification_planning import registered_qualification
+    registry = audit.load_registry()
+    _, candidate, _ = registered_qualification(registry)
+    seen = []
+    tags = [row["approval"]["github_release_tag"] for row in registry["releases"]]
+    monkeypatch.setattr(audit, "inventory", lambda *a: {
+        "registered_archive_tags": tags, "unclassified_approved_archive_tags": []})
+    def verify(row, directory, **kwargs):
+        seen.append(row["snapshot"]["target_release_id"])
+        return {"downloaded_bytes_verified": True, "snapshot": row["snapshot"]}
+    monkeypatch.setattr(audit, "verify_one", verify)
+    result = audit.audit(registry)
+    assert seen == registry["retained_release_ids"] + [candidate["snapshot"]["target_release_id"]]
+    assert len(result["verified"]) == 4
+    assert not result["deletion_authorized"]

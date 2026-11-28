@@ -139,7 +139,14 @@ def inventory(registry, get=api):
 
 def audit(registry, *, release_ids=None, get=api, fetch=download):
     rows = {r["snapshot"]["target_release_id"]: r for r in registry["releases"]}
-    selected = list(registry["retained_release_ids"] if release_ids is None else release_ids)
+    if release_ids is None:
+        selected = list(registry["retained_release_ids"])
+        from service1.clientflow_qualification_planning import qualification_pending, registered_qualification
+        if qualification_pending(registry):
+            _, candidate, _ = registered_qualification(registry)
+            selected.append(candidate["snapshot"]["target_release_id"])
+    else:
+        selected = list(release_ids)
     require(1 <= len(selected) <= 12 and len(set(selected)) == len(selected)
             and all(rid in rows for rid in selected), "Unknown or excessive archive selection")
     listing = inventory(registry, get)
@@ -165,7 +172,7 @@ def audit(registry, *, release_ids=None, get=api, fetch=download):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release-id", action="append",
-                        help="Registered release to verify; default: retained releases")
+                        help="Registered release to verify; default: retained releases and pending qualification")
     args = parser.parse_args()
     try:
         result = audit(load_registry(), release_ids=args.release_id)

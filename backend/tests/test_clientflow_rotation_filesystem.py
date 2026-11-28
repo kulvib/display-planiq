@@ -18,13 +18,13 @@ def fixture():
     proposed = deepcopy(current)
     stable = current["active"]["target_release_id"]
     incoming = "clientflow-1.4.3-seq-1253"
-    row = deepcopy(proposed["releases"][-1])
-    row["snapshot"].update(target_release_id=incoming, target_version="1.4.3",
-                           target_release_sequence=1253)
-    row["release"].update(release_id=incoming, revision=incoming, version="1.4.3",
-                          release_sequence=1253, min_current_version="1.4.0", max_current_version="1.4.2")
-    proposed["releases"].append(row)
-    proposed["transitions"].append(dict(source_release_id=stable, target_release_id=incoming, revision=4))
+    # Use the actual preregistered edge and immutable historical rows. Only
+    # payload digests/sizes below become disposable synthetic test bytes.
+    from service1.clientflow_qualification_planning import registered_qualification
+    source, candidate, revision = registered_qualification(current)
+    assert source["snapshot"]["target_release_id"] == stable
+    assert candidate["snapshot"]["target_release_id"] == incoming
+    assert revision == 4
     proposed["active"] = dict(source_release_id=stable, target_release_id=incoming, revision=4, enabled=False)
     proposed["retained_release_ids"] = current["retained_release_ids"][1:] + [incoming]
     payloads = {}
