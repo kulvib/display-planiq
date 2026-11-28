@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {BASELINE_ID, BASELINE_VERSION, validateStandardBaselineResponse, eligibleOrderClients, prepareOrderTargets, validateOrderAvailability, verifyOrderResult} from "../src/pages/adminpages/clientflowStandardOrders.mjs";
+import {BASELINE_ID, BASELINE_VERSION, validateStandardBaselineResponse, eligibleOrderClients, prepareOrderTargets, validateOrderAvailability, validateManagedPreview, verifyOrderResult} from "../src/pages/adminpages/clientflowStandardOrders.mjs";
 
 const base = {
   phase:"standard_baseline",stable_release_id:BASELINE_ID,stable_version:BASELINE_VERSION,
@@ -56,4 +56,23 @@ test("closed 1251 standard displays exact transition without any order authority
       assert.throws(()=>validateStandardBaselineResponse({...closed,...delta}));
     }
   }
+});
+
+test("managed orders use server-provided release metadata and support a 100+ client selection",()=>{
+  const policy={review_available:true,target_release_id:"clientflow-1.4.9-seq-1259",
+    target_version:"1.4.9",source_version:"1.4.0",revision:9,max_clients:200,max_concurrent:4};
+  const status={...base,revision:9,managed_rollout:policy,
+    available_clients:Array.from({length:120},(_,i)=>({id:i+1,name:"Client "+i,reported_version:"1.4.0"}))};
+  assert.equal(validateStandardBaselineResponse(status),status);
+  assert.equal(eligibleOrderClients(status,true).length,120);
+  assert.equal(prepareOrderTargets(status,status.available_clients.map(row=>row.id),true).length,120);
+  const authority={...policy,available:true,bundle_sha256:"a".repeat(64),rollback_available:false};
+  assert.equal(validateOrderAvailability(authority,policy),authority);
+  assert.throws(()=>validateOrderAvailability({...authority,target_release_id:BASELINE_ID},policy));
+  assert.deepEqual(eligibleOrderClients({...status,managed_rollout:{...policy,review_available:false}},true),[]);
+  const preview={...authority,client_id:7,organization_id:null};
+  assert.equal(validateManagedPreview(preview,7,"1.4.0"),preview);
+  assert.equal(validateManagedPreview({available:false,rollback_available:false},7,"1.4.0"),null);
+  for(const delta of [{client_id:8},{organization_id:"7"},{source_version:"1.4.1"},{rollback_available:true}])
+    assert.throws(()=>validateManagedPreview({...preview,...delta},7,"1.4.0"));
 });

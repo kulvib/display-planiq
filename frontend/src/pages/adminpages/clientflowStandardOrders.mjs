@@ -64,6 +64,23 @@ export function eligibleOrderClients(status, managed = false) {
   return status.available_clients.filter((row) => row.reported_version === "1.3.47" && !active.has(row.id));
 }
 
+export function validateManagedPreview(data, clientId, installedVersion) {
+  if (data?.available === false && data.rollback_available === false) return null;
+  if (data?.available !== true || data.client_id !== clientId ||
+      data.source_version !== String(installedVersion || "").replace(/^v/i, "") ||
+      !/^\d+\.\d+\.\d+$/.test(data.target_version || "") ||
+      !/^clientflow-\d+\.\d+\.\d+-seq-\d+$/.test(data.target_release_id || "") ||
+      !data.target_release_id.startsWith("clientflow-" + data.target_version + "-seq-") ||
+      data.target_version === data.source_version ||
+      !Number.isSafeInteger(data.revision) || data.revision < 1 ||
+      !Number.isSafeInteger(data.max_clients) || data.max_clients < 1 || data.max_clients > 1000 ||
+      !Number.isSafeInteger(data.max_concurrent) || data.max_concurrent < 1 || data.max_concurrent > data.max_clients ||
+      (data.organization_id !== null && (!Number.isSafeInteger(data.organization_id) || data.organization_id < 1)) ||
+      data.rollback_available !== false) throw new Error("Klientens releaseautorisation kunne ikke verificeres");
+  return data;
+}
+
+
 export function validateOrderAvailability(data, policy = null) {
   if (policy) {
     if (data?.available !== true || data.target_release_id !== policy.target_release_id ||

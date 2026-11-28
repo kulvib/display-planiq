@@ -524,6 +524,31 @@ def authorize_successor_pilot(
 
 # Version-independent managed forward order. The existing closed standard
 # remains the rollback predecessor until the reviewed policy transition.
+@router.get("/managed/clients/{client_id}/preview")
+def managed_client_preview(
+    client_id: int, request: Request, response: Response,
+    session: Session = Depends(get_session), user=Depends(get_current_superadmin_user),
+):
+    """Read-only compatibility; no artifact hashing, order or queue claim."""
+    from .. import clientflow_managed_rollout as managed
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        policy = managed.current_policy()
+        control = managed.require_control(session, policy)
+        client = managed.require_client(session, client_id, policy, lock=False)
+        return {"available": True, "client_id": client.id,
+                "organization_id": client.organization_id,
+                "target_release_id": policy.target["target_release_id"],
+                "target_version": policy.target["target_version"],
+                "source_version": policy.source["target_version"],
+                "revision": control.revision, "max_clients": managed.MAX_ORDER_CLIENTS,
+                "max_concurrent": managed.MAX_CONCURRENT_DEPLOYMENTS,
+                "rollback_available": False}
+    except (ValueError, RuntimeError, OSError):
+        return {"available": False, "rollback_available": False}
+
+
 @router.get("/managed/availability")
 def managed_deployment_availability(
     request: Request, response: Response, session: Session = Depends(get_session),

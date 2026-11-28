@@ -147,6 +147,19 @@ class ClientFlowDeploymentRead(BaseModel):
     failure_message: Optional[str] = None
 
 
+class ClientFlowAdminDeploymentRead(ClientFlowDeploymentRead):
+    # Do not change the stable updater wire contract.
+    queue_status: Optional[str] = None
+
+
+def _admin_deployment_read(session, row):
+    from .. import clientflow_managed_rollout as managed
+    result = ClientFlowAdminDeploymentRead.model_validate(row)
+    if row.completed_at is None and managed.is_managed(row):
+        result.queue_status = "admitted" if managed.has_slot(session, row) else "queued"
+    return result
+
+
 def _client_or_404(session: Session, client_id: int) -> Client:
     client = session.get(Client, client_id)
     if client is None:
@@ -510,7 +523,7 @@ def acknowledge_clientflow_recovery(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.get("/clients/{client_id}/clientflow-deployments", response_model=list[ClientFlowDeploymentRead])
+@router.get("/clients/{client_id}/clientflow-deployments", response_model=list[ClientFlowAdminDeploymentRead])
 def list_clientflow_deployments(
     client_id: int,
     limit: int | None = Query(default=None, ge=1, le=100),
@@ -525,17 +538,18 @@ def list_clientflow_deployments(
     )
     if limit is not None:
         statement = statement.limit(limit)
-    return session.exec(statement).all()
+    return [_admin_deployment_read(session, row) for row in session.exec(statement).all()]
 
 
-@router.get("/clients/{client_id}/clientflow-deployments/active", response_model=Optional[ClientFlowDeploymentRead])
+@router.get("/clients/{client_id}/clientflow-deployments/active", response_model=Optional[ClientFlowAdminDeploymentRead])
 def get_active_clientflow_deployment(
     client_id: int,
     session: Session = Depends(get_session),
     _user=Depends(get_current_superadmin_user),
 ):
     _client_or_404(session, client_id)
-    return active_deployment(session, client_id=client_id)
+    row = active_deployment(session, client_id=client_id)
+    return _admin_deployment_read(session, row) if row is not None else None
 
 
 @router.post("/clientflow-deployments/{deployment_id}/cancel", response_model=ClientFlowDeploymentRead)

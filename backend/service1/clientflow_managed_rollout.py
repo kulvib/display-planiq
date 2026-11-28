@@ -181,7 +181,7 @@ def require_target_evidence(session, client, policy):
             "Målrelease mangler signeret resultatbevis")
 
 
-def require_client(session, client_id, policy):
+def require_client(session, client_id, policy, *, lock=True):
     from .clientflow_deployments import active_deployment, unacknowledged_recovery_failure
     client = session.get(Client, client_id)
     require(client is not None, "Klient findes ikke")
@@ -197,7 +197,7 @@ def require_client(session, client_id, policy):
         ClientFlowUpdateCredential.revoked_at.is_(None)).limit(2)).all()
     require(len(credentials) == 1, "Entydig Update-identitet mangler")
     require(active_system_command(session, client_id) is None
-            and active_deployment(session, client_id=client_id, for_update=True) is None
+            and active_deployment(session, client_id=client_id, for_update=lock) is None
             and unacknowledged_recovery_failure(session, client_id=client_id) is None,
             "Aktiv System-handling, deployment eller uafklaret recovery")
     require_source_evidence(session, client, policy)
@@ -262,6 +262,18 @@ def require_slot(session, deployment):
         require(has_slot(session, deployment), "Deployment afventer udrulningskø")
 
 
+def queue_has_capacity(session):
+    from sqlalchemy import exists, or_
+    admitted = exists(select(ClientFlowDeploymentEvent.id).where(
+        ClientFlowDeploymentEvent.deployment_id == ClientFlowDeployment.id,
+        ClientFlowDeploymentEvent.event_type == SLOT_EVENT))
+    busy = session.exec(select(ClientFlowDeployment.id).where(
+        ClientFlowDeployment.completed_at.is_(None),
+        or_(ClientFlowDeployment.state != "authorized", admitted))
+        .limit(MAX_CONCURRENT_DEPLOYMENTS)).all()
+    return len(busy) < MAX_CONCURRENT_DEPLOYMENTS
+
+
 def admit_queued_deployment(session, deployment, credential_id):
     """Claim on authenticated updater demand, never on a background timer.
 
@@ -269,7 +281,6 @@ def admit_queued_deployment(session, deployment, credential_id):
     a slot until terminal completion. A lost connection never releases a slot
     automatically: activation may already be running on the host.
     """
-    from sqlalchemy import exists, or_
     from .clientflow_deployments import append_event, deployment_for_update
     policy = current_policy()
     if not is_managed(deployment, policy):
@@ -278,6 +289,10 @@ def admit_queued_deployment(session, deployment, credential_id):
         # Recovery/reporting must remain possible if new orders are suspended.
         require_credential(session, deployment, credential_id)
         return deployment.completed_at is None
+    # Cheap optimistic capacity check avoids locking the control row on every
+    # waiting updater poll. Repeat under the singleton lock before admission.
+    if not queue_has_capacity(session):
+        return False
     lock_system_client(session, deployment.client_id)
     require_control(session, policy, lock=True)
     deployment = deployment_for_update(session, deployment.id)
@@ -301,16 +316,9 @@ def admit_queued_deployment(session, deployment, credential_id):
     if (not presence.is_online or presence.agent_version != policy.source["target_version"]
             or client.ubuntu_version not in policy.release["ubuntu_compatibility"]["certified_versions"]):
         return False
-    require_source_evidence(session, client, policy, exclude_deployment_id=deployment.id)
-    admitted = exists(select(ClientFlowDeploymentEvent.id).where(
-        ClientFlowDeploymentEvent.deployment_id == ClientFlowDeployment.id,
-        ClientFlowDeploymentEvent.event_type == SLOT_EVENT))
-    busy = session.exec(select(ClientFlowDeployment.id).where(
-        ClientFlowDeployment.completed_at.is_(None),
-        or_(ClientFlowDeployment.state != "authorized", admitted))
-        .limit(MAX_CONCURRENT_DEPLOYMENTS)).all()
-    if len(busy) >= MAX_CONCURRENT_DEPLOYMENTS:
+    if not queue_has_capacity(session):
         return False
+    require_source_evidence(session, client, policy, exclude_deployment_id=deployment.id)
     append_event(session, deployment_id=deployment.id, event_type=SLOT_EVENT,
                  payload={"authority": MANAGED_AUTHORITY})
     session.flush()
