@@ -7,6 +7,7 @@ import {
   currentClientState,
   currentClientStateTone,
   ubuntuInventoryView,
+  ubuntuInstallAllowed,
   firmwareInventoryView,
   livestreamDiagnosticsView,
   diagnosticServiceLevel,
@@ -201,4 +202,21 @@ test("keyboard focus and explicit accessible names remain available", () => {
   assert.match(users, /aria-label="Ryd søgning i audit-log"/);
   assert.match(users, /aria-label="Ryd brugersøgning"/);
   assert.match(users, /aria-label="Kopiér midlertidig adgangskode"/);
+});
+
+test("Ubuntu installation is enabled only with verified positive inventory and no active command", () => {
+  const client = { id: 3, presence: { is_online: true }, ubuntu_update_inventory: { state: "known", update_count: 2 } };
+  const opts = { clientOnline: true };
+  assert.equal(ubuntuInstallAllowed(client, opts), true);
+  assert.equal(ubuntuInstallAllowed(client, { ...opts, busy: true }), false);
+  assert.equal(ubuntuInstallAllowed(client, { clientOnline: false }), false);
+  assert.equal(ubuntuInstallAllowed({ ...client, presence: { is_online: false } }, opts), false);
+  for (const inventory of [null, { state: "known", update_count: 0 }, { state: "stale", update_count: 2 },
+    { state: "known", update_count: "2" }, { state: "known", update_count: 2, error: "APT" }]) {
+    assert.equal(ubuntuInstallAllowed({ ...client, ubuntu_update_inventory: inventory }, opts), false);
+  }
+  const panel = diagnostics.slice(diagnostics.indexOf("function UbuntuUpdateControl("), diagnostics.indexOf("function FirmwareUpdateControl("));
+  assert.match(panel, /const disabled = !ubuntuInstallAllowed/);
+  assert.match(panel, /const startUbuntuUpdate = async \(event\) => \{[\s\S]*?if \(disabled\) return;/);
+  assert.match(panel, /disabled=\{disabled\} type="button" onClick=\{startUbuntuUpdate\}/);
 });
