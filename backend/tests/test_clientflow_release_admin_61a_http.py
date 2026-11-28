@@ -932,10 +932,12 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
     from service1.clientflow_deployments import authorize_activation, ClientFlowDeploymentConflict, report_updater_event
 
     http, session = environment
-    enabled = managed.current_policy()
-    assert enabled.enabled is True
+    # The reviewed runtime can be closed while this fixture still exercises
+    # the complete open-order and subsequent closed-acceptance paths.
+    enabled = replace(managed.current_policy(), enabled=True)
     policy = replace(enabled, enabled=False)
-    registry = managed.load_registry()
+    registry = deepcopy(managed.load_registry())
+    registry["active"]["enabled"] = True
     closed_registry = deepcopy(registry)
     closed_registry["active"]["enabled"] = False
     monkeypatch.setattr(managed, "current_policy", lambda: policy)

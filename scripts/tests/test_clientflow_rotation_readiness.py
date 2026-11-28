@@ -5,6 +5,8 @@ from service1.clientflow_managed_release_registry import load_registry
 def test_readiness_distinguishes_accepted_target_from_promoted_standard():
     registry = load_registry()
     active = registry["active"]
+    # Model both states explicitly, independent of the deployed order flag.
+    active["enabled"] = True
     store = dict(disk_available_bytes=123, disk_total_bytes=456,
                  max_new_bundle_bytes_with_reserve=100)
     db = dict(stable_release_id=active["source_release_id"], control_revision=active["revision"],

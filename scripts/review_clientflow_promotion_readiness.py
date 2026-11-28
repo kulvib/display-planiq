@@ -53,6 +53,15 @@ def summarize(policy, database, *, target_verified, store_verified,
         "promotion_authorized": False, "rotation_authorized": False, "deletion_authorized": False}
 
 
+def active_superadmin_count(session):
+    # is_superadmin is an instance property, not a mapped database column.
+    admins = session.exec(select(User.id).where(User.role == "superadmin",
+        User.is_active.is_(True)).limit(1001)).all()
+    if len(admins) > 1000:
+        raise RuntimeError("Administrator inventory exceeds bound")
+    return len(admins)
+
+
 def observe(session, client_id, *, store_verified):
     policy = managed.current_policy()
     database = collect_database(session, managed.load_registry(), now=datetime.now(timezone.utc))
@@ -62,10 +71,7 @@ def observe(session, client_id, *, store_verified):
         target_verified = True
     except (ValueError, RuntimeError, OSError):
         pass
-    admins = session.exec(select(User.id).where(User.is_superadmin.is_(True),
-        User.is_active.is_(True)).limit(1001)).all()
-    if len(admins) > 1000:
-        raise RuntimeError("Administrator inventory exceeds bound")
+    admin_count = active_superadmin_count(session)
     rows = session.exec(select(ClientFlowDeployment).where(
         ClientFlowDeployment.client_id == client_id,
         ClientFlowDeployment.target_release_id == policy.target["target_release_id"],
@@ -86,7 +92,7 @@ def observe(session, client_id, *, store_verified):
         ClientFlowPhysicalAcceptance.release_id == policy.target["target_release_id"],
         ClientFlowPhysicalAcceptance.bundle_sha256 == policy.target["bundle_sha256"]).limit(2)).all()
     return summarize(policy, database, target_verified=target_verified, store_verified=store_verified,
-        active_superadmins=len(admins), verified_rollbacks=verified, acceptance_count=len(acceptances))
+        active_superadmins=admin_count, verified_rollbacks=verified, acceptance_count=len(acceptances))
 
 
 def main():

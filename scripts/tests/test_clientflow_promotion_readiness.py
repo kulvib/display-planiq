@@ -29,3 +29,22 @@ def test_even_observed_rollback_and_acceptance_do_not_grant_authority():
     assert not report["blockers"]
     assert not any(report[k] for k in ("promotion_authorized", "rotation_authorized",
         "deletion_authorized", "physical_recovery_human_attestation_verified"))
+
+def test_active_superadmin_count_queries_real_mapped_role_column():
+    from sqlalchemy import text
+    from sqlmodel import Session, create_engine
+    from scripts.review_clientflow_promotion_readiness import active_superadmin_count
+
+    engine = create_engine("sqlite://")
+    try:
+        # Minimal actual database schema for the projected id/role/active
+        # columns. No mock of the ORM expression or Python role property.
+        with engine.begin() as conn:
+            conn.execute(text('CREATE TABLE "user" (id INTEGER PRIMARY KEY, role TEXT, is_active BOOLEAN)'))
+            conn.execute(text("INSERT INTO \"user\" VALUES "
+                "(1, 'superadmin', true), (2, 'superadmin', false), "
+                "(3, 'admin', true), (4, 'viewer', true), (5, 'superadmin', true)"))
+        with Session(engine) as session:
+            assert active_superadmin_count(session) == 2
+    finally:
+        engine.dispose()

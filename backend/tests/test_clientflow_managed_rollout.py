@@ -208,6 +208,8 @@ def test_creation_cannot_substitute_a_different_reviewed_source_or_scope(monkeyp
 
 def test_activation_review_never_enables_or_orders(monkeypatch):
     live = managed.current_policy()
+    # Exercise the open-state denial independently of the deployed policy.
+    monkeypatch.setattr(managed, "current_policy", lambda: replace(live, enabled=True))
     with pytest.raises(managed.ManagedRolloutDenied):
         managed.review_activation(None)
     policy = replace(live, enabled=False)
