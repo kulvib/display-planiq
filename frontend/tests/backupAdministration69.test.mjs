@@ -7,6 +7,9 @@ const nav = readFileSync(new URL("../src/pages/adminpages/AdminPage.jsx", import
 test("backup uses native POST download with one-time capability and no URL secret or blob", () => {
   assert.match(page, /client\.post\(endpoint \+ "\/ticket"/);
   assert.match(page, /method="post" target="_blank"/);
+  assert.match(page, /action=\{endpoint \+ "\/download"\}/);
+  assert.doesNotMatch(page, /buildApiUrl/);
+  assert.match(page, /"expired"\]\.includes\(data.last_state\)/);
   assert.match(page, /type="hidden" name="ticket"/);
   assert.doesNotMatch(page, /createObjectURL|\.blob\(|localStorage|sessionStorage/);
   assert.match(page, /Kontrollér din downloadmappe/);

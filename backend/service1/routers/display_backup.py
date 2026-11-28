@@ -5,6 +5,7 @@ import os
 import secrets
 from threading import Lock
 from time import monotonic
+from anyio import CancelScope, fail_after
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
@@ -25,6 +26,7 @@ pending = None
 busy = False
 latest = None
 TTL = 90
+MAX_TRANSFER_SECONDS = 900
 HEADERS = {"Cache-Control": "no-store, private", "Pragma": "no-cache",
            "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"}
 
@@ -77,13 +79,22 @@ def available():
             and (browser_backup.SOURCE / "source.json").is_file())
 
 
+def expire_pending():
+    """Called under guard; expired grants never reserve the global slot."""
+    global pending, latest
+    if pending and pending["expires"] <= monotonic():
+        latest = {"user_id": pending["user_id"], "state": "expired"}
+        pending = None
+
+
 @router.get("/status")
 def status(request: Request, response: Response, user: User = Depends(get_current_superadmin_user)):
     actor(request, user)
     response.headers.update(HEADERS)
     with guard:
+        expire_pending()
         state = latest["state"] if latest and latest["user_id"] == user.id else None
-        return {"available": available(), "busy": busy,
+        return {"available": available(), "busy": busy or pending is not None,
                 "last_state": state, "offsite_verified": False}
 
 
@@ -114,7 +125,8 @@ def issue(payload: TicketRequest, request: Request, response: Response,
     secret = secrets.token_urlsafe(32)
     ticket["digest"] = hashlib.sha256(secret.encode()).hexdigest()
     with guard:
-        if busy or (pending and pending["expires"] > monotonic()):
+        expire_pending()
+        if busy or pending is not None:
             raise HTTPException(409, "En backup er allerede reserveret eller i gang")
         audit(session, user, "display_backup_ticket_issued")
         pending = ticket
@@ -126,8 +138,9 @@ def claim(secret, bound_origin):
     global pending, busy, latest
     digest = hashlib.sha256(secret.encode()).hexdigest()
     with guard:
+        expire_pending()
         ticket = pending
-        if (busy or ticket is None or ticket["expires"] <= monotonic()
+        if (busy or ticket is None
                 or ticket["origin"] != bound_origin
                 or not secrets.compare_digest(ticket["digest"], digest)):
             raise HTTPException(403, "Downloadtilladelsen er ugyldig eller udløbet")
@@ -161,7 +174,13 @@ class BackupResponse(StreamingResponse):
 
         def chunks():
             with path.open("rb") as stream:
+                next_check = 0.0
                 while data := stream.read(1024**2):
+                    if monotonic() >= next_check:
+                        with Session(engine) as session:
+                            if session_is_active(session, ticket) is None:
+                                raise RuntimeError("Backup session no longer active")
+                        next_check = monotonic() + 15
                     yield data
             self.complete = True
 
@@ -173,15 +192,17 @@ class BackupResponse(StreamingResponse):
         from starlette.concurrency import run_in_threadpool
         state = "failed"
         try:
-            await super().__call__(scope, receive, send)
+            with fail_after(MAX_TRANSFER_SECONDS):
+                await super().__call__(scope, receive, send)
             if self.complete:
                 state = "response_completed"
         finally:
-            try:
-                self.temp.cleanup()
-                await run_in_threadpool(record_result, self.ticket, state)
-            finally:
-                finish(self.ticket, state)
+            with CancelScope(shield=True):
+                try:
+                    self.temp.cleanup()
+                    await run_in_threadpool(record_result, self.ticket, state)
+                finally:
+                    finish(self.ticket, state)
 
 
 @router.post("/download")

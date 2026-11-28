@@ -3,7 +3,6 @@ import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, 
 import DownloadIcon from "@mui/icons-material/Download";
 import AdminRefreshButton from "../../components/AdminRefreshButton";
 import client from "../../api/client";
-import { buildApiUrl } from "../../config/apiConfig";
 import { getAuthSessionSignal } from "../../api/api";
 
 const endpoint = "/api/superadmin/backup";
@@ -13,6 +12,7 @@ const labels = {
   sending: "ZIP sendes til browseren …",
   response_completed: "Serveren har afsluttet overførslen. Kontrollér din downloadmappe.",
   failed: "Backup blev ikke gennemført. Prøv igen.",
+  expired: "Downloadtilladelsen er udløbet. Opret en ny backup.",
 };
 
 export default function BackupAdministration() {
@@ -36,7 +36,7 @@ export default function BackupAdministration() {
       if (typeof data?.available !== "boolean" || typeof data?.busy !== "boolean") throw new Error("Ukendt backupstatus");
       setStatus(data);
       setError("");
-      if (["response_completed", "failed"].includes(data.last_state)) setWaiting(false);
+      if (["response_completed", "failed", "expired"].includes(data.last_state) || !data.busy) setWaiting(false);
     } catch (e) {
       if (!controller.signal.aborted) { setStatus(null); setError(e?.message || "Kunne ikke hente backupstatus"); }
     } finally { if (!controller.signal.aborted) setLoading(false); }
@@ -52,12 +52,12 @@ export default function BackupAdministration() {
   }, [waiting, status?.busy, load]);
   React.useEffect(() => {
     if (!grant) return undefined;
-    const timer = setTimeout(() => setGrant(null), grant.expires_in * 1000);
+    const timer = setTimeout(() => { setGrant(null); void load(); }, grant.expires_in * 1000);
     const signal = getAuthSessionSignal();
     const clear = () => { setGrant(null); setPassword(""); };
     signal.addEventListener("abort", clear, { once: true });
     return () => { clearTimeout(timer); signal.removeEventListener("abort", clear); };
-  }, [grant]);
+  }, [grant, load]);
   const authorize = async (event) => {
     event.preventDefault();
     if (!password || pending || !status?.available || status.busy) return;
@@ -84,8 +84,8 @@ export default function BackupAdministration() {
         {status?.available === false && <Alert severity="info">Backup er ikke tilgængelig i det aktive build.</Alert>}
         {status?.last_state && <Typography role="status">{labels[status.last_state] || "Ukendt status"}</Typography>}
         {grant ? (
-          <Box component="form" action={buildApiUrl(endpoint + "/download")} method="post" target="_blank"
-            onSubmit={() => { setTimeout(() => setGrant(null), 0); setWaiting(true); }}>
+          <Box component="form" action={endpoint + "/download"} method="post" target="_blank"
+            onSubmit={() => { setTimeout(() => setGrant(null), 0); setWaiting(true); void load(); }}>
             <input type="hidden" name="ticket" value={grant.ticket} />
             <Button type="submit" variant="contained" startIcon={<DownloadIcon />}>Hent ZIP-fil</Button>
           </Box>

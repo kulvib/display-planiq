@@ -439,3 +439,26 @@ on real Render still need operator acceptance after CI. The backup may stop
 on active deployments or insufficient temporary space. Long request and
 browser download behavior require physical validation. Do not publish or
 merge until the code review and CI are complete.
+
+## Browser backup acceptance hardening
+
+Use the existing same-origin /api rewrite for the native POST download:
+the deployed frontend CSP permits form-action 'self', not a direct API
+origin. Do not weaken CSP or put tickets in URLs. This makes the actual
+Render static-site rewrite transfer limit a physical acceptance criterion.
+Expired reservations are cleared, the busy state includes outstanding
+grants, and a download rechecks the active superadmin session at bounded
+intervals. A 15-minute response deadline and shielded cleanup limit
+temporary data lifetime; server completion is not Dropbox durability.
+
+The policy read and pg_dump now share one exported read-only repeatable
+read PostgreSQL snapshot. The database policy is bound to the captured
+dump, but the filesystem and DB are still not one atomic transaction.
+The offline CLI compares all repo ZIP files to a matching trusted Git
+checkout before restore. An executable single-node smoke step constructs
+a complete browser ZIP using a real disposable database and synthetic
+retained package bytes, then restores its dump to a network-isolated
+PostgreSQL container and compares the captured policy and durable marker.
+No real release, production backup, physical recovery or transfer proof
+is fabricated by CI. The browser backup still requires a real Render
+acceptance, including capacity and same-origin download behavior.

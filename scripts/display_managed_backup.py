@@ -154,6 +154,24 @@ def checkout_commit():
     return commit
 
 
+def verify_repo_checkout(repo_zip, commit):
+    """Validate all tracked files against trusted matching checkout, no extraction."""
+    tracked = command(["git", "-C", str(ROOT), "ls-files", "-z"]).decode().split("\\0")
+    expected = {name for name in tracked if name}
+    with zipfile.ZipFile(repo_zip) as archive:
+        require(archive.comment == commit.encode() and len(archive.infolist()) == len(expected)
+                and set(archive.namelist()) == expected, "REPO_INVENTORY")
+        for info in archive.infolist():
+            path = ROOT / info.filename
+            sha, size = _hash_regular(path)
+            require(info.file_size == size, "REPO_FILE_SIZE")
+            digest = hashlib.sha256()
+            with archive.open(info) as source:
+                while chunk := source.read(1024**2):
+                    digest.update(chunk)
+            require(digest.hexdigest() == sha, "REPO_FILE_HASH")
+
+
 def entries(rows):
     return {"repo.zip", "backup.json", "capture/manifest.json", "capture/database.pgdump",
             *("capture/releases/" + n for n in rows)}
@@ -301,6 +319,7 @@ def main():
             commit = checkout_commit()
             with tempfile.TemporaryDirectory(prefix="display-verify-") as tmp:
                 stage = extract_verified(args.verify_zip or args.restore_test, Path(tmp).resolve(), commit)
+                verify_repo_checkout(stage.parent / "repo.zip", commit)
                 _, p, rows = verify_stage(stage, commit)
                 result = (recovery.offline_restore(stage / "capture", p, rows)
                           if args.restore_test else {"zip_verified": True})

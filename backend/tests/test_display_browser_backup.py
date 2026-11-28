@@ -38,6 +38,8 @@ def test_one_time_ticket_origin_and_expiry(monkeypatch):
     monkeypatch.setattr(routes, "pending", {**grant, "expires": 9})
     with pytest.raises(HTTPException):
         routes.claim(secret, grant["origin"])
+    assert routes.pending is None
+    assert routes.latest["state"] == "expired"
 
 
 def test_impersonation_and_non_superadmin_denied():
@@ -49,6 +51,12 @@ def test_impersonation_and_non_superadmin_denied():
     user.is_superadmin = False
     with pytest.raises(HTTPException):
         routes.actor(request, user)
+
+
+def test_invalid_snapshot_stops_before_subprocess(tmp_path, monkeypatch):
+    monkeypatch.setattr(backup.subprocess, "run", lambda *a, **k: pytest.fail("Must not run"))
+    with pytest.raises(RuntimeError, match="SNAPSHOT_ID"):
+        backup.dump_database(tmp_path / "dump", "invalid")
 
 
 def test_origin_must_match_configured_frontend(monkeypatch):

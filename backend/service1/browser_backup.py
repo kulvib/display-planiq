@@ -5,6 +5,7 @@ writes, no production restore. A temporary ZIP is prepared before delivery.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -92,16 +93,35 @@ def control():
             return conn.execute(text(CONTROL_SQL)).scalar_one()
 
 
-def dump_database(path):
+@contextmanager
+def database_snapshot():
+    """Bind the policy read and logical dump to one PostgreSQL MVCC snapshot."""
+    require(engine.dialect.name == "postgresql", "POSTGRES_REQUIRED")
+    with engine.connect() as conn:
+        with conn.begin():
+            conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+            conn.execute(text("SET LOCAL statement_timeout = '15s'"))
+            observed = conn.execute(text(CONTROL_SQL)).scalar_one()
+            snapshot = conn.execute(text("SELECT pg_export_snapshot()")).scalar_one()
+            require(isinstance(snapshot, str) and re.fullmatch(r"[0-9A-Fa-f]+-[0-9A-Fa-f]+-[0-9]+", snapshot),
+                    "SNAPSHOT_ID")
+            yield observed, snapshot
+
+
+def dump_database(path, snapshot):
     # Peer-auth only. prlimit caps the file even if the DB grows during capture.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PG") and k != "DATABASE_URL"}
+    require(isinstance(snapshot, str) and re.fullmatch(r"[0-9A-Fa-f]+-[0-9A-Fa-f]+-[0-9]+", snapshot),
+            "SNAPSHOT_ID")
+    # pg_dump needs no application credentials in its process environment.
+    env = {"PATH": os.defpath + ":/usr/lib/postgresql/18/bin", "LANG": "C.UTF-8"}
     env["PGCONNECT_TIMEOUT"] = "5"
     env["PGOPTIONS"] = "-c default_transaction_read_only=on -c statement_timeout=90000"
     with path.open("xb") as out:
         os.chmod(path, 0o600)
         result = subprocess.run(["prlimit", f"--fsize={MAX_DUMP}:{MAX_DUMP}", "--",
             "pg_dump", "--no-password", "--format=custom", "--no-owner", "--no-acl",
-            "--host=/run/display-postgres", "--username=display_app", "--dbname=display"],
+            "--host=/run/display-postgres", "--username=display_app", "--dbname=display",
+            "--snapshot=" + snapshot],
             stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
             env=env, timeout=100, check=False)
         out.flush()
@@ -160,7 +180,9 @@ def prepare():
         temp = tempfile.TemporaryDirectory(prefix="display-browser-backup-", dir=parent)
         folder = Path(temp.name)
         dump = folder / "database.pgdump"
-        db = dump_database(dump)
+        with database_snapshot() as (observed, snapshot):
+            require(observed == before, "POLICY_CHANGED_BEFORE_SNAPSHOT")
+            db = dump_database(dump, snapshot)
         path = folder / "backup.zip"
         files = {}
         stamp = datetime.now(timezone.utc)
@@ -191,11 +213,14 @@ def prepare():
             backup = {"schema": SCHEMA, "commit": meta["commit"], "control": before,
                 "source_pins": {name: identity(ROOT / name, MAX_SOURCE)["sha256"] for name in PINS},
                 "capture_manifest_sha256": files["capture/manifest.json"]["sha256"],
-                "cross_store_atomic_snapshot_verified": False}
+                "cross_store_atomic_snapshot_verified": False,
+                "database_policy_snapshot_bound": True}
             files["backup.json"] = add_json(z, "backup.json", backup)
             add_json(z, "bundle.json", {"schema": SCHEMA, "commit": meta["commit"], "files": files,
                 "encrypted": False, "server_secrets_exported": False, "production_restore_authorized": False})
         path.chmod(0o600)
+        with open_regular(path) as output:
+            os.fsync(output.fileno())
         dump.unlink()
         with zipfile.ZipFile(path) as z:
             require(set(z.namelist()) == set(files) | {"bundle.json"} and z.testzip() is None,
