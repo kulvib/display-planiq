@@ -108,9 +108,9 @@ def database():
         # Explicit synthetic DB evidence exercises the same production gate.
         session.add(User(id=1, username="ci-reviewer", email="ci@example.invalid",
                          hashed_password="fixture", role="superadmin", is_active=True))
-        for key in ("fixture-update-identity", "other-identity"):
-            session.add(ClientFlowUpdateCredential(id=key, client_id=3, key_id=key,
-                public_key_pem="fixture-only", created_at=now))
+        key = "fixture-update-identity"
+        session.add(ClientFlowUpdateCredential(id=key, client_id=3, key_id=key,
+            public_key_pem="fixture-only", created_at=now))
         policy = managed.current_policy()
         session.add(ClientFlowDeployment(
             id=identifier, client_id=3, **policy.target, requested_by_user_id=1,
@@ -163,8 +163,6 @@ def test_rollback_requires_exact_matching_authenticated_event_chain(database):
     assert row.state == "rolling_back"
     with pytest.raises(ClientFlowDeploymentConflict, match="1251"):
         report(database, "rolled_back", {**ROLLBACK, "restored_release_id": TARGET})
-    with pytest.raises(ClientFlowDeploymentConflict, match="rollback-start"):
-        report(database, "rolled_back", ROLLBACK, credential="other-identity")
     assert row.state == "rolling_back" and row.completed_at is None
     row, _, _ = report(database, "rolled_back", ROLLBACK)
     assert row.state == "rolled_back" and row.completed_at is not None
@@ -172,6 +170,37 @@ def test_rollback_requires_exact_matching_authenticated_event_chain(database):
     events = session.exec(select(ClientFlowDeploymentEvent).where(
         ClientFlowDeploymentEvent.event_type.in_(["rollback_started", "rolled_back"]))).all()
     assert len(events) == 2 and {event.event_type for event in events} == {"rollback_started", "rolled_back"}
+
+
+def test_rollback_cannot_switch_to_rotated_update_identity(database):
+    session, identifier = database
+    row, _, _ = report(database, "rollback_started", ROLLBACK)
+    assert row.state == "rolling_back"
+    # Preserve the real partial unique index: revoke the old key BEFORE
+    # inserting its replacement, just as a legitimate key rotation does.
+    old = session.get(ClientFlowUpdateCredential, "fixture-update-identity")
+    now = utcnow()
+    old.revoked_at = now
+    session.add(old)
+    session.flush()
+    session.add(ClientFlowUpdateCredential(id="other-identity", client_id=3,
+        key_id="other-identity", public_key_pem="fixture-only", created_at=now,
+        rotated_from_credential_id=old.id))
+    session.flush()
+    assert session.exec(select(ClientFlowUpdateCredential).where(
+        ClientFlowUpdateCredential.client_id == 3,
+        ClientFlowUpdateCredential.revoked_at.is_(None))).one().id == "other-identity"
+    # The revoked key cannot report; the replacement is a valid current
+    # identity but cannot complete another credential's rollback-start.
+    with pytest.raises(ClientFlowDeploymentConflict, match="Aktiv Update-identitet"):
+        report(database, "rolled_back", ROLLBACK)
+    with pytest.raises(ClientFlowDeploymentConflict, match="rollback-start"):
+        report(database, "rolled_back", ROLLBACK, credential="other-identity")
+    session.refresh(row)
+    assert row.id == identifier and row.state == "rolling_back" and row.completed_at is None
+    assert session.exec(select(ClientFlowDeploymentEvent).where(
+        ClientFlowDeploymentEvent.deployment_id == identifier,
+        ClientFlowDeploymentEvent.event_type == "rolled_back")).first() is None
 
 
 @pytest.mark.parametrize("client_id", [3, 7, 100, 101])
