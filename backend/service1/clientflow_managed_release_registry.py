@@ -122,9 +122,8 @@ def validate_registry(document):
         and isinstance(active["source_release_id"], str) and isinstance(active["target_release_id"], str)
         and (active["source_release_id"], active["target_release_id"], active["revision"]) in keys
         and {active["source_release_id"], active["target_release_id"]} <= set(retained), "Aktiv overgang mangler")
-    require(all(edge["source_release_id"] in retained for edge in edges
-                if edge["revision"] == active["revision"] and edge["target_release_id"] == active["target_release_id"]),
-            "Aktiv forgænger mangler i lageret")
+    # The catalog's primary source and target remain publication pins. Other
+    # explicitly certified sources are installed identities, not package pins.
     return document
 
 

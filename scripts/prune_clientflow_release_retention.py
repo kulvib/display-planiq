@@ -168,6 +168,13 @@ def prune_one_oldest(
         plan = plan_cleanup(directory)
         if plan["catalog_pin_blocks_cleanup"]:
             raise PruneDenied("Cannot delete active stable/default or installable catalog release")
+        # The legacy two-boolean attestation is not a fleet dependency proof.
+        # A managed store must use the reviewed Phase 69 rotation path instead.
+        from service1.clientflow_managed_release_registry import load_registry
+        registered = {row["snapshot"]["target_release_id"] for row in load_registry()["releases"]}
+        present = set(plan["protected"]) | {plan["prune_candidate"]["release_id"]}
+        if present & registered:
+            raise PruneDenied("Managed release store requires reviewed transactional rotation")
         candidate = plan["prune_candidate"]
         if candidate["release_id"] != expected_release_id or candidate["sha256"] != expected_sha256:
             raise PruneDenied("Refusing cleanup: oldest approved release identity changed")

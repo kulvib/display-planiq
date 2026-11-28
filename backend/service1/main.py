@@ -42,6 +42,7 @@ from .routers import clientflow_deployments
 from .routers import clientflow_update
 from .routers import websocket_tickets
 from .routers import maintenance
+from .routers import display_backup
 from .routers import operational_incidents
 from .routers.remote_desktop_auth import router as remote_desktop_auth_router
 from .routers.remote_desktop_v2 import router as remote_desktop_v2_router
@@ -696,6 +697,7 @@ app.include_router(clientflow_rollbacks.router, prefix="/api")
 app.include_router(clientflow_update.router, prefix="/api")
 app.include_router(websocket_tickets.router, prefix="/api")
 app.include_router(maintenance.router, prefix="/api")
+app.include_router(display_backup.router, prefix="/api")
 app.include_router(operational_incidents.router, prefix="/api")
 app.include_router(livestream_media.router, prefix="/api")
 app.include_router(client_auth_compat_router, prefix="/api")

@@ -174,45 +174,18 @@ def _closed_standard_eligibility(session, *, client, catalog, control, latest, v
     return "physical_test_eligible"
 
 
-@lru_cache(maxsize=3)
-def _verified_managed_artifact(path: Path, fingerprint: tuple, identity: tuple, *, source: bool) -> dict:
-    from .clientflow_managed_release_registry import load_registry, release_record
-    expected = dict(identity)
-    registry = load_registry()
-    record = release_record(registry, expected["target_release_id"])
-    if record["snapshot"] != expected or expected["target_release_id"] not in registry["retained_release_ids"]:
-        raise ValueError("managed release registration changed")
-    release = record["release"]
-    artifact = {**deployment_release_snapshot(release),
-                "target_version": release["version"], "target_release_sequence": release["release_sequence"]}
-    if artifact != dict(expected):
-        raise ValueError("managed artifact mismatch")
-    if _artifact_path(expected["target_release_id"]) != path or _artifact_fingerprint(path) != fingerprint:
-        raise ValueError("managed artifact changed during verification")
-    return artifact
-
-
 def _managed_eligibility(session, *, client, policy, version):
     from . import clientflow_managed_rollout as managed
     managed.require_control(session, policy)
-    managed.require(client.ubuntu_version in policy.release["ubuntu_compatibility"]["certified_versions"],
-                    "Ikke certificeret platform")
     if version in managed.source_versions(policy):
         policy = managed.policy_for_source(version, policy)
+        managed.registered_runtime_record(client, version, expected=policy.source)
         managed.require_source_evidence(session, client, policy)
-        expected = policy.source
-        source = True
     elif version == policy.target["target_version"]:
+        managed.registered_runtime_record(client, version, expected=policy.target)
         managed.require_target_evidence(session, client, policy)
-        expected = policy.target
-        source = False
     else:
         return "canonical_runtime_unavailable"
-    path = _artifact_path(expected["target_release_id"])
-    fingerprint = _artifact_fingerprint(path)
-    artifact = _verified_managed_artifact(path, fingerprint, tuple(sorted(expected.items())), source=source)
-    if artifact != dict(expected) or _artifact_fingerprint(path) != fingerprint:
-        raise ValueError("managed artifact changed after verification")
     return "eligible"
 
 
@@ -259,21 +232,9 @@ def release_eligibility(session: Session, *, client_id: int) -> str:
                 closed_promotion_mode(registry, catalog, control.model_dump())
             else:
                 managed.require_managed_binding(catalog, control)
-            rows = [row for row in registry["releases"] if row["snapshot"]["target_version"] == presence.agent_version
-                    and row["snapshot"]["target_release_id"] in registry["retained_release_ids"]]
-            if len(rows) != 1:
-                return "canonical_runtime_unavailable"
-            record = rows[0]
-            expected = record["snapshot"]
-            managed.require(client.ubuntu_version in record["release"]["ubuntu_compatibility"]["certified_versions"],
-                            "Ikke certificeret platform")
-            require_centrally_eligible_release(release_id=expected["target_release_id"],
-                release_sequence=expected["target_release_sequence"])
-            managed.require_installed_evidence(session, client, expected)
-            path = _artifact_path(expected["target_release_id"])
-            fingerprint = _artifact_fingerprint(path)
-            artifact = _verified_managed_artifact(path, fingerprint, tuple(sorted(expected.items())), source=True)
-            return "eligible" if artifact == expected and _artifact_fingerprint(path) == fingerprint else "release_evidence_unavailable"
+            record = managed.registered_runtime_record(client, presence.agent_version)
+            managed.require_installed_evidence(session, client, record["snapshot"])
+            return "eligible"
         if catalog.get("catalog_sequence") == SUCCESSOR_SEQUENCE:
             from . import clientflow_managed_rollout as managed
             policy = managed.current_policy()
@@ -283,7 +244,7 @@ def release_eligibility(session: Session, *, client_id: int) -> str:
             # Pausing new orders must not revoke already proven runtimes. Only
             # an authenticated historical managed outcome may cross this gate.
             if latest is not None and managed.is_managed(latest):
-                require_closed_standard_control(catalog, control.model_dump())
+                managed.require_control_binding(session, policy)
                 if presence.agent_version == policy.target["target_version"]:
                     expected = policy.target
                     managed.require_target_evidence(session, client, policy)
@@ -293,14 +254,8 @@ def release_eligibility(session: Session, *, client_id: int) -> str:
                     managed.require_source_evidence(session, client, source_policy)
                 else:
                     return "canonical_runtime_unavailable"
-                managed.require(client.ubuntu_version in policy.release["ubuntu_compatibility"]["certified_versions"],
-                                "Ikke certificeret platform")
-                require_centrally_eligible_release(release_id=expected["target_release_id"],
-                    release_sequence=expected["target_release_sequence"])
-                path = _artifact_path(expected["target_release_id"])
-                fingerprint = _artifact_fingerprint(path)
-                artifact = _verified_managed_artifact(path, fingerprint, tuple(sorted(expected.items())), source=True)
-                return "eligible" if artifact == expected and _artifact_fingerprint(path) == fingerprint else "release_evidence_unavailable"
+                managed.registered_runtime_record(client, presence.agent_version, expected=expected)
+                return "eligible"
             return _closed_standard_eligibility(session, client=client, catalog=catalog,
                 control=control, latest=latest, version=presence.agent_version)
         if control.stable_release_id != BASELINE_ID:

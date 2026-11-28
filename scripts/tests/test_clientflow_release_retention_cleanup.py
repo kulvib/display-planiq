@@ -197,3 +197,17 @@ def test_cannot_skip_oldest_to_delete_an_unpinned_newer_release(tmp_path, monkey
             confirm_prune=True, confirm_no_dependencies=True,
         )
     assert newer.exists()
+
+def test_legacy_cleanup_cannot_prune_managed_store(tmp_path, monkeypatch):
+    from service1.clientflow_managed_release_registry import load_registry
+    directory = store(tmp_path)
+    for row in load_registry()["releases"]:
+        rid = row["snapshot"]["target_release_id"]
+        (directory / (rid + ".tar")).write_bytes(rid.encode())
+    monkeypatch.setattr(audit, "open_verified_bundle_structure", approve_stub)
+    candidate = cleanup.plan_cleanup(directory)["prune_candidate"]
+    with pytest.raises(cleanup.PruneDenied, match="Managed release store"):
+        cleanup.prune_one_oldest(directory, expected_release_id=candidate["release_id"],
+                                 expected_sha256=candidate["sha256"], confirm_prune=True,
+                                 confirm_no_dependencies=True)
+    assert len(list(directory.iterdir())) == 3

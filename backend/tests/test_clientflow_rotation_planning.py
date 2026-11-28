@@ -1,0 +1,98 @@
+from copy import deepcopy
+
+import pytest
+
+from service1.clientflow_managed_release_registry import load_registry, RegistryDenied
+from service1.clientflow_rotation_planning import plan_rotation, reconcile_rotation
+
+
+def fixture():
+    current = load_registry()
+    current["active"]["enabled"] = False
+    proposed = deepcopy(current)
+    old = current["retained_release_ids"][0]
+    stable = current["active"]["target_release_id"]
+    incoming = "clientflow-1.4.3-seq-1253"
+    row = deepcopy(proposed["releases"][-1])
+    row["snapshot"].update(target_release_id=incoming, target_version="1.4.3",
+        target_release_sequence=1253, bundle_sha256="a"*64)
+    row["release"].update(release_id=incoming, revision=incoming, version="1.4.3",
+        release_sequence=1253, min_current_version="1.4.0", max_current_version="1.4.2")
+    proposed["releases"].append(row)
+    proposed["transitions"].append(dict(source_release_id=stable,
+        target_release_id=incoming, revision=4))
+    proposed["active"] = dict(source_release_id=stable, target_release_id=incoming,
+                              revision=4, enabled=False)
+    proposed["retained_release_ids"] = current["retained_release_ids"][1:] + [incoming]
+    snapshots = {r["snapshot"]["target_release_id"]: r["snapshot"]
+                 for r in proposed["releases"]}
+    opts = dict(stable_release_id=stable, control_revision=4,
+        installed={i: stable for i in range(1, 121)},
+        verified_render={rid: snapshots[rid] for rid in current["retained_release_ids"]},
+        verified_archive=snapshots, verified_staged={incoming: snapshots[incoming]},
+        required_artifacts=[stable], security_policy={
+            "minimum_safe_release_sequence": 1239, "revoked_release_ids": []},
+        database_blockers=[], unclassified_archive_tags=["legacy-approved"])
+    return current, proposed, old, incoming, opts
+
+
+def test_rotation_preserves_old_archive_and_every_unknown_legacy_tag():
+    current, proposed, old, incoming, opts = fixture()
+    plan = plan_rotation(current, proposed, **opts)
+    assert not plan["blockers"]
+    assert plan["outgoing"] == old and plan["incoming"] == incoming
+    assert old in plan["archive_preserve_ids"]
+    assert plan["unclassified_archive_tags_preserved"] == ["legacy-approved"]
+    assert plan["execution_gates_outstanding"]
+    assert not plan["rotation_authorized"] and not plan["deletion_authorized"]
+
+
+def test_rotation_blocks_unknown_client_active_authority_and_missing_archive():
+    current, proposed, old, incoming, opts = fixture()
+    opts["installed"][120] = None
+    opts["database_blockers"] = ["active_order"]
+    opts["verified_archive"] = {rid: snap for rid, snap in opts["verified_archive"].items()
+                                if rid != old}
+    opts["required_artifacts"].append(old)
+    current["active"]["enabled"] = True
+    result = plan_rotation(current, proposed, **opts)
+    assert {"active_order", "client_without_verified_path:120", "outgoing_artifact_required",
+            "rotation_archive_copies_unverified", "current_policy_not_closed"} <= set(result["blockers"])
+    assert not result["archive_review_only_ids"]
+
+
+def test_rotation_rejects_stale_control_or_corrupt_bytes():
+    current, proposed, _, incoming, opts = fixture()
+    with pytest.raises(RegistryDenied):
+        plan_rotation(current, proposed, **{**opts, "control_revision": 3})
+    opts["verified_staged"] = {incoming: {**opts["verified_staged"][incoming], "bundle_sha256":"0"*64}}
+    with pytest.raises(RegistryDenied):
+        plan_rotation(current, proposed, **opts)
+
+
+def test_crash_reconciliation_never_authorizes_mutation():
+    current, proposed, old, incoming, opts = fixture()
+    plan = plan_rotation(current, proposed, **opts)
+    before, after = set(plan["before"]), set(plan["after"])
+    staged = opts["verified_staged"]
+    parked = {old: plan["outgoing_snapshot"]}
+    old_binding = plan["current_registry_fingerprint"]
+    new_binding = plan["proposed_registry_fingerprint"]
+    cases = [
+        (before, {}, {}, old_binding, "not_staged"),
+        (before, staged, {}, old_binding, "ready"),
+        (before, staged, parked, old_binding, "outgoing_parked"),
+        (before & after, staged, parked, old_binding, "active_slot_empty"),
+        (after, staged, parked, old_binding, "published_pending_registry"),
+        (after, staged, parked, new_binding, "registry_switched"),
+        (before & after, staged, {}, old_binding, "unrecognized"),
+        (after, staged, {}, new_binding, "unrecognized"),
+    ]
+    for active, stage, park, binding, expected in cases:
+        result = reconcile_rotation(plan, active=active, staged=stage, parked=park,
+                                    registry_fingerprint=binding)
+        assert result["state"] == expected
+        assert not result["execution_authorized"]
+    with pytest.raises(RegistryDenied):
+        reconcile_rotation(plan, active=after, staged=staged, parked=parked,
+                           registry_fingerprint="unknown")

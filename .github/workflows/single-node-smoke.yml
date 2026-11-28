@@ -22,7 +22,26 @@ jobs:
         with:
           persist-credentials: false
       - name: Build PostgreSQL plus Display backend image
-        run: docker build --file backend/Dockerfile.single-node --tag display-single-node:ci .
+        run: docker build --file backend/Dockerfile.single-node --tag display-single-node:ci --build-arg RENDER_GIT_COMMIT="$(git rev-parse HEAD)" .
+      - name: Verify build-embedded source ZIP against the tracked checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          container="$(docker create display-single-node:ci)"
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker cp "$container:/opt/display-backup-source/repo.zip" "$RUNNER_TEMP/display-source.zip"
+          python3 - "$RUNNER_TEMP/display-source.zip" <<'PY'
+          import hashlib, pathlib, subprocess, sys, zipfile
+          commit = subprocess.check_output(["git", "rev-parse", "HEAD"]).strip()
+          paths = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")
+          expected = {p for p in paths if p}
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              assert archive.comment == commit
+              assert set(archive.namelist()) == expected
+              for name in expected:
+                  assert hashlib.sha256(archive.read(name)).digest() == hashlib.sha256(pathlib.Path(name).read_bytes()).digest(), name
+          print("DISPLAY_SOURCE_ZIP_EXACT_TRACKED_CHECKOUT_PASS")
+          PY
       - name: Bootstrap database and API on a disposable persistent mount
         shell: bash
         run: |
@@ -175,11 +194,35 @@ jobs:
           mutate_fixture "UPDATE public.alembic_version SET version_num='wrong_head'"
           test "$(check)" = STOP
           echo 'DISPLAY_68N_CI_RESTORED_POLICY_PROOF_PASS (synthetic only)'
+      - name: Browser ZIP with actual PostgreSQL snapshot and isolated restore
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only the disposable single-node CI container, never Render.
+          docker exec -u display_app -e DISPLAY_BACKUP_CI_FIXTURE=1 -e RENDER=true \
+            -e PYTHONPATH=/opt/display/backend -e DATABASE_URL="postgresql:///display?host=/run/display-postgres" \
+            -e RENDER_GIT_COMMIT="$(git rev-parse HEAD)" display-single-node-ci \
+            python /opt/display/scripts/test_display_browser_backup_ci.py
+          docker cp display-single-node-ci:/tmp/display-ci-browser.pgdump "$RUNNER_TEMP/browser.pgdump"
+          docker cp display-single-node-ci:/tmp/display-ci-browser-policy.json "$RUNNER_TEMP/browser-policy.json"
+          docker exec -u postgres display-62b-isolated-restore createdb -U postgres display_browser_restore
+          docker exec -i -u postgres display-62b-isolated-restore pg_restore --exit-on-error \
+            --single-transaction --no-owner --no-acl -U postgres -d display_browser_restore < "$RUNNER_TEMP/browser.pgdump"
+          marker="$(docker exec -u postgres display-62b-isolated-restore psql -XAt -v ON_ERROR_STOP=1 \
+            -U postgres -d display_browser_restore -c 'SELECT id FROM ci_persistence_marker.proof')"
+          test "$marker" = 42
+          observed="$(docker exec -u postgres display-62b-isolated-restore psql -XAt -v ON_ERROR_STOP=1 \
+            -U postgres -d display_browser_restore -c "$(PYTHONPATH=backend python3 -c 'from service1.clientflow_backup_contract import CONTROL_SQL; print(CONTROL_SQL)')")"
+          python3 - "$RUNNER_TEMP/browser-policy.json" "$observed" <<'PY'
+          import json, pathlib, sys
+          assert json.loads(pathlib.Path(sys.argv[1]).read_text()) == json.loads(sys.argv[2])
+          print("DISPLAY_BROWSER_ZIP_ISOLATED_RESTORE_PASS (synthetic fixture only)")
+          PY
       - name: Delete 62B throwaway restore data (always)
         if: always()
         run: |
           docker rm -f -v display-62b-isolated-restore || true
-          rm -f "$RUNNER_TEMP/display-62b-disposable.pgdump"
+          rm -f "$RUNNER_TEMP/display-62b-disposable.pgdump" "$RUNNER_TEMP/browser.pgdump" "$RUNNER_TEMP/browser-policy.json"
       - name: Print diagnostics on failure
         if: failure()
         run: docker logs display-single-node-ci || true
