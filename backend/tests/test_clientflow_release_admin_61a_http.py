@@ -944,7 +944,8 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
     # Default-closed code must never read the artifact or create an order.
     monkeypatch.setattr(managed, "require_store", lambda *_: pytest.fail("disabled policy touched artifact"))
     assert http.get(path + "/availability").json()["available"] is False
-    assert http.get(path + "/clients/7/preview").json()["available"] is False
+    denied = http.get(path + "/clients/7/preview").json()
+    assert denied["available"] is False and denied["reason_code"] == "policy_closed"
     monkeypatch.setattr(managed, "current_policy", lambda: enabled)
     monkeypatch.setattr(managed, "load_registry", lambda: registry)
     monkeypatch.setattr(managed, "load_catalog", closed_standard_catalog)
@@ -990,7 +991,9 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
     preview = http.get(path + "/clients/7/preview").json()
     assert preview["available"] is True and preview["organization_id"] == 70
     assert preview["target_release_id"] == policy.target["target_release_id"]
-    assert http.get(path + "/clients/99999/preview").json()["available"] is False
+    assert preview["requires_reboot"] is True
+    denied = http.get(path + "/clients/99999/preview").json()
+    assert denied["available"] is False and denied["reason_code"] == "incompatible_source"
     payload = {"target_release_id":policy.target["target_release_id"],
                "expected_bundle_sha256":policy.target["bundle_sha256"],
                "expected_revision":policy.revision, "confirmed":True, "password":"correct-password",
@@ -1005,7 +1008,8 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
     rows = result.json()["deployments"]
     assert [row["client_id"] for row in rows] == [7,8]
     assert http.post(path, json=payload).status_code == 409
-    assert http.get(path + "/clients/7/preview").json()["available"] is False
+    denied = http.get(path + "/clients/7/preview").json()
+    assert denied["available"] is False and denied["reason_code"] == "client_not_ready"
     monkeypatch.setattr(managed, "MAX_CONCURRENT_DEPLOYMENTS", 1)
     first = session.get(ClientFlowDeployment, rows[0]["deployment_id"])
     second = session.get(ClientFlowDeployment, rows[1]["deployment_id"])

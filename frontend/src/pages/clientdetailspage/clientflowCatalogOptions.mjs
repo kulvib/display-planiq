@@ -54,3 +54,24 @@ export function compatibleClientflowUpdateReleases(catalog, installedVersion) {
     return true;
   });
 }
+
+/** Managed preview is separate from the stable public catalog. Never derive
+ * a missing update from the closed catalog when the managed path applies. */
+export function managedUpdateNotice({ standardBaseline, legacyStandardEligible, managedEligible,
+  isSuperadmin, clientOnline, installedVersion, inProgress, previewState }) {
+  if (!standardBaseline || legacyStandardEligible || managedEligible || inProgress) return null;
+  if (!isSuperadmin) return { text: "Kræver superadministrator", retry: false };
+  if (clientOnline !== true) return { text: "Klienten skal være online", retry: false };
+  if (!installedVersion) return { text: "Installeret version er endnu ikke verificeret", retry: false };
+  if (previewState?.phase === "error") return { text: "Opdateringskontrollen kunne ikke indlæses", retry: true };
+  if (previewState?.phase === "denied") {
+    const reasons = {
+      policy_closed: "Udrulningspolitikken er lukket",
+      release_control_unavailable: "Releasekontrollen kunne ikke verificeres",
+      incompatible_source: "Ingen certificeret opdateringsvej fra den rapporterede version",
+      client_not_ready: "Klienten opfylder endnu ikke opdateringskravene",
+    };
+    return { text: reasons[previewState.code] || "Ingen verificeret opdateringsmulighed lige nu", retry: true };
+  }
+  return { text: "Kontrollerer opdateringsmulighed…", retry: false };
+}

@@ -533,10 +533,15 @@ def managed_client_preview(
     from .. import clientflow_managed_rollout as managed
     _require_actor(request, user)
     _no_store(response)
+    reason_code = "release_control_unavailable"
     try:
         policy = managed.current_policy()
+        if not policy.enabled:
+            return {"available": False, "reason_code": "policy_closed", "rollback_available": False}
         control = managed.require_control(session, policy)
+        reason_code = "incompatible_source"
         policy = managed.policy_for_client(session, client_id, policy)
+        reason_code = "client_not_ready"
         client = managed.require_client(session, client_id, policy, lock=False)
         return {"available": True, "client_id": client.id,
                 "organization_id": client.organization_id,
@@ -546,9 +551,11 @@ def managed_client_preview(
                 "source_versions": managed.source_versions(),
                 "revision": control.revision, "max_clients": managed.MAX_ORDER_CLIENTS,
                 "max_concurrent": managed.MAX_CONCURRENT_DEPLOYMENTS,
+                "requires_reboot": policy.release["requires_reboot"] is True,
                 "rollback_available": False}
     except (ValueError, RuntimeError, OSError):
-        return {"available": False, "rollback_available": False}
+        # Bounded human-readable classification, not raw database errors.
+        return {"available": False, "reason_code": reason_code, "rollback_available": False}
 
 
 @router.get("/managed/availability")

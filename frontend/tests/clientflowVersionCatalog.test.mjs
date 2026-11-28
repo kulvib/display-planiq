@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { normalizeClientflowReleaseCatalog, selectableClientflowUpdateReleases, compatibleClientflowUpdateReleases } from "../src/pages/clientdetailspage/clientflowCatalogOptions.mjs";
+import { normalizeClientflowReleaseCatalog, selectableClientflowUpdateReleases, compatibleClientflowUpdateReleases, managedUpdateNotice } from "../src/pages/clientdetailspage/clientflowCatalogOptions.mjs";
 
 const infoSource = fs.readFileSync(
   new URL("../src/pages/clientdetailspage/ClientDetailsInfoSection.jsx", import.meta.url),
@@ -132,4 +132,20 @@ test("Viborg1 on 1250 does not offer older non-rollback pilot releases", () => {
   assert.deepEqual(compatibleClientflowUpdateReleases({ releases: [release("1.4.1", "invalid")] }, "1.4.0"), []);
   assert.match(infoSource, /compatibleClientflowUpdateReleases\(releaseCatalog, installedVersion\)/);
   assert.match(infoSource, /Ingen kompatible versioner/);
+});
+
+test("managed update presentation never derives a denial from the closed public catalog", () => {
+  const base = { standardBaseline:true, legacyStandardEligible:false, managedEligible:false,
+    isSuperadmin:true, clientOnline:true, installedVersion:"1.4.1", inProgress:false };
+  assert.equal(managedUpdateNotice({...base, managedEligible:true, previewState:{phase:"denied"}}), null);
+  assert.equal(managedUpdateNotice({...base, previewState:{phase:"loading"}}).retry, false);
+  assert.equal(managedUpdateNotice({...base, previewState:{phase:"denied", code:"client_not_ready"}}).retry, true);
+  assert.equal(managedUpdateNotice({...base, previewState:{phase:"error"}}).text, "Opdateringskontrollen kunne ikke indlæses");
+  assert.equal(managedUpdateNotice({...base, clientOnline:false}).retry, false);
+  assert.equal(managedUpdateNotice({...base, isSuperadmin:false}).retry, false);
+  assert.equal(managedUpdateNotice({...base, inProgress:true}), null);
+  assert.match(infoSource, /!standardBaseline && selectableReleases.length === 0/);
+  assert.equal((infoSource.match(/<UpdateSummary\b/g) || []).length, 3);
+  assert.match(infoSource, /managedPreview\.requires_reboot === true/);
+  assert.match(infoSource, /deployment\?\.requires_reboot === true/);
 });

@@ -36,7 +36,7 @@ import RefreshIcon from "@mui/icons-material/Refresh";
 import { buildClientflowUpdateRequest } from "./clientflowUpdateRequest.mjs";
 import apiClient from "../../api/client";
 import { BASELINE_ID, BASELINE_VERSION, validateManagedPreview, validateOrderAvailability, verifyOrderResult } from "../adminpages/clientflowStandardOrders.mjs";
-import { normalizeClientflowReleaseCatalog, selectableClientflowUpdateReleases, compatibleClientflowUpdateReleases } from "./clientflowCatalogOptions.mjs";
+import { normalizeClientflowReleaseCatalog, selectableClientflowUpdateReleases, compatibleClientflowUpdateReleases, managedUpdateNotice } from "./clientflowCatalogOptions.mjs";
 import { getOrganizations as apiGetOrganizations, updateClient as apiUpdateClient, changeClientOrganization as apiChangeClientOrganization, getClientflowReleases, getActiveClientflowDeployment, getClientflowRecoveryGate, acknowledgeClientflowRecovery, requestClientflowDeployment, cancelClientflowDeployment, requestOsUpdate, requestFirmwareUpdate, requestCfadminPasswordChange as apiRequestCfadminPasswordChange, requestLocalHostnameChange as apiRequestLocalHostnameChange, getClientLocalManagement as apiGetClientLocalManagement } from "../../api";
 import { useAuth } from "../../auth/AuthProvider";
 import { compactDarkChipSx } from "../../utils/chipStyles";
@@ -183,12 +183,39 @@ function UpdateStepTimeline({ steps, currentIndex = -1, terminal = false, error 
   );
 }
 
+// Shared visual contract for all three update mechanisms. Data, permission
+// and actual command states remain owned by their respective controllers.
+function UpdateSummary({ title, installedLabel, installed, targetLabel, target, status, statusColor, action, helper }) {
+  return (
+    <Stack spacing={1.2}>
+      <Typography variant="subtitle2" sx={{ color: TEXT, fontWeight: 950 }}>{title}</Typography>
+      <Box sx={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: 1.25 }}>
+        <Box sx={{ minWidth: 0 }}>
+          <Typography variant="caption" sx={{ color: MUTED }}>{installedLabel}</Typography>
+          <Typography variant="h6" component="div" sx={{ fontWeight: 850, color: TEXT, overflowWrap: "anywhere" }}>{installed}</Typography>
+        </Box>
+        <Box sx={{ minWidth: 0 }}>
+          <Typography variant="caption" sx={{ color: MUTED }}>{targetLabel}</Typography>
+          <Box sx={{ minWidth: 0, color: statusColor, fontWeight: 850, fontSize: "1.25rem", overflowWrap: "anywhere" }}>{target}</Box>
+        </Box>
+      </Box>
+      <Stack direction="row" alignItems="center" spacing={0.75} role="status">
+        <Box aria-hidden="true" sx={{ width: 8, height: 8, flexShrink: 0, borderRadius: "50%", bgcolor: statusColor }} />
+        <Typography variant="body2" sx={{ color: statusColor, fontWeight: 750, overflowWrap: "anywhere" }}>{status}</Typography>
+      </Stack>
+      {helper && <Typography variant="caption" sx={{ color: MUTED }}>{helper}</Typography>}
+      {action && <Stack spacing={0.75}>{action}</Stack>}
+    </Stack>
+  );
+}
+
 function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendingOsUpdate, pendingFirmwareUpdate, showSnackbar, onFinished, deployment, onDeploymentChange }) {
   const { user } = useAuth();
   const isSuperadmin = user?.role === "superadmin";
   const [standardIntent, setStandardIntent] = React.useState(null);
   const [standardPassword, setStandardPassword] = React.useState("");
   const [managedPreview, setManagedPreview] = React.useState(null);
+  const [managedPreviewState, setManagedPreviewState] = React.useState({ phase: "idle" });
   const standardRequest = React.useRef(null);
   const standardMounted = React.useRef(false);
   React.useEffect(() => {
@@ -246,17 +273,27 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
   const standardEligible = legacyStandardEligible || managedEligible;
   React.useEffect(() => {
     setManagedPreview(null);
+    setManagedPreviewState({ phase: "idle" });
     if (!standardBaseline || !isSuperadmin || !clientId || !clientOnline || inProgress || !installedVersion) return undefined;
     const controller = new AbortController();
+    setManagedPreviewState({ phase: "loading" });
     apiClient.get("/api/clientflow/standard-deployments/managed/clients/" + Number(clientId) + "/preview", { signal: controller.signal })
       .then(({data}) => {
-        if (!controller.signal.aborted) setManagedPreview(validateManagedPreview(data, Number(clientId), installedVersion));
-      }).catch(() => { if (!controller.signal.aborted) setManagedPreview(null); });
+        if (controller.signal.aborted) return;
+        const preview = validateManagedPreview(data, Number(clientId), installedVersion);
+        setManagedPreview(preview);
+        setManagedPreviewState(preview ? { phase: "ready" } : { phase: "denied", code: data.reason_code });
+      }).catch(() => {
+        if (!controller.signal.aborted) {
+          setManagedPreview(null);
+          setManagedPreviewState({ phase: "error" });
+        }
+      });
     return () => controller.abort();
   }, [standardBaseline, isSuperadmin, clientId, clientOnline, installedVersion, inProgress, catalogRetryKey, recoveryRefreshKey]);
-  const selectedReleaseRequiresReboot = selectedRelease?.requires_reboot === true;
+  const selectedReleaseRequiresReboot = managedEligible ? managedPreview.requires_reboot === true : selectedRelease?.requires_reboot === true;
   const deploymentRelease = catalogUpdateReleases.find((release) => release.version === deployment?.target_version) || null;
-  const deploymentRequiresReboot = deploymentRelease?.requires_reboot === true;
+  const deploymentRequiresReboot = deployment?.requires_reboot === true || deploymentRelease?.requires_reboot === true;
   const isDowngrade = Boolean(
     installedVersion && resolvedSelectedVersion && compareClientflowVersions(resolvedSelectedVersion, installedVersion) < 0
   );
@@ -497,42 +534,38 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
   const stateIsError = state === "failed" || state === "recovery_failed";
   const stateIsWarning = state === "cancelled" || state === "rolled_back" || state === "rolling_back";
   const stateIsSuccess = state === "succeeded";
-  const statusColor = stateIsError ? "#f87171" : stateIsSuccess ? "#22c55e" : stateIsWarning ? "#fbbf24" : inProgress ? "#38bdf8" : MUTED;
-  const statusText = starting ? "Autoriserer deployment" : deployment ? meta.label : otherUpdateInProgress ? "Afventer anden opdatering" : managedEligible ? "Opdatering tilgængelig" : releaseCatalog && selectableReleases.length === 0 ? "Ingen kompatibel opdatering" : "Klar";
+  const managedNotice = managedUpdateNotice({ standardBaseline, legacyStandardEligible, managedEligible,
+    isSuperadmin, clientOnline, installedVersion, inProgress, previewState: managedPreviewState });
+  const statusColor = inProgress ? "#38bdf8" : otherUpdateInProgress ? "#fbbf24" : managedEligible && !disabled ? "#22c55e" : stateIsError && showPanel ? "#f87171" : stateIsSuccess && showPanel ? "#22c55e" : stateIsWarning && showPanel ? "#fbbf24" : MUTED;
+  const statusText = starting ? "Autoriserer deployment" : inProgress ? meta.label : otherUpdateInProgress ? "Afventer anden opdatering" : recoveryGate?.blocked ? "Recovery kræver kontrol" : managedEligible && !disabled ? "Opdatering tilgængelig" : managedEligible ? "Afventer sikkerhedskontrol" : showPanel && deployment ? meta.label : managedNotice?.text || (releaseCatalog && selectableReleases.length === 0 ? "Ingen kompatibel opdatering" : "Klar");
+  const targetVersionLabel = inProgress && deployment?.target_version ? deployment.target_version : managedEligible ? managedPreview.target_version : resolvedSelectedVersion;
 
   return (
     <Box sx={{ p: 1.15, borderRadius: 2, background: FIELD_BG, border: `1px solid ${BORDER}` }}>
-      <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ alignItems: { xs: "stretch", sm: "center" }, justifyContent: "space-between" }}>
-        <Box sx={{ minWidth: 0 }}>
-          <Typography variant="subtitle2" sx={{ color: TEXT, fontWeight: 950 }}>ClientFlow</Typography>
-          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap", mt: 0.45 }}>
-            <Typography variant="caption" sx={{ color: MUTED }}>
-              Installeret: {installedVersion ? `v${String(installedVersion).replace(/^v/i, "")}` : "ikke rapporteret"}
-            </Typography>
-            {latestVersion && <Typography variant="caption" sx={{ color: MUTED }}>Stabil standard: v{String(latestVersion).replace(/^v/i, "")}</Typography>}
-            {installedVersion && latestVersion && compareClientflowVersions(installedVersion, latestVersion) > 0 && <Typography variant="caption" sx={{ color: "#38bdf8" }}>Nyere end standard</Typography>}
-            {inProgress && deployment?.target_version && <Typography variant="caption" sx={{ color: MUTED }}>Mål: v{String(deployment.target_version).replace(/^v/i, "")}</Typography>}
-            <Typography variant="caption" sx={{ color: statusColor, fontWeight: 850 }}>{statusText}</Typography>
-          </Stack>
-        </Box>
-        <Stack direction={{ xs: "column", sm: "row" }} spacing={0.8} sx={{ alignItems: { xs: "stretch", sm: "center" } }}>
-          {managedEligible ? <TextField size="small" label="Målversion" value={managedPreview.target_version} slotProps={{input:{readOnly:true}}} sx={{minWidth:{xs:"100%",sm:245}}} /> : <TextField select size="small" label="Målversion" value={resolvedSelectedVersion || ""} onChange={(event) => setSelectedVersion(event.target.value)} disabled={starting || inProgress || otherUpdateInProgress || catalogLoading || !releaseCatalog || selectableReleases.length === 0} slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }} sx={{ minWidth: { xs: "100%", sm: 245 } }}>
+      <UpdateSummary
+        title="ClientFlow-opdatering"
+        installedLabel="Installeret version"
+        installed={installedVersion ? String(installedVersion).replace(/^v/i, "") : "Ukendt"}
+        targetLabel="Målversion"
+        target={managedEligible || inProgress ? (targetVersionLabel || "Afventer") : standardBaseline && !legacyStandardEligible ? "—" : (
+          <TextField select size="small" fullWidth aria-label="Målversion" value={resolvedSelectedVersion || ""} onChange={(event) => setSelectedVersion(event.target.value)} disabled={starting || inProgress || otherUpdateInProgress || catalogLoading || !releaseCatalog || selectableReleases.length === 0} slotProps={{ select: { displayEmpty: true } }}>
             <MenuItem value="">{catalogLoading ? "Henter versioner…" : !releaseCatalog ? "Versioner ikke tilgængelige" : selectableReleases.length === 0 ? "Ingen kompatible versioner" : "Vælg målversion"}</MenuItem>
             {latestVersion && selectableReleases.some((release) => release.version === latestVersion) && <MenuItem value={latestVersion}>Seneste stabile (v{latestVersion})</MenuItem>}
             {selectableReleases.filter((release) => release.version !== latestVersion).map((release) => (
               <MenuItem key={release.version} value={release.version}>v{release.version} · {release.status === "supported" ? "understøttet" : release.status}</MenuItem>
             ))}
-          </TextField>}
-          {canCancel && (
-            <Button size="small" variant="outlined" color="warning" disabled={cancelling} onClick={cancelDeployment} sx={{ borderRadius: 2, fontWeight: 850, whiteSpace: "nowrap" }}>
-              {cancelling ? "Annullerer…" : "Annuller deployment"}
-            </Button>
-          )}
-          <Button size="small" variant="outlined" color={isDowngrade ? "warning" : "info"} startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />} disabled={disabled} type="button" onClick={startClientFlowUpdate} sx={{ borderRadius: 2, fontWeight: 850, whiteSpace: "nowrap" }}>
+          </TextField>
+        )}
+        status={statusText}
+        statusColor={statusColor}
+        helper={latestVersion ? `Stabil standard: v${String(latestVersion).replace(/^v/i, "")}` : null}
+        action={<>
+          {canCancel && <Button fullWidth size="small" variant="outlined" color="warning" disabled={cancelling} onClick={cancelDeployment}>{cancelling ? "Annullerer…" : "Annuller deployment"}</Button>}
+          <Button fullWidth size="medium" variant="contained" color={isDowngrade ? "warning" : "primary"} startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />} disabled={disabled} type="button" onClick={startClientFlowUpdate} sx={{ borderRadius: 2, fontWeight: 850 }}>
             {starting || inProgress ? "Opdaterer ClientFlow…" : managedEligible ? "Opdater ClientFlow" : sameVersionSelected ? "Versionen er installeret" : isDowngrade ? `Nedgrader til v${resolvedSelectedVersion}` : "Opdater ClientFlow"}
           </Button>
-        </Stack>
-      </Stack>
+        </>}
+      />
       {recoveryGateLoading && <Typography variant="caption" sx={{ color: MUTED, mt: 1 }}>Kontrollerer tidligere recovery-fejl…</Typography>}
       {recoveryGateError && (
         <Alert severity="warning" sx={{ mt: 1 }} action={
@@ -587,12 +620,15 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
           Kunne ikke hente ClientFlow-versionskataloget: {catalogError}
         </Alert>
       )}
-      {!catalogLoading && !catalogError && releaseCatalog && selectableReleases.length === 0 && (
+      {!catalogLoading && !catalogError && releaseCatalog && !standardBaseline && selectableReleases.length === 0 && (
         <Alert severity="info" sx={{ mt: 1 }}>{installedVersion ? "Ingen kompatibel ClientFlow-opdatering i det aktuelle katalog." : "Installeret version er endnu ikke verificeret."}</Alert>
+      )}
+      {managedNotice?.retry && !inProgress && !catalogLoading && !catalogError && (
+        <Button size="small" color="info" onClick={() => setCatalogRetryKey((previous) => previous + 1)} sx={{ mt: 1 }}>Kontrollér opdatering igen</Button>
       )}
       {selectedReleaseRequiresReboot && !disabled && !sameVersionSelected && !showPanel && (
         <Alert severity="info" sx={{ mt: 1 }}>
-          v{resolvedSelectedVersion} kræver én kontrolleret genstart efter grøn ClientFlow-activation, før reboot/reconnect-gaten er afsluttet.
+          v{targetVersionLabel} kræver én kontrolleret genstart efter grøn ClientFlow-activation, før reboot/reconnect-gaten er afsluttet.
         </Alert>
       )}
       {showPanel && (
@@ -634,9 +670,7 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
         </Box>
       )}
       <ClientFlowHistoryOnDemand clientId={clientId} />
-      {standardBaseline && !standardEligible && !sameVersionSelected && !inProgress && (
-        <Alert severity="info" sx={{ mt: 1 }}>Opdatering kræver en online, kompatibel klient og godkendelse af superadministrator. Manuel rollback er ikke tilgængelig.</Alert>
-      )}
+
       <Dialog open={Boolean(standardIntent)} onClose={closeStandardUpdate} maxWidth="sm" fullWidth>
         <DialogTitle>Bekræft ClientFlow {standardIntent?.authority.target_version}-opdatering</DialogTitle>
         <DialogContent>
@@ -1158,54 +1192,19 @@ function UbuntuUpdateControl({ client, clientOnline, showSnackbar, onStarted, cl
 
   return (
     <Box sx={{ p: 1.15, borderRadius: 2, background: FIELD_BG, border: `1px solid ${BORDER}` }}>
-      <Stack
-        direction={{ xs: "column", sm: "row" }}
-        spacing={1}
-        sx={{
-          alignItems: { xs: "stretch", sm: "center" },
-          justifyContent: "space-between"
-        }}>
-        <Box sx={{
-          minWidth: 0
-        }}>
-          <Typography variant="subtitle2" sx={{ color: TEXT, fontWeight: 950 }}>
-            Ubuntu-opdatering
-          </Typography>
-          <Stack
-            direction="row"
-            spacing={1}
-            useFlexGap
-            sx={{
-              flexWrap: "wrap",
-              mt: 0.45
-            }}>
-            <Typography variant="caption" sx={{ color: MUTED }}>
-              Version: {ubuntuVersion}
-            </Typography>
-            <Typography variant="caption" sx={{ color: inventoryView.level === "warn" ? "#fbbf24" : inventoryView.level === "ok" ? "#22c55e" : MUTED, fontWeight: 850 }}>
-              {inventoryView.label}
-            </Typography>
-            {client?.ubuntu_update_inventory?.checked_at && <Typography variant="caption" sx={{ color: MUTED }}>
-              Kontrolleret: {formatUpdateDateTime(client.ubuntu_update_inventory.checked_at)}
-            </Typography>}
-            <Typography variant="caption" sx={{ color: statusColor, fontWeight: 850 }}>
-              {statusText}
-            </Typography>
-          </Stack>
-        </Box>
-        <Button
-          size="small"
-          variant="outlined"
-          color="warning"
-          startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />}
-          disabled={disabled}
-          type="button"
-          onClick={startUbuntuUpdate}
-          sx={{ borderRadius: 2, fontWeight: 850, whiteSpace: "nowrap" }}
-        >
+      <UpdateSummary
+        title="Ubuntu-opdatering"
+        installedLabel="Installeret Ubuntu"
+        installed={ubuntuVersion}
+        targetLabel="Tilgængelige pakker"
+        target={updateCount === null ? "Ukendt" : updateCount}
+        status={inProgress || phase === "error" || otherUpdateInProgress ? statusText : inventoryView.label}
+        statusColor={inProgress || phase === "error" || otherUpdateInProgress ? statusColor : inventoryView.level === "ok" || inventoryView.level === "warn" ? "#22c55e" : MUTED}
+        helper={client?.ubuntu_update_inventory?.checked_at ? "Kontrolleret: " + formatUpdateDateTime(client.ubuntu_update_inventory.checked_at) : null}
+        action={<Button fullWidth size="medium" variant="contained" color="primary" startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />} disabled={disabled} type="button" onClick={startUbuntuUpdate} sx={{ borderRadius: 2, fontWeight: 850 }}>
           {starting || inProgress ? "Opdaterer Ubuntu…" : "Installer Ubuntu-opdateringer"}
-        </Button>
-      </Stack>
+        </Button>}
+      />
       {showPanel && (
         <Box
           sx={{
@@ -1981,29 +1980,26 @@ function FirmwareUpdateControl({ client, clientOnline, showSnackbar, onStarted, 
 
   return (
     <Box sx={{ p: 1.15, borderRadius: 2, background: FIELD_BG, border: `1px solid ${BORDER}` }}>
-      <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ alignItems: { xs: "stretch", sm: "center" }, justifyContent: "space-between" }}>
-        <Box sx={{ minWidth: 0 }}>
-          <Typography variant="subtitle2" sx={{ color: TEXT, fontWeight: 950 }}>Firmware</Typography>
-          <Typography variant="caption" sx={{ color: statusColor, fontWeight: 850 }}>{statusText}</Typography>
-          <Typography variant="caption" sx={{ color: MUTED, display: "block", mt: 0.35 }}>{helper}</Typography>
-          {firmware?.checked_at && <Typography variant="caption" sx={{ color: MUTED, display: "block" }}>Senest kontrolleret: {formatUpdateDateTime(firmware.checked_at)}</Typography>}
-          {firmware?.stale === false && !firmware?.error && Array.isArray(firmware?.devices) && firmware.devices.slice(0,32).map((device, index) => <Typography key={device.device_id || index} variant="caption" sx={{ color: MUTED, display: "block" }}>{device.name}: {device.version || "ukendt"}{Array.isArray(device.available_versions) && device.available_versions.length ? ` → ${device.available_versions.join(", ")}` : ""}</Typography>)}
+      <UpdateSummary
+        title="Firmware-opdatering"
+        installedLabel="Registrerede enheder"
+        installed={firmware?.stale === false && !firmware?.error && Array.isArray(firmware?.devices) ? firmware.devices.length : "Ukendt"}
+        targetLabel="Tilgængelige opdateringer"
+        target={updateCount === null ? "Ukendt" : updateCount}
+        status={statusText}
+        statusColor={updateAvailable && !disabled ? "#22c55e" : statusColor}
+        helper={firmware?.checked_at ? "Kontrolleret: " + formatUpdateDateTime(firmware.checked_at) : null}
+        action={isSuperadmin && <Button fullWidth size="medium" variant="contained" color="primary" startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />} disabled={disabled} type="button" onClick={() => setConfirmation({clientId: client.id, checkedAt: firmware?.checked_at})} sx={{ borderRadius: 2, fontWeight: 850 }}>
+          {starting || inProgress ? "Opdaterer firmware…" : "Installer firmwareopdateringer"}
+        </Button>}
+      />
+      <Typography variant="caption" sx={{ color: MUTED, display: "block", mt: 0.75 }}>{helper}</Typography>
+      {firmware?.stale === false && !firmware?.error && Array.isArray(firmware?.devices) && firmware.devices.length > 0 && (
+        <Box component="details" sx={{ mt: 0.75 }}>
+          <Box component="summary" sx={{ cursor: "pointer", color: MUTED, fontSize: "0.8rem" }}>Enheder og firmwareversioner</Box>
+          {firmware.devices.slice(0,32).map((device, index) => <Typography key={device.device_id || index} variant="caption" sx={{ color: MUTED, display: "block" }}>{device.name}: {device.version || "ukendt"}{Array.isArray(device.available_versions) && device.available_versions.length ? ` → ${device.available_versions.join(", ")}` : ""}</Typography>)}
         </Box>
-        {isSuperadmin && (
-          <Button
-            size="small"
-            variant="outlined"
-            color="warning"
-            startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />}
-            disabled={disabled}
-            type="button"
-            onClick={() => setConfirmation({clientId: client.id, checkedAt: firmware?.checked_at})}
-            sx={{ borderRadius: 2, fontWeight: 850, whiteSpace: "nowrap" }}
-          >
-            {starting || inProgress ? "Opdaterer firmware…" : "Installer firmwareopdateringer"}
-          </Button>
-        )}
-      </Stack>
+      )}
       <Dialog open={Boolean(confirmation)} onClose={() => setConfirmation(null)} fullWidth maxWidth="sm">
         <DialogTitle>Bekræft firmwareopdatering</DialogTitle>
         <DialogContent>

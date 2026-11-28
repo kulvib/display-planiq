@@ -150,13 +150,22 @@ class ClientFlowDeploymentRead(BaseModel):
 class ClientFlowAdminDeploymentRead(ClientFlowDeploymentRead):
     # Do not change the stable updater wire contract.
     queue_status: Optional[str] = None
+    requires_reboot: Optional[bool] = None
 
 
 def _admin_deployment_read(session, row):
     from .. import clientflow_managed_rollout as managed
     result = ClientFlowAdminDeploymentRead.model_validate(row)
-    if row.completed_at is None and managed.is_managed(row):
-        result.queue_status = "admitted" if managed.has_slot(session, row) else "queued"
+    if managed.is_managed(row):
+        if row.completed_at is None:
+            result.queue_status = "admitted" if managed.has_slot(session, row) else "queued"
+        from ..clientflow_managed_release_registry import release_record
+        try:
+            record = release_record(managed.load_registry(), row.target_release_id)
+            if all(getattr(row, key, None) == value for key, value in record["snapshot"].items()):
+                result.requires_reboot = record["release"]["requires_reboot"] is True
+        except (ValueError, RuntimeError, OSError):
+            pass
     return result
 
 
