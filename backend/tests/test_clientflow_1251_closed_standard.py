@@ -144,13 +144,23 @@ def test_runtime_bridge_is_exact_and_does_not_open_fleet(closed, monkeypatch):
             check(latest=successor(state="recovery_failed"))
 
 
-def test_admin_status_and_operator_transition_are_closed(closed, monkeypatch):
+@pytest.mark.parametrize("enabled", [False, True])
+def test_admin_status_and_operator_transition_are_closed(closed, monkeypatch, enabled):
+    from dataclasses import replace
+    from service1 import clientflow_managed_rollout as managed
+
     catalog = standard.closed_standard_catalog()
+    policy = replace(managed.current_policy(), enabled=enabled)
+    monkeypatch.setattr(managed, "current_policy", lambda: policy)
+    monkeypatch.setattr(managed, "load_catalog", lambda: catalog)
     monkeypatch.setattr(administration, "_release_inventory", lambda _: {"available_clients": []})
     for bound in (False, True):
         data = control(bound=bound)
-        session = SimpleNamespace(get=lambda *_: SimpleNamespace(model_dump=lambda: data, revision=data["revision"]))
+        row = SimpleNamespace(**data, model_dump=lambda: data)
+        session = SimpleNamespace(get=lambda *_: row,
+            exec=lambda _: SimpleNamespace(one_or_none=lambda: row))
         result = administration._closed_1251_status(session, catalog)
+        assert result["managed_rollout"]["review_available"] is (bound and enabled)
         assert result["stable_release_id"] == pilot.SUCCESSOR_ID
         assert result["closed_standard_transition_pending"] is not bound
         assert result["revision"] == (3 if bound else 2)
