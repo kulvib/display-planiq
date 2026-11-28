@@ -4,7 +4,7 @@ export const ADMIN_GROUPS = Object.freeze([
   Object.freeze({ key: "organization", label: "Organisation og brugere", keys: Object.freeze(["organisation", "access"]) }),
   Object.freeze({ key: "clients", label: "Klientadministration", keys: Object.freeze(["installation", "clientflow-releases"]) }),
   Object.freeze({ key: "operations", label: "Driftsovervågning", keys: Object.freeze(["incidents", "livestream"]) }),
-  Object.freeze({ key: "system", label: "System og sikkerhed", keys: Object.freeze(["audit", "maintenance"]) }),
+  Object.freeze({ key: "system", label: "System og sikkerhed", keys: Object.freeze(["audit", "maintenance", "backup"]) }),
 ]);
 
 export function groupAdminSections(visibleSections) {

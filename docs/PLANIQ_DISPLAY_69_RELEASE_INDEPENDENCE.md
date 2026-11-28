@@ -409,3 +409,33 @@ the requested unencrypted ZIP must be kept in a private access-controlled
 folder. Restore testing remains isolated and explicitly separate from any
 production restore. No inactive mock backup button or fake success state.
 The browser download endpoint is not implemented by this navigation change.
+
+## Browser backup with private-repository compatibility
+
+Operator will make the repository private before production. Do not fetch
+public GitHub source URLs at runtime. A separate Docker build stage packages
+the source checkout, excluding .git and local secret inputs; runtime receives
+only the source ZIP and build metadata. Render's non-secret RENDER_GIT_COMMIT
+build argument binds it to the deployed checkout. The single-node CI verifies
+every embedded source byte and filename against git ls-files. No runtime
+GitHub credential or paid service. A local build without a commit keeps
+backup disabled. A private-repository transition also requires separate
+verification of Render GitHub authorization, enrollment/install URLs,
+release transport and CI permissions; this change does not certify those.
+
+Administration / System og sikkerhed / Backup og gendannelse offers a plain
+ZIP via a short-lived single-use POST capability, reauthenticated password,
+live superadmin session, canonical frontend Origin, denial of impersonation,
+and audit committed before download. No token in URLs. One process-local
+backup slot matches the single worker topology. The ZIP is prepared off the
+persistent mount, with capped pg_dump, explicit free-space budget, shared
+store flock, exact registry bytes and before/after control checks. Actual
+streamed source bytes are hashed and ZIP CRCs checked before native browser
+download; no large JS Blob. Server response completion is not local save or
+Dropbox proof. No environment secret export. No new cloud service, no live
+restore, no physical recovery proof and no rotation authority.
+The runtime source binding, browser transfer and temporary disk availability
+on real Render still need operator acceptance after CI. The backup may stop
+on active deployments or insufficient temporary space. Long request and
+browser download behavior require physical validation. Do not publish or
+merge until the code review and CI are complete.

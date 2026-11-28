@@ -18,6 +18,7 @@ import TroubleshootIcon from "@mui/icons-material/Troubleshoot";
 import AdminPanelSettingsIcon from "@mui/icons-material/AdminPanelSettings";
 import ConstructionIcon from "@mui/icons-material/Construction";
 import GridViewIcon from "@mui/icons-material/GridView";
+import BackupIcon from "@mui/icons-material/Backup";
 
 import OrganizationAdministration from "./OrganizationAdministration";
 import UserAdministration from "./UserAdministration";
@@ -37,6 +38,7 @@ import {
 
 const LivestreamOverview = React.lazy(() => import("./LivestreamOverview"));
 const OperationalIncidents = React.lazy(() => import("./OperationalIncidents"));
+const BackupAdministration = React.lazy(() => import("./BackupAdministration"));
 
 const DEFAULT_SECTION = "organisation";
 
@@ -88,6 +90,13 @@ const SECTIONS = [
     key: "maintenance",
     label: "Vedligeholdelse",
     icon: <ConstructionIcon fontSize="small" />,
+    superadminOnly: true,
+    viewerAllowed: false,
+  },
+  {
+    key: "backup",
+    label: "Backup og gendannelse",
+    icon: <BackupIcon fontSize="small" />,
     superadminOnly: true,
     viewerAllowed: false,
   },
@@ -374,6 +383,12 @@ export default function AdminPage() {
               Kun superadministratorer kan se alle klienters livestream.
             </Alert>
           ))}
+
+        {activeSection === "backup" && isSuperadmin && (
+          <React.Suspense fallback={<Typography>Indlæser backup …</Typography>}>
+            <BackupAdministration />
+          </React.Suspense>
+        )}
 
         {activeSection === "maintenance" &&
           (isSuperadmin ? (
