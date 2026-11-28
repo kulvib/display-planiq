@@ -126,6 +126,11 @@ def require_snapshot(policy, snapshot):
 
 def require_control(session, policy, *, lock=False):
     require(policy.enabled is True, "Managed udrulning afventer samlet sikkerhedsaccept")
+    return require_control_binding(session, policy, lock=lock)
+
+
+def require_control_binding(session, policy, *, lock=False):
+    """Read-only preflight can verify a closed policy without opening it."""
     query = select(ClientFlowReleaseControl).where(ClientFlowReleaseControl.id == 1)
     if lock:
         query = query.with_for_update()
@@ -266,7 +271,7 @@ def require_restored_source(session, deployment, policy):
     for event in (start, finish):
         require(event.payload.get("failed_release_id") == policy.target["target_release_id"]
                 and event.payload.get("restored_release_id") == policy.source["target_release_id"],
-                "Recovery matcher ikke autoriseret releasepar")
+                f"Recovery matcher ikke autoriseret forgænger {policy.source['target_release_id']}")
     require(start.credential_id == finish.credential_id, "Recovery-identitet er ændret")
 
 
@@ -350,25 +355,30 @@ def authorization_payload(policy):
             "target": dict(policy.target), "policy_revision": policy.revision}
 
 
-def authorize_creation(session, *, snapshot, client_id, requested_by_user_id, allow_downgrade, authority):
+def authorize_creation(session, *, snapshot, client_id, requested_by_user_id, allow_downgrade, authority,
+                       expected_source_version=None, expected_organization_id=None):
     policy = current_policy()
     managed = registered_managed_target(snapshot["target_release_id"], snapshot["target_version"],
                                         snapshot["target_release_sequence"])
     if not managed:
-        require(authority is None, "Managed autorisation matcher ikke releaseidentitet")
+        require(authority is None and expected_source_version is None and expected_organization_id is None,
+                "Managed autorisation matcher ikke releaseidentitet")
         return None
     require(authority == MANAGED_AUTHORITY and type(requested_by_user_id) is int
             and requested_by_user_id > 0 and allow_downgrade is False, "Særskilt managed bestilling kræves")
     require_snapshot(policy, snapshot)
     lock_system_client(session, client_id)
     require_control(session, policy, lock=True)
-    policy = policy_for_client(session, client_id, policy)
-    require_client(session, client_id, policy)
+    policy = policy_for_source(expected_source_version, policy)
+    client = require_client(session, client_id, policy)
+    require((expected_organization_id is None or (type(expected_organization_id) is int and expected_organization_id > 0))
+            and client.organization_id == expected_organization_id, "Bestillingens organisation er ændret")
     return authorization_payload(policy)
 
 
 def require_order_evidence(session, deployment, policy):
-    require(deployment.allow_downgrade is False and deployment.requested_by_user_id is not None,
+    require(deployment.allow_downgrade is False and type(deployment.requested_by_user_id) is int
+            and deployment.requested_by_user_id > 0,
             "Ugyldig managed bestilling")
     require_snapshot(policy, {key: getattr(deployment, key, None) for key in policy.target})
     events = session.exec(select(ClientFlowDeploymentEvent).where(
@@ -400,11 +410,11 @@ def require_observation(session, deployment, event_type, payload):
                 and type(payload.get("observed_release_sequence")) is int
                 and payload["observed_release_sequence"] == policy.target["target_release_sequence"]
                 and payload.get("observed_previous_release_id") == policy.source["target_release_id"],
-                "Success matcher ikke autoriseret releasepar")
+                f"Success matcher ikke autoriseret forgænger {policy.source['target_release_id']}")
     elif event_type in {"rollback_started", "rolled_back"}:
         require(payload.get("failed_release_id") == policy.target["target_release_id"]
                 and payload.get("restored_release_id") == policy.source["target_release_id"],
-                "Recovery matcher ikke autoriseret releasepar")
+                f"Recovery matcher ikke autoriseret forgænger {policy.source['target_release_id']}")
     elif event_type == "health_check_started":
         require(payload.get("release_id") == policy.target["target_release_id"],
                 "Health-check matcher ikke autoriseret release")
@@ -473,6 +483,7 @@ def admit_queued_deployment(session, deployment, credential_id):
         return True
     if has_slot(session, deployment):
         # Recovery/reporting must remain possible if new orders are suspended.
+        historical_order_policy(session, deployment)
         require_credential(session, deployment, credential_id)
         return deployment.completed_at is None
     # Cheap optimistic capacity check avoids locking the control row on every

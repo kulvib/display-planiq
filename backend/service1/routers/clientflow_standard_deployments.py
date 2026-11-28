@@ -605,10 +605,9 @@ def authorize_managed_deployments(
             reason = f"ClientFlow-opdatering {client_policy.source['target_version']} → {artifact['target_version']}"
             deployment = create_authorized_deployment(session, client_id=client.id,
                 requested_by_user_id=int(user.id), **artifact, allow_downgrade=False,
-                reason=reason, managed_authority=managed.MANAGED_AUTHORITY)
-            from ..clientflow_deployments import append_event
-            append_event(session, deployment_id=deployment.id, event_type=managed.SCOPE_EVENT,
-                         payload={"organization_id": client.organization_id})
+                reason=reason, managed_authority=managed.MANAGED_AUTHORITY,
+                managed_expected_source_version=client_policy.source["target_version"],
+                managed_expected_organization_id=client.organization_id)
             add_audit_log(session, action="clientflow_managed_deployment_authorized", request=request,
                 actor=user, target_organization_id=client.organization_id, entity_type="clientflow_deployment",
                 entity_id=client.id, entity_label=f"{client.name} → {artifact['target_version']}",

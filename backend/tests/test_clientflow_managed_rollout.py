@@ -183,3 +183,19 @@ def test_closed_promotion_contract_never_grants_new_installation_or_order():
         plan_closed_promotion(registry, control, {**acceptance, "actor_user_id":1}, now=now)
     with pytest.raises(GovernanceDenied):
         plan_closed_promotion(registry, control, {**acceptance, "bundle_sha256":"0"*64}, now=now)
+
+
+def test_creation_cannot_substitute_a_different_reviewed_source_or_scope(monkeypatch):
+    policy = replace(managed.current_policy(), enabled=True)
+    monkeypatch.setattr(managed, "current_policy", lambda: policy)
+    monkeypatch.setattr(managed, "lock_system_client", lambda *_: None)
+    monkeypatch.setattr(managed, "require_control", lambda *a, **k: None)
+    monkeypatch.setattr(managed, "require_client", lambda *a, **k: SimpleNamespace(organization_id=70))
+    args = dict(snapshot=policy.target, client_id=7, requested_by_user_id=1,
+        allow_downgrade=False, authority=managed.MANAGED_AUTHORITY)
+    for version, organization in ((None,70), ("1.4.0",70), ("1.4.1",80), ("1.4.1",True)):
+        with pytest.raises(managed.ManagedRolloutDenied):
+            managed.authorize_creation(None, **args, expected_source_version=version,
+                                       expected_organization_id=organization)
+    assert managed.authorize_creation(None, **args, expected_source_version="1.4.1",
+        expected_organization_id=70) == managed.authorization_payload(policy)

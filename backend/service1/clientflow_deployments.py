@@ -13,9 +13,6 @@ from .clientflow_release_security_policy import (
     require_centrally_eligible_release,
 )
 from .realtime_wakeup import queue_release_admin_wakeup
-from .clientflow_1252_transition import (
-    is_candidate_order, require_candidate_observation,
-)
 from .clientflow_update_models import (
     CLIENTFLOW_DEPLOYMENT_CANCELLABLE_STATES,
     CLIENTFLOW_DEPLOYMENT_TERMINAL_STATES,
@@ -172,6 +169,8 @@ def create_authorized_deployment(
     release_candidate_sha256: str | None = None,
     source_commit: str | None = None,
     managed_authority: str | None = None,
+    managed_expected_source_version: str | None = None,
+    managed_expected_organization_id: int | None = None,
 ) -> ClientFlowDeployment:
     # Keep historical paths unchanged; a managed target must have its
     # own reviewed authority and exact durable source/target binding.
@@ -183,7 +182,9 @@ def create_authorized_deployment(
             "bundle_size": bundle_size, "release_approval_reference": release_approval_reference,
             "release_candidate_sha256": release_candidate_sha256, "source_commit": source_commit,
         }, client_id=client_id, requested_by_user_id=requested_by_user_id,
-            allow_downgrade=allow_downgrade, authority=managed_authority)
+            allow_downgrade=allow_downgrade, authority=managed_authority,
+            expected_source_version=managed_expected_source_version,
+            expected_organization_id=managed_expected_organization_id)
     except (ValueError, RuntimeError) as exc:
         raise ClientFlowDeploymentConflict(str(exc)) from exc
     if active_deployment(session, client_id=client_id, for_update=True) is not None:
@@ -229,8 +230,11 @@ def create_authorized_deployment(
         },
     )
     if managed_evidence is not None:
+        from .clientflow_managed_rollout import SCOPE_EVENT
         append_event(session, deployment_id=deployment.id,
                      event_type="managed_forward_authorized", payload=managed_evidence)
+        append_event(session, deployment_id=deployment.id, event_type=SCOPE_EVENT,
+                     payload={"organization_id": managed_expected_organization_id})
     try:
         session.flush()
     except IntegrityError as exc:
@@ -277,7 +281,14 @@ def authorize_activation(
     updater must receive a successful transaction result before it mutates the
     active runtime.  Once ACTIVATING is committed, cancellation is forbidden.
     """
+    from .clientflow_managed_rollout import require_access, require_credential, is_managed
+    from .system_control import lock_system_client
+    observed = session.get(ClientFlowDeployment, deployment_id)
+    if observed is not None and is_managed(observed):
+        # Serialize client/organization changes with managed activation.
+        lock_system_client(session, observed.client_id)
     deployment = deployment_for_update(session, deployment_id)
+    session.refresh(deployment)
     existing = _idempotent_event(
         session,
         event_id=event_id,
@@ -288,7 +299,6 @@ def authorize_activation(
     if existing is not None:
         return deployment
     try:
-        from .clientflow_managed_rollout import require_access, require_credential, is_managed
         if is_managed(deployment):
             require_access(session, deployment)
             require_credential(session, deployment, credential_id)
@@ -354,18 +364,12 @@ def report_updater_event(
     deployment = deployment_for_update(session, deployment_id)
     data = dict(payload or {})
     from . import clientflow_managed_rollout as managed
-    candidate = is_candidate_order(deployment)
     managed_order = managed.is_managed(deployment)
-    if managed_order or candidate:
+    if managed_order:
         try:
-            # Preserve the closed 1252 observation-only contract for legacy
-            # synthetic rows. All real managed orders require durable evidence.
-            if managed_order and (deployment.requested_by_user_id is not None or not candidate):
-                managed.require_slot(session, deployment)
-                managed.require_credential(session, deployment, credential_id)
-                managed.require_observation(session, deployment, event_type, data)
-            else:
-                require_candidate_observation(deployment, event_type, data)
+            managed.require_slot(session, deployment)
+            managed.require_credential(session, deployment, credential_id)
+            managed.require_observation(session, deployment, event_type, data)
         except (ValueError, RuntimeError) as exc:
             raise ClientFlowDeploymentConflict(str(exc)) from exc
     existing = _idempotent_event(
@@ -376,8 +380,8 @@ def report_updater_event(
         event_type=event_type,
     )
     if existing is not None:
-        if (candidate or managed_order) and existing.payload != data:
-            raise ClientFlowDeploymentConflict("1252 event replay matcher ikke original payload")
+        if managed_order and existing.payload != data:
+            raise ClientFlowDeploymentConflict("Managed event replay matcher ikke original payload")
         return deployment, existing, True
 
     transitions: dict[str, dict[str, str]] = {
@@ -409,7 +413,7 @@ def report_updater_event(
             raise ClientFlowDeploymentConflict(
                 f"Event {event_type!r} er ikke gyldig fra state {deployment.state!r}"
             )
-        if (candidate or managed_order) and event_type == "rolled_back":
+        if managed_order and event_type == "rolled_back":
             # The authenticated terminal report must complete the original
             # rollback-start observation, not invent a different restored ID
             # or silently cross to a re-provisioned updater credential.
@@ -420,7 +424,7 @@ def report_updater_event(
             if (len(starts) != 1 or starts[0].credential_id != credential_id
                     or starts[0].payload.get("failed_release_id") != data["failed_release_id"]
                     or starts[0].payload.get("restored_release_id") != data["restored_release_id"]):
-                raise ClientFlowDeploymentConflict("1252 recovery mangler matchende rollback-start")
+                raise ClientFlowDeploymentConflict("Managed recovery mangler matchende rollback-start")
         if event_type == "succeeded":
             observed_release_id = str(data.get("observed_release_id") or "").strip()
             try:
