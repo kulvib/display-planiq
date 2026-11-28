@@ -43,7 +43,7 @@ import { useAuth } from "../../auth/AuthProvider";
 import { compactDarkChipSx } from "../../utils/chipStyles";
 import DateTimeEditDialog from "../calendarpage/DateTimeEditDialog";
 import { summarizeServiceLevels } from "../../utils/serviceHealthSummary.mjs";
-import { ubuntuInventoryView, firmwareInventoryView, diagnosticServiceLevel, defaultClientflowTarget, livestreamDiagnosticsView } from "../../utils/controlRoomPresentation.mjs";
+import { ubuntuInventoryView, ubuntuInstallAllowed, firmwareInventoryView, diagnosticServiceLevel, defaultClientflowTarget, livestreamDiagnosticsView } from "../../utils/controlRoomPresentation.mjs";
 import { calendarRebootView } from "./calendarRebootStatus.mjs";
 import ClientFlowHistoryOnDemand from "./ClientFlowHistoryOnDemand";
 
@@ -1140,7 +1140,7 @@ function UbuntuUpdateControl({ client, clientOnline, showSnackbar, onStarted, cl
   const startUbuntuUpdate = async (event) => {
     event?.preventDefault?.();
     event?.stopPropagation?.();
-    if (!client?.id || clientOnline !== true || starting || inProgress || otherUpdateInProgress) return;
+    if (disabled) return;
 
     const now = new Date().toISOString();
     setStarting(true);
@@ -1189,7 +1189,8 @@ function UbuntuUpdateControl({ client, clientOnline, showSnackbar, onStarted, cl
     }
   };
 
-  const disabled = !client?.id || clientOnline !== true || starting || inProgress || otherUpdateInProgress;
+  const disabled = !ubuntuInstallAllowed(client, { clientOnline,
+    busy: starting || inProgress || polling || otherUpdateInProgress });
 
   return (
     <Box sx={{ p: 1.15, borderRadius: 2, background: FIELD_BG, border: `1px solid ${BORDER}` }}>
@@ -1203,7 +1204,7 @@ function UbuntuUpdateControl({ client, clientOnline, showSnackbar, onStarted, cl
         statusColor={inProgress || phase === "error" || otherUpdateInProgress ? statusColor : inventoryView.level === "ok" || inventoryView.level === "warn" ? "#22c55e" : MUTED}
         helper={client?.ubuntu_update_inventory?.checked_at ? "Kontrolleret: " + formatUpdateDateTime(client.ubuntu_update_inventory.checked_at) : null}
         action={<Button fullWidth size="medium" variant="contained" color="primary" startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />} disabled={disabled} type="button" onClick={startUbuntuUpdate} sx={{ borderRadius: 2, fontWeight: 850 }}>
-          {starting || inProgress ? "Opdaterer Ubuntu…" : "Installer Ubuntu-opdateringer"}
+          {starting || inProgress ? "Opdaterer Ubuntu…" : polling ? "Afventer opdateringsstatus…" : updateCount === 0 ? "Ingen Ubuntu-opdateringer" : "Installer Ubuntu-opdateringer"}
         </Button>}
       />
       {showPanel && (

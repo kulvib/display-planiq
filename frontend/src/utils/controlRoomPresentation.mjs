@@ -45,6 +45,13 @@ export function ubuntuInventoryView(client) {
   return { count: current ? count : null, label, level: current ? count > 0 ? "warn" : "ok" : "neutral" };
 }
 
+// Install actions require a positive, current backend-validated APT count.
+export function ubuntuInstallAllowed(client, { clientOnline, busy = false } = {}) {
+  const count = ubuntuInventoryView(client).count;
+  return Boolean(client?.id) && clientOnline === true && !busy &&
+    Number.isSafeInteger(count) && count > 0;
+}
+
 export function diagnosticServiceLevel(value, { expectedActive = true, online = true } = {}) {
   if (!online) return "neutral";
   const state = String(value ?? "").trim().toLowerCase();
