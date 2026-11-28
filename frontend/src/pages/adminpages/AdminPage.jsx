@@ -27,6 +27,7 @@ import AuditLog from "./AuditLog";
 import MaintenanceAdministration from "./MaintenanceAdministration";
 import ClientFlowReleaseAdministration from "./ClientFlowReleaseAdministration";
 import { useAuth } from "../../auth/AuthProvider";
+import { groupAdminSections, sectionForGroup } from "./adminNavigation.mjs";
 import { compactDarkChipSx } from "../../utils/chipStyles";
 import {
   pageHeaderIconSx,
@@ -99,12 +100,19 @@ const panelSx = {
   boxShadow: "0 24px 80px rgba(0,0,0,0.22)",
 };
 
-function SectionButton({ section, active, onClick }) {
+const GROUP_ICONS = {
+  organization: <AccountTreeIcon fontSize="small" />,
+  clients: <RocketLaunchIcon fontSize="small" />,
+  operations: <TroubleshootIcon fontSize="small" />,
+  system: <SecurityIcon fontSize="small" />,
+};
+
+function SectionButton({ section, active, onClick, group = false }) {
   return (
     <Button
       onClick={onClick}
       startIcon={section.icon}
-      aria-current={active ? "page" : undefined}
+      aria-current={active ? (group ? "true" : "page") : undefined}
       sx={{
         minHeight: 44,
         justifyContent: "flex-start",
@@ -137,16 +145,17 @@ function SectionButton({ section, active, onClick }) {
 }
 
 export default function AdminPage() {
-  const { user, isSuperadmin, isViewer } = useAuth();
+  const { user, isAdmin, isSuperadmin, isViewer } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedSection = searchParams.get("section") || DEFAULT_SECTION;
 
   const visibleSections = useMemo(
     () =>
       SECTIONS.filter(
-        (section) => !section.superadminOnly || isSuperadmin || (isViewer && section.viewerAllowed !== false),
+        (section) => (section.key !== "access" || isAdmin || isSuperadmin) &&
+          (!section.superadminOnly || isSuperadmin || (isViewer && section.viewerAllowed !== false)),
       ),
-    [isSuperadmin, isViewer],
+    [isAdmin, isSuperadmin, isViewer],
   );
 
   const fallbackSection = visibleSections[0]?.key || DEFAULT_SECTION;
@@ -173,9 +182,8 @@ export default function AdminPage() {
     }
   }, [activeSection, requestedSection, searchParams, setSearchParams]);
 
-  const activeConfig =
-    visibleSections.find((section) => section.key === activeSection) ||
-    visibleSections[0];
+  const groups = useMemo(() => groupAdminSections(visibleSections), [visibleSections]);
+  const activeGroup = groups.find((group) => group.sections.some((section) => section.key === activeSection));
 
   return (
     <Box sx={{ ...pageShellSx, color: "#f8fafc" }}>
@@ -252,7 +260,7 @@ export default function AdminPage() {
 
             <Box
               component="nav"
-              aria-label="Administration"
+              aria-label="Administrationsområder"
               sx={{
                 display: "grid",
                 gridTemplateColumns: {
@@ -264,15 +272,45 @@ export default function AdminPage() {
                 gap: 1,
               }}
             >
-              {visibleSections.map((section) => (
+              {groups.map((group) => (
                 <SectionButton
-                  key={section.key}
-                  section={section}
-                  active={section.key === activeSection}
-                  onClick={() => setSection(section.key)}
+                  key={group.key}
+                  section={{ ...group, icon: GROUP_ICONS[group.key] }}
+                  group
+                  active={group.key === activeGroup?.key}
+                  onClick={() => {
+                    const next = sectionForGroup(group, activeSection);
+                    if (next && next !== activeSection) setSection(next);
+                  }}
                 />
               ))}
             </Box>
+
+            {activeGroup?.sections.length > 1 && (
+              <Box
+                component="nav"
+                aria-label={activeGroup.label}
+                sx={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: 1,
+                  pt: 1,
+                  borderTop: "1px solid rgba(148,163,184,0.12)",
+                  "& > button": { flex: { xs: "1 1 100%", sm: "0 1 auto" } },
+                }}
+              >
+                {activeGroup.sections.map((section) => (
+                  <SectionButton
+                    key={section.key}
+                    section={section}
+                    active={section.key === activeSection}
+                    onClick={() => {
+                      if (section.key !== activeSection) setSection(section.key);
+                    }}
+                  />
+                ))}
+              </Box>
+            )}
           </Stack>
         </Paper>
 

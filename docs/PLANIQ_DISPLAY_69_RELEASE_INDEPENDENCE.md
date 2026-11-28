@@ -373,3 +373,39 @@ not malicious substitution by someone with write access. Remote temporary
 capture remains for explicit operator cleanup. No off-site durability, real
 restore, atomic database/filesystem snapshot or rotation authority is claimed
 by creation. No live execution, deployment or new service is authorized.
+
+## Administration information architecture and browser backup boundary
+
+The operator wants a simple, ordinary ZIP downloaded from Administration
+and manually uploaded to a private Dropbox folder, with no paid integration.
+Organize existing admin leaf routes into four areas: Organisation og brugere
+(organisation, access); Klientadministration (installation, clientflow-releases,
+future lifecycle); Driftsovervågning (incidents, livestream); System og
+sikkerhed (audit, maintenance, future backup). Keep existing leaf query keys
+and deep links. Group membership is not permission; filter leaves first.
+Viewer cannot use UserAdministration and should not be shown its dead link.
+Do not expand backend privileges. Keep the ordinary client list and Control
+Room as daily operational tools. Lifecycle consolidation, replacing trash
+and deletion, remains Phase 71 and must use one backend service. A user-specific
+audit and update failure summary may share underlying data without collapsing
+their distinct contexts. Existing pages are not yet rewritten or merged.
+
+The future browser backup must be strictly superadmin-only, deny impersonation,
+require fresh security reauthentication and audit, and allow at most one
+bounded capture per service. The active Render service has a 2 GB persistent
+disk; do not stage a second full retained package inventory on it. Capture a
+logical dump in a private bounded temporary directory off the persistent
+mount; verify exact active source/catalog/registry and package descriptors
+under the shared store lock, and stream a verified ZIP without exposing a
+public URL or GitHub credential. A full tracked source archive must be tied to
+the deployed commit (the current Docker image copies backend/client/scripts,
+not the full repository); a reviewed build-time source artifact or another
+verified source delivery mechanism is needed before implementing browser
+download. Define cancellation, expiry, temp cleanup, no-store response,
+resource limits, one-time authorization, and successful/failed download
+audit without claiming the server knows whether Dropbox received the file.
+Server environment secrets are excluded. The database itself is confidential;
+the requested unencrypted ZIP must be kept in a private access-controlled
+folder. Restore testing remains isolated and explicitly separate from any
+production restore. No inactive mock backup button or fake success state.
+The browser download endpoint is not implemented by this navigation change.
