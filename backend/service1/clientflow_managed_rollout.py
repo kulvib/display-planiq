@@ -68,13 +68,11 @@ def current_policy() -> ReleasePolicy:
 def active_policies(primary=None):
     primary = primary or current_policy()
     registry = load_registry()
-    retained = set(registry["retained_release_ids"])
     result = [primary]
     for edge in registry["transitions"]:
         if (edge["target_release_id"] != primary.target["target_release_id"]
                 or edge["revision"] != primary.revision
-                or edge["source_release_id"] == primary.source["target_release_id"]
-                or edge["source_release_id"] not in retained):
+                or edge["source_release_id"] == primary.source["target_release_id"]):
             continue
         source, target = transition_record(registry, source=edge["source_release_id"],
             target=edge["target_release_id"], revision=edge["revision"])
@@ -150,12 +148,16 @@ def require_control_binding(session, policy, *, lock=False):
     else:
         require(require_closed_standard_control(catalog, control.model_dump()) == "bound",
                 "Eksakt standardbinding mangler")
+    require_transition_security(policy)
+    return control
+
+
+def require_transition_security(policy):
     for snapshot in (policy.source, policy.target):
         require_centrally_eligible_release(release_id=snapshot["target_release_id"],
                                           release_sequence=snapshot["target_release_sequence"])
     require(policy.target["target_release_sequence"] > policy.source["target_release_sequence"],
             "Kun fremadrettet opdatering")
-    return control
 
 
 def require_managed_interlocks():
@@ -491,6 +493,22 @@ def require_installed_evidence(session, client, snapshot):
     require_source_evidence(session, client, replace(policy, source=snapshot))
 
 
+def registered_runtime_record(client, version, *, expected=None):
+    """Runtime admission verifies immutable identity, not availability of a TAR."""
+    registry = load_registry()
+    rows = [row for row in registry["releases"]
+            if row["snapshot"]["target_version"] == version]
+    require(len(rows) == 1, "Entydig registreret runtime mangler")
+    record = rows[0]
+    snapshot = record["snapshot"]
+    require(expected is None or snapshot == expected, "Runtime matcher ikke registreret identitet")
+    require(client.ubuntu_version in record["release"]["ubuntu_compatibility"]["certified_versions"],
+            "Ikke certificeret platform")
+    require_centrally_eligible_release(release_id=snapshot["target_release_id"],
+        release_sequence=snapshot["target_release_sequence"])
+    return record
+
+
 def require_target_evidence(session, client, policy):
     from .native_rdp_admission import matches_completed_update
     latest = latest_order(session, client.id)
@@ -514,6 +532,7 @@ def require_success_evidence(session, latest, policy):
 
 def require_client(session, client_id, policy, *, lock=True):
     from .clientflow_deployments import active_deployment, unacknowledged_recovery_failure
+    require_transition_security(policy)
     client = session.get(Client, client_id)
     require(client is not None, "Klient findes ikke")
     session.refresh(client)
@@ -683,6 +702,7 @@ def admit_queued_deployment(session, deployment, credential_id):
         return False
     historical = historical_order_policy(session, deployment)
     policy = policy_for_source(historical.source["target_version"], policy)
+    require_transition_security(policy)
     require_order_evidence(session, deployment, policy)
     require_credential(session, deployment, credential_id)
     if has_slot(session, deployment):
@@ -710,6 +730,7 @@ def require_access(session, deployment):
     require_control(session, policy)
     historical = historical_order_policy(session, deployment)
     policy = policy_for_source(historical.source["target_version"], policy)
+    require_transition_security(policy)
     require_order_evidence(session, deployment, policy)
     require_slot(session, deployment)
     require_scope_binding(session, deployment)

@@ -238,3 +238,34 @@ def test_preacceptance_and_standard_admission_use_real_deployment_rows(monkeypat
         db.commit()
         assert admission.release_eligibility(db, client_id=3) == "cutover_closed"
     engine.dispose()
+
+
+def test_managed_runtime_does_not_read_installation_tar(monkeypatch):
+    from service1 import native_rdp_admission as admission
+    from service1 import clientflow_managed_rollout as managed
+    from service1.clientflow_release_security_policy import ClientFlowReleaseSecurityDenied
+
+    policy = managed.current_policy()
+    client = SimpleNamespace(id=37, ubuntu_version="26.04")
+    monkeypatch.setattr(admission, "_artifact_path", lambda *_: pytest.fail("runtime tried to read TAR"))
+    monkeypatch.setattr(managed, "require_control", lambda *a, **k: None)
+    proved = []
+    monkeypatch.setattr(managed, "require_source_evidence", lambda s, c, p: proved.append(p.source))
+    monkeypatch.setattr(managed, "require_target_evidence", lambda s, c, p: proved.append(p.target))
+    for snapshot in (policy.source, policy.target):
+        assert admission._managed_eligibility(None, client=client, policy=policy,
+            version=snapshot["target_version"]) == "eligible"
+    assert proved == [policy.source, policy.target]
+    assert admission._managed_eligibility(None, client=client, policy=policy,
+        version="9.9.9") == "canonical_runtime_unavailable"
+    with pytest.raises(managed.ManagedRolloutDenied):
+        managed.registered_runtime_record(client, policy.source["target_version"], expected=policy.target)
+    with pytest.raises(managed.ManagedRolloutDenied):
+        managed.registered_runtime_record(SimpleNamespace(ubuntu_version="20.04"), policy.source["target_version"])
+    def revoked(**kwargs):
+        raise ClientFlowReleaseSecurityDenied("revoked fixture")
+    monkeypatch.setattr(managed, "require_centrally_eligible_release", revoked)
+    with pytest.raises(ClientFlowReleaseSecurityDenied):
+        admission._managed_eligibility(None, client=client, policy=policy,
+            version=policy.source["target_version"])
+    assert proved == [policy.source, policy.target]

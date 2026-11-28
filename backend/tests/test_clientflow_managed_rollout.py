@@ -271,3 +271,32 @@ def test_apply_requires_live_git_catalog_and_exact_acceptance(monkeypatch):
     proposal["mode"] = "bound"
     assert managed.apply_closed_promotion(session, **args)["control_changed"] is False
     assert len(writes) == 2
+
+
+def test_active_secondary_source_need_not_be_retained(monkeypatch):
+    from copy import deepcopy
+    from service1.clientflow_managed_release_registry import validate_registry
+    registry = managed.load_registry()
+    old = registry["releases"][0]
+    primary = registry["active"]["target_release_id"]
+    future = deepcopy(registry["releases"][-1])
+    rid = "clientflow-1.4.3-seq-1253"
+    future["snapshot"].update(target_release_id=rid, target_version="1.4.3",
+        target_release_sequence=1253, bundle_sha256="a"*64)
+    future["release"].update(release_id=rid, revision=rid, version="1.4.3",
+        release_sequence=1253, min_current_version="1.4.0", max_current_version="1.4.2")
+    registry["releases"].append(future)
+    for source in (old["snapshot"]["target_release_id"], primary):
+        registry["transitions"].append(dict(source_release_id=source, target_release_id=rid, revision=4))
+    registry["active"] = dict(source_release_id=primary, target_release_id=rid, revision=4, enabled=True)
+    registry["retained_release_ids"] = ["clientflow-1.4.1-seq-1251", primary, rid]
+    validate_registry(registry)
+    monkeypatch.setattr(managed, "load_registry", lambda: registry)
+    policy = managed.policy_for_source("1.4.0")
+    assert policy.source == old["snapshot"]
+    assert managed.source_versions() == ["1.4.0", "1.4.2"]
+    assert managed.select_targets(managed.current_policy(), [target(80,"1.4.0")])[0].client_id == 80
+    checked = []
+    monkeypatch.setattr(managed, "require_centrally_eligible_release", lambda **kw: checked.append(kw))
+    managed.require_transition_security(policy)
+    assert [row["release_id"] for row in checked] == [old["snapshot"]["target_release_id"], rid]
