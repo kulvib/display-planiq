@@ -301,3 +301,30 @@ deletion. Neither the staging command nor CI opens deployment authority.
 This is not yet a full rotation executor; dependency locks spanning database
 and both stores, independent restore and protected historical archive removal
 remain open. No live execution is implied by these source changes.
+
+## Two-registry rotation and lock rehearsal
+
+An active exact-store runtime cannot safely rotate under its current registry.
+First close the managed rollout, promote the previous target with independent
+acceptance, and review the next append-only registry with the new stable as
+source and the next approved release as target. A one-out/one-in plan requires
+three exact current active packages, the verified incoming stage, independent
+archive observations for the union, the current stable control revision and
+all client routes. Preserve old and new archive bytes during the rotation and
+recovery window. Unclassified legacy archives are never deletion candidates.
+The pure reconciliation function recognizes parked/empty-slot/published/
+registry-switched states without granting execution. Unknown combinations
+stop for manual investigation. No real successor release is registered here.
+
+The new lock rehearsal uses the same store flock as the publisher and a
+short PostgreSQL SHARE ROW EXCLUSIVE NOWAIT transaction on named authority
+relations. It hashes the active store before taking the database locks; the
+transaction performs no DML and is rolled back. This is deliberately not a
+PostgreSQL READ ONLY transaction, since the lock mode needs write-capable
+transaction semantics. Real disposable PostgreSQL CI checks competing
+insert/update/delete and second-rotation lock contention. It cannot fence
+already-started read-only HTTP responses, processes ignoring the flock,
+remote GitHub mutation, or undiscovered authority tables. Exclusive runtime
+maintenance, independent restore, external inventory and freshly verified
+archive/registry transition remain required before any live rotation.
+No destructive executor or automatic archive removal is enabled.
