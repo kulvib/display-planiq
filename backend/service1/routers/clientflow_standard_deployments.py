@@ -626,6 +626,39 @@ def authorize_managed_deployments(
         raise HTTPException(status_code=409, detail="Managed bestilling kunne ikke verificeres") from exc
 
 
+@router.get("/managed/physical-acceptance/clients/{client_id}/preview")
+def preview_managed_physical_acceptance(client_id: int, request: Request, response: Response,
+    session: Session = Depends(get_session), user=Depends(get_current_superadmin_user)):
+    from .. import clientflow_managed_rollout as managed
+    from ..models import User
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        policy = managed.current_policy()
+        managed.require(policy.enabled is False, "Luk nye bestillinger før accept")
+        managed.require_control_binding(session, policy)
+        managed.require_physical_target(session, client_id, policy)
+        rows = session.exec(select(ClientFlowPhysicalAcceptance).where(
+            ClientFlowPhysicalAcceptance.release_id == policy.target["target_release_id"],
+            ClientFlowPhysicalAcceptance.bundle_sha256 == policy.target["bundle_sha256"]).limit(2)).all()
+        managed.require(len(rows) <= 1, "Tvetydig fysisk accept")
+        if rows:
+            return {"available": False, "acceptance_id": rows[0].id,
+                    "decision": rows[0].decision}
+        testers = session.exec(select(User.id, User.username).where(
+            User.role == "superadmin", User.is_active.is_(True), User.id != user.id)
+            .order_by(User.id).limit(101)).all()
+        managed.require(len(testers) <= 100, "For mange reviewbrugere")
+        return {"available": bool(testers), "client_id": client_id,
+            "target_release_id": policy.target["target_release_id"],
+            "target_version": policy.target["target_version"],
+            "bundle_sha256": policy.target["bundle_sha256"], "revision": policy.revision,
+            "testers": [{"id": uid, "name": name} for uid, name in testers],
+            "reason": None if testers else "En anden aktiv superadministrator kræves"}
+    except (ValueError, RuntimeError, OSError):
+        return {"available": False, "reason": "Fysisk accept er ikke tilgængelig"}
+
+
 class ManagedPhysicalAcceptanceRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     client_id: int = Field(strict=True, gt=0)

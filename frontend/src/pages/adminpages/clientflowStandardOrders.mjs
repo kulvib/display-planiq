@@ -47,7 +47,7 @@ export function validateStandardBaselineResponse(data) {
       !/^clientflow-\d+\.\d+\.\d+-seq-\d+$/.test(p.target_release_id || "") ||
       !/^\d+\.\d+\.\d+$/.test(p.target_version || "") ||
       ((!generic || p.review_available) && p.source_version !== data.stable_version) ||
-      (p.review_available && p.revision !== data.revision) ||
+      (p.review_available && (p.revision !== data.revision || data.closed_standard_transition_pending === true)) ||
       !Number.isSafeInteger(p.max_clients) || p.max_clients < 1 || p.max_clients > 1000 ||
       !Number.isSafeInteger(p.max_concurrent) || p.max_concurrent < 1 || p.max_concurrent > p.max_clients)) {
     throw new Error("Ugyldig managed releasepolitik");

@@ -28,7 +28,10 @@ from service1 import clientflow_release_pilot_stage_1246 as pilot_stage_1246
 from service1.client_domain_models import ClientDomainCredential, ClientDomainStatus, ClientCommand
 from service1.clientflow_update_models import ClientFlowDeployment, ClientFlowDeploymentEvent, ClientFlowUpdateCredential
 from service1.auth import get_current_superadmin_user
-from service1.models import User, Client, Organization, AuditLog
+from service1.models import User, Client, Organization, AuditLog, EnrollmentToken
+from service1.enrollment_models import ClientEnrollmentReceipt
+from service1.clientflow_update_models import ClientFlowUpdateProvisioningToken
+from service1.clientflow_rollback_models import ClientFlowRollbackPermit
 from service1.routers import clientflow_release_administration as route
 from service1.routers import clientflow_standard_deployments as standard_route
 from service1.clientflow_standard_release import BASELINE_ID, BASELINE_VERSION
@@ -154,6 +157,8 @@ def environment(monkeypatch):
         # production table. This isolated SQLite fixture must model it too.
         ClientFlowDeployment.__table__, ClientFlowUpdateCredential.__table__, ClientFlowDeploymentEvent.__table__,
         ClientDomainCredential.__table__, ClientDomainStatus.__table__, ClientCommand.__table__,
+        EnrollmentToken.__table__, ClientEnrollmentReceipt.__table__,
+        ClientFlowUpdateProvisioningToken.__table__, ClientFlowRollbackPermit.__table__,
     ])
     with Session(engine) as session:
         admin = User(id=1, username="admin-test", email="admin@example.com", hashed_password="stored", role="superadmin", is_active=True)
@@ -1073,10 +1078,18 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
             "recovery_reference":"ci-recovery-test-001","password":"correct-password"}
         session.add(User(id=2, username="test-independent", email="tester@example.invalid",
                          hashed_password="stored", role="superadmin", is_active=True))
-        _record_status_version(session, client_id=7, version=policy.target["target_version"])
+        status_row = session.get(ClientDomainStatus, "test-status-row-7")
+        status_row.agent_version = policy.target["target_version"]
+        status_row.reported_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        session.add(status_row)
         session.commit()
         assert http.post(accept_path,json=acceptance).status_code == 409  # policy still enabled
         monkeypatch.setattr(managed, "current_policy", lambda: policy)
+        preview_path = accept_path + "/clients/7/preview"
+        preview = http.get(preview_path).json()
+        assert preview["available"] is True and preview["testers"] == [{"id":2,"name":"test-independent"}]
+        assert preview["bundle_sha256"] == policy.target["bundle_sha256"]
+        assert http.get(accept_path + "/clients/8/preview").json()["available"] is False
         assert http.post(accept_path,json={**acceptance,"tested_by_user_id":1}).status_code == 409
         assert http.post(accept_path,json={**acceptance,"recovery_verified":False}).status_code == 409
         accepted = http.post(accept_path,json=acceptance)
@@ -1084,3 +1097,31 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
         assert accepted.json()["promotion_applied"] is False
         assert http.post(accept_path,json=acceptance).status_code == 409
         assert session.get(ClientFlowReleaseControl, 1).revision == policy.revision
+        assert http.get(preview_path).json()["acceptance_id"] == accepted.json()["acceptance_id"]
+        now = datetime.now(timezone.utc)
+        proposal = managed.review_promotion(session, now=now)
+        assert proposal["mode"] == "source" and proposal["database_dependencies_verified"] is True
+        args = dict(now=now, expected_acceptance_id=accepted.json()["acceptance_id"],
+                    expected_revision=policy.revision + 1)
+        with pytest.raises(managed.ManagedRolloutDenied):
+            managed.apply_closed_promotion(session, **args)
+        session.rollback()
+        monkeypatch.setattr(managed, "load_catalog", lambda: proposal["catalog"])
+        assert managed.review_promotion(session, now=now)["mode"] == "pending"
+        # A live provisioning grant must block promotion even with valid acceptance.
+        grant = EnrollmentToken(code_hash="synthetic", expires_at=now.replace(tzinfo=None)+timedelta(hours=1))
+        session.add(grant)
+        session.flush()
+        with pytest.raises(managed.ManagedRolloutDenied, match="Aktiv enrollment"):
+            managed.apply_closed_promotion(session, **args)
+        session.rollback()
+        result = managed.apply_closed_promotion(session, **args)
+        assert result["control_changed"] is True
+        session.commit()
+        control = session.get(ClientFlowReleaseControl, 1)
+        assert control.stable_release_id == policy.target["target_release_id"]
+        assert control.revision == policy.revision + 1
+        assert not any((control.cutover_enabled, control.fleet_open, control.fresh_install_open))
+        assert managed.apply_closed_promotion(session, **args)["control_changed"] is False
+        assert len(session.exec(select(AuditLog).where(
+            AuditLog.action == "clientflow_managed_closed_standard_promoted")).all()) == 1

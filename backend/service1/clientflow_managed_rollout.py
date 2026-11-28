@@ -165,6 +165,7 @@ def require_managed_interlocks():
             and not any(os.environ.get(flag) for flag in CONFLICTING_FLAGS),
             "Lukkede installation- og rollback-interlocks mangler")
 
+
 def require_managed_binding(catalog, control):
     require_managed_interlocks()
     snapshot = require_closed_managed_binding(load_registry(), catalog, control.model_dump())
