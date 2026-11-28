@@ -28,7 +28,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from display_62b_backup_evidence import capture, _hash_regular, _safe_dir, _write_manifest  # noqa: E402
 import display_recovery_68n as recovery  # noqa: E402
 from service1.clientflow_managed_release_registry import load_registry, release_record as release_record  # noqa: E402
-from service1.clientflow_backup_contract import BackupStop, require, profile, CONTROL_SQL  # noqa: E402
+from service1.clientflow_backup_contract import BackupStop as BackupStop, require, profile, CONTROL_SQL  # noqa: E402
 
 MOUNT = Path("/var/data/clientflow-release-artifacts")
 SOCKET = Path("/run/display-postgres")
