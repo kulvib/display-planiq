@@ -9,6 +9,7 @@ from __future__ import annotations
 import fcntl
 import os
 from pathlib import Path
+from copy import deepcopy
 import re
 import stat
 from tempfile import TemporaryDirectory
@@ -16,6 +17,9 @@ from tempfile import TemporaryDirectory
 from clientflow_release_format.crypto import sha256_fd
 from clientflow_release_format.constants import MAX_BUNDLE_BYTES
 from .clientflow_rotation_planning import reconcile_rotation
+from .clientflow_rotation_journal import (
+    completion_present, create_intent, finish_rehearsal, intent_document, present, reconcile_intent,
+)
 
 RID = re.compile(r"clientflow-\d+\.\d+\.\d+-seq-[1-9]\d*\Z")
 
@@ -81,9 +85,10 @@ class IsolatedRotation:
     Closing the context removes only its private temporary rehearsal tree.
     """
     def __init__(self, plan, snapshots, payloads):
-        self.plan = plan
-        self.snapshots = snapshots
-        self.payloads = payloads
+        self.plan = deepcopy(plan)
+        self.snapshots = deepcopy(snapshots)
+        self.payloads = dict(payloads)
+        self.intent = intent_document(self.plan, self.snapshots)
         self.temp = None
         self.root = None
         self.fds = {}
@@ -121,6 +126,33 @@ class IsolatedRotation:
             self.temp.cleanup()
             self.temp = None
 
+    def reopen_descriptors(self):
+        """Reopen only this context's owned directories, without reseeding.
+
+        The parent test harness retains ownership of the temporary tree;
+        a killed child cannot run its cleanup. No external path is accepted.
+        """
+        require(self.temp is not None and self.root == Path(self.temp.name),
+                "No owned rehearsal workspace")
+        original = {name: (os.fstat(fd).st_dev, os.fstat(fd).st_ino)
+                    for name, fd in self.fds.items()}
+        for fd in self.fds.values():
+            os.close(fd)
+        self.fds.clear()
+        try:
+            for name in ("active", "staged", "parked"):
+                fd = os.open(self.root / name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                self.fds[name] = fd
+                info = os.fstat(fd)
+                require(original.get(name) == (info.st_dev, info.st_ino)
+                        and info.st_uid == os.geteuid()
+                        and stat.S_IMODE(info.st_mode) == 0o700, "Rehearsal directory changed")
+        except BaseException:
+            for fd in self.fds.values():
+                os.close(fd)
+            self.fds.clear()
+            raise
+
     def _seed(self, area, rid):
         fd = self.fds[area]
         name = rid + ".tar"
@@ -151,6 +183,26 @@ class IsolatedRotation:
             staged=self._observe("staged"), parked=self._observe("parked"),
             registry_fingerprint=binding or self.plan["current_registry_fingerprint"])
 
+    def journal_observation(self, binding=None):
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            return reconcile_intent(fd, self.plan, self.snapshots,
+                active=self._observe("active"), staged=self._observe("staged"),
+                parked=self._observe("parked"),
+                registry_fingerprint=binding or self.plan["current_registry_fingerprint"])
+        finally:
+            os.close(fd)
+
+    def _ensure_intent(self):
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            require(not completion_present(fd, self.plan), "Rotation already finalized; no further mutation")
+            require(present(fd) or self.observe()["state"] == "ready",
+                    "Missing journal for noninitial rotation state")
+            create_intent(fd, self.intent)
+        finally:
+            os.close(fd)
+
     def _locked(self, operation):
         # Open a distinct description so even another caller in this process
         # must acquire the same directory flock. No waiting on a busy store.
@@ -169,7 +221,8 @@ class IsolatedRotation:
             outgoing, incoming = self.plan["outgoing"], self.plan["incoming"]
             active, staged, parked = (self.fds[k] for k in ("active", "staged", "parked"))
             old, new = outgoing + ".tar", incoming + ".tar"
-            state = self.observe()["state"]
+            self._ensure_intent()
+            state = self.journal_observation()["state"]
             if state == "ready":
                 _link(active, old, parked, old, self.snapshots[outgoing])
                 checkpoint("outgoing_parked")
@@ -183,7 +236,7 @@ class IsolatedRotation:
                 checkpoint("published_pending_registry")
                 state = self.observe()["state"]
             require(state == "published_pending_registry", "Unrecognized rotation state")
-            return self.observe()
+            return self.journal_observation()
         return self._locked(run)
 
     def restore_before(self, *, checkpoint=lambda state: None):
@@ -196,7 +249,8 @@ class IsolatedRotation:
             outgoing, incoming = self.plan["outgoing"], self.plan["incoming"]
             active, staged, parked = (self.fds[k] for k in ("active", "staged", "parked"))
             old, new = outgoing + ".tar", incoming + ".tar"
-            state = self.observe()["state"]
+            self._ensure_intent()
+            state = self.journal_observation()["state"]
             if state == "published_pending_registry":
                 _remove_active_link(active, new, staged, new, self.snapshots[incoming])
                 checkpoint("active_slot_empty")
@@ -212,4 +266,17 @@ class IsolatedRotation:
                     "outgoing_parked": bool(self._observe("parked")),
                     "incoming_staged": bool(self._observe("staged")),
                     "production_authorized": False}
+        return self._locked(run)
+
+    def finalize(self, *, binding, control, disposition, checkpoint=lambda state: None):
+        """Close the isolated rehearsal only, after exact terminal re-observation."""
+        def run():
+            fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                return finish_rehearsal(fd, self.plan, self.snapshots,
+                    active=self._observe("active"), staged=self._observe("staged"),
+                    parked=self._observe("parked"), registry_fingerprint=binding,
+                    control=control, disposition=disposition, checkpoint=checkpoint)
+            finally:
+                os.close(fd)
         return self._locked(run)

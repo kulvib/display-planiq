@@ -27,6 +27,7 @@ from scripts.publish_clientflow_release import (  # noqa: E402
     _open_secure_directory, _open_published_file,
 )
 from scripts.verify_clientflow_managed_archive import verify_download  # noqa: E402
+from scripts.clientflow_rotation_runtime_fence import require_no_pending_rotation  # noqa: E402
 from service1.clientflow_managed_release_registry import load_registry, release_record  # noqa: E402
 from service1.clientflow_release_artifacts import _artifact_root  # noqa: E402
 from service1.clientflow_release_security_policy import require_centrally_eligible_release  # noqa: E402
@@ -193,6 +194,7 @@ def execute(root, registry, *, release_id, source=None, publish=False):
     stage_fd = None
     try:
         fcntl.flock(root_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require_no_pending_rotation(root)
         current = inventory(root, root_fd, registry)
         desired = set(registry["retained_release_ids"])
         require(len(current) <= CAPACITY, "Unexpected active store capacity")

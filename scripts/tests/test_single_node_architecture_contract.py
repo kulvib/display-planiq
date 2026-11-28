@@ -74,3 +74,15 @@ def test_original_neon_render_blueprint_and_ci_tests_are_not_weakened():
     assert 'runtime: python' in original
     assert 'preDeployCommand: "python scripts/run_migrations.py"' in original
     assert "- key: DATABASE_URL\n        sync: false" in original
+
+def test_runtime_fence_precedes_postgres_initialization_and_migrations():
+    lock = START.index('flock --exclusive --nonblock 9')
+    journal = START.index('DISPLAY_RUNTIME_FENCE=PENDING_ROTATION')
+    assert START.index('exec 9<"$MOUNT"') < lock < journal
+    assert journal < START.index('install -d -m 0755 "$MOUNT/postgres"')
+    assert journal < START.index('gosu postgres pg_ctl -D "$PGDATA" -w')
+    assert '[[ -e "$ROTATION_JOURNAL" || -L "$ROTATION_JOURNAL" ]]' in START
+    assert 'util-linux' in DOCKERFILE
+    assert 'DISPLAY_RUNTIME_FENCE=BUSY' in WORKFLOW
+    assert 'DISPLAY_RUNTIME_FENCE_CI_PASS' in WORKFLOW
+    assert 'Unexpected startup with dangling rotation journal' in WORKFLOW

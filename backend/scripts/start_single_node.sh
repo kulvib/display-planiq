@@ -31,10 +31,29 @@ if [[ "$(id -u)" != 0 ]]; then
   echo 'single-node startup requires root to initialize volume ownership' >&2
   exit 1
 fi
-if [[ ! -d "$MOUNT" ]]; then
-  echo "Persistent Render mount missing: $MOUNT" >&2
+if [[ ! -d "$MOUNT" || -L "$MOUNT" ]]; then
+  echo "Persistent Render mount missing or unsafe: $MOUNT" >&2
   exit 1
 fi
+
+# Distinct from the short-lived artifact-store flock. The mount directory
+# inode is the single-node runtime/maintenance lock, held by this entrypoint
+# until the API and PostgreSQL have shut down. Never unlink a lock file or
+# replace the mount to bypass a busy runtime. Legacy publication tools do
+# not acquire this fence and are not authorized rotation executors.
+exec 9<"$MOUNT"
+if ! flock --exclusive --nonblock 9; then
+  echo 'DISPLAY_RUNTIME_FENCE=BUSY' >&2
+  exit 1
+fi
+# Presence alone is a stop, even if the journal is malformed or a dangling
+# symlink. No automatic cleanup, rollback, migration or registry cutover.
+ROTATION_JOURNAL="$MOUNT/.clientflow-rotation-pending.json"
+if [[ -e "$ROTATION_JOURNAL" || -L "$ROTATION_JOURNAL" ]]; then
+  echo 'DISPLAY_RUNTIME_FENCE=PENDING_ROTATION' >&2
+  exit 1
+fi
+echo 'DISPLAY_RUNTIME_FENCE=HELD'
 
 install -d -m 0755 "$MOUNT/postgres"
 install -d -m 0700 -o postgres -g postgres "$PGDATA"

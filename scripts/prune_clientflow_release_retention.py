@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT / "client" / "release" / "lib"))
 
 from clientflow_release.crypto import sha256_fd  # noqa: E402
+from scripts.clientflow_rotation_runtime_fence import require_no_pending_rotation  # noqa: E402
 from scripts.audit_clientflow_release_retention import (  # noqa: E402
     KEEP_LATEST_APPROVED,
     StoreAuditError,
@@ -161,6 +162,7 @@ def prune_one_oldest(
     fd = _open_secure_directory(directory)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
+        require_no_pending_rotation(directory)
         st = os.fstat(fd)
         current = directory.stat(follow_symlinks=False)
         if not stat.S_ISDIR(current.st_mode) or (st.st_dev, st.st_ino) != (current.st_dev, current.st_ino):

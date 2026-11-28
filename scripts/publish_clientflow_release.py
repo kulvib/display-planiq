@@ -21,6 +21,7 @@ sys.path.insert(0, str(REPO / "client" / "release" / "lib"))
 from clientflow_release.bundle import open_verified_bundle  # noqa: E402
 from clientflow_release.constants import INSTALL_MODE_UPDATE, MAX_BUNDLE_BYTES  # noqa: E402
 from clientflow_release.crypto import sha256_fd  # noqa: E402
+from scripts.clientflow_rotation_runtime_fence import require_no_pending_rotation  # noqa: E402
 from scripts.audit_clientflow_release_retention import (  # noqa: E402
     RESERVED_FREE_BYTES,
     StoreAuditError,
@@ -196,6 +197,7 @@ def publish(
             # Without the lock, two different approved releases could both pass
             # a four-bundle preflight and leave five published bundles.
             fcntl.flock(directory_fd, fcntl.LOCK_EX)
+            require_no_pending_rotation(artifact_dir)
             destination_name = f"{manifest['release_id']}.tar"
             try:
                 existing_size, existing_digest = _existing_artifact_identity(directory_fd, destination_name)

@@ -518,3 +518,116 @@ exercise the native submission contract and cancellation with fixtures.
 1252 remains installed on the test client; no physical failure recovery
 has been attested. No registry, release-control, store or client mutation
 is included in this UI change.
+
+## 69D: reusable successor and post-rotation retention contracts
+
+69C operator acceptance 6/6 PASS; main 40d6a18441790a06f1ca2fd62221e99dc3c00e70
+live on both Render services. No further backup UI change.
+
+Generate a closed successor proposal only after the previous target is
+actually promoted and the exact stable catalogue/control is observed.
+Preserve all historical registrations and edges; accept only explicitly
+certified sources, never infer compatibility from a version range. Require
+the independently observed candidate snapshot and safe latest-three policy.
+The output is a proposal, not a production registry write. No actual 1253
+registration or archive evidence is fabricated by the synthetic tests.
+
+Separate post-rotation GitHub asset retention review from Render rotation.
+Keep required compatibility paths, registered recovery holds and all
+unclassified tags. Only verified registered assets outside the final
+protection set may be reviewed, never delete tags, and never authorize
+deletion from this report. A future executor must bind fresh asset IDs
+and digests, independently verify all execution gates and revalidate
+dependencies before action.
+
+Extend the isolated filesystem regression from raised exceptions to
+actual child-process SIGKILL after each fsynced durable step. Reopen
+descriptors in the parent-owned fixture and verify forward resumption
+or restoration. This proves process interruption behavior on the CI
+filesystem, not power-loss durability, real Render rotation or physical
+client recovery.
+
+Production integration remains gated by actual physical failure recovery,
+independent superadmin acceptance, closed promotion, exclusive startup/
+maintenance fencing, real successor approval and live archive verification.
+Do not rotate or delete 1250/1251/1252 now.
+
+### 69D runtime exclusion and interrupted-rotation startup fence
+
+Single-node entrypoint now takes an exclusive flock on the persistent
+mount directory inode before initializing PostgreSQL, running migrations
+or starting the API. The shell retains its descriptor until shutdown.
+A cooperating offline maintenance operation takes the identical mount
+lock (separate from the store publication lock). A persistent pending
+rotation journal entry stops startup before any DB mutation, including
+a malformed file or dangling symlink. No implicit journal deletion,
+rollback, registry transition or startup override.
+
+CI exercises two real containers sharing one disposable mount, a normal
+shutdown releasing the lock, startup blocked by a fixture journal and
+dangling symlink, then normal restart and durable data verification.
+The helper only supplies a lease and presence check; no production
+journal writer or rotation executor. Old/non-cooperating deployments
+and legacy direct publishers are not fenced by this helper. The live
+Render backend has not been redeployed with this contract. A production
+executor still needs a supported offline maintenance/recovery path,
+fresh archive and dependency proof, journal reconciliation and reviewed
+registry cutover. Never create a live journal with this PR alone.
+
+### 69D durable intent and cooperating store-writer fence
+
+The isolated rotation now durably publishes an immutable exact intent
+before the first filesystem transition. A canonical journal binds the
+reviewed plan fingerprint, old/new registry fingerprints, stable control
+revision and all four immutable artifact snapshots (including common
+retained releases). No-replace publication fsyncs file and directory.
+On resumption a missing intent in a noninitial state, a substituted or
+malformed journal, unknown bytes or registry mismatch stops. The actual
+verified filesystem and registry binding determine reconciliation, not
+a mutable progress label. An observed final state still cannot clear
+startup or authorize deletion. Real SIGKILL tests now reopen and recheck
+the durable intent; tamper tests preserve active files.
+
+Current legacy publisher/pruner and managed additive publisher now
+check for the pending mount journal under their existing store flock.
+A future executor must hold mount lease then store flock before journal
+publication. Old/noncooperating binaries and direct shell writes are not
+covered. No production journal writer CLI, clearance executor, actual
+registry cutover or archive deletion is enabled. A supported Render
+offline execution environment and independent execution evidence still
+need verification; do not write a pending journal on live Render.
+
+### 69D terminal completion and selected Render integration topology
+
+The rotation plan itself now binds all four exact snapshots. A common
+retained artifact cannot be substituted in the journal. Terminal
+completion requires exact verified inventory, the appropriate old/new
+registry fingerprint, unchanged stable release and bundle digest,
+expected control revision and all three control gates closed. Persist a
+no-replace completion receipt and fsync its directory before unlinking
+the pending intent. Verify idempotent recovery from a real process kill
+on either side of journal removal, for both forward and restored state.
+No staged or parked recovery bytes are removed at completion. A completed
+fixture cannot be advanced/restored again. This code only closes the
+isolated rehearsal, not a live Render journal.
+
+Render's persistent-disk documentation (https://render.com/docs/disks)
+explicitly excludes build, pre-deploy and one-off job disk access; only
+the single running instance has the disk. Its disk-backed deploy stops
+the old instance before starting the new one. Use the existing service's
+startup path as the intended future maintenance window, before opening
+HTTP/WS or admitting orders, rather than buying a separate worker or
+assuming shell access to a stopped instance. A planned redeploy has
+downtime. No production startup override has been added in this PR.
+
+Next production integration must use a reviewed source-bound transition
+with actual approved successor bytes, old/new immutable registry binding,
+closed promotion, current database dependency locks and fresh independent
+archive/restore/recovery/inventory evidence. The startup supervisor must
+retain the mount lease, acquire the store lease, verify the existing
+database without silently initializing/migrating it during a pending
+rotation, reconcile durable state, record completion, then admit traffic.
+An older image must not serve a new inventory; a failed deployment or
+rollback must be included in the live test plan. Any recovery hold may
+be removed only after separate verified retention review. No production
+journal creation, automatic deletion or live rotation is authorized yet.
