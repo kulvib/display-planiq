@@ -6,6 +6,7 @@ import pytest
 
 from scripts.clientflow_rotation_runtime_fence import (
     JOURNAL_NAME, RuntimeFenceDenied, journal_present, offline_runtime_lease,
+    require_no_pending_rotation,
 )
 
 
@@ -52,3 +53,13 @@ def test_no_relative_or_symlink_mount(tmp_path):
     with pytest.raises(OSError):
         with offline_runtime_lease(link):
             pytest.fail("Symlink mount")
+
+def test_cooperating_store_writers_stop_on_pending_mount_journal(tmp_path):
+    store = tmp_path / "store"
+    store.mkdir()
+    require_no_pending_rotation(store)
+    marker = tmp_path / JOURNAL_NAME
+    marker.symlink_to(tmp_path / "not-present")
+    with pytest.raises(RuntimeFenceDenied, match="Pending rotation"):
+        require_no_pending_rotation(store)
+    assert marker.is_symlink()

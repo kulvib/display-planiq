@@ -7,6 +7,7 @@ import os
 import pytest
 
 from service1.clientflow_rotation_filesystem import IsolatedRotation, RotationStop
+from service1.clientflow_rotation_journal import JOURNAL_NAME, JournalDenied
 from service1.clientflow_rotation_planning import plan_rotation
 from service1.clientflow_managed_release_registry import load_registry
 
@@ -109,7 +110,8 @@ def test_existing_identical_bytes_different_inode_do_not_allow_unlink():
         outgoing = plan["outgoing"]
         (store.root / "parked" / (outgoing + ".tar")).write_bytes(payloads[outgoing])
         assert store.observe()["state"] == "outgoing_parked"
-        with pytest.raises(RotationStop, match="No identical durable recovery link"):
+        # A noninitial state with no durable intent is not recoverable by guess.
+        with pytest.raises(RotationStop, match="Missing journal"):
             store.advance()
         assert set(store._observe("active")) == set(plan["before"])
 
@@ -151,7 +153,9 @@ def test_sigkill_after_durable_step_then_reopen(cut, resume):
         _, status = os.waitpid(pid, 0)
         assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
         store.reopen_descriptors()
-        assert store.observe()["state"] == cut
+        assert store.journal_observation()["state"] == cut
+        assert (store.root / JOURNAL_NAME).is_file()
+        assert not store.journal_observation()["startup_clearance_authorized"]
         if resume:
             assert store.advance()["state"] == "published_pending_registry"
             assert set(store._observe("active")) == set(plan["after"])
@@ -160,3 +164,32 @@ def test_sigkill_after_durable_step_then_reopen(cut, resume):
             assert set(store._observe("active")) == set(plan["before"])
         assert store._observe("parked")[plan["outgoing"]] == snapshots[plan["outgoing"]]
         assert store._observe("staged")[plan["incoming"]] == snapshots[plan["incoming"]]
+
+def test_journal_tamper_stops_resume_and_preserves_every_active_name():
+    plan, snapshots, payloads = fixture()
+    with IsolatedRotation(plan, snapshots, payloads) as store:
+        def interrupt(state):
+            if state == "outgoing_parked":
+                raise Interrupted(state)
+        with pytest.raises(Interrupted):
+            store.advance(checkpoint=interrupt)
+        assert store.journal_observation()["state"] == "outgoing_parked"
+        marker = store.root / JOURNAL_NAME
+        marker.write_bytes(b'{"tampered":true}')
+        with pytest.raises(JournalDenied, match="differs"):
+            store.advance()
+        with pytest.raises(JournalDenied, match="differs"):
+            store.restore_before()
+        assert set(store._observe("active")) == set(plan["before"])
+
+
+def test_verified_final_inventory_is_not_startup_clearance():
+    plan, snapshots, payloads = fixture()
+    with IsolatedRotation(plan, snapshots, payloads) as store:
+        store.advance()
+        result = store.journal_observation(plan["proposed_registry_fingerprint"])
+        assert result["state"] == "registry_switched"
+        assert result["intent_verified"] and result["journal_preserved"]
+        assert not result["startup_clearance_authorized"]
+        assert not result["deletion_authorized"]
+        assert (store.root / JOURNAL_NAME).exists()

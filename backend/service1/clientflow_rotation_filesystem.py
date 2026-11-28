@@ -16,6 +16,9 @@ from tempfile import TemporaryDirectory
 from clientflow_release_format.crypto import sha256_fd
 from clientflow_release_format.constants import MAX_BUNDLE_BYTES
 from .clientflow_rotation_planning import reconcile_rotation
+from .clientflow_rotation_journal import (
+    create_intent, intent_document, present, reconcile_intent,
+)
 
 RID = re.compile(r"clientflow-\d+\.\d+\.\d+-seq-[1-9]\d*\Z")
 
@@ -84,6 +87,7 @@ class IsolatedRotation:
         self.plan = plan
         self.snapshots = snapshots
         self.payloads = payloads
+        self.intent = intent_document(plan, snapshots)
         self.temp = None
         self.root = None
         self.fds = {}
@@ -178,6 +182,25 @@ class IsolatedRotation:
             staged=self._observe("staged"), parked=self._observe("parked"),
             registry_fingerprint=binding or self.plan["current_registry_fingerprint"])
 
+    def journal_observation(self, binding=None):
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            return reconcile_intent(fd, self.plan, self.snapshots,
+                active=self._observe("active"), staged=self._observe("staged"),
+                parked=self._observe("parked"),
+                registry_fingerprint=binding or self.plan["current_registry_fingerprint"])
+        finally:
+            os.close(fd)
+
+    def _ensure_intent(self):
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            require(present(fd) or self.observe()["state"] == "ready",
+                    "Missing journal for noninitial rotation state")
+            create_intent(fd, self.intent)
+        finally:
+            os.close(fd)
+
     def _locked(self, operation):
         # Open a distinct description so even another caller in this process
         # must acquire the same directory flock. No waiting on a busy store.
@@ -196,7 +219,8 @@ class IsolatedRotation:
             outgoing, incoming = self.plan["outgoing"], self.plan["incoming"]
             active, staged, parked = (self.fds[k] for k in ("active", "staged", "parked"))
             old, new = outgoing + ".tar", incoming + ".tar"
-            state = self.observe()["state"]
+            self._ensure_intent()
+            state = self.journal_observation()["state"]
             if state == "ready":
                 _link(active, old, parked, old, self.snapshots[outgoing])
                 checkpoint("outgoing_parked")
@@ -210,7 +234,7 @@ class IsolatedRotation:
                 checkpoint("published_pending_registry")
                 state = self.observe()["state"]
             require(state == "published_pending_registry", "Unrecognized rotation state")
-            return self.observe()
+            return self.journal_observation()
         return self._locked(run)
 
     def restore_before(self, *, checkpoint=lambda state: None):
@@ -223,7 +247,8 @@ class IsolatedRotation:
             outgoing, incoming = self.plan["outgoing"], self.plan["incoming"]
             active, staged, parked = (self.fds[k] for k in ("active", "staged", "parked"))
             old, new = outgoing + ".tar", incoming + ".tar"
-            state = self.observe()["state"]
+            self._ensure_intent()
+            state = self.journal_observation()["state"]
             if state == "published_pending_registry":
                 _remove_active_link(active, new, staged, new, self.snapshots[incoming])
                 checkpoint("active_slot_empty")

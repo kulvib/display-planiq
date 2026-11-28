@@ -573,3 +573,26 @@ Render backend has not been redeployed with this contract. A production
 executor still needs a supported offline maintenance/recovery path,
 fresh archive and dependency proof, journal reconciliation and reviewed
 registry cutover. Never create a live journal with this PR alone.
+
+### 69D durable intent and cooperating store-writer fence
+
+The isolated rotation now durably publishes an immutable exact intent
+before the first filesystem transition. A canonical journal binds the
+reviewed plan fingerprint, old/new registry fingerprints, stable control
+revision and all four immutable artifact snapshots (including common
+retained releases). No-replace publication fsyncs file and directory.
+On resumption a missing intent in a noninitial state, a substituted or
+malformed journal, unknown bytes or registry mismatch stops. The actual
+verified filesystem and registry binding determine reconciliation, not
+a mutable progress label. An observed final state still cannot clear
+startup or authorize deletion. Real SIGKILL tests now reopen and recheck
+the durable intent; tamper tests preserve active files.
+
+Current legacy publisher/pruner and managed additive publisher now
+check for the pending mount journal under their existing store flock.
+A future executor must hold mount lease then store flock before journal
+publication. Old/noncooperating binaries and direct shell writes are not
+covered. No production journal writer CLI, clearance executor, actual
+registry cutover or archive deletion is enabled. A supported Render
+offline execution environment and independent execution evidence still
+need verification; do not write a pending journal on live Render.

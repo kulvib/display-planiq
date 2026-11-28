@@ -52,3 +52,18 @@ def journal_present(mount_fd):
     except FileNotFoundError:
         return False
     return True
+
+def require_no_pending_rotation(store: Path):
+    """Legacy store writers call this while holding the store directory flock.
+
+    Future rotation must obtain mount lease then store flock before creating
+    the journal. This is a cooperating-writer fence, not a way to stop old
+    deployed binaries or tools that bypass the locks.
+    """
+    parent = store.parent
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if journal_present(fd):
+            raise RuntimeFenceDenied("Pending rotation journal; legacy publication/cleanup denied")
+    finally:
+        os.close(fd)
