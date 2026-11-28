@@ -1395,7 +1395,7 @@ function isCanonicalKioskUrl(value) {
 
 
 function normalizeLocalManagementStatus(value) {
-  return String(value || "ready").trim().toLowerCase();
+  return String(value ?? "unknown").trim().toLowerCase();
 }
 
 function getLocalManagementMeta(status) {
@@ -1404,20 +1404,22 @@ function getLocalManagementMeta(status) {
   if (st === "running") return { label: "Udføres", color: "info" };
   if (st === "success") return { label: "Gennemført", color: "success" };
   if (st === "error") return { label: "Fejl", color: "error" };
-  return { label: "Klar", color: "default" };
+  if (st === "ready") return { label: "Ingen aktiv handling", color: "default" };
+  return { label: "Ikke verificeret", color: "default" };
 }
 
-function pickLocalManagementFields(source = {}) {
+function pickLocalManagementFields(source = {}, commandResponse = false) {
+  const field = (name) => source?.[commandResponse ? name : "local_management_" + name] ?? null;
   return {
-    action: source?.local_management_action ?? source?.action ?? null,
-    request_id: source?.local_management_request_id ?? source?.request_id ?? null,
-    desired_hostname: source?.local_management_desired_hostname ?? source?.desired_hostname ?? null,
-    status: source?.local_management_status ?? source?.status ?? "ready",
-    message: source?.local_management_message ?? source?.message ?? null,
-    requested_at: source?.local_management_requested_at ?? source?.requested_at ?? null,
-    started_at: source?.local_management_started_at ?? source?.started_at ?? null,
-    finished_at: source?.local_management_finished_at ?? source?.finished_at ?? null,
-    error: source?.local_management_error ?? source?.error ?? null,
+    action: field("action"),
+    request_id: field("request_id"),
+    desired_hostname: field("desired_hostname"),
+    status: field("status"),
+    message: field("message"),
+    requested_at: field("requested_at"),
+    started_at: field("started_at"),
+    finished_at: field("finished_at"),
+    error: field("error"),
   };
 }
 
@@ -2180,6 +2182,21 @@ function getConfigFormFromClient(client) {
   };
 }
 
+function ConfigurationGroup({ title, description }) {
+  return <Box sx={{ gridColumn: "1 / -1", mt: 0.75, minWidth: 0 }}>
+    <Typography component="h3" variant="subtitle1" sx={{ fontWeight: 850, color: TEXT }}>{title}</Typography>
+    <Typography variant="body2" sx={{ color: MUTED }}>{description}</Typography>
+  </Box>;
+}
+
+function ConfigurationSectionHeader({ title, dirty = false, readOnly = false }) {
+  return <Stack direction="row" gap={1} alignItems="center" justifyContent="space-between" flexWrap="wrap" sx={{ mb: 1.5 }}>
+    <Typography component="h4" variant="subtitle2" sx={{ color: TEXT, fontWeight: 900 }}>{title}</Typography>
+    {dirty ? <Chip size="small" label="Ikke gemt" sx={compactDarkChipSx("warning")} /> :
+      readOnly ? <Chip size="small" label="Læs" sx={compactDarkChipSx("neutral")} /> : null}
+  </Stack>;
+}
+
 function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleClientAction, clientOnline }) {
   const { user } = useAuth();
   const role = user?.role || "";
@@ -2193,7 +2210,8 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
   const { organizations, loading, error } = useOrganizationsList(canChangeOrganization);
 
   const initialForm = React.useMemo(() => getConfigFormFromClient(client), [client]);
-  const [form, setForm] = React.useState(initialForm);
+  const [draft, setDraft] = React.useState({});
+  const form = { ...initialForm, ...draft };
   const [savingDomain, setSavingDomain] = React.useState("");
   const [resetConfirmOpen, setResetConfirmOpen] = React.useState(false);
   const [resettingBrowser, setResettingBrowser] = React.useState(false);
@@ -2209,6 +2227,9 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
     setCfadminPasswordRepeat("");
   };
   const [localManagementSnapshot, setLocalManagementSnapshot] = React.useState(() => pickLocalManagementFields(client));
+  const [localManagementRefresh, setLocalManagementRefresh] = React.useState(false);
+  const [localManagementReadError, setLocalManagementReadError] = React.useState("");
+  const [configRefreshing, setConfigRefreshing] = React.useState(false);
 
   React.useEffect(() => {
     setLocalManagementSnapshot((prev) => ({ ...prev, ...pickLocalManagementFields(client) }));
@@ -2218,10 +2239,20 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
   // The explicit endpoint below is only used by the operator-triggered status refresh.
   const refreshLocalManagement = React.useCallback(async () => {
     if (!client?.id) return null;
-    const data = await apiGetClientLocalManagement(client.id);
-    const next = pickLocalManagementFields(data);
-    setLocalManagementSnapshot(next);
-    return next;
+    setLocalManagementRefresh(true);
+    setLocalManagementReadError("");
+    try {
+      const data = await apiGetClientLocalManagement(client.id);
+      if (!["ready", "pending", "running", "success", "error"].includes(data?.status)) throw new Error("Ugyldig status");
+      const next = pickLocalManagementFields(data, true);
+      setLocalManagementSnapshot(next);
+      return next;
+    } catch {
+      setLocalManagementReadError("Status kunne ikke opdateres. Senest viste oplysninger er ikke genverificeret.");
+      return null;
+    } finally {
+      setLocalManagementRefresh(false);
+    }
   }, [client?.id]);
 
   const localityDirty = String(form.locality || "").trim() !== String(initialForm.locality || "").trim();
@@ -2234,14 +2265,27 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
   const hasDraftChanges = localityDirty || identityDirty || kioskDirty || organizationDirty;
   const saving = Boolean(savingDomain);
 
-  // Silent refresh may update runtime/status fields, but must never overwrite an
-  // operator's in-progress draft in one of the explicit configuration domains.
+  // Only edited fields are kept as drafts. Unedited domains always follow
+  // canonical server data, even while another domain has unsaved changes.
   React.useEffect(() => {
-    if (!hasDraftChanges && !saving) setForm(initialForm);
-  }, [initialForm, hasDraftChanges, saving]);
+    if (saving) return;
+    setDraft((prev) => {
+      const matching = Object.keys(prev).filter((field) => String(prev[field] ?? "").trim() === String(initialForm[field] ?? "").trim());
+      if (!matching.length) return prev;
+      const next = { ...prev };
+      matching.forEach((field) => delete next[field]);
+      return next;
+    });
+  }, [initialForm, draft, saving]);
 
   const setField = (field) => (event) => {
-    setForm((prev) => ({ ...prev, [field]: event.target.value }));
+    const value = event.target.value;
+    setDraft((prev) => {
+      const next = { ...prev };
+      if (String(value ?? "").trim() === String(initialForm[field] ?? "").trim()) delete next[field];
+      else next[field] = value;
+      return next;
+    });
   };
 
   const notifySaved = React.useCallback(async (payload) => {
@@ -2278,7 +2322,7 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
     setSavingDomain("identity");
     try {
       const response = await apiRequestLocalHostnameChange(client.id, name);
-      setLocalManagementSnapshot(pickLocalManagementFields(response));
+      setLocalManagementSnapshot(pickLocalManagementFields(response, true));
       showSnackbar?.({ message: "Nyt klientnavn er sendt til klienten", severity: "success" });
       await notifySaved({ name });
     } catch (err) {
@@ -2364,7 +2408,6 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
     setSavingDomain("lockdown");
     try {
       await apiUpdateClient(client.id, { desktop_lockdown_enabled: desktopLockdownEnabled });
-      setForm((prev) => ({ ...prev, desktop_lockdown_enabled: desktopLockdownEnabled }));
       setLockdownConfirmTarget(null);
       showSnackbar?.({
         message: desktopLockdownEnabled ? "Kiosk lockdown er bestilt og afventer klienten" : "Deaktivering af kiosk lockdown er bestilt og afventer klienten",
@@ -2413,7 +2456,7 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
     setSavingCfadminPassword(true);
     try {
       const response = await apiRequestCfadminPasswordChange(client.id, cfadminPassword);
-      setLocalManagementSnapshot(pickLocalManagementFields(response));
+      setLocalManagementSnapshot(pickLocalManagementFields(response, true));
       setCfadminPassword("");
       setCfadminPasswordRepeat("");
       showSnackbar?.({ message: "Ændring af cfadmin-adgangskode er sendt til klienten", severity: "success" });
@@ -2429,18 +2472,21 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
   };
 
   const refreshConfigNow = async () => {
-    if (typeof onRefresh !== "function" || saving || hasDraftChanges) return;
+    if (typeof onRefresh !== "function" || saving || configRefreshing || hasDraftChanges) return;
+    setConfigRefreshing(true);
     try {
       await onRefresh();
     } catch {
-      // Manual header refresh remains available if a silent refresh fails.
+      showSnackbar?.({ message: "Konfigurationen kunne ikke opdateres", severity: "warning" });
+    } finally {
+      setConfigRefreshing(false);
     }
   };
 
   const resetDomain = (fields) => {
-    setForm((prev) => {
+    setDraft((prev) => {
       const next = { ...prev };
-      fields.forEach((field) => { next[field] = initialForm[field]; });
+      fields.forEach((field) => delete next[field]);
       return next;
     });
   };
@@ -2448,7 +2494,7 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
   const localManagementStatus = normalizeLocalManagementStatus(localManagementSnapshot.status);
   const localManagementMeta = getLocalManagementMeta(localManagementStatus);
   const localManagementActionLabel = getLocalManagementActionLabel(localManagementSnapshot.action);
-  const localManagementMessage = localManagementSnapshot.message || localManagementSnapshot.error || "Ingen lokal klienthandling i gang";
+  const localManagementMessage = localManagementSnapshot.message || localManagementSnapshot.error || "Ingen verificeret status for lokal klienthandling";
   const localManagementBusy = localManagementStatus === "pending" || localManagementStatus === "running";
   const localManagementNeedsAttention = localManagementBusy || localManagementStatus === "error";
   const cfadminPasswordsMismatch = !!cfadminPasswordRepeat && cfadminPassword !== cfadminPasswordRepeat;
@@ -2468,25 +2514,26 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
     "& .Mui-focused .MuiOutlinedInput-notchedOutline": { borderColor: "#7dd3fc" },
     "& .MuiSelect-icon": { color: MUTED },
   };
-  const sectionSx = { minWidth: 0, p: 1.5, borderRadius: 1.5, background: "rgba(15,23,42,0.72)", border: "1px solid rgba(148,163,184,0.24)" };
-  const actionRowSx = { mt: 1.15, display: "flex", gap: 1, flexWrap: "wrap", alignItems: "center" };
+  const sectionSx = { minWidth: 0, p: { xs: 1.5, sm: 2 }, borderRadius: 2, background: "rgba(15,23,42,0.72)", border: "1px solid rgba(148,163,184,0.24)", height: "100%", boxSizing: "border-box" };
+  const actionRowSx = { mt: 1.5, display: "flex", gap: 1, flexWrap: "wrap", alignItems: "center", "& .MuiButton-root": { minHeight: 40, flex: { xs: "1 1 100%", sm: "0 0 auto" } } };
 
   return (
     <>
       <DataPanel
         title="Konfiguration"
-        description="Gem ændringer i den relevante sektion."
+        description="Klientens identitet, kiosk og sikkerhed. Hver sektion gemmes separat."
         action={onRefresh ? (
-          <Button size="small" variant="outlined" startIcon={<RefreshIcon />} onClick={refreshConfigNow} disabled={saving || hasDraftChanges} sx={{ borderRadius: 999, color: TEXT, borderColor: BORDER }}>
+          <Button size="small" variant="outlined" startIcon={<RefreshIcon />} onClick={refreshConfigNow} loading={configRefreshing} disabled={saving || configRefreshing || hasDraftChanges} sx={{ borderRadius: 999, color: TEXT, borderColor: BORDER }}>
             Opdater
           </Button>
         ) : null}
       >
         {error && <Alert severity="warning" sx={{ mb: 1.5 }}>{error}</Alert>}
-        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "minmax(0, 1fr)", lg: "repeat(2, minmax(0, 1fr))" }, gap: 2, alignItems: "start" }}>
-          {hasDraftChanges && <Alert severity="info" sx={{ gridColumn: "1 / -1" }}>Du har ikke-gemte ændringer.</Alert>}
+        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "minmax(0, 1fr)", lg: "repeat(2, minmax(0, 1fr))" }, gap: 2, alignItems: "stretch" }}>
+          {hasDraftChanges && <Alert severity="info" sx={{ gridColumn: "1 / -1" }}>Du har ikke-gemte ændringer i de markerede sektioner.</Alert>}
+          <ConfigurationGroup title="Identitet og tilknytning" description="Navn, fysisk lokation og organisatorisk tilhørsforhold." />
           <Box sx={sectionSx}>
-            <Typography sx={{ color: TEXT, fontWeight: 950, mb: 1 }}>Stamdata</Typography>
+            <ConfigurationSectionHeader title="Stamdata" dirty={localityDirty} readOnly={!canEditKioskUrlAndLocality} />
 
             <TextField size="small" fullWidth label="Lokation" value={form.locality} onChange={setField("locality")} disabled={saving || !canEditKioskUrlAndLocality} helperText="Valgfri tekst, fx lokale, afdeling eller adresse." sx={textFieldSx} />
             {canEditKioskUrlAndLocality && (
@@ -2500,7 +2547,7 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
           </Box>
 
           <Box sx={sectionSx}>
-            <Typography sx={{ color: TEXT, fontWeight: 950, mb: 1 }}>Klientidentitet</Typography>
+            <ConfigurationSectionHeader title="Klientidentitet" dirty={identityDirty} readOnly={!canEditClientName} />
 
             <TextField size="small" fullWidth label="Klientnavn" value={form.name} onChange={setField("name")} disabled={saving || !canEditClientName || localManagementBusy} helperText={canEditClientName ? "Mellemrum er tilladt. Linux-hostname dannes automatisk." : "Kun superadministrator kan ændre klientnavn"} sx={textFieldSx} />
             {canEditClientName && (
@@ -2513,44 +2560,9 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
             )}
           </Box>
 
-          <Box sx={{ ...sectionSx, gridColumn: "1 / -1" }}>
-            <Typography sx={{ color: TEXT, fontWeight: 950, mb: 1 }}>Kioskvisning</Typography>
-
-            <Grid container spacing={1.25}>
-              <Grid size={12}>
-                <TextField size="small" fullWidth label="Kiosk URL" value={form.kiosk_url} onChange={setField("kiosk_url")} disabled={saving || !canEditKioskUrlAndLocality} helperText={canEditKioskUrlAndLocality ? "Domæne uden scheme normaliseres til HTTPS. HTTP er kun tilladt til localhost eller 127.0.0.1." : "Du har kun læseadgang til kiosk URL"} sx={textFieldSx} />
-              </Grid>
-              <Grid size={{ xs: 12, md: 6 }}>
-                <TextField size="small" fullWidth type="number" label="Automatisk browser refresh (sek.)" value={form.browser_refresh_interval_sec} onChange={setField("browser_refresh_interval_sec")} disabled={saving || !canEditBrowserMaintenance} inputProps={{ min: 0, max: 86400, step: 1 }} helperText={canEditBrowserMaintenance ? "0 = slået fra. Ellers 60–86400 sekunder." : "Du har kun læseadgang til browser refresh"} sx={textFieldSx} />
-              </Grid>
-              <Grid size={{ xs: 12, md: 6 }}>
-                <Box sx={{ height: "100%", p: 1.25, borderRadius: 2, background: FIELD_BG, border: `1px solid ${BORDER}` }}>
-                  <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ alignItems: { xs: "stretch", sm: "center" }, justifyContent: "space-between" }}>
-                    <Box sx={{ minWidth: 0 }}>
-                      <Typography variant="caption" sx={{ color: MUTED, fontWeight: 900, textTransform: "uppercase", letterSpacing: 0.45 }}>Browser vedligeholdelse</Typography>
-                      <Typography variant="body2" sx={{ color: MUTED, mt: 0.25 }}>Ryd profil, cookies og cache, når kiosksiden hænger eller login er gået i stykker.</Typography>
-                    </Box>
-                    <Button variant="outlined" color="warning" startIcon={resettingBrowser ? <CircularProgress size={16} color="inherit" /> : <DeleteSweepIcon />} type="button" onClick={openResetBrowserDialog} disabled={!canResetBrowser} sx={{ borderRadius: 2, fontWeight: 900, flexShrink: 0 }}>
-                      {resettingBrowser ? "Nulstiller…" : "Nulstil browser"}
-                    </Button>
-                  </Stack>
-                  {!canResetBrowser && <Typography variant="caption" sx={{ display: "block", mt: 0.75, color: MUTED }}>Kræver online klient og ingen anden aktiv handling.</Typography>}
-                </Box>
-              </Grid>
-            </Grid>
-            {canEditKioskUrlAndLocality && (
-              <Box sx={actionRowSx}>
-                <Button size="small" variant="contained" type="button" onClick={saveKioskDisplay} disabled={saving || !kioskDirty} startIcon={savingDomain === "kiosk" ? <CircularProgress size={16} color="inherit" /> : <SaveIcon />} sx={{ borderRadius: 2, fontWeight: 900 }}>
-                  {savingDomain === "kiosk" ? "Gemmer…" : "Gem kioskvisning"}
-                </Button>
-                {kioskDirty && <Button size="small" variant="outlined" type="button" onClick={() => resetDomain(["kiosk_url", "browser_refresh_interval_sec"])} disabled={saving} sx={{ borderRadius: 2, fontWeight: 900 }}>Fortryd</Button>}
-              </Box>
-            )}
-          </Box>
-
           {canChangeOrganization && (
             <Box sx={sectionSx}>
-              <Typography sx={{ color: TEXT, fontWeight: 950, mb: 1 }}>Organisation</Typography>
+              <ConfigurationSectionHeader title="Organisation" dirty={organizationDirty} />
 
               <TextField size="small" select fullWidth label="Organisation" value={form.organization_id || ""} onChange={setField("organization_id")} disabled={loading || saving || Boolean(error)} helperText="Standardtider kan ændres ved flytning." sx={textFieldSx}>
                 <MenuItem value=""><em>Ingen organisation</em></MenuItem>
@@ -2564,9 +2576,43 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
             </Box>
           )}
 
+          <ConfigurationGroup title="Kiosk og browser" description="Visning, automatisk genindlæsning og særskilt browservedligeholdelse." />
+          <Box sx={sectionSx}>
+            <ConfigurationSectionHeader title="Kioskvisning" dirty={kioskDirty} readOnly={!canEditKioskUrlAndLocality} />
+
+            <Grid container spacing={1.25}>
+              <Grid size={12}>
+                <TextField size="small" fullWidth label="Kiosk URL" value={form.kiosk_url} onChange={setField("kiosk_url")} disabled={saving || !canEditKioskUrlAndLocality} helperText={canEditKioskUrlAndLocality ? "Domæne uden scheme normaliseres til HTTPS. HTTP er kun tilladt til localhost eller 127.0.0.1." : "Du har kun læseadgang til kiosk URL"} sx={textFieldSx} />
+              </Grid>
+              <Grid size={12}>
+                <TextField size="small" fullWidth type="number" label="Automatisk browser refresh (sek.)" value={form.browser_refresh_interval_sec} onChange={setField("browser_refresh_interval_sec")} disabled={saving || !canEditBrowserMaintenance} inputProps={{ min: 0, max: 86400, step: 1 }} helperText={canEditBrowserMaintenance ? "0 = slået fra. Ellers 60–86400 sekunder." : "Du har kun læseadgang til browser refresh"} sx={textFieldSx} />
+              </Grid>
+            </Grid>
+            {canEditKioskUrlAndLocality && (
+              <Box sx={actionRowSx}>
+                <Button size="small" variant="contained" type="button" onClick={saveKioskDisplay} disabled={saving || !kioskDirty} startIcon={savingDomain === "kiosk" ? <CircularProgress size={16} color="inherit" /> : <SaveIcon />} sx={{ borderRadius: 2, fontWeight: 900 }}>
+                  {savingDomain === "kiosk" ? "Gemmer…" : "Gem kioskvisning"}
+                </Button>
+                {kioskDirty && <Button size="small" variant="outlined" type="button" onClick={() => resetDomain(["kiosk_url", "browser_refresh_interval_sec"])} disabled={saving} sx={{ borderRadius: 2, fontWeight: 900 }}>Fortryd</Button>}
+              </Box>
+            )}
+          </Box>
+
+          {canEditBrowserMaintenance && <Box sx={sectionSx}>
+            <ConfigurationSectionHeader title="Browservedligeholdelse" />
+            <Typography variant="body2" sx={{ color: MUTED, mb: 1.5 }}>Nulstilling rydder browserprofil, cookies og cache. Brug kun handlingen ved fejl i kioskvisningen eller login.</Typography>
+            <Box sx={actionRowSx}>
+              <Button variant="outlined" color="warning" startIcon={resettingBrowser ? <CircularProgress size={16} color="inherit" /> : <DeleteSweepIcon />} type="button" onClick={openResetBrowserDialog} disabled={!canResetBrowser} sx={{ borderRadius: 2, fontWeight: 850 }}>
+                {resettingBrowser ? "Nulstiller…" : "Nulstil browser"}
+              </Button>
+            </Box>
+            {!canResetBrowser && <Typography variant="caption" sx={{ display: "block", mt: 1, color: MUTED }}>Kræver online klient og tilgængelig handling.</Typography>}
+          </Box>}
+
+          {(canViewSecuritySection || canViewLocalManagementSection) && <ConfigurationGroup title="Sikkerhed og lokal administration" description="Beskyttelse af kioskbrugeren og status for lokale klienthandlinger." />}
           {canViewSecuritySection && (
             <Box sx={sectionSx}>
-              <Typography sx={{ color: TEXT, fontWeight: 950, mb: 1 }}>Sikkerhed på klienten</Typography>
+              <ConfigurationSectionHeader title="Kiosk lockdown" readOnly={!isSuperadmin} />
 
               <Box sx={{ p: 1.2, borderRadius: 2, background: FIELD_BG, border: `1px solid ${BORDER}` }}>
                 <Stack direction={{ xs: "column", sm: "row" }} spacing={1.2} sx={{ alignItems: { xs: "flex-start", sm: "center" }, justifyContent: "space-between" }}>
@@ -2583,7 +2629,7 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
                             ? `${lockdownDesired ? "Aktivering" : "Deaktivering"} afventer eller anvendes af klienten`
                             : lockdownDesired
                               ? "Ønsket Til – afventer klientstatus"
-                              : "Fra – cfadmin påvirkes ikke"}
+                              : lockdownDisabled ? "Deaktiveret – cfadmin påvirkes ikke" : "Ønsket Fra – endnu ikke verificeret"}
                     </Typography>
                   </Box>
                   <Chip
@@ -2594,25 +2640,27 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
                 </Stack>
               </Box>
 
-              {isSuperadmin && (
-                <Box sx={{ mt: 1.25 }}>
+            </Box>
+          )}
+
+          {isSuperadmin && (
+                <Box sx={sectionSx}>
+                  <ConfigurationSectionHeader title="Lokal administrator" />
+                  <Typography variant="body2" sx={{ color: MUTED, mb: 1.5 }}>Skift adgangskode for cfadmin. Ændringen sendes som en separat klienthandling.</Typography>
                   <Button variant="outlined" size="small" aria-expanded={showPasswordFields} disabled={savingCfadminPassword}
                     onClick={() => showPasswordFields ? closePasswordFields() : setShowPasswordFields(true)}>
                     {showPasswordFields ? "Annullér adgangskodeændring" : "Skift cfadmin-adgangskode"}
                   </Button>
                   {showPasswordFields && <Grid container spacing={1.25} sx={{ mt: 1 }}>
-                  <Grid size={12}><Typography variant="body2" sx={{ color: MUTED }}>Ændringen sendes til klienten.</Typography></Grid>
-                  <Grid size={{ xs: 12, md: 5 }}><TextField size="small" fullWidth label="Ny cfadmin-adgangskode" type="password" value={cfadminPassword} onChange={(event) => setCfadminPassword(event.target.value)} disabled={savingCfadminPassword || localManagementBusy} autoComplete="new-password" helperText="Min. 8 tegn med stort bogstav, lille bogstav og tal" sx={textFieldSx} /></Grid>
-                  <Grid size={{ xs: 12, md: 5 }}><TextField size="small" fullWidth label="Gentag adgangskode" type="password" value={cfadminPasswordRepeat} onChange={(event) => setCfadminPasswordRepeat(event.target.value)} disabled={savingCfadminPassword || localManagementBusy} error={cfadminPasswordsMismatch} autoComplete="new-password" helperText={cfadminPasswordsMismatch ? "Adgangskoderne matcher ikke" : " "} sx={textFieldSx} /></Grid>
-                  <Grid sx={{ display: "flex", alignItems: "flex-start" }} size={{ xs: 12, md: 2 }}>
+                  <Grid size={12}><TextField size="small" fullWidth label="Ny cfadmin-adgangskode" type="password" value={cfadminPassword} onChange={(event) => setCfadminPassword(event.target.value)} disabled={savingCfadminPassword || localManagementBusy} autoComplete="new-password" helperText="Min. 8 tegn med stort bogstav, lille bogstav og tal" sx={textFieldSx} /></Grid>
+                  <Grid size={12}><TextField size="small" fullWidth label="Gentag adgangskode" type="password" value={cfadminPasswordRepeat} onChange={(event) => setCfadminPasswordRepeat(event.target.value)} disabled={savingCfadminPassword || localManagementBusy} error={cfadminPasswordsMismatch} autoComplete="new-password" helperText={cfadminPasswordsMismatch ? "Adgangskoderne matcher ikke" : " "} sx={textFieldSx} /></Grid>
+                  <Grid sx={{ display: "flex", alignItems: "flex-start" }} size={12}>
                     <Button fullWidth variant="contained" type="button" onClick={saveCfadminPassword} disabled={saving || savingCfadminPassword || localManagementBusy || !cfadminPassword || !cfadminPasswordRepeat || cfadminPasswordsMismatch} startIcon={savingCfadminPassword ? <CircularProgress size={16} color="inherit" /> : <SaveIcon />} sx={{ borderRadius: 2, fontWeight: 900, minHeight: 40 }}>
                       {savingCfadminPassword ? "Sender…" : "Skift"}
                     </Button>
                   </Grid>
                 </Grid>}
                 </Box>
-              )}
-            </Box>
           )}
 
           {canViewLocalManagementSection && (
@@ -2625,9 +2673,10 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
                 <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap" }}>
                   <Chip size="small" label={localManagementMeta.label} sx={compactDarkChipSx(localManagementMeta.color)} />
                   {localManagementBusy && <CircularProgress size={18} />}
-                  <Button size="small" type="button" variant="outlined" onClick={refreshLocalManagement} disabled={!client?.id} sx={{ borderRadius: 999, color: TEXT, borderColor: BORDER, fontWeight: 900 }}>Opdater status</Button>
+                  <Button size="small" type="button" variant="outlined" onClick={refreshLocalManagement} loading={localManagementRefresh} disabled={!client?.id || localManagementRefresh} sx={{ borderRadius: 999, color: TEXT, borderColor: BORDER, fontWeight: 900 }}>Opdater status</Button>
                 </Stack>
               </Stack>
+              {localManagementReadError && <Alert severity="warning" sx={{ mt: 1 }}>{localManagementReadError}</Alert>}
               {localManagementNeedsAttention && <Alert severity={localManagementStatus === "error" ? "error" : "info"} sx={{ mt: 1 }}>
                 {localManagementMessage}
               </Alert>}
@@ -3537,6 +3586,7 @@ export default function ClientDetailsInfoSection({
 
       {currentTab === "config" && (
         <ConfigurationPanel
+          key={client?.id}
           client={client}
           showSnackbar={showSnackbar}
           onSaved={onConfigSaved || onDiagnosticsRefresh}

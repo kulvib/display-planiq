@@ -12,7 +12,7 @@ test('Livestream overview warns at 15 seconds without delaying startup or stoppi
   assert.match(overview, /window\.setTimeout\(\(\) =>\s*\{[\s\S]*?startupWarned = true;[\s\S]*?\}, HEALTH_STARTUP_WARNING_MS\)/);
   assert.match(overview, /void heartbeat\(\)/);
   assert.match(overview, /window\.clearTimeout\(startupWarning\)/);
-  assert.match(overview, /health\?\.has_segments && !health\?\.is_stale/);
+  assert.match(overview, /isPlayableHlsHealth\(health\)/);
   assert.doesNotMatch(overview, /\/api\/livestream-v2\/clients\/\$\{client\.id\}\/command/);
 });
 

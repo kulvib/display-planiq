@@ -82,3 +82,18 @@ test("configuration keeps rare sensitive fields closed and distinguishes queued 
   assert.match(panel, /loading \|\| error \|\| !organizationDirty/);
   assert.match(panel, /try \{ await onRefresh\?\.\(\); \} catch \{\}/);
 });
+
+test("configuration groups independent actions and retains only edited draft fields", () => {
+  const panel = configurationPanelSource();
+  for (const title of ["Identitet og tilknytning", "Kiosk og browser", "Sikkerhed og lokal administration"]) {
+    assert.ok(panel.includes(title));
+  }
+  assert.match(panel, /const form = \{ \.\.\.initialForm, \.\.\.draft \}/);
+  assert.match(panel, /fields\.forEach\(\(field\) => delete next\[field\]\)/);
+  assert.match(panel, /title="Browservedligeholdelse"/);
+  assert.match(panel, /title="Lokal administrator"/);
+  assert.match(panel, /localManagementReadError && <Alert/);
+  assert.match(info, /commandResponse \? name : "local_management_" \+ name/);
+  assert.doesNotMatch(info, /source\?\.local_management_status \?\? source\?\.status/);
+  assert.match(info, /Ønsket Fra – endnu ikke verificeret/);
+});
