@@ -12,8 +12,10 @@ from service1.clientflow_closed_standard_1251 import closed_standard_catalog
 from service1.clientflow_deployments import (
     ClientFlowDeploymentConflict, report_updater_event, utcnow,
 )
-from service1.clientflow_update_models import ClientFlowDeployment, ClientFlowDeploymentEvent
-from service1.models import Client
+from service1.clientflow_update_models import ClientFlowDeployment, ClientFlowDeploymentEvent, ClientFlowUpdateCredential
+from service1.models import Client, User
+from service1 import clientflow_managed_rollout as managed
+from service1.clientflow_deployments import append_event
 
 TARGET = transition.CANDIDATE_ID
 PREVIOUS = transition.PREDECESSOR_ID
@@ -82,7 +84,7 @@ def test_rotation_plan_rejects_bad_inputs(baseline, attack):
 
 
 @pytest.mark.parametrize("changes", [
-    {"client_id": 4}, {"allow_downgrade": True}, {"target_release_sequence": 1251},
+    {"client_id": 0}, {"allow_downgrade": True}, {"target_release_sequence": 1251},
     {"target_release_id": PREVIOUS}, {"target_version": "1.4.1"},
 ])
 def test_mixed_identity_or_wrong_client_does_not_bypass_contract(changes):
@@ -103,15 +105,22 @@ def database():
     now = utcnow()
     with Session(engine) as session:
         session.add(Client(id=3, name="CI-Viborg1-fixture", status="approved"))
-        # Explicit synthetic row, not create_authorized_deployment and not a
-        # real approval. Exercise the real backend state machine in isolation.
+        # Explicit synthetic DB evidence exercises the same production gate.
+        session.add(User(id=1, username="ci-reviewer", email="ci@example.invalid",
+                         hashed_password="fixture", role="superadmin", is_active=True))
+        key = "fixture-update-identity"
+        session.add(ClientFlowUpdateCredential(id=key, client_id=3, key_id=key,
+            public_key_pem="fixture-only", created_at=now))
+        policy = managed.current_policy()
         session.add(ClientFlowDeployment(
-            id=identifier, client_id=3, target_release_id=TARGET,
-            target_version="1.4.2", target_release_sequence=1252,
-            bundle_sha256="a"*64, bundle_size=1, release_approval_reference="synthetic-only",
-            release_candidate_sha256="b"*64, source_commit="c"*40,
+            id=identifier, client_id=3, **policy.target, requested_by_user_id=1,
             allow_downgrade=False, requested_at=now, state_updated_at=now, state="health_check",
         ))
+        session.flush()
+        append_event(session, deployment_id=identifier, event_type="managed_forward_authorized",
+                     payload=managed.authorization_payload(policy))
+        append_event(session, deployment_id=identifier, event_type=managed.SLOT_EVENT,
+                     payload={"authority": managed.MANAGED_AUTHORITY})
         session.commit()
         yield session, identifier
     engine.dispose()
@@ -130,7 +139,8 @@ def test_success_without_exact_predecessor_cannot_terminalize(database, wrong):
     with pytest.raises(ClientFlowDeploymentConflict, match="1251"):
         report(database, "succeeded", {**SUCCESS, "observed_previous_release_id": wrong})
     assert session.get(ClientFlowDeployment, identifier).state == "health_check"
-    assert session.exec(select(ClientFlowDeploymentEvent)).all() == []
+    assert {event.event_type for event in session.exec(select(ClientFlowDeploymentEvent)).all()} == {
+        "managed_forward_authorized", managed.SLOT_EVENT}
 
 
 def test_exact_success_and_identical_replay(database):
@@ -153,11 +163,71 @@ def test_rollback_requires_exact_matching_authenticated_event_chain(database):
     assert row.state == "rolling_back"
     with pytest.raises(ClientFlowDeploymentConflict, match="1251"):
         report(database, "rolled_back", {**ROLLBACK, "restored_release_id": TARGET})
-    with pytest.raises(ClientFlowDeploymentConflict, match="rollback-start"):
-        report(database, "rolled_back", ROLLBACK, credential="other-identity")
     assert row.state == "rolling_back" and row.completed_at is None
     row, _, _ = report(database, "rolled_back", ROLLBACK)
     assert row.state == "rolled_back" and row.completed_at is not None
     assert row.observed_release_id is None  # not a successful 1252 deployment
-    events = session.exec(select(ClientFlowDeploymentEvent)).all()
+    events = session.exec(select(ClientFlowDeploymentEvent).where(
+        ClientFlowDeploymentEvent.event_type.in_(["rollback_started", "rolled_back"]))).all()
     assert len(events) == 2 and {event.event_type for event in events} == {"rollback_started", "rolled_back"}
+
+
+def test_rollback_cannot_switch_to_rotated_update_identity(database):
+    session, identifier = database
+    row, _, _ = report(database, "rollback_started", ROLLBACK)
+    assert row.state == "rolling_back"
+    # Preserve the real partial unique index: revoke the old key BEFORE
+    # inserting its replacement, just as a legitimate key rotation does.
+    old = session.get(ClientFlowUpdateCredential, "fixture-update-identity")
+    now = utcnow()
+    old.revoked_at = now
+    session.add(old)
+    session.flush()
+    session.add(ClientFlowUpdateCredential(id="other-identity", client_id=3,
+        key_id="other-identity", public_key_pem="fixture-only", created_at=now,
+        rotated_from_credential_id=old.id))
+    session.flush()
+    assert session.exec(select(ClientFlowUpdateCredential).where(
+        ClientFlowUpdateCredential.client_id == 3,
+        ClientFlowUpdateCredential.revoked_at.is_(None))).one().id == "other-identity"
+    # The revoked key cannot report; the replacement is a valid current
+    # identity but cannot complete another credential's rollback-start.
+    with pytest.raises(ClientFlowDeploymentConflict, match="Aktiv Update-identitet"):
+        report(database, "rolled_back", ROLLBACK)
+    with pytest.raises(ClientFlowDeploymentConflict, match="rollback-start"):
+        report(database, "rolled_back", ROLLBACK, credential="other-identity")
+    session.refresh(row)
+    assert row.id == identifier and row.state == "rolling_back" and row.completed_at is None
+    assert session.exec(select(ClientFlowDeploymentEvent).where(
+        ClientFlowDeploymentEvent.deployment_id == identifier,
+        ClientFlowDeploymentEvent.event_type == "rolled_back")).first() is None
+
+
+@pytest.mark.parametrize("client_id", [3, 7, 100, 101])
+def test_outcome_contract_is_independent_of_client_identity(client_id):
+    row = SimpleNamespace(client_id=client_id, allow_downgrade=False, target_release_id=TARGET,
+                          target_release_sequence=1252, target_version="1.4.2")
+    transition.require_candidate_observation(row, "succeeded", SUCCESS)
+    transition.require_candidate_observation(row, "rolled_back", ROLLBACK)
+
+
+def test_managed_report_without_actor_or_durable_authority_is_rejected(database):
+    session, identifier = database
+    row = session.get(ClientFlowDeployment, identifier)
+    row.requested_by_user_id = None
+    session.add(row)
+    session.flush()
+    with pytest.raises(ClientFlowDeploymentConflict, match="Ugyldig managed bestilling"):
+        report(database, "succeeded", SUCCESS)
+    assert row.state == "health_check" and row.completed_at is None
+
+
+def test_managed_report_without_slot_is_rejected(database):
+    session, identifier = database
+    event = session.exec(select(ClientFlowDeploymentEvent).where(
+        ClientFlowDeploymentEvent.event_type == managed.SLOT_EVENT)).one()
+    session.delete(event)
+    session.flush()
+    with pytest.raises(ClientFlowDeploymentConflict, match="udrulningskø"):
+        report(database, "succeeded", SUCCESS)
+    assert session.get(ClientFlowDeployment, identifier).state == "health_check"

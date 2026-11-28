@@ -6,10 +6,25 @@ export const MAX_ORDER_CLIENTS = 25;
 export const CLOSED_STANDARD_ID = "clientflow-1.4.1-seq-1251";
 export const CLOSED_STANDARD_VERSION = "1.4.1";
 
+function sourceVersions(policy) {
+  const versions = policy.source_versions ?? [policy.source_version];
+  if (!Array.isArray(versions) || !versions.length || versions.length > 3 ||
+      new Set(versions).size !== versions.length || !versions.includes(policy.source_version) ||
+      versions.some(v => !/^\d+\.\d+\.\d+$/.test(v || "") || v === policy.target_version))
+    throw new Error("Ugyldige kompatible kildeversioner");
+  return versions;
+}
+
 export function validateStandardBaselineResponse(data) {
-  const successor = data?.stable_release_id === CLOSED_STANDARD_ID;
-  const expectedId = successor ? CLOSED_STANDARD_ID : BASELINE_ID;
-  const expectedVersion = successor ? CLOSED_STANDARD_VERSION : BASELINE_VERSION;
+  const generic = data?.managed_catalog === true;
+  const successor = !generic && data?.stable_release_id === CLOSED_STANDARD_ID;
+  const expectedId = generic ? data.stable_release_id : successor ? CLOSED_STANDARD_ID : BASELINE_ID;
+  const expectedVersion = generic ? data.stable_version : successor ? CLOSED_STANDARD_VERSION : BASELINE_VERSION;
+  if (generic && (!/^\d+\.\d+\.\d+$/.test(expectedVersion || "") ||
+      !new RegExp("^clientflow-" + expectedVersion.replaceAll(".", "\\.") + "-seq-[1-9]\\d*$").test(expectedId || "") ||
+      data.cutover_enabled !== false || data.fleet_open !== false || data.standard_order_review_available !== false ||
+      data.successor_pilot_review_available !== false || !Number.isSafeInteger(data.revision) || data.revision < 1 ||
+      !data.managed_rollout)) throw new Error("Ugyldigt lukket managed katalog");
   if (!data || data.phase !== "standard_baseline" || data.stable_release_id !== expectedId ||
       data.stable_version !== expectedVersion || data.authorization_active !== false ||
       (successor && (data.cutover_enabled !== false || data.fleet_open !== false ||
@@ -27,6 +42,17 @@ export function validateStandardBaselineResponse(data) {
       !Array.isArray(data.waves) || data.waves.length !== 0) {
     throw new Error("Standardrelease-oversigten kunne ikke verificeres");
   }
+  const p = data.managed_rollout;
+  if (p != null && (typeof p.review_available !== "boolean" ||
+      !/^clientflow-\d+\.\d+\.\d+-seq-\d+$/.test(p.target_release_id || "") ||
+      !/^\d+\.\d+\.\d+$/.test(p.target_version || "") ||
+      ((!generic || p.review_available) && p.source_version !== data.stable_version) ||
+      (p.review_available && (p.revision !== data.revision || data.closed_standard_transition_pending === true)) ||
+      !Number.isSafeInteger(p.max_clients) || p.max_clients < 1 || p.max_clients > 1000 ||
+      !Number.isSafeInteger(p.max_concurrent) || p.max_concurrent < 1 || p.max_concurrent > p.max_clients)) {
+    throw new Error("Ugyldig managed releasepolitik");
+  }
+  if (p != null) sourceVersions(p);
   validateActiveDeployments(data.active_deployments, data.active_deployments_complete);
   validateDeploymentHistory(data.recent_deployments);
   const ids = new Set();
@@ -41,14 +67,47 @@ export function validateStandardBaselineResponse(data) {
   return data;
 }
 
-export function eligibleOrderClients(status) {
+export function eligibleOrderClients(status, managed = false) {
+  if (managed) {
+    const policy = status?.managed_rollout;
+    if (policy?.review_available !== true || status?.client_inventory_complete !== true ||
+        status?.active_deployments_complete !== true) return [];
+    const active = new Set(status.active_deployments.map(row=>row.client_id));
+    return status.available_clients.filter(row=>sourceVersions(policy).includes(row.reported_version) && !active.has(row.id));
+  }
   if (status?.standard_order_review_available !== true || status?.client_inventory_complete !== true ||
       status?.active_deployments_complete !== true) return [];
   const active = new Set(status.active_deployments.map((row) => row.client_id));
   return status.available_clients.filter((row) => row.reported_version === "1.3.47" && !active.has(row.id));
 }
 
-export function validateOrderAvailability(data) {
+export function validateManagedPreview(data, clientId, installedVersion) {
+  if (data?.available === false && data.rollback_available === false) return null;
+  if (data?.available !== true || data.client_id !== clientId ||
+      data.source_version !== String(installedVersion || "").replace(/^v/i, "") ||
+      !/^\d+\.\d+\.\d+$/.test(data.target_version || "") ||
+      !/^clientflow-\d+\.\d+\.\d+-seq-\d+$/.test(data.target_release_id || "") ||
+      !data.target_release_id.startsWith("clientflow-" + data.target_version + "-seq-") ||
+      data.target_version === data.source_version ||
+      !Number.isSafeInteger(data.revision) || data.revision < 1 ||
+      !Number.isSafeInteger(data.max_clients) || data.max_clients < 1 || data.max_clients > 1000 ||
+      !Number.isSafeInteger(data.max_concurrent) || data.max_concurrent < 1 || data.max_concurrent > data.max_clients ||
+      (data.organization_id !== null && (!Number.isSafeInteger(data.organization_id) || data.organization_id < 1)) ||
+      data.rollback_available !== false) throw new Error("Klientens releaseautorisation kunne ikke verificeres");
+  return data;
+}
+
+
+export function validateOrderAvailability(data, policy = null) {
+  if (policy) {
+    if (data?.available !== true || data.target_release_id !== policy.target_release_id ||
+        data.target_version !== policy.target_version || !sourceVersions(data).includes(policy.source_version) ||
+        (policy.source_versions != null && JSON.stringify([...sourceVersions(data)].sort()) !== JSON.stringify([...sourceVersions(policy)].sort())) ||
+        data.revision !== policy.revision || data.max_clients !== policy.max_clients ||
+        data.max_concurrent !== policy.max_concurrent || data.rollback_available !== false ||
+        !/^[a-f0-9]{64}$/.test(data.bundle_sha256 || "")) throw new Error("Releaseautorisation er ændret eller lukket");
+    return data;
+  }
   if (data?.available !== true || data.target_release_id !== BASELINE_ID ||
       data.target_version !== BASELINE_VERSION || !/^[a-f0-9]{64}$/.test(data.bundle_sha256 || "") ||
       !Number.isSafeInteger(data.revision) || data.revision < 1 ||
@@ -58,9 +117,10 @@ export function validateOrderAvailability(data) {
   return data;
 }
 
-export function prepareOrderTargets(status, ids) {
-  const available = new Map(eligibleOrderClients(status).map((row) => [row.id, row]));
-  if (!Array.isArray(ids) || !ids.length || ids.length > MAX_ORDER_CLIENTS ||
+export function prepareOrderTargets(status, ids, managed = false) {
+  const max = managed ? status.managed_rollout.max_clients : MAX_ORDER_CLIENTS;
+  const available = new Map(eligibleOrderClients(status, managed).map((row) => [row.id, row]));
+  if (!Array.isArray(ids) || !ids.length || ids.length > max ||
       new Set(ids).size !== ids.length || ids.some((id) => !available.has(id))) {
     throw new Error("Klientvalget er ændret eller ikke tilgængeligt – kontrollér oversigten igen");
   }
@@ -69,8 +129,8 @@ export function prepareOrderTargets(status, ids) {
   }));
 }
 
-export function verifyOrderResult(result, targets) {
-  if (result?.target_release_id !== BASELINE_ID || !Array.isArray(result.deployments) ||
+export function verifyOrderResult(result, targets, releaseId = BASELINE_ID) {
+  if (result?.target_release_id !== releaseId || !Array.isArray(result.deployments) ||
       result.deployments.length !== targets.length) throw new Error("Bestillingens resultat er ukendt – hent status før nyt forsøg");
   const expected = new Set(targets.map((row) => row.client_id));
   const deployments = new Set();

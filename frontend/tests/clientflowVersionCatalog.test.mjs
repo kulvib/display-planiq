@@ -72,7 +72,9 @@ test("Control Room actually fetches the protected release catalog and fails clos
   assert.match(infoSource, /return \(\) => \{ cancelled = true; \}/);
   assert.match(infoSource, /\[clientId, catalogRetryKey\]/);
   assert.match(infoSource, /setCatalogRetryKey\(\(previous\) => previous \+ 1\)/);
-  assert.match(infoSource, /!releaseCatalog \|\| !selectedRelease/);
+  assert.match(infoSource, /!releaseCatalog \|\| \(!managedEligible && \(!selectedRelease \|\| sameVersionSelected\)\)/);
+  assert.match(infoSource, /managedPreview\?\.client_id === Number\(clientId\)/);
+  assert.match(infoSource, /validateManagedPreview\(data, Number\(clientId\), installedVersion\)/);
 });
 
 test("supported 1.3.39 update pilot is selectable while fresh-install-only and blocked versions are not", () => {
@@ -102,10 +104,14 @@ test("malformed or missing release catalog must be rejected, not interpreted as 
 test("1.4 Control Room uses the same standard order authority as administration", () => {
   assert.match(infoSource, /if \(standardBaseline\) \{ void reviewStandardUpdate\(\); return; \}/);
   assert.match(infoSource, /if \(standardBaseline \|\| !clientId/);
-  assert.match(infoSource, /apiClient\.get\("\/api\/clientflow\/standard-deployments\/availability"/);
-  assert.match(infoSource, /validateOrderAvailability\(data\)/);
-  assert.match(infoSource, /apiClient\.post\("\/api\/clientflow\/standard-deployments", body/);
-  assert.match(infoSource, /verifyOrderResult\(data, targets\)/);
+  assert.match(infoSource, /const path = "\/api\/clientflow\/standard-deployments" \+ \(policy \? "\/managed" : ""\)/);
+  assert.match(infoSource, /apiClient\.get\(path \+ "\/availability"/);
+  assert.match(infoSource, /validateOrderAvailability\(data, policy\)/);
+  assert.match(infoSource, /apiClient\.post\(standardIntent\.path, body/);
+  assert.match(infoSource, /verifyOrderResult\(data, targets, standardIntent\.authority\.target_release_id\)/);
+  assert.match(infoSource, /managedPreview\.organization_id !== standardIntent\.organizationId/);
+  assert.match(infoSource, /targets\[0\]\.expected_organization_id = standardIntent\.organizationId/);
+  assert.match(infoSource, /target_release_id: standardIntent\.authority\.target_release_id/);
   assert.match(infoSource, /expected_bundle_sha256: standardIntent\.authority\.bundle_sha256/);
   assert.match(infoSource, /standardIntent\.clientId !== Number\(clientId\)/);
   assert.match(infoSource, /getActiveClientflowDeployment\(clientId\)/);

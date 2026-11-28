@@ -28,7 +28,10 @@ from service1 import clientflow_release_pilot_stage_1246 as pilot_stage_1246
 from service1.client_domain_models import ClientDomainCredential, ClientDomainStatus, ClientCommand
 from service1.clientflow_update_models import ClientFlowDeployment, ClientFlowDeploymentEvent, ClientFlowUpdateCredential
 from service1.auth import get_current_superadmin_user
-from service1.models import User, Client, Organization, AuditLog
+from service1.models import User, Client, Organization, AuditLog, EnrollmentToken
+from service1.enrollment_models import ClientEnrollmentReceipt
+from service1.clientflow_update_models import ClientFlowUpdateProvisioningToken
+from service1.clientflow_rollback_models import ClientFlowRollbackPermit
 from service1.routers import clientflow_release_administration as route
 from service1.routers import clientflow_standard_deployments as standard_route
 from service1.clientflow_standard_release import BASELINE_ID, BASELINE_VERSION
@@ -154,6 +157,8 @@ def environment(monkeypatch):
         # production table. This isolated SQLite fixture must model it too.
         ClientFlowDeployment.__table__, ClientFlowUpdateCredential.__table__, ClientFlowDeploymentEvent.__table__,
         ClientDomainCredential.__table__, ClientDomainStatus.__table__, ClientCommand.__table__,
+        EnrollmentToken.__table__, ClientEnrollmentReceipt.__table__,
+        ClientFlowUpdateProvisioningToken.__table__, ClientFlowRollbackPermit.__table__,
     ])
     with Session(engine) as session:
         admin = User(id=1, username="admin-test", email="admin@example.com", hashed_password="stored", role="superadmin", is_active=True)
@@ -824,7 +829,27 @@ def test_standard_multi_client_order_is_atomic_and_auditable(environment, monkey
     row.reported_at = datetime.now(timezone.utc).replace(tzinfo=None)
     session.add(row)
     session.commit()
-    result = http.post(path, json=_standard_payload(ids=(8,7)))
+    # A filtered order must not silently include a client from another
+    # organization, or a stale organization selection after the review.
+    session.add(Organization(id=70, name="Test A"))
+    session.add(Organization(id=80, name="Test B"))
+    session.flush()
+    session.get(Client, 7).organization_id = 70
+    session.get(Client, 8).organization_id = 80
+    session.commit()
+    scoped = _standard_payload(ids=(8,7), organization_scope={"kind":"organization", "organization_id":70},
+        targets=[{"client_id":8,"expected_source_version":"1.3.47","expected_organization_id":80},
+                 {"client_id":7,"expected_source_version":"1.3.47","expected_organization_id":70}])
+    rejected = http.post(path, json=scoped)
+    assert rejected.status_code == 409, rejected.text
+    assert session.exec(select(ClientFlowDeployment).where(ClientFlowDeployment.completed_at.is_(None))).all() == []
+    scoped["organization_scope"] = {"kind":"all", "organization_id":None}
+    scoped["targets"][0]["expected_organization_id"] = 70
+    rejected = http.post(path, json=scoped)
+    assert rejected.status_code == 409, rejected.text
+    assert session.exec(select(ClientFlowDeployment).where(ClientFlowDeployment.completed_at.is_(None))).all() == []
+    scoped["targets"][0]["expected_organization_id"] = 80
+    result = http.post(path, json=scoped)
     assert result.status_code == 201, result.text
     assert [row["client_id"] for row in result.json()["deployments"]] == [7,8]
     rows = session.exec(select(ClientFlowDeployment).where(ClientFlowDeployment.completed_at.is_(None))).all()
@@ -893,3 +918,210 @@ def test_1250_pilot_exact_one_shot_does_not_open_cutover(environment, monkeypatc
     assert not control.fleet_open and not control.fresh_install_open and not control.cutover_enabled
     assert len(session.exec(select(ClientFlowDeployment)).all()) == 1
     assert session.exec(select(AuditLog).where(AuditLog.action == "clientflow_1250_pilot_authorized")).first() is not None
+
+
+@pytest.mark.parametrize("recover", [False, True])
+def test_managed_forward_order_is_atomic_across_organizations(environment, monkeypatch, recover):
+    from dataclasses import replace
+    from datetime import timedelta, timezone
+    from uuid import uuid4
+
+    from service1 import clientflow_managed_rollout as managed
+    from service1.clientflow_closed_standard_1251 import closed_standard_catalog
+    from service1.clientflow_pilot_1251 import CONFLICTING_FLAGS
+    from service1.clientflow_deployments import authorize_activation, ClientFlowDeploymentConflict, report_updater_event
+
+    http, session = environment
+    policy = managed.current_policy()
+    path = "/api/clientflow/standard-deployments/managed"
+    # Default-closed code must never read the artifact or create an order.
+    monkeypatch.setattr(managed, "require_store", lambda *_: pytest.fail("disabled policy touched artifact"))
+    assert http.get(path + "/availability").json()["available"] is False
+    assert http.get(path + "/clients/7/preview").json()["available"] is False
+    enabled = replace(policy, enabled=True)
+    monkeypatch.setattr(managed, "current_policy", lambda: enabled)
+    monkeypatch.setattr(managed, "load_catalog", closed_standard_catalog)
+    # This fixture does not contain real TAR bytes; publication contracts
+    # cover those independently. All DB/client/order gates remain real.
+    monkeypatch.setattr(managed, "require_store", lambda p: dict(p.target))
+    monkeypatch.setenv("CLIENTFLOW_FRESH_INSTALL_SUSPENDED", "1")
+    monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED", "false")
+    for flag in CONFLICTING_FLAGS:
+        monkeypatch.delenv(flag, raising=False)
+
+    control = session.get(ClientFlowReleaseControl, 1)
+    control.stable_release_id = policy.source["target_release_id"]
+    control.stable_bundle_sha256 = policy.source["bundle_sha256"]
+    control.revision = policy.revision
+    session.add(control)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    credentials = {}
+    for client_id, org_id in ((7,70), (8,80)):
+        session.add(Organization(id=org_id, name=f"Test {org_id}"))
+        session.flush()
+        session.add(Client(id=client_id, name=f"Test {client_id}", status="approved",
+                           ubuntu_version="26.04", organization_id=org_id))
+        session.flush()
+        _record_status_version(session, client_id=client_id, version=policy.source["target_version"])
+        session.flush()
+        status_row = session.get(ClientDomainStatus, f"test-status-row-{client_id}")
+        status_row.reported_at = now
+        session.add(status_row)
+        credentials[client_id] = str(uuid4())
+        session.add(ClientFlowUpdateCredential(id=credentials[client_id], client_id=client_id,
+                    key_id=f"managed-key-{client_id}", public_key_pem="fixture-only", created_at=now))
+        session.add(ClientFlowDeployment(
+            id=str(uuid4()), client_id=client_id, **policy.source,
+            requested_at=now-timedelta(hours=2), state_updated_at=now-timedelta(hours=1),
+            completed_at=now-timedelta(hours=1), state="succeeded", allow_downgrade=False,
+            observed_release_id=policy.source["target_release_id"],
+            observed_release_sequence=policy.source["target_release_sequence"],
+            observed_previous_release_id="clientflow-1.4.0-seq-1250",
+        ))
+    session.commit()
+    assert http.get(path + "/availability").json()["available"] is True
+    preview = http.get(path + "/clients/7/preview").json()
+    assert preview["available"] is True and preview["organization_id"] == 70
+    assert preview["target_release_id"] == policy.target["target_release_id"]
+    assert http.get(path + "/clients/99999/preview").json()["available"] is False
+    payload = {"target_release_id":policy.target["target_release_id"],
+               "expected_bundle_sha256":policy.target["bundle_sha256"],
+               "expected_revision":policy.revision, "confirmed":True, "password":"correct-password",
+               "organization_scope":{"kind":"organization","organization_id":70},
+               "targets":[{"client_id":8,"expected_source_version":"1.4.1","expected_organization_id":80},
+                          {"client_id":7,"expected_source_version":"1.4.1","expected_organization_id":70}]}
+    assert http.post(path, json=payload).status_code == 409
+    assert session.exec(select(ClientFlowDeployment).where(ClientFlowDeployment.completed_at.is_(None))).all() == []
+    payload["organization_scope"] = {"kind":"all","organization_id":None}
+    result = http.post(path, json=payload)
+    assert result.status_code == 201, result.text
+    rows = result.json()["deployments"]
+    assert [row["client_id"] for row in rows] == [7,8]
+    assert http.post(path, json=payload).status_code == 409
+    assert http.get(path + "/clients/7/preview").json()["available"] is False
+    monkeypatch.setattr(managed, "MAX_CONCURRENT_DEPLOYMENTS", 1)
+    first = session.get(ClientFlowDeployment, rows[0]["deployment_id"])
+    second = session.get(ClientFlowDeployment, rows[1]["deployment_id"])
+    assert managed.admit_queued_deployment(session, first, credentials[first.client_id])
+    session.commit()
+    assert not managed.admit_queued_deployment(session, second, credentials[second.client_id])
+    session.rollback()
+    for result_row in rows:
+        deployment = session.get(ClientFlowDeployment, result_row["deployment_id"])
+        if not managed.has_slot(session, deployment):
+            with pytest.raises(managed.ManagedRolloutDenied):
+                managed.require_access(session, deployment)
+        assert managed.admit_queued_deployment(session, deployment, credentials[deployment.client_id])
+        session.commit()
+        assert managed.admit_queued_deployment(session, deployment, credentials[deployment.client_id])
+        managed.require_access(session, deployment)
+        # Organization movement after queue admission must also stop artifact
+        # access and activation, not just the initial queue claim.
+        client = session.get(Client, deployment.client_id)
+        original_org = client.organization_id
+        client.organization_id = 80 if original_org == 70 else 70
+        session.add(client)
+        session.flush()
+        with pytest.raises(managed.ManagedRolloutDenied):
+            managed.require_access(session, deployment)
+        client.organization_id = original_org
+        session.add(client)
+        session.flush()
+        managed.require_access(session, deployment)
+        for event_type in ("download_started", "bundle_verified", "staged"):
+            report_updater_event(session, deployment_id=deployment.id,
+                credential_id=credentials[deployment.client_id], event_id=str(uuid4()), event_type=event_type)
+        with pytest.raises(ClientFlowDeploymentConflict):
+            authorize_activation(session, deployment_id=deployment.id,
+                credential_id=credentials[8 if deployment.client_id == 7 else 7])
+        authorize_activation(session, deployment_id=deployment.id,
+            credential_id=credentials[deployment.client_id], event_id=str(uuid4()))
+        report_updater_event(session, deployment_id=deployment.id,
+            credential_id=credentials[deployment.client_id], event_id=str(uuid4()),
+            event_type="health_check_started", payload={"release_id":policy.target["target_release_id"]})
+        if recover and deployment.client_id == 8:
+            recovery = {"failed_release_id": policy.target["target_release_id"],
+                        "restored_release_id": policy.source["target_release_id"]}
+            for event_type in ("rollback_started", "rolled_back"):
+                report_updater_event(session, deployment_id=deployment.id,
+                    credential_id=credentials[8], event_id=str(uuid4()), event_type=event_type,
+                    payload=recovery)
+            session.commit()
+            assert deployment.state == "rolled_back"
+            managed.require_source_evidence(session, session.get(Client, 8), policy)
+            with pytest.raises(managed.ManagedRolloutDenied):
+                managed.require_target_evidence(session, session.get(Client, 8), policy)
+            continue
+        report_updater_event(session, deployment_id=deployment.id,
+            credential_id=credentials[deployment.client_id], event_id=str(uuid4()), event_type="succeeded",
+            payload={"observed_release_id":policy.target["target_release_id"],
+                     "observed_release_sequence":policy.target["target_release_sequence"],
+                     "observed_previous_release_id":policy.source["target_release_id"]})
+        session.commit()
+        assert deployment.state == "succeeded"
+        managed.require_target_evidence(session, session.get(Client, deployment.client_id), policy)
+        with pytest.raises(managed.ManagedRolloutDenied):
+            managed.require_source_evidence(session, session.get(Client, deployment.client_id), policy)
+    assert len(session.exec(select(AuditLog).where(
+        AuditLog.action == "clientflow_managed_deployment_authorized")).all()) == 2
+    if recover:
+        payload["targets"] = [payload["targets"][0]]
+        retry = http.post(path, json=payload)
+        assert retry.status_code == 201, retry.text
+        assert retry.json()["deployments"][0]["client_id"] == 8
+    else:
+        accept_path = path + "/physical-acceptance"
+        acceptance = {"client_id":7,"tested_by_user_id":2,"expected_revision":policy.revision,
+            "target_release_id":policy.target["target_release_id"],
+            "expected_bundle_sha256":policy.target["bundle_sha256"],"physical_verified":True,
+            "recovery_verified":True,"pilot_reference":"ci-physical-test-001",
+            "recovery_reference":"ci-recovery-test-001","password":"correct-password"}
+        session.add(User(id=2, username="test-independent", email="tester@example.invalid",
+                         hashed_password="stored", role="superadmin", is_active=True))
+        status_row = session.get(ClientDomainStatus, "test-status-row-7")
+        status_row.agent_version = policy.target["target_version"]
+        status_row.reported_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        session.add(status_row)
+        session.commit()
+        assert http.post(accept_path,json=acceptance).status_code == 409  # policy still enabled
+        monkeypatch.setattr(managed, "current_policy", lambda: policy)
+        preview_path = accept_path + "/clients/7/preview"
+        preview = http.get(preview_path).json()
+        assert preview["available"] is True and preview["testers"] == [{"id":2,"name":"test-independent"}]
+        assert preview["bundle_sha256"] == policy.target["bundle_sha256"]
+        assert http.get(accept_path + "/clients/8/preview").json()["available"] is False
+        assert http.post(accept_path,json={**acceptance,"tested_by_user_id":1}).status_code == 409
+        assert http.post(accept_path,json={**acceptance,"recovery_verified":False}).status_code == 409
+        accepted = http.post(accept_path,json=acceptance)
+        assert accepted.status_code == 201, accepted.text
+        assert accepted.json()["promotion_applied"] is False
+        assert http.post(accept_path,json=acceptance).status_code == 409
+        assert session.get(ClientFlowReleaseControl, 1).revision == policy.revision
+        assert http.get(preview_path).json()["acceptance_id"] == accepted.json()["acceptance_id"]
+        now = datetime.now(timezone.utc)
+        proposal = managed.review_promotion(session, now=now)
+        assert proposal["mode"] == "source" and proposal["database_dependencies_verified"] is True
+        args = dict(now=now, expected_acceptance_id=accepted.json()["acceptance_id"],
+                    expected_revision=policy.revision + 1)
+        with pytest.raises(managed.ManagedRolloutDenied):
+            managed.apply_closed_promotion(session, **args)
+        session.rollback()
+        monkeypatch.setattr(managed, "load_catalog", lambda: proposal["catalog"])
+        assert managed.review_promotion(session, now=now)["mode"] == "pending"
+        # A live provisioning grant must block promotion even with valid acceptance.
+        grant = EnrollmentToken(code_hash="synthetic", expires_at=now.replace(tzinfo=None)+timedelta(hours=1))
+        session.add(grant)
+        session.flush()
+        with pytest.raises(managed.ManagedRolloutDenied, match="Aktiv enrollment"):
+            managed.apply_closed_promotion(session, **args)
+        session.rollback()
+        result = managed.apply_closed_promotion(session, **args)
+        assert result["control_changed"] is True
+        session.commit()
+        control = session.get(ClientFlowReleaseControl, 1)
+        assert control.stable_release_id == policy.target["target_release_id"]
+        assert control.revision == policy.revision + 1
+        assert not any((control.cutover_enabled, control.fleet_open, control.fresh_install_open))
+        assert managed.apply_closed_promotion(session, **args)["control_changed"] is False
+        assert len(session.exec(select(AuditLog).where(
+            AuditLog.action == "clientflow_managed_closed_standard_promoted")).all()) == 1

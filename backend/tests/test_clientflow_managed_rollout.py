@@ -1,0 +1,268 @@
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from service1 import clientflow_managed_rollout as managed
+from service1.clientflow_deployments import create_authorized_deployment, ClientFlowDeploymentConflict
+
+
+def target(client_id, version="1.4.1"):
+    return SimpleNamespace(client_id=client_id, expected_source_version=version)
+
+
+def test_current_registration_is_exact_and_default_closed():
+    policy = managed.current_policy()
+    assert policy.enabled is False
+    assert policy.target["target_release_sequence"] == 1252
+    assert policy.source["target_release_sequence"] == 1251
+    assert policy.target["bundle_sha256"] == "8ddabdb5429f116b93a4b3ee7433c09572bcc8d8cbeda18160ececb5dde130a1"
+    with pytest.raises(managed.ManagedRolloutDenied):
+        managed.require_control(None, policy)
+
+
+def test_selection_accepts_arbitrary_compatible_client_ids():
+    policy = managed.current_policy()
+    assert [row.client_id for row in managed.select_targets(policy, [target(80), target(7)])] == [7,80]
+    assert len(managed.select_targets(policy, [target(i) for i in range(1,201)])) == 200
+    for invalid in ([], [target(7),target(7)], [target(True)], [target(0)], [target(7,"1.4.0")],
+                    [target(i) for i in range(1,202)]):
+        with pytest.raises(managed.ManagedRolloutDenied):
+            managed.select_targets(policy, invalid)
+
+
+def test_managed_target_cannot_use_ordinary_creation_or_mixed_identity():
+    policy = managed.current_policy()
+    for change in ({}, {"target_release_id":policy.source["target_release_id"]},
+                   {"target_version":policy.source["target_version"]}):
+        with pytest.raises(ClientFlowDeploymentConflict):
+            create_authorized_deployment(None, client_id=7, requested_by_user_id=1,
+                **{**policy.target, **change}, allow_downgrade=False, reason="fixture")
+
+
+def test_exact_order_evidence_rejects_missing_or_mixed_snapshot():
+    policy = replace(managed.current_policy(), enabled=True)
+    row = SimpleNamespace(**policy.target, id="fixture", requested_by_user_id=1, allow_downgrade=False)
+    event = SimpleNamespace(credential_id=None, payload=managed.authorization_payload(policy))
+    events = [event]
+    session = SimpleNamespace(exec=lambda query: SimpleNamespace(all=lambda:events))
+    managed.require_order_evidence(session, row, policy)
+    events.append(event)
+    with pytest.raises(managed.ManagedRolloutDenied):
+        managed.require_order_evidence(session, row, policy)
+    events.pop()
+    event.payload = {"authority":managed.MANAGED_AUTHORITY}
+    with pytest.raises(managed.ManagedRolloutDenied):
+        managed.require_order_evidence(session, row, policy)
+
+
+def test_registry_cross_checks_bootstrap_and_preserves_history():
+    from copy import deepcopy
+    from service1.clientflow_managed_release_registry import (
+        load_registry, release_record, transition_record, validate_registry,
+        validate_successor_registry, RegistryDenied,
+    )
+    registry = load_registry()
+    active = registry["active"]
+    policy = managed.current_policy()
+    source, target = transition_record(registry, source=active["source_release_id"],
+        target=active["target_release_id"], revision=active["revision"])
+    assert source["snapshot"] == policy.source and target["snapshot"] == policy.target
+    assert len(registry["retained_release_ids"]) == 3
+    assert active["enabled"] is False
+    for mutate in (
+        lambda d: d["releases"][0]["snapshot"].update(bundle_size=True),
+        lambda d: d["releases"][0]["release"].update(installable=True),
+        lambda d: d["transitions"][0].update(source_release_id=active["target_release_id"]),
+        lambda d: d["retained_release_ids"].append(active["target_release_id"]),
+        lambda d: d["active"].update(enabled="true"),
+    ):
+        invalid = deepcopy(registry)
+        mutate(invalid)
+        with pytest.raises(RegistryDenied):
+            validate_registry(invalid)
+    # A future registration can be reviewed without new client-specific code.
+    proposed = deepcopy(registry)
+    new = deepcopy(target)
+    rid = "clientflow-1.4.3-seq-1253"
+    new["snapshot"].update(target_release_id=rid, target_version="1.4.3",
+        target_release_sequence=1253, bundle_sha256="a"*64)
+    new["release"].update(release_id=rid, revision=rid, version="1.4.3",
+        release_sequence=1253, min_current_version="1.4.1", max_current_version="1.4.2")
+    proposed["releases"].append(new)
+    for predecessor in (active["source_release_id"], active["target_release_id"]):
+        proposed["transitions"].append(dict(source_release_id=predecessor,
+            target_release_id=rid, revision=4))
+    proposed["active"] = dict(source_release_id=active["target_release_id"],
+        target_release_id=rid, revision=4, enabled=False)
+    proposed["retained_release_ids"] = [active["source_release_id"], active["target_release_id"], rid]
+    assert validate_successor_registry(registry, proposed) == proposed
+    assert release_record(proposed, active["source_release_id"]) == source
+    proposed["releases"][0]["snapshot"]["bundle_sha256"] = "b"*64
+    with pytest.raises(RegistryDenied):
+        validate_successor_registry(registry, proposed)
+
+
+def test_historical_order_policy_is_independent_of_active_revision(monkeypatch):
+    from copy import deepcopy
+    from service1.clientflow_managed_release_registry import load_registry
+    policy = managed.current_policy()
+    registry = load_registry()
+    new = deepcopy(registry["releases"][-1])
+    rid = "clientflow-1.4.3-seq-1253"
+    new["snapshot"].update(target_release_id=rid, target_version="1.4.3",
+        target_release_sequence=1253, bundle_sha256="a"*64)
+    new["release"].update(release_id=rid, revision=rid, version="1.4.3",
+        release_sequence=1253, min_current_version="1.4.1", max_current_version="1.4.2")
+    registry["releases"].append(new)
+    for predecessor in (policy.source["target_release_id"], policy.target["target_release_id"]):
+        registry["transitions"].append(dict(source_release_id=predecessor,
+            target_release_id=rid, revision=4))
+    registry["active"] = dict(source_release_id=policy.target["target_release_id"],
+        target_release_id=rid, revision=4, enabled=False)
+    registry["retained_release_ids"] = [policy.source["target_release_id"], policy.target["target_release_id"], rid]
+    monkeypatch.setattr(managed, "load_registry", lambda: registry)
+    current = managed.current_policy()
+    assert managed.source_versions(current) == ["1.4.1", "1.4.2"]
+    assert managed.policy_for_source("1.4.1", current).source == policy.source
+    assert len(managed.select_targets(current, [target(3), target(4, "1.4.2")])) == 2
+    row = SimpleNamespace(**policy.target, id="historical", requested_by_user_id=1, allow_downgrade=False)
+    event = SimpleNamespace(credential_id=None, payload=managed.authorization_payload(policy))
+    events = [event]
+    session = SimpleNamespace(exec=lambda query: SimpleNamespace(all=lambda:events))
+    assert managed.is_managed(row)
+    historical = managed.historical_order_policy(session, row)
+    assert historical.source == policy.source and historical.revision == policy.revision
+    managed.require_observation(session, row, "succeeded", {
+        "observed_release_id":policy.target["target_release_id"],
+        "observed_release_sequence":policy.target["target_release_sequence"],
+        "observed_previous_release_id":policy.source["target_release_id"]})
+    with pytest.raises(managed.ManagedRolloutDenied):
+        managed.require_observation(session, row, "rolled_back", {
+            "failed_release_id":policy.target["target_release_id"], "restored_release_id":rid})
+    with pytest.raises(ClientFlowDeploymentConflict):
+        create_authorized_deployment(None, client_id=7, requested_by_user_id=1,
+            **policy.target, allow_downgrade=False, reason="historical bypass")
+
+
+def test_closed_promotion_contract_never_grants_new_installation_or_order():
+    from datetime import datetime, timezone
+    from copy import deepcopy
+    from service1.clientflow_managed_release_registry import (
+        load_registry, plan_closed_promotion, require_closed_managed_binding, closed_promotion_mode, RegistryDenied,
+    )
+    from service1.clientflow_release_governance_policy import physical_evidence_payload, GovernanceDenied
+    registry = load_registry()
+    policy = managed.current_policy()
+    control = {"stable_release_id": policy.source["target_release_id"],
+        "stable_bundle_sha256": policy.source["bundle_sha256"], "revision": policy.revision,
+        "cutover_enabled": False, "fleet_open": False, "fresh_install_open": False}
+    now = datetime.now(timezone.utc)
+    evidence = physical_evidence_payload(client_id=7, release_id=policy.target["target_release_id"],
+        bundle_sha256=policy.target["bundle_sha256"], tested_by_user_id=1, reviewer_user_id=2,
+        observed_version=policy.target["target_version"], pilot_reference="ci-physical-test-001",
+        recovery_reference="ci-recovery-test-001")
+    acceptance = dict(id="synthetic", decision="accepted", client_id=7, actor_user_id=2,
+        release_id=policy.target["target_release_id"], bundle_sha256=policy.target["bundle_sha256"],
+        created_at=now, evidence=evidence)
+    proposal = plan_closed_promotion(registry, control, acceptance, now=now)
+    assert proposal["control"]["revision"] == policy.revision + 1
+    assert proposal["catalog"]["default_install_version"] is None
+    assert proposal["catalog"]["releases"][0]["installable"] is False
+    assert proposal["catalog"]["releases"][0]["update_allowed"] is False
+    assert all(proposal[key] is False for key in ("mutation_authorized", "deployment_authorized", "fresh_install_authorized"))
+    assert require_closed_managed_binding(registry, proposal["catalog"], proposal["control"]) == policy.target
+    assert closed_promotion_mode(registry, proposal["catalog"], control) == "pending"
+    assert closed_promotion_mode(registry, proposal["catalog"], proposal["control"]) == "bound"
+    with pytest.raises(RegistryDenied):
+        closed_promotion_mode(registry, proposal["catalog"], {**control, "fleet_open": True})
+    for changes in ({"fresh_install_open": True}, {"revision": 99}, {"stable_bundle_sha256": "0"*64}):
+        with pytest.raises(RegistryDenied):
+            require_closed_managed_binding(registry, proposal["catalog"], {**proposal["control"], **changes})
+    bad = deepcopy(proposal["catalog"])
+    bad["releases"][0]["installable"] = True
+    with pytest.raises(RegistryDenied):
+        require_closed_managed_binding(registry, bad, proposal["control"])
+    with pytest.raises(GovernanceDenied):
+        plan_closed_promotion(registry, control, {**acceptance, "actor_user_id":1}, now=now)
+    with pytest.raises(GovernanceDenied):
+        plan_closed_promotion(registry, control, {**acceptance, "bundle_sha256":"0"*64}, now=now)
+
+
+def test_creation_cannot_substitute_a_different_reviewed_source_or_scope(monkeypatch):
+    policy = replace(managed.current_policy(), enabled=True)
+    monkeypatch.setattr(managed, "current_policy", lambda: policy)
+    monkeypatch.setattr(managed, "lock_system_client", lambda *_: None)
+    monkeypatch.setattr(managed, "require_control", lambda *a, **k: None)
+    monkeypatch.setattr(managed, "require_client", lambda *a, **k: SimpleNamespace(organization_id=70))
+    args = dict(snapshot=policy.target, client_id=7, requested_by_user_id=1,
+        allow_downgrade=False, authority=managed.MANAGED_AUTHORITY)
+    for version, organization in ((None,70), ("1.4.0",70), ("1.4.1",80), ("1.4.1",True)):
+        with pytest.raises(managed.ManagedRolloutDenied):
+            managed.authorize_creation(None, **args, expected_source_version=version,
+                                       expected_organization_id=organization)
+    assert managed.authorize_creation(None, **args, expected_source_version="1.4.1",
+        expected_organization_id=70) == managed.authorization_payload(policy)
+
+
+def test_activation_review_never_enables_or_orders(monkeypatch):
+    policy = managed.current_policy()
+    monkeypatch.setattr(managed, "require_control_binding", lambda *a: SimpleNamespace(
+        revision=policy.revision, stable_release_id=policy.source["target_release_id"]))
+    monkeypatch.setattr(managed, "require_store", lambda p: p.target)
+    monkeypatch.setattr(managed, "policy_for_client", lambda *a: policy)
+    def require_client(session, cid, p, *, lock):
+        assert lock is False
+        if cid == 8:
+            raise managed.ManagedRolloutDenied("offline")
+    monkeypatch.setattr(managed, "require_client", require_client)
+    from service1 import clientflow_deployments
+    monkeypatch.setattr(clientflow_deployments, "unacknowledged_recovery_failure", lambda *a, **k: None)
+    session = SimpleNamespace(exec=lambda query: SimpleNamespace(first=lambda:None,
+        all=lambda:[SimpleNamespace(id=7), SimpleNamespace(id=8)]))
+    result = managed.review_activation(session)
+    assert result["eligible_client_ids"] == [7] and result["blocked_client_ids"] == [8]
+    assert result["store_verified"] is True
+    assert result["policy_enabled"] is result["deployment_authorized"] is False
+    monkeypatch.setattr(clientflow_deployments, "unacknowledged_recovery_failure", lambda *a, **k: object())
+    with pytest.raises(managed.ManagedRolloutDenied):
+        managed.review_activation(session)
+
+
+def test_apply_requires_live_git_catalog_and_exact_acceptance(monkeypatch):
+    from datetime import datetime, timezone
+    from service1.clientflow_release_admin_models import ClientFlowReleaseControl
+    from service1.clientflow_managed_release_registry import closed_managed_catalog
+    from service1 import audit
+    policy = managed.current_policy()
+    catalog = closed_managed_catalog(managed.load_registry(), policy.target["target_release_id"])
+    control = ClientFlowReleaseControl(id=1, stable_release_id=policy.source["target_release_id"],
+        stable_bundle_sha256=policy.source["bundle_sha256"], revision=policy.revision,
+        updated_at=datetime.now(timezone.utc).replace(tzinfo=None))
+    proposal = {"mode": "source", "physical_acceptance_id": "test-acceptance", "catalog": catalog,
+        "control": {"stable_release_id": policy.target["target_release_id"],
+            "stable_bundle_sha256": policy.target["bundle_sha256"], "revision": policy.revision + 1,
+            "fleet_open": False, "fresh_install_open": False, "cutover_enabled": False}}
+    monkeypatch.setattr(managed, "review_promotion", lambda *a, **k: dict(proposal))
+    monkeypatch.setattr(managed, "load_catalog", lambda: catalog)
+    monkeypatch.setattr(managed, "require_managed_binding", lambda *a: None)
+    writes = []
+    session = SimpleNamespace(get=lambda *a: control, add=lambda row: writes.append(row),
+                              flush=lambda: None)
+    monkeypatch.setattr(audit, "add_audit_log", lambda *a, **k: writes.append(k))
+    args = dict(now=datetime.now(timezone.utc), expected_acceptance_id="test-acceptance",
+                expected_revision=policy.revision + 1)
+    with pytest.raises(managed.ManagedRolloutDenied):
+        managed.apply_closed_promotion(session, **args)
+    proposal["mode"] = "pending"
+    with pytest.raises(managed.ManagedRolloutDenied):
+        managed.apply_closed_promotion(session, **{**args, "expected_acceptance_id":"different"})
+    assert not writes and control.revision == policy.revision
+    result = managed.apply_closed_promotion(session, **args)
+    assert result["control_changed"] is True and control.revision == policy.revision + 1
+    assert control.stable_release_id == policy.target["target_release_id"]
+    assert not any((control.fleet_open, control.fresh_install_open, control.cutover_enabled))
+    assert len(writes) == 2 and writes[-1]["details"]["deployment_authorized"] is False
+    proposal["mode"] = "bound"
+    assert managed.apply_closed_promotion(session, **args)["control_changed"] is False
+    assert len(writes) == 2

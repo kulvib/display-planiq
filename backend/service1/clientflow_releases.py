@@ -165,6 +165,15 @@ def load_catalog() -> dict[str, Any]:
             validate_closed_standard_catalog(data, source_sha256=hashlib.sha256(raw).hexdigest())
         except ValueError as exc:
             raise ClientFlowCatalogError(str(exc)) from exc
+    elif data["catalog_sequence"] >= 1252:
+        from .clientflow_managed_release_registry import load_registry, validate_closed_managed_catalog
+        try:
+            validate_closed_managed_catalog(load_registry(), data)
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise ClientFlowCatalogError(str(exc)) from exc
+        # Explicit closed catalog: no default fresh install. All update authority
+        # resides in the separate release-pinned managed order endpoint.
+        return data
     elif data["catalog_sequence"] >= 1250:
         # A new baseline is a catalog shape, NOT physical acceptance or a
         # deployment grant. Future successors require a separately reviewed
@@ -446,6 +455,8 @@ def resolve_release(requested_version: str | None) -> dict[str, Any]:
 def resolve_fresh_install_release() -> dict[str, Any]:
     """Resolve only the catalog's explicit canonical fresh-install target."""
     catalog = load_catalog()
+    if catalog.get("managed_closed_standard") is True:
+        raise ClientFlowCatalogError("Managed standard har ingen åben nyinstallation")
     version = str(catalog["default_install_version"]).strip()
     release = next((item for item in catalog["releases"] if item.get("version") == version), None)
     if release is None:

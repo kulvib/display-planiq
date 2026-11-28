@@ -37,6 +37,16 @@ PROFILES = {
         "clientflow_pilot_1251_approval.json",
     ),
 }
+PROFILES["closed-1251-r3-1252-retained"] = (
+    "display_recovery_closed_1251_r3_1252_retained.json",
+    "clientflow_release_catalog_1251_closed.stage.json",
+    "clientflow_recovery_1252_inventory.json",
+    "clientflow_pilot_1251_approval.json",
+)
+PROFILE_PINS = {
+    PROFILE_ID: "f4c4bfa5f3f9230886749bc66cc34ba1ad4edd791ed5067e7004061b0b696329",
+    "closed-1251-r3-1252-retained": "b1812f44f9388106d5ae2956243df9bb8183608681b092737eb3e3b93704564f",
+}
 FALSE_GATES = dict(offsite_verified=False, publisher_signatures_verified=False,
                    client_reconnect_verified=False, recovery_acceptance_verified=False,
                    deployment_authorized=False, cutover_authorized=False)
@@ -73,7 +83,7 @@ def read_json(path, expected=None):
 def profile(profile_id=PROFILE_ID):
     require(profile_id in PROFILES, "UNKNOWN_PROFILE")
     filename, catalog_file, inventory_file, approval_file = PROFILES[profile_id]
-    p = read_json(ROOT / "scripts" / filename, "f4c4bfa5f3f9230886749bc66cc34ba1ad4edd791ed5067e7004061b0b696329")
+    p = read_json(ROOT / "scripts" / filename, PROFILE_PINS[profile_id])
     require(p["schema"] == 1 and p["profile_id"] == profile_id, "PROFILE_ID")
     catalog = read_json(SERVICE / catalog_file, p["catalog_sha256"])
     inventory = read_json(SERVICE / inventory_file, p["archive_inventory_sha256"])["releases"]
@@ -81,7 +91,7 @@ def profile(profile_id=PROFILE_ID):
     ids = p["retained_release_ids"]
     require(type(ids) is list and len(ids) == len(set(ids)) == 3, "PROFILE_RETENTION")
     stable = p["stable_release_id"]
-    require(ids[-1] == stable and approval["release_id"] == stable
+    require(stable in ids and approval["release_id"] == stable
             and approval["approved"] is True, "PROFILE_APPROVAL")
     require(len(catalog["releases"]) == 1 and catalog["releases"][0]["release_id"] == stable
             and catalog["releases"][0]["rollback_allowed"] is False

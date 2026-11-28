@@ -14,6 +14,7 @@ import ClientFlowPilot1247Panel from "./ClientFlowPilot1247Panel";
 import ClientFlowDeploymentHistory from "./ClientFlowDeploymentHistory";
 import ClientFlowFleetOverview from "./ClientFlowFleetOverview";
 import ClientFlowStandardOrderPanel from "./ClientFlowStandardOrderPanel";
+import ClientFlowManagedAcceptancePanel from "./ClientFlowManagedAcceptancePanel";
 import ClientFlowBaselinePilotPanel from "./ClientFlowBaselinePilotPanel";
 import ClientFlowSuccessorPilotPanel from "./ClientFlowSuccessorPilotPanel";
 import { validateStandardBaselineResponse, BASELINE_ID, CLOSED_STANDARD_ID } from "./clientflowStandardOrders.mjs";
@@ -333,7 +334,10 @@ export default function ClientFlowReleaseAdministration() {
         <>
           <ClientFlowFleetOverview clients={available} release={release} stableVersion={status.stable_version} activeRows={activeRows} activeComplete={activeComplete} />
           {status.phase === "standard_baseline" && status.stable_release_id === BASELINE_ID && <ClientFlowStandardOrderPanel status={status} onAuthorized={refresh} /> }
-          {status.phase === "standard_baseline" && status.stable_release_id === CLOSED_STANDARD_ID && <Alert severity={status.closed_standard_transition_pending ? "info" : "success"}>
+          {status.managed_rollout && <ClientFlowStandardOrderPanel managed status={status} onAuthorized={refresh} />}
+          {status.managed_rollout && !status.managed_rollout.review_available && !status.closed_standard_transition_pending && status.stable_release_id !== status.managed_rollout.target_release_id && <ClientFlowManagedAcceptancePanel status={status} onAccepted={refresh} />}
+          {status.managed_catalog && status.closed_standard_transition_pending && <Alert severity="info">Standardpromovering afventer verificeret, lukket databasebinding. Ingen nye opdateringer kan bestilles.</Alert>}
+          {status.phase === "standard_baseline" && status.stable_release_id === CLOSED_STANDARD_ID && !status.managed_catalog && !status.managed_rollout?.review_available && <Alert severity={status.closed_standard_transition_pending ? "info" : "success"}>
             {status.closed_standard_transition_pending
               ? "ClientFlow 1.4.1 er forberedt som standard. Afventer verificeret, lukket databasebinding."
               : "ClientFlow 1.4.1 er standardrelease. Nyinstallation, udrulning og manuel rollback er fortsat lukket."}

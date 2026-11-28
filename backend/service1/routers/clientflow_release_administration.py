@@ -339,6 +339,7 @@ def _release_inventory(session: Session) -> dict:
         .order_by(ClientFlowDeployment.requested_at.desc(), ClientFlowDeployment.id.desc())
         .limit(20)
     ).all()
+    from .. import clientflow_managed_rollout as managed
     def deployment_summary(item, name):
         return {
             "id": item.id,
@@ -365,8 +366,18 @@ def _release_inventory(session: Session) -> dict:
         .order_by(ClientFlowDeployment.requested_at, ClientFlowDeployment.id)
         .limit(1001)
     ).all()
+    active_summaries = [deployment_summary(item, name) for item, name in active_rows[:1000]]
+    managed_ids = [item.id for item, _ in active_rows[:1000] if managed.is_managed(item)]
+    if managed_ids:
+        from ..clientflow_update_models import ClientFlowDeploymentEvent
+        admitted = set(session.exec(select(ClientFlowDeploymentEvent.deployment_id).where(
+            ClientFlowDeploymentEvent.deployment_id.in_(managed_ids),
+            ClientFlowDeploymentEvent.event_type == managed.SLOT_EVENT)).all())
+        for row in active_summaries:
+            if row["id"] in managed_ids:
+                row["queue_status"] = "admitted" if row["id"] in admitted else "queued"
     return {
-        "active_deployments": [deployment_summary(item, name) for item, name in active_rows[:1000]],
+        "active_deployments": active_summaries,
         "active_deployments_complete": len(active_rows) <= 1000,
         "recent_deployments": recent_deployments,
         "available_clients": available_clients,
@@ -418,8 +429,23 @@ def _closed_1251_status(session: Session, catalog: dict) -> dict:
         mode = require_closed_standard_control(catalog, control.model_dump(), allow_predecessor=True)
     except (Pilot1251Denied, Pilot1250Denied, StandardReleaseDenied) as exc:
         raise HTTPException(status_code=503, detail="Lukket 1251-reference kunne ikke verificeres") from exc
+    from .. import clientflow_managed_rollout as managed
+    policy = managed.current_policy()
+    managed_available = False
+    try:
+        managed.require_control(session, policy)
+        managed_available = True
+    except (ValueError, RuntimeError, OSError):
+        pass
     return {
         **_release_inventory(session),
+        "managed_rollout": {"review_available": managed_available,
+            "target_release_id": policy.target["target_release_id"],
+            "target_version": policy.target["target_version"],
+            "source_version": policy.source["target_version"],
+            "source_versions": managed.source_versions(policy),
+            "revision": policy.revision, "max_clients": managed.MAX_ORDER_CLIENTS,
+            "max_concurrent": managed.MAX_CONCURRENT_DEPLOYMENTS},
         "phase": "standard_baseline",
         "successor_pilot_review_available": False,
         "closed_standard_transition_pending": mode == "pending",
@@ -431,6 +457,42 @@ def _closed_1251_status(session: Session, catalog: dict) -> dict:
         "standard_order_review_available": False, "authorization_active": False,
         "rollback_available": False, "fresh_install_open": False, "waves": [],
     }
+
+
+def _managed_standard_status(session, catalog):
+    from .. import clientflow_managed_rollout as managed
+    control = session.get(ClientFlowReleaseControl, 1)
+    if control is None:
+        raise HTTPException(status_code=503, detail="Releasebinding mangler")
+    try:
+        policy = managed.current_policy()
+        pending = False
+        if not policy.enabled and catalog.get("catalog_sequence") == policy.target["target_release_sequence"]:
+            from ..clientflow_managed_release_registry import closed_promotion_mode
+            managed.require_managed_interlocks()
+            pending = closed_promotion_mode(managed.load_registry(), catalog, control.model_dump()) == "pending"
+        stable = policy.source if pending else managed.require_managed_binding(catalog, control)
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=503, detail="Managed standardbinding kunne ikke verificeres") from exc
+    available = False
+    try:
+        managed.require_control(session, policy)
+        available = True
+    except (ValueError, RuntimeError, OSError):
+        pass
+    return {**_release_inventory(session), "phase": "standard_baseline", "managed_catalog": True,
+        "closed_standard_transition_pending": pending,
+        "stable_release_id": stable["target_release_id"], "stable_version": stable["target_version"],
+        "revision": control.revision, "cutover_enabled": False, "fleet_open": False,
+        "authorization_active": False, "standard_order_review_available": False,
+        "successor_pilot_review_available": False, "fresh_install_open": False, "rollback_available": False,
+        "available_releases": [{"release_id": stable["target_release_id"],
+            "version": stable["target_version"], "status": "stable", "deployment_authorized": False}],
+        "managed_rollout": {"review_available": available, "target_release_id": policy.target["target_release_id"],
+            "target_version": policy.target["target_version"], "source_version": policy.source["target_version"],
+            "source_versions": managed.source_versions(policy), "revision": policy.revision,
+            "max_clients": managed.MAX_ORDER_CLIENTS, "max_concurrent": managed.MAX_CONCURRENT_DEPLOYMENTS},
+        "waves": []}
 
 
 @router.get("")
@@ -446,6 +508,8 @@ def read_release_administration(
         catalog = load_catalog()
     except ClientFlowCatalogError as exc:
         raise HTTPException(status_code=503, detail="Releasekatalogets kryptografiske autoritet er utilgængelig") from exc
+    if catalog.get("managed_closed_standard") is True:
+        return _managed_standard_status(session, catalog)
     if catalog.get("catalog_sequence") == SUCCESSOR_SEQUENCE:
         return _closed_1251_status(session, catalog)
     if catalog.get("catalog_sequence") == BASELINE_SEQUENCE:

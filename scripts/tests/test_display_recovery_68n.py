@@ -139,3 +139,16 @@ def test_offline_restore_uses_local_disposable_docker_and_cleans_up(stage, monke
         with pytest.raises(recovery.RecoveryStop, match="RESTORED_POLICY"):
             recovery.offline_restore(root, p, rows)
     assert calls[-1][3:] == ["rm", "--force", "--volumes", container]
+
+
+def test_post_rotation_profile_keeps_stable_identity_and_exact_new_store():
+    old, old_rows = recovery.profile()
+    p, rows = recovery.profile("closed-1251-r3-1252-retained")
+    assert p["stable_release_id"] == old["stable_release_id"]
+    assert p["revision"] == old["revision"] == 3
+    assert set(rows) == {"clientflow-1.4.0-seq-1250.tar", "clientflow-1.4.1-seq-1251.tar",
+                         "clientflow-1.4.2-seq-1252.tar"}
+    assert rows["clientflow-1.4.2-seq-1252.tar"] == (
+        "8ddabdb5429f116b93a4b3ee7433c09572bcc8d8cbeda18160ececb5dde130a1", 223897600)
+    assert rows[p["stable_release_id"] + ".tar"] == old_rows[old["stable_release_id"] + ".tar"]
+    assert recovery.policy_sql(p, rows) == recovery.policy_sql(old, old_rows)
