@@ -328,3 +328,25 @@ remote GitHub mutation, or undiscovered authority tables. Exclusive runtime
 maintenance, independent restore, external inventory and freshly verified
 archive/registry transition remain required before any live rotation.
 No destructive executor or automatic archive removal is enabled.
+
+## Executable isolated filesystem rotation and recovery
+
+The filesystem rehearsal owns an exclusive temporary workspace; it has no
+production path argument, HTTP route or CLI. It exercises real file descriptors,
+no-replace hard links, directory fsync, a shared directory flock, exact SHA256
+and inode validation, not mocked filesystem calls. Before removing an active
+link the old bytes are durably parked under the identical inode. The incoming
+stage survives publication. The state machine can resume from each observed
+durable intermediate state or restore the original three active packages.
+Both recovery copies survive either direction. A corrupt stage, unrelated
+file, busy lock or different recovery inode denies mutation. Tests interrupt
+after every durable forward transition and during restoration. These are
+exception checkpoints in an isolated test process, not proof of actual power
+loss or a live Render rotation.
+
+This does not grant live rotation, permanent pruning, promotion or archive
+deletion. Integration with actual independent restore, external inventory,
+exclusive runtime maintenance and reviewed registry cutover is still required.
+The next physical evidence window must use an approved subsequent candidate
+and preserve Viborg1's current 1252 installation until a real repair path has
+been demonstrated. No downgrade or synthesized human acceptance.
