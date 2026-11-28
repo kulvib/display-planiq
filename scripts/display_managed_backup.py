@@ -343,7 +343,7 @@ def main():
             require(not MOUNT.exists() and not SOCKET.exists(), "LIVE_HOST_FORBIDDEN")
             commit = checkout_commit()
             with tempfile.TemporaryDirectory(prefix="display-verify-") as tmp:
-                stage = extract_verified(args.verify_zip or args.restore_test, Path(tmp), commit)
+                stage = extract_verified(args.verify_zip or args.restore_test, Path(tmp).resolve(), commit)
                 _, p, rows = verify_stage(stage, commit)
                 result = (recovery.offline_restore(stage / "capture", p, rows)
                           if args.restore_test else {"zip_verified": True})

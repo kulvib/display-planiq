@@ -2,7 +2,6 @@
 from copy import deepcopy
 import hashlib
 import json
-from pathlib import Path
 import zipfile
 
 import pytest
@@ -29,7 +28,8 @@ def test_generic_registry_contract():
 def fixture(tmp_path, monkeypatch):
     stage = tmp_path / "stage"
     stage.mkdir(mode=0o700)
-    (stage / "capture/releases").mkdir(mode=0o700, parents=True)
+    (stage / "capture").mkdir(mode=0o700)
+    (stage / "capture/releases").mkdir(mode=0o700)
     commit = "a"*40
     stable = "clientflow-1.0.2-seq-2"
     p = dict(profile_id="managed-zip", stable_release_id=stable, revision=3,
