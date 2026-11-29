@@ -203,3 +203,80 @@ def test_authority_scope_is_nested_inside_both_filesystem_locks(tmp_path):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         finally:
             os.close(fd)
+
+
+def test_inherited_mount_lock_survives_engine_context(tmp_path):
+    plan, mount, source, state = setup(tmp_path)
+    fd = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
+    @contextmanager
+    def scope():
+        yield lambda: deepcopy(state)
+    try:
+        with pytest.raises(ValueError, match="does not hold mount lock"):
+            with PersistentRotation(mount, plan, authority_scope=scope, inherited_mount_fd=fd):
+                pytest.fail("Unlocked inherited descriptor accepted")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with PersistentRotation(mount, plan, authority_scope=scope, inherited_mount_fd=fd) as engine:
+            engine.stage_from(source)
+            engine.recover(begin=True)
+        contender = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with pytest.raises(BlockingIOError):
+                with PersistentRotation(mount, plan, authority_scope=scope, inherited_mount_fd=contender):
+                    pytest.fail("Unrelated lock descriptor accepted")
+        finally:
+            os.close(contender)
+    finally:
+        os.close(fd)
+
+
+def test_completed_startup_fast_path_verifies_receipt_and_store_without_authority_worker(tmp_path):
+    from scripts import clientflow_rotation_startup as startup
+    plan, mount, source, state = setup(tmp_path)
+    with open_engine(mount, plan, state) as engine:
+        engine.stage_from(source)
+        engine.recover(begin=True)
+    data = {"activation_enabled": True, "expected_control": state["control"]}
+    fd = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert startup.startup_mode(mount, fd, data, plan, state["registry_fingerprint"],
+                                    artifact_owner=os.geteuid()) == "ordinary"
+        with pytest.raises(RuntimeError, match="Completion receipt differs"):
+            startup.startup_mode(mount, fd, data, plan, plan["current_registry_fingerprint"],
+                                 artifact_owner=os.geteuid())
+        incoming = mount / "store" / (plan["incoming"] + ".tar")
+        incoming.write_bytes(b"corrupted")
+        with pytest.raises(RotationStop, match="digest mismatch"):
+            startup.startup_mode(mount, fd, data, plan, state["registry_fingerprint"],
+                                 artifact_owner=os.geteuid())
+    finally:
+        os.close(fd)
+
+
+def test_restored_completion_refuses_new_registry_startup(tmp_path):
+    from scripts import clientflow_rotation_startup as startup
+    plan, mount, source, state = setup(tmp_path)
+    with open_engine(mount, plan, state) as engine:
+        engine.stage_from(source)
+        def interrupt(label):
+            if label == "active_slot_empty":
+                raise InterruptedError(label)
+        with pytest.raises(InterruptedError):
+            engine.recover(begin=True, checkpoint=interrupt)
+    state["registry_fingerprint"] = plan["current_registry_fingerprint"]
+    with open_engine(mount, plan, state) as engine:
+        assert engine.recover()["disposition"] == "restore"
+    data = {"activation_enabled": True, "expected_control": state["control"]}
+    fd = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert startup.startup_mode(mount, fd, data, plan, state["registry_fingerprint"],
+                                    artifact_owner=os.geteuid()) == "ordinary"
+        with pytest.raises(RuntimeError, match="Completion receipt differs"):
+            startup.startup_mode(mount, fd, data, plan, plan["proposed_registry_fingerprint"],
+                                 artifact_owner=os.geteuid())
+    finally:
+        os.close(fd)

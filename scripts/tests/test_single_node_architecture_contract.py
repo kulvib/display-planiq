@@ -79,6 +79,7 @@ def test_runtime_fence_precedes_postgres_initialization_and_migrations():
     lock = START.index('flock --exclusive --nonblock 9')
     journal = START.index('DISPLAY_RUNTIME_FENCE=PENDING_ROTATION')
     assert START.index('exec 9<"$MOUNT"') < lock < journal
+    assert lock < START.index('clientflow_rotation_startup.py --preflight 9') < journal
     assert journal < START.index('install -d -m 0755 "$MOUNT/postgres"')
     assert journal < START.index('gosu postgres pg_ctl -D "$PGDATA" -w')
     assert '[[ -e "$ROTATION_JOURNAL" || -L "$ROTATION_JOURNAL" ]]' in START
@@ -86,3 +87,11 @@ def test_runtime_fence_precedes_postgres_initialization_and_migrations():
     assert 'DISPLAY_RUNTIME_FENCE=BUSY' in WORKFLOW
     assert 'DISPLAY_RUNTIME_FENCE_CI_PASS' in WORKFLOW
     assert 'Unexpected startup with dangling rotation journal' in WORKFLOW
+
+
+def test_reviewed_startup_rotation_precedes_migrations_and_api():
+    execute = START.index("clientflow_rotation_startup.py --execute 9")
+    assert START.index("PG_STARTED=1") < execute
+    assert execute < START.index('gosu "$APP_USER" python scripts/run_migrations.py')
+    assert execute < START.index('gosu "$APP_USER" python -m uvicorn')
+    assert 'DISPLAY_RUNTIME_FENCE=ROTATION_REQUIRES_EXISTING_DATABASE' in START

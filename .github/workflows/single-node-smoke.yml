@@ -48,6 +48,9 @@ jobs:
           set -euo pipefail
           volume="$RUNNER_TEMP/display-single-node-volume"
           mkdir -p "$volume"
+          # The host-side bind mount is not necessarily root-owned inside
+          # Docker. Log only non-sensitive filesystem ownership diagnostics.
+          stat -c 'CI mount uid=%u mode=%a' "$volume"
           echo "volume=$volume" >> "$GITHUB_ENV"
           docker run -d --name display-single-node-ci \
             -p 127.0.0.1:18000:10000 \
@@ -177,6 +180,13 @@ jobs:
             -c 'SELECT id FROM ci_persistence_marker.proof')"
           test "$marker" = '42'
           echo 'SINGLE_NODE_SMOKE_OK: schema preserved, no external PostgreSQL, persisted data survived restart'
+      - name: Verify rotation peer-auth authority worker against real local PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec -u root -e DISPLAY_ROTATION_CI_FIXTURE=1 \
+            -e PYTHONPATH=/opt/display/backend -e DATABASE_URL="postgresql:///display?host=/run/display-postgres" \
+            display-single-node-ci python /opt/display/scripts/test_clientflow_rotation_peer_ci.py
       - name: 62B logical backup and isolated PostgreSQL 18 restore proof
         shell: bash
         run: |
