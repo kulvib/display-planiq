@@ -12,7 +12,8 @@ from scripts import display_managed_backup as backup
 def test_generic_registry_contract():
     from scripts.tests.qualification_registry_fixture import baseline_registry
     registry = baseline_registry()
-    catalog = json.loads((backup.ROOT / backup.CATALOG).read_text())
+    # Isolate the prequalification source binding from the new live selector.
+    catalog = json.loads((backup.ROOT / "backend/service1/clientflow_release_catalog_1251_closed.stage.json").read_text())
     stable = registry["active"]["source_release_id"]
     snap = backup.release_record(registry, stable)["snapshot"]
     control = dict(stable_release_id=stable, stable_bundle_sha256=snap["bundle_sha256"],
@@ -124,3 +125,30 @@ def test_repo_zip_exact_tracked_inventory(tmp_path, monkeypatch):
     (root / "b.txt").write_text("tamper")
     with pytest.raises(backup.BackupStop, match="REPO_FILE_SIZE|REPO_FILE_HASH"):
         backup.verify_repo_checkout(archive, commit)
+
+
+def test_closed_target_backup_requires_bound_control_and_completed_rotation():
+    from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog
+    from scripts.tests.qualification_registry_fixture import baseline_registry
+    registry = load_registry()
+    active = registry["active"]
+    stable = active["target_release_id"]
+    catalog = closed_managed_catalog(registry, stable)
+    snap = backup.release_record(registry, stable)["snapshot"]
+    control = dict(stable_release_id=stable, stable_bundle_sha256=snap["bundle_sha256"],
+        revision=active["revision"] + 1, fresh_install_open=False, fleet_open=False,
+        cutover_enabled=False, migration="synthetic", active_deployments=0)
+    source = active["source_release_id"]
+    prior = dict(control, stable_release_id=source, revision=active["revision"],
+        stable_bundle_sha256=backup.release_record(registry, source)["snapshot"]["bundle_sha256"])
+    with pytest.raises(backup.BackupStop, match="CATALOG"):
+        backup.profile(registry, catalog, prior)
+    with pytest.raises(backup.BackupStop, match="QUALIFICATION_PENDING_ROTATION"):
+        backup.profile(registry, catalog, control)
+    # Historical isolated no-qualification fixture proves the promoted
+    # target binding without weakening the real pending-qualification gate.
+    historical = baseline_registry()
+    profile, rows = backup.profile(historical, catalog, control)
+    assert profile["stable_release_id"] == stable
+    assert profile["revision"] == active["revision"] + 1
+    assert set(rows) == {rid + ".tar" for rid in historical["retained_release_ids"]}

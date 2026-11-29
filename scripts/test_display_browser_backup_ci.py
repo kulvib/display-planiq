@@ -25,7 +25,16 @@ def main():
     with engine.connect() as conn:
         assert conn.execute(text("SELECT id FROM ci_persistence_marker.proof")).scalar_one() == 42
     registry = load_registry()
-    stable = registry["active"]["source_release_id"]
+    catalog = json.loads((backup.ROOT / backup.PINS[0]).read_bytes())
+    # The disposable fixture must reflect the current selector, not assume the
+    # historical source is still standard after a Git-reviewed promotion.
+    active = registry["active"]
+    stable = catalog["releases"][0]["release_id"]
+    assert stable in {active["source_release_id"], active["target_release_id"]}
+    revision = active["revision"]
+    if stable == active["target_release_id"]:
+        assert not active["enabled"] and catalog["managed_closed_standard"] is True
+        revision += 1
     store = backup.MOUNT / "store"
     assert not list(store.iterdir()), "Expected empty disposable store"
     rows = {}
@@ -44,7 +53,7 @@ def main():
         conn.execute(text("UPDATE public.clientflow_release_control SET stable_release_id=:id,"
                           "stable_bundle_sha256=:sha,revision=:revision WHERE id=1"),
                      {"id": stable, "sha": rows[stable]["bundle_sha256"],
-                      "revision": registry["active"]["revision"]})
+                      "revision": revision})
     backup.load_registry = lambda: registry
     if qualification_pending(registry):
         try:

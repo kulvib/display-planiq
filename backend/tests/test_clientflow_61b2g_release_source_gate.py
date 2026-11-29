@@ -79,6 +79,10 @@ def test_new_unsigned_source_identity_can_pass_only_build_eligibility(tmp_path):
     name = 'backend/service1/clientflow_managed_release_registry.json'
     (root / name).write_bytes(baseline_bytes())
     _rehash(root, name)
+    # Reconstruct the exact pre-1253 build source, including its then-active 1251 selector.
+    name = 'backend/service1/clientflow_release_catalog.json'
+    (root / name).write_bytes((root / 'backend/service1/clientflow_release_catalog_1251_closed.stage.json').read_bytes())
+    _rehash(root, name)
     (root / 'client/VERSION').write_text('1.4.3\n')
     _rehash(root, 'client/VERSION')
     release_input = root / 'client/release/release-input.json'

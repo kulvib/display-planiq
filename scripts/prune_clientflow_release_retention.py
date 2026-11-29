@@ -52,6 +52,16 @@ def _catalog_pinned_release_ids() -> set[str]:
         catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError) as exc:
         raise PruneDenied("Unable to verify active release catalog pins") from exc
+    if catalog.get("managed_closed_standard") is True:
+        # Managed selectors deliberately have no fresh-install default. The
+        # exact registry-bound stable identity remains pinned in dry-run.
+        # The managed-store deletion guard below remains mandatory.
+        from service1.clientflow_managed_release_registry import load_registry, validate_closed_managed_catalog
+        try:
+            snapshot = validate_closed_managed_catalog(load_registry(), catalog)
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise PruneDenied("Unable to verify managed closed catalog pins") from exc
+        return {snapshot["target_release_id"]}
     releases = catalog.get("releases")
     if not isinstance(releases, list):
         raise PruneDenied("Active release catalog has no valid release list")

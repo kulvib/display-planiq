@@ -211,3 +211,23 @@ def test_legacy_cleanup_cannot_prune_managed_store(tmp_path, monkeypatch):
                                  expected_sha256=candidate["sha256"], confirm_prune=True,
                                  confirm_no_dependencies=True)
     assert len(list(directory.iterdir())) == 3
+
+
+def test_managed_closed_catalog_pins_stable_and_rejects_widening(tmp_path, monkeypatch):
+    import json
+    from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog
+    registry = load_registry()
+    stable = registry["active"]["target_release_id"]
+    catalog = closed_managed_catalog(registry, stable)
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps(catalog))
+    monkeypatch.setattr(cleanup, "CATALOG_PATH", path)
+    assert cleanup._catalog_pinned_release_ids() == {stable}
+    for change in ({"default_install_version": "1.4.2"}, {"latest_stable": "1.4.1"}):
+        path.write_text(json.dumps({**catalog, **change}))
+        with pytest.raises(cleanup.PruneDenied, match="managed closed catalog pins"):
+            cleanup._catalog_pinned_release_ids()
+    catalog["releases"][0]["update_allowed"] = True
+    path.write_text(json.dumps(catalog))
+    with pytest.raises(cleanup.PruneDenied, match="managed closed catalog pins"):
+        cleanup._catalog_pinned_release_ids()

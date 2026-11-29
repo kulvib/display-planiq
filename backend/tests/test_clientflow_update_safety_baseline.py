@@ -10,7 +10,7 @@ from service1.clientflow_releases import ClientFlowCatalogError
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CURRENT_CATALOG = ROOT / "backend/service1/clientflow_release_catalog.json"
+CURRENT_CATALOG = ROOT / "backend/service1/clientflow_release_catalog_1251_closed.stage.json"
 
 
 def _future_catalog(*, minimum_current: str) -> dict:
