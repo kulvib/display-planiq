@@ -28,8 +28,12 @@ def test_exact_approved_source_and_candidate_are_separate_from_active_catalog():
     assert row["github_asset_id"] == 804314409
     assert row["source_commit"] == "d2f3516e8322720f8bf3aad8325db3a2bfd03a70"
     assert row["approved_bundle_sha256"] == "8ddabdb5429f116b93a4b3ee7433c09572bcc8d8cbeda18160ececb5dde130a1"
-    assert load_catalog() == closed_standard_catalog()
-    assert load_catalog()["catalog_sequence"] == 1251
+    from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog
+    assert closed_standard_catalog()["catalog_sequence"] == 1251
+    assert load_catalog() == closed_managed_catalog(load_registry(), CANDIDATE_ID)
+    assert load_catalog()["catalog_sequence"] == 1252
+    assert load_catalog()["releases"][0]["update_allowed"] is False
+    assert load_catalog()["default_install_version"] is None
     release = pilot.candidate_release()
     assert release["release_id"] == CANDIDATE_ID
     assert release["min_current_version"] == release["max_current_version"] == "1.4.1"
