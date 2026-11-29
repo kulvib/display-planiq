@@ -9,11 +9,11 @@ import pytest
 from service1.clientflow_rotation_filesystem import IsolatedRotation, RotationStop
 from service1.clientflow_rotation_journal import JOURNAL_NAME, JournalDenied, receipt_name
 from service1.clientflow_rotation_planning import plan_rotation
-from service1.clientflow_managed_release_registry import load_registry
+from scripts.tests.qualification_registry_fixture import pre_rotation_registry
 
 
 def fixture():
-    current = load_registry()
+    current = pre_rotation_registry()
     current["active"]["enabled"] = False
     proposed = deepcopy(current)
     stable = current["active"]["target_release_id"]

@@ -7,16 +7,16 @@ from service1 import clientflow_managed_rollout as managed
 from service1.clientflow_deployments import create_authorized_deployment, ClientFlowDeploymentConflict
 
 
-def target(client_id, version="1.4.1"):
+def target(client_id, version="1.4.2"):
     return SimpleNamespace(client_id=client_id, expected_source_version=version)
 
 
 def test_current_registration_is_exact_and_reviewed():
     policy = managed.current_policy()
     assert policy.enabled is False
-    assert policy.target["target_release_sequence"] == 1252
-    assert policy.source["target_release_sequence"] == 1251
-    assert policy.target["bundle_sha256"] == "8ddabdb5429f116b93a4b3ee7433c09572bcc8d8cbeda18160ececb5dde130a1"
+    assert policy.target["target_release_sequence"] == 1254
+    assert policy.source["target_release_sequence"] == 1252
+    assert policy.target["bundle_sha256"] == "47506835d899e7e6f826c80281862adff20056174721e182c81126042fb18637"
     with pytest.raises(managed.ManagedRolloutDenied):
         managed.require_control(None, replace(policy, enabled=False))
 
@@ -84,6 +84,9 @@ def test_registry_cross_checks_bootstrap_and_preserves_history():
     # A future registration can be reviewed without new client-specific code.
     from scripts.tests.qualification_registry_fixture import baseline_registry
     registry = baseline_registry()
+    active = registry["active"]
+    source, target = transition_record(registry, source=active["source_release_id"],
+        target=active["target_release_id"], revision=active["revision"])
     proposed = deepcopy(registry)
     new = deepcopy(target)
     rid = "clientflow-1.4.3-seq-1253"
@@ -107,9 +110,9 @@ def test_registry_cross_checks_bootstrap_and_preserves_history():
 
 def test_historical_order_policy_is_independent_of_active_revision(monkeypatch):
     from copy import deepcopy
-    from service1.clientflow_managed_release_registry import load_registry
-    policy = managed.current_policy()
     from scripts.tests.qualification_registry_fixture import baseline_registry
+    monkeypatch.setattr(managed, "load_registry", baseline_registry)
+    policy = managed.current_policy()
     registry = baseline_registry()
     new = deepcopy(registry["releases"][-1])
     rid = "clientflow-1.4.3-seq-1253"
@@ -128,7 +131,7 @@ def test_historical_order_policy_is_independent_of_active_revision(monkeypatch):
     current = managed.current_policy()
     assert managed.source_versions(current) == ["1.4.1", "1.4.2"]
     assert managed.policy_for_source("1.4.1", current).source == policy.source
-    assert len(managed.select_targets(current, [target(3), target(4, "1.4.2")])) == 2
+    assert len(managed.select_targets(current, [target(3, "1.4.1"), target(4, "1.4.2")])) == 2
     row = SimpleNamespace(**policy.target, id="historical", requested_by_user_id=1, allow_downgrade=False)
     event = SimpleNamespace(credential_id=None, payload=managed.authorization_payload(policy))
     events = [event]
@@ -201,11 +204,11 @@ def test_creation_cannot_substitute_a_different_reviewed_source_or_scope(monkeyp
     monkeypatch.setattr(managed, "require_client", lambda *a, **k: SimpleNamespace(organization_id=70))
     args = dict(snapshot=policy.target, client_id=7, requested_by_user_id=1,
         allow_downgrade=False, authority=managed.MANAGED_AUTHORITY)
-    for version, organization in ((None,70), ("1.4.0",70), ("1.4.1",80), ("1.4.1",True)):
+    for version, organization in ((None,70), ("1.4.0",70), ("1.4.2",80), ("1.4.2",True)):
         with pytest.raises(managed.ManagedRolloutDenied):
             managed.authorize_creation(None, **args, expected_source_version=version,
                                        expected_organization_id=organization)
-    assert managed.authorize_creation(None, **args, expected_source_version="1.4.1",
+    assert managed.authorize_creation(None, **args, expected_source_version="1.4.2",
         expected_organization_id=70) == managed.authorization_payload(policy)
 
 

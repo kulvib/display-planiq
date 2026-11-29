@@ -968,6 +968,8 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
     http, session = environment
     # The reviewed runtime can be closed while this fixture still exercises
     # the complete open-order and subsequent closed-acceptance paths.
+    from scripts.tests.qualification_registry_fixture import baseline_registry
+    monkeypatch.setattr(managed, "load_registry", baseline_registry)
     enabled = replace(managed.current_policy(), enabled=True)
     policy = replace(enabled, enabled=False)
     registry = deepcopy(managed.load_registry())
@@ -1240,6 +1242,7 @@ def test_forward_qualification_order_arm_rollback_and_acceptance(environment, mo
     http, session = environment
     from scripts.tests.qualification_registry_fixture import baseline_registry
     registry = baseline_registry()
+    monkeypatch.setattr(managed, "load_registry", baseline_registry)
     primary = managed.current_policy()
     registry["active"]["enabled"] = False
     candidate = deepcopy(registry["releases"][-1])

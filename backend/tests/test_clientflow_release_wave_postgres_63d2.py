@@ -182,6 +182,8 @@ def test_managed_queue_100_clients_real_postgresql(postgres, monkeypatch):
     from service1.clientflow_closed_standard_1251 import closed_standard_catalog
     from service1.clientflow_pilot_1251 import CONFLICTING_FLAGS
     from service1.clientflow_deployments import append_event, cancel_deployment
+    from scripts.tests.qualification_registry_fixture import baseline_registry
+    monkeypatch.setattr(managed, "load_registry", baseline_registry)
     policy = replace(managed.current_policy(), enabled=True)
     monkeypatch.setattr(managed, "current_policy", lambda: policy)
     monkeypatch.setattr(managed, "load_catalog", closed_standard_catalog)
