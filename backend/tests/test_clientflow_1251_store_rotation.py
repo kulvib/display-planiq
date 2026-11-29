@@ -22,9 +22,11 @@ def snapshot(ids):
 def test_closed_active_catalog_and_historical_projection():
     root = Path(__file__).resolve().parents[2]
     from service1.clientflow_closed_standard_1251 import closed_standard_catalog
+    from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog
     assert closed_baseline_catalog()["catalog_sequence"] == 1250
-    assert load_catalog() == closed_standard_catalog()
-    assert verified_mode(root) == "closed_1251_standard"
+    assert closed_standard_catalog()["catalog_sequence"] == 1251
+    assert load_catalog() == closed_managed_catalog(load_registry(), "clientflow-1.4.2-seq-1252")
+    assert verified_mode(root) == "closed_1252_standard"
     assert projected_stable_1245(root)["releases"][0]["release_id"] == REMOVE[0]
 
 
