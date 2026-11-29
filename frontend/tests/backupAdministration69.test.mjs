@@ -82,3 +82,10 @@ test("backup confirmation uses native POST automatically, no second button or UR
   assert.match(nav, /key: "backup",[\s\S]*?superadminOnly: true,[\s\S]*?viewerAllowed: false/);
   assert.match(nav, /activeSection === "backup" && isSuperadmin/);
 });
+
+
+test("private qualification backup is distinct from the ordinary three packages", () => {
+  assert.match(page, /tre ordinære ClientFlow-pakker/);
+  assert.match(page, /privat kvalificeringspakke medtages separat/);
+  assert.match(page, /Filen er ukrypteret og indeholder fortrolige data/);
+});
