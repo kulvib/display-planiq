@@ -48,6 +48,18 @@ class TransactionError(RuntimeError):
     pass
 
 
+class HealthCheckError(TransactionError):
+    """Only bounded canonical unit names may enter durable failure evidence."""
+
+    def __init__(self, units: list[str]) -> None:
+        self.failed_units = sorted({
+            unit for unit in units
+            if isinstance(unit, str) and len(unit) <= 128
+            and re.fullmatch(r"[A-Za-z0-9_.@:-]+\.(?:service|socket)", unit)
+        })[:64]
+        super().__init__("Health checks fejlede for: " + ", ".join(self.failed_units))
+
+
 class CommandExecutionError(TransactionError):
     """A failed host command; expose only non-secret metadata in durable history."""
 
@@ -67,7 +79,9 @@ def _safe_failure_details(exc: Exception, step: str) -> dict[str, Any]:
         "step": step,
         "error_type": type(exc).__name__,
     }
-    if isinstance(exc, CommandExecutionError):
+    if isinstance(exc, HealthCheckError):
+        details["failed_units"] = list(exc.failed_units)
+    elif isinstance(exc, CommandExecutionError):
         details["program"] = exc.program
         details["exit_code"] = exc.returncode
     elif isinstance(exc, subprocess.TimeoutExpired):
@@ -1134,6 +1148,7 @@ def _health_check(layout: Layout, release_id: str, *, timeout: int) -> None:
     services, sockets = _expected_active_units(release_root)
     deadline = time.monotonic() + timeout
     pending = services + sockets
+    failed = list(pending)
     while time.monotonic() < deadline:
         failed = []
         for unit in pending:
@@ -1143,7 +1158,7 @@ def _health_check(layout: Layout, release_id: str, *, timeout: int) -> None:
         if not failed:
             return
         time.sleep(2)
-    raise TransactionError(f"Health checks fejlede for: {', '.join(failed)}")
+    raise HealthCheckError(failed)
 
 
 def _switch_active(layout: Layout, release_id: str) -> None:

@@ -52,20 +52,31 @@ def assert_directory(path, fd):
 
 
 def secure_stage(root, root_fd):
+    created = False
     try:
         os.mkdir(STAGING, mode=0o700, dir_fd=root_fd)
-        os.fsync(root_fd)
+        created = True
     except FileExistsError:
         pass
     path = root / STAGING
     fd = _open_secure_directory(path)
     try:
         info = os.fstat(fd)
-        require(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
-                "Staging directory must be private and operator-owned")
         assert_directory(root, root_fd)
         assert_directory(path, fd)
         require(info.st_dev == os.fstat(root_fd).st_dev, "Staging must share the store filesystem")
+        # Linux inherits the parent's setgid bit even when mkdir requests 0700.
+        # Only normalize a newly created, empty, operator-owned inode under the
+        # caller's exclusive store lock. Never chmod an existing staging area.
+        if created and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o2700:
+            require(not os.listdir(fd), "New staging directory is not empty")
+            os.fchmod(fd, 0o700)
+            info = os.fstat(fd)
+        require(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
+                "Staging directory must be private and operator-owned")
+        if created:
+            os.fsync(fd)
+            os.fsync(root_fd)
         return path, fd
     except Exception:
         os.close(fd)
