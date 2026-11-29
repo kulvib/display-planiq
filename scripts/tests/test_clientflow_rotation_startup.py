@@ -11,9 +11,13 @@ from scripts import clientflow_rotation_startup as startup
 from service1.clientflow_rotation_journal import create_intent, intent_document
 
 
-def test_actual_review_is_disabled_and_never_activates_runtime(tmp_path):
+def test_actual_review_has_closed_successor_and_separate_backup_gate(tmp_path):
     data, plan, archive, installations = startup.reviewed_transition()
-    assert data["activation_enabled"] is False
+    assert data["activation_enabled"] is True
+    assert startup.load_registry() == data["new_registry"]
+    with pytest.raises(RuntimeError, match="Fresh activation backup review missing"):
+        startup.require_activation_backup({**data, "activation_backup_review": None})
+    data = {**data, "activation_enabled": False}
     assert len(archive) == 5 and installations == {3: startup.reviewed_transition()[0]["expected_control"]["stable_release_id"]}
     assert plan["before"] == data["old_registry"]["retained_release_ids"]
     assert plan["after"] == data["new_registry"]["retained_release_ids"]
@@ -89,6 +93,7 @@ def test_peer_protocol_write_times_out_when_receiver_does_not_read():
 def test_ordinary_startup_accepts_secure_host_owned_mount_but_rotation_does_not(tmp_path, monkeypatch):
     from service1.clientflow_rotation_filesystem import RotationStop
     data, plan, _, _ = startup.reviewed_transition()
+    data = {**data, "activation_enabled": False}
     fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -164,3 +169,21 @@ def test_production_history_uses_canonical_rollback_events_not_success_field(mon
         lambda *args: {**proof, "deployment_id": "different"})
     with pytest.raises(RuntimeError, match="Authenticated recovery proof changed"):
         startup.verify_reviewed_recovery(session, data)
+
+
+def test_fresh_backup_review_requires_exact_deployed_source_and_inventory():
+    data, _, _, _ = startup.reviewed_transition()
+    proof = dict(source_commit=data["production_preflight"]["deployed_source"],
+        zip_sha256="a"*64, stage_manifest_sha256="b"*64,
+        isolated_database_restore_verified=True, qualification_artifact_verified=True,
+        stage_bytes_verified=True, offsite_operator_confirmed=True,
+        stable_release_id=data["expected_control"]["stable_release_id"],
+        control_revision=data["expected_control"]["revision"],
+        retained_release_ids=data["old_registry"]["retained_release_ids"])
+    assert startup.require_activation_backup({**data, "activation_backup_review": proof}) == proof
+    for changes in ({"source_commit": "0"*40}, {"zip_sha256": "bad"},
+                    {"isolated_database_restore_verified": False}, {"qualification_artifact_verified": False},
+                    {"offsite_operator_confirmed": False}, {"control_revision": 5},
+                    {"retained_release_ids": data["new_registry"]["retained_release_ids"]}):
+        with pytest.raises(RuntimeError, match="Fresh backup review does not match"):
+            startup.require_activation_backup({**data, "activation_backup_review": {**proof, **changes}})

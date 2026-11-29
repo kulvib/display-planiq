@@ -42,6 +42,44 @@ jobs:
                   assert hashlib.sha256(archive.read(name)).digest() == hashlib.sha256(pathlib.Path(name).read_bytes()).digest(), name
           print("DISPLAY_SOURCE_ZIP_EXACT_TRACKED_CHECKOUT_PASS")
           PY
+      - name: Real successor image refuses unreviewed empty-disk startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          blocked="$RUNNER_TEMP/display-rotation-empty-denial"
+          mkdir -m 0755 "$blocked"
+          set +e
+          timeout 30s docker run --rm --network none \
+            -v "$blocked:/var/data/clientflow-release-artifacts" \
+            display-single-node:ci > "$RUNNER_TEMP/rotation-empty-denial.log" 2>&1
+          rc=$?
+          set -e
+          test "$rc" -eq 1
+          grep -Fx 'DISPLAY_ROTATION_STARTUP=STOP:RuntimeError' "$RUNNER_TEMP/rotation-empty-denial.log"
+          test -z "$(ls -A "$blocked")"
+          echo 'DISPLAY_ACTIVATION_EMPTY_DISK_FAIL_CLOSED=PASS'
+      - name: Build exact historical pre-rotation smoke fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Never bypass the real production entrypoint. This separate CI-only
+          # source commit exercises the existing ordinary-boot and backup
+          # contracts on the actual historical register.
+          docker tag display-single-node:ci display-single-node:ci-successor
+          fixture="$RUNNER_TEMP/display-rotation-historical-fixture"
+          git worktree add --detach "$fixture" HEAD
+          python3 scripts/tests/prepare_rotation_smoke_fixture.py "$fixture"
+          git -C "$fixture" add backend/service1/clientflow_managed_release_registry.json \
+            backend/service1/clientflow_managed_release_registry.py \
+            backend/service1/clientflow_1254_rotation_review.json \
+            scripts/clientflow_rotation_startup.py SHA256SUMS.txt
+          git -C "$fixture" -c user.name='CI historical fixture' -c user.email='ci@example.invalid' \
+            commit -qm 'Disposable historical pre-rotation smoke fixture'
+          fixture_sha="$(git -C "$fixture" rev-parse HEAD)"
+          echo "fixture_sha=$fixture_sha" >> "$GITHUB_ENV"
+          docker build --file "$fixture/backend/Dockerfile.single-node" --tag display-single-node:ci \
+            --build-arg RENDER_GIT_COMMIT="$fixture_sha" "$fixture"
+          git worktree remove "$fixture"
       - name: Bootstrap database and API on a disposable persistent mount
         shell: bash
         run: |
@@ -287,7 +325,7 @@ jobs:
           # Only the disposable single-node CI container, never Render.
           docker exec -u display_app -e DISPLAY_BACKUP_CI_FIXTURE=1 -e RENDER=true \
             -e PYTHONPATH=/opt/display/backend -e DATABASE_URL="postgresql:///display?host=/run/display-postgres" \
-            -e RENDER_GIT_COMMIT="$(git rev-parse HEAD)" display-single-node-ci \
+            -e RENDER_GIT_COMMIT="$fixture_sha" display-single-node-ci \
             python /opt/display/scripts/test_display_browser_backup_ci.py
           docker cp display-single-node-ci:/tmp/display-ci-browser.pgdump "$RUNNER_TEMP/browser.pgdump"
           docker cp display-single-node-ci:/tmp/display-ci-browser-policy.json "$RUNNER_TEMP/browser-policy.json"

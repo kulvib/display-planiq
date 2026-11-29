@@ -1,0 +1,67 @@
+"""Create a historical policy fixture in a disposable CI worktree only.
+
+The real candidate image is separately built and checked for fail-closed
+activation. The ordinary Docker smoke uses this explicitly historical source
+fixture, including a matching source ZIP and integrity manifest. Never use
+this script for Render or a live checkout.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+def main():
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RENDER_SERVICE_ID"):
+        raise SystemExit("CI fixture only")
+    if len(sys.argv) != 2:
+        raise SystemExit("Explicit disposable worktree required")
+    root = Path(sys.argv[1]).resolve()
+    runner_temp = Path(os.environ["RUNNER_TEMP"]).resolve()
+    if root.parent != runner_temp or root.name != "display-rotation-historical-fixture":
+        raise SystemExit("Unexpected fixture path")
+    assert (root / ".git").is_file()
+    assert not subprocess.check_output(["git", "-C", str(root), "status", "--porcelain"])
+    registry = "backend/service1/clientflow_managed_release_registry.json"
+    frozen = "backend/service1/clientflow_managed_release_registry_1252_closed.stage.json"
+    loader = "backend/service1/clientflow_managed_release_registry.py"
+    review = "backend/service1/clientflow_1254_rotation_review.json"
+    startup = "scripts/clientflow_rotation_startup.py"
+    old = (root / frozen).read_bytes()
+    current = (root / registry).read_bytes()
+    def sha(raw):
+        return hashlib.sha256(raw).hexdigest()
+    assert sha(old) == "607576b7fa1a10392e7f80886faf9509ead9862210092609b7dc9d52de58b6fa"
+    data = json.loads((root / review).read_bytes())
+    assert data["activation_enabled"] is True
+    assert json.loads(old) == data["old_registry"]
+    assert json.loads(current) == data["new_registry"]
+    def replace_once(raw, before, after):
+        assert raw.count(before) == 1
+        return raw.replace(before, after)
+    original_review = (root / review).read_bytes()
+    data["activation_enabled"] = False
+    data["activation_backup_review"] = None
+    reviewed = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()
+    contents = {
+        registry: old,
+        loader: replace_once((root / loader).read_bytes(), sha(current).encode(), sha(old).encode()),
+        review: reviewed,
+        startup: replace_once((root / startup).read_bytes(), sha(original_review).encode(), sha(reviewed).encode()),
+    }
+    manifest_path = root / "SHA256SUMS.txt"
+    manifest = manifest_path.read_bytes()
+    for name, new in contents.items():
+        path = root / name
+        before = path.read_bytes()
+        manifest = replace_once(manifest, (sha(before) + "  " + name).encode(),
+                                (sha(new) + "  " + name).encode())
+        path.write_bytes(new)
+    manifest_path.write_bytes(manifest)
+    print("DISPLAY_HISTORICAL_SMOKE_SOURCE_FIXTURE=READY")
+
+
+if __name__ == "__main__":
+    main()

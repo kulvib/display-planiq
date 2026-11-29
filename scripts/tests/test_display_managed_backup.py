@@ -128,9 +128,9 @@ def test_repo_zip_exact_tracked_inventory(tmp_path, monkeypatch):
 
 
 def test_closed_target_backup_requires_bound_control_and_completed_rotation():
-    from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog
-    from scripts.tests.qualification_registry_fixture import baseline_registry
-    registry = load_registry()
+    from service1.clientflow_managed_release_registry import closed_managed_catalog
+    from scripts.tests.qualification_registry_fixture import baseline_registry, pre_rotation_registry
+    registry = pre_rotation_registry()
     active = registry["active"]
     stable = active["target_release_id"]
     catalog = closed_managed_catalog(registry, stable)
@@ -155,8 +155,9 @@ def test_closed_target_backup_requires_bound_control_and_completed_rotation():
 
 
 def test_pre_rotation_backup_profile_keeps_private_separate():
-    from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog
-    registry = load_registry()
+    from service1.clientflow_managed_release_registry import closed_managed_catalog
+    from scripts.tests.qualification_registry_fixture import pre_rotation_registry
+    registry = pre_rotation_registry()
     active = registry["active"]
     stable = active["target_release_id"]
     snap = backup.release_record(registry, stable)["snapshot"]
