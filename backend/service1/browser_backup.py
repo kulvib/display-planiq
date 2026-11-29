@@ -37,6 +37,7 @@ SCHEMA = "planiq-display-backup-zip-v1"
 MAX_DUMP = 256 * 1024**2
 MAX_SOURCE = 128 * 1024**2
 MAX_TOTAL = 1536 * 1024**2
+MAX_PRE_ROTATION_TOTAL = 1792 * 1024**2
 CHUNK = 1024**2
 SHA = re.compile(r"[a-f0-9]{64}")
 
@@ -158,6 +159,15 @@ def require_closed_qualification_window():
             "QUALIFICATION_WINDOW_OPEN")
 
 
+def require_no_rotation_journal():
+    # Match the runtime fence: any entry, including a symlink, is unresolved.
+    try:
+        (MOUNT / ".clientflow-rotation-pending.json").lstat()
+    except FileNotFoundError:
+        return
+    require(False, "ROTATION_JOURNAL_PENDING")
+
+
 def add_json(z, name, obj):
     raw = json.dumps(obj, sort_keys=True, indent=2).encode()
     z.writestr(name, raw)
@@ -181,7 +191,7 @@ def prepare():
         require_closed_qualification_window()
     total = (sum(size for _, size in rows.values()) + (private["size"] if private else 0)
              + meta["size"] + 2 * MAX_DUMP + 64*1024**2)
-    require(total <= MAX_TOTAL, "BACKUP_SIZE_LIMIT")
+    require(total <= (MAX_PRE_ROTATION_TOTAL if private else MAX_TOTAL), "BACKUP_SIZE_LIMIT")
     root = _artifact_root()
     require(root == MOUNT / "store" and root.resolve() == root, "STORE_PATH")
     parent = Path("/tmp").resolve()
@@ -191,6 +201,7 @@ def prepare():
     temp = None
     try:
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        require_no_rotation_journal()
         require({n for n in os.listdir(fd) if n.endswith(".tar")} == set(rows), "STORE_INVENTORY")
         temp = tempfile.TemporaryDirectory(prefix="display-browser-backup-", dir=parent)
         folder = Path(temp.name)
@@ -225,6 +236,7 @@ def prepare():
                 finally:
                     handle.close()
                 require_closed_qualification_window()
+            require_no_rotation_journal()
             require(control() == before and
                     {n for n in os.listdir(fd) if n.endswith(".tar")} == set(rows), "POLICY_CHANGED")
             current = root.stat(follow_symlinks=False)
