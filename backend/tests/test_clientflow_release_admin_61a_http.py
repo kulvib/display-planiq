@@ -1372,6 +1372,8 @@ def test_forward_qualification_order_arm_rollback_and_acceptance(environment, mo
         assert http.get(endpoint).status_code == 401
         terminal_path = "/api/clientflow-update/deployments/"+ident+"/pre-activation-terminal"
         assert http.get(terminal_path,headers=headers("GET",terminal_path)).status_code == 409
+        rollback_path = "/api/clientflow-update/deployments/"+ident+"/rollback-terminal"
+        assert http.get(rollback_path,headers=headers("GET",rollback_path)).status_code == 409
         preview = http.get(endpoint,headers=headers("GET",endpoint))
         assert preview.status_code == 200, preview.text
         assert preview.json()["stage"] == "awaiting_client"
@@ -1422,6 +1424,21 @@ def test_forward_qualification_order_arm_rollback_and_acceptance(environment, mo
                              event_id=str(uuid4()),event_type=event_type,payload=recovery)
     session.commit()
     assert classify_recovery(session,row,primary)["kind"] == "outgoing_qualification_restore"
+    from service1.routers import clientflow_update as update_route
+    from service1.clientflow_update_auth import issue_update_access_token, normalize_scopes
+    http.app.include_router(update_route.router,prefix="/api")
+    token, _ = issue_update_access_token(credential=session.get(ClientFlowUpdateCredential,credential),
+        client=session.get(Client,3),scopes=normalize_scopes("deployment:read"),dpop_thumbprint=thumbprint)
+    rollback_path = "/api/clientflow-update/deployments/"+row.id+"/rollback-terminal"
+    assert http.get(rollback_path).status_code == 401
+    signed = {"Authorization":"DPoP "+token,
+        "DPoP":_dpop(private,jwk,method="GET",htu="http://testserver"+rollback_path,access_token=token)}
+    terminal = http.get(rollback_path,headers=signed)
+    assert terminal.status_code == 200, terminal.text
+    assert terminal.json()["deployment"]["id"] == row.id
+    assert terminal.json()["deployment"]["state"] == "rolled_back"
+    assert terminal.json()["restored_release_id"] == recovery["restored_release_id"]
+    assert http.get(rollback_path,headers=signed).status_code == 401
     managed.require_physical_target(session,3,primary)
     accept_path="/api/clientflow/standard-deployments/managed/physical-acceptance"
     assert http.get(accept_path+"/clients/3/preview").json()["available"] is True
