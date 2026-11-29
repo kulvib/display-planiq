@@ -204,7 +204,12 @@ def test_enabled_successor_requires_exact_completed_closed_rotation(tmp_path, mo
         with pytest.raises(RuntimeError, match="requires completed rotation"):
             startup.startup_mode(tmp_path, fd, data, plan, enabled, artifact_owner=os.geteuid())
         (tmp_path / ".clientflow-rotation-pending.json").unlink()
-        # Real verification must reject a missing receipt even if presence was mocked.
+        # Real verification must reject both a missing and a tampered receipt.
+        with pytest.raises(FileNotFoundError):
+            startup.startup_mode(tmp_path, fd, data, plan, enabled, artifact_owner=os.geteuid())
+        receipt = tmp_path / startup.receipt_name(plan)
+        receipt.write_text("{}")
+        receipt.chmod(0o600)
         with pytest.raises(RuntimeError, match="Completion receipt differs"):
             startup.startup_mode(tmp_path, fd, data, plan, enabled, artifact_owner=os.geteuid())
         calls = []
