@@ -807,3 +807,50 @@ def read_rollback_terminal(deployment_id: str, request: Request,
     except (ValueError, RuntimeError, OSError) as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail="Terminal rollback proof denied") from exc
+
+
+@router.get("/clientflow-update/deployments/{deployment_id}/qualification-staging-close")
+def read_qualification_staging_close(deployment_id: str, request: Request,
+                                     session: Session = Depends(get_session)):
+    """Read-only compatibility proof for an immutable legacy source controller.
+
+    Never turns recovery_failed or a human repair into automatic recovery.
+    The client must separately verify its pre-arm anchor and local journal.
+    """
+    from .. import clientflow_managed_rollout as managed
+    from .. import clientflow_qualification_authority as qualification
+    from ..clientflow_qualification_evidence import classify_recovery
+    from ..clientflow_deployments import unacknowledged_recovery_failure
+    principal = _principal(session, request, scope="deployment:read")
+    row = _deployment_for_principal(session, deployment_id=deployment_id,
+                                   client_id=int(principal.client.id))
+    try:
+        primary = managed.current_policy()
+        managed.require(not primary.enabled, "Ordinary rollout must remain closed")
+        managed.require_managed_interlocks()
+        managed.require_control_binding(session, primary)
+        historical = managed.historical_order_policy(session, row)
+        managed.require_credential(session, row, principal.credential.id)
+        qualification.credential_binding(session, row, principal.credential.id)
+        proof = classify_recovery(session, row, primary)
+        managed.require(proof["kind"] == "outgoing_qualification_restore",
+                        "Outgoing qualification recovery required")
+        latest = managed.latest_order(session, row.client_id)
+        managed.require(latest is not None and latest.id == row.id
+                        and active_deployment(session, client_id=row.client_id) is None
+                        and managed.active_system_command(session, row.client_id) is None
+                        and unacknowledged_recovery_failure(session, client_id=row.client_id) is None,
+                        "Another operation or unresolved recovery exists")
+        client = session.get(Client, row.client_id)
+        managed.require_scope_binding(session, row, client)
+        presence = managed.load_client_presence(session, client).status
+        managed.require(presence.is_online and presence.agent_version == historical.source["target_version"],
+                        "Fresh restored source presence required")
+        managed.registered_runtime_record(client, presence.agent_version, expected=historical.source)
+        managed.require_installed_evidence(session, client, historical.source)
+        return {"receipt": qualification.receipt(row, historical), "recovery": proof,
+                "source": dict(historical.source), "target": dict(historical.target),
+                "deployment_authorized": False}
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Qualification staging closure proof denied") from exc
