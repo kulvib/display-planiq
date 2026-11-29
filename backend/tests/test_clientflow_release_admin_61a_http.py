@@ -1374,6 +1374,8 @@ def test_forward_qualification_order_arm_rollback_and_acceptance(environment, mo
         assert http.get(terminal_path,headers=headers("GET",terminal_path)).status_code == 409
         rollback_path = "/api/clientflow-update/deployments/"+ident+"/rollback-terminal"
         assert http.get(rollback_path,headers=headers("GET",rollback_path)).status_code == 409
+        closure_path = "/api/clientflow-update/deployments/"+ident+"/qualification-staging-close"
+        assert http.get(closure_path,headers=headers("GET",closure_path)).status_code == 409
         preview = http.get(endpoint,headers=headers("GET",endpoint))
         assert preview.status_code == 200, preview.text
         assert preview.json()["stage"] == "awaiting_client"
@@ -1439,6 +1441,17 @@ def test_forward_qualification_order_arm_rollback_and_acceptance(environment, mo
     assert terminal.json()["deployment"]["state"] == "rolled_back"
     assert terminal.json()["restored_release_id"] == recovery["restored_release_id"]
     assert http.get(rollback_path,headers=signed).status_code == 401
+    closure_path = "/api/clientflow-update/deployments/"+row.id+"/qualification-staging-close"
+    assert http.get(closure_path).status_code == 401
+    closure = http.get(closure_path,headers={"Authorization":"DPoP "+token,
+        "DPoP":_dpop(private,jwk,method="GET",htu="http://testserver"+closure_path,access_token=token)})
+    assert closure.status_code == 200, closure.text
+    closure_proof = closure.json()
+    assert closure_proof["receipt"] == document
+    assert closure_proof["recovery"] == classify_recovery(session,row,primary)
+    assert closure_proof["source"] == primary.target
+    assert closure_proof["target"]["target_release_id"] == incoming
+    assert closure_proof["deployment_authorized"] is False
     managed.require_physical_target(session,3,primary)
     accept_path="/api/clientflow/standard-deployments/managed/physical-acceptance"
     assert http.get(accept_path+"/clients/3/preview").json()["available"] is True
