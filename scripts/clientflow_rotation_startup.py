@@ -142,7 +142,7 @@ def verify_completed_store(fd, plan, control, binding, *, artifact_owner):
 
 
 def startup_mode(mount, fd, data, plan, binding, *, artifact_owner=None):
-    verify_inherited_mount(mount, fd)
+    verify_inherited_mount(mount, fd, require_owner=data["activation_enabled"])
     old, new = plan["current_registry_fingerprint"], plan["proposed_registry_fingerprint"]
     require(binding in (old, new), "Unreviewed deployed registry")
     if not data["activation_enabled"]:

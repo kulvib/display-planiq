@@ -84,3 +84,23 @@ def test_peer_protocol_write_times_out_when_receiver_does_not_read():
                 startup.write_message(writer, {"large": "x" * (256 * 1024)}, timeout=0.1)
     finally:
         os.close(read_fd)
+
+
+def test_ordinary_startup_accepts_secure_host_owned_mount_but_rotation_does_not(tmp_path, monkeypatch):
+    from service1.clientflow_rotation_filesystem import RotationStop
+    data, plan, _, _ = startup.reviewed_transition()
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        owner = os.fstat(fd).st_uid
+        # Simulate root in a container seeing a safely permissioned bind
+        # mount created by a different UID on the host. No chown required.
+        monkeypatch.setattr(os, "geteuid", lambda: owner + 1)
+        assert startup.startup_mode(tmp_path, fd, data, plan, startup.OLD) == "ordinary"
+        with pytest.raises(RotationStop, match="Unsafe rotation directory"):
+            startup.startup_mode(tmp_path, fd, {**data, "activation_enabled": True}, plan, startup.NEW)
+        tmp_path.chmod(0o777)
+        with pytest.raises(RotationStop, match="Unsafe rotation directory"):
+            startup.startup_mode(tmp_path, fd, data, plan, startup.OLD)
+    finally:
+        os.close(fd)
