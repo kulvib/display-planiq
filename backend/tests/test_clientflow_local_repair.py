@@ -12,6 +12,8 @@ from service1 import clientflow_qualification_authority as qualification
 
 @pytest.fixture
 def incident(monkeypatch):
+    from scripts.tests.qualification_registry_fixture import pre_rotation_registry
+    monkeypatch.setattr(managed, "load_registry", pre_rotation_registry)
     primary = managed.current_policy()
     source, target, revision = qualification.current_qualification()[1].source, qualification.current_qualification()[1].target, primary.revision + 1
     policy = replace(primary, source=source, target=target, revision=revision)

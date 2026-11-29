@@ -152,3 +152,45 @@ def test_post_rotation_profile_keeps_stable_identity_and_exact_new_store():
         "8ddabdb5429f116b93a4b3ee7433c09572bcc8d8cbeda18160ececb5dde130a1", 223897600)
     assert rows[p["stable_release_id"] + ".tar"] == old_rows[old["stable_release_id"] + ".tar"]
     assert recovery.policy_sql(p, rows) == recovery.policy_sql(old, old_rows)
+
+
+def test_offline_restore_waits_for_final_postgres_not_temporary_init_server(stage, monkeypatch, tmp_path):
+    root, p, rows, _ = stage
+    monkeypatch.setattr(recovery, "MOUNT", tmp_path / "not-live")
+    monkeypatch.setattr(recovery, "SOCKET", tmp_path / "no-socket")
+    monkeypatch.setattr(recovery.time, "sleep", lambda _: None)
+    probes = []
+    calls = []
+    container = "a" * 64
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        if argv[3] == "run":
+            return container
+        if argv[3] == "exec" and argv[7:9] == ["sh", "-ec"]:
+            assert argv[-1] == (
+                'test "$(cat /proc/1/comm)" = postgres && '
+                'exec pg_isready -q -U postgres -d postgres')
+            probes.append(len(probes))
+            if len(probes) == 1:
+                raise recovery.RecoveryStop("Temporary init server")
+        if "createdb" in argv:
+            assert len(probes) == 2, "Restore started before final postgres"
+        if "psql" in argv:
+            return "PASS"
+        return ""
+
+    monkeypatch.setattr(recovery, "run", fake_run)
+    assert recovery.offline_restore(root, p, rows)["isolated_database_restore_verified"]
+    assert len(probes) == 2
+    assert calls[-1][3:] == ["rm", "--force", "--volumes", container]
+
+
+def test_shell_and_ci_restore_also_require_final_postgres():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    probe = 'test "$(cat /proc/1/comm)" = postgres && exec pg_isready -q -U postgres -d postgres'
+    for name in (".github/workflows/single-node-smoke.yml", "scripts/display_62b_offline_restore.sh"):
+        text = (root / name).read_text()
+        assert probe in text
+        assert text.index(probe) < text.index("createdb -U postgres")

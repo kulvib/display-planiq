@@ -1,0 +1,126 @@
+"""Real filesystem recovery of reviewed retirement in disposable test stores."""
+from contextlib import contextmanager
+from copy import deepcopy
+import hashlib
+
+import pytest
+
+from scripts import clientflow_rotation_startup as startup
+from service1.clientflow_rotation_filesystem import RotationStop
+from service1.clientflow_rotation_planning import plan_rotation, fingerprint
+from service1.clientflow_rotation_transaction import PersistentRotation
+from service1.clientflow_rotation_retirement import retire_completed
+
+
+def fixture(tmp_path):
+    data, _, _, installed = startup.reviewed_transition()
+    old, new = deepcopy(data["old_registry"]), deepcopy(data["new_registry"])
+    payloads, archive = {}, {}
+    for registry in (old, new):
+        for row in registry["releases"]:
+            snap = row["snapshot"]
+            rid = snap["target_release_id"]
+            raw = ("fixture release bytes: " + rid).encode() * 8
+            snap.update(bundle_size=len(raw), bundle_sha256=hashlib.sha256(raw).hexdigest())
+            payloads[rid], archive[rid] = raw, snap
+    stable = new["active"]["source_release_id"]
+    incoming = new["active"]["target_release_id"]
+    qualifier = new["archived_qualification_ids"][0]
+    plan = plan_rotation(old, new, stable_release_id=stable, control_revision=4,
+        installed=installed, verified_render={rid: archive[rid] for rid in old["retained_release_ids"]},
+        verified_archive=archive, verified_staged={incoming: archive[incoming]},
+        required_artifacts=[stable], security_policy={"minimum_safe_release_sequence":1239,
+            "revoked_release_ids":[]}, database_blockers=[], unclassified_archive_tags=[])
+    control = {**data["expected_control"], "stable_bundle_sha256": archive[stable]["bundle_sha256"]}
+    @contextmanager
+    def scope():
+        yield lambda: {"registry_fingerprint":fingerprint(new), "control":control}
+    mount = tmp_path / "mount"
+    mount.mkdir(mode=0o700)
+    store = mount / "store"
+    store.mkdir(mode=0o700)
+    for rid in plan["before"]:
+        (store / (rid+".tar")).write_bytes(payloads[rid])
+    private = store / ".managed-publication"
+    private.mkdir(mode=0o700)
+    (private / (qualifier+".ready")).write_bytes(payloads[qualifier])
+    source = tmp_path / "incoming.tar"
+    source.write_bytes(payloads[incoming])
+    def open_engine():
+        return PersistentRotation(mount, plan, authority_scope=scope)
+    with open_engine() as engine:
+        engine.stage_from(source)
+        engine.recover(begin=True)
+    evidence = dict(registry_fingerprint=fingerprint(new), active_release_ids=sorted(plan["after"]),
+        stable_release_id=stable, control_revision=4, backend_verified=True,
+        backup_restore_verified=True, historical_recovery_verified=True, operator_retirement_approved=True)
+    return open_engine, mount, plan, old, new, archive, evidence, qualifier
+
+
+@pytest.mark.parametrize("cut", ["retirement_intent_durable", "staged_alias_retired",
+    "parked_release_retired", "qualification_retired", "retirement_receipt_durable"])
+def test_retirement_resumes_exact_partial_state(tmp_path, cut):
+    open_engine, mount, plan, old, new, archive, evidence, qualifier = fixture(tmp_path)
+    def interrupted(label):
+        if label == cut:
+            raise InterruptedError(label)
+    with open_engine() as engine:
+        with pytest.raises(InterruptedError):
+            retire_completed(engine, old, new, verified_archive=archive, post_rotation=evidence,
+                             checkpoint=interrupted)
+    with open_engine() as engine:
+        result = retire_completed(engine, old, new, verified_archive=archive, post_rotation=evidence)
+        assert result == retire_completed(engine, old, new, verified_archive=archive, post_rotation=evidence)
+        assert result["local_retired_release_ids"] == sorted([plan["outgoing"], qualifier])
+        assert not result["github_archive_mutated"] and not result["database_mutated"]
+        assert not engine._observe("parked") and not engine._observe("staged")
+    assert {p.stem for p in (mount / "store").glob("*.tar")} == set(plan["after"])
+    assert not list((mount / "store/.managed-publication").iterdir())
+
+
+def test_retirement_requires_postrotation_approval_all_archives_and_exact_private_bytes(tmp_path):
+    open_engine, mount, plan, old, new, archive, evidence, qualifier = fixture(tmp_path)
+    private = mount / "store/.managed-publication" / (qualifier+".ready")
+    with open_engine() as engine:
+        with pytest.raises(RotationStop, match="Separate post-rotation"):
+            retire_completed(engine, old, new, verified_archive=archive,
+                             post_rotation={**evidence, "operator_retirement_approved":False})
+        incomplete = {rid:snap for rid,snap in archive.items() if rid != qualifier}
+        with pytest.raises(RotationStop, match="Fresh archive"):
+            retire_completed(engine, old, new, verified_archive=incomplete, post_rotation=evidence)
+        before = private.read_bytes()
+        private.write_bytes(b"corrupt")
+        with pytest.raises(RotationStop, match="digest mismatch"):
+            retire_completed(engine, old, new, verified_archive=archive, post_rotation=evidence)
+        private.write_bytes(before)
+        assert engine._observe("parked") and engine._observe("staged")
+        assert private.exists()
+    assert {p.stem for p in (mount / "store").glob("*.tar")} == set(plan["after"])
+    assert not list(mount.glob(".clientflow-rotation-retirement-*.json"))
+
+
+def test_new_registry_runtime_and_backup_contract_remain_closed(monkeypatch):
+    from service1 import clientflow_managed_rollout as managed
+    from service1.clientflow_managed_release_registry import require_closed_managed_binding, transition_record
+    from service1.clientflow_releases import load_catalog
+    from service1.clientflow_backup_contract import profile
+    from service1.clientflow_qualification_planning import qualification_pending
+    data, plan, _, _ = startup.reviewed_transition()
+    old, new = data["old_registry"], data["new_registry"]
+    control = data["expected_control"]
+    catalog = load_catalog()
+    monkeypatch.setattr(managed, "load_registry", lambda: deepcopy(new))
+    policy = managed.current_policy()
+    assert policy.enabled is False and policy.revision == 4
+    assert policy.source["target_release_id"] == control["stable_release_id"]
+    assert policy.target["target_release_id"] == plan["incoming"]
+    assert managed.source_versions(policy) == ["1.4.2"]
+    assert require_closed_managed_binding(new, catalog, control) == policy.source
+    assert not qualification_pending(new)
+    assert transition_record(new, source=policy.source["target_release_id"],
+        target=new["archived_qualification_ids"][0], revision=4) == transition_record(old,
+        source=policy.source["target_release_id"], target=new["archived_qualification_ids"][0], revision=4)
+    result, rows = profile(new, catalog, {**control, "migration":"test_revision", "active_deployments":0},
+                           include_private_qualification=True)
+    assert "qualification_artifact" not in result
+    assert set(rows) == {rid+".tar" for rid in plan["after"]}

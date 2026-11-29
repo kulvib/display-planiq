@@ -150,6 +150,8 @@ def test_admin_status_and_operator_transition_are_closed(closed, monkeypatch, en
     from dataclasses import replace
     from service1 import clientflow_managed_rollout as managed
 
+    from scripts.tests.qualification_registry_fixture import baseline_registry
+    monkeypatch.setattr(managed, "load_registry", baseline_registry)
     catalog = standard.closed_standard_catalog()
     policy = replace(managed.current_policy(), enabled=enabled)
     monkeypatch.setattr(managed, "current_policy", lambda: policy)

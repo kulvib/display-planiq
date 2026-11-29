@@ -240,8 +240,11 @@ def offline_restore(stage, p, rows):
     try:
         for attempt in range(90):
             try:
-                run([*docker, "exec", "-u", "postgres", container, "pg_isready", "-q",
-                     "-U", "postgres", "-d", "postgres"], timeout=5)
+                # The official image uses a temporary socket-only server
+                # during initdb. Only the final postgres replaces PID 1.
+                run([*docker, "exec", "-u", "postgres", container, "sh", "-ec",
+                     'test "$(cat /proc/1/comm)" = postgres && '
+                     'exec pg_isready -q -U postgres -d postgres'], timeout=5)
                 break
             except RecoveryStop:
                 if attempt == 89:

@@ -41,18 +41,9 @@ def checked_directory(fd, *, owner, private=False):
     return info
 
 
-def verify_inherited_mount(path, fd, *, require_owner=True):
-    """Reuse the entrypoint's locked open-file description without unlocking it.
-
-    A distinct open must be excluded *before* attempting flock on the inherited
-    descriptor. A different held lock cannot satisfy the second check.
-    """
-    # Read-only ordinary startup can inherit a safely permissioned mount
-    # provisioned by a different UID (e.g. Docker's host-side CI runner).
-    # All actual rotation operations retain strict effective-UID ownership.
-    require(type(require_owner) is bool, "Invalid mount ownership policy")
+def verify_mount_lock(path, fd):
+    """Verify inode and inherited exclusive lock, without trusting permissions."""
     info = os.fstat(fd)
-    checked_directory(fd, owner=os.geteuid() if require_owner else info.st_uid)
     current = path.stat(follow_symlinks=False)
     require(stat.S_ISDIR(current.st_mode) and inode(current) == inode(info),
             "Inherited mount identity differs")
@@ -68,6 +59,13 @@ def verify_inherited_mount(path, fd, *, require_owner=True):
         return info
     finally:
         os.close(independent)
+
+
+def verify_inherited_mount(path, fd, *, require_owner=True):
+    """Reuse entrypoint lock; actual rotation requires secure effective-UID ownership."""
+    require(type(require_owner) is bool, "Invalid mount ownership policy")
+    info = verify_mount_lock(path, fd)
+    return checked_directory(fd, owner=os.geteuid() if require_owner else info.st_uid)
 
 
 class PersistentRotation:

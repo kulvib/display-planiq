@@ -12,6 +12,8 @@ from service1 import clientflow_managed_rollout as managed
 
 
 def fixture(monkeypatch):
+    from scripts.tests.qualification_registry_fixture import baseline_registry
+    monkeypatch.setattr(managed, "load_registry", baseline_registry)
     policy = managed.current_policy()
     candidate = {**policy.target, "target_release_id":"clientflow-1.4.3-seq-1253",
                  "target_release_sequence":1253,"bundle_sha256":"b"*64}

@@ -11,9 +11,14 @@ from scripts import clientflow_rotation_startup as startup
 from service1.clientflow_rotation_journal import create_intent, intent_document
 
 
-def test_actual_review_is_disabled_and_never_activates_runtime(tmp_path):
+def test_actual_review_has_closed_successor_and_separate_backup_gate(tmp_path):
     data, plan, archive, installations = startup.reviewed_transition()
-    assert data["activation_enabled"] is False
+    assert data["activation_enabled"] is True
+    assert startup.load_registry() == data["new_registry"]
+    assert startup.require_activation_backup(data) == data["activation_backup_review"]
+    with pytest.raises(RuntimeError, match="Fresh activation backup review missing"):
+        startup.require_activation_backup({**data, "activation_backup_review": None})
+    data = {**data, "activation_enabled": False}
     assert len(archive) == 5 and installations == {3: startup.reviewed_transition()[0]["expected_control"]["stable_release_id"]}
     assert plan["before"] == data["old_registry"]["retained_release_ids"]
     assert plan["after"] == data["new_registry"]["retained_release_ids"]
@@ -89,6 +94,7 @@ def test_peer_protocol_write_times_out_when_receiver_does_not_read():
 def test_ordinary_startup_accepts_secure_host_owned_mount_but_rotation_does_not(tmp_path, monkeypatch):
     from service1.clientflow_rotation_filesystem import RotationStop
     data, plan, _, _ = startup.reviewed_transition()
+    data = {**data, "activation_enabled": False}
     fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -104,3 +110,81 @@ def test_ordinary_startup_accepts_secure_host_owned_mount_but_rotation_does_not(
             startup.startup_mode(tmp_path, fd, data, plan, startup.OLD)
     finally:
         os.close(fd)
+
+
+def test_writable_unknown_mount_is_not_normalized(tmp_path):
+    data, _, _, _ = startup.reviewed_transition()
+    tmp_path.chmod(0o777)
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(RuntimeError, match="Unexpected writable mount"):
+            startup.prepare_render_mount(tmp_path, fd, data)
+        assert os.fstat(fd).st_mode & 0o777 == 0o777
+    finally:
+        os.close(fd)
+
+
+def test_secure_mount_is_unchanged(tmp_path):
+    data, _, _, _ = startup.reviewed_transition()
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        original = os.fstat(fd)
+        assert startup.prepare_render_mount(tmp_path, fd, data) is False
+        assert os.fstat(fd).st_mode == original.st_mode
+    finally:
+        os.close(fd)
+
+
+def test_production_history_uses_canonical_rollback_events_not_success_field(monkeypatch):
+    from types import SimpleNamespace
+    from service1 import clientflow_qualification_evidence as recovery
+    from service1 import clientflow_local_repair as repair
+    from service1.clientflow_release_admin_models import ClientFlowPhysicalAcceptance
+    from service1.clientflow_update_models import ClientFlowDeployment
+    data, _, _, _ = startup.reviewed_transition()
+    evidence = data["production_preflight"]
+    proof = evidence["machine_recovery"]
+    acceptance = SimpleNamespace(client_id=3, decision="accepted",
+        release_id=proof["restored_release_id"], bundle_sha256=proof["restored_bundle_sha256"])
+    failure = SimpleNamespace(client_id=3, state="recovery_failed")
+    calls = []
+    def get(model, identifier):
+        if model is ClientFlowPhysicalAcceptance and identifier == evidence["acceptance_id"]:
+            return acceptance
+        if model is ClientFlowDeployment and identifier == evidence["original_failure_id"]:
+            return failure
+        raise AssertionError("Unexpected history query")
+    session = SimpleNamespace(get=get)
+    def verify(session_arg, accepted, policy):
+        assert session_arg is session and accepted is acceptance
+        assert policy.revision == 3 and policy.target["target_release_id"] == proof["restored_release_id"]
+        calls.append("authenticated_events")
+        return deepcopy(proof)
+    monkeypatch.setattr(recovery, "require_acceptance_recovery", verify)
+    monkeypatch.setattr(repair, "require_completed", lambda s, f: calls.append("original_failure_repair"))
+    assert startup.verify_reviewed_recovery(session, data) == proof
+    assert calls == ["authenticated_events", "original_failure_repair"]
+    monkeypatch.setattr(recovery, "require_acceptance_recovery",
+        lambda *args: {**proof, "deployment_id": "different"})
+    with pytest.raises(RuntimeError, match="Authenticated recovery proof changed"):
+        startup.verify_reviewed_recovery(session, data)
+
+
+def test_fresh_backup_review_requires_exact_deployed_source_and_inventory():
+    data, _, _, _ = startup.reviewed_transition()
+    proof = dict(source_commit=data["production_preflight"]["deployed_source"],
+        zip_sha256="a"*64, stage_manifest_sha256="b"*64,
+        isolated_database_restore_verified=True, qualification_artifact_verified=True,
+        stage_bytes_verified=True, offsite_operator_confirmed=True,
+        stable_release_id=data["expected_control"]["stable_release_id"],
+        control_revision=data["expected_control"]["revision"],
+        retained_release_ids=data["old_registry"]["retained_release_ids"])
+    assert startup.require_activation_backup({**data, "activation_backup_review": proof}) == proof
+    for changes in ({"source_commit": "0"*40}, {"zip_sha256": "bad"},
+                    {"isolated_database_restore_verified": False}, {"qualification_artifact_verified": False},
+                    {"offsite_operator_confirmed": False}, {"control_revision": 5},
+                    {"retained_release_ids": data["new_registry"]["retained_release_ids"]}):
+        with pytest.raises(RuntimeError, match="Fresh backup review does not match"):
+            startup.require_activation_backup({**data, "activation_backup_review": {**proof, **changes}})

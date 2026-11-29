@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "activation_enabled": false,
+  "activation_enabled": true,
   "old_registry": {
     "schema_version": 1,
     "active": {
@@ -609,5 +609,50 @@
   },
   "expected_installations": {
     "3": "clientflow-1.4.2-seq-1252"
+  },
+  "production_preflight": {
+    "deployed_source": "7671ed4a9286737fb60b81314269bfa8cb81e7aa",
+    "observed_date": "2026-11-29",
+    "mount_uid": 0,
+    "mount_gid": 1000,
+    "mount_mode": "2775",
+    "store_uid": 998,
+    "store_mode": "2755",
+    "free_bytes": 639176704,
+    "required_bytes": 291037184,
+    "temporary_separate_filesystem": true,
+    "exact_active_store_verified": true,
+    "private_qualification_verified": true,
+    "quiescent_authority_verified": true,
+    "client_inventory_verified": true,
+    "native_rdp_eligible": true,
+    "acceptance_id": "2ed6850e-2422-40f1-a914-8341269f3a07",
+    "original_failure_id": "04af4495-7b30-46ff-89f2-6b409876845d",
+    "machine_recovery": {
+      "kind": "outgoing_qualification_restore",
+      "deployment_id": "8119043d-a31e-4b16-a8eb-5e4096884550",
+      "client_id": 3,
+      "failed_release_id": "clientflow-1.4.3-seq-1253",
+      "failed_bundle_sha256": "d7d63a8dedba9ac36b86c4a39e1d2ab9641e862c413213dbabfc471ccce1c3bc",
+      "restored_release_id": "clientflow-1.4.2-seq-1252",
+      "restored_bundle_sha256": "8ddabdb5429f116b93a4b3ee7433c09572bcc8d8cbeda18160ececb5dde130a1",
+      "policy_revision": 4
+    }
+  },
+  "activation_backup_review": {
+    "source_commit": "7671ed4a9286737fb60b81314269bfa8cb81e7aa",
+    "zip_sha256": "d4d0f0ff7e0ba10aa4a7bd1ff6dc743b0f691fbc65286f558cad8ccccae007f2",
+    "stage_manifest_sha256": "26cdc786747a607ab7937fd074b02520823d17d7b38e725de3ed4117164ed351",
+    "isolated_database_restore_verified": true,
+    "qualification_artifact_verified": true,
+    "stage_bytes_verified": true,
+    "offsite_operator_confirmed": true,
+    "stable_release_id": "clientflow-1.4.2-seq-1252",
+    "control_revision": 4,
+    "retained_release_ids": [
+      "clientflow-1.4.0-seq-1250",
+      "clientflow-1.4.1-seq-1251",
+      "clientflow-1.4.2-seq-1252"
+    ]
   }
 }

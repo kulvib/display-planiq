@@ -101,7 +101,8 @@ def test_legacy_inventory_is_not_deletion_authority(monkeypatch):
 
 def test_default_audit_verifies_pending_candidate_as_well_as_retained(monkeypatch):
     from service1.clientflow_qualification_planning import registered_qualification
-    registry = audit.load_registry()
+    from scripts.tests.qualification_registry_fixture import pre_rotation_registry
+    registry = pre_rotation_registry()
     _, candidate, _ = registered_qualification(registry)
     seen = []
     tags = [row["approval"]["github_release_tag"] for row in registry["releases"]]
@@ -118,7 +119,8 @@ def test_default_audit_verifies_pending_candidate_as_well_as_retained(monkeypatc
 
 
 def test_actual_1254_successor_review_uses_all_five_verified_snapshots(monkeypatch):
-    registry = audit.load_registry()
+    from scripts.tests.qualification_registry_fixture import pre_rotation_registry
+    registry = pre_rotation_registry()
     candidate = audit.pinned_json(audit.ROOT, audit.SUCCESSOR_FILE, audit.SUCCESSOR_SHA256)
     rows = registry["releases"] + [candidate]
     seen = []
@@ -135,7 +137,8 @@ def test_actual_1254_successor_review_uses_all_five_verified_snapshots(monkeypat
         "clientflow-1.4.1-seq-1251", audit.STABLE, audit.INCOMING]
     assert result["proposal"]["archived_qualification_ids"] == [audit.QUALIFICATION]
     assert result["proposal"]["registry"]["active"]["enabled"] is False
-    assert audit.load_registry() == registry
+    assert audit.load_registry() == result["proposal"]["registry"]
+    assert audit.load_registry()["active"]["enabled"] is False
     assert not any(result[k] for k in ("live_control_verified", "live_store_verified",
         "physical_successor_accepted", "rotation_authorized", "deletion_authorized", "deployment_authorized"))
     def missing(row, directory, **kwargs):
@@ -146,7 +149,7 @@ def test_actual_1254_successor_review_uses_all_five_verified_snapshots(monkeypat
         audit.review_successor()
 
 
-def test_successor_record_is_pinned_and_not_active(tmp_path):
+def test_successor_record_is_pinned_and_matches_closed_active_registry(tmp_path):
     import shutil
     candidate = audit.ROOT / audit.SUCCESSOR_FILE
     target = tmp_path / audit.SUCCESSOR_FILE
@@ -154,7 +157,8 @@ def test_successor_record_is_pinned_and_not_active(tmp_path):
     shutil.copy2(candidate, target)
     row = audit.pinned_json(tmp_path, audit.SUCCESSOR_FILE, audit.SUCCESSOR_SHA256)
     assert row["snapshot"]["target_release_id"] == audit.INCOMING
-    assert audit.INCOMING not in [r["snapshot"]["target_release_id"] for r in audit.load_registry()["releases"]]
+    assert audit.release_record(audit.load_registry(), audit.INCOMING) == row
+    assert not audit.load_registry()["active"]["enabled"]
     target.write_bytes(target.read_bytes() + b"\n")
     with pytest.raises(audit.ArchiveDenied):
         audit.pinned_json(tmp_path, audit.SUCCESSOR_FILE, audit.SUCCESSOR_SHA256)

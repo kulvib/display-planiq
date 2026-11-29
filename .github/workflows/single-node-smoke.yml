@@ -42,6 +42,44 @@ jobs:
                   assert hashlib.sha256(archive.read(name)).digest() == hashlib.sha256(pathlib.Path(name).read_bytes()).digest(), name
           print("DISPLAY_SOURCE_ZIP_EXACT_TRACKED_CHECKOUT_PASS")
           PY
+      - name: Real successor image refuses unreviewed empty-disk startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          blocked="$RUNNER_TEMP/display-rotation-empty-denial"
+          mkdir -m 0755 "$blocked"
+          set +e
+          timeout 30s docker run --rm --network none \
+            -v "$blocked:/var/data/clientflow-release-artifacts" \
+            display-single-node:ci > "$RUNNER_TEMP/rotation-empty-denial.log" 2>&1
+          rc=$?
+          set -e
+          test "$rc" -eq 1
+          grep -Fx 'DISPLAY_ROTATION_STARTUP=STOP:RuntimeError' "$RUNNER_TEMP/rotation-empty-denial.log"
+          test -z "$(ls -A "$blocked")"
+          echo 'DISPLAY_ACTIVATION_EMPTY_DISK_FAIL_CLOSED=PASS'
+      - name: Build exact historical pre-rotation smoke fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Never bypass the real production entrypoint. This separate CI-only
+          # source commit exercises the existing ordinary-boot and backup
+          # contracts on the actual historical register.
+          docker tag display-single-node:ci display-single-node:ci-successor
+          fixture="$RUNNER_TEMP/display-rotation-historical-fixture"
+          git worktree add --detach "$fixture" HEAD
+          python3 scripts/tests/prepare_rotation_smoke_fixture.py "$fixture"
+          git -C "$fixture" add backend/service1/clientflow_managed_release_registry.json \
+            backend/service1/clientflow_managed_release_registry.py \
+            backend/service1/clientflow_1254_rotation_review.json \
+            scripts/clientflow_rotation_startup.py SHA256SUMS.txt
+          git -C "$fixture" -c user.name='CI historical fixture' -c user.email='ci@example.invalid' \
+            commit -qm 'Disposable historical pre-rotation smoke fixture'
+          fixture_sha="$(git -C "$fixture" rev-parse HEAD)"
+          echo "fixture_sha=$fixture_sha" >> "$GITHUB_ENV"
+          docker build --file "$fixture/backend/Dockerfile.single-node" --tag display-single-node:ci \
+            --build-arg RENDER_GIT_COMMIT="$fixture_sha" "$fixture"
+          git worktree remove "$fixture"
       - name: Bootstrap database and API on a disposable persistent mount
         shell: bash
         run: |
@@ -158,6 +196,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Reproduce the actual Render mount (not the initial host-owned CI
+          # mount). This is a disposable volume, with no production access.
+          docker run --rm --network none --entrypoint bash \
+            -v "$volume:/var/data/clientflow-release-artifacts" \
+            display-single-node:ci -ceu '
+              mount=/var/data/clientflow-release-artifacts
+              exec 9<"$mount"
+              flock --exclusive --nonblock 9
+              chown 0:1000 "$mount"
+              chmod 2775 "$mount"
+              stat -c "%u:%g:%a" "$mount"
+            '
           docker run -d --name display-single-node-ci \
             -p 127.0.0.1:18000:10000 \
             -v "$volume:/var/data/clientflow-release-artifacts" \
@@ -179,6 +229,8 @@ jobs:
             psql -X -A -t -v ON_ERROR_STOP=1 -h /run/display-postgres -d display \
             -c 'SELECT id FROM ci_persistence_marker.proof')"
           test "$marker" = '42'
+          docker logs display-single-node-ci 2>&1 | grep -Fx 'DISPLAY_ROTATION_MOUNT_NORMALIZED=PASS'
+          test "$(docker exec display-single-node-ci stat -c '%u:%g:%a' /var/data/clientflow-release-artifacts)" = 0:1000:755
           echo 'SINGLE_NODE_SMOKE_OK: schema preserved, no external PostgreSQL, persisted data survived restart'
       - name: Verify rotation peer-auth authority worker against real local PostgreSQL
         shell: bash
@@ -206,9 +258,11 @@ jobs:
           docker run -d --name display-62b-isolated-restore \
             --network none -e POSTGRES_PASSWORD=disposable-ci-only-password \
             postgres:18.4@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636
+          # Official image starts a temporary socket-only server during initdb.
+          # Wait until its entrypoint has exec'd the final postgres as PID 1.
           for attempt in $(seq 1 60); do
             if docker exec -u postgres display-62b-isolated-restore \
-              pg_isready -q -U postgres -d postgres; then
+              sh -ec 'test "$(cat /proc/1/comm)" = postgres && exec pg_isready -q -U postgres -d postgres'; then
               break
             fi
             if [[ "$attempt" -eq 60 ]]; then
@@ -217,6 +271,7 @@ jobs:
             fi
             sleep 1
           done
+          echo 'DISPLAY_ISOLATED_POSTGRES_FINAL_READY=PASS'
           docker exec -u postgres display-62b-isolated-restore \
             createdb -U postgres display_restore_62b
           docker exec -i -u postgres display-62b-isolated-restore \
@@ -270,7 +325,7 @@ jobs:
           # Only the disposable single-node CI container, never Render.
           docker exec -u display_app -e DISPLAY_BACKUP_CI_FIXTURE=1 -e RENDER=true \
             -e PYTHONPATH=/opt/display/backend -e DATABASE_URL="postgresql:///display?host=/run/display-postgres" \
-            -e RENDER_GIT_COMMIT="$(git rev-parse HEAD)" display-single-node-ci \
+            -e RENDER_GIT_COMMIT="$fixture_sha" display-single-node-ci \
             python /opt/display/scripts/test_display_browser_backup_ci.py
           docker cp display-single-node-ci:/tmp/display-ci-browser.pgdump "$RUNNER_TEMP/browser.pgdump"
           docker cp display-single-node-ci:/tmp/display-ci-browser-policy.json "$RUNNER_TEMP/browser-policy.json"

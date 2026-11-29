@@ -94,7 +94,8 @@ def test_archive_review_preserves_recovery_hold_and_unknown_tags():
 def archived_successor_fixture():
     # Use the actual immutable 1253 registration and a synthetic next build.
     from service1.clientflow_qualification_planning import registered_qualification
-    current = load_registry()
+    from scripts.tests.qualification_registry_fixture import pre_rotation_registry
+    current = pre_rotation_registry()
     _, old, revision = registered_qualification(current)
     archived = old["snapshot"]["target_release_id"]
     stable = current["active"]["target_release_id"]

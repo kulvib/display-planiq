@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Source-reviewed single-node startup rotation coordinator.
 
-The checked-in review is initially disabled. No environment switch enables
-it. A later reviewed source change must activate the exact successor registry
-and review, after actual live inventory/backup/physical evidence is checked.
+The checked-in review selects the exact closed successor. No environment
+switch enables it. A fresh, independently restored backup review is a separate
+source-pinned prerequisite before production mutation.
 Root owns mount/journal; PostgreSQL authority stays with display_app via peer
 auth on the existing local Unix socket. No PostgreSQL TCP or credentials.
 """
@@ -11,12 +11,14 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import fcntl
+import grp
 import hashlib
 import json
 import os
 from pathlib import Path
 import pwd
 import select
+import stat
 import subprocess
 import sys
 import tempfile
@@ -37,11 +39,12 @@ from service1.clientflow_rotation_filesystem import _verify  # noqa: E402
 from service1.clientflow_rotation_planning import fingerprint, plan_rotation  # noqa: E402
 from service1.clientflow_rotation_transaction import (  # noqa: E402
     DIR_FLAGS, RECEIPT_SCHEMA, PersistentRotation, checked_directory, verify_inherited_mount,
+    verify_mount_lock,
 )
 
 MOUNT = Path("/var/data/clientflow-release-artifacts")
 REVIEW = ROOT / "backend/service1/clientflow_1254_rotation_review.json"
-REVIEW_SHA256 = "b4dbad3540accc4a08b48408df232d4d837850abae22c644a6ca2a8486ed3d18"
+REVIEW_SHA256 = "b9c3200d4307e4564264d41666b2963f53c975b05a746f288ec171b15bb15165"
 OLD = "480bda3606b2670f8dab1e333de963fda917793da0ec0d6db9311f7d97c58fb6"
 NEW = "81d07459041120d1364b7cdaf1536165ed13e93e19dd5e366f4c5ce6c9796602"
 DB_URL = "postgresql:///display?host=/run/display-postgres"
@@ -73,6 +76,21 @@ def reviewed_transition():
             and set(observed) == {row["snapshot"]["target_release_id"] for row in proposed["releases"]}
             and all(snap == release_record(proposed, rid)["snapshot"] for rid, snap in observed.items()),
             "Review archive evidence differs")
+    baseline = data["production_preflight"]
+    proof = baseline["machine_recovery"]
+    stable = data["expected_control"]["stable_release_id"]
+    archived = proposed["archived_qualification_ids"]
+    require(baseline["exact_active_store_verified"] is True
+            and baseline["private_qualification_verified"] is True
+            and baseline["quiescent_authority_verified"] is True
+            and baseline["client_inventory_verified"] is True
+            and proof["kind"] == "outgoing_qualification_restore"
+            and proof["restored_release_id"] == stable
+            and proof["restored_bundle_sha256"] == observed[stable]["bundle_sha256"]
+            and archived == [proof["failed_release_id"]]
+            and proof["failed_bundle_sha256"] == observed[archived[0]]["bundle_sha256"]
+            and proof["policy_revision"] == proposed["active"]["revision"],
+            "Reviewed production evidence differs")
     installations = {int(cid): rid for cid, rid in data["expected_installations"].items()}
     require(len(installations) == len(data["expected_installations"]) and
             all(cid > 0 for cid in installations), "Invalid installation inventory")
@@ -89,6 +107,113 @@ def reviewed_transition():
         database_blockers=[], unclassified_archive_tags=data["archive_evidence"]["unclassified_tags"])
     require(not plan["blockers"], "Reviewed rotation has blockers")
     return data, plan, observed, installations
+
+
+
+def require_activation_backup(data):
+    """Missing fresh restore evidence is a hard stop, not an operator env override."""
+    backup = data.get("activation_backup_review")
+    require(isinstance(backup, dict) and set(backup) == {
+        "source_commit", "zip_sha256", "stage_manifest_sha256",
+        "isolated_database_restore_verified", "qualification_artifact_verified",
+        "stage_bytes_verified", "offsite_operator_confirmed", "stable_release_id",
+        "control_revision", "retained_release_ids",
+    }, "Fresh activation backup review missing")
+    require(backup["source_commit"] == data["production_preflight"]["deployed_source"]
+            and all(isinstance(backup[k], str) and len(backup[k]) == 64
+                    and all(c in "0123456789abcdef" for c in backup[k])
+                    for k in ("zip_sha256", "stage_manifest_sha256"))
+            and all(backup[k] is True for k in ("isolated_database_restore_verified",
+                "qualification_artifact_verified", "stage_bytes_verified", "offsite_operator_confirmed"))
+            and backup["stable_release_id"] == data["expected_control"]["stable_release_id"]
+            and type(backup["control_revision"]) is int
+            and backup["control_revision"] == data["expected_control"]["revision"]
+            and backup["retained_release_ids"] == data["old_registry"]["retained_release_ids"],
+            "Fresh backup review does not match the production baseline")
+    return backup
+
+
+def prepare_render_mount(mount, fd, data):
+    """Narrow normalization of the exact observed Render mount under fd 9.
+
+    No recursive chmod/chown, no changes to PostgreSQL/store, and no
+    normalization of arbitrary writable mounts. Clearing setgid prevents
+    new private 0700 directories from inheriting mode 2700.
+    """
+    info = verify_mount_lock(mount, fd)
+    if not info.st_mode & 0o022:
+        return False
+    baseline = data["production_preflight"]
+    require(os.geteuid() == 0 and info.st_uid == baseline["mount_uid"] == 0
+            and info.st_gid == baseline["mount_gid"] == 1000
+            and stat.S_IMODE(info.st_mode) == int(baseline["mount_mode"], 8) == 0o2775,
+            "Unexpected writable mount; refuse normalization")
+    # No ACLs or application memberships may expand the reviewed group.
+    require(not {"system.posix_acl_access", "system.posix_acl_default"} & set(os.listxattr(fd)),
+            "Mount ACL requires review")
+    for user in ("root", "display_app", "postgres"):
+        account = pwd.getpwnam(user)
+        require(info.st_gid not in os.getgrouplist(user, account.pw_gid),
+                "Mount group used by runtime account")
+    try:
+        group = grp.getgrgid(info.st_gid)
+    except KeyError:
+        pass
+    else:
+        require(not group.gr_mem, "Mount group membership requires review")
+    require(not any(entry.pw_gid == info.st_gid for entry in pwd.getpwall()),
+            "Mount group is a primary group")
+    # The exact observed directories are rechecked before changing the mount.
+    for name, owner, modes in (("postgres", 0, (0o2755, 0o755)),
+            ("store", pwd.getpwnam("display_app").pw_uid, (0o2755, 0o755))):
+        child = os.open(name, DIR_FLAGS, dir_fd=fd)
+        try:
+            meta = checked_directory(child, owner=owner)
+            require(meta.st_dev == info.st_dev and stat.S_IMODE(meta.st_mode) in modes,
+                    "Unexpected persistent child directory")
+        finally:
+            os.close(child)
+    os.fchmod(fd, 0o755)
+    os.fsync(fd)
+    after = verify_inherited_mount(mount, fd)
+    require((after.st_dev, after.st_ino, after.st_uid, after.st_gid) ==
+            (info.st_dev, info.st_ino, info.st_uid, info.st_gid)
+            and stat.S_IMODE(after.st_mode) == 0o755, "Mount normalization failed")
+    return True
+
+
+def verify_reviewed_recovery(session, data):
+    """Re-prove the historical physical acceptance under the live DB lock.
+
+    The prior policy remains an immutable historical edge after activation.
+    Never read observed_release_id as rollback evidence: the authenticated
+    rollback events and acceptance's bound machine proof are authoritative.
+    """
+    from service1 import clientflow_managed_rollout as managed
+    from service1.clientflow_qualification_evidence import require_acceptance_recovery
+    from service1.clientflow_local_repair import require_completed
+    from service1.clientflow_release_admin_models import ClientFlowPhysicalAcceptance
+    from service1.clientflow_update_models import ClientFlowDeployment
+    evidence = data["production_preflight"]
+    old = data["old_registry"]
+    active = old["active"]
+    source = release_record(old, active["source_release_id"])
+    target = release_record(old, active["target_release_id"])
+    policy = managed.ReleasePolicy(source["snapshot"], target["snapshot"],
+        target["release"], active["revision"], active["enabled"])
+    acceptance = session.get(ClientFlowPhysicalAcceptance, evidence["acceptance_id"])
+    require(acceptance is not None and acceptance.decision == "accepted"
+            and acceptance.client_id == evidence["machine_recovery"]["client_id"]
+            and acceptance.release_id == target["snapshot"]["target_release_id"]
+            and acceptance.bundle_sha256 == target["snapshot"]["bundle_sha256"],
+            "Reviewed physical acceptance missing or changed")
+    actual = require_acceptance_recovery(session, acceptance, policy)
+    require(actual == evidence["machine_recovery"], "Authenticated recovery proof changed")
+    failure = session.get(ClientFlowDeployment, evidence["original_failure_id"])
+    require(failure is not None and failure.client_id == acceptance.client_id
+            and failure.state == "recovery_failed", "Original failure history missing")
+    require_completed(session, failure)
+    return actual
 
 
 def verify_completed_store(fd, plan, control, binding, *, artifact_owner):
@@ -262,13 +387,15 @@ def worker():
             and os.environ.get("DATABASE_URL") == DB_URL, "Local peer authority required")
     data, plan, expected, installations = reviewed_transition()
     require(data["activation_enabled"], "Startup rotation is not activated")
+    require_activation_backup(data)
     incoming = sys.stdin.buffer
     outgoing = sys.stdout.buffer
     request = read_message(incoming)
     require(request == {"plan_sha256": fingerprint(plan), "verified_archive": expected},
             "Unexpected authority request")
     serve_authority(locked_rotation_authority(engine, data["old_registry"], data["new_registry"], plan,
-        verified_archive=request["verified_archive"], external_installations=installations), incoming, outgoing)
+        verified_archive=request["verified_archive"], external_installations=installations,
+        verify_history=lambda session: verify_reviewed_recovery(session, data)), incoming, outgoing)
 
 
 def verify_fresh_archives(data, stage):
@@ -326,6 +453,7 @@ def execute_startup(fd):
     owner = pwd.getpwnam("display_app").pw_uid
     require(startup_mode(MOUNT, fd, data, plan, binding, artifact_owner=owner) == "rotation",
             "No reviewed rotation at startup")
+    require_activation_backup(data)
     require((Path("/tmp").stat().st_dev != MOUNT.stat().st_dev), "Archive staging must be off mount")
     # Never infer permission from a receipt or a locally present TAR.
     with tempfile.TemporaryDirectory(prefix="clientflow-startup-archive-", dir="/tmp") as tmp:
@@ -362,7 +490,17 @@ def main():
         fd = int(sys.argv[2])
         if sys.argv[1] == "--preflight":
             data, plan, _, _ = reviewed_transition()
-            print(startup_mode(MOUNT, fd, data, plan, fingerprint(load_registry()),
+            binding = fingerprint(load_registry())
+            if data["activation_enabled"] and binding == NEW:
+                # Reject an unreviewed deployment before changing mount permissions
+                # or creating PostgreSQL/store directories.
+                require_activation_backup(data)
+                require((MOUNT / "postgres/data/PG_VERSION").is_file()
+                        and not (MOUNT / "postgres/data/PG_VERSION").is_symlink(),
+                        "Activation requires existing PostgreSQL cluster")
+            if prepare_render_mount(MOUNT, fd, data):
+                print("DISPLAY_ROTATION_MOUNT_NORMALIZED=PASS", file=sys.stderr)
+            print(startup_mode(MOUNT, fd, data, plan, binding,
                                artifact_owner=pwd.getpwnam("display_app").pw_uid))
         elif sys.argv[1] == "--execute":
             execute_startup(fd)

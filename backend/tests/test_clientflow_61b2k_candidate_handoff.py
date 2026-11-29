@@ -341,11 +341,9 @@ def test_full_unsigned_1248_handoff_with_exact_active_1248_catalog(scenario):
     assert verified['deployment_authorized'] is False
 
 
-def test_actual_1254_source_only_handoff_preflight():
-    report = handoff_gate.source_preflight(ROOT)
-    assert report['release_id'] == 'clientflow-1.4.4-seq-1254'
-    assert not report['artifact_verified'] and not report['release_approved']
-    assert not report['deployment_authorized']
+def test_actual_1254_source_only_handoff_preflight_denies_new_build():
+    with pytest.raises(handoff_gate.HandoffError):
+        handoff_gate.source_preflight(ROOT)
 
 
 def _scenario_closed(scenario, version, seq):
@@ -390,6 +388,8 @@ def _scenario_closed(scenario, version, seq):
             destination = repo / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, destination)
+        from scripts.tests.qualification_registry_fixture import pre_rotation_bytes
+        (repo / 'backend/service1/clientflow_managed_release_registry.json').write_bytes(pre_rotation_bytes())
     rid = f'clientflow-{version}-seq-{seq}'
     candidate = rid + '-candidate.tar'
     installer = f'clientflow-installer-{version}.pyz'

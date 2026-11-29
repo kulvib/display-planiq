@@ -49,8 +49,10 @@ docker run -d --name "$container" --network none \
   --mount "type=bind,src=$stage,dst=/62b-backup,readonly" \
   -e "POSTGRES_PASSWORD=$secret" "$image" >/dev/null
 unset secret
+# The temporary initdb server must not satisfy the final readiness gate.
 for attempt in $(seq 1 60); do
-  if docker exec -u postgres "$container" pg_isready -q -U postgres -d postgres; then
+  if docker exec -u postgres "$container" \
+    sh -ec 'test "$(cat /proc/1/comm)" = postgres && exec pg_isready -q -U postgres -d postgres'; then
     break
   fi
   if [[ "$attempt" -eq 60 ]]; then

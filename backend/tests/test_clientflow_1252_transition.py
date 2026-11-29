@@ -98,7 +98,9 @@ def test_mixed_identity_or_wrong_client_does_not_bypass_contract(changes):
 
 
 @pytest.fixture
-def database():
+def database(monkeypatch):
+    from scripts.tests.qualification_registry_fixture import baseline_registry
+    monkeypatch.setattr(managed, "load_registry", baseline_registry)
     engine = create_engine("sqlite://")
     SQLModel.metadata.create_all(engine)
     identifier = str(uuid.uuid4())
