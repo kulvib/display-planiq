@@ -772,3 +772,38 @@ def read_pre_activation_terminal(deployment_id: str, request: Request,
     except (ValueError, RuntimeError, OSError) as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail="Terminal pre-activation proof denied") from exc
+
+
+@router.get("/clientflow-update/deployments/{deployment_id}/rollback-terminal")
+def read_rollback_terminal(deployment_id: str, request: Request,
+                           session: Session = Depends(get_session)):
+    """Read-only exact authenticated terminal rollback proof for lost responses."""
+    from .. import clientflow_managed_rollout as managed
+    principal = _principal(session, request, scope="deployment:read")
+    row = _deployment_for_principal(session, deployment_id=deployment_id,
+                                   client_id=int(principal.client.id))
+    try:
+        managed.require(row.state == "rolled_back" and row.completed_at is not None,
+                        "Deployment has no terminal rollback")
+        started = managed._events(session, row.id, "rollback_started")
+        finished = managed._events(session, row.id, "rolled_back")
+        managed.require(len(started) == len(finished) == 1
+                        and started[0].credential_id == finished[0].credential_id == principal.credential.id,
+                        "Rollback proof credential mismatch")
+        payload = finished[0].payload
+        restored = payload.get("restored_release_id")
+        managed.require(isinstance(restored, str) and bool(restored)
+                        and restored != row.target_release_id
+                        and payload.get("failed_release_id") == row.target_release_id
+                        and started[0].payload.get("failed_release_id") == row.target_release_id
+                        and started[0].payload.get("restored_release_id") == restored,
+                        "Rollback proof release mismatch")
+        if managed.is_managed(row):
+            managed.require_credential(session, row, principal.credential.id)
+            managed.require_observation(session, row, "rollback_started", started[0].payload)
+            managed.require_observation(session, row, "rolled_back", payload)
+        return {"deployment": ClientFlowDeploymentRead.model_validate(row),
+                "restored_release_id": restored}
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Terminal rollback proof denied") from exc
