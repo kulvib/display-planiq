@@ -17,7 +17,7 @@ from .clientflow_retention_planning import plan_retention
 
 
 def propose_successor(current, *, catalog, control, candidate, certified_sources,
-                      security_policy, verified_archive):
+                      security_policy, verified_archive, archive_pending_qualification=None):
     validate_registry(current)
     active = current["active"]
     stable = active["target_release_id"]
@@ -31,6 +31,20 @@ def propose_successor(current, *, catalog, control, candidate, certified_sources
     incoming = candidate["snapshot"].get("target_release_id")
     old_ids = {row["snapshot"]["target_release_id"] for row in current["releases"]}
     require(isinstance(incoming, str), "Invalid candidate identity")
+    archived = set(current.get("archived_qualification_ids", []))
+    require(incoming not in archived, "Archived qualification cannot be reused")
+    from .clientflow_qualification_planning import pending_qualification_edges
+    pending = pending_qualification_edges(current)
+    require(len(pending) <= 1, "Ambiguous pending qualification")
+    pending_id = pending[0]["target_release_id"] if pending else None
+    require(isinstance(verified_archive, dict), "Verified archive inventory required")
+    if pending_id is not None and pending_id != incoming:
+        require(archive_pending_qualification == pending_id
+                and verified_archive.get(pending_id) == release_record(current, pending_id)["snapshot"],
+                "Explicit archived qualification and verified bytes required")
+        archived.add(pending_id)
+    else:
+        require(archive_pending_qualification is None, "Unexpected qualification disposition")
     preregistered = incoming in old_ids
     if preregistered:
         # A reviewed qualification may have appended this exact immutable
@@ -48,8 +62,11 @@ def propose_successor(current, *, catalog, control, candidate, certified_sources
     require(isinstance(certified_sources, (list, tuple))
             and all(isinstance(rid, str) and rid in old_ids for rid in certified_sources)
             and len(set(certified_sources)) == len(certified_sources)
-            and stable in certified_sources, "Explicit certified stable source required")
+            and stable in certified_sources
+            and not set(certified_sources) & archived, "Explicit certified stable source required")
     proposed = deepcopy(current)
+    if archived:
+        proposed["archived_qualification_ids"] = sorted(archived)
     if not preregistered:
         proposed["releases"].append(deepcopy(candidate))
     revision = control["revision"]
@@ -74,7 +91,8 @@ def propose_successor(current, *, catalog, control, candidate, certified_sources
     retention = plan_retention(proposed, installed={}, verified_render={},
         verified_archive=verified_archive, required_artifacts=[stable],
         security_policy=security_policy, inventory_complete=False)
-    require(set(retention["proposed_render_ids"]) == set(proposed["retained_release_ids"])
+    require(archived <= set(verified_archive)
+            and set(retention["proposed_render_ids"]) == set(proposed["retained_release_ids"])
             and "target_not_safe" not in retention["blockers"],
             "Candidate conflicts with safety/retention policy")
     expected = closed_managed_catalog(proposed, stable)
@@ -84,6 +102,7 @@ def propose_successor(current, *, catalog, control, candidate, certified_sources
             "proposed_fingerprint": fingerprint(proposed), "registry": proposed,
             "catalog": expected, "outgoing": oldest, "incoming": incoming,
             "certified_sources": sorted(certified_sources),
+            "archived_qualification_ids": sorted(archived),
             "remaining_review": retention["blockers"],
             "registry_write_authorized": False, "rotation_authorized": False,
             "deployment_authorized": False, "deletion_authorized": False}

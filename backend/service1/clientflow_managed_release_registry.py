@@ -40,9 +40,10 @@ def _version(value):
 
 
 def validate_registry(document):
-    require(isinstance(document, dict) and set(document) == {
-        "schema_version", "active", "retained_release_ids", "releases", "transitions"
-    } and type(document["schema_version"]) is int and document["schema_version"] == 1,
+    base_keys = {"schema_version", "active", "retained_release_ids", "releases", "transitions"}
+    require(isinstance(document, dict) and set(document) in (
+        base_keys, base_keys | {"archived_qualification_ids"}
+    ) and type(document["schema_version"]) is int and document["schema_version"] == 1,
         "Ugyldigt release-register")
     rows = document["releases"]
     require(isinstance(rows, list) and 1 <= len(rows) <= 500, "Ugyldig registerstørrelse")
@@ -122,6 +123,18 @@ def validate_registry(document):
         and isinstance(active["source_release_id"], str) and isinstance(active["target_release_id"], str)
         and (active["source_release_id"], active["target_release_id"], active["revision"]) in keys
         and {active["source_release_id"], active["target_release_id"]} <= set(retained), "Aktiv overgang mangler")
+    # Explicit reviewed disposition only. Never infer archive-only status from
+    # a release sequence or a historical rollback. The current registry without
+    # this field keeps its original exact schema and behavior.
+    archived = document.get("archived_qualification_ids", [])
+    require(isinstance(archived, list)
+            and all(isinstance(rid, str) and rid in ids for rid in archived)
+            and len(archived) == len(set(archived))
+            and not set(archived) & set(retained), "Invalid archived qualification inventory")
+    for rid in archived:
+        require(any(target == rid for _, target, _ in keys)
+                and not any(source == rid for source, _, _ in keys),
+                "Archive-only qualification cannot be an update source")
     # The catalog's primary source and target remain publication pins. Other
     # explicitly certified sources are installed identities, not package pins.
     return document
@@ -164,6 +177,23 @@ def validate_successor_registry(previous, proposed):
     require(proposed["active"]["revision"] > previous["active"]["revision"],
             "Ny registerrevision kræves")
     require(proposed["active"]["enabled"] is False, "Promoveringsforslag skal være lukket")
+    old_archived = set(previous.get("archived_qualification_ids", []))
+    new_archived = set(proposed.get("archived_qualification_ids", []))
+    require(old_archived <= new_archived, "Archived qualification disposition is immutable")
+    added = new_archived - old_archived
+    from .clientflow_qualification_planning import pending_qualification_edges
+    pending = pending_qualification_edges(previous)
+    # A successor may retain the exact pending candidate, or explicitly
+    # archive it instead. Never silently lose a pending qualification edge.
+    if pending:
+        require(len(pending) == 1, "Ambiguous pending qualification")
+        pending_id = pending[0]["target_release_id"]
+        incoming = proposed["active"]["target_release_id"]
+        require((incoming == pending_id and not added)
+                or (incoming != pending_id and added == {pending_id}),
+                "Pending qualification disposition required")
+    else:
+        require(not added, "Only a pending qualification may be archived")
     return proposed
 
 

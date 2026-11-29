@@ -130,10 +130,7 @@ def registered_qualification(current):
     validate_registry(current)
     active = current["active"]
     require(active["enabled"] is False, "Ordinary order policy must be closed")
-    edges = [edge for edge in current["transitions"]
-             if edge["source_release_id"] == active["target_release_id"]
-             and edge["revision"] == active["revision"] + 1
-             and edge["target_release_id"] not in current["retained_release_ids"]]
+    edges = pending_qualification_edges(current)
     require(len(edges) == 1, "Exactly one reviewed qualification edge required")
     edge = edges[0]
     source = release_record(current, edge["source_release_id"])
@@ -145,11 +142,17 @@ def registered_qualification(current):
     return source, target, edge["revision"]
 
 
-def qualification_pending(current):
-    """A pre-registered future qualification is a separate backup/rotation hold."""
+def pending_qualification_edges(current):
+    """Reviewable future edges, excluding explicitly archived qualifications."""
     validate_registry(current)
     active = current["active"]
-    return any(edge["source_release_id"] == active["target_release_id"]
-               and edge["revision"] == active["revision"] + 1
-               and edge["target_release_id"] not in current["retained_release_ids"]
-               for edge in current["transitions"])
+    excluded = set(current["retained_release_ids"]) | set(current.get("archived_qualification_ids", []))
+    return [edge for edge in current["transitions"]
+            if edge["source_release_id"] == active["target_release_id"]
+            and edge["revision"] == active["revision"] + 1
+            and edge["target_release_id"] not in excluded]
+
+
+def qualification_pending(current):
+    """A pre-registered future qualification is a separate backup/rotation hold."""
+    return bool(pending_qualification_edges(current))
