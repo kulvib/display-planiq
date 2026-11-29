@@ -9,12 +9,13 @@ import os
 from pathlib import Path
 import shutil
 import zipfile
+from types import SimpleNamespace
 
 from sqlalchemy import text
 from service1 import browser_backup as backup
 from service1.clientflow_managed_release_registry import load_registry
 from service1.clientflow_backup_contract import BackupStop
-from service1.clientflow_qualification_planning import qualification_pending
+from service1.clientflow_qualification_planning import qualification_pending, registered_qualification
 from service1.db import engine
 
 
@@ -55,35 +56,56 @@ def main():
                      {"id": stable, "sha": rows[stable]["bundle_sha256"],
                       "revision": revision})
     backup.load_registry = lambda: registry
+    private = None
     if qualification_pending(registry):
+        assert stable == active["target_release_id"]
+        os.environ["CLIENTFLOW_QUALIFICATION_ENABLED"] = "1"
         try:
             backup.prepare()
         except BackupStop as exc:
-            assert str(exc) == "QUALIFICATION_PENDING_ROTATION"
+            assert str(exc) == "QUALIFICATION_WINDOW_OPEN"
         else:
-            raise AssertionError("Pending qualification must block browser backup")
-        print("DISPLAY_BROWSER_ZIP_PENDING_QUALIFICATION_DENIED_PASS")
-        # Only in the explicitly disposable CI container: keep the original
-        # three-package backup/restore test with its historical registry.
-        # Preserve the synthetic payload hashes used by this test.
-        # The registry fixture is stored and independently hash-pinned.
-        raw = (Path(__file__).parent / "tests/fixtures/clientflow_69f_prequalification_registry.json").read_bytes()
-        assert hashlib.sha256(raw).hexdigest() == "26016fa5188ef86244ddba0d4e3e2dc9bd4252b885eebd7ecb09feab6ef5b1ad"
-        historical = json.loads(raw)
-        assert historical["active"] == registry["active"]
-        assert historical["retained_release_ids"] == registry["retained_release_ids"]
-        for row in historical["releases"]:
-            snap = row["snapshot"]
-            synthetic = rows[snap["target_release_id"]]
-            snap.update(bundle_sha256=synthetic["bundle_sha256"], bundle_size=synthetic["bundle_size"])
-        backup.load_registry = lambda: historical
+            raise AssertionError("Open qualification window must block browser backup")
+        os.environ["CLIENTFLOW_QUALIFICATION_ENABLED"] = "0"
+        _, candidate, _ = registered_qualification(registry)
+        rid = candidate["snapshot"]["target_release_id"]
+        private = rid + ".ready"
+        payload = ("synthetic private qualification " + rid).encode() * 10
+        folder = store / ".managed-publication"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        path = folder / private
+        path.write_bytes(payload)
+        snapshot = next(row["snapshot"] for row in registry["releases"]
+                        if row["snapshot"]["target_release_id"] == rid)
+        snapshot.update(bundle_sha256=hashlib.sha256(payload).hexdigest(), bundle_size=len(payload))
+        # The canonical private artifact opener is tested separately against
+        # real bundle structures. This disposable fixture has synthetic bytes.
+        def open_synthetic(expected):
+            assert expected == snapshot
+            return SimpleNamespace(bundle_sha256=snapshot["bundle_sha256"],
+                                   bundle_size=snapshot["bundle_size"]), path.open("rb")
+        backup.open_qualification_artifact = open_synthetic
+        # Even with a plausible opener result, the actual copied bytes must match.
+        path.write_bytes(b"corrupt")
+        try:
+            backup.prepare()
+        except BackupStop as exc:
+            assert str(exc) == "FILE_CHANGED_OR_CORRUPT"
+        else:
+            raise AssertionError("Changed private qualification must block browser backup")
+        path.write_bytes(payload)
+        print("DISPLAY_BROWSER_ZIP_PRIVATE_QUALIFICATION_GATES_PASS")
     temp, path, _ = backup.prepare()
     try:
         with zipfile.ZipFile(path) as z:
-            assert len(z.infolist()) == 8 and z.testzip() is None
+            assert len(z.infolist()) == (9 if private else 8) and z.testzip() is None
             meta = json.loads(z.read("backup.json"))
             assert meta["database_policy_snapshot_bound"] is True
             assert meta["cross_store_atomic_snapshot_verified"] is False
+            if private:
+                assert meta["qualification_artifact"]["filename"] == private
+                assert z.read("qualification/" + private) == payload
+                assert len([n for n in z.namelist() if n.startswith("capture/releases/")]) == 3
             manifest = json.loads(z.read("bundle.json"))
             for name, identity in manifest["files"].items():
                 raw = z.read(name)
