@@ -220,9 +220,11 @@ jobs:
           docker run -d --name display-62b-isolated-restore \
             --network none -e POSTGRES_PASSWORD=disposable-ci-only-password \
             postgres:18.4@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636
+          # Official image starts a temporary socket-only server during initdb.
+          # Wait until its entrypoint has exec'd the final postgres as PID 1.
           for attempt in $(seq 1 60); do
             if docker exec -u postgres display-62b-isolated-restore \
-              pg_isready -q -U postgres -d postgres; then
+              sh -ec 'test "$(cat /proc/1/comm)" = postgres && exec pg_isready -q -U postgres -d postgres'; then
               break
             fi
             if [[ "$attempt" -eq 60 ]]; then
@@ -231,6 +233,7 @@ jobs:
             fi
             sleep 1
           done
+          echo 'DISPLAY_ISOLATED_POSTGRES_FINAL_READY=PASS'
           docker exec -u postgres display-62b-isolated-restore \
             createdb -U postgres display_restore_62b
           docker exec -i -u postgres display-62b-isolated-restore \
