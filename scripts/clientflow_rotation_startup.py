@@ -266,9 +266,26 @@ def verify_completed_store(fd, plan, control, binding, *, artifact_owner):
         os.close(store)
 
 
+def enabled_successor_fingerprint(data):
+    """Only the exact one-bit successor policy change; never a new rotation."""
+    proposed = data["new_registry"]
+    require(proposed["active"]["enabled"] is False, "Reviewed successor must be closed")
+    return fingerprint({**proposed, "active": {**proposed["active"], "enabled": True}})
+
+
 def startup_mode(mount, fd, data, plan, binding, *, artifact_owner=None):
     verify_inherited_mount(mount, fd, require_owner=data["activation_enabled"])
     old, new = plan["current_registry_fingerprint"], plan["proposed_registry_fingerprint"]
+    # A subsequent source-reviewed rollout may enable only this exact successor
+    # after rotation has durably finished. The receipt always binds the original
+    # closed registry; an enabled policy must never enter the rotation executor.
+    if binding == enabled_successor_fingerprint(data):
+        require(data["activation_enabled"] and not present(fd)
+                and completion_present(fd, plan), "Enabled successor requires completed rotation")
+        require(artifact_owner is not None, "Artifact owner required")
+        verify_completed_store(fd, plan, data["expected_control"], new,
+                               artifact_owner=artifact_owner)
+        return "ordinary"
     require(binding in (old, new), "Unreviewed deployed registry")
     if not data["activation_enabled"]:
         require(binding == old, "New registry requires explicit source activation")
@@ -491,7 +508,7 @@ def main():
         if sys.argv[1] == "--preflight":
             data, plan, _, _ = reviewed_transition()
             binding = fingerprint(load_registry())
-            if data["activation_enabled"] and binding == NEW:
+            if data["activation_enabled"] and binding in (NEW, enabled_successor_fingerprint(data)):
                 # Reject an unreviewed deployment before changing mount permissions
                 # or creating PostgreSQL/store directories.
                 require_activation_backup(data)
