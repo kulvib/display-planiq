@@ -1,0 +1,169 @@
+"""Persistent restart, mount/store exclusion and authority binding with synthetic bytes."""
+from copy import deepcopy
+import fcntl
+import os
+import signal
+
+import pytest
+
+from service1.clientflow_rotation_filesystem import RotationStop
+from service1.clientflow_rotation_journal import JOURNAL_NAME, receipt_name
+from service1.clientflow_rotation_transaction import PersistentRotation, RECEIPT_SCHEMA
+from test_clientflow_rotation_filesystem import fixture, closed_control
+
+
+def setup(tmp_path):
+    plan, snapshots, payloads = fixture()
+    mount = tmp_path / "mount"
+    mount.mkdir(mode=0o700)
+    store = mount / "store"
+    store.mkdir(mode=0o700)
+    for rid in plan["before"]:
+        (store / (rid + ".tar")).write_bytes(payloads[rid])
+    private = store / ".managed-publication"
+    private.mkdir(mode=0o700)
+    (private / "historical.ready").write_bytes(b"untouched")
+    source = tmp_path / "incoming.tar"
+    source.write_bytes(payloads[plan["incoming"]])
+    state = {"registry_fingerprint": plan["proposed_registry_fingerprint"],
+             "control": closed_control(plan, snapshots)}
+    return plan, mount, source, state
+
+
+def open_engine(mount, plan, state):
+    return PersistentRotation(mount, plan, authority=lambda: deepcopy(state))
+
+
+def active(mount):
+    return {p.stem for p in (mount / "store").glob("*.tar")}
+
+
+@pytest.mark.parametrize("cut", ["intent_durable", "outgoing_parked", "active_slot_empty",
+    "published_pending_registry", "completion_receipt_durable", "pending_intent_cleared"])
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX process kill")
+def test_persistent_sigkill_then_new_process_context_resumes(tmp_path, cut):
+    plan, mount, source, state = setup(tmp_path)
+    with open_engine(mount, plan, state) as engine:
+        assert engine.stage_from(source) == "staged"
+        assert engine.stage_from(source) == "already_staged"
+        with pytest.raises(RotationStop, match="No authorized"):
+            engine.recover()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            with open_engine(mount, plan, state) as engine:
+                def checkpoint(label):
+                    if label == cut:
+                        os.kill(os.getpid(), signal.SIGKILL)
+                engine.recover(begin=True, checkpoint=checkpoint)
+        finally:
+            os._exit(91)
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
+    with open_engine(mount, plan, state) as engine:
+        result = engine.recover()
+        assert result["schema"] == RECEIPT_SCHEMA
+        assert result["pending_intent_cleared"]
+        assert result["disposition"] == "forward"
+        assert not result["startup_clearance_authorized"]
+        assert engine.recover() == result
+        assert engine._observe("parked") and engine._observe("staged")
+    assert active(mount) == set(plan["after"])
+    assert (mount / receipt_name(plan)).is_file()
+    assert not (mount / JOURNAL_NAME).exists()
+    assert (mount / "store/.managed-publication/historical.ready").read_bytes() == b"untouched"
+
+
+@pytest.mark.parametrize("cut", ["intent_durable", "outgoing_parked",
+                                 "active_slot_empty", "published_pending_registry"])
+def test_old_registry_restores_only_with_existing_intent(tmp_path, cut):
+    plan, mount, source, state = setup(tmp_path)
+    with open_engine(mount, plan, state) as engine:
+        engine.stage_from(source)
+        def interrupt(label):
+            if label == cut:
+                raise InterruptedError(label)
+        with pytest.raises(InterruptedError):
+            engine.recover(begin=True, checkpoint=interrupt)
+    state["registry_fingerprint"] = plan["current_registry_fingerprint"]
+    with open_engine(mount, plan, state) as engine:
+        assert engine.recover()["disposition"] == "restore"
+        assert engine.recover()["pending_intent_cleared"]
+    assert active(mount) == set(plan["before"])
+
+
+def test_mount_store_locks_and_closed_control(tmp_path):
+    plan, mount, source, state = setup(tmp_path)
+    for path in (mount, mount / "store"):
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with pytest.raises(BlockingIOError):
+                with open_engine(mount, plan, state):
+                    pytest.fail("Competing lock acquired")
+        finally:
+            os.close(fd)
+    with open_engine(mount, plan, state) as engine:
+        engine.stage_from(source)
+        state["control"]["fleet_open"] = True
+        with pytest.raises(RotationStop, match="Closed authority changed"):
+            engine.recover(begin=True)
+    assert active(mount) == set(plan["before"])
+    assert not (mount / JOURNAL_NAME).exists()
+
+
+def test_authority_change_after_durable_step_stops_and_resume_rechecks(tmp_path):
+    plan, mount, source, state = setup(tmp_path)
+    with open_engine(mount, plan, state) as engine:
+        engine.stage_from(source)
+        def change(label):
+            if label == "outgoing_parked":
+                state["control"]["revision"] += 1
+        with pytest.raises(RotationStop, match="Closed authority changed"):
+            engine.recover(begin=True, checkpoint=change)
+    assert active(mount) == set(plan["before"])
+    assert (mount / JOURNAL_NAME).is_file()
+    state["control"]["revision"] -= 1
+    with open_engine(mount, plan, state) as engine:
+        assert engine.recover()["pending_intent_cleared"]
+
+
+def test_replaced_directory_and_unknown_files_stop(tmp_path):
+    plan, mount, source, state = setup(tmp_path)
+    with open_engine(mount, plan, state) as engine:
+        engine.stage_from(source)
+        (mount / "store/unknown.tar").write_bytes(b"unknown")
+        with pytest.raises(RotationStop, match="Unexpected rotation filename"):
+            engine.recover(begin=True)
+        (mount / "store/unknown.tar").unlink()
+        (mount / "store").rename(mount / "old-store")
+        (mount / "store").mkdir(mode=0o700)
+        with pytest.raises(RotationStop, match="directory replaced"):
+            engine.recover(begin=True)
+    assert not (mount / JOURNAL_NAME).exists()
+
+
+def test_old_binding_no_begin_and_bad_source(tmp_path):
+    plan, mount, source, state = setup(tmp_path)
+    state["registry_fingerprint"] = plan["current_registry_fingerprint"]
+    with open_engine(mount, plan, state) as engine:
+        original = source.read_bytes()
+        source.write_bytes(b"bad")
+        with pytest.raises(RotationStop, match="Source digest mismatch"):
+            engine.stage_from(source)
+        source.write_bytes(original)
+        assert engine.stage_from(source) == "staged"
+        with pytest.raises(RotationStop, match="No authorized"):
+            engine.recover(begin=True)
+    assert active(mount) == set(plan["before"])
+
+
+def test_unrelated_pending_journal_denies_workspace_creation(tmp_path):
+    plan, mount, source, state = setup(tmp_path)
+    marker = mount / JOURNAL_NAME
+    marker.symlink_to(mount / "missing")
+    with pytest.raises(OSError):
+        with open_engine(mount, plan, state):
+            pytest.fail("Unknown journal")
+    assert marker.is_symlink()
+    assert active(mount) == set(plan["before"])

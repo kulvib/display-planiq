@@ -33,9 +33,10 @@ def require(condition, reason):
         raise RotationStop(reason)
 
 
-def _identity(fd, snapshot):
+def _identity(fd, snapshot, *, owners=None):
     info = os.fstat(fd)
-    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+    owners = {os.geteuid()} if owners is None else owners
+    require(stat.S_ISREG(info.st_mode) and info.st_uid in owners
             and not info.st_mode & 0o022, "Unsafe rotation artifact")
     require(sha256_fd(fd, max_bytes=MAX_BUNDLE_BYTES) ==
             (snapshot["bundle_size"], snapshot["bundle_sha256"]),
@@ -43,32 +44,32 @@ def _identity(fd, snapshot):
     return (info.st_dev, info.st_ino)
 
 
-def _verify(directory_fd, name, snapshot):
+def _verify(directory_fd, name, snapshot, *, owners=None):
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                  dir_fd=directory_fd)
     try:
-        return _identity(fd, snapshot)
+        return _identity(fd, snapshot, owners=owners)
     finally:
         os.close(fd)
 
 
-def _link(source_fd, source, destination_fd, destination, snapshot):
-    expected = _verify(source_fd, source, snapshot)
+def _link(source_fd, source, destination_fd, destination, snapshot, *, owners=None):
+    expected = _verify(source_fd, source, snapshot, owners=owners)
     try:
         os.link(source, destination, src_dir_fd=source_fd,
                 dst_dir_fd=destination_fd, follow_symlinks=False)
     except FileExistsError:
         pass
-    require(_verify(destination_fd, destination, snapshot) == expected,
+    require(_verify(destination_fd, destination, snapshot, owners=owners) == expected,
             "Existing destination is not the verified source inode")
     os.fsync(destination_fd)
 
 
-def _remove_active_link(active_fd, name, parked_fd, parked_name, snapshot):
+def _remove_active_link(active_fd, name, parked_fd, parked_name, snapshot, *, owners=None):
     # Both names must refer to the same verified inode. Fsync the surviving
     # name before unlinking the active name. Never unlink the parked bytes.
-    active = _verify(active_fd, name, snapshot)
-    parked = _verify(parked_fd, parked_name, snapshot)
+    active = _verify(active_fd, name, snapshot, owners=owners)
+    parked = _verify(parked_fd, parked_name, snapshot, owners=owners)
     require(active == parked, "No identical durable recovery link")
     os.fsync(parked_fd)
     current = os.stat(name, dir_fd=active_fd, follow_symlinks=False)
