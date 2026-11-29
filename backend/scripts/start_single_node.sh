@@ -113,7 +113,7 @@ else
 fi
 
 # Rotation must finish under the inherited mount fence before migrations
-# or any API worker. The reviewed source activation is disabled initially.
+# or any API worker. Source review and fresh backup are required at preflight.
 if [[ "$ROTATION_MODE" == rotation ]]; then
   python /opt/display/scripts/clientflow_rotation_startup.py --execute 9
   if [[ -e "$ROTATION_JOURNAL" || -L "$ROTATION_JOURNAL" ]]; then

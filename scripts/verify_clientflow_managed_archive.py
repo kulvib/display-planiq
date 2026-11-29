@@ -28,6 +28,7 @@ from copy import deepcopy
 SUCCESSOR_FILE = "backend/service1/clientflow_1254_successor_approval.json"
 SUCCESSOR_SHA256 = "60bdbee5048af890443d3a26e20c436803bb9c5e2ed0f2cc8338ef44adddc055"
 CURRENT_REGISTRY_SHA256 = "607576b7fa1a10392e7f80886faf9509ead9862210092609b7dc9d52de58b6fa"
+HISTORICAL_REGISTRY_FILE = "backend/service1/clientflow_managed_release_registry_1252_closed.stage.json"
 CLOSED_CATALOG_SHA256 = "5637e0c5de50c0310da4a2b4a3af150156a3903c452acdd5da2883e26e968c9c"
 INCOMING = "clientflow-1.4.4-seq-1254"
 QUALIFICATION = "clientflow-1.4.3-seq-1253"
@@ -195,10 +196,10 @@ def review_successor(root=ROOT, *, get=api, fetch=download):
 
     This runs without a production DB or store. The closed control below is a
     reviewed *expected* binding for planning, never an observed live snapshot.
-    The active registry remains unchanged.
+    The actual successor registry must match the independent proposal exactly.
+    This routine never changes it or authorizes production rotation.
     """
-    current = pinned_json(root, "backend/service1/clientflow_managed_release_registry.json",
-                          CURRENT_REGISTRY_SHA256)
+    current = pinned_json(root, HISTORICAL_REGISTRY_FILE, CURRENT_REGISTRY_SHA256)
     validate_registry(current)
     candidate = pinned_json(root, SUCCESSOR_FILE, SUCCESSOR_SHA256)
     require(candidate["snapshot"]["target_release_id"] == INCOMING, "Wrong successor")
@@ -230,6 +231,9 @@ def review_successor(root=ROOT, *, get=api, fetch=download):
         "clientflow-1.4.1-seq-1251", STABLE, INCOMING]
         and proposal["archived_qualification_ids"] == [QUALIFICATION],
         "Unexpected successor retention")
+    actual = pinned_json(root, "backend/service1/clientflow_managed_release_registry.json",
+                         "096271a727fa6ca20753dc5ce2148b63ca7589a894a6f4aa17230ea6c687f8a5")
+    require(actual == proposal["registry"], "Active registry differs from independently reviewed successor")
     return {"mode": "read_only_verified_successor_proposal", "archive": result,
             "proposal": proposal, "expected_control": control,
             "live_control_verified": False, "live_store_verified": False,

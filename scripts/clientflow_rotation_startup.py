@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Source-reviewed single-node startup rotation coordinator.
 
-The checked-in review is initially disabled. No environment switch enables
-it. A later reviewed source change must activate the exact successor registry
-and review, after actual live inventory/backup/physical evidence is checked.
+The checked-in review selects the exact closed successor. No environment
+switch enables it. A fresh, independently restored backup review is a separate
+source-pinned prerequisite before production mutation.
 Root owns mount/journal; PostgreSQL authority stays with display_app via peer
 auth on the existing local Unix socket. No PostgreSQL TCP or credentials.
 """
@@ -44,7 +44,7 @@ from service1.clientflow_rotation_transaction import (  # noqa: E402
 
 MOUNT = Path("/var/data/clientflow-release-artifacts")
 REVIEW = ROOT / "backend/service1/clientflow_1254_rotation_review.json"
-REVIEW_SHA256 = "4eb58169149c23c44fb66ab9df5848d146ad4cc14b19a3f7bc39c0604c690b5c"
+REVIEW_SHA256 = "99ca55ab67f397807fb5ca7ffd02d890f3ee60a29b0d5c047ce2675e9eeeb4bd"
 OLD = "480bda3606b2670f8dab1e333de963fda917793da0ec0d6db9311f7d97c58fb6"
 NEW = "81d07459041120d1364b7cdaf1536165ed13e93e19dd5e366f4c5ce6c9796602"
 DB_URL = "postgresql:///display?host=/run/display-postgres"
@@ -108,6 +108,29 @@ def reviewed_transition():
     require(not plan["blockers"], "Reviewed rotation has blockers")
     return data, plan, observed, installations
 
+
+
+def require_activation_backup(data):
+    """Missing fresh restore evidence is a hard stop, not an operator env override."""
+    backup = data.get("activation_backup_review")
+    require(isinstance(backup, dict) and set(backup) == {
+        "source_commit", "zip_sha256", "stage_manifest_sha256",
+        "isolated_database_restore_verified", "qualification_artifact_verified",
+        "stage_bytes_verified", "offsite_operator_confirmed", "stable_release_id",
+        "control_revision", "retained_release_ids",
+    }, "Fresh activation backup review missing")
+    require(backup["source_commit"] == data["production_preflight"]["deployed_source"]
+            and all(isinstance(backup[k], str) and len(backup[k]) == 64
+                    and all(c in "0123456789abcdef" for c in backup[k])
+                    for k in ("zip_sha256", "stage_manifest_sha256"))
+            and all(backup[k] is True for k in ("isolated_database_restore_verified",
+                "qualification_artifact_verified", "stage_bytes_verified", "offsite_operator_confirmed"))
+            and backup["stable_release_id"] == data["expected_control"]["stable_release_id"]
+            and type(backup["control_revision"]) is int
+            and backup["control_revision"] == data["expected_control"]["revision"]
+            and backup["retained_release_ids"] == data["old_registry"]["retained_release_ids"],
+            "Fresh backup review does not match the production baseline")
+    return backup
 
 
 def prepare_render_mount(mount, fd, data):
@@ -364,6 +387,7 @@ def worker():
             and os.environ.get("DATABASE_URL") == DB_URL, "Local peer authority required")
     data, plan, expected, installations = reviewed_transition()
     require(data["activation_enabled"], "Startup rotation is not activated")
+    require_activation_backup(data)
     incoming = sys.stdin.buffer
     outgoing = sys.stdout.buffer
     request = read_message(incoming)
@@ -429,6 +453,7 @@ def execute_startup(fd):
     owner = pwd.getpwnam("display_app").pw_uid
     require(startup_mode(MOUNT, fd, data, plan, binding, artifact_owner=owner) == "rotation",
             "No reviewed rotation at startup")
+    require_activation_backup(data)
     require((Path("/tmp").stat().st_dev != MOUNT.stat().st_dev), "Archive staging must be off mount")
     # Never infer permission from a receipt or a locally present TAR.
     with tempfile.TemporaryDirectory(prefix="clientflow-startup-archive-", dir="/tmp") as tmp:
@@ -465,9 +490,17 @@ def main():
         fd = int(sys.argv[2])
         if sys.argv[1] == "--preflight":
             data, plan, _, _ = reviewed_transition()
+            binding = fingerprint(load_registry())
+            if data["activation_enabled"] and binding == NEW:
+                # Reject an unreviewed deployment before changing mount permissions
+                # or creating PostgreSQL/store directories.
+                require_activation_backup(data)
+                require((MOUNT / "postgres/data/PG_VERSION").is_file()
+                        and not (MOUNT / "postgres/data/PG_VERSION").is_symlink(),
+                        "Activation requires existing PostgreSQL cluster")
             if prepare_render_mount(MOUNT, fd, data):
                 print("DISPLAY_ROTATION_MOUNT_NORMALIZED=PASS", file=sys.stderr)
-            print(startup_mode(MOUNT, fd, data, plan, fingerprint(load_registry()),
+            print(startup_mode(MOUNT, fd, data, plan, binding,
                                artifact_owner=pwd.getpwnam("display_app").pw_uid))
         elif sys.argv[1] == "--execute":
             execute_startup(fd)

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "activation_enabled": false,
+  "activation_enabled": true,
   "old_registry": {
     "schema_version": 1,
     "active": {
@@ -638,5 +638,6 @@
       "restored_bundle_sha256": "8ddabdb5429f116b93a4b3ee7433c09572bcc8d8cbeda18160ececb5dde130a1",
       "policy_revision": 4
     }
-  }
+  },
+  "activation_backup_review": null
 }
