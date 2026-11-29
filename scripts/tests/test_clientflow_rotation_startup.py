@@ -14,7 +14,10 @@ from service1.clientflow_rotation_journal import create_intent, intent_document
 def test_actual_review_has_closed_successor_and_separate_backup_gate(tmp_path):
     data, plan, archive, installations = startup.reviewed_transition()
     assert data["activation_enabled"] is True
-    assert startup.load_registry() == data["new_registry"]
+    deployed = startup.load_registry()
+    assert deployed["active"]["enabled"] is True
+    assert startup.fingerprint(deployed) == startup.enabled_successor_fingerprint(data)
+    assert {**deployed, "active": {**deployed["active"], "enabled": False}} == data["new_registry"]
     assert startup.require_activation_backup(data) == data["activation_backup_review"]
     with pytest.raises(RuntimeError, match="Fresh activation backup review missing"):
         startup.require_activation_backup({**data, "activation_backup_review": None})
@@ -188,3 +191,44 @@ def test_fresh_backup_review_requires_exact_deployed_source_and_inventory():
                     {"retained_release_ids": data["new_registry"]["retained_release_ids"]}):
         with pytest.raises(RuntimeError, match="Fresh backup review does not match"):
             startup.require_activation_backup({**data, "activation_backup_review": {**proof, **changes}})
+
+
+def test_enabled_successor_requires_exact_completed_closed_rotation(tmp_path, monkeypatch):
+    data, plan, _, _ = startup.reviewed_transition()
+    enabled = startup.enabled_successor_fingerprint(data)
+    assert enabled not in (startup.OLD, startup.NEW)
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(RuntimeError, match="requires completed rotation"):
+            startup.startup_mode(tmp_path, fd, data, plan, enabled, artifact_owner=os.geteuid())
+        create_intent(fd, intent_document(plan, plan["rotation_snapshots"]))
+        monkeypatch.setattr(startup, "completion_present", lambda *args: True)
+        with pytest.raises(RuntimeError, match="requires completed rotation"):
+            startup.startup_mode(tmp_path, fd, data, plan, enabled, artifact_owner=os.geteuid())
+        (tmp_path / ".clientflow-rotation-pending.json").unlink()
+        # Real verification must reject both a missing and a tampered receipt.
+        with pytest.raises(FileNotFoundError):
+            startup.startup_mode(tmp_path, fd, data, plan, enabled, artifact_owner=os.geteuid())
+        receipt = tmp_path / startup.receipt_name(plan)
+        receipt.write_text("{}")
+        receipt.chmod(0o600)
+        with pytest.raises(RuntimeError, match="Completion receipt differs"):
+            startup.startup_mode(tmp_path, fd, data, plan, enabled, artifact_owner=os.geteuid())
+        calls = []
+        def verify(fd_arg, plan_arg, control_arg, binding_arg, *, artifact_owner):
+            assert fd_arg == fd and plan_arg == plan and control_arg == data["expected_control"]
+            assert binding_arg == startup.NEW and artifact_owner == os.geteuid()
+            calls.append(binding_arg)
+        monkeypatch.setattr(startup, "verify_completed_store", verify)
+        assert startup.startup_mode(tmp_path, fd, data, plan, enabled,
+                                    artifact_owner=os.geteuid()) == "ordinary"
+        assert calls == [startup.NEW]
+        with pytest.raises(RuntimeError, match="requires completed rotation"):
+            startup.startup_mode(tmp_path, fd, {**data, "activation_enabled": False},
+                                 plan, enabled, artifact_owner=os.geteuid())
+        with pytest.raises(RuntimeError, match="Unreviewed"):
+            startup.startup_mode(tmp_path, fd, data, plan, "f"*64,
+                                 artifact_owner=os.geteuid())
+    finally:
+        os.close(fd)

@@ -196,7 +196,8 @@ def review_successor(root=ROOT, *, get=api, fetch=download):
 
     This runs without a production DB or store. The closed control below is a
     reviewed *expected* binding for planning, never an observed live snapshot.
-    The actual successor registry must match the independent proposal exactly.
+    The active registry must match the independent closed proposal except for
+    the separately reviewed enabled rollout flag.
     This routine never changes it or authorizes production rotation.
     """
     current = pinned_json(root, HISTORICAL_REGISTRY_FILE, CURRENT_REGISTRY_SHA256)
@@ -232,8 +233,12 @@ def review_successor(root=ROOT, *, get=api, fetch=download):
         and proposal["archived_qualification_ids"] == [QUALIFICATION],
         "Unexpected successor retention")
     actual = pinned_json(root, "backend/service1/clientflow_managed_release_registry.json",
-                         "096271a727fa6ca20753dc5ce2148b63ca7589a894a6f4aa17230ea6c687f8a5")
-    require(actual == proposal["registry"], "Active registry differs from independently reviewed successor")
+                         "e0317e16b93c634dbb27baa7c746cafc4ef27fe584d45c52e30a1af862bb54fa")
+    # Rotation evidence is immutable and closed. The deployed registry may
+    # differ only by the explicitly reviewed managed rollout flag.
+    require(actual["active"]["enabled"] is True and
+            {**actual, "active": {**actual["active"], "enabled": False}} == proposal["registry"],
+            "Active registry differs from independently reviewed successor")
     return {"mode": "read_only_verified_successor_proposal", "archive": result,
             "proposal": proposal, "expected_control": control,
             "live_control_verified": False, "live_store_verified": False,

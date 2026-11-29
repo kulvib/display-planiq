@@ -37,7 +37,9 @@ def main():
     data = json.loads((root / review).read_bytes())
     assert data["activation_enabled"] is True
     assert json.loads(old) == data["old_registry"]
-    assert json.loads(current) == data["new_registry"]
+    deployed = json.loads(current)
+    assert deployed["active"]["enabled"] is True
+    assert {**deployed, "active": {**deployed["active"], "enabled": False}} == data["new_registry"]
     def replace_once(raw, before, after):
         assert raw.count(before) == 1
         return raw.replace(before, after)

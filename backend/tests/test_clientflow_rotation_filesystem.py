@@ -12,7 +12,7 @@ from service1.clientflow_rotation_planning import plan_rotation
 from scripts.tests.qualification_registry_fixture import pre_rotation_registry
 
 
-def fixture():
+def fixture(*, include_proposed=False):
     current = pre_rotation_registry()
     current["active"]["enabled"] = False
     proposed = deepcopy(current)
@@ -46,7 +46,7 @@ def fixture():
         required_artifacts=[stable], security_policy={
             "minimum_safe_release_sequence": 1239, "revoked_release_ids":[]},
         database_blockers=[], unclassified_archive_tags=[])
-    return plan, snapshots, payloads
+    return (plan, snapshots, payloads, proposed) if include_proposed else (plan, snapshots, payloads)
 
 
 class Interrupted(BaseException):

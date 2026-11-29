@@ -137,8 +137,9 @@ def test_actual_1254_successor_review_uses_all_five_verified_snapshots(monkeypat
         "clientflow-1.4.1-seq-1251", audit.STABLE, audit.INCOMING]
     assert result["proposal"]["archived_qualification_ids"] == [audit.QUALIFICATION]
     assert result["proposal"]["registry"]["active"]["enabled"] is False
-    assert audit.load_registry() == result["proposal"]["registry"]
-    assert audit.load_registry()["active"]["enabled"] is False
+    actual = audit.load_registry()
+    assert actual["active"]["enabled"] is True
+    assert {**actual, "active": {**actual["active"], "enabled": False}} == result["proposal"]["registry"]
     assert not any(result[k] for k in ("live_control_verified", "live_store_verified",
         "physical_successor_accepted", "rotation_authorized", "deletion_authorized", "deployment_authorized"))
     def missing(row, directory, **kwargs):
@@ -149,7 +150,7 @@ def test_actual_1254_successor_review_uses_all_five_verified_snapshots(monkeypat
         audit.review_successor()
 
 
-def test_successor_record_is_pinned_and_matches_closed_active_registry(tmp_path):
+def test_successor_record_is_pinned_and_matches_enabled_active_registry(tmp_path):
     import shutil
     candidate = audit.ROOT / audit.SUCCESSOR_FILE
     target = tmp_path / audit.SUCCESSOR_FILE
@@ -158,7 +159,7 @@ def test_successor_record_is_pinned_and_matches_closed_active_registry(tmp_path)
     row = audit.pinned_json(tmp_path, audit.SUCCESSOR_FILE, audit.SUCCESSOR_SHA256)
     assert row["snapshot"]["target_release_id"] == audit.INCOMING
     assert audit.release_record(audit.load_registry(), audit.INCOMING) == row
-    assert not audit.load_registry()["active"]["enabled"]
+    assert audit.load_registry()["active"]["enabled"] is True
     target.write_bytes(target.read_bytes() + b"\n")
     with pytest.raises(audit.ArchiveDenied):
         audit.pinned_json(tmp_path, audit.SUCCESSOR_FILE, audit.SUCCESSOR_SHA256)
