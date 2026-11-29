@@ -115,3 +115,46 @@ def test_default_audit_verifies_pending_candidate_as_well_as_retained(monkeypatc
     assert seen == registry["retained_release_ids"] + [candidate["snapshot"]["target_release_id"]]
     assert len(result["verified"]) == 4
     assert not result["deletion_authorized"]
+
+
+def test_actual_1254_successor_review_uses_all_five_verified_snapshots(monkeypatch):
+    registry = audit.load_registry()
+    candidate = audit.pinned_json(audit.ROOT, audit.SUCCESSOR_FILE, audit.SUCCESSOR_SHA256)
+    rows = registry["releases"] + [candidate]
+    seen = []
+    tags = [r["approval"]["github_release_tag"] for r in rows]
+    monkeypatch.setattr(audit, "inventory", lambda *a: {
+        "registered_archive_tags": tags, "unclassified_approved_archive_tags": []})
+    def verify(row, directory, **kwargs):
+        seen.append(row["snapshot"]["target_release_id"])
+        return {"downloaded_bytes_verified": True, "snapshot": row["snapshot"]}
+    monkeypatch.setattr(audit, "verify_one", verify)
+    result = audit.review_successor()
+    assert seen == [r["snapshot"]["target_release_id"] for r in rows]
+    assert result["proposal"]["registry"]["retained_release_ids"] == [
+        "clientflow-1.4.1-seq-1251", audit.STABLE, audit.INCOMING]
+    assert result["proposal"]["archived_qualification_ids"] == [audit.QUALIFICATION]
+    assert result["proposal"]["registry"]["active"]["enabled"] is False
+    assert audit.load_registry() == registry
+    assert not any(result[k] for k in ("live_control_verified", "live_store_verified",
+        "physical_successor_accepted", "rotation_authorized", "deletion_authorized", "deployment_authorized"))
+    def missing(row, directory, **kwargs):
+        return {"downloaded_bytes_verified": row["snapshot"]["target_release_id"] != audit.INCOMING,
+                "snapshot": row["snapshot"]}
+    monkeypatch.setattr(audit, "verify_one", missing)
+    with pytest.raises(audit.ArchiveDenied, match="Incomplete independent archive"):
+        audit.review_successor()
+
+
+def test_successor_record_is_pinned_and_not_active(tmp_path):
+    import shutil
+    candidate = audit.ROOT / audit.SUCCESSOR_FILE
+    target = tmp_path / audit.SUCCESSOR_FILE
+    target.parent.mkdir(parents=True)
+    shutil.copy2(candidate, target)
+    row = audit.pinned_json(tmp_path, audit.SUCCESSOR_FILE, audit.SUCCESSOR_SHA256)
+    assert row["snapshot"]["target_release_id"] == audit.INCOMING
+    assert audit.INCOMING not in [r["snapshot"]["target_release_id"] for r in audit.load_registry()["releases"]]
+    target.write_bytes(target.read_bytes() + b"\n")
+    with pytest.raises(audit.ArchiveDenied):
+        audit.pinned_json(tmp_path, audit.SUCCESSOR_FILE, audit.SUCCESSOR_SHA256)
