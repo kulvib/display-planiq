@@ -348,8 +348,8 @@ def test_actual_registered_source_denies_unsigned_handoff_preflight():
 
 def _scenario_closed(scenario, version, seq):
     repo, handoff = scenario
-    # Copy the actual current source catalog and every historical pin required
-    # by verified_mode; never mock the catalog check.
+    # Reconstruct the historical pre-1252/1253 build catalog and every pin.
+    # Never substitute today's promoted selector or mock the catalog check.
     names = (
         'client/VERSION', 'client/release/release-input.json',
         'client/release/release-build-toolchain.json',
@@ -368,7 +368,8 @@ def _scenario_closed(scenario, version, seq):
         'backend/service1/clientflow_1245_fleet_acceptance.json',
     )
     for name in names:
-        shutil.copy2(ROOT / name, repo / name)
+        source = 'backend/service1/clientflow_release_catalog_1251_closed.stage.json' if name.endswith('/clientflow_release_catalog.json') else name
+        shutil.copy2(ROOT / source, repo / name)
     (repo / 'client/VERSION').write_text(version + '\n')
     input_path = repo / 'client/release/release-input.json'
     inputs = json.loads(input_path.read_text())
