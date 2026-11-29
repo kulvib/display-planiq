@@ -21,7 +21,8 @@ import zipfile
 
 from sqlalchemy import text
 from .clientflow_backup_contract import CONTROL_SQL, profile, require
-from .clientflow_managed_release_registry import load_registry
+from .clientflow_managed_release_registry import load_registry, release_record
+from .clientflow_qualification_artifact import open_qualification_artifact
 from .clientflow_release_artifacts import _artifact_root
 from .db import engine
 
@@ -132,11 +133,11 @@ def dump_database(path, snapshot):
     return identity(path, MAX_DUMP)
 
 
-def add_file(z, name, path, expected, limit):
+def add_stream(z, name, source, expected, limit):
     # Hash the actual bytes copied to ZIP, not a stale path observation.
     h = hashlib.sha256()
     size = 0
-    with open_regular(path) as source, z.open(name, "w", force_zip64=True) as target:
+    with z.open(name, "w", force_zip64=True) as target:
         for chunk in iter(lambda: source.read(CHUNK), b""):
             size += len(chunk)
             require(size <= limit, "FILE_SIZE_LIMIT")
@@ -145,6 +146,16 @@ def add_file(z, name, path, expected, limit):
     actual = {"size": size, "sha256": h.hexdigest()}
     require(actual == expected, "FILE_CHANGED_OR_CORRUPT")
     return actual
+
+
+def add_file(z, name, path, expected, limit):
+    with open_regular(path) as source:
+        return add_stream(z, name, source, expected, limit)
+
+
+def require_closed_qualification_window():
+    require(os.environ.get("CLIENTFLOW_QUALIFICATION_ENABLED", "0") == "0",
+            "QUALIFICATION_WINDOW_OPEN")
 
 
 def add_json(z, name, obj):
@@ -164,8 +175,12 @@ def prepare():
     registry = load_registry()
     catalog = json.loads((ROOT / PINS[0]).read_bytes())
     before = control()
-    p, rows = profile(registry, catalog, before)
-    total = sum(size for _, size in rows.values()) + meta["size"] + 2 * MAX_DUMP + 64*1024**2
+    p, rows = profile(registry, catalog, before, include_private_qualification=True)
+    private = p.get("qualification_artifact")
+    if private:
+        require_closed_qualification_window()
+    total = (sum(size for _, size in rows.values()) + (private["size"] if private else 0)
+             + meta["size"] + 2 * MAX_DUMP + 64*1024**2)
     require(total <= MAX_TOTAL, "BACKUP_SIZE_LIMIT")
     root = _artifact_root()
     require(root == MOUNT / "store" and root.resolve() == root, "STORE_PATH")
@@ -196,6 +211,20 @@ def prepare():
                 files[entry] = add_file(z, entry, root / name,
                     {"size": size, "sha256": sha}, size)
                 release_entries.append({"filename": name, "sha256": sha, "size": size})
+            if private:
+                # The canonical opener verifies the approved manifest, private
+                # directory identity, file ownership and exact registered bytes.
+                snapshot = release_record(registry, private["release_id"])["snapshot"]
+                artifact, handle = open_qualification_artifact(snapshot)
+                try:
+                    expected = {"size": private["size"], "sha256": private["sha256"]}
+                    require((artifact.bundle_size, artifact.bundle_sha256) ==
+                            (expected["size"], expected["sha256"]), "QUALIFICATION_BYTES")
+                    entry = "qualification/" + private["filename"]
+                    files[entry] = add_stream(z, entry, handle, expected, private["size"])
+                finally:
+                    handle.close()
+                require_closed_qualification_window()
             require(control() == before and
                     {n for n in os.listdir(fd) if n.endswith(".tar")} == set(rows), "POLICY_CHANGED")
             current = root.stat(follow_symlinks=False)
@@ -215,6 +244,8 @@ def prepare():
                 "capture_manifest_sha256": files["capture/manifest.json"]["sha256"],
                 "cross_store_atomic_snapshot_verified": False,
                 "database_policy_snapshot_bound": True}
+            if private:
+                backup["qualification_artifact"] = private
             files["backup.json"] = add_json(z, "backup.json", backup)
             add_json(z, "bundle.json", {"schema": SCHEMA, "commit": meta["commit"], "files": files,
                 "encrypted": False, "server_secrets_exported": False, "production_restore_authorized": False})
