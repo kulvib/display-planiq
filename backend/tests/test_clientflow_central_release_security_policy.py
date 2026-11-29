@@ -193,9 +193,9 @@ def test_later_policy_update_rejects_previously_selectable_target(monkeypatch, t
         resolve_release("1.3.40")
 
 
-@pytest.fixture(params=[1250, 1251], ids=["historical-1250", "live-1251"])
+@pytest.fixture(params=[1250, 1251], ids=["historical-1250", "historical-1251"])
 def exact_standard_catalog(monkeypatch, request):
-    """Preserve historical security regressions and exercise the real 1251 selector.
+    """Preserve historical security regressions with exact historical selector bytes.
 
     This tests central release resolution, not fresh-install authorization.
     The live admission gate remains closed independently.
@@ -210,7 +210,7 @@ def exact_standard_catalog(monkeypatch, request):
         path = original.with_name("clientflow_release_catalog_1250_closed.stage.json")
         expected = closed_baseline_catalog()
     else:
-        path = original
+        path = original.with_name("clientflow_release_catalog_1251_closed.stage.json")
         expected = closed_standard_catalog()
     releases.load_catalog.cache_clear()
     monkeypatch.setattr(releases, "CATALOG_PATH", path)
@@ -253,3 +253,18 @@ def test_standard_rechecks_security_policy_on_each_fresh_install(monkeypatch, tm
     }))
     with pytest.raises(policy.ClientFlowReleaseSecurityDenied, match="tilbagekaldt"):
         resolve_fresh_install_release()
+
+
+def test_promoted_1252_catalog_denies_fresh_install_and_ordinary_update():
+    from service1.clientflow_releases import (
+        load_catalog, resolve_release, resolve_fresh_install_release, ClientFlowCatalogError,
+    )
+    load_catalog.cache_clear()
+    try:
+        assert load_catalog()["catalog_sequence"] == 1252
+        with pytest.raises(ClientFlowCatalogError, match="ingen åben nyinstallation"):
+            resolve_fresh_install_release()
+        with pytest.raises(ClientFlowCatalogError, match="Versionen kan ikke installeres"):
+            resolve_release("1.4.2")
+    finally:
+        load_catalog.cache_clear()
