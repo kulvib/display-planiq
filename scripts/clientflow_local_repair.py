@@ -2,7 +2,8 @@
 """Root-only attestation of an ALREADY committed canonical local repair.
 
 Run with the verified installed source's Python. No new update/rollback or
-release-state write. Report first; finalize only after exact server-side
+release-state write in report/finalize. A separate finalized staging closure
+can retire only the exact inactive staging pointer. Report first; finalize only after exact server-side
 superadmin acknowledgement. Keep the original journal and high-water mark.
 """
 from __future__ import annotations
@@ -70,7 +71,7 @@ def require_graphical_session(kiosk_user):
                 == expected, "Kiosk session not ready: " + key)
 
 
-def local_proof(preview, deployment_id, client_id, layout, txn, coordinator, *, allow_released):
+def local_proof(preview, deployment_id, client_id, layout, txn, coordinator, *, allow_released, allow_unstaged=False):
     source, target = preview["source"], preview["target"]
     sid, tid = source["target_release_id"], target["target_release_id"]
     require(RID.fullmatch(sid) and RID.fullmatch(tid) and preview["deployment_id"] == deployment_id
@@ -79,7 +80,8 @@ def local_proof(preview, deployment_id, client_id, layout, txn, coordinator, *, 
     state = txn.load_state(layout)
     require(state["active_release_id"] == sid and txn._read_active_release_id(layout) == sid
             and state["previous_release_id"] is None and state["activation_intent"] is None
-            and state["staged_release_id"] == tid
+            and (state["staged_release_id"] == tid
+                 or (allow_unstaged and state["staged_release_id"] is None))
             and state["highest_release_sequence"] == target["target_release_sequence"],
             "Committed local repair state mismatch")
     for record in (source, target):
@@ -116,6 +118,25 @@ def local_proof(preview, deployment_id, client_id, layout, txn, coordinator, *, 
             "healthy":True, "need_daemon_reload":False}
 
 
+def staging_plan(state, target_id, deployment_id, client_id, proof_sha, existing):
+    """Only retire the pointer; never delete a tree, record, history or high-water."""
+    require(state.get("staged_release_id") in {target_id, None}, "Unexpected staged release")
+    require(state.get("activation_intent") is None
+            and state.get("previous_release_id") is None
+            and state.get("active_release_id") != target_id
+            and target_id in state["installed"], "Unsafe staging closure")
+    before = dict(state, staged_release_id=target_id)
+    after = dict(state, staged_release_id=None)
+    receipt = {"schema_version": 1, "deployment_id": deployment_id,
+               "client_id": client_id, "proof_sha256": proof_sha,
+               "retired_release_id": target_id, "before_sha256": digest(before),
+               "after_sha256": digest(after)}
+    require(existing is None or existing == receipt, "Staging closure receipt mismatch")
+    require(state["staged_release_id"] == target_id or existing == receipt,
+            "Missing staging closure receipt")
+    return after, receipt
+
+
 def run(args):
     require(os.geteuid() == 0 and sys.stdin.isatty(), "Root attended terminal required")
     deployment_id = str(uuid.UUID(args.deployment_id))
@@ -147,7 +168,10 @@ def run(args):
     layout = txn.Layout()
     controller_root = Path("/var/lib/clientflow/update-controller")
     with ControllerLock(controller_root), txn.TransactionLock(layout):
-        if args.phase == "report":
+        closing = args.phase in {"staging-preflight", "close-staging"}
+        if closing:
+            require(preview["stage"] == "finalized", "Finalized repair required")
+        elif args.phase == "report":
             require(preview["stage"] in {"awaiting_client", "awaiting_admin", "awaiting_local_finalize"},
                     "Unexpected repair reporting phase")
         else:
@@ -157,11 +181,45 @@ def run(args):
         existing_receipt = None
         if receipt.exists() or receipt.is_symlink():
             existing_receipt = load_secure_json(receipt, max_bytes=4096, forbidden_mode_bits=0o077)
+        closure_path = controller_root / ("repair-staging-closure-" + deployment_id + ".json")
+        closure = None
+        if closing and (closure_path.exists() or closure_path.is_symlink()):
+            closure = load_secure_json(closure_path, max_bytes=4096, forbidden_mode_bits=0o077)
         document = local_proof(preview, deployment_id, args.client_id, layout, txn,
                               install_coordinator,
-                              allow_released=args.phase == "finalize" and existing_receipt is not None)
+                              allow_released=(args.phase == "finalize" or closing) and existing_receipt is not None,
+                              allow_unstaged=closing and closure is not None)
         proof_sha = digest(document)
         require(preview["proof_sha256"] in {None, proof_sha}, "Server proof does not match local journal")
+        if closing:
+            expected_final = {"schema_version": 1, "deployment_id": deployment_id,
+                              "client_id": args.client_id, "proof_sha256": proof_sha}
+            require(existing_receipt == expected_final and preview["proof_sha256"] == proof_sha,
+                    "Exact completed local and server repair proof required")
+            # Hold the same short cross-plane lock used by every coordinator
+            # claim, in addition to the controller and transaction locks above.
+            with install_coordinator._locked(install_coordinator.DEFAULT_ROOT):
+                require(install_coordinator._load(install_coordinator.DEFAULT_ROOT) is None,
+                        "Another installation is active")
+                state = txn.load_state(layout)
+                after, planned = staging_plan(state, preview["target"]["target_release_id"],
+                                               deployment_id, args.client_id, proof_sha, closure)
+                if args.phase == "close-staging":
+                    # Durable intent precedes the atomic state write. On retry
+                    # the exact before or after state must match this receipt.
+                    if closure is None:
+                        atomic_write_json(closure_path, planned, mode=0o600)
+                    if state != after:
+                        txn.save_state(layout, after)
+                    require(txn.load_state(layout) == after, "Staging closure not committed")
+                    print("STAGING_CLOSURE=COMMITTED", flush=True)
+                else:
+                    print("STAGING_CLOSURE=PREFLIGHT_PASS", flush=True)
+                print("PROOF_SHA256=" + proof_sha, flush=True)
+                print("RETAINED_RELEASE_ID=" + planned["retired_release_id"], flush=True)
+                print("HIGH_WATER=" + str(after["highest_release_sequence"]), flush=True)
+                print("ORIGINAL_AUTOMATIC_RECOVERY=FAILED_PRESERVED", flush=True)
+                return
         if args.phase == "report":
             response = transport._json_request(method="POST", path=endpoint, access_token=token,
                 payload={"journal_sha256":document["journal_sha256"],
@@ -195,7 +253,7 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--phase", choices=("report", "finalize"), required=True)
+    parser.add_argument("--phase", choices=("report", "finalize", "staging-preflight", "close-staging"), required=True)
     parser.add_argument("--deployment-id", required=True)
     parser.add_argument("--client-id", type=int, required=True)
     parser.add_argument("--source-release-id", required=True)
