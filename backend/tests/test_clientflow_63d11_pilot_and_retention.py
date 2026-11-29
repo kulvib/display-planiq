@@ -387,9 +387,31 @@ def test_approved_1252_immutable_source_and_mixed_identity(tmp_path):
     verify("f" * 40, root=fixture)
 
 
-def test_approved_1253_rejects_reuse_on_new_source():
+def test_approved_1253_rejects_reuse_on_new_source(tmp_path):
     from scripts.clientflow_63d11_prevent_duplicate_build import verify
-    approved = json.loads((ROOT / "backend/service1/clientflow_1253_qualification_approval.json").read_text())
-    verify(approved["source_commit"], root=ROOT)
+    fixture = tmp_path / "approved-1253"
+    (fixture / "client/release").mkdir(parents=True)
+    (fixture / "backend/service1").mkdir(parents=True)
+    version = fixture / "client/VERSION"
+    release = fixture / "client/release/release-input.json"
+    approval = fixture / "backend/service1/clientflow_1253_qualification_approval.json"
+    shutil.copy2(ROOT / "backend/service1/clientflow_1253_qualification_approval.json", approval)
+    source = json.loads(approval.read_text())["source_commit"]
+    version.write_text("1.4.3\n")
+    release.write_text('{"schema_version":1,"release_sequence":1253}')
+    verify(source, root=fixture)
     with pytest.raises(ValueError, match="1253 is already approved"):
-        verify("f" * 40, root=ROOT)
+        verify("f" * 40, root=fixture)
+    version.write_text("1.4.4\n")
+    with pytest.raises(ValueError, match="1253 is already approved"):
+        verify(source, root=fixture)
+    release.write_text('{"schema_version":1,"release_sequence":1254}')
+    verify("f" * 40, root=fixture)
+    version.write_text("1.4.3\n")
+    with pytest.raises(ValueError, match="1253 is already approved"):
+        verify(source, root=fixture)
+    version.write_text("1.4.3\n")
+    release.write_text('{"schema_version":1,"release_sequence":1253}')
+    approval.write_bytes(approval.read_bytes() + b'\n')
+    with pytest.raises(ValueError, match="1253 is already approved"):
+        verify(source, root=fixture)

@@ -48,19 +48,19 @@ def _update_manifest(repo: Path, name: str) -> None:
 
 
 def test_next_source_is_build_eligible_but_never_authorized():
-    assert (ROOT / "client/VERSION").read_text().strip() == "1.4.3"
+    assert (ROOT / "client/VERSION").read_text().strip() == "1.4.4"
     source = json.loads((ROOT / "client/release/release-input.json").read_text())
     assert source == {
         "schema_version": 1,
-        "release_sequence": 1253,
+        "release_sequence": 1254,
         "minimum_ubuntu_lts": "26.04",
         "architecture": "amd64",
         "runtime_python": "3.13.14",
     }
     report = gate.inspect(ROOT)
     assert report["source_verified"], report["checks"]
-    assert report["candidate_identity_advanced"] is False
-    assert report["result"] == "STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE"
+    assert report["candidate_identity_advanced"] is True
+    assert report["result"] == "READY_FOR_UNSIGNED_CANDIDATE_BUILD"
     for key in ("deployment_authorized", "release_approved", "signature_verified", "pilot_accepted", "fresh_install_concurrency_proven"):
         assert report[key] is False
 
@@ -83,9 +83,9 @@ def test_current_release_catalog_promotes_only_approved_update_only_1248():
 
 @pytest.mark.parametrize("version,seq", [
     ("1.3.45", 1246), ("1.3.46", 1246), ("1.3.45", 1247),
-    ("1.3.47", 1248), ("1.3.48", 1248), ("1.3.49", 1250), ("1.3.48", 1249), ("1.4.0", 1249), ("1.4.1", 1250), ("1.4.0", 1250), ("1.4.0", 1251), ("1.4.1", 1251), ("1.4.2", 1251), ("1.4.1", 1252), ("1.4.2", 1252), ("1.4.3", 1252), ("1.4.2", 1253), ("1.4.4", 1254), ("1.3.44", 1245),
+    ("1.3.47", 1248), ("1.3.48", 1248), ("1.3.49", 1250), ("1.3.48", 1249), ("1.4.0", 1249), ("1.4.1", 1250), ("1.4.0", 1250), ("1.4.0", 1251), ("1.4.1", 1251), ("1.4.2", 1251), ("1.4.1", 1252), ("1.4.2", 1252), ("1.4.3", 1252), ("1.4.2", 1253), ("1.4.3", 1253), ("1.4.4", 1253), ("1.4.5", 1254), ("1.4.5", 1255), ("1.3.44", 1245),
 ])
-def test_only_exact_1253_pair_can_be_built(tmp_path, version: str, seq: int):
+def test_non_candidate_pair_cannot_be_built_from_current_base(tmp_path, version: str, seq: int):
     root = _fixture(tmp_path)
     version_file = root / "client/VERSION"
     version_file.write_text(version + "\n")
