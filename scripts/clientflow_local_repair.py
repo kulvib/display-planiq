@@ -4,7 +4,10 @@
 Run with the verified installed source's Python. No new update/rollback or
 release-state write in report/finalize. A separate finalized staging closure
 can retire only the exact inactive staging pointer. Report first; finalize only after exact server-side
-superadmin acknowledgement. Keep the original journal and high-water mark.
+superadmin acknowledgement. The separate qualification modes support the
+already approved legacy controller with a pre-arm anchor and an authenticated
+new automatic rollback. No mode changes release bytes or grants deployment
+authority. Keep the original journal and high-water mark.
 """
 from __future__ import annotations
 
@@ -137,6 +140,168 @@ def staging_plan(state, target_id, deployment_id, client_id, proof_sha, existing
     return after, receipt
 
 
+def qualification_receipt(document, args):
+    expected = {"schema_version": 1, "mode": "fail_before_stable_promotion",
+                "deployment_id": args.deployment_id, "client_id": args.client_id,
+                "source_release_id": args.source_release_id, "source_bundle_sha256": args.source_sha256,
+                "target_release_id": args.target_release_id, "target_bundle_sha256": args.target_sha256}
+    require(document == expected and RID.fullmatch(args.target_release_id or "")
+            and SHA.fullmatch(args.target_sha256 or "")
+            and int(args.target_release_id.rsplit("-seq-", 1)[1]) >
+                int(args.source_release_id.rsplit("-seq-", 1)[1]), "Exact qualification receipt required")
+    return expected
+
+
+def qualification_baseline(state, document):
+    sid, tid = document["source_release_id"], document["target_release_id"]
+    require(state.get("active_release_id") == sid and state.get("previous_release_id") is None
+            and state.get("activation_intent") is None
+            and state.get("highest_release_sequence") == int(tid.rsplit("-seq-", 1)[1])
+            and state["installed"][sid]["bundle_sha256"] == document["source_bundle_sha256"]
+            and state["installed"][tid]["bundle_sha256"] == document["target_bundle_sha256"],
+            "Unexpected qualification release state")
+    return digest({k: v for k, v in state.items() if k not in {"history", "staged_release_id"}})
+
+
+def qualification_anchor(state, document):
+    require(state.get("staged_release_id") is None, "Existing staging reservation")
+    history = state["history"]
+    require(isinstance(history, list) and 0 < len(history) <= 190, "Insufficient journal capacity")
+    return {"schema_version": 1, "receipt_sha256": digest(document),
+            "baseline_sha256": qualification_baseline(state, document),
+            "history_count": len(history), "history_sha256": digest(history)}
+
+
+def qualification_history(state, document, anchor, approval):
+    """Prove a NEW direct automatic rollback; never accept an earlier repair."""
+    sid, tid = document["source_release_id"], document["target_release_id"]
+    require(set(anchor) == {"schema_version", "receipt_sha256", "baseline_sha256",
+                             "history_count", "history_sha256"}
+            and anchor["schema_version"] == 1 and anchor["receipt_sha256"] == digest(document)
+            and anchor["baseline_sha256"] == qualification_baseline(state, document),
+            "Qualification baseline changed")
+    history = state["history"]
+    count = anchor["history_count"]
+    require(type(count) is int and 0 < count <= 190 and len(history) <= 200
+            and digest(history[:count]) == anchor["history_sha256"],
+            "Original history prefix changed")
+    tail = history[count:]
+    require(len(tail) >= 4, "New qualification journal missing")
+    stages, intent, healthy, completed = tail[:-3], *tail[-3:]
+    require(bool(stages) and all(event.get("event") == "stage_idempotent"
+                and event.get("release_id") == tid
+                and event.get("bundle_sha256") == document["target_bundle_sha256"]
+                and event.get("release_approval_reference") == approval for event in stages),
+            "Exact retained artifact restaging missing")
+    require(intent.get("event") == "activation_intent_committed"
+            and intent.get("release_id") == tid and intent.get("previous_release_id") == sid
+            and intent.get("release_approval_reference") == approval, "New activation intent missing")
+    for event, kind in ((healthy, "rollback_health_verified"), (completed, "automatic_rollback_completed")):
+        require(event.get("event") == kind and event.get("failed_release_id") == tid
+                and event.get("restored_release_id") == sid
+                and event.get("resumed_after_recovery_failure") is not True,
+                "Direct automatic rollback not proved")
+    return digest(tail)
+
+
+def run_qualification(args, transport, txn, coordinator, layout, controller_root,
+                      ControllerLock, atomic_write_json, load_secure_json):
+    """Attended compatibility closure; never arms or executes a fault."""
+    preparing = args.phase == "qualification-prepare"
+    endpoint = "/api/clientflow-update/deployments/" + args.deployment_id
+    endpoint += "/qualification-arm" if preparing else "/qualification-staging-close"
+    with ControllerLock(controller_root), txn.TransactionLock(layout):
+        token = transport.issue_access_token()
+        response = transport._json_request(method="GET", path=endpoint, access_token=token)
+        document = qualification_receipt(response if preparing else response["receipt"], args)
+        if not preparing:
+            proof = response["recovery"]
+            require(response["deployment_authorized"] is False
+                    and proof["kind"] == "outgoing_qualification_restore"
+                    and proof["deployment_id"] == args.deployment_id
+                    and proof["client_id"] == args.client_id
+                    and proof["failed_release_id"] == args.target_release_id
+                    and proof["failed_bundle_sha256"] == args.target_sha256
+                    and proof["restored_release_id"] == args.source_release_id
+                    and proof["restored_bundle_sha256"] == args.source_sha256,
+                    "Exact authenticated qualification rollback required")
+        state = txn.load_state(layout)
+        qualification_baseline(state, document)
+        require(txn._read_active_release_id(layout) == args.source_release_id, "Active symlink differs")
+        ctl = txn.load_secure_json(controller_root / "state.json", forbidden_mode_bits=0o077)
+        require(ctl["phase"] == "idle" and ctl["deployment"] is None
+                and ctl.get("reboot_boundary") is None and ctl.get("post_boot_recovery") is None,
+                "Wait for idle legacy controller")
+        for side in ("source", "target"):
+            rid = document[side+"_release_id"]
+            record = state["installed"][rid]
+            if not preparing:
+                snapshot = response[side]
+                require(snapshot["target_release_id"] == rid
+                        and all(record.get(key) == snapshot[key] for key in ("bundle_sha256", "bundle_size",
+                            "release_candidate_sha256", "release_approval_reference", "source_commit")),
+                        "Immutable server provenance differs")
+            txn._canonical_activation_approval(layout, state, rid,
+                expected_approval_reference=record["release_approval_reference"])
+            release_root = layout.releases / rid
+            manifest = load_secure_json(release_root / "release-manifest.json",
+                max_bytes=8*1024*1024, forbidden_mode_bits=0o022)
+            txn._validate_prepared_release_tree(release_root, manifest)
+        require_graphical_session(txn._definition_kiosk_user(layout, None))
+        txn._health_check(layout, args.source_release_id, timeout=5)
+        units = txn._expected_active_units(layout.releases / args.source_release_id)
+        for unit in ["clientflow.target", "clientflow-updater.timer",
+                     "clientflow-update-controller.service", *units[0], *units[1]]:
+            require(system_value("/usr/bin/systemctl", "show", unit, "-p", "NeedDaemonReload", "--value")
+                    == "no", "Systemd reload required")
+        for unit in ("clientflow.target", "clientflow-updater.timer"):
+            require(system_value("/usr/bin/systemctl", "is-active", unit) == "active",
+                    "Required service or target inactive")
+        anchor_path = controller_root / ("qualification-anchor-" + args.deployment_id + ".json")
+        closure_path = controller_root / ("qualification-closure-" + args.deployment_id + ".json")
+        fault_path = Path("/var/lib/clientflow/qualification") / (args.deployment_id + ".json")
+        def optional(path):
+            return (load_secure_json(path, max_bytes=4096, forbidden_mode_bits=0o077)
+                    if path.exists() or path.is_symlink() else None)
+        with coordinator._locked(coordinator.DEFAULT_ROOT):
+            require(coordinator._load(coordinator.DEFAULT_ROOT) is None, "Another installation is active")
+            require(txn.load_state(layout) == state, "Release state changed during verification")
+            if preparing:
+                require(optional(fault_path) is None and optional(closure_path) is None,
+                        "Qualification already armed or closed")
+                planned = qualification_anchor(state, document)
+                existing = optional(anchor_path)
+                require(existing is None or existing == planned, "Existing pre-arm anchor differs")
+                if existing is None:
+                    atomic_write_json(anchor_path, planned, mode=0o600)
+                print("QUALIFICATION_PREARM_ANCHOR=COMMITTED", flush=True)
+                print("QUALIFICATION_ARMED=False", flush=True)
+                return
+            require(optional(fault_path) == document, "Original local qualification receipt missing")
+            anchor = optional(anchor_path)
+            require(isinstance(anchor, dict), "Pre-arm anchor missing")
+            journal = qualification_history(state, document, anchor,
+                response["target"]["release_approval_reference"])
+            proof_sha = digest({"response": response, "anchor": anchor, "journal_sha256": journal})
+            existing = optional(closure_path)
+            after, planned = staging_plan(state, args.target_release_id, args.deployment_id,
+                                         args.client_id, proof_sha, existing)
+            if args.phase == "qualification-close":
+                if existing is None:
+                    atomic_write_json(closure_path, planned, mode=0o600)
+                if state != after:
+                    txn.save_state(layout, after)
+                require(txn.load_state(layout) == after, "Qualification closure not committed")
+                print("QUALIFICATION_STAGING_CLOSURE=COMMITTED", flush=True)
+            else:
+                print("QUALIFICATION_STAGING_CLOSURE=PREFLIGHT_PASS", flush=True)
+            print("QUALIFICATION_DEPLOYMENT=" + args.deployment_id, flush=True)
+            print("DIRECT_AUTOMATIC_ROLLBACK_EVIDENCE=PASS", flush=True)
+            print("QUALIFICATION_HISTORY_SHA256=" + journal, flush=True)
+            print("HIGH_WATER=" + str(after["highest_release_sequence"]), flush=True)
+            print("PHYSICAL_ACCEPTANCE=NOT_PERFORMED", flush=True)
+
+
 def run(args):
     require(os.geteuid() == 0 and sys.stdin.isatty(), "Root attended terminal required")
     deployment_id = str(uuid.UUID(args.deployment_id))
@@ -159,6 +324,10 @@ def run(args):
         state_root=Path("/var/lib/clientflow/updater"))
     require(config.client_id == args.client_id, "Wrong Update identity")
     transport = UpdaterTransport(config)
+    if args.phase.startswith("qualification-"):
+        return run_qualification(args, transport, txn, install_coordinator, txn.Layout(),
+            Path("/var/lib/clientflow/update-controller"), ControllerLock,
+            atomic_write_json, load_secure_json)
     token = transport.issue_access_token()
     endpoint = "/api/clientflow-update/deployments/" + deployment_id + "/local-repair"
     preview = transport._json_request(method="GET", path=endpoint, access_token=token)
@@ -253,11 +422,14 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--phase", choices=("report", "finalize", "staging-preflight", "close-staging"), required=True)
+    parser.add_argument("--phase", choices=("report", "finalize", "staging-preflight", "close-staging",
+        "qualification-prepare", "qualification-preflight", "qualification-close"), required=True)
     parser.add_argument("--deployment-id", required=True)
     parser.add_argument("--client-id", type=int, required=True)
     parser.add_argument("--source-release-id", required=True)
     parser.add_argument("--source-sha256", required=True)
+    parser.add_argument("--target-release-id")
+    parser.add_argument("--target-sha256")
     run(parser.parse_args())
 
 
