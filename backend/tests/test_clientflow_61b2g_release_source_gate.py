@@ -48,12 +48,12 @@ def _rehash(root: Path, name: str):
     (root / 'SHA256SUMS.txt').write_text('\n'.join(lines) + '\n')
 
 
-def test_pristine_main_source_passes_unsigned_1254_build_only():
+def test_current_source_verified_but_approved_1254_is_not_build_eligible():
     report = gate.inspect(REPO)
     assert report['source_verified'] is True
     assert report['version'] == '1.4.4' and report['release_sequence'] == 1254
-    assert report['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
-    assert report['candidate_identity_advanced'] is True
+    assert report['result'] == 'STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE'
+    assert report['candidate_identity_advanced'] is False
     assert report['deployment_authorized'] is False
     assert report['pilot_accepted'] is False
     assert report['signature_verified'] is False
@@ -258,3 +258,16 @@ def test_1254_rejects_rehashed_reviewed_base_or_controller(tmp_path, name):
     report = gate.inspect(root)
     assert report['candidate_identity_advanced'] is False
     assert report['deployment_authorized'] is False
+
+
+def test_historical_exact_1254_build_base_remains_valid_but_current_source_does_not(tmp_path):
+    from scripts.tests.qualification_registry_fixture import pre_rotation_bytes
+    root = _copy_repository(tmp_path)
+    name = 'backend/service1/clientflow_managed_release_registry.json'
+    (root / name).write_bytes(pre_rotation_bytes())
+    _rehash(root, name)
+    historical = gate.inspect(root)
+    assert historical['source_verified'] and historical['candidate_identity_advanced']
+    assert historical['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
+    assert not historical['deployment_authorized']
+    assert not gate.inspect(REPO)['candidate_identity_advanced']

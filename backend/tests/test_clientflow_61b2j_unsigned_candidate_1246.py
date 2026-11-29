@@ -43,13 +43,13 @@ def _rehash(root: Path, name: str) -> None:
                                   for line in lines) + '\n')
 
 
-def test_unsigned_candidate_has_new_source_identity_and_no_approval():
+def test_approved_source_identity_is_preserved_and_no_new_build_authorized():
     assert (ROOT / 'client/VERSION').read_text().strip() == '1.4.4'
     assert json.loads((ROOT / 'client/release/release-input.json').read_text())['release_sequence'] == 1254
     result = gate.inspect(ROOT)
     assert result['source_verified'] is True, result['checks']
-    assert result['candidate_identity_advanced'] is True
-    assert result['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
+    assert result['candidate_identity_advanced'] is False
+    assert result['result'] == 'STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE'
     assert result['release_approved'] is False
     assert result['deployment_authorized'] is False
     assert result['pilot_accepted'] is False

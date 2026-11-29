@@ -6,7 +6,7 @@ from copy import deepcopy
 
 import pytest
 
-from scripts.tests.qualification_registry_fixture import baseline_registry
+from scripts.tests.qualification_registry_fixture import baseline_registry, pre_rotation_registry
 from service1.clientflow_managed_release_registry import load_registry, release_record, RegistryDenied
 from service1.clientflow_qualification_planning import registered_qualification, qualification_pending, propose_qualification
 from service1.clientflow_archive_retention_review import review_archive_retention
@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_registration_appends_exact_approved_candidate_only():
-    old, registry = baseline_registry(), load_registry()
+    old, registry = baseline_registry(), pre_rotation_registry()
     assert registry["active"] == old["active"]
     assert registry["retained_release_ids"] == old["retained_release_ids"]
     assert registry["releases"][:-1] == old["releases"]
@@ -40,7 +40,7 @@ def test_registration_appends_exact_approved_candidate_only():
 
 
 def test_pending_qualification_holds_all_four_archives_and_blocks_new_plan():
-    registry = load_registry()
+    registry = pre_rotation_registry()
     source, target, revision = registered_qualification(registry)
     archive = {row["snapshot"]["target_release_id"]: row["snapshot"] for row in registry["releases"]}
     render = {rid: archive[rid] for rid in registry["retained_release_ids"]}
@@ -55,3 +55,15 @@ def test_pending_qualification_holds_all_four_archives_and_blocks_new_plan():
         propose_qualification(registry, control=None, candidate=None, client_id=3,
             database=None, verified_render=None, verified_archive=None, security_policy=None,
             free_bytes=0, reserve_bytes=0)
+
+
+def test_current_registry_archives_1253_without_rewriting_history():
+    from service1.clientflow_managed_release_registry import validate_successor_registry
+    prior, current = pre_rotation_registry(), load_registry()
+    assert validate_successor_registry(prior, current) == current
+    assert current["archived_qualification_ids"] == ["clientflow-1.4.3-seq-1253"]
+    assert current["retained_release_ids"] == [
+        "clientflow-1.4.1-seq-1251", "clientflow-1.4.2-seq-1252", "clientflow-1.4.4-seq-1254"]
+    assert not qualification_pending(current) and not current["active"]["enabled"]
+    assert release_record(current, current["archived_qualification_ids"][0]) == release_record(
+        prior, current["archived_qualification_ids"][0])

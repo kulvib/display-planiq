@@ -64,7 +64,8 @@ def test_dependency_review_uses_actual_1254_record_and_rejects_unclassified_or_a
     from service1.clientflow_successor_planning import propose_successor
     from service1.clientflow_rotation_planning import plan_rotation
 
-    current = audit.load_registry()
+    from scripts.tests.qualification_registry_fixture import pre_rotation_registry
+    current = pre_rotation_registry()
     candidate = audit.pinned_json(audit.ROOT, audit.SUCCESSOR_FILE, audit.SUCCESSOR_SHA256)
     stable = audit.STABLE
     stable_snapshot = release_record(current, stable)["snapshot"]
