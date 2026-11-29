@@ -685,3 +685,78 @@ def test_controller_rejects_target_with_incompatible_home_isolation_before_backe
             controller.run_once()
         assert transport.deployment["state"] == "verified"
         assert actions == ["local_stage"]
+
+
+def test_staged_update_waits_for_active_kiosk_without_activation_authorization():
+    with tempfile.TemporaryDirectory() as raw_tmp:
+        controller, transport, snapshot, actions, local_state = _controller_fixture(Path(raw_tmp))
+        controller._kiosk_session_ready = lambda: False
+        result = controller.run_once()
+        assert result["status"] == "waiting_for_kiosk_session"
+        assert transport.deployment["state"] == "staged"
+        assert actions == ["local_stage", "staged"]
+        assert local_state.get("activation_intent") is None
+        controller._kiosk_session_ready = lambda: True
+        assert controller.run_once()["status"] == "succeeded"
+        assert actions.count("local_stage") == 1
+        assert actions.count("activation_start") == 1
+
+
+@pytest.mark.parametrize("expire", [False, True])
+def test_display_only_rollback_wait_is_durable_and_bounded(monkeypatch, expire):
+    from clientflow_release import update_controller as module
+    with tempfile.TemporaryDirectory() as raw_tmp:
+        controller, transport, snapshot, actions, local_state = _controller_fixture(Path(raw_tmp))
+        previous = local_state["active_release_id"]
+        available = True
+        clock = "2026-11-29T11:00:00Z"
+        monkeypatch.setattr(module, "_now", lambda: clock)
+        controller._kiosk_session_ready = lambda: available
+
+        def fail_activation(release_id, *, expected_release_approval_reference, layout, expected_update_deployment_id):
+            nonlocal available
+            available = False
+            actions.append("local_activate")
+            local_state["activation_intent"] = {"release_id":release_id,
+                "previous_release_id":previous,
+                "release_approval_reference":expected_release_approval_reference}
+            local_state["history"].append({"event":"automatic_rollback_failed",
+                "release_id":release_id,"previous_release_id":previous,
+                "rollback_failure":{"step":"health_check","error_type":"HealthCheckError",
+                                    "failed_units":["clientflow-display-runtime.service"]}})
+            raise TransactionError("simulated rollback display health failure")
+
+        def recover(**kwargs):
+            assert available
+            actions.append("local_recover")
+            local_state["activation_intent"] = None
+            local_state["history"].append({"event":"automatic_rollback_completed",
+                "failed_release_id":snapshot.target_release_id,"restored_release_id":previous})
+            return {"status":"rolled_back","restored_release_id":previous}
+
+        controller.activate_func = fail_activation
+        controller.recovery_func = recover
+        first = controller.run_once()
+        assert first["status"] == "waiting_for_recovery_session"
+        assert transport.deployment["state"] == "rolling_back"
+        marker = dict(controller.controller_state._state["session_recovery_wait"])
+        assert marker["attempted"] is False
+        # Reload from disk on every run, not a fresh timer or new authorization.
+        assert controller.run_once()["status"] == "waiting_for_recovery_session"
+        assert controller.controller_state._state["session_recovery_wait"] == marker
+        assert actions.count("local_activate") == 1
+        assert actions.count("rollback_started") == 1
+        assert "local_recover" not in actions
+        available = True
+        if expire:
+            clock = "2026-11-29T11:10:01Z"
+            assert controller.run_once()["status"] == "recovery_failed"
+            assert "local_recover" not in actions
+            assert local_state["activation_intent"] is not None
+            assert controller.run_once()["status"] == "recovery_failed"
+        else:
+            assert controller.run_once()["status"] == "rolled_back"
+            assert actions.count("local_recover") == 1
+            assert "recovery_failed" not in actions
+            assert local_state["activation_intent"] is None
+        assert "succeeded" not in actions

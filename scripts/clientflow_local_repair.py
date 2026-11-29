@@ -61,10 +61,10 @@ def system_value(*args):
     return subprocess.check_output(args, text=True, timeout=10).strip()
 
 
-def require_graphical_session():
+def require_graphical_session(kiosk_user):
     sid = system_value("/usr/bin/loginctl", "show-seat", "seat0", "-p", "ActiveSession", "--value")
     require(bool(sid), "Active kiosk session missing")
-    for key, expected in {"Name":"clientflow-kiosk", "Type":"wayland", "Seat":"seat0",
+    for key, expected in {"Name":kiosk_user, "Type":"wayland", "Seat":"seat0",
                           "Remote":"no", "Active":"yes", "State":"active", "LockedHint":"no"}.items():
         require(system_value("/usr/bin/loginctl", "show-session", sid, "-p", key, "--value")
                 == expected, "Kiosk session not ready: " + key)
@@ -99,7 +99,7 @@ def local_proof(preview, deployment_id, client_id, layout, txn, coordinator, *, 
     binding = coordinator.snapshot()
     require(binding == expected or (allow_released and binding is None), "Unexpected installation binding")
     journal = local_history(state, source, target)
-    require_graphical_session()
+    require_graphical_session(txn._definition_kiosk_user(layout, None))
     # Canonical prepared tree and all mandatory services/sockets; no bypass.
     txn._health_check(layout, sid, timeout=5)
     units = txn._expected_active_units(layout.releases / sid)
@@ -127,6 +127,8 @@ def run(args):
             "Active release differs from expected source")
     sys.path.insert(0, str(source / "release/lib"))
     from clientflow_release import transaction as txn, install_coordinator
+    from clientflow_release.update_controller import ControllerLock
+    from clientflow_release.filesystem import atomic_write_json, load_secure_json
     from clientflow_release.updater_config import UpdaterConfig
     from clientflow_release.updater_transport import UpdaterTransport
 
@@ -143,15 +145,21 @@ def run(args):
             and preview["source"]["bundle_sha256"] == args.source_sha256,
             "Backend restored source differs from expected identity")
     layout = txn.Layout()
-    with txn.TransactionLock(layout):
+    controller_root = Path("/var/lib/clientflow/update-controller")
+    with ControllerLock(controller_root), txn.TransactionLock(layout):
         if args.phase == "report":
             require(preview["stage"] in {"awaiting_client", "awaiting_admin", "awaiting_local_finalize"},
                     "Unexpected repair reporting phase")
         else:
             require(preview["stage"] in {"awaiting_local_finalize", "finalized"},
                     "Superadmin acknowledgement required before releasing coordinator")
+        receipt = controller_root / ("repair-finalization-" + deployment_id + ".json")
+        existing_receipt = None
+        if receipt.exists() or receipt.is_symlink():
+            existing_receipt = load_secure_json(receipt, max_bytes=4096, forbidden_mode_bits=0o077)
         document = local_proof(preview, deployment_id, args.client_id, layout, txn,
-                              install_coordinator, allow_released=args.phase == "finalize")
+                              install_coordinator,
+                              allow_released=args.phase == "finalize" and existing_receipt is not None)
         proof_sha = digest(document)
         require(preview["proof_sha256"] in {None, proof_sha}, "Server proof does not match local journal")
         if args.phase == "report":
@@ -162,8 +170,15 @@ def run(args):
             expected_stages = {"awaiting_admin", "awaiting_local_finalize"}
         else:
             require(preview["proof_sha256"] == proof_sha, "Exact acknowledged proof required")
-            # Exact CAS, no generic unlink. If the response is lost, the same
-            # command can re-prove the journal and resend this finalization.
+            # Persist exact acknowledged finalization intent before CAS.
+            # An absent coordinator is resumable only with this receipt;
+            # arbitrary absence is not evidence that the binding was released.
+            expected_receipt = {"schema_version": 1, "deployment_id": deployment_id,
+                                "client_id": args.client_id, "proof_sha256": proof_sha}
+            if existing_receipt is None:
+                atomic_write_json(receipt, expected_receipt, mode=0o600)
+            else:
+                require(existing_receipt == expected_receipt, "Finalization receipt mismatch")
             install_coordinator.release(owner="update_clientflow", operation_id=deployment_id)
             require(install_coordinator.snapshot() is None, "Installation coordinator not clear")
             response = transport._json_request(method="POST", path=endpoint + "-finalize",

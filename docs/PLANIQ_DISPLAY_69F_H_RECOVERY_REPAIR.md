@@ -82,3 +82,35 @@ cross-plane races, UI review, the full CI matrix, and session-aware forward
 activation/recovery. The source and target TARs remain immutable. Neither
 manual repair nor this draft is a successful automatic recovery qualification.
 Do not merge or deploy until these open items are resolved.
+
+
+## H3 session and finalization boundaries
+
+Future source controllers read logind seat0 before requesting activation;
+they never switch VTs or unlock a session. A staged order remains cancellable.
+For an exact predecessor-only display health failure with a missing session,
+the controller journals a maximum 600-second recovery wait and reports
+rollback_started. It retains the original intent and installation reservation,
+rechecks the same authenticated deployment, and makes at most one deferred
+retry. Other failures use the original fail-closed path. Expiry preserves
+recovery_failed; no service health check is waived. A terminal backend result
+does not erase an unresolved local recovery journal. A durable completed
+restoration is re-proved before retry/report after interruption.
+
+The root repair helper now serializes with the controller and transaction
+locks, writes a root-owned exact finalization receipt before releasing the
+coordinator, and requires that receipt to resume after a lost response.
+
+HTTP regression coverage uses the real Update DPoP authentication and replay
+storage with an isolated SQLite fixture, real authorization/event handlers,
+step-up acknowledgement, and native RDP admission before/after finalization.
+A separate automatic rollback test is preserved. These are synthetic tests;
+the new controller cannot run from the immutable approved 1252 or 1253 TAR.
+The physical retry on 1252 therefore still requires immediate return to its
+unlocked kiosk session after local console arming. New controller behavior
+requires a later approved client artifact; no existing TAR is rewritten.
+
+Open: verify the newly added tests and actual PostgreSQL/runtime integration,
+verify the helper physically before claiming restored RDP, review cancellation
+of a staged order while waiting for the kiosk, and review the next release
+build policy. No changes to production, approval, retention or fleet authority.

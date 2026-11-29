@@ -22,7 +22,7 @@ import uuid
 
 from .constants import INSTALL_MODE_UPDATE
 from .filesystem import atomic_write_json, ensure_real_directory, fsync_directory, load_secure_json
-from .transaction import Layout, TransactionError, activate_release, recover_failed_update, stage_bundle, status, _health_check, _assert_no_temporary_media_override, prepare_post_boot_recovery
+from .transaction import Layout, TransactionError, activate_release, recover_failed_update, stage_bundle, status, _health_check, _assert_no_temporary_media_override, prepare_post_boot_recovery, _definition_kiosk_user
 from .updater_config import UpdaterConfig
 from .updater_state import DeploymentSnapshot
 from .updater_transport import UpdaterTransport, UpdaterTransportError
@@ -31,6 +31,9 @@ import sys
 
 MAX_SOURCE_STATE_BYTES = 1024 * 1024
 COPY_CHUNK_BYTES = 1024 * 1024
+# A missing physical kiosk session is not an excuse to waive release health.
+# At most one deferred recovery attempt, within this durable wall-clock bound.
+SESSION_RECOVERY_WAIT_SECONDS = 600
 
 
 class UpdateControllerError(RuntimeError):
@@ -1099,6 +1102,119 @@ class UpdateController:
         self._publish_advisory_release_status(snapshot, "recovery_required")
         return self._report_recovery_failed(snapshot)
 
+    def _kiosk_session_ready(self) -> bool:
+        """Read-only seat0 check; never switch VT, unlock or log in a user."""
+        if self.layout.root != Path("/"):
+            return True  # isolated test roots do not query host logind
+        try:
+            kiosk = _definition_kiosk_user(self.layout, None)
+            def value(kind, ident, prop):
+                result = subprocess.run(
+                    ["/usr/bin/loginctl", "show-" + kind, ident, "-p", prop, "--value"],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                    timeout=5, check=True,
+                )
+                return result.stdout.strip()
+            sid = value("seat", "seat0", "ActiveSession")
+            if not sid or sid.startswith("-"):
+                return False
+            expected = {"Name": kiosk, "Seat": "seat0", "Remote": "no",
+                        "Type": "wayland", "Active": "yes", "State": "active",
+                        "LockedHint": "no"}
+            return all(value("session", sid, key) == val for key, val in expected.items())
+        except (OSError, ValueError, TransactionError, subprocess.SubprocessError):
+            return False
+
+    def _session_recovery_failure(self, snapshot, local_state):
+        """Restrict deferral to a real, exact display-only predecessor health failure."""
+        intent = local_state.get("activation_intent")
+        if not isinstance(intent, dict):
+            return None
+        previous = intent.get("previous_release_id")
+        if (not previous or intent.get("release_id") != snapshot.target_release_id
+                or intent.get("release_approval_reference") != snapshot.release_approval_reference
+                or local_state.get("active_release_id") != previous
+                or local_state.get("active_symlink_release_id") != previous
+                or local_state.get("staged_release_id") != snapshot.target_release_id):
+            return None
+        binding = install_coordinator.snapshot(root=self._installation_lock_root())
+        if binding != {"schema_version": 1, "owner": "update_clientflow",
+                       "operation_id": snapshot.deployment_id}:
+            return None
+        events = _history_after_anchor(local_state, self.controller_state.history_anchor)
+        if not events:
+            return None
+        last = events[-1]
+        detail = last.get("rollback_failure")
+        if (last.get("event") != "automatic_rollback_failed"
+                or last.get("release_id") != snapshot.target_release_id
+                or last.get("previous_release_id") != previous
+                or last.get("cleanup_failure") is not None
+                or not isinstance(detail, dict) or detail.get("step") != "health_check"
+                or detail.get("error_type") != "HealthCheckError"
+                or detail.get("failed_units") != ["clientflow-display-runtime.service"]):
+            return None
+        return previous, _event_digest(last)
+
+    def _recover_or_report(self, snapshot, local_state):
+        # A crash after a durable restore but before report must not be
+        # converted into another failed recovery or another target activation.
+        observed = _local_activation_outcome(
+            self.layout, snapshot, local_state, history_anchor=self.controller_state.history_anchor)
+        if (observed is not None and observed.state == "rolled_back"
+                and observed.previous_release_id == local_state.get("active_release_id")
+                and observed.previous_release_id == local_state.get("active_symlink_release_id")
+                and local_state.get("activation_intent") is None):
+            self.controller_state.mark_outcome(observed)
+            return self._report_rollback(snapshot, observed)
+        marker = self.controller_state._state.get("session_recovery_wait")
+        failure = self._session_recovery_failure(snapshot, local_state)
+        if marker is not None or (failure is not None and not self._kiosk_session_ready()):
+            if marker is None:
+                marker = {"deployment_id": snapshot.deployment_id,
+                          "previous_release_id": failure[0], "failure_sha256": failure[1],
+                          "started_at": _now(), "attempted": False}
+                self.controller_state._state["session_recovery_wait"] = marker
+                self.controller_state._save()
+            # Do not silently renew an expired or ambiguous recovery window,
+            # even if the controller or host was restarted or its clock moved.
+            if (not isinstance(marker, dict) or set(marker) != {
+                    "deployment_id", "previous_release_id", "failure_sha256", "started_at", "attempted"}
+                    or marker["deployment_id"] != snapshot.deployment_id
+                    or type(marker["attempted"]) is not bool):
+                raise UpdateControllerError("Session-recoveryjournal matcher ikke deployment")
+            try:
+                start = datetime.fromisoformat(marker["started_at"].replace("Z", "+00:00"))
+                age = (datetime.fromisoformat(_now().replace("Z", "+00:00")) - start).total_seconds()
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise UpdateControllerError("Session-recoveryjournal har ugyldig tid") from exc
+            if (marker["attempted"] or failure != (marker["previous_release_id"], marker["failure_sha256"])
+                    or not 0 <= age < SESSION_RECOVERY_WAIT_SECONDS):
+                return self._report_recovery_failed(snapshot)
+            token, deployment = self._fresh_active(snapshot)
+            if deployment is None:
+                return {"status": "backend_terminal", "deployment_id": snapshot.deployment_id}
+            state = self._deployment_state(deployment)
+            if state in {"activating", "health_check"}:
+                deployment = self._report_event(token, deployment, event_type="rollback_started",
+                    payload={"failed_release_id": snapshot.target_release_id,
+                             "restored_release_id": marker["previous_release_id"]})
+                self._bind_deployment(deployment, expected_snapshot=snapshot)
+                state = self._deployment_state(deployment)
+            if state != "rolling_back":
+                raise UpdateControllerError("Session-recovery mangler aktiv rollback-autorisation")
+            if not self._kiosk_session_ready():
+                return {"status": "waiting_for_recovery_session", "deployment_id": snapshot.deployment_id,
+                        "release_id": snapshot.target_release_id}
+            # Persist the one permitted attempt BEFORE local mutation.
+            marker["attempted"] = True
+            self.controller_state._save()
+        outcome = self._resume_failed_local_rollback(snapshot, local_state)
+        if outcome is not None:
+            self.controller_state.mark_outcome(outcome)
+            return self._report_rollback(snapshot, outcome)
+        return self._report_recovery_failed(snapshot)
+
     def _activate_or_reconcile(self, snapshot: DeploymentSnapshot, backend_state: str) -> dict[str, Any]:
         if self.controller_state._state.get("post_boot_recovery") is not None:
             return self._recover_post_boot(snapshot)
@@ -1126,11 +1242,7 @@ class UpdateController:
                 LocalActivationOutcome("rolled_back", self.controller_state.previous_release_id),
             )
         if phase == "recovery_failed":
-            outcome = self._resume_failed_local_rollback(snapshot, local_state)
-            if outcome is not None:
-                self.controller_state.mark_outcome(outcome)
-                return self._report_rollback(snapshot, outcome)
-            return self._report_recovery_failed(snapshot)
+            return self._recover_or_report(snapshot, local_state)
         if phase != "activation_authorized":
             raise UpdateControllerError(
                 f"Backend er {backend_state!r}, men lokal controller phase er {phase!r}"
@@ -1149,11 +1261,7 @@ class UpdateController:
             if outcome.state == "rolled_back":
                 return self._report_rollback(snapshot, outcome)
             if outcome.state == "recovery_failed":
-                recovered = self._resume_failed_local_rollback(snapshot, local_state)
-                if recovered is not None:
-                    self.controller_state.mark_outcome(recovered)
-                    return self._report_rollback(snapshot, recovered)
-                return self._report_recovery_failed(snapshot)
+                return self._recover_or_report(snapshot, local_state)
             raise UpdateControllerError("Ukendt lokal activation outcome")
 
         if backend_state != "activating":
@@ -1187,11 +1295,7 @@ class UpdateController:
             if outcome.state == "rolled_back":
                 return self._report_rollback(snapshot, outcome)
             if outcome.state == "recovery_failed":
-                recovered = self._resume_failed_local_rollback(snapshot, recovered_state)
-                if recovered is not None:
-                    self.controller_state.mark_outcome(recovered)
-                    return self._report_rollback(snapshot, recovered)
-                return self._report_recovery_failed(snapshot)
+                return self._recover_or_report(snapshot, recovered_state)
             if outcome.state == "succeeded":
                 return self._report_success(snapshot, outcome)
             raise UpdateControllerError("Ukendt recovery outcome") from exc
@@ -1253,6 +1357,10 @@ class UpdateController:
             phase = "completed"
         elif state == "rolled_back" and self.controller_state.phase == "rolled_back":
             phase = "rolled_back"
+        elif state == "waiting_for_recovery_session":
+            phase = "rolling_back"
+        elif state == "waiting_for_kiosk_session":
+            phase = "staging"
         elif state == "recovery_failed" or self.controller_state.phase == "recovery_failed":
             phase = "recovery_required"
         elif state in {"rolling_back"}:
@@ -1342,6 +1450,17 @@ class UpdateController:
                         and isinstance(prior, dict) and self._post_boot_restored(
                             DeploymentSnapshot.from_state(prior), marker.get("previous_release_id"))):
                     raise UpdateControllerError("Backend mangler aktiv deployment før verificeret genstart; behold recoveryjournal")
+            if self.controller_state.phase == "recovery_failed":
+                local = self.status_func(self.layout)
+                if local.get("activation_intent") is not None:
+                    # Terminal backend failure is not proof of local recovery.
+                    # Keep the durable incident and maintenance visibility.
+                    prior = self.controller_state._state.get("deployment")
+                    if isinstance(prior, dict):
+                        snap = DeploymentSnapshot.from_state(prior)
+                        return {"status": "recovery_failed", "deployment_id": snap.deployment_id,
+                                "release_id": snap.target_release_id}
+                    raise UpdateControllerError("Uafklaret lokal recovery mangler deployment")
             if self.controller_state.phase != "idle":
                 self.controller_state.clear()
             return {"status": "idle", "deployment_id": None, "release_id": None}
@@ -1373,6 +1492,12 @@ class UpdateController:
             state = self._deployment_state(deployment)
 
         if state == "staged":
+            # Stay cancellable at the backend until the local physical
+            # Wayland kiosk is ready. This is not a new authorization.
+            if not self._kiosk_session_ready():
+                return {"status": "waiting_for_kiosk_session",
+                        "deployment_id": snapshot.deployment_id,
+                        "release_id": snapshot.target_release_id}
             deployment = self._authorize_activation(snapshot)
             if deployment is None:
                 return {
