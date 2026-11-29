@@ -152,3 +152,75 @@ def test_closed_target_backup_requires_bound_control_and_completed_rotation():
     assert profile["stable_release_id"] == stable
     assert profile["revision"] == active["revision"] + 1
     assert set(rows) == {rid + ".tar" for rid in historical["retained_release_ids"]}
+
+
+def test_pre_rotation_backup_profile_keeps_private_separate():
+    from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog
+    registry = load_registry()
+    active = registry["active"]
+    stable = active["target_release_id"]
+    snap = backup.release_record(registry, stable)["snapshot"]
+    catalog = closed_managed_catalog(registry, stable)
+    control = dict(stable_release_id=stable, stable_bundle_sha256=snap["bundle_sha256"],
+        revision=active["revision"] + 1, fresh_install_open=False, fleet_open=False,
+        cutover_enabled=False, migration="synthetic", active_deployments=0)
+    p, rows = backup.profile(registry, catalog, control, include_private_qualification=True)
+    private = p["qualification_artifact"]
+    assert private["release_id"] == "clientflow-1.4.3-seq-1253"
+    assert private["filename"] == private["release_id"] + ".ready"
+    assert private["sha256"] == backup.release_record(registry, private["release_id"])["snapshot"]["bundle_sha256"]
+    assert len(rows) == 3 and private["release_id"] + ".tar" not in rows
+    for changes in ({"active_deployments": 1}, {"fleet_open": True}, {"revision": active["revision"]}):
+        with pytest.raises(backup.BackupStop):
+            backup.profile(registry, catalog, {**control, **changes}, include_private_qualification=True)
+    source = active["source_release_id"]
+    prior = dict(control, stable_release_id=source, revision=active["revision"],
+                 stable_bundle_sha256=backup.release_record(registry, source)["snapshot"]["bundle_sha256"])
+    old = json.loads((backup.ROOT / "backend/service1/clientflow_release_catalog_1251_closed.stage.json").read_text())
+    with pytest.raises(backup.BackupStop, match="QUALIFICATION_PROMOTION_REQUIRED"):
+        backup.profile(registry, old, prior, include_private_qualification=True)
+
+
+def test_private_qualification_zip_roundtrip_and_missing_or_tampered_private(fixture, tmp_path, monkeypatch):
+    stage, repo, commit = fixture
+    p, rows = backup.contract({})
+    raw = b"synthetic approved qualification"
+    name = "clientflow-1.0.4-seq-4.ready"
+    private = dict(filename=name, sha256=hashlib.sha256(raw).hexdigest(), size=len(raw),
+                   release_id="clientflow-1.0.4-seq-4", policy_revision=4)
+    p = {**p, "qualification_artifact": private}
+    monkeypatch.setattr(backup, "contract", lambda control: (p, rows))
+    folder = stage / "qualification"
+    folder.mkdir(mode=0o700)
+    item = folder / name
+    item.write_bytes(raw)
+    item.chmod(0o600)
+    meta = json.loads((stage / "backup.json").read_text())
+    meta["qualification_artifact"] = private
+    (stage / "backup.json").write_text(json.dumps(meta))
+    output = tmp_path / "qualification.zip"
+    assert backup.pack(stage, repo, output, commit)["zip_verified"]
+    dest = tmp_path / "private-restore"
+    dest.mkdir(mode=0o700)
+    restored = backup.extract_verified(output, dest, commit)
+    assert (restored / "qualification" / name).read_bytes() == raw
+    assert len(list((restored / "capture/releases").iterdir())) == 3
+    with zipfile.ZipFile(output) as z:
+        assert len(z.infolist()) == 9
+    for mode in ("missing", "tampered"):
+        broken = tmp_path / (mode + "-private.zip")
+        with zipfile.ZipFile(output) as src, zipfile.ZipFile(broken, "w") as dst:
+            for info in src.infolist():
+                data = src.read(info.filename)
+                if info.filename == "qualification/" + name:
+                    if mode == "missing":
+                        continue
+                    data = b"x" * len(data)
+                dst.writestr(info, data)
+        target = tmp_path / (mode + "-restore")
+        target.mkdir(mode=0o700)
+        with pytest.raises((backup.BackupStop, ValueError, RuntimeError)):
+            backup.extract_verified(broken, target, commit)
+    item.write_bytes(b"wrong")
+    with pytest.raises(backup.BackupStop, match="QUALIFICATION_BYTES"):
+        backup.verify_stage(stage, commit)

@@ -116,7 +116,7 @@ export default function BackupAdministration() {
           <Typography variant="h5" sx={{ fontWeight: 900 }}>Backup og gendannelse</Typography>
           <AdminRefreshButton onClick={() => void load()} loading={loading} />
         </Box>
-        <Typography color="text.secondary">Hent én almindelig ZIP med kildekode, database, de tre godkendte ClientFlow-pakker og SHA256-kontrol. Upload selv filen til din private Dropbox-mappe.</Typography>
+        <Typography color="text.secondary">Hent én ZIP med kildekode, database, de tre ordinære ClientFlow-pakker og SHA256-kontrol. En eventuel privat kvalificeringspakke medtages separat. Upload selv filen til din private Dropbox-mappe.</Typography>
         <Alert severity="warning">Filen er ukrypteret og indeholder fortrolige data. Del den ikke. Render-miljøvariabler og særskilte sikkerhedsnøgler er ikke inkluderet.</Alert>
         {error && <Alert severity="error">{error}</Alert>}
         {status?.available === false && <Alert severity="info">Backup er ikke tilgængelig i det aktive build.</Alert>}
