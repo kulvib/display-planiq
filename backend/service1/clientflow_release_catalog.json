@@ -1,27 +1,33 @@
 {
   "manifest_schema": 4,
   "channel": "canonical-release-catalog",
-  "catalog_sequence": 1251,
-  "latest_stable": "1.4.1",
-  "default_install_version": "1.4.1",
+  "managed_closed_standard": true,
+  "catalog_sequence": 1252,
+  "latest_stable": "1.4.2",
+  "default_install_version": null,
   "retention_policy": {
     "max_selectable_versions": 1,
-    "max_installable_versions": 1,
+    "max_installable_versions": 0,
     "keep_blocked_metadata": false
   },
   "releases": [
     {
-      "version": "1.4.1",
-      "client_version": "1.4.1",
-      "release_sequence": 1251,
-      "revision": "clientflow-1.4.1-seq-1251",
-      "release_id": "clientflow-1.4.1-seq-1251",
+      "release_id": "clientflow-1.4.2-seq-1252",
+      "revision": "clientflow-1.4.2-seq-1252",
+      "version": "1.4.2",
+      "release_sequence": 1252,
       "status": "stable",
-      "installable": true,
-      "update_allowed": true,
+      "installable": false,
+      "update_allowed": false,
       "rollback_allowed": false,
-      "requires_explicit_downgrade": false,
       "requires_reboot": true,
+      "requires_explicit_downgrade": false,
+      "install_modes": [
+        "in_place_update"
+      ],
+      "artifact_type": "runtime_release",
+      "min_current_version": "1.4.1",
+      "max_current_version": "1.4.1",
       "ubuntu_compatibility": {
         "policy": "ubuntu-desktop-lts-minimum",
         "minimum_lts_version": "26.04",
@@ -34,16 +40,7 @@
         "display_stack": "wayland",
         "requires_platform_preflight": true
       },
-      "artifact_type": "runtime_release",
-      "install_modes": [
-        "fresh_install",
-        "in_place_update"
-      ],
-      "min_current_version": "1.4.0",
-      "max_current_version": "1.4.0",
-      "notes": [
-        "CLOSED STANDARD STAGE: operator-reported physical acceptance on Viborg1 and verified update provenance. Catalog identity is not installation, fleet, rollback or independent recovery authority. 1250 remains the retained recovery predecessor."
-      ]
+      "client_version": "1.4.2"
     }
   ]
 }
