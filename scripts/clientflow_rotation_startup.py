@@ -10,6 +10,7 @@ auth on the existing local Unix socket. No PostgreSQL TCP or credentials.
 from __future__ import annotations
 
 from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
@@ -28,10 +29,14 @@ sys.path.insert(0, str(ROOT / "backend"))
 from service1.clientflow_managed_release_registry import (  # noqa: E402
     load_registry, release_record, validate_successor_registry,
 )
-from service1.clientflow_rotation_journal import intent_document, present, read_exact  # noqa: E402
+from service1.clientflow_rotation_journal import (  # noqa: E402
+    JournalDenied, _read_record, completion_present, intent_document, present,
+    read_exact, receipt_name, terminal_receipt,
+)
+from service1.clientflow_rotation_filesystem import _verify  # noqa: E402
 from service1.clientflow_rotation_planning import fingerprint, plan_rotation  # noqa: E402
 from service1.clientflow_rotation_transaction import (  # noqa: E402
-    PersistentRotation, verify_inherited_mount,
+    DIR_FLAGS, RECEIPT_SCHEMA, PersistentRotation, checked_directory, verify_inherited_mount,
 )
 
 MOUNT = Path("/var/data/clientflow-release-artifacts")
@@ -86,26 +91,87 @@ def reviewed_transition():
     return data, plan, observed, installations
 
 
-def startup_mode(mount, fd, data, plan, binding):
+def verify_completed_store(fd, plan, control, binding, *, artifact_owner):
+    """Check exact terminal receipt and actual active bytes without network.
+
+    The receipt binds the previous rotation's closed control, not a claim that
+    later normal deployments leave control unchanged. Only the matching
+    deployed registry can use it. Parked/staged byte retirement must have its
+    own review; this function never writes or removes anything.
+    """
+    snapshots = plan["rotation_snapshots"]
+    forward = binding == plan["proposed_registry_fingerprint"]
+    ids = plan["after"] if forward else plan["before"]
+    active = {rid: snapshots[rid] for rid in ids}
+    staged = {plan["incoming"]: snapshots[plan["incoming"]]}
+    parked = {plan["outgoing"]: snapshots[plan["outgoing"]]}
+    verified = False
+    for parked_set in ([parked] if forward else [parked, {}]):
+        expected = terminal_receipt(plan, snapshots, active=active, staged=staged,
+            parked=parked_set, registry_fingerprint=binding, control=control,
+            disposition="forward" if forward else "restore", schema=RECEIPT_SCHEMA)
+        try:
+            _read_record(fd, receipt_name(plan), expected)
+        except JournalDenied:
+            continue
+        verified = True
+        break
+    require(verified, "Completion receipt differs from deployed registry")
+    store = os.open("store", DIR_FLAGS, dir_fd=fd)
+    try:
+        info = checked_directory(store, owner=artifact_owner)
+        require(info.st_dev == os.fstat(fd).st_dev, "Store on different device")
+        fcntl.flock(store, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        names = set(os.listdir(store))
+        if ".managed-publication" in names:
+            private = os.open(".managed-publication", DIR_FLAGS, dir_fd=store)
+            try:
+                require(checked_directory(private, owner=artifact_owner, private=True).st_dev
+                        == info.st_dev, "Qualification directory on different device")
+            finally:
+                os.close(private)
+            names.remove(".managed-publication")
+        require(names == {rid + ".tar" for rid in ids}, "Completed active inventory differs")
+        for rid in ids:
+            _verify(store, rid + ".tar", snapshots[rid], owners={0, artifact_owner})
+        current = os.stat("store", dir_fd=fd, follow_symlinks=False)
+        require((current.st_dev, current.st_ino) == (info.st_dev, info.st_ino),
+                "Store changed during startup verification")
+    finally:
+        os.close(store)
+
+
+def startup_mode(mount, fd, data, plan, binding, *, artifact_owner=None):
     verify_inherited_mount(mount, fd)
-    require(binding in (OLD, NEW), "Unreviewed deployed registry")
+    old, new = plan["current_registry_fingerprint"], plan["proposed_registry_fingerprint"]
+    require(binding in (old, new), "Unreviewed deployed registry")
     if not data["activation_enabled"]:
-        require(binding == OLD, "New registry requires explicit source activation")
+        require(binding == old, "New registry requires explicit source activation")
         return "ordinary"
-    # Both registry directions require the exact reviewed intent. Never allow
-    # a malformed marker to reach PostgreSQL startup. An old binding without
-    # a journal remains ordinary; the new binding must reconcile its store.
+    # Never allow a malformed marker to reach PostgreSQL startup.
     if present(fd):
         read_exact(fd, intent_document(plan, plan["rotation_snapshots"]))
         return "rotation"
-    return "rotation" if binding == NEW else "ordinary"
+    if completion_present(fd, plan):
+        require(artifact_owner is not None, "Artifact owner required")
+        verify_completed_store(fd, plan, data["expected_control"], binding,
+                               artifact_owner=artifact_owner)
+        return "ordinary"
+    return "rotation" if binding == new else "ordinary"
 
 
 def write_message(stream, value):
     raw = json.dumps(value, separators=(",", ":"), ensure_ascii=True).encode() + b"\n"
     require(len(raw) <= MAX_MESSAGE, "Authority message too large")
-    stream.write(raw)
-    stream.flush()
+    try:
+        view = memoryview(raw)
+        while view:
+            written = stream.write(view)
+            require(type(written) is int and written > 0, "Authority pipe write failed")
+            view = view[written:]
+        stream.flush()
+    except BrokenPipeError as exc:
+        raise RuntimeError("Authority worker not ready or disconnected") from exc
 
 
 def read_message(stream, timeout=TIMEOUT):
@@ -233,7 +299,8 @@ def execute_startup(fd):
             "Single-node startup context required")
     data, plan, expected, _ = reviewed_transition()
     binding = fingerprint(load_registry())
-    require(startup_mode(MOUNT, fd, data, plan, binding) == "rotation",
+    owner = pwd.getpwnam("display_app").pw_uid
+    require(startup_mode(MOUNT, fd, data, plan, binding, artifact_owner=owner) == "rotation",
             "No reviewed rotation at startup")
     require((Path("/tmp").stat().st_dev != MOUNT.stat().st_dev), "Archive staging must be off mount")
     # Never infer permission from a receipt or a locally present TAR.
@@ -245,10 +312,8 @@ def execute_startup(fd):
         command = ["gosu", "display_app", sys.executable, "-u", str(Path(__file__)), "--authority-worker"]
         with PersistentRotation(MOUNT, plan,
                 authority_scope=lambda: peer_scope(command, request),
-                artifact_owner=pwd.getpwnam("display_app").pw_uid,
-                inherited_mount_fd=fd) as rotation:
-            state = rotation.observe()
-            if not state["pending_intent"] and not state["completion_present"]:
+                artifact_owner=owner, inherited_mount_fd=fd) as rotation:
+            if not present(fd) and not completion_present(fd, plan):
                 # Fresh source-controlled activation only. A complete staged
                 # copy is reused, and an interrupted partial is safely resumed.
                 rotation.stage_from(stage / (plan["incoming"] + ".tar"))
@@ -273,7 +338,8 @@ def main():
         fd = int(sys.argv[2])
         if sys.argv[1] == "--preflight":
             data, plan, _, _ = reviewed_transition()
-            print(startup_mode(MOUNT, fd, data, plan, fingerprint(load_registry())))
+            print(startup_mode(MOUNT, fd, data, plan, fingerprint(load_registry()),
+                               artifact_owner=pwd.getpwnam("display_app").pw_uid))
         elif sys.argv[1] == "--execute":
             execute_startup(fd)
         else:
