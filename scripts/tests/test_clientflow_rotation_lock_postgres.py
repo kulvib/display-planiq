@@ -54,3 +54,51 @@ def test_rotation_locks_fence_insert_update_and_delete_until_rollback():
         with engine.begin() as conn:
             conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
         engine.dispose()
+
+
+def test_dependency_review_uses_actual_1254_record_and_rejects_unclassified_or_archived_clients():
+    from copy import deepcopy
+    from scripts import verify_clientflow_managed_archive as audit
+    from scripts.clientflow_rotation_lock_review import validate_locked_dependencies
+    from service1.clientflow_managed_release_registry import closed_managed_catalog, release_record
+    from service1.clientflow_successor_planning import propose_successor
+    from service1.clientflow_rotation_planning import plan_rotation
+
+    current = audit.load_registry()
+    candidate = audit.pinned_json(audit.ROOT, audit.SUCCESSOR_FILE, audit.SUCCESSOR_SHA256)
+    stable = audit.STABLE
+    stable_snapshot = release_record(current, stable)["snapshot"]
+    control = dict(stable_release_id=stable, stable_bundle_sha256=stable_snapshot["bundle_sha256"],
+        revision=4, cutover_enabled=False, fleet_open=False, fresh_install_open=False)
+    security = dict(minimum_safe_release_sequence=1239, revoked_release_ids=[])
+    # Synthetic observations of the real registered snapshots: independent
+    # downloads themselves are covered by the separate archive audit workflow.
+    archive = {r["snapshot"]["target_release_id"]: r["snapshot"]
+               for r in current["releases"] + [candidate]}
+    proposed = propose_successor(current, catalog=closed_managed_catalog(current, stable),
+        control=control, candidate=candidate, certified_sources=[stable], security_policy=security,
+        verified_archive=archive, archive_pending_qualification=audit.QUALIFICATION)["registry"]
+    plan = plan_rotation(current, proposed, stable_release_id=stable, control_revision=4,
+        installed={3: stable}, verified_render={rid: archive[rid] for rid in current["retained_release_ids"]},
+        verified_archive=archive, verified_staged={audit.INCOMING: archive[audit.INCOMING]},
+        required_artifacts=[stable], security_policy=security,
+        database_blockers=[], unclassified_archive_tags=[])
+    db = dict(database_snapshot_complete=True, blockers=[], stable_release_id=stable,
+        control_revision=4, clients={3: dict(release_id=stable, evidence="durable_installation")},
+        required_artifacts=[stable])
+    assert not validate_locked_dependencies(current, proposed, plan, db, archive,
+        security, {3: stable})["blockers"]
+    for changed, external in [
+        ({**db, "blockers": ["active deployment"]}, {3: stable}),
+        ({**db, "control_revision": 5}, {3: stable}),
+        ({**db, "clients": {3: dict(release_id=None, evidence="unresolved")}}, {3: None}),
+        ({**db, "clients": {3: dict(release_id=audit.QUALIFICATION, evidence="durable_installation")}},
+         {3: audit.QUALIFICATION}),
+        (deepcopy(db), {3: stable, 4: stable}),
+        ({**db, "required_artifacts": [plan["outgoing"]]}, {3: stable}),
+    ]:
+        with pytest.raises(RuntimeError):
+            validate_locked_dependencies(current, proposed, plan, changed, archive, security, external)
+    incomplete = {rid: snap for rid, snap in archive.items() if rid != audit.QUALIFICATION}
+    with pytest.raises(RuntimeError, match="archive evidence"):
+        validate_locked_dependencies(current, proposed, plan, db, incomplete, security, {3: stable})

@@ -163,7 +163,8 @@ def reconcile_intent(directory_fd, plan, snapshots, *, active, staged, parked, r
             "startup_clearance_authorized": False, "deletion_authorized": False}
 
 def terminal_receipt(plan, snapshots, *, active, staged, parked,
-                     registry_fingerprint, control, disposition):
+                     registry_fingerprint, control, disposition,
+                     schema="clientflow-rotation-rehearsal-completion-v1"):
     """Exact terminal-state contract, not production authority or an approval.
 
     Control must come from the locked database observer in a real integration.
@@ -190,7 +191,9 @@ def terminal_receipt(plan, snapshots, *, active, staged, parked,
         "fleet_open": False, "fresh_install_open": False}
     require(isinstance(control, dict) and canonical(control) == canonical(expected_control),
             "Terminal stable control differs or gates open")
-    return {"schema": "clientflow-rotation-rehearsal-completion-v1",
+    require(schema in ("clientflow-rotation-rehearsal-completion-v1",
+                       "clientflow-rotation-filesystem-completion-v1"), "Invalid receipt schema")
+    return {"schema": schema,
             "intent_sha256": fingerprint(intent), "plan_sha256": fingerprint(plan),
             "disposition": disposition, "registry_sha256": registry_fingerprint,
             "active_release_ids": sorted(active), "staged_release_ids": sorted(staged),
@@ -199,7 +202,8 @@ def terminal_receipt(plan, snapshots, *, active, staged, parked,
 
 
 def finish_rehearsal(directory_fd, plan, snapshots, *, active, staged, parked,
-                     registry_fingerprint, control, disposition, checkpoint=lambda state: None):
+                     registry_fingerprint, control, disposition, checkpoint=lambda state: None,
+                     schema="clientflow-rotation-rehearsal-completion-v1"):
     """Isolated terminal closure: persist receipt before removing pending name.
 
     Caller owns the private rehearsal and both exclusion locks. This is not a
@@ -209,7 +213,8 @@ def finish_rehearsal(directory_fd, plan, snapshots, *, active, staged, parked,
     """
     expected = intent_document(plan, snapshots)
     receipt = terminal_receipt(plan, snapshots, active=active, staged=staged, parked=parked,
-        registry_fingerprint=registry_fingerprint, control=control, disposition=disposition)
+        registry_fingerprint=registry_fingerprint, control=control, disposition=disposition,
+        schema=schema)
     name = receipt_name(plan)
     if present(directory_fd):
         pending_inode = _read_record(directory_fd, JOURNAL_NAME, expected)
