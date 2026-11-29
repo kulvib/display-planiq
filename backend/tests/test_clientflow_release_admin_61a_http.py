@@ -147,9 +147,31 @@ class _ASGITestClient:
 
 
 @pytest.fixture()
-def environment(monkeypatch):
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    SQLModel.metadata.create_all(engine, tables=[
+def environment(monkeypatch, request):
+    from service1.clientflow_update_models import ClientFlowUpdateReplay
+    from service1.remote_desktop_v2_models import RemoteDesktopClient, RemoteDesktopCredential
+    postgres = getattr(request, "param", "sqlite") == "postgresql"
+    if postgres:
+        # Same exact disposable-local-PostgreSQL restriction as the fleet gate.
+        from tests.test_clientflow_fleet_capacity_ci import _local_ci_database_url
+        from sqlalchemy import text
+        from uuid import uuid4
+        url = _local_ci_database_url()
+        schema = "repair_ci_" + uuid4().hex[:18]
+        admin_engine = create_engine(url)
+        with admin_engine.begin() as conn:
+            conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+        base_engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+        engine = base_engine.execution_options(schema_translate_map={None:schema})
+        def cleanup():
+            base_engine.dispose()
+            with admin_engine.begin() as conn:
+                conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+            admin_engine.dispose()
+        request.addfinalizer(cleanup)
+    else:
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    tables = [
         User.__table__, Client.__table__, Organization.__table__, AuditLog.__table__,
         ClientFlowReleaseControl.__table__, ClientFlowRolloutWave.__table__, ClientFlowRolloutTarget.__table__,
         ClientFlowPhysicalAcceptance.__table__,
@@ -159,7 +181,19 @@ def environment(monkeypatch):
         ClientDomainCredential.__table__, ClientDomainStatus.__table__, ClientCommand.__table__,
         EnrollmentToken.__table__, ClientEnrollmentReceipt.__table__,
         ClientFlowUpdateProvisioningToken.__table__, ClientFlowRollbackPermit.__table__,
-    ])
+        ClientFlowUpdateReplay.__table__, RemoteDesktopClient.__table__, RemoteDesktopCredential.__table__,
+    ]
+    if postgres:
+        required = {table.key:table for table in tables}
+        pending = list(tables)
+        while pending:
+            for foreign_key in pending.pop().foreign_keys:
+                table = foreign_key.column.table
+                if table.key not in required:
+                    required[table.key] = table
+                    pending.append(table)
+        tables = list(required.values())
+    SQLModel.metadata.create_all(engine, tables=tables)
     with Session(engine) as session:
         admin = User(id=1, username="admin-test", email="admin@example.com", hashed_password="stored", role="superadmin", is_active=True)
         client = Client(id=3, name="Viborg1", status="approved", ubuntu_version="26.04")
@@ -1188,7 +1222,10 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
             AuditLog.action == "clientflow_managed_closed_standard_promoted")).all()) == 1
 
 
-def test_forward_qualification_order_arm_rollback_and_acceptance(environment, monkeypatch):
+@pytest.mark.parametrize("environment,local_repair",
+                         [("sqlite",False),("sqlite",True),("postgresql",True)],
+                         indirect=["environment"])
+def test_forward_qualification_order_arm_rollback_and_acceptance(environment, monkeypatch, local_repair):
     """Real DB/order/events/acceptance; only binary artifact inspection is mocked."""
     from datetime import timedelta, timezone
     from io import BytesIO
@@ -1236,9 +1273,11 @@ def test_forward_qualification_order_arm_rollback_and_acceptance(environment, mo
     status_row.agent_version = primary.target["target_version"]
     status_row.reported_at = now
     session.add(status_row)
+    from tests.test_clientflow_update_auth_crypto import _key_material, _dpop
+    private, public_pem, key_id, jwk, thumbprint = _key_material()
     credential = str(uuid4())
-    session.add(ClientFlowUpdateCredential(id=credential,client_id=3,key_id="qualification-test-key",
-                    public_key_pem="fixture-only",created_at=now))
+    session.add(ClientFlowUpdateCredential(id=credential,client_id=3,key_id=key_id,
+                    public_key_pem=public_pem,created_at=now))
     original = ClientFlowDeployment(id=str(uuid4()),client_id=3,**primary.target,
         requested_by_user_id=1,requested_at=now-timedelta(hours=2),state_updated_at=now-timedelta(hours=1),
         completed_at=now-timedelta(hours=1),state="succeeded",allow_downgrade=False,
@@ -1301,6 +1340,82 @@ def test_forward_qualification_order_arm_rollback_and_acceptance(environment, mo
     monkeypatch.delenv(qualification.ENABLE_FLAG)
     report_updater_event(session,deployment_id=row.id,credential_id=credential,event_id=str(uuid4()),
                          event_type="health_check_started",payload={"release_id":incoming})
+    if local_repair:
+        from service1.remote_desktop_v2_models import RemoteDesktopClient, RemoteDesktopCredential
+        from service1.routers import clientflow_update as update_route
+        from service1.clientflow_update_auth import issue_update_access_token, normalize_scopes
+        from service1 import clientflow_local_repair as repair, native_rdp_admission as admission
+        from service1.clientflow_deployments import unacknowledged_recovery_failure
+        # Same closed catalog in both the order and native RDP modules.
+        # The fixture otherwise intentionally uses a historic 1248 catalog.
+        monkeypatch.setattr(admission, "load_catalog", closed_standard_catalog)
+        # Real SQLite / isolated PostgreSQL events, actual DPoP consumption,
+        # actual admin endpoint, and production native RDP admission.
+        session.add(RemoteDesktopClient(id=3, status="approved", created_at=now))
+        session.add(RemoteDesktopCredential(id=str(uuid4()), client_id=3,
+                    secret_hash="fixture", created_at=now))
+        report_updater_event(session,deployment_id=row.id,credential_id=credential,
+            event_id=str(uuid4()),event_type="recovery_failed",payload={
+                "failure_code":"local_activation_recovery_failed",
+                "failure_message":"physical fixture"})
+        session.commit()
+        ident = row.id
+        assert admission.release_eligibility(session,client_id=3) == "installation_in_progress_or_failed"
+        http.app.include_router(update_route.router,prefix="/api")
+        token, _ = issue_update_access_token(credential=session.get(ClientFlowUpdateCredential,credential),
+            client=session.get(Client,3),scopes=normalize_scopes("deployment:read deployment:report"),dpop_thumbprint=thumbprint)
+        endpoint = "/api/clientflow-update/deployments/"+ident+"/local-repair"
+        admin_path = "/api/clientflow/standard-deployments/local-repair/"+ident
+        def headers(method,path):
+            return {"Authorization":"DPoP "+token,
+                    "DPoP":_dpop(private,jwk,method=method,htu="http://testserver"+path,access_token=token)}
+        assert http.get(endpoint).status_code == 401
+        terminal_path = "/api/clientflow-update/deployments/"+ident+"/pre-activation-terminal"
+        assert http.get(terminal_path,headers=headers("GET",terminal_path)).status_code == 409
+        preview = http.get(endpoint,headers=headers("GET",endpoint))
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["stage"] == "awaiting_client"
+        historical = managed.historical_order_policy(session,row)
+        proof = repair.proof_document(row,historical,"c"*64,1253)
+        proof_sha = repair.digest(proof)
+        body_report = {"journal_sha256":"c"*64,"highest_release_sequence":1253,"proof_sha256":proof_sha}
+        ack_body = {"proof_sha256":proof_sha,"confirmed":True,"reason":"Physical restoration verified",
+                    "password":"correct-password"}
+        assert http.post(admin_path+"/acknowledge",json=ack_body).status_code == 409
+        assert http.post(endpoint+"-finalize",headers=headers("POST",endpoint+"-finalize"),
+                         json={"proof_sha256":proof_sha}).status_code == 409
+        assert http.post(endpoint,headers=headers("POST",endpoint),
+                         json={**body_report,"proof_sha256":"a"*64}).status_code == 409
+        signed = headers("POST",endpoint)
+        report = http.post(endpoint,headers=signed,json=body_report)
+        assert report.status_code == 200, report.text
+        assert report.json()["stage"] == "awaiting_admin"
+        assert http.post(endpoint,headers=signed,json=body_report).status_code == 401
+        assert http.post(endpoint,headers=headers("POST",endpoint),json=body_report).status_code == 200
+        assert http.post(admin_path+"/acknowledge",json={**ack_body,"confirmed":False}).status_code == 409
+        assert http.post(admin_path+"/acknowledge",json={**ack_body,"password":"wrong"}).status_code == 403
+        ack = http.post(admin_path+"/acknowledge",json=ack_body)
+        assert ack.status_code == 200, ack.text
+        assert ack.json()["stage"] == "awaiting_local_finalize"
+        assert unacknowledged_recovery_failure(session,client_id=3).id == ident
+        assert admission.release_eligibility(session,client_id=3) == "installation_in_progress_or_failed"
+        final_path=endpoint+"-finalize"
+        for _ in range(2):
+            final = http.post(final_path,headers=headers("POST",final_path),json={"proof_sha256":proof_sha})
+            assert final.status_code == 200, final.text
+            assert final.json()["stage"] == "finalized"
+        session.expire_all()
+        assert session.get(ClientFlowDeployment,ident).state == "recovery_failed"
+        assert unacknowledged_recovery_failure(session,client_id=3) is None
+        managed.require_installed_evidence(session,session.get(Client,3),primary.target)
+        assert admission.release_eligibility(session,client_id=3) == "eligible"
+        assert all(len(managed._events(session,ident,kind)) == 1 for kind in (repair.REPORT,repair.ACK,repair.FINAL))
+        with pytest.raises(managed.ManagedRolloutDenied):
+            classify_recovery(session,session.get(ClientFlowDeployment,ident),primary)
+        accept_path="/api/clientflow/standard-deployments/managed/physical-acceptance"
+        assert http.get(accept_path+"/clients/3/preview").json()["available"] is False
+        assert session.get(ClientFlowReleaseControl,1).revision == primary.revision
+        return
     recovery = {"failed_release_id":incoming,"restored_release_id":primary.target["target_release_id"]}
     for event_type in ("rollback_started","rolled_back"):
         report_updater_event(session,deployment_id=row.id,credential_id=credential,

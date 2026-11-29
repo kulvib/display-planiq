@@ -673,3 +673,102 @@ def arm_qualification(deployment_id: str, body: QualificationArmRequest, request
     except (ValueError, RuntimeError, OSError) as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail="Kvalificering kunne ikke armeres") from exc
+
+
+class LocalRepairReportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    journal_sha256: str = PydanticField(pattern=r"^[a-f0-9]{64}$")
+    highest_release_sequence: int = PydanticField(strict=True, gt=0)
+    proof_sha256: str = PydanticField(pattern=r"^[a-f0-9]{64}$")
+
+
+class LocalRepairFinalizeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    proof_sha256: str = PydanticField(pattern=r"^[a-f0-9]{64}$")
+
+
+@router.get("/clientflow-update/deployments/{deployment_id}/local-repair")
+def preview_local_repair(deployment_id: str, request: Request,
+                         session: Session = Depends(get_session)):
+    from ..clientflow_local_repair import live
+    principal = _principal(session, request, scope="deployment:report")
+    deployment = _deployment_for_principal(session, deployment_id=deployment_id,
+                                          client_id=int(principal.client.id))
+    try:
+        _, _, result = live(session, deployment, credential_id=principal.credential.id)
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Lokal reparation kunne ikke verificeres") from exc
+
+
+@router.post("/clientflow-update/deployments/{deployment_id}/local-repair")
+def report_local_repair(deployment_id: str, body: LocalRepairReportRequest, request: Request,
+                        session: Session = Depends(get_session)):
+    from ..clientflow_local_repair import report
+    principal = _principal(session, request, scope="deployment:report")
+    deployment = _deployment_for_principal(session, deployment_id=deployment_id,
+                                          client_id=int(principal.client.id))
+    try:
+        result = report(session, deployment, principal.credential.id, **body.model_dump())
+        session.commit()
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Lokal reparationsrapport afvist") from exc
+
+
+@router.post("/clientflow-update/deployments/{deployment_id}/local-repair-finalize")
+def finalize_local_repair(deployment_id: str, body: LocalRepairFinalizeRequest, request: Request,
+                          session: Session = Depends(get_session)):
+    from ..clientflow_local_repair import finalize
+    principal = _principal(session, request, scope="deployment:report")
+    deployment = _deployment_for_principal(session, deployment_id=deployment_id,
+                                          client_id=int(principal.client.id))
+    try:
+        result = finalize(session, deployment, principal.credential.id, body.proof_sha256)
+        session.commit()
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Lokal reparationsafslutning afvist") from exc
+
+
+@router.get("/clientflow-update/deployments/{deployment_id}/pre-activation-terminal",
+            response_model=ClientFlowDeploymentRead)
+def read_pre_activation_terminal(deployment_id: str, request: Request,
+                                 session: Session = Depends(get_session)):
+    """Read-only proof for releasing an untouched local install reservation.
+
+    A missing active deployment is not cancellation proof. Only this client's
+    immutable terminal pre-activation result and its event authorize the local
+    controller to close its matching reservation. No activation is granted.
+    """
+    from .. import clientflow_managed_rollout as managed
+    principal = _principal(session, request, scope="deployment:read")
+    row = _deployment_for_principal(session, deployment_id=deployment_id,
+                                   client_id=int(principal.client.id))
+    try:
+        if managed.is_managed(row):
+            managed.historical_order_policy(session, row)
+            managed.require_credential(session, row, principal.credential.id)
+        managed.require(row.state in {"failed", "cancelled"} and row.completed_at is not None,
+                        "Deployment is not terminal before activation")
+        for kind in ("activation_started", "health_check_started", "rollback_started",
+                     "rolled_back", "succeeded", "recovery_failed"):
+            managed.require(not managed._events(session, row.id, kind),
+                            "Deployment has activation evidence")
+        events = managed._events(session, row.id, row.state)
+        managed.require(len(events) == 1, "Terminal event not unique")
+        event = events[0]
+        if row.state == "cancelled":
+            managed.require(event.credential_id is None and event.payload.get("previous_state")
+                            in {"authorized", "downloading", "verified", "staged"},
+                            "Cancellation did not precede activation")
+        else:
+            managed.require(event.credential_id == principal.credential.id,
+                            "Terminal failure credential mismatch")
+        return ClientFlowDeploymentRead.model_validate(row)
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Terminal pre-activation proof denied") from exc

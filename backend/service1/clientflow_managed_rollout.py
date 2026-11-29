@@ -254,6 +254,13 @@ def require_quiescent_release_authority(session, *, now):
     ]
     for query, reason in checks:
         require(session.exec(query.limit(1)).first() is None, reason)
+    from .clientflow_local_repair import require_completed
+    failures = session.exec(select(ClientFlowDeployment).where(
+        ClientFlowDeployment.state == "recovery_failed").limit(1001)).all()
+    require(len(failures) <= 1000, "Recoveryhistorik kræver sikker afklaring")
+    for failure in failures:
+        if is_managed(failure):
+            require_completed(session, failure)
 
 
 def require_physical_target(session, client_id, policy):
@@ -458,6 +465,10 @@ def require_restored_source(session, deployment, policy):
     if deployment.state in {"failed", "cancelled"}:
         # Backend state machine only allows these before activation.
         return
+    if deployment.state == "recovery_failed":
+        from .clientflow_local_repair import require_completed
+        require_completed(session, deployment)
+        return  # installation proof only; not automatic recovery qualification
     require(deployment.state == "rolled_back", "Genopretning er ikke verificeret")
     start = _credential_event(session, deployment, "rollback_started")
     finish = _credential_event(session, deployment, "rolled_back")
@@ -521,6 +532,11 @@ def require_target_evidence(session, client, policy):
     if latest is not None and latest.state == "rolled_back":
         from .clientflow_qualification_evidence import require_restored_target_tail
         require_restored_target_tail(session, client, latest, policy)
+        return
+    if latest is not None and latest.state == "recovery_failed":
+        # A finalized local repair may restore an already installed target.
+        # The complete history still has to reach its original signed success.
+        require_installed_evidence(session, client, policy.target)
         return
     require(matches_completed_update(latest, client_id=client.id, artifact=dict(policy.target)),
             "Målrelease mangler verificeret deployment")

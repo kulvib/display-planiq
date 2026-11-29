@@ -127,3 +127,29 @@ def test_qualification_only_stages_fourth_candidate_without_publishing(tmp_path,
     assert before == {p.name:p.read_bytes() for p in root.glob("*.tar")}
     assert (root / publication.STAGING / (rid + ".ready")).read_bytes() == source.read_bytes()
     assert publication.execute(root, registry, release_id=rid, qualification=True)["resumed"]
+
+
+def test_new_stage_inherits_setgid_without_weakening_existing_directory(tmp_path, monkeypatch):
+    registry, root, source, rid = setup(tmp_path, monkeypatch)
+    root.chmod(0o2700)
+    before = root.stat().st_mode
+    result = publication.execute(root, registry, release_id=rid, source=source)
+    stage = root / publication.STAGING
+    assert result["state"] == "staged"
+    assert stage.stat().st_mode & 0o7777 == 0o700
+    assert root.stat().st_mode == before
+    assert (stage / (rid + ".ready")).read_bytes() == source.read_bytes()
+
+
+def test_existing_setgid_stage_is_not_repaired_implicitly(tmp_path, monkeypatch):
+    registry, root, source, rid = setup(tmp_path, monkeypatch)
+    stage = root / publication.STAGING
+    stage.mkdir(mode=0o700)
+    stage.chmod(0o2700)
+    sentinel = stage / "existing"
+    sentinel.write_bytes(b"preserve")
+    with pytest.raises(publication.PublicationDenied, match="private and operator-owned"):
+        publication.execute(root, registry, release_id=rid, source=source)
+    assert stage.stat().st_mode & 0o7777 == 0o2700
+    assert sentinel.read_bytes() == b"preserve"
+    assert not list(root.glob("*.tar"))

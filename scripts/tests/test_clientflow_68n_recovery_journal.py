@@ -169,3 +169,32 @@ def test_failed_rollback_final_write_preserves_intent(host, monkeypatch, after_r
     assert state == observed
     assert calls[-3:] == ["_disable_target", "_quiesce_runtime", "_disable_power_lifecycle_reporters"]
     assert_identity(identity)
+
+
+def test_recovery_health_failure_records_canonical_units_without_output(host, monkeypatch):
+    layout, state, identity, calls = host
+
+    def health(l, rid, **kw):
+        if rid == TARGET:
+            raise OSError("injected activation failure")
+        raise txn.HealthCheckError([
+            "clientflow-display-runtime.service", "clientflow-display-runtime.service",
+            "clientflow-display-power-broker.socket", "untrusted diagnostic output\nsecret",
+        ])
+
+    monkeypatch.setattr(txn, "_health_check", health)
+    with pytest.raises(txn.TransactionError, match="automatisk rollback fejlede"):
+        txn._activate_release(layout, state, TARGET, APPROVAL)
+    observed = txn.load_state(layout)
+    assert observed["activation_intent"]["release_id"] == TARGET
+    assert observed["active_release_id"] == PREVIOUS
+    failure = observed["history"][-1]
+    assert failure["event"] == "automatic_rollback_failed"
+    assert failure["rollback_failure"] == {
+        "step": "health_check", "error_type": "HealthCheckError",
+        "failed_units": [
+            "clientflow-display-power-broker.socket",
+            "clientflow-display-runtime.service",
+        ],
+    }
+    assert_identity(identity)
