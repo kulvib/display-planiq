@@ -65,3 +65,24 @@ def test_origin_must_match_configured_frontend(monkeypatch):
     for value in ("", "null", "https://other.example"):
         with pytest.raises(HTTPException):
             routes.origin(SimpleNamespace(headers={"origin": value}))
+
+
+def test_backup_rejects_pending_rotation_journal(tmp_path, monkeypatch):
+    monkeypatch.setattr(backup, "MOUNT", tmp_path)
+    backup.require_no_rotation_journal()
+    journal = tmp_path / ".clientflow-rotation-pending.json"
+    journal.symlink_to(tmp_path / "missing")
+    with pytest.raises(RuntimeError, match="ROTATION_JOURNAL_PENDING"):
+        backup.require_no_rotation_journal()
+    journal.unlink()
+    journal.write_text("{}")
+    with pytest.raises(RuntimeError, match="ROTATION_JOURNAL_PENDING"):
+        backup.require_no_rotation_journal()
+
+
+def test_qualification_window_must_be_closed(monkeypatch):
+    monkeypatch.setenv("CLIENTFLOW_QUALIFICATION_ENABLED", "1")
+    with pytest.raises(RuntimeError, match="QUALIFICATION_WINDOW_OPEN"):
+        backup.require_closed_qualification_window()
+    monkeypatch.setenv("CLIENTFLOW_QUALIFICATION_ENABLED", "0")
+    backup.require_closed_qualification_window()
