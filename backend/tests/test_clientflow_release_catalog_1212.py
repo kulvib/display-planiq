@@ -81,11 +81,10 @@ def test_catalog_1239_promoted_after_exact_approval_and_publication() -> None:
     assert data["catalog_sequence"] == 1243
     assert data["catalog_sequence"] == 1243  # immutable pre-reset history
     current = json.loads((ROOT / "backend/service1/clientflow_release_catalog.json").read_text())
-    # The closed 1251 catalog replaces the historical selector without a rollout grant;
-    # the immutable pre-reset 1243 fixture above remains unchanged.
-    assert current["catalog_sequence"] == 1251
-    from service1.clientflow_closed_standard_1251 import closed_standard_catalog
-    assert current == closed_standard_catalog()
+    # The new closed standard changes only the selector; historical fixtures remain immutable.
+    assert current["catalog_sequence"] == 1252
+    from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog
+    assert current == closed_managed_catalog(load_registry(), "clientflow-1.4.2-seq-1252")
     assert release_input["release_sequence"] == 1253
     assert data["latest_stable"] == "1.3.38"
     assert data["default_install_version"] == "1.3.38"
