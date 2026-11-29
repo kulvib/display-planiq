@@ -64,7 +64,8 @@ def source_pins():
 
 
 def contract(control):
-    return profile(load_registry(), json_object((ROOT / CATALOG).read_bytes()), control)
+    return profile(load_registry(), json_object((ROOT / CATALOG).read_bytes()), control,
+                   include_private_qualification=True)
 
 
 
@@ -97,12 +98,25 @@ def verify_store(rows):
 
 def verify_stage(stage, commit):
     _safe_dir(stage, private=True)
-    require({p.name for p in stage.iterdir()} == {"capture", "backup.json"}, "STAGE_ENTRIES")
     meta = recovery.read_json(stage / "backup.json")
     require(meta["schema"] == SCHEMA and COMMIT.fullmatch(commit) and meta["commit"] == commit
             and meta["source_pins"] == source_pins()
             and meta["cross_store_atomic_snapshot_verified"] is False, "SOURCE_BINDING")
     p, rows = contract(meta["control"])
+    private = p.get("qualification_artifact")
+    require({item.name for item in stage.iterdir()} ==
+            ({"capture", "backup.json", "qualification"} if private else {"capture", "backup.json"}),
+            "STAGE_ENTRIES")
+    require(meta.get("qualification_artifact") == private, "QUALIFICATION_METADATA")
+    if private:
+        folder = stage / "qualification"
+        _safe_dir(folder, private=True)
+        require({item.name for item in folder.iterdir()} == {private["filename"]}, "QUALIFICATION_INVENTORY")
+        item = folder / private["filename"]
+        info = item.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                and not info.st_mode & 0o077, "QUALIFICATION_PRIVATE_FILE")
+        require(_hash_regular(item) == (private["sha256"], private["size"]), "QUALIFICATION_BYTES")
     proof = recovery.verify_stage(stage / "capture", p, rows)
     require(proof["stage_manifest_sha256"] == meta["capture_manifest_sha256"], "CAPTURE_MANIFEST")
     return meta, p, rows
@@ -116,6 +130,7 @@ def capture_current(parent, commit):
     require(parent.stat().st_dev != MOUNT.stat().st_dev, "STAGING_ON_LIVE_DISK")
     control = local_control()
     p, rows = contract(control)
+    require(not p.get("qualification_artifact"), "USE_BROWSER_PRE_ROTATION_BACKUP")
     size = sql("SELECT pg_database_size(current_database());")
     require(size.isdigit() and shutil.disk_usage(parent).free >= sum(n for _, n in rows.values())
             + int(size)*2 + 128*1024**2, "STAGING_CAPACITY")
@@ -172,9 +187,13 @@ def verify_repo_checkout(repo_zip, commit):
             require(digest.hexdigest() == sha, "REPO_FILE_HASH")
 
 
-def entries(rows):
-    return {"repo.zip", "backup.json", "capture/manifest.json", "capture/database.pgdump",
-            *("capture/releases/" + n for n in rows)}
+def entries(rows, p=None):
+    names = {"repo.zip", "backup.json", "capture/manifest.json", "capture/database.pgdump",
+             *("capture/releases/" + n for n in rows)}
+    private = (p or {}).get("qualification_artifact")
+    if private:
+        names.add("qualification/" + private["filename"])
+    return names
 
 
 def extract_verified(archive_path, destination, commit):
@@ -184,7 +203,7 @@ def extract_verified(archive_path, destination, commit):
     with zipfile.ZipFile(archive_path) as z:
         infos = z.infolist()
         names = {i.filename for i in infos}
-        require(len(infos) == len(names) == 8 and
+        require(len(infos) == len(names) and len(names) in {8, 9} and
                 all(i.compress_type == zipfile.ZIP_STORED and not i.flag_bits & 1
                     and not i.is_dir() and 0 < i.file_size <= LIMIT
                     and stat.S_IFMT(i.external_attr >> 16) in (0, stat.S_IFREG)
@@ -196,8 +215,9 @@ def extract_verified(archive_path, destination, commit):
         meta = json_object(z.read("backup.json"))
         require(manifest["schema"] == SCHEMA and manifest["commit"] == meta["commit"] == commit
                 and meta["source_pins"] == source_pins(), "BUNDLE_IDENTITY")
-        _, rows = contract(meta["control"])
-        expected = entries(rows)
+        p, rows = contract(meta["control"])
+        require(meta.get("qualification_artifact") == p.get("qualification_artifact"), "QUALIFICATION_METADATA")
+        expected = entries(rows, p)
         require(names == expected | {"bundle.json"} and set(manifest["files"]) == expected,
                 "EXACT_ZIP_ENTRIES")
         require(shutil.disk_usage(destination).free >= sum(i.file_size for i in infos) + 64*1024**2,
@@ -225,14 +245,16 @@ def extract_verified(archive_path, destination, commit):
     stage.mkdir(mode=0o700)
     for name in ("backup.json", "capture"):
         (destination / name).rename(stage / name)
+    if p.get("qualification_artifact"):
+        (destination / "qualification").rename(stage / "qualification")
     verify_stage(stage, commit)
     return stage
 
 
 def pack(stage, repo_zip, output, commit):
-    _, _, rows = verify_stage(stage, commit)
+    _, p, rows = verify_stage(stage, commit)
     require(output.suffix == ".zip" and not output.exists(), "OUTPUT_EXISTS_OR_FORMAT")
-    paths = {name: (repo_zip if name == "repo.zip" else stage / name) for name in entries(rows)}
+    paths = {name: (repo_zip if name == "repo.zip" else stage / name) for name in entries(rows, p)}
     manifest = {"schema": SCHEMA, "commit": commit, "files": {},
                 "encrypted": False, "server_secrets_exported": False,
                 "production_restore_authorized": False}
@@ -323,6 +345,8 @@ def main():
                 _, p, rows = verify_stage(stage, commit)
                 result = (recovery.offline_restore(stage / "capture", p, rows)
                           if args.restore_test else {"zip_verified": True})
+                verify_stage(stage, commit)
+                result["qualification_artifact_verified"] = bool(p.get("qualification_artifact"))
                 result["production_restore_authorized"] = False
         print(json.dumps(result, sort_keys=True))
         return 0
