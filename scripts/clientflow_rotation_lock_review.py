@@ -2,6 +2,7 @@
 """Short, non-mutating PostgreSQL/store lock rehearsal. No live rotation."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -19,7 +20,13 @@ from sqlmodel import Session  # noqa: E402
 from scripts.audit_clientflow_managed_retention import collect_database  # noqa: E402
 from scripts.publish_clientflow_release import _open_secure_directory  # noqa: E402
 from scripts.stage_clientflow_managed_publication import inventory  # noqa: E402
-from service1.clientflow_managed_release_registry import load_registry  # noqa: E402
+from service1.clientflow_managed_release_registry import (  # noqa: E402
+    load_registry, release_record, validate_successor_registry,
+)
+from service1.clientflow_rotation_planning import fingerprint  # noqa: E402
+from service1.clientflow_retention_planning import plan_retention  # noqa: E402
+from service1.clientflow_release_security_policy import read_release_security_policy  # noqa: E402
+from service1.clientflow_release_admin_models import ClientFlowReleaseControl  # noqa: E402
 from service1.clientflow_release_artifacts import _artifact_root  # noqa: E402
 
 AUTHORITY_TABLES = (
@@ -52,6 +59,85 @@ def lock_authority(conn, *, schema="public", tables=AUTHORITY_TABLES):
     conn.execute(text("SET LOCAL lock_timeout = '1s'"))
     relations = ", ".join(f'"{schema}"."{t}"' for t in sorted(set(tables)))
     conn.execute(text(f"LOCK TABLE {relations} IN SHARE ROW EXCLUSIVE MODE NOWAIT"))
+
+
+def validate_locked_dependencies(current, proposed, plan, database, verified_archive,
+                                 security, external_installations):
+    """Compare live locked dependencies with the reviewed future inventory.
+
+    The expected final snapshots below are a projection, not an observation of
+    local bytes. PersistentRotation separately rehashes the real active,
+    staged and parked files. External installation reconciliation must be
+    supplied explicitly; this does not prove that operator's survey.
+    """
+    validate_successor_registry(current, proposed)
+    if (fingerprint(current) != plan["current_registry_fingerprint"]
+            or fingerprint(proposed) != plan["proposed_registry_fingerprint"]
+            or set(current["retained_release_ids"]) != set(plan["before"])
+            or set(proposed["retained_release_ids"]) != set(plan["after"])
+            or database["database_snapshot_complete"] is not True
+            or database["blockers"]
+            or database["stable_release_id"] != plan["stable_release_id"]
+            or database["control_revision"] != plan["control_revision"]):
+        raise RuntimeError("Locked dependency baseline changed")
+    installed = {cid: row["release_id"] for cid, row in database["clients"].items()}
+    if (not isinstance(external_installations, dict) or installed != external_installations
+            or any(rid is None for rid in installed.values())
+            or any(row["evidence"] != "durable_installation" for row in database["clients"].values())):
+        raise RuntimeError("External installation reconciliation differs or unresolved client")
+    expected = {rid: release_record(proposed, rid)["snapshot"] for rid in plan["after"]}
+    required_archive = set(plan["before"]) | set(plan["after"]) | set(proposed.get("archived_qualification_ids", []))
+    if (not required_archive <= set(verified_archive)
+            or any(verified_archive[rid] != release_record(proposed, rid)["snapshot"]
+                   for rid in required_archive)):
+        raise RuntimeError("Independent archive evidence incomplete")
+    report = plan_retention(proposed, installed=installed, verified_render=expected,
+        verified_archive=verified_archive, required_artifacts=database["required_artifacts"],
+        security_policy=security, inventory_complete=True)
+    if report["blockers"] or set(report["proposed_render_ids"]) != set(plan["after"]):
+        raise RuntimeError("Locked client dependencies block reviewed rotation")
+    return report
+
+
+@contextmanager
+def locked_rotation_authority(engine, current, proposed, plan, *, verified_archive,
+                              external_installations):
+    """Read-only-in-effect authority context, nested inside filesystem locks.
+
+    No DML or commit; hold NOWAIT table locks until rollback. The running
+    registry must be the exact source-controlled old or new reviewed version.
+    This is not permission to call the filesystem engine from a live API.
+    """
+    with engine.connect() as conn:
+        transaction = conn.begin()
+        try:
+            lock_authority(conn)
+            registry = load_registry()
+            binding = fingerprint(registry)
+            if binding not in (plan["current_registry_fingerprint"], plan["proposed_registry_fingerprint"]):
+                raise RuntimeError("Unknown runtime registry")
+            with Session(bind=conn, autoflush=False) as session:
+                database = collect_database(session, registry, now=datetime.now(timezone.utc))
+                validate_locked_dependencies(current, proposed, plan, database,
+                    verified_archive, read_release_security_policy(), external_installations)
+
+                def observe():
+                    if not transaction.is_active or not conn.in_transaction() or conn.invalidated:
+                        raise RuntimeError("Authority lock transaction lost")
+                    if fingerprint(load_registry()) != binding:
+                        raise RuntimeError("Runtime registry changed")
+                    control = session.get(ClientFlowReleaseControl, 1, populate_existing=True)
+                    if control is None:
+                        raise RuntimeError("Missing stable release control")
+                    values = {key: getattr(control, key) for key in ("stable_release_id",
+                        "stable_bundle_sha256", "revision", "cutover_enabled", "fleet_open",
+                        "fresh_install_open")}
+                    return {"registry_fingerprint": binding, "control": values}
+
+                observe()
+                yield observe
+        finally:
+            transaction.rollback()
 
 
 def review(engine, root, registry):

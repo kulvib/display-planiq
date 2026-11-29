@@ -1,5 +1,6 @@
 """Persistent restart, mount/store exclusion and authority binding with synthetic bytes."""
 from copy import deepcopy
+from contextlib import contextmanager
 import fcntl
 import os
 import signal
@@ -31,7 +32,10 @@ def setup(tmp_path):
 
 
 def open_engine(mount, plan, state):
-    return PersistentRotation(mount, plan, authority=lambda: deepcopy(state))
+    @contextmanager
+    def scope():
+        yield lambda: deepcopy(state)
+    return PersistentRotation(mount, plan, authority_scope=scope)
 
 
 def active(mount):
@@ -167,3 +171,35 @@ def test_unrelated_pending_journal_denies_workspace_creation(tmp_path):
             pytest.fail("Unknown journal")
     assert marker.is_symlink()
     assert active(mount) == set(plan["before"])
+
+
+def test_authority_scope_is_nested_inside_both_filesystem_locks(tmp_path):
+    plan, mount, source, state = setup(tmp_path)
+    events = []
+    @contextmanager
+    def scope():
+        def verify_locks():
+            for path in (mount, mount / "store"):
+                fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    with pytest.raises(BlockingIOError):
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(fd)
+        verify_locks()
+        events.append("enter")
+        try:
+            yield lambda: deepcopy(state)
+        finally:
+            verify_locks()
+            events.append("exit")
+    with PersistentRotation(mount, plan, authority_scope=scope) as engine:
+        engine.stage_from(source)
+        engine.recover(begin=True)
+    assert events == ["enter", "exit"]
+    for path in (mount, mount / "store"):
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)

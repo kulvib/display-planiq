@@ -45,23 +45,24 @@ class PersistentRotation:
     """Open an existing mount and acquire its exclusive runtime/store fences.
 
     The caller supplies a reviewed plan (not a journal-derived plan) and an
-    authority observer. The latter must independently hold the PostgreSQL
-    authority transaction for the lifetime of this context. It returns the
-    exact currently deployed registry fingerprint and closed stable control.
+    authority context factory. Enter it after acquiring mount/store locks;
+    it must hold the PostgreSQL authority transaction until context exit.
+    Its observer returns the exact deployed registry and closed stable control.
     This is a filesystem contract, not proof that the callback is production
     authority. Startup integration is deliberately not enabled here.
 
     Unlike the temporary rehearsal this context never removes its workspace
     on exit. Each interrupted operation can be re-opened by a new process.
     """
-    def __init__(self, mount: Path, plan, *, authority, artifact_owner=None):
+    def __init__(self, mount: Path, plan, *, authority_scope, artifact_owner=None):
         require(isinstance(mount, Path) and mount.is_absolute(), "Absolute mount required")
-        require(callable(authority), "Independent authority observer required")
+        require(callable(authority_scope), "Independent authority scope required")
         self.mount = mount
         self.plan = deepcopy(plan)
         self.snapshots = deepcopy(plan["rotation_snapshots"])
         self.intent = intent_document(self.plan, self.snapshots)
-        self.authority = authority
+        self.authority_scope = authority_scope
+        self.authority = None
         self.artifact_owner = os.geteuid() if artifact_owner is None else artifact_owner
         require(type(self.artifact_owner) is int and self.artifact_owner >= 0
                 and (os.geteuid() == 0 or self.artifact_owner == os.geteuid()),
@@ -94,6 +95,8 @@ class PersistentRotation:
             fcntl.flock(mount, fcntl.LOCK_EX | fcntl.LOCK_NB)
             active = self._open("active", "store", parent=mount, owner=self.artifact_owner)
             fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.authority = self.stack.enter_context(self.authority_scope())
+            require(callable(self.authority), "Missing locked authority observer")
             self._assert_authority()
             # An unrelated or tampered pending marker must not permit even
             # private staging or creation of a different workspace.
@@ -116,6 +119,7 @@ class PersistentRotation:
         if self.stack is not None:
             self.stack.close()
         self.stack = None
+        self.authority = None
         self.fds.clear()
         self.links.clear()
 
@@ -211,16 +215,17 @@ class PersistentRotation:
         if name in names:
             final = _verify(stage, name, snap, owners=self.owners)
             if partial in names:
+                self._assert_authority(binding)
                 require(_verify(stage, partial, snap, owners=self.owners) == final,
                         "Partial alias differs")
-                os.unlink(partial, dir_fd=stage)
-                os.fsync(stage)
+                _remove_active_link(stage, partial, stage, name, snap, owners=self.owners)
             return "already_staged"
         if partial in names:
             info = os.stat(partial, dir_fd=stage, follow_symlinks=False)
             require(stat.S_ISREG(info.st_mode) and info.st_uid in self.owners
                     and not info.st_mode & 0o022 and info.st_nlink == 1,
                     "Unsafe interrupted staging copy")
+            self._assert_authority(binding)
             os.unlink(partial, dir_fd=stage)
             os.fsync(stage)
         require(isinstance(source, Path) and source.is_absolute(), "Absolute verified source required")
@@ -251,6 +256,7 @@ class PersistentRotation:
                     "Source changed while staging")
             self._assert_authority(binding)
             _link(stage, partial, stage, name, snap, owners=self.owners)
+            self._assert_authority(binding)
             _remove_active_link(stage, partial, stage, name, snap, owners=self.owners)
             return "staged"
         finally:
