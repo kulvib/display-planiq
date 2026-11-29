@@ -101,7 +101,7 @@ def validate_locked_dependencies(current, proposed, plan, database, verified_arc
 
 @contextmanager
 def locked_rotation_authority(engine, current, proposed, plan, *, verified_archive,
-                              external_installations):
+                              external_installations, verify_history=None):
     """Read-only-in-effect authority context, nested inside filesystem locks.
 
     No DML or commit; hold NOWAIT table locks until rollback. The running
@@ -120,6 +120,10 @@ def locked_rotation_authority(engine, current, proposed, plan, *, verified_archi
                 database = collect_database(session, registry, now=datetime.now(timezone.utc))
                 validate_locked_dependencies(current, proposed, plan, database,
                     verified_archive, read_release_security_policy(), external_installations)
+                if verify_history is not None:
+                    if not callable(verify_history):
+                        raise RuntimeError("Invalid history verifier")
+                    verify_history(session)
 
                 def observe():
                     if not transaction.is_active or not conn.in_transaction() or conn.invalidated:

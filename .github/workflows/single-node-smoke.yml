@@ -158,6 +158,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Reproduce the actual Render mount (not the initial host-owned CI
+          # mount). This is a disposable volume, with no production access.
+          docker run --rm --network none --entrypoint bash \
+            -v "$volume:/var/data/clientflow-release-artifacts" \
+            display-single-node:ci -ceu '
+              mount=/var/data/clientflow-release-artifacts
+              exec 9<"$mount"
+              flock --exclusive --nonblock 9
+              chown 0:1000 "$mount"
+              chmod 2775 "$mount"
+              stat -c "%u:%g:%a" "$mount"
+            '
           docker run -d --name display-single-node-ci \
             -p 127.0.0.1:18000:10000 \
             -v "$volume:/var/data/clientflow-release-artifacts" \
@@ -179,6 +191,8 @@ jobs:
             psql -X -A -t -v ON_ERROR_STOP=1 -h /run/display-postgres -d display \
             -c 'SELECT id FROM ci_persistence_marker.proof')"
           test "$marker" = '42'
+          docker logs display-single-node-ci 2>&1 | grep -Fx 'DISPLAY_ROTATION_MOUNT_NORMALIZED=PASS'
+          test "$(docker exec display-single-node-ci stat -c '%u:%g:%a' /var/data/clientflow-release-artifacts)" = 0:1000:755
           echo 'SINGLE_NODE_SMOKE_OK: schema preserved, no external PostgreSQL, persisted data survived restart'
       - name: Verify rotation peer-auth authority worker against real local PostgreSQL
         shell: bash

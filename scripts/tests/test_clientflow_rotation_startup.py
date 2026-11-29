@@ -104,3 +104,63 @@ def test_ordinary_startup_accepts_secure_host_owned_mount_but_rotation_does_not(
             startup.startup_mode(tmp_path, fd, data, plan, startup.OLD)
     finally:
         os.close(fd)
+
+
+def test_writable_unknown_mount_is_not_normalized(tmp_path):
+    data, _, _, _ = startup.reviewed_transition()
+    tmp_path.chmod(0o777)
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(RuntimeError, match="Unexpected writable mount"):
+            startup.prepare_render_mount(tmp_path, fd, data)
+        assert os.fstat(fd).st_mode & 0o777 == 0o777
+    finally:
+        os.close(fd)
+
+
+def test_secure_mount_is_unchanged(tmp_path):
+    data, _, _, _ = startup.reviewed_transition()
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        original = os.fstat(fd)
+        assert startup.prepare_render_mount(tmp_path, fd, data) is False
+        assert os.fstat(fd).st_mode == original.st_mode
+    finally:
+        os.close(fd)
+
+
+def test_production_history_uses_canonical_rollback_events_not_success_field(monkeypatch):
+    from types import SimpleNamespace
+    from service1 import clientflow_qualification_evidence as recovery
+    from service1 import clientflow_local_repair as repair
+    from service1.clientflow_release_admin_models import ClientFlowPhysicalAcceptance
+    from service1.clientflow_update_models import ClientFlowDeployment
+    data, _, _, _ = startup.reviewed_transition()
+    evidence = data["production_preflight"]
+    proof = evidence["machine_recovery"]
+    acceptance = SimpleNamespace(client_id=3, decision="accepted",
+        release_id=proof["restored_release_id"], bundle_sha256=proof["restored_bundle_sha256"])
+    failure = SimpleNamespace(client_id=3, state="recovery_failed")
+    calls = []
+    def get(model, identifier):
+        if model is ClientFlowPhysicalAcceptance and identifier == evidence["acceptance_id"]:
+            return acceptance
+        if model is ClientFlowDeployment and identifier == evidence["original_failure_id"]:
+            return failure
+        raise AssertionError("Unexpected history query")
+    session = SimpleNamespace(get=get)
+    def verify(session_arg, accepted, policy):
+        assert session_arg is session and accepted is acceptance
+        assert policy.revision == 3 and policy.target["target_release_id"] == proof["restored_release_id"]
+        calls.append("authenticated_events")
+        return deepcopy(proof)
+    monkeypatch.setattr(recovery, "require_acceptance_recovery", verify)
+    monkeypatch.setattr(repair, "require_completed", lambda s, f: calls.append("original_failure_repair"))
+    assert startup.verify_reviewed_recovery(session, data) == proof
+    assert calls == ["authenticated_events", "original_failure_repair"]
+    monkeypatch.setattr(recovery, "require_acceptance_recovery",
+        lambda *args: {**proof, "deployment_id": "different"})
+    with pytest.raises(RuntimeError, match="Authenticated recovery proof changed"):
+        startup.verify_reviewed_recovery(session, data)
