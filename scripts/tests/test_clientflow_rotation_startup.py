@@ -14,7 +14,10 @@ from service1.clientflow_rotation_journal import create_intent, intent_document
 def test_actual_review_has_closed_successor_and_separate_backup_gate(tmp_path):
     data, plan, archive, installations = startup.reviewed_transition()
     assert data["activation_enabled"] is True
-    assert startup.load_registry() == data["new_registry"]
+    deployed = startup.load_registry()
+    assert deployed["active"]["enabled"] is True
+    assert startup.fingerprint(deployed) == startup.enabled_successor_fingerprint(data)
+    assert {**deployed, "active": {**deployed["active"], "enabled": False}} == data["new_registry"]
     assert startup.require_activation_backup(data) == data["activation_backup_review"]
     with pytest.raises(RuntimeError, match="Fresh activation backup review missing"):
         startup.require_activation_backup({**data, "activation_backup_review": None})
