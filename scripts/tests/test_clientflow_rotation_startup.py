@@ -74,3 +74,13 @@ def test_peer_protocol_worker_failure_and_bounded_truncated_frame():
     finally:
         process.stdout.close()
         process.wait(timeout=5)
+
+
+def test_peer_protocol_write_times_out_when_receiver_does_not_read():
+    read_fd, write_fd = os.pipe()
+    try:
+        with os.fdopen(write_fd, "wb", buffering=0) as writer:
+            with pytest.raises(RuntimeError, match="request timeout"):
+                startup.write_message(writer, {"large": "x" * (256 * 1024)}, timeout=0.1)
+    finally:
+        os.close(read_fd)

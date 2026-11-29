@@ -160,18 +160,29 @@ def startup_mode(mount, fd, data, plan, binding, *, artifact_owner=None):
     return "rotation" if binding == new else "ordinary"
 
 
-def write_message(stream, value):
+def write_message(stream, value, timeout=TIMEOUT):
     raw = json.dumps(value, separators=(",", ":"), ensure_ascii=True).encode() + b"\n"
     require(len(raw) <= MAX_MESSAGE, "Authority message too large")
+    fd = stream.fileno()
+    blocking = os.get_blocking(fd)
+    deadline = time.monotonic() + timeout
+    os.set_blocking(fd, False)
     try:
         view = memoryview(raw)
         while view:
-            written = stream.write(view)
-            require(type(written) is int and written > 0, "Authority pipe write failed")
+            remaining = deadline - time.monotonic()
+            require(remaining > 0 and bool(select.select([], [fd], [], remaining)[1]),
+                    "Authority request timeout")
+            try:
+                written = os.write(fd, view)
+            except BlockingIOError:
+                continue
+            require(written > 0, "Authority pipe write failed")
             view = view[written:]
-        stream.flush()
     except BrokenPipeError as exc:
         raise RuntimeError("Authority worker not ready or disconnected") from exc
+    finally:
+        os.set_blocking(fd, blocking)
 
 
 def read_message(stream, timeout=TIMEOUT):
@@ -292,11 +303,24 @@ def verify_fresh_archives(data, stage):
     return result
 
 
+def require_startup_parent(fd):
+    # Render may use an init process, so do not assume the entrypoint is PID 1.
+    parent = Path("/proc") / str(os.getppid())
+    command = (parent / "cmdline").read_bytes().split(b"\0")
+    info = (parent / "fd" / "9").stat()
+    inherited = os.fstat(fd)
+    require(parent.stat().st_uid == 0
+            and b"/opt/display/backend/scripts/start_single_node.sh" in command
+            and (info.st_dev, info.st_ino) == (inherited.st_dev, inherited.st_ino),
+            "Root startup parent and mount descriptor required")
+
+
 def execute_startup(fd):
-    require(ROOT == Path("/opt/display") and os.geteuid() == 0 and os.getppid() == 1
+    require(ROOT == Path("/opt/display") and os.geteuid() == 0
             and os.environ.get("DATABASE_URL") == DB_URL
             and os.environ.get("CLIENTFLOW_QUALIFICATION_ENABLED", "0") == "0",
             "Single-node startup context required")
+    require_startup_parent(fd)
     data, plan, expected, _ = reviewed_transition()
     binding = fingerprint(load_registry())
     owner = pwd.getpwnam("display_app").pw_uid
