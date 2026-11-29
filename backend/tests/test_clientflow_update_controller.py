@@ -760,3 +760,31 @@ def test_display_only_rollback_wait_is_durable_and_bounded(monkeypatch, expire):
             assert "recovery_failed" not in actions
             assert local_state["activation_intent"] is None
         assert "succeeded" not in actions
+
+
+@pytest.mark.parametrize("valid", [False, True])
+def test_waiting_staged_cancellation_requires_exact_authenticated_terminal_proof(valid):
+    from clientflow_release import install_coordinator
+    with tempfile.TemporaryDirectory() as raw_tmp:
+        controller, transport, snapshot, actions, local_state = _controller_fixture(Path(raw_tmp))
+        controller._kiosk_session_ready = lambda: False
+        assert controller.run_once()["status"] == "waiting_for_kiosk_session"
+        root = controller._installation_lock_root()
+        assert install_coordinator.snapshot(root=root)["operation_id"] == snapshot.deployment_id
+        transport.deployment.update(state="cancelled",completed_at="2026-11-29T11:05:00Z")
+        # No terminal endpoint is not proof of cancellation.
+        assert controller.run_once()["status"] == "staged_backend_inactive"
+        assert controller.controller_state.phase == "staged"
+        assert install_coordinator.snapshot(root=root) is not None
+        transport.get_pre_activation_terminal = lambda token, ident: (
+            dict(transport.deployment) if valid else {**transport.deployment, "state":"recovery_failed"})
+        if valid:
+            assert controller.run_once()["status"] == "idle"
+            assert controller.controller_state.phase == "idle"
+            assert install_coordinator.snapshot(root=root) is None
+        else:
+            with pytest.raises(UpdateControllerError,match="terminal proof mismatch"):
+                controller.run_once()
+            assert install_coordinator.snapshot(root=root) is not None
+        assert "local_activate" not in actions
+        assert local_state.get("activation_intent") is None

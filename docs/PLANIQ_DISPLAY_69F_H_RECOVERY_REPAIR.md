@@ -114,3 +114,21 @@ Open: verify the newly added tests and actual PostgreSQL/runtime integration,
 verify the helper physically before claiming restored RDP, review cancellation
 of a staged order while waiting for the kiosk, and review the next release
 build policy. No changes to production, approval, retention or fleet authority.
+
+
+## H3 follow-up verification
+
+The first H3 CI run reached the end of the repair HTTP chain; native admission
+was denied because the test's imported catalog reader still used the historical
+1248 fixture. Bind both order and RDP modules to the same exact closed 1251
+catalog, not a bypass of admission. Run the same real DPoP/admin/admission
+test in SQLite and an isolated random schema on the existing local CI
+PostgreSQL service. No test may connect to an external/production database.
+
+A staged/observed controller whose active order disappears must obtain a
+separate DPoP-authenticated terminal pre-activation proof. The endpoint
+requires exactly one matching cancellation/failure event and no activation,
+rollback or success evidence. Only a matching untouched local state and
+coordinator binding may be closed. An absent endpoint or ambiguous result
+does not release the reservation. Tests cover no proof, wrong proof and
+exact closure. The controller's verified release state remains immutable.

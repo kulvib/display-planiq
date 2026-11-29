@@ -147,9 +147,31 @@ class _ASGITestClient:
 
 
 @pytest.fixture()
-def environment(monkeypatch):
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    SQLModel.metadata.create_all(engine, tables=[
+def environment(monkeypatch, request):
+    from service1.clientflow_update_models import ClientFlowUpdateReplay
+    from service1.remote_desktop_v2_models import RemoteDesktopClient, RemoteDesktopCredential
+    postgres = getattr(request, "param", "sqlite") == "postgresql"
+    if postgres:
+        # Same exact disposable-local-PostgreSQL restriction as the fleet gate.
+        from tests.test_clientflow_fleet_capacity_ci import _local_ci_database_url
+        from sqlalchemy import text
+        from uuid import uuid4
+        url = _local_ci_database_url()
+        schema = "repair_ci_" + uuid4().hex[:18]
+        admin_engine = create_engine(url)
+        with admin_engine.begin() as conn:
+            conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+        base_engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+        engine = base_engine.execution_options(schema_translate_map={None:schema})
+        def cleanup():
+            base_engine.dispose()
+            with admin_engine.begin() as conn:
+                conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+            admin_engine.dispose()
+        request.addfinalizer(cleanup)
+    else:
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    tables = [
         User.__table__, Client.__table__, Organization.__table__, AuditLog.__table__,
         ClientFlowReleaseControl.__table__, ClientFlowRolloutWave.__table__, ClientFlowRolloutTarget.__table__,
         ClientFlowPhysicalAcceptance.__table__,
@@ -159,7 +181,19 @@ def environment(monkeypatch):
         ClientDomainCredential.__table__, ClientDomainStatus.__table__, ClientCommand.__table__,
         EnrollmentToken.__table__, ClientEnrollmentReceipt.__table__,
         ClientFlowUpdateProvisioningToken.__table__, ClientFlowRollbackPermit.__table__,
-    ])
+        ClientFlowUpdateReplay.__table__, RemoteDesktopClient.__table__, RemoteDesktopCredential.__table__,
+    ]
+    if postgres:
+        required = {table.key:table for table in tables}
+        pending = list(tables)
+        while pending:
+            for foreign_key in pending.pop().foreign_keys:
+                table = foreign_key.column.table
+                if table.key not in required:
+                    required[table.key] = table
+                    pending.append(table)
+        tables = list(required.values())
+    SQLModel.metadata.create_all(engine, tables=tables)
     with Session(engine) as session:
         admin = User(id=1, username="admin-test", email="admin@example.com", hashed_password="stored", role="superadmin", is_active=True)
         client = Client(id=3, name="Viborg1", status="approved", ubuntu_version="26.04")
@@ -1188,7 +1222,9 @@ def test_managed_forward_order_is_atomic_across_organizations(environment, monke
             AuditLog.action == "clientflow_managed_closed_standard_promoted")).all()) == 1
 
 
-@pytest.mark.parametrize("local_repair", [False, True])
+@pytest.mark.parametrize("environment,local_repair",
+                         [("sqlite",False),("sqlite",True),("postgresql",True)],
+                         indirect=["environment"])
 def test_forward_qualification_order_arm_rollback_and_acceptance(environment, monkeypatch, local_repair):
     """Real DB/order/events/acceptance; only binary artifact inspection is mocked."""
     from datetime import timedelta, timezone
@@ -1305,17 +1341,16 @@ def test_forward_qualification_order_arm_rollback_and_acceptance(environment, mo
     report_updater_event(session,deployment_id=row.id,credential_id=credential,event_id=str(uuid4()),
                          event_type="health_check_started",payload={"release_id":incoming})
     if local_repair:
-        from service1.clientflow_update_models import ClientFlowUpdateReplay
         from service1.remote_desktop_v2_models import RemoteDesktopClient, RemoteDesktopCredential
         from service1.routers import clientflow_update as update_route
         from service1.clientflow_update_auth import issue_update_access_token, normalize_scopes
         from service1 import clientflow_local_repair as repair, native_rdp_admission as admission
         from service1.clientflow_deployments import unacknowledged_recovery_failure
-        # Real SQLite events, actual DPoP proof consumption, actual admin
-        # endpoint, and the same release admission function as Remote Desktop.
-        for table in (ClientFlowUpdateReplay.__table__, RemoteDesktopClient.__table__,
-                      RemoteDesktopCredential.__table__):
-            table.create(session.get_bind(), checkfirst=True)
+        # Same closed catalog in both the order and native RDP modules.
+        # The fixture otherwise intentionally uses a historic 1248 catalog.
+        monkeypatch.setattr(admission, "load_catalog", closed_standard_catalog)
+        # Real SQLite / isolated PostgreSQL events, actual DPoP consumption,
+        # actual admin endpoint, and production native RDP admission.
         session.add(RemoteDesktopClient(id=3, status="approved", created_at=now))
         session.add(RemoteDesktopCredential(id=str(uuid4()), client_id=3,
                     secret_hash="fixture", created_at=now))
@@ -1328,13 +1363,15 @@ def test_forward_qualification_order_arm_rollback_and_acceptance(environment, mo
         assert admission.release_eligibility(session,client_id=3) == "installation_in_progress_or_failed"
         http.app.include_router(update_route.router,prefix="/api")
         token, _ = issue_update_access_token(credential=session.get(ClientFlowUpdateCredential,credential),
-            client=session.get(Client,3),scopes=normalize_scopes("deployment:report"),dpop_thumbprint=thumbprint)
+            client=session.get(Client,3),scopes=normalize_scopes("deployment:read deployment:report"),dpop_thumbprint=thumbprint)
         endpoint = "/api/clientflow-update/deployments/"+ident+"/local-repair"
         admin_path = "/api/clientflow/standard-deployments/local-repair/"+ident
         def headers(method,path):
             return {"Authorization":"DPoP "+token,
                     "DPoP":_dpop(private,jwk,method=method,htu="http://testserver"+path,access_token=token)}
         assert http.get(endpoint).status_code == 401
+        terminal_path = "/api/clientflow-update/deployments/"+ident+"/pre-activation-terminal"
+        assert http.get(terminal_path,headers=headers("GET",terminal_path)).status_code == 409
         preview = http.get(endpoint,headers=headers("GET",endpoint))
         assert preview.status_code == 200, preview.text
         assert preview.json()["stage"] == "awaiting_client"

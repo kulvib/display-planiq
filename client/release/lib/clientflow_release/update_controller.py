@@ -22,7 +22,7 @@ import uuid
 
 from .constants import INSTALL_MODE_UPDATE
 from .filesystem import atomic_write_json, ensure_real_directory, fsync_directory, load_secure_json
-from .transaction import Layout, TransactionError, activate_release, recover_failed_update, stage_bundle, status, _health_check, _assert_no_temporary_media_override, prepare_post_boot_recovery, _definition_kiosk_user
+from .transaction import Layout, TransactionError, activate_release, recover_failed_update, stage_bundle, status, _health_check, _assert_no_temporary_media_override, prepare_post_boot_recovery, _definition_kiosk_user, TransactionLock, load_state, _read_active_release_id
 from .updater_config import UpdaterConfig
 from .updater_state import DeploymentSnapshot
 from .updater_transport import UpdaterTransport, UpdaterTransportError
@@ -195,6 +195,14 @@ class UpdateControllerTransport(UpdaterTransport):
     existing DPoP-authenticated staged -> activating endpoint before any local
     activation mutation is attempted.
     """
+
+    def get_pre_activation_terminal(self, access_token: str, deployment_id: str) -> dict[str, Any]:
+        response = self._json_request(method="GET",
+            path=f"/api/clientflow-update/deployments/{deployment_id}/pre-activation-terminal",
+            access_token=access_token)
+        if not isinstance(response, dict):
+            raise UpdaterTransportError("Terminal pre-activation proof missing")
+        return response
 
     def start_activation(
         self,
@@ -1439,8 +1447,64 @@ class UpdateController:
         access_token = self.transport.issue_access_token()
         return access_token, self.transport.get_active_deployment(access_token)
 
+    def _reconcile_pre_activation_terminal(self, access_token, active):
+        """Close a staged/observed reservation only after exact terminal proof."""
+        if self.controller_state.phase not in {"observed", "staged"}:
+            return None
+        prior = self.controller_state._state.get("deployment")
+        if not isinstance(prior, dict):
+            raise UpdateControllerError("Prior deployment binding missing")
+        snapshot = DeploymentSnapshot.from_state(prior)
+        if active is not None and active.get("id") == snapshot.deployment_id:
+            return None
+        root = self._installation_lock_root()
+        binding = install_coordinator.snapshot(root=root)
+        if binding is None:
+            # No install reservation was ever claimed, or the exact terminal
+            # close already released it before a process interruption.
+            if active is not None:
+                local = self.status_func(self.layout)
+                if (local.get("activation_intent") is not None
+                        or local.get("active_release_id") == snapshot.target_release_id):
+                    raise UpdateControllerError("Unresolved activation without coordinator")
+                self.controller_state.clear()
+            return None
+        if binding != {"schema_version": 1, "owner": "update_clientflow",
+                       "operation_id": snapshot.deployment_id}:
+            raise UpdateControllerError("Prior deployment coordinator differs")
+        read_terminal = getattr(self.transport, "get_pre_activation_terminal", None)
+        if not callable(read_terminal):
+            # Old transport or test double: no inferred cancellation, no unlock.
+            return {"status": "staged_backend_inactive", "deployment_id": snapshot.deployment_id,
+                    "release_id": snapshot.target_release_id}
+        terminal = read_terminal(access_token, snapshot.deployment_id)
+        self._bind_deployment(terminal, expected_snapshot=snapshot,
+                              expected_deployment_id=snapshot.deployment_id)
+        if self._deployment_state(terminal) not in {"failed", "cancelled"} or not terminal.get("completed_at"):
+            raise UpdateControllerError("Pre-activation terminal proof mismatch")
+        with TransactionLock(self.layout):
+            # status() normally acquires the same transaction lock. Use its
+            # canonical underlying readers under this lock instead.
+            if self.status_func is status:
+                local = dict(load_state(self.layout))
+                local["active_symlink_release_id"] = _read_active_release_id(self.layout)
+            else:
+                local = self.status_func(self.layout)
+            if (not local.get("active_release_id")
+                    or local.get("active_release_id") != local.get("active_symlink_release_id")
+                    or local.get("active_release_id") == snapshot.target_release_id
+                    or local.get("activation_intent") is not None):
+                raise UpdateControllerError("Local state is not safe for pre-activation closure")
+            install_coordinator.release(owner="update_clientflow", operation_id=snapshot.deployment_id,
+                                        root=root)
+        self.controller_state.clear()
+        return None
+
     def _run_locked(self) -> dict[str, Any]:
         access_token, deployment = self._access_token_and_active_deployment()
+        pending = self._reconcile_pre_activation_terminal(access_token, deployment)
+        if pending is not None:
+            return pending
         if deployment is None:
             boundary = self.controller_state._state.get("reboot_boundary")
             if boundary is not None and (not isinstance(boundary, dict) or not boundary.get("observed_boot_id")):
