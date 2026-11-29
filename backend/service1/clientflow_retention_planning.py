@@ -49,9 +49,10 @@ def plan_retention(document, *, installed, verified_render, verified_archive,
             "Ukendt aktiv artifact-afhængighed")
     required = set(required_artifacts)
     revoked = set(security_policy["revoked_release_ids"])
+    archived = set(document.get("archived_qualification_ids", []))
 
     def safe(rid):
-        return (rid in rows and rid not in revoked
+        return (rid in rows and rid not in revoked and rid not in archived
                 and rows[rid]["snapshot"]["target_release_sequence"] >=
                 security_policy["minimum_safe_release_sequence"])
 
@@ -99,7 +100,9 @@ def plan_retention(document, *, installed, verified_render, verified_archive,
 
     # Archive base is the same three, plus exact protected packages and
     # intermediates genuinely needed by a known installed source.
-    keep_archive = keep_render | required
+    # Archive-only qualification evidence is permanently protected from
+    # archive removal reviews, but never a fourth ordinary Render package.
+    keep_archive = keep_render | required | archived
     available = render | archive
     routes = {}
     for cid, source in sorted(installed.items()):
