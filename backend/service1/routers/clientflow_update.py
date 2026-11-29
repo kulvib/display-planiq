@@ -673,3 +673,62 @@ def arm_qualification(deployment_id: str, body: QualificationArmRequest, request
     except (ValueError, RuntimeError, OSError) as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail="Kvalificering kunne ikke armeres") from exc
+
+
+class LocalRepairReportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    journal_sha256: str = PydanticField(pattern=r"^[a-f0-9]{64}$")
+    highest_release_sequence: int = PydanticField(strict=True, gt=0)
+    proof_sha256: str = PydanticField(pattern=r"^[a-f0-9]{64}$")
+
+
+class LocalRepairFinalizeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    proof_sha256: str = PydanticField(pattern=r"^[a-f0-9]{64}$")
+
+
+@router.get("/clientflow-update/deployments/{deployment_id}/local-repair")
+def preview_local_repair(deployment_id: str, request: Request,
+                         session: Session = Depends(get_session)):
+    from ..clientflow_local_repair import live
+    principal = _principal(session, request, scope="deployment:report")
+    deployment = _deployment_for_principal(session, deployment_id=deployment_id,
+                                          client_id=int(principal.client.id))
+    try:
+        _, _, result = live(session, deployment, credential_id=principal.credential.id)
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Lokal reparation kunne ikke verificeres") from exc
+
+
+@router.post("/clientflow-update/deployments/{deployment_id}/local-repair")
+def report_local_repair(deployment_id: str, body: LocalRepairReportRequest, request: Request,
+                        session: Session = Depends(get_session)):
+    from ..clientflow_local_repair import report
+    principal = _principal(session, request, scope="deployment:report")
+    deployment = _deployment_for_principal(session, deployment_id=deployment_id,
+                                          client_id=int(principal.client.id))
+    try:
+        result = report(session, deployment, principal.credential.id, **body.model_dump())
+        session.commit()
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Lokal reparationsrapport afvist") from exc
+
+
+@router.post("/clientflow-update/deployments/{deployment_id}/local-repair-finalize")
+def finalize_local_repair(deployment_id: str, body: LocalRepairFinalizeRequest, request: Request,
+                          session: Session = Depends(get_session)):
+    from ..clientflow_local_repair import finalize
+    principal = _principal(session, request, scope="deployment:report")
+    deployment = _deployment_for_principal(session, deployment_id=deployment_id,
+                                          client_id=int(principal.client.id))
+    try:
+        result = finalize(session, deployment, principal.credential.id, body.proof_sha256)
+        session.commit()
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Lokal reparationsafslutning afvist") from exc

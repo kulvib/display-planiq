@@ -59,7 +59,15 @@ def unacknowledged_recovery_failure(session: Session, *, client_id: int) -> Clie
         )
         .order_by(ClientFlowDeployment.requested_at.asc(), ClientFlowDeployment.id.asc())
     ).all()
+    from . import clientflow_managed_rollout as managed
+    from .clientflow_local_repair import require_completed
     for failure in failures:
+        if managed.is_managed(failure):
+            try:
+                require_completed(session, failure)
+            except (ValueError, RuntimeError, OSError):
+                return failure
+            continue
         ack = session.exec(
             select(ClientFlowDeploymentEvent.id).where(
                 ClientFlowDeploymentEvent.deployment_id == failure.id,
@@ -83,6 +91,9 @@ def acknowledge_recovery(
     deployment = deployment_for_update(session, deployment_id)
     if deployment.state != "recovery_failed":
         raise ClientFlowDeploymentConflict("Kun recovery_failed kan kvitteres")
+    from .clientflow_managed_rollout import is_managed
+    if is_managed(deployment):
+        raise ClientFlowDeploymentConflict("Managed recovery kræver særskilt autentificeret reparationsbevis")
     if active_deployment(session, client_id=deployment.client_id, for_update=True) is not None:
         raise ClientFlowDeploymentConflict("En anden ClientFlow-deployment skal afsluttes først")
     if restored_version == deployment.target_version:

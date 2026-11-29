@@ -69,6 +69,16 @@ Normalize inherited setgid only on a newly created empty private stage under
 the store lock (never on existing directories). Record bounded canonical
 failed unit names in future transaction health failures. Regression coverage
 for both. Neither change alters the existing signed 1252 or 1253 bundle.
-This is not yet a complete recovery repair implementation and must not be
-merged/deployed as the fix. Backend/host proof, coordinator finalization,
-GUI recovery behavior and frontend work remain open.
+The next draft commit adds a separate three-stage machine report, operator
+step-up acknowledgement, and machine finalization. Historical gates require
+all three before accepting a managed failed row as restored installation
+evidence. The root helper re-proves committed journal, exact immutable source,
+target, high-water and service health; it releases only the exact coordinator
+binding after acknowledgement and supports retry after a lost response.
+The administration UI exposes the separate repair step on recent failures.
+
+This remains draft: validate actual DPoP/HTTP/PostgreSQL transactions,
+cross-plane races, UI review, the full CI matrix, and session-aware forward
+activation/recovery. The source and target TARs remain immutable. Neither
+manual repair nor this draft is a successful automatic recovery qualification.
+Do not merge or deploy until these open items are resolved.

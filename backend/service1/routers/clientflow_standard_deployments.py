@@ -796,3 +796,55 @@ def preview_qualification_order(client_id: int, request: Request, response: Resp
     except (ValueError, RuntimeError, OSError):
         return {"available": False, "ordinary_rollout_authorized": False,
                 "reason": "Kvalificering, klientstatus eller privat releasepakke er ikke verificeret"}
+
+
+class LocalRepairAcknowledgement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    proof_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    confirmed: bool = Field(strict=True)
+    reason: str = Field(min_length=12, max_length=500)
+    password: str = Field(min_length=1, max_length=256)
+
+
+@router.get("/local-repair/{deployment_id}/preview")
+def review_local_repair(deployment_id: str, request: Request, response: Response,
+                        session: Session = Depends(get_session), user=Depends(get_current_superadmin_user)):
+    from ..clientflow_local_repair import live
+    _require_actor(request, user)
+    _no_store(response)
+    deployment = session.get(ClientFlowDeployment, deployment_id)
+    if deployment is None:
+        raise HTTPException(status_code=404, detail="Deployment mangler")
+    try:
+        _, _, result = live(session, deployment)
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=409, detail="Lokal reparation kunne ikke verificeres") from exc
+
+
+@router.post("/local-repair/{deployment_id}/acknowledge")
+def acknowledge_local_repair(deployment_id: str, body: LocalRepairAcknowledgement,
+                              request: Request, response: Response,
+                              session: Session = Depends(get_session), user=Depends(get_current_superadmin_user)):
+    from ..clientflow_local_repair import acknowledge
+    _require_actor(request, user)
+    _no_store(response)
+    if body.confirmed is not True:
+        raise HTTPException(status_code=409, detail="Fysisk kontrol skal bekræftes")
+    deployment = session.get(ClientFlowDeployment, deployment_id)
+    if deployment is None:
+        raise HTTPException(status_code=404, detail="Deployment mangler")
+    _reauth(request, session, user, body.password)
+    try:
+        result = acknowledge(session, deployment, user, body.proof_sha256, body.reason)
+        add_audit_log(session, action="clientflow_managed_local_repair_acknowledged", request=request,
+            actor=user, entity_type="clientflow_deployment", entity_id=deployment.client_id,
+            entity_label=deployment.target_release_id, severity="critical", is_critical=True,
+            details={"deployment_id": deployment.id, "proof_sha256": body.proof_sha256,
+                     "restored_version": result["source"]["target_version"],
+                     "reason": body.reason.strip(), "automatic_recovery_passed": False})
+        session.commit()
+        return result
+    except (ValueError, RuntimeError, IntegrityError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Lokal reparationskvittering afvist") from exc
