@@ -133,6 +133,7 @@ class FakeTransport:
         self.actions = actions
         self.fail_activation_start = fail_activation_start
         self.lose_activation_start_response = lose_activation_start_response
+        self.rollback_payload = None
 
     def issue_access_token(self) -> str:
         return "token"
@@ -160,9 +161,17 @@ class FakeTransport:
         if key not in transitions:
             raise AssertionError(f"Unexpected transition: {key}")
         self.deployment["state"] = transitions[key]
+        if event_type == "rolled_back":
+            self.rollback_payload = dict(event["payload"])
         if self.deployment["state"] in {"succeeded", "rolled_back", "recovery_failed"}:
             self.deployment["completed_at"] = "2026-08-21T08:05:00Z"
         return {"deployment": dict(self.deployment), "replayed": False}
+
+    def get_rollback_terminal(self, _access_token, deployment_id):
+        assert deployment_id == self.deployment["id"]
+        assert self.rollback_payload is not None
+        return {"deployment": dict(self.deployment),
+                "restored_release_id": self.rollback_payload["restored_release_id"]}
 
     def start_activation(self, _access_token: str, *, deployment_id: str, event_id: str, occurred_at: str):
         assert deployment_id == self.deployment["id"]
@@ -264,6 +273,7 @@ def _controller_fixture(
         stage_func=stage_func,
         activate_func=activate_func,
         status_func=lambda _layout: dict(local_state),
+        save_state_func=lambda _layout, state: local_state.update(state),
     )
     return controller, transport, snapshot, actions, local_state
 
@@ -335,6 +345,9 @@ def test_controller_automatic_local_rollback_is_reported_to_backend():
         result = controller.run_once()
         assert result["status"] == "rolled_back"
         assert result["release_id"] == snapshot.target_release_id
+        assert local_state["staged_release_id"] is None
+        assert local_state["highest_release_sequence"] == snapshot.target_release_sequence
+        assert snapshot.target_release_id in local_state["installed"]
         assert actions == [
             "local_stage",
             "staged",
@@ -782,9 +795,73 @@ def test_waiting_staged_cancellation_requires_exact_authenticated_terminal_proof
             assert controller.run_once()["status"] == "idle"
             assert controller.controller_state.phase == "idle"
             assert install_coordinator.snapshot(root=root) is None
+            assert local_state["staged_release_id"] is None
+            assert local_state["highest_release_sequence"] == snapshot.target_release_sequence
+            assert snapshot.target_release_id in local_state["installed"]
         else:
             with pytest.raises(UpdateControllerError,match="terminal proof mismatch"):
                 controller.run_once()
             assert install_coordinator.snapshot(root=root) is not None
         assert "local_activate" not in actions
         assert local_state.get("activation_intent") is None
+
+
+@pytest.mark.parametrize("bad_proof", [False, True])
+def test_lost_terminal_rollback_response_closes_only_exact_proven_staging(bad_proof):
+    from clientflow_release import install_coordinator
+    with tempfile.TemporaryDirectory() as raw_tmp:
+        controller, transport, snapshot, actions, local = _controller_fixture(Path(raw_tmp))
+        def rollback_activate(release_id, **_kwargs):
+            local["history"].append({"event": "automatic_rollback_completed",
+                "failed_release_id": release_id, "restored_release_id": local["active_release_id"]})
+            raise TransactionError("rolled back")
+        controller.activate_func = rollback_activate
+        report = transport.report_event
+        def lose_response(token, event):
+            response = report(token, event)
+            if event["event_type"] == "rolled_back":
+                raise UpdaterTransportError("terminal response lost")
+            return response
+        transport.report_event = lose_response
+        with pytest.raises(UpdaterTransportError, match="terminal response lost"):
+            controller.run_once()
+        root = controller._installation_lock_root()
+        assert local["staged_release_id"] == snapshot.target_release_id
+        assert install_coordinator.snapshot(root=root)["operation_id"] == snapshot.deployment_id
+        before = dict(local)
+        if bad_proof:
+            original = transport.get_rollback_terminal
+            transport.get_rollback_terminal = lambda token, ident: {
+                **original(token, ident), "restored_release_id": "wrong"}
+            with pytest.raises(UpdateControllerError, match="Terminal rollback proof mismatch"):
+                controller.run_once()
+            assert local == before
+            assert install_coordinator.snapshot(root=root) is not None
+        else:
+            assert controller.run_once()["status"] == "idle"
+            assert local == dict(before, staged_release_id=None)
+            assert install_coordinator.snapshot(root=root) is None
+            assert controller.controller_state.phase == "idle"
+
+
+def test_failed_staging_commit_never_releases_coordinator():
+    from clientflow_release import install_coordinator
+    with tempfile.TemporaryDirectory() as raw_tmp:
+        controller, transport, snapshot, _actions, local = _controller_fixture(Path(raw_tmp))
+        controller._kiosk_session_ready = lambda: False
+        assert controller.run_once()["status"] == "waiting_for_kiosk_session"
+        transport.deployment.update(state="cancelled", completed_at="2026-11-29T11:05:00Z")
+        transport.get_pre_activation_terminal = lambda _token, _ident: dict(transport.deployment)
+        persist = controller.save_state_func
+        def fail(_layout, _state):
+            raise OSError("injected staging commit failure")
+        controller.save_state_func = fail
+        root = controller._installation_lock_root()
+        with pytest.raises(OSError, match="injected staging commit failure"):
+            controller.run_once()
+        assert local["staged_release_id"] == snapshot.target_release_id
+        assert install_coordinator.snapshot(root=root) is not None
+        controller.save_state_func = persist
+        assert controller.run_once()["status"] == "idle"
+        assert local["staged_release_id"] is None
+        assert install_coordinator.snapshot(root=root) is None

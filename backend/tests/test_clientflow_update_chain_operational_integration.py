@@ -328,6 +328,9 @@ def _controller(
         stage_func=stage_func,
         activate_func=activate_func,
         status_func=lambda _layout: dict(local_state),
+        # All transaction reads/writes share the same simulated journal.
+        # Production still uses canonical atomic save_state under its lock.
+        save_state_func=lambda _layout, state: local_state.update(state),
     ), local_state
 
 
@@ -462,7 +465,18 @@ def test_operational_update_chain_real_backend_state_machine_records_automatic_r
         assert result["status"] == "rolled_back"
         assert result["release_id"] == TARGET_RELEASE_ID
         assert local_state["active_release_id"] == PREVIOUS_RELEASE_ID
-        assert local_state["staged_release_id"] == TARGET_RELEASE_ID
+        assert local_state["active_symlink_release_id"] == PREVIOUS_RELEASE_ID
+        assert local_state["staged_release_id"] is None
+        assert local_state["highest_release_sequence"] == 1300
+        assert TARGET_RELEASE_ID in local_state["installed"]
+        assert (controller.layout.releases / TARGET_RELEASE_ID / "release-manifest.json").is_file()
+        assert local_state["history"][-1] == {
+            "event": "automatic_rollback_completed",
+            "failed_release_id": TARGET_RELEASE_ID,
+            "restored_release_id": PREVIOUS_RELEASE_ID,
+        }
+        from clientflow_release import install_coordinator
+        assert install_coordinator.snapshot(root=controller._installation_lock_root()) is None
 
         with Session(engine) as session:
             deployment = session.exec(select(ClientFlowDeployment).where(ClientFlowDeployment.client_id == CLIENT_ID)).one()

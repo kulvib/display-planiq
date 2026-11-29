@@ -82,3 +82,59 @@ def test_staging_closure_rejects_changed_receipt_and_history():
     after["history"] = []
     with pytest.raises(RuntimeError):
         repair.staging_plan(after, tid, "deployment", 3, "proof", receipt)
+
+
+def qualification_fixture():
+    state, source, target = fixture()
+    sid, tid = source["target_release_id"], target["target_release_id"]
+    document = {"deployment_id": "new-qualification", "source_release_id": sid,
+                "target_release_id": tid, "source_bundle_sha256": "a"*64, "target_bundle_sha256": "b"*64}
+    state.update(active_release_id=sid, previous_release_id=None, activation_intent=None,
+                 staged_release_id=None, highest_release_sequence=1253,
+                 installed={sid: {"bundle_sha256": "a"*64}, tid: {"bundle_sha256": "b"*64}})
+    anchor = repair.qualification_anchor(state, document)
+    state["staged_release_id"] = tid
+    state["history"].extend([
+        {"event": "stage_idempotent", "release_id": tid, "bundle_sha256": "b"*64,
+         "release_approval_reference": "approved"},
+        {"event": "activation_intent_committed", "release_id": tid, "previous_release_id": sid,
+         "release_approval_reference": "approved"},
+        {"event": "rollback_health_verified", "failed_release_id": tid, "restored_release_id": sid},
+        {"event": "automatic_rollback_completed", "failed_release_id": tid, "restored_release_id": sid},
+    ])
+    return state, document, anchor
+
+
+def test_new_qualification_history_keeps_original_failed_repair_and_can_close():
+    state, document, anchor = qualification_fixture()
+    before = deepcopy(state)
+    journal = repair.qualification_history(state, document, anchor, "approved")
+    assert journal == repair.digest(state["history"][anchor["history_count"]:])
+    after, receipt = repair.staging_plan(state, document["target_release_id"],
+        document["deployment_id"], 3, journal, None)
+    assert state == before
+    assert after == dict(before, staged_release_id=None)
+    assert repair.qualification_history(after, document, anchor, "approved") == journal
+    assert repair.staging_plan(after, document["target_release_id"],
+        document["deployment_id"], 3, journal, receipt) == (after, receipt)
+
+
+@pytest.mark.parametrize("mutation", ["old-only", "old-history", "wrong-stage", "failed", "resumed", "high-water", "record"])
+def test_qualification_rejects_replayed_or_incomplete_automatic_rollback(mutation):
+    state, document, anchor = qualification_fixture()
+    if mutation == "old-only":
+        state["history"] = state["history"][:anchor["history_count"]]
+    elif mutation == "old-history":
+        state["history"][1]["event"] = "changed"
+    elif mutation == "wrong-stage":
+        state["history"][-4]["bundle_sha256"] = "c"*64
+    elif mutation == "failed":
+        state["history"].insert(-1, {"event": "automatic_rollback_failed"})
+    elif mutation == "resumed":
+        state["history"][-1]["resumed_after_recovery_failure"] = True
+    elif mutation == "high-water":
+        state["highest_release_sequence"] = 1252
+    else:
+        state["installed"][document["target_release_id"]]["bundle_sha256"] = "c"*64
+    with pytest.raises(RuntimeError):
+        repair.qualification_history(state, document, anchor, "approved")

@@ -22,7 +22,7 @@ import uuid
 
 from .constants import INSTALL_MODE_UPDATE
 from .filesystem import atomic_write_json, ensure_real_directory, fsync_directory, load_secure_json
-from .transaction import Layout, TransactionError, activate_release, recover_failed_update, stage_bundle, status, _health_check, _assert_no_temporary_media_override, prepare_post_boot_recovery, _definition_kiosk_user, TransactionLock, load_state, _read_active_release_id
+from .transaction import Layout, TransactionError, activate_release, recover_failed_update, stage_bundle, status, _health_check, _assert_no_temporary_media_override, prepare_post_boot_recovery, _definition_kiosk_user, TransactionLock, load_state, save_state, _read_active_release_id
 from .updater_config import UpdaterConfig
 from .updater_state import DeploymentSnapshot
 from .updater_transport import UpdaterTransport, UpdaterTransportError
@@ -202,6 +202,14 @@ class UpdateControllerTransport(UpdaterTransport):
             access_token=access_token)
         if not isinstance(response, dict):
             raise UpdaterTransportError("Terminal pre-activation proof missing")
+        return response
+
+    def get_rollback_terminal(self, access_token: str, deployment_id: str) -> dict[str, Any]:
+        response = self._json_request(method="GET",
+            path=f"/api/clientflow-update/deployments/{deployment_id}/rollback-terminal",
+            access_token=access_token)
+        if not isinstance(response, dict):
+            raise UpdaterTransportError("Terminal rollback proof missing")
         return response
 
     def start_activation(
@@ -653,6 +661,7 @@ class UpdateController:
         activate_func: Callable[..., dict[str, Any]] = activate_release,
         status_func: Callable[..., dict[str, Any]] = status,
         recovery_func: Callable[..., dict[str, Any]] = recover_failed_update,
+        save_state_func: Callable[..., None] = save_state,
     ) -> None:
         self.config = config
         self.transport = transport or UpdateControllerTransport(config)
@@ -664,6 +673,7 @@ class UpdateController:
         self.activate_func = activate_func
         self.status_func = status_func
         self.recovery_func = recovery_func
+        self.save_state_func = save_state_func
 
     @staticmethod
     def _deployment_state(deployment: dict[str, Any]) -> str:
@@ -980,8 +990,11 @@ class UpdateController:
                 },
             )
             self._bind_deployment(deployment, expected_snapshot=snapshot)
+            if self._deployment_state(deployment) != "rolled_back" or not deployment.get("completed_at"):
+                raise UpdateControllerError("Terminal rollback response mismatch")
+            self._close_terminal_staging(snapshot, restored=outcome.previous_release_id, rollback=True)
             return {
-                "status": self._deployment_state(deployment),
+                "status": "rolled_back",
                 "deployment_id": snapshot.deployment_id,
                 "release_id": snapshot.target_release_id,
                 "restored_release_id": outcome.previous_release_id,
@@ -1401,7 +1414,7 @@ class UpdateController:
             # releasing the shared lock. On the next idle poll, a previous
             # durable local outcome must STILL agree with release history.
             # Never infer success merely because the backend has no target.
-            if result.get("status") == "idle" and previous_phase in {"activation_succeeded", "rolled_back"}:
+            if result.get("status") == "idle" and previous_phase == "activation_succeeded":
                 prior = previous_state.get("deployment")
                 if isinstance(prior, dict):
                     snapshot = DeploymentSnapshot.from_state(prior)
@@ -1410,22 +1423,19 @@ class UpdateController:
                         history_anchor=previous_state.get("history_anchor"),
                     )
                     if (observed is not None and
-                            observed.state == ("succeeded" if previous_phase == "activation_succeeded" else "rolled_back")):
+                            observed.state == "succeeded"):
                         install_coordinator.release(
                             owner="update_clientflow", operation_id=snapshot.deployment_id,
                             root=self._installation_lock_root(),
                         )
-            # Only a proven local terminal outcome OR a locally untouched
-            # cancelled deployment can relinquish cross-plane ownership.
+            # Successful activation has already committed its staging pointer.
             current = getattr(self.controller_state, "_state", {}).get("deployment")
             if isinstance(current, dict):
                 operation = current.get("deployment_id")
                 phase = self.controller_state.phase
-                terminal = (
-                    (result.get("status") == "succeeded" and phase == "activation_succeeded")
-                    or (result.get("status") == "rolled_back" and phase == "rolled_back")
-                    or (result.get("status") == "cancelled" and phase in {"observed", "staged"})
-                )
+                # Rollback/cancellation close staging and coordination only
+                # through the exact terminal proof path below.
+                terminal = result.get("status") == "succeeded" and phase == "activation_succeeded"
                 if terminal and isinstance(operation, str):
                     install_coordinator.release(owner="update_clientflow", operation_id=operation, root=self._installation_lock_root())
             try:
@@ -1447,6 +1457,89 @@ class UpdateController:
         access_token = self.transport.issue_access_token()
         return access_token, self.transport.get_active_deployment(access_token)
 
+    def _terminal_local_state(self):
+        # Caller holds the transaction lock. status() would lock recursively.
+        if self.status_func is status:
+            local = dict(load_state(self.layout))
+            local["active_symlink_release_id"] = _read_active_release_id(self.layout)
+            return local
+        return self.status_func(self.layout)
+
+    def _close_terminal_staging(self, snapshot, *, restored=None, rollback=False):
+        """Close exact, centrally terminal staging before relinquishing ownership.
+
+        Keep installed trees, immutable records, history and high-water intact.
+        A crash between journal commit and coordinator release is replayable:
+        the pointer is already absent, but the original binding remains.
+        """
+        root = self._installation_lock_root()
+        expected = {"schema_version": 1, "owner": "update_clientflow",
+                    "operation_id": snapshot.deployment_id}
+        with TransactionLock(self.layout), install_coordinator._locked(root):
+            binding = install_coordinator._load(root)
+            if binding is not None and binding != expected:
+                raise UpdateControllerError("Terminal installation coordinator differs")
+            local = self._terminal_local_state()
+            active = local.get("active_release_id")
+            target = snapshot.target_release_id
+            staged = local.get("staged_release_id")
+            if (not active or active != local.get("active_symlink_release_id")
+                    or active == target or local.get("activation_intent") is not None
+                    or staged not in {None, target}):
+                raise UpdateControllerError("Local state is not safe for terminal closure")
+            if rollback:
+                observed = _local_activation_outcome(self.layout, snapshot, local,
+                    history_anchor=self.controller_state.history_anchor)
+                if (not restored or restored != active or observed is None
+                        or observed.state != "rolled_back" or observed.previous_release_id != restored):
+                    raise UpdateControllerError("Terminal rollback differs from local outcome")
+            if staged is not None:
+                if binding != expected:
+                    raise UpdateControllerError("Staged terminal release has no exact coordinator")
+                record = (local.get("installed") or {}).get(target)
+                if (not _record_matches_snapshot(record, snapshot)
+                        or not _manifest_matches_snapshot(self.layout, snapshot, record)
+                        or type(local.get("highest_release_sequence")) is not int
+                        or local["highest_release_sequence"] < snapshot.target_release_sequence):
+                    raise UpdateControllerError("Terminal staging provenance mismatch")
+                expected_state = dict(local, staged_release_id=None)
+                persisted = dict(expected_state)
+                persisted.pop("active_symlink_release_id")
+                self.save_state_func(self.layout, persisted)
+                if self._terminal_local_state() != expected_state:
+                    raise UpdateControllerError("Terminal staging closure not committed")
+            # Must be last: a lost response or failed save never unlocks a
+            # pending staging pointer. The coordinator lock makes this CAS.
+            if binding == expected:
+                install_coordinator._save(root, None)
+
+    def _reconcile_rolled_back_terminal(self, access_token, active):
+        if self.controller_state.phase != "rolled_back":
+            return None
+        prior = self.controller_state._state.get("deployment")
+        if not isinstance(prior, dict):
+            raise UpdateControllerError("Prior rollback binding missing")
+        snapshot = DeploymentSnapshot.from_state(prior)
+        if active is not None and active.get("id") == snapshot.deployment_id:
+            return None
+        read_terminal = getattr(self.transport, "get_rollback_terminal", None)
+        if not callable(read_terminal):
+            return {"status": "rollback_backend_inactive", "deployment_id": snapshot.deployment_id,
+                    "release_id": snapshot.target_release_id}
+        proof = read_terminal(access_token, snapshot.deployment_id)
+        if not isinstance(proof, dict) or not isinstance(proof.get("deployment"), dict):
+            raise UpdateControllerError("Terminal rollback proof missing")
+        terminal = proof["deployment"]
+        self._bind_deployment(terminal, expected_snapshot=snapshot,
+                              expected_deployment_id=snapshot.deployment_id)
+        restored = self.controller_state.previous_release_id
+        if (self._deployment_state(terminal) != "rolled_back" or not terminal.get("completed_at")
+                or not restored or proof.get("restored_release_id") != restored):
+            raise UpdateControllerError("Terminal rollback proof mismatch")
+        self._close_terminal_staging(snapshot, restored=restored, rollback=True)
+        self.controller_state.clear()
+        return None
+
     def _reconcile_pre_activation_terminal(self, access_token, active):
         """Close a staged/observed reservation only after exact terminal proof."""
         if self.controller_state.phase not in {"observed", "staged"}:
@@ -1462,11 +1555,12 @@ class UpdateController:
         if binding is None:
             # No install reservation was ever claimed, or the exact terminal
             # close already released it before a process interruption.
+            local = self.status_func(self.layout)
+            if (local.get("activation_intent") is not None
+                    or local.get("staged_release_id") is not None
+                    or local.get("active_release_id") == snapshot.target_release_id):
+                raise UpdateControllerError("Unresolved staging or activation without coordinator")
             if active is not None:
-                local = self.status_func(self.layout)
-                if (local.get("activation_intent") is not None
-                        or local.get("active_release_id") == snapshot.target_release_id):
-                    raise UpdateControllerError("Unresolved activation without coordinator")
                 self.controller_state.clear()
             return None
         if binding != {"schema_version": 1, "owner": "update_clientflow",
@@ -1482,26 +1576,15 @@ class UpdateController:
                               expected_deployment_id=snapshot.deployment_id)
         if self._deployment_state(terminal) not in {"failed", "cancelled"} or not terminal.get("completed_at"):
             raise UpdateControllerError("Pre-activation terminal proof mismatch")
-        with TransactionLock(self.layout):
-            # status() normally acquires the same transaction lock. Use its
-            # canonical underlying readers under this lock instead.
-            if self.status_func is status:
-                local = dict(load_state(self.layout))
-                local["active_symlink_release_id"] = _read_active_release_id(self.layout)
-            else:
-                local = self.status_func(self.layout)
-            if (not local.get("active_release_id")
-                    or local.get("active_release_id") != local.get("active_symlink_release_id")
-                    or local.get("active_release_id") == snapshot.target_release_id
-                    or local.get("activation_intent") is not None):
-                raise UpdateControllerError("Local state is not safe for pre-activation closure")
-            install_coordinator.release(owner="update_clientflow", operation_id=snapshot.deployment_id,
-                                        root=root)
+        self._close_terminal_staging(snapshot)
         self.controller_state.clear()
         return None
 
     def _run_locked(self) -> dict[str, Any]:
         access_token, deployment = self._access_token_and_active_deployment()
+        pending = self._reconcile_rolled_back_terminal(access_token, deployment)
+        if pending is not None:
+            return pending
         pending = self._reconcile_pre_activation_terminal(access_token, deployment)
         if pending is not None:
             return pending
