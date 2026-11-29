@@ -20,7 +20,7 @@ from clientflow_release_format.bundle import verify_bundle_structure  # noqa: E4
 from clientflow_release_format.constants import INSTALL_MODE_UPDATE, MAX_BUNDLE_BYTES  # noqa: E402
 from scripts.verify_clientflow_github_archive_metadata import verify_release  # noqa: E402
 from service1.clientflow_managed_release_registry import (  # noqa: E402
-    load_registry, validate_registry, release_record, require_closed_managed_binding,
+    load_registry, validate_registry, release_record,
 )
 from service1.clientflow_successor_planning import propose_successor  # noqa: E402
 from copy import deepcopy
