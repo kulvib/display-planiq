@@ -44,7 +44,7 @@ from service1.clientflow_rotation_transaction import (  # noqa: E402
 
 MOUNT = Path("/var/data/clientflow-release-artifacts")
 REVIEW = ROOT / "backend/service1/clientflow_1254_rotation_review.json"
-REVIEW_SHA256 = "99ca55ab67f397807fb5ca7ffd02d890f3ee60a29b0d5c047ce2675e9eeeb4bd"
+REVIEW_SHA256 = "b9c3200d4307e4564264d41666b2963f53c975b05a746f288ec171b15bb15165"
 OLD = "480bda3606b2670f8dab1e333de963fda917793da0ec0d6db9311f7d97c58fb6"
 NEW = "81d07459041120d1364b7cdaf1536165ed13e93e19dd5e366f4c5ce6c9796602"
 DB_URL = "postgresql:///display?host=/run/display-postgres"

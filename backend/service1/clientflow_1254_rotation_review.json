@@ -639,5 +639,20 @@
       "policy_revision": 4
     }
   },
-  "activation_backup_review": null
+  "activation_backup_review": {
+    "source_commit": "7671ed4a9286737fb60b81314269bfa8cb81e7aa",
+    "zip_sha256": "d4d0f0ff7e0ba10aa4a7bd1ff6dc743b0f691fbc65286f558cad8ccccae007f2",
+    "stage_manifest_sha256": "26cdc786747a607ab7937fd074b02520823d17d7b38e725de3ed4117164ed351",
+    "isolated_database_restore_verified": true,
+    "qualification_artifact_verified": true,
+    "stage_bytes_verified": true,
+    "offsite_operator_confirmed": true,
+    "stable_release_id": "clientflow-1.4.2-seq-1252",
+    "control_revision": 4,
+    "retained_release_ids": [
+      "clientflow-1.4.0-seq-1250",
+      "clientflow-1.4.1-seq-1251",
+      "clientflow-1.4.2-seq-1252"
+    ]
+  }
 }

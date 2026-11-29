@@ -15,6 +15,7 @@ def test_actual_review_has_closed_successor_and_separate_backup_gate(tmp_path):
     data, plan, archive, installations = startup.reviewed_transition()
     assert data["activation_enabled"] is True
     assert startup.load_registry() == data["new_registry"]
+    assert startup.require_activation_backup(data) == data["activation_backup_review"]
     with pytest.raises(RuntimeError, match="Fresh activation backup review missing"):
         startup.require_activation_backup({**data, "activation_backup_review": None})
     data = {**data, "activation_enabled": False}
