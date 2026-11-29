@@ -32,7 +32,7 @@ def test_51f_source_build_identity_is_monotonic_and_catalog_never_leads_it() -> 
     source_tuple = tuple(int(part) for part in version.split("."))
 
     assert source_sequence >= catalog_sequence
-    assert version == "1.4.3"
+    assert version == "1.4.4"
     sequence_gap = source_sequence - catalog_sequence
     if sequence_gap in {2, 3}:
         # Exact security-replacement exception: immutable 1.3.27/1228 was
@@ -44,11 +44,12 @@ def test_51f_source_build_identity_is_monotonic_and_catalog_never_leads_it() -> 
             (1227, 1229, "1.3.28"),
             (1248, 1250, "1.4.0"),
             (1248, 1251, "1.4.1"),  # successor of approved, separately gated 1250
-            (1251, 1253, "1.4.3"),  # qualification successor of approved 1252
+            (1251, 1253, "1.4.3"),  # historical qualification successor
+            (1252, 1254, "1.4.4"),  # reviewed successor skips qualification-only 1253
         }
     else:
         assert sequence_gap in {0, 1}
-    if (catalog_sequence, source_sequence, version) == (1252, 1253, "1.4.3"):
+    if (catalog_sequence, source_sequence, version) == (1252, 1254, "1.4.4"):
         registry = json.loads((ROOT / "backend/service1/clientflow_managed_release_registry.json").read_text())
         assert registry["active"] == {
             "source_release_id": "clientflow-1.4.1-seq-1251",
@@ -88,7 +89,7 @@ def test_51f_source_build_identity_is_monotonic_and_catalog_never_leads_it() -> 
     assert selected_tuple <= source_tuple
     # 1240 remains revoked; 1241 and 1242 are update-only and never the default.
     # The default 1239 selector must never silently become an update target.
-    assert source_sequence == 1253 and catalog_sequence == 1252 and historical_sequence == 1243
+    assert source_sequence == 1254 and catalog_sequence == 1252 and historical_sequence == 1243
     assert selected_tuple < source_tuple
     pilot = catalog["releases"][1]
     assert pilot["release_sequence"] == 1241

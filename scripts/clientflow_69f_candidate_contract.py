@@ -45,3 +45,45 @@ def verify_candidate_base(repo: Path):
     if json.loads(trust.read_bytes()) != {"schema_version": 1, "enabled": False, "keys": []}:
         raise ValueError("qualification_rollback_trust_changed")
     return "exact_closed_1252_base_for_unsigned_1253"
+
+
+# Reviewed successor build base, not a release approval. Preserve the earlier
+# 1253 predicate for historical source/handoff regression tests.
+SUCCESSOR_VERSION = "1.4.4"
+SUCCESSOR_SEQUENCE = 1254
+SUCCESSOR_ID = "clientflow-1.4.4-seq-1254"
+SUCCESSOR_PINS = {
+    **PINS,
+    "backend/service1/clientflow_release_catalog.json": "5637e0c5de50c0310da4a2b4a3af150156a3903c452acdd5da2883e26e968c9c",
+    "backend/service1/clientflow_managed_release_registry.json": "607576b7fa1a10392e7f80886faf9509ead9862210092609b7dc9d52de58b6fa",
+    # Include the exact reviewed permanent recovery/controller implementation,
+    # not the older immutable 1252 or 1253 controller.
+    "client/release/lib/clientflow_release/update_controller.py": "6357dad5ed3ea8f36ee5676e9a340c82b51abfed4529fa1fc6119f4cabb302c1",
+    "client/libexec/qualification-health-guard.py": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
+    "client/release/rollback-trust.json": "8d193ee28a9b9ca2531f798bf98638c3baba031ad6c565349e3445fb1ac4ebb4",
+}
+
+
+def verify_successor_base(repo: Path):
+    for name, digest in SUCCESSOR_PINS.items():
+        path = repo / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
+            raise ValueError("successor_base_missing")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError("successor_base_changed")
+    registry = json.loads((repo / "backend/service1/clientflow_managed_release_registry.json").read_bytes())
+    if registry["active"] != {
+        "source_release_id": "clientflow-1.4.1-seq-1251",
+        "target_release_id": "clientflow-1.4.2-seq-1252",
+        "revision": 3, "enabled": False,
+    } or registry["retained_release_ids"] != [
+        "clientflow-1.4.0-seq-1250", "clientflow-1.4.1-seq-1251", "clientflow-1.4.2-seq-1252",
+    ]:
+        raise ValueError("successor_registry_changed")
+    if max(row["snapshot"]["target_release_sequence"] for row in registry["releases"]) != 1253:
+        raise ValueError("successor_high_water_changed")
+    if {"source_release_id": "clientflow-1.4.2-seq-1252",
+        "target_release_id": "clientflow-1.4.3-seq-1253",
+        "revision": 4} not in registry["transitions"]:
+        raise ValueError("historical_qualification_missing")
+    return "exact_promoted_closed_1252_base_for_unsigned_1254"
