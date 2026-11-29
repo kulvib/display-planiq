@@ -49,8 +49,14 @@ fi
 # Presence alone is a stop, even if the journal is malformed or a dangling
 # symlink. No automatic cleanup, rollback, migration or registry cutover.
 ROTATION_JOURNAL="$MOUNT/.clientflow-rotation-pending.json"
-if [[ -e "$ROTATION_JOURNAL" || -L "$ROTATION_JOURNAL" ]]; then
-  echo 'DISPLAY_RUNTIME_FENCE=PENDING_ROTATION' >&2
+ROTATION_MODE="$(python /opt/display/scripts/clientflow_rotation_startup.py --preflight 9)"
+if [[ "$ROTATION_MODE" == ordinary ]]; then
+  if [[ -e "$ROTATION_JOURNAL" || -L "$ROTATION_JOURNAL" ]]; then
+    echo 'DISPLAY_RUNTIME_FENCE=PENDING_ROTATION' >&2
+    exit 1
+  fi
+elif [[ "$ROTATION_MODE" != rotation ]]; then
+  echo 'DISPLAY_RUNTIME_FENCE=UNKNOWN_ROTATION_MODE' >&2
   exit 1
 fi
 echo 'DISPLAY_RUNTIME_FENCE=HELD'
@@ -73,6 +79,10 @@ export ENVIRONMENT="${ENVIRONMENT:-production}"
 export DISPLAY_PUBLIC_HTTPS_HOST="${DISPLAY_PUBLIC_HTTPS_HOST:-api.display.planiq.dk}"
 
 fresh_cluster=0
+if [[ "$ROTATION_MODE" == rotation && ! -f "$PGDATA/PG_VERSION" ]]; then
+  echo 'DISPLAY_RUNTIME_FENCE=ROTATION_REQUIRES_EXISTING_DATABASE' >&2
+  exit 1
+fi
 if [[ ! -f "$PGDATA/PG_VERSION" ]]; then
   # Never reset an apparently existing/corrupt cluster silently.
   if [[ -n "$(ls -A "$PGDATA")" ]]; then
@@ -100,6 +110,16 @@ if [[ "$fresh_cluster" -eq 1 ]]; then
 else
   # An existing cluster must never be silently treated as disposable.
   export MIGRATION_ALLOW_EMPTY_DATABASE=false
+fi
+
+# Rotation must finish under the inherited mount fence before migrations
+# or any API worker. The reviewed source activation is disabled initially.
+if [[ "$ROTATION_MODE" == rotation ]]; then
+  python /opt/display/scripts/clientflow_rotation_startup.py --execute 9
+  if [[ -e "$ROTATION_JOURNAL" || -L "$ROTATION_JOURNAL" ]]; then
+    echo 'DISPLAY_RUNTIME_FENCE=PENDING_ROTATION' >&2
+    exit 1
+  fi
 fi
 
 cd /opt/display/backend

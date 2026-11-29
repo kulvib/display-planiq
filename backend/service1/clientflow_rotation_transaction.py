@@ -41,6 +41,30 @@ def checked_directory(fd, *, owner, private=False):
     return info
 
 
+def verify_inherited_mount(path, fd):
+    """Reuse the entrypoint's locked open-file description without unlocking it.
+
+    A distinct open must be excluded *before* attempting flock on the inherited
+    descriptor. A different held lock cannot satisfy the second check.
+    """
+    info = checked_directory(fd, owner=os.geteuid())
+    current = path.stat(follow_symlinks=False)
+    require(stat.S_ISDIR(current.st_mode) and inode(current) == inode(info),
+            "Inherited mount identity differs")
+    independent = os.open(path, DIR_FLAGS)
+    try:
+        try:
+            fcntl.flock(independent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            raise ValueError("Entrypoint does not hold mount lock")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return info
+    finally:
+        os.close(independent)
+
+
 class PersistentRotation:
     """Open an existing mount and acquire its exclusive runtime/store fences.
 
@@ -54,7 +78,8 @@ class PersistentRotation:
     Unlike the temporary rehearsal this context never removes its workspace
     on exit. Each interrupted operation can be re-opened by a new process.
     """
-    def __init__(self, mount: Path, plan, *, authority_scope, artifact_owner=None):
+    def __init__(self, mount: Path, plan, *, authority_scope, artifact_owner=None,
+                 inherited_mount_fd=None):
         require(isinstance(mount, Path) and mount.is_absolute(), "Absolute mount required")
         require(callable(authority_scope), "Independent authority scope required")
         self.mount = mount
@@ -68,6 +93,10 @@ class PersistentRotation:
                 and (os.geteuid() == 0 or self.artifact_owner == os.geteuid()),
                 "Invalid artifact ownership")
         self.owners = {0, self.artifact_owner}
+        require(inherited_mount_fd is None or
+                (type(inherited_mount_fd) is int and inherited_mount_fd >= 3),
+                "Invalid inherited mount descriptor")
+        self.inherited_mount_fd = inherited_mount_fd
         self.stack = None
         self.fds = {}
         self.links = {}
@@ -91,8 +120,15 @@ class PersistentRotation:
         require(self.stack is None, "Rotation workspace already open")
         self.stack = ExitStack()
         try:
-            mount = self._open("mount", self.mount, owner=os.geteuid())
-            fcntl.flock(mount, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if self.inherited_mount_fd is None:
+                mount = self._open("mount", self.mount, owner=os.geteuid())
+                fcntl.flock(mount, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                mount = os.dup(self.inherited_mount_fd)
+                self.stack.callback(os.close, mount)
+                info = verify_inherited_mount(self.mount, mount)
+                self.fds["mount"] = mount
+                self.links["mount"] = (self.mount, None, inode(info))
             active = self._open("active", "store", parent=mount, owner=self.artifact_owner)
             fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.authority = self.stack.enter_context(self.authority_scope())

@@ -203,3 +203,30 @@ def test_authority_scope_is_nested_inside_both_filesystem_locks(tmp_path):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         finally:
             os.close(fd)
+
+
+def test_inherited_mount_lock_survives_engine_context(tmp_path):
+    plan, mount, source, state = setup(tmp_path)
+    fd = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
+    @contextmanager
+    def scope():
+        yield lambda: deepcopy(state)
+    try:
+        with pytest.raises(ValueError, match="does not hold mount lock"):
+            with PersistentRotation(mount, plan, authority_scope=scope, inherited_mount_fd=fd):
+                pytest.fail("Unlocked inherited descriptor accepted")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with PersistentRotation(mount, plan, authority_scope=scope, inherited_mount_fd=fd) as engine:
+            engine.stage_from(source)
+            engine.recover(begin=True)
+        contender = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with pytest.raises(BlockingIOError):
+                with PersistentRotation(mount, plan, authority_scope=scope, inherited_mount_fd=contender):
+                    pytest.fail("Unrelated lock descriptor accepted")
+        finally:
+            os.close(contender)
+    finally:
+        os.close(fd)
