@@ -48,11 +48,12 @@ def _rehash(root: Path, name: str):
     (root / 'SHA256SUMS.txt').write_text('\n'.join(lines) + '\n')
 
 
-def test_pristine_main_source_passes_but_is_not_a_new_candidate():
+def test_pristine_main_source_passes_unsigned_1254_build_only():
     report = gate.inspect(REPO)
     assert report['source_verified'] is True
-    assert report['result'] == 'STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE'
-    assert report['candidate_identity_advanced'] is False
+    assert report['version'] == '1.4.4' and report['release_sequence'] == 1254
+    assert report['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
+    assert report['candidate_identity_advanced'] is True
     assert report['deployment_authorized'] is False
     assert report['pilot_accepted'] is False
     assert report['signature_verified'] is False
@@ -100,7 +101,7 @@ def test_new_unsigned_source_identity_can_pass_only_build_eligibility(tmp_path):
     assert result['pilot_accepted'] is False
 
 
-@pytest.mark.parametrize('version,sequence', [('1.3.44', 1246), ('1.3.45', 1245), ('1.3.45', 1246), ('1.3.46', 1246), ('1.3.43', 1246), ('1.3.47', 1248), ('1.3.48', 1248), ('1.3.48', 1249), ('1.4.0', 1249), ('1.3.48', 1250), ('1.4.0', 1250), ('1.4.0', 1251), ('1.4.1', 1250), ('1.4.1', 1251), ('1.4.1', 1252), ('1.4.2', 1251), ('1.4.2', 1252), ('1.4.2', 1253), ('1.4.3', 1252), ('1.4.4', 1254)])
+@pytest.mark.parametrize('version,sequence', [('1.3.44', 1246), ('1.3.45', 1245), ('1.3.45', 1246), ('1.3.46', 1246), ('1.3.43', 1246), ('1.3.47', 1248), ('1.3.48', 1248), ('1.3.48', 1249), ('1.4.0', 1249), ('1.3.48', 1250), ('1.4.0', 1250), ('1.4.0', 1251), ('1.4.1', 1250), ('1.4.1', 1251), ('1.4.1', 1252), ('1.4.2', 1251), ('1.4.2', 1252), ('1.4.2', 1253), ('1.4.3', 1252), ('1.4.3', 1253), ('1.4.4', 1253), ('1.4.5', 1254), ('1.4.5', 1255)])
 def test_version_and_sequence_both_must_advance(tmp_path, version, sequence):
     root = _copy_repository(tmp_path)
     (root / 'client/VERSION').write_text(version + '\n')
@@ -237,6 +238,22 @@ def test_1253_candidate_denies_modified_base_even_when_rehashed(tmp_path, name):
         path.write_text(json.dumps(value))
     else:
         path.write_bytes(path.read_bytes() + b'\n')
+    _rehash(root, name)
+    report = gate.inspect(root)
+    assert report['candidate_identity_advanced'] is False
+    assert report['deployment_authorized'] is False
+
+
+@pytest.mark.parametrize('name', [
+    'backend/service1/clientflow_release_catalog.json',
+    'backend/service1/clientflow_managed_release_registry.json',
+    'client/release/lib/clientflow_release/update_controller.py',
+    'client/libexec/qualification-health-guard.py',
+])
+def test_1254_rejects_rehashed_reviewed_base_or_controller(tmp_path, name):
+    root = _copy_repository(tmp_path)
+    path = root / name
+    path.write_bytes(path.read_bytes() + b'\n')
     _rehash(root, name)
     report = gate.inspect(root)
     assert report['candidate_identity_advanced'] is False
