@@ -9,6 +9,10 @@ name: ClientFlow managed archive byte audit
       - 'scripts/verify_clientflow_managed_archive.py'
       - 'scripts/verify_clientflow_github_archive_metadata.py'
       - 'backend/service1/clientflow_managed_release_registry.*'
+      - 'backend/service1/clientflow_1254_successor_approval.json'
+      - 'backend/service1/clientflow_successor_planning.py'
+      - 'backend/service1/clientflow_retention_planning.py'
+      - 'backend/service1/clientflow_qualification_planning.py'
       - 'backend/clientflow_release_format/**'
   workflow_dispatch:
 
@@ -33,4 +37,4 @@ jobs:
       - name: Verify independent GitHub archive bytes without write access
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/verify_clientflow_managed_archive.py
+        run: python3 scripts/verify_clientflow_managed_archive.py --review-successor

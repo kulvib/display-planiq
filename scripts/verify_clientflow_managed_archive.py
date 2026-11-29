@@ -19,7 +19,19 @@ sys.path.insert(0, str(ROOT / "backend"))
 from clientflow_release_format.bundle import verify_bundle_structure  # noqa: E402
 from clientflow_release_format.constants import INSTALL_MODE_UPDATE, MAX_BUNDLE_BYTES  # noqa: E402
 from scripts.verify_clientflow_github_archive_metadata import verify_release  # noqa: E402
-from service1.clientflow_managed_release_registry import load_registry  # noqa: E402
+from service1.clientflow_managed_release_registry import (  # noqa: E402
+    load_registry, validate_registry, release_record, require_closed_managed_binding,
+)
+from service1.clientflow_successor_planning import propose_successor  # noqa: E402
+from copy import deepcopy
+
+SUCCESSOR_FILE = "backend/service1/clientflow_1254_successor_approval.json"
+SUCCESSOR_SHA256 = "60bdbee5048af890443d3a26e20c436803bb9c5e2ed0f2cc8338ef44adddc055"
+CURRENT_REGISTRY_SHA256 = "607576b7fa1a10392e7f80886faf9509ead9862210092609b7dc9d52de58b6fa"
+CLOSED_CATALOG_SHA256 = "5637e0c5de50c0310da4a2b4a3af150156a3903c452acdd5da2883e26e968c9c"
+INCOMING = "clientflow-1.4.4-seq-1254"
+QUALIFICATION = "clientflow-1.4.3-seq-1253"
+STABLE = "clientflow-1.4.2-seq-1252"
 
 REPOSITORY = "kulvib/display-planiq"
 TAG = re.compile(r"clientflow-(\d+\.\d+\.\d+)-([1-9]\d*)-approved-transport")
@@ -169,15 +181,76 @@ def audit(registry, *, release_ids=None, get=api, fetch=download):
             "promotion_authorized": False, "deployment_authorized": False}
 
 
+def pinned_json(root, relative, digest):
+    path = root / relative
+    require(not path.is_symlink() and path.is_file() and path.stat().st_size <= 2_000_000,
+            "Missing reviewed input")
+    raw = path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == digest, "Reviewed input digest changed")
+    return json.loads(raw)
+
+
+def review_successor(root=ROOT, *, get=api, fetch=download):
+    """Audit real archived bytes first, then derive a NON-authorizing proposal.
+
+    This runs without a production DB or store. The closed control below is a
+    reviewed *expected* binding for planning, never an observed live snapshot.
+    The active registry remains unchanged.
+    """
+    current = pinned_json(root, "backend/service1/clientflow_managed_release_registry.json",
+                          CURRENT_REGISTRY_SHA256)
+    validate_registry(current)
+    candidate = pinned_json(root, SUCCESSOR_FILE, SUCCESSOR_SHA256)
+    require(candidate["snapshot"]["target_release_id"] == INCOMING, "Wrong successor")
+    catalog = pinned_json(root, "backend/service1/clientflow_release_catalog.json",
+                          CLOSED_CATALOG_SHA256)
+    # Catalog and compatibility remain closed; independently verify the
+    # candidate plus every prior registration before using any snapshot.
+    inventory_registry = deepcopy(current)
+    inventory_registry["releases"].append(deepcopy(candidate))
+    validate_registry(inventory_registry)
+    selected = [row["snapshot"]["target_release_id"] for row in inventory_registry["releases"]]
+    result = audit(inventory_registry, release_ids=selected, get=get, fetch=fetch)
+    observed = {row["snapshot"]["target_release_id"]: row["snapshot"]
+                for row in result["verified"] if row["downloaded_bytes_verified"] is True}
+    require(set(observed) == set(selected) and len(result["verified"]) == len(selected),
+            "Incomplete independent archive observation")
+    stable = release_record(current, STABLE)["snapshot"]
+    control = dict(stable_release_id=STABLE, stable_bundle_sha256=stable["bundle_sha256"],
+        revision=4, cutover_enabled=False, fleet_open=False, fresh_install_open=False)
+    security = json.loads((root / "backend/service1/clientflow_release_security_policy.json").read_bytes())
+    # Security policy is not weakened here: require the actual reviewed bytes.
+    require(security == {"schema_version": 1, "revision": 1,
+        "minimum_safe_release_sequence": 1239, "revoked_release_ids": []},
+        "Security policy changed; require new review")
+    proposal = propose_successor(current, catalog=catalog, control=control, candidate=candidate,
+        certified_sources=[STABLE], security_policy=security, verified_archive=observed,
+        archive_pending_qualification=QUALIFICATION)
+    require(proposal["registry"]["retained_release_ids"] == [
+        "clientflow-1.4.1-seq-1251", STABLE, INCOMING]
+        and proposal["archived_qualification_ids"] == [QUALIFICATION],
+        "Unexpected successor retention")
+    return {"mode": "read_only_verified_successor_proposal", "archive": result,
+            "proposal": proposal, "expected_control": control,
+            "live_control_verified": False, "live_store_verified": False,
+            "physical_successor_accepted": False, "rotation_authorized": False,
+            "deletion_authorized": False, "deployment_authorized": False}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release-id", action="append",
                         help="Registered release to verify; default: retained releases and pending qualification")
+    parser.add_argument("--review-successor", action="store_true",
+                        help="Verify actual 1254 and all predecessor archives; derive closed proposal only")
     args = parser.parse_args()
     try:
-        result = audit(load_registry(), release_ids=args.release_id)
+        require(not (args.review_successor and args.release_id), "Choose one audit mode")
+        result = review_successor() if args.review_successor else audit(load_registry(), release_ids=args.release_id)
         print(json.dumps(result, indent=2, sort_keys=True))
         print("PHASE_69_GITHUB_ARCHIVE_BYTES=PASS")
+        if args.review_successor:
+            print("PHASE_69_VERIFIED_SUCCESSOR_PROPOSAL=PASS_NOT_AUTHORIZED")
         return 0
     except Exception as exc:
         print("PHASE_69_GITHUB_ARCHIVE_BYTES=STOP:" + type(exc).__name__, file=sys.stderr)
