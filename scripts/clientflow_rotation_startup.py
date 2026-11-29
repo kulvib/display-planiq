@@ -279,7 +279,7 @@ def startup_mode(mount, fd, data, plan, binding, *, artifact_owner=None):
     # A subsequent source-reviewed rollout may enable only this exact successor
     # after rotation has durably finished. The receipt always binds the original
     # closed registry; an enabled policy must never enter the rotation executor.
-    if binding == enabled_successor_fingerprint(data):
+    if binding not in (old, new) and binding == enabled_successor_fingerprint(data):
         require(data["activation_enabled"] and not present(fd)
                 and completion_present(fd, plan), "Enabled successor requires completed rotation")
         require(artifact_owner is not None, "Artifact owner required")

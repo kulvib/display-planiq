@@ -13,8 +13,8 @@ from service1.clientflow_rotation_transaction import PersistentRotation, RECEIPT
 from test_clientflow_rotation_filesystem import fixture, closed_control
 
 
-def setup(tmp_path):
-    plan, snapshots, payloads = fixture()
+def setup(tmp_path, *, include_proposed=False):
+    plan, snapshots, payloads, proposed = fixture(include_proposed=True)
     mount = tmp_path / "mount"
     mount.mkdir(mode=0o700)
     store = mount / "store"
@@ -28,7 +28,7 @@ def setup(tmp_path):
     source.write_bytes(payloads[plan["incoming"]])
     state = {"registry_fingerprint": plan["proposed_registry_fingerprint"],
              "control": closed_control(plan, snapshots)}
-    return plan, mount, source, state
+    return (plan, mount, source, state, proposed) if include_proposed else (plan, mount, source, state)
 
 
 def open_engine(mount, plan, state):
@@ -277,6 +277,34 @@ def test_restored_completion_refuses_new_registry_startup(tmp_path):
                                     artifact_owner=os.geteuid()) == "ordinary"
         with pytest.raises(RuntimeError, match="Completion receipt differs"):
             startup.startup_mode(mount, fd, data, plan, plan["proposed_registry_fingerprint"],
+                                 artifact_owner=os.geteuid())
+    finally:
+        os.close(fd)
+
+
+def test_enabled_successor_fast_path_uses_real_original_receipt_and_store(tmp_path):
+    from scripts import clientflow_rotation_startup as startup
+    plan, mount, source, state, proposed = setup(tmp_path, include_proposed=True)
+    data = {"activation_enabled": True, "expected_control": state["control"],
+            "new_registry": proposed}
+    assert startup.fingerprint(proposed) == plan["proposed_registry_fingerprint"]
+    enabled = startup.enabled_successor_fingerprint(data)
+    assert enabled not in (plan["current_registry_fingerprint"], plan["proposed_registry_fingerprint"])
+    with open_engine(mount, plan, state) as engine:
+        engine.stage_from(source)
+        engine.recover(begin=True)
+    receipt = mount / receipt_name(plan)
+    original = receipt.read_bytes()
+    fd = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert startup.startup_mode(mount, fd, data, plan, enabled,
+                                    artifact_owner=os.geteuid()) == "ordinary"
+        assert receipt.read_bytes() == original
+        incoming = mount / "store" / (plan["incoming"] + ".tar")
+        incoming.write_bytes(b"corrupted")
+        with pytest.raises(RotationStop, match="digest mismatch"):
+            startup.startup_mode(mount, fd, data, plan, enabled,
                                  artifact_owner=os.geteuid())
     finally:
         os.close(fd)
