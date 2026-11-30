@@ -17,6 +17,14 @@ export function validateRetentionStatus(data, clientId, operationId = null) {
       !RELEASE.test(row.retire_release_ids[0]) ||
       (["reserved", "execution_fenced"].includes(row.state) && row.closure !== null))
     throw new Error("Retentionstatus kunne ikke verificeres.");
+  if (row.remote_recovery !== undefined) {
+    const remote = row.remote_recovery;
+    const states = ["not_requested","queued","claimed","succeeded","failed","expired","cancelled"];
+    if (!remote || remote.deletion_authorized !== false || !states.includes(remote.prepare_state) || !states.includes(remote.install_state) ||
+        !["channel_available","can_prepare","can_authorize","credential_install_reported"].every(k=>typeof remote[k]==="boolean") ||
+        ((remote.can_prepare || remote.can_authorize) && (!remote.channel_available || !row.can_recover_credential)) ||
+        (remote.can_authorize && remote.prepare_state!=="succeeded")) throw new Error("Remote recoverystatus kunne ikke verificeres.");
+  }
   return row;
 }
 
@@ -40,4 +48,13 @@ export function verifyRetentionRecoveryCode(data, reviewed, keyId) {
       typeof data.expires_at !== "string" || !Number.isFinite(Date.parse(data.expires_at)))
     throw new Error("Recoverykoden kunne ikke verificeres.");
   return {code:data.code, expires_at:data.expires_at};
+}
+
+
+
+export function verifyRetentionRemoteCommand(data, reviewed) {
+  if (data?.deletion_authorized !== false || data.operation_id !== reviewed.operation_id ||
+      !UUID.test(data.command_id || "") || Object.hasOwn(data,"code") || Object.hasOwn(data,"expected_key_id"))
+    throw new Error("Remote recoverybestilling kunne ikke verificeres.");
+  return data;
 }

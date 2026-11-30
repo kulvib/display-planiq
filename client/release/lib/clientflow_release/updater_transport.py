@@ -126,6 +126,10 @@ class UpdaterTransport:
             raise UpdaterTransportError("Updater JSON-respons skal være et objekt eller null")
         return value
 
+    def recover_retention_credential_receipt(self, operation_id, public_key_pem):
+        return self._json_request(method="POST", path="/api/clientflow-update/local-retention/recovery-credential-receipt",
+            payload={"operation_id": operation_id, "public_key_pem": public_key_pem})
+
     def provision_retention_credential(self, code, public_key_pem):
         path = "/api/clientflow-update/provision"
         proof = build_dpop_proof(self.config.private_key, method="POST", url=self._url(path),

@@ -219,7 +219,7 @@ test("daily administration separates open recovery work from immutable history a
 });
 
 
-import { validateRetentionStatus, verifyRetentionAbandonment, verifyRetentionRecoveryCode } from "../src/pages/adminpages/clientflowRetention.mjs";
+import { validateRetentionStatus, verifyRetentionAbandonment, verifyRetentionRecoveryCode, verifyRetentionRemoteCommand } from "../src/pages/adminpages/clientflowRetention.mjs";
 
 test("retention cancellation is bound to the reviewed client and operation, never a grant", () => {
   const id = "00000000-0000-4000-8000-000000000003";
@@ -244,5 +244,10 @@ test("retention cancellation is bound to the reviewed client and operation, neve
   const panel=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRetentionPanel.jsx",import.meta.url),"utf8");
   assert.doesNotMatch(panel,/setInterval|localStorage|sessionStorage/);
   assert.match(panel,/getAuthSessionSignal/);
+  assert.doesNotMatch(panel,/Ny nøgles verificerede fingerprint|label="Recoverykode"|expected_key_id/);
+  assert.match(panel,/Godkend recovery/);
+  const order={operation_id:id,command_id:id,deletion_authorized:false};
+  assert.equal(verifyRetentionRemoteCommand(order,row),order);
+  assert.throws(()=>verifyRetentionRemoteCommand({...order,code:"secret"},row));
   assert.match(panel,/Lokal journal og installationslås er ikke verificeret afsluttet/);
 });

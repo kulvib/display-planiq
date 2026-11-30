@@ -1018,3 +1018,29 @@ def reconcile_clientflow_local_retention(operation_id: str, body: retention_prot
         return {"state": "reconciled", "closure": result, "deletion_authorized": False}
     except (ValueError, RuntimeError, OSError) as exc:
         _retention_denied(session, "Local retention reconciliation denied", exc)
+
+
+
+class RetentionCredentialReceiptRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    operation_id: retention_protocol.OperationID
+    public_key_pem: str = PydanticField(min_length=80, max_length=4096)
+
+
+@router.post("/clientflow-update/local-retention/recovery-credential-receipt", response_model=UpdateCredentialRead)
+def read_retention_recovery_credential_receipt(body: RetentionCredentialReceiptRequest, request: Request,
+                                               response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_retention_reservation import recovery_key_receipt, RetentionReservationDenied
+    response.headers["Cache-Control"] = "no-store"
+    enforce_request_rate_limit(request, bucket="clientflow-retention-key-receipt", max_attempts=20, window_seconds=60,
+                               detail="For mange recoveryforsøg")
+    try:
+        credential = recovery_key_receipt(session, operation_id=body.operation_id, public_key_pem=body.public_key_pem)
+        verify_dpop_proof(session, request=request, proof=request.headers.get("DPoP", ""),
+                          credential=credential, access_token=None)
+        session.commit()
+        session.refresh(credential)
+        return _credential_read(credential)
+    except (ClientFlowUpdateAuthError, RetentionReservationDenied) as exc:
+        session.rollback()
+        raise HTTPException(status_code=401, detail="Recoverykvittering ikke verificeret") from exc

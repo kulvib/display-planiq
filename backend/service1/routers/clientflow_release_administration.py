@@ -843,6 +843,9 @@ def read_pending_retention(client_id: int, request: Request, response: Response,
     _no_store(response)
     try:
         result = operator_status(session, client_id=client_id, operation_id=operation_id)
+        if result["operation"] is not None:
+            from ..clientflow_retention_remote_recovery import status as remote_status
+            result["operation"]["remote_recovery"] = remote_status(session, result["operation"])
         session.rollback()
         return result
     except (ValueError, RuntimeError) as exc:
@@ -916,3 +919,56 @@ def authorize_retention_credential_recovery(client_id: int, operation_id: str,
     except (ClientFlowUpdateAuthError, ValueError, RuntimeError) as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail="Credential-recovery kunne ikke autoriseres") from exc
+
+
+
+class RetentionRemotePrepareRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    reservation_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@managed_router.post("/retention/clients/{client_id}/{operation_id}/remote-prepare")
+def prepare_remote_retention_recovery(client_id: int, operation_id: str,
+                                     payload: RetentionRemotePrepareRequest, request: Request,
+                                     response: Response, session: Session = Depends(get_session),
+                                     user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_retention_remote_recovery import prepare
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        row = prepare(session, client_id=client_id, operation_id=operation_id,
+                      reservation_sha256=payload.reservation_sha256, actor_user_id=int(user.id))
+        command_id = row.id
+        session.commit()
+        return {"operation_id": operation_id, "command_id": command_id, "deletion_authorized": False}
+    except (ValueError, RuntimeError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Remote recovery kunne ikke klargøres") from exc
+
+
+@managed_router.post("/retention/clients/{client_id}/{operation_id}/remote-authorize")
+def authorize_remote_retention_recovery(client_id: int, operation_id: str,
+                                       payload: RetentionAbandonRequest, request: Request,
+                                       response: Response, session: Session = Depends(get_session),
+                                       user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_retention_remote_recovery import authorize
+    _no_store(response)
+    _reauth(request, session, user, payload.password)
+    if payload.confirmed is not True:
+        raise HTTPException(status_code=409, detail="Credential-recovery skal bekræftes")
+    try:
+        row = authorize(session, client_id=client_id, operation_id=operation_id,
+            reservation_sha256=payload.reservation_sha256, actor_user_id=int(user.id))
+        command_id = row.id
+        client = session.get(Client, client_id)
+        add_audit_log(session, action="clientflow_retention_remote_recovery_authorized",
+                      request=request, actor=user, target_organization_id=client.organization_id,
+                      entity_type="client", entity_id=client_id, entity_label=client.name,
+                      severity="critical", is_critical=True,
+                      details={"operation_id": operation_id, "command_id": command_id,
+                               "reservation_sha256": payload.reservation_sha256})
+        session.commit()
+        return {"operation_id": operation_id, "command_id": command_id, "deletion_authorized": False}
+    except (ValueError, RuntimeError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Remote recovery kunne ikke autoriseres") from exc

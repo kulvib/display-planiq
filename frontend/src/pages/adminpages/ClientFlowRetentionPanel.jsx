@@ -3,7 +3,7 @@ import { Accordion, AccordionDetails, AccordionSummary, Alert, Button, Checkbox,
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import client from "../../api/client";
 import { getAuthSessionSignal, assertActiveAuthSession } from "../../api";
-import { validateRetentionStatus, verifyRetentionAbandonment, verifyRetentionRecoveryCode } from "./clientflowRetention.mjs";
+import { validateRetentionStatus, verifyRetentionAbandonment, verifyRetentionRemoteCommand } from "./clientflowRetention.mjs";
 
 const PATH = "/api/clientflow/release-administration/retention/clients/";
 const LABELS = {reserved:"Reserveret – endnu ikke autoriseret til udførelse", execution_fenced:"Udførelsesbarriere passeret – recovery påkrævet", abandoned:"Centralt annulleret", reconciled:"Centralt afsluttet"};
@@ -11,8 +11,6 @@ const LABELS = {reserved:"Reserveret – endnu ikke autoriseret til udførelse",
 export default function ClientFlowRetentionPanel({ clients, onChanged }) {
   const [id, setId] = React.useState("");
   const [operationId, setOperationId] = React.useState("");
-  const [keyId, setKeyId] = React.useState("");
-  const [recoveryCode, setRecoveryCode] = React.useState(null);
   const [review, setReview] = React.useState(null);
   const [checked, setChecked] = React.useState(false);
   const [password, setPassword] = React.useState("");
@@ -23,12 +21,12 @@ export default function ClientFlowRetentionPanel({ clients, onChanged }) {
   const request = React.useRef(null);
   React.useEffect(() => {
     const auth = getAuthSessionSignal();
-    const clearSecrets = () => {setRecoveryCode(null);setPassword("");request.current?.abort();};
+    const clearSecrets = () => {setPassword("");request.current?.abort();};
     auth?.addEventListener("abort", clearSecrets, {once:true});
     return () => {auth?.removeEventListener("abort", clearSecrets);request.current?.abort();};
   }, []);
   const selected = clients.find(row => String(row.id) === id);
-  const clear = () => {setReview(null);setChecked(false);setPassword("");setConfirmed(false);setError("");setMessage("");setKeyId("");setRecoveryCode(null);};
+  const clear = () => {setReview(null);setChecked(false);setPassword("");setConfirmed(false);setError("");setMessage("");};
 
   const run = async (fn) => {
     if (request.current) return;
@@ -82,21 +80,43 @@ export default function ClientFlowRetentionPanel({ clients, onChanged }) {
     });
   };
 
-  const authorizeRecovery = event => {
+  const remoteRecovery = (event, authorize) => {
     event.preventDefault();
-    if (!selected || busy || review?.client_id !== selected.id || review.can_recover_credential !== true ||
-        !/^[a-f0-9]{32}$/.test(keyId) || !confirmed || !password) return;
+    if (!selected || busy || review?.client_id !== selected.id ||
+        (authorize ? !review.remote_recovery?.can_authorize || !confirmed || !password : !review.remote_recovery?.can_prepare)) return;
     const reviewed = review;
-    const body = {reservation_sha256:reviewed.reservation_sha256, expected_key_id:keyId, confirmed:true, password};
-    setPassword("");setError("");setMessage("");setRecoveryCode(null);
+    const body = {reservation_sha256:reviewed.reservation_sha256, ...(authorize ? {confirmed:true,password} : {})};
+    setPassword("");setError("");setMessage("");
     void run(async signal => {
       try {
-        const {data} = await client.post(PATH + selected.id + "/" + reviewed.operation_id + "/recover-credential", body, {signal});
-        const verified = verifyRetentionRecoveryCode(data, reviewed, body.expected_key_id);
-        if (!signal.aborted) {setRecoveryCode(verified);setConfirmed(false);}
-      } finally {body.password="";}
+        const path = PATH + selected.id + "/" + reviewed.operation_id;
+        const {data} = await client.post(path + (authorize ? "/remote-authorize" : "/remote-prepare"), body, {signal});
+        verifyRetentionRemoteCommand(data, reviewed);
+        if (!signal.aborted) {
+          setOperationId(reviewed.operation_id);setConfirmed(false);
+          setMessage(authorize ? "Recovery bestilt. Klientens installation og lokale afslutning afventer bevis." : "Nøglegenerering bestilt på klienten.");
+          const fresh = await client.get(PATH + selected.id, {signal,params:{operation_id:reviewed.operation_id}});
+          if (!signal.aborted) setReview(validateRetentionStatus(fresh.data, selected.id, reviewed.operation_id));
+        }
+      } finally {if (authorize) body.password="";}
     });
   };
+
+  // Only watch a selected, explicitly requested operation while its System
+  // command is pending. No background fleet polling or automatic mutations.
+  React.useEffect(() => {
+    if (!selected || !review || busy || !["queued","claimed"].some(state =>
+        [review.remote_recovery?.prepare_state,review.remote_recovery?.install_state].includes(state))) return undefined;
+    const timer = setTimeout(() => {
+      if (document.visibilityState !== "visible") return;
+      const reviewed = review;
+      void run(async signal => {
+        const {data} = await client.get(PATH + selected.id, {signal,params:{operation_id:reviewed.operation_id}});
+        if (!signal.aborted) setReview(validateRetentionStatus(data,selected.id,reviewed.operation_id));
+      });
+    },5000);
+    return () => clearTimeout(timer);
+  },[selected?.id,review,busy]);
 
   return <Accordion disableGutters defaultExpanded={false} sx={{border:1,borderColor:"divider",borderRadius:2}}>
     <AccordionSummary expandIcon={<ExpandMoreIcon/>}><Typography fontWeight={850}>Lokal releaseoprydning · recovery</Typography></AccordionSummary>
@@ -123,22 +143,20 @@ export default function ClientFlowRetentionPanel({ clients, onChanged }) {
             <TextField type="password" autoComplete="current-password" label="Genbekræft adgangskode" value={password} disabled={busy} onChange={event=>setPassword(event.target.value)} />
             <Button type="submit" variant="contained" disabled={busy||!confirmed||!password}>Annullér reservation</Button>
           </Stack>}
-          {review.can_recover_credential === true && !recoveryCode && <Stack component="form" spacing={1.5} onSubmit={authorizeRecovery}>
-            <TextField label="Ny nøgles verificerede fingerprint" value={keyId} disabled={busy}
-              onChange={event=>setKeyId(event.target.value.trim().toLowerCase())} inputProps={{maxLength:32}}/>
-            <FormControlLabel control={<Checkbox checked={confirmed} disabled={busy} onChange={event=>setConfirmed(event.target.checked)}/>}
-              label="Jeg har verificeret den lokale klient og den nye nøgles fingerprint." />
-            <TextField type="password" autoComplete="current-password" label="Genbekræft adgangskode" value={password} disabled={busy} onChange={event=>setPassword(event.target.value)}/>
-            <Button type="submit" variant="contained" disabled={busy||!confirmed||!password||!/^[a-f0-9]{32}$/.test(keyId)}>Autoriser credential-recovery</Button>
-          </Stack>}
-          {recoveryCode && <Alert severity="warning">
-            <Stack spacing={1}>
-              <Typography>Engangskode til den verificerede nye nøgle. Overfør kun via en betroet kanal til klientens lokale administrator.</Typography>
-              <TextField label="Recoverykode" value={recoveryCode.code} InputProps={{readOnly:true}} autoComplete="off"/>
-              <Typography variant="caption">Udløber: {recoveryCode.expires_at} (servertid UTC)</Typography>
-              <Button onClick={()=>setRecoveryCode(null)}>Skjul kode</Button>
-            </Stack>
-          </Alert>}
+          {review.remote_recovery && <>
+            {!review.remote_recovery.channel_available && review.can_recover_credential && <Alert severity="warning">Den uafhængige System-kanal er ikke verificeret. Automatisk recovery er spærret.</Alert>}
+            {review.remote_recovery.can_prepare && <Button variant="outlined" disabled={busy} onClick={event=>remoteRecovery(event,false)}>Klargør recovery</Button>}
+            {["queued","claimed"].includes(review.remote_recovery.prepare_state) && <Alert severity="info">Klienten klargør automatisk en ny nøgle.</Alert>}
+            {review.remote_recovery.can_authorize && <Stack component="form" spacing={1.5} onSubmit={event=>remoteRecovery(event,true)}>
+              <Alert severity="info">Ny nøgle klargjort på klienten. Ingen manuel nøgleudveksling.</Alert>
+              <FormControlLabel control={<Checkbox checked={confirmed} disabled={busy} onChange={event=>setConfirmed(event.target.checked)}/>} label="Genetablér updaterens adgang for denne klient og operation."/>
+              <TextField type="password" autoComplete="current-password" label="Genbekræft adgangskode" value={password} disabled={busy} onChange={event=>setPassword(event.target.value)}/>
+              <Button type="submit" variant="contained" disabled={busy||!confirmed||!password}>Godkend recovery</Button>
+            </Stack>}
+            {["queued","claimed"].includes(review.remote_recovery.install_state) && <Alert severity="info">Sikker recovery er i gang på klienten.</Alert>}
+            {review.remote_recovery.credential_install_reported && <Alert severity="info">Klienten har rapporteret installation af erstatningscredential. Retentionens lokale afslutning er endnu ikke verificeret.</Alert>}
+            {["failed","expired","cancelled"].includes(review.remote_recovery.install_state) && <Alert severity="warning">Recovery blev ikke bekræftet. Hent status før nyt forsøg.</Alert>}
+          </>}
         </>}
       </Stack>
     </AccordionDetails>

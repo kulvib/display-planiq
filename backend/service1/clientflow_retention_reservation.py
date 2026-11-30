@@ -810,3 +810,26 @@ def recovery_receipt_binding(session, *, token, credential):
             and marker.payload["reservation_sha256"] == body["reservation_sha256"]
             and credential.client_id == token.client_id and credential.revoked_at is None,
             "Retention recovery receipt differs")
+
+
+
+def recovery_key_receipt(session, *, operation_id, public_key_pem):
+    """Possession of the already bound replacement key permits receipt recovery
+    even after the provisioning code expires. Never create or reactivate keys."""
+    from .clientflow_update_auth import canonical_update_public_key
+    from .system_control import lock_system_client
+    operation_uuid(operation_id)
+    row = session.get(ClientFlowDeploymentEvent, operation_id)
+    require(row is not None, "Retention reservation missing")
+    body = _view(row)
+    client_id = body["reservation"]["client_id"]
+    lock_system_client(session, client_id)
+    _require_client_scope(session, body["reservation"])
+    canonical, key_id, _, _ = canonical_update_public_key(public_key_pem)
+    credential = session.exec(select(ClientFlowUpdateCredential).where(
+        ClientFlowUpdateCredential.client_id == client_id, ClientFlowUpdateCredential.key_id == key_id,
+        ClientFlowUpdateCredential.revoked_at.is_(None)).with_for_update()).one_or_none()
+    require(credential is not None and credential.public_key_pem == canonical
+            and recovery_binding_matches(session, row, body, credential.id),
+            "Recovery receipt not bound to active key")
+    return credential

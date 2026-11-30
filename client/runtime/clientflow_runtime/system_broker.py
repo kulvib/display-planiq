@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import base64
 import fcntl
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -47,6 +49,8 @@ def _installation_lock_root() -> Path:
             else STATE_DIR.parent / 'install-coordinator')
 
 
+RETENTION_RECOVERY_ACTIONS = frozenset({"retention_recovery_prepare", "retention_recovery_install"})
+
 ALLOWED_ACTIONS = frozenset({
     "update_os",
     "update_firmware",
@@ -54,7 +58,7 @@ ALLOWED_ACTIONS = frozenset({
     "shutdown",
     "change_hostname",
     "change_password",
-})
+}) | RETENTION_RECOVERY_ACTIONS
 
 
 def _credential_path(name: str) -> Path:
@@ -242,6 +246,9 @@ def _journal_begin(client_id: int, command_id: str, action: str, *, recovery_onl
                 raise SystemCommandInDoubt("system_command_binding_mismatch")
             if existing.get("state") == "completed" and isinstance(existing.get("result"), dict):
                 return lock_fd, dict(existing["result"])
+            if existing.get("state") in {"started", "in_doubt"} and action in RETENTION_RECOVERY_ACTIONS:
+                # Dedicated helper is exact-operation bound and restartable.
+                return lock_fd, None
             if existing.get("state") == "reboot_requested" and action in UPDATE_ACTIONS:
                 previous_boot_id = str(existing.get("boot_id") or "")
                 current_boot_id = _current_boot_id()
@@ -476,7 +483,49 @@ def _cross_update_reboot_boundary() -> None:
     raise SystemCommandInDoubt("system_reboot_returned_without_boot_boundary")
 
 
+def _retention_recovery_input(action, payload, *, client_id, command_id):
+    expected = {"operation_id", "reservation_sha256"}
+    if action == "retention_recovery_install":
+        expected |= {"key_id", "encrypted_payload"}
+    if set(payload) != expected or str(uuid.UUID(payload["operation_id"])) != payload["operation_id"] or not re.fullmatch(r"[a-f0-9]{64}", payload["reservation_sha256"]):
+        raise ValueError("Invalid retention recovery binding")
+    value = {"action": action, "client_id": client_id, "operation_id": payload["operation_id"],
+             "reservation_sha256": payload["reservation_sha256"]}
+    if action == "retention_recovery_install":
+        key_id = payload["key_id"]
+        envelope = payload["encrypted_payload"]
+        if not re.fullmatch(r"[a-f0-9]{32}", key_id) or not isinstance(envelope, dict) or set(envelope) != {"algorithm", "ciphertext_b64"} or envelope["algorithm"] != "RSA-OAEP-SHA256":
+            raise ValueError("Invalid retention recovery envelope")
+        ciphertext = base64.b64decode(envelope["ciphertext_b64"], validate=True)
+        if not 64 <= len(ciphertext) <= 8192:
+            raise ValueError("Invalid recovery ciphertext length")
+        completed = subprocess.run([_fixed_binary("openssl"), "pkeyutl", "-decrypt", "-inkey",
+            str(_credential_path("system-private-key.pem")), "-pkeyopt", "rsa_padding_mode:oaep",
+            "-pkeyopt", "rsa_oaep_md:sha256", "-pkeyopt", "rsa_mgf1_md:sha256",
+            "-pkeyopt", "rsa_oaep_label:" + b"clientflow-retention-recovery-v1".hex()],
+            input=ciphertext, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=False)
+        binding = {"client_id": client_id, "command_id": command_id, "operation_id": payload["operation_id"],
+                   "reservation_sha256": payload["reservation_sha256"], "key_id": key_id}
+        digest = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode("ascii")).digest()
+        raw = completed.stdout
+        if completed.returncode != 0 or len(raw) != 80 or not hmac.compare_digest(raw[:32], digest):
+            raise ValueError("Recovery envelope binding differs")
+        code = raw[32:].decode("ascii")
+        if not re.fullmatch(r"cfup_[A-Za-z0-9_-]{43}", code):
+            raise ValueError("Recovery code invalid")
+        value.update(key_id=key_id, code=code)
+    return json.dumps(value, separators=(",", ":")).encode("ascii")
+
+
 def _prepare(action: str, payload: dict[str, Any], *, client_id: int, command_id: str) -> dict[str, Any]:
+    if action in RETENTION_RECOVERY_ACTIONS:
+        helper = Path("/opt/clientflow/active/release/bin/clientflow-release-transaction")
+        meta = helper.lstat()
+        if not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or meta.st_mode & 0o022 or not os.access(helper, os.X_OK):
+            raise RuntimeError("Retention recovery helper is not trusted")
+        return {"command": [str(helper), "retention-credential-remote"], "timeout": 180,
+                "input_bytes": _retention_recovery_input(action, payload, client_id=client_id, command_id=command_id),
+                "retention_recovery": True}
     if action == "reboot":
         return {"command": [_fixed_binary("systemctl"), "--no-block", "--check-inhibitors=no", "reboot"], "timeout": 10}
     if action == "shutdown":
@@ -508,6 +557,18 @@ def _prepare(action: str, payload: dict[str, Any], *, client_id: int, command_id
 
 
 def _execute(prepared: dict[str, Any]) -> dict[str, Any]:
+    if prepared.get("retention_recovery"):
+        # Never pass helper output or exception text into the System command log.
+        try:
+            result = _run(list(prepared["command"]), timeout=float(prepared["timeout"]), input_bytes=prepared["input_bytes"])
+            value = json.loads(result["output"])
+            if not isinstance(value, dict) or set(value) not in (
+                {"status", "client_id", "operation_id", "key_id", "credential_installed"},
+                {"status", "client_id", "operation_id", "key_id", "credential_id", "retention_completed"}):
+                raise ValueError("Invalid helper receipt")
+            return value
+        except Exception:
+            raise RuntimeError("retention_recovery_helper_failed") from None
     result = _run(
         list(prepared["command"]),
         timeout=float(prepared["timeout"]),

@@ -202,7 +202,7 @@ def _prompt():
 
 
 def install(*, layout=txn.Layout(), code_provider=_prompt, transport_factory=UpdaterTransport,
-            checkpoint=lambda _: None):
+            checkpoint=lambda _: None, recover_receipt=False):
     root, outer, stage, state, data = _load_stage(layout, create=False)
     staged_key = stage / "private-key.pem"
     if not staged_key.exists() and not staged_key.is_symlink() and state["receipt"] is not None:
@@ -217,13 +217,23 @@ def install(*, layout=txn.Layout(), code_provider=_prompt, transport_factory=Upd
         key, pem = _staged_key(stage, state, create=False)
     if state["receipt"] is None:
         config = _config(layout, stage, state, key)
-        code = code_provider()
-        require(isinstance(code, str) and re.fullmatch(r"cfup_[A-Za-z0-9_-]{43}", code),
-                "Invalid recovery code format")
-        try:
-            response = transport_factory(config).provision_retention_credential(code, pem)
-        finally:
-            code = None
+        transport = transport_factory(config)
+        response = None
+        if recover_receipt:
+            from .updater_transport import UpdaterHTTPError
+            try:
+                response = transport.recover_retention_credential_receipt(state["operation_id"], pem)
+            except UpdaterHTTPError as exc:
+                if exc.status != 401:
+                    raise
+        if response is None:
+            code = code_provider()
+            require(isinstance(code, str) and re.fullmatch(r"cfup_[A-Za-z0-9_-]{43}", code),
+                    "Invalid recovery code format")
+            try:
+                response = transport.provision_retention_credential(code, pem)
+            finally:
+                code = None
         state["receipt"] = _receipt(state, response)
         _save(stage, state)
         checkpoint("receipt_durable")
@@ -257,3 +267,26 @@ def install(*, layout=txn.Layout(), code_provider=_prompt, transport_factory=Upd
     return {"status": "recovery_credential_installed", "operation_id": state["operation_id"],
             "client_id": config.client_id, "credential_id": config.credential_id,
             "key_id": config.key_id, "retention_completed": False}
+
+
+
+def remote(request, *, layout=txn.Layout(), transport_factory=UpdaterTransport):
+    """Fixed-function root broker request, no human-entered key or code."""
+    require(isinstance(request, dict) and request.get("action") in {
+        "retention_recovery_prepare", "retention_recovery_install"}, "Invalid remote recovery action")
+    expected = {"action", "client_id", "operation_id", "reservation_sha256"}
+    if request["action"] == "retention_recovery_install":
+        expected |= {"key_id", "code"}
+    require(set(request) == expected and type(request["client_id"]) is int and request["client_id"] > 0
+            and _uuid(request["operation_id"]) and isinstance(request["reservation_sha256"], str)
+            and re.fullmatch(r"[a-f0-9]{64}", request["reservation_sha256"]), "Invalid remote recovery identity")
+    data = _journal(layout, request["client_id"])
+    require(data["context"]["plan"]["operation_id"] == request["operation_id"] and
+            (data["reservation"] is None or data["reservation"]["reservation_sha256"] == request["reservation_sha256"]),
+            "Remote recovery reservation differs")
+    if request["action"] == "retention_recovery_prepare":
+        return prepare(layout=layout)
+    _, _, stage, state, _ = _load_stage(layout, create=False)
+    require(state["key_id"] == request["key_id"], "Remote recovery key differs")
+    return install(layout=layout, code_provider=lambda: request["code"],
+                   transport_factory=transport_factory, recover_receipt=True)
