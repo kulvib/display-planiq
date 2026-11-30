@@ -580,8 +580,21 @@ def create_provisioning_token(
     *,
     client: Client,
     created_by_user_id: int | None,
+    retention_operation_id: str | None = None,
+    reservation_sha256: str | None = None,
 ) -> tuple[ClientFlowUpdateProvisioningToken, str]:
-    client = _require_identity_change_allowed(session, int(client.id))
+    from . import clientflow_retention_reservation as retention
+    recovery = None
+    if retention_operation_id is not None or reservation_sha256 is not None:
+        try:
+            client = lock_update_identity_client(session, int(client.id))
+            recovery = retention.recovery_provision_context(session, client_id=int(client.id),
+                operation_id=retention_operation_id, reservation_sha256=reservation_sha256,
+                actor_user_id=created_by_user_id)
+        except retention.RetentionReservationDenied as exc:
+            raise ClientFlowUpdateAuthError(str(exc)) from exc
+    else:
+        client = _require_identity_change_allowed(session, int(client.id))
     now = utcnow()
     existing_tokens = session.exec(
         select(ClientFlowUpdateProvisioningToken).where(
@@ -619,6 +632,9 @@ def create_provisioning_token(
         raise ClientFlowUpdateAuthError(
             "Klienten har allerede en aktiv update provisioning-kode"
         ) from exc
+    if recovery is not None:
+        row, body, predecessor = recovery
+        retention.record_recovery_provision(session, row=row, body=body, predecessor=predecessor, token=token)
     return token, code
 
 
@@ -637,7 +653,7 @@ def consume_provisioning_token(
     ).one_or_none()
     if client_id is None:
         raise ClientFlowUpdateAuthError("Update provisioning-koden er ugyldig, brugt eller udløbet")
-    client = _require_identity_change_allowed(session, client_id)
+    client = lock_update_identity_client(session, client_id)
     now = utcnow()
     token = session.exec(
         select(ClientFlowUpdateProvisioningToken)
@@ -653,10 +669,17 @@ def consume_provisioning_token(
         or token.expires_at < now
     ):
         raise ClientFlowUpdateAuthError("Update provisioning-koden er ugyldig, brugt eller udløbet")
+    from . import clientflow_retention_reservation as retention
+    try:
+        recovery = retention.recovery_token_context(session, token)
+    except retention.RetentionReservationDenied as exc:
+        raise ClientFlowUpdateAuthError(str(exc)) from exc
+    if recovery is None:
+        client = _require_identity_change_allowed(session, client_id)
     old = active_update_credential(session, client_id=int(client.id), for_update=True)
     if token.purpose == "bootstrap" and old is not None:
         raise ClientFlowUpdateAuthError("Bootstrap-token kan ikke erstatte en eksisterende update credential")
-    predecessor = old
+    predecessor = recovery[2] if recovery is not None else old
     if predecessor is None and token.purpose == "recovery":
         predecessor = session.exec(
             select(ClientFlowUpdateCredential)
@@ -675,6 +698,10 @@ def consume_provisioning_token(
         public_key_pem=public_key_pem,
         rotated_from_credential_id=old_id,
     )
+    if recovery is not None:
+        row, body, predecessor = recovery
+        retention.record_recovery_binding(session, row=row, body=body, predecessor=predecessor,
+                                          credential=credential, token=token)
     token.used_at = now
     session.add(token)
     return credential, token, client

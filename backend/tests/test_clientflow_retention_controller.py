@@ -27,7 +27,7 @@ class Central:
             raise UpdaterHTTPError(401, "revoked")
         return "fixture-token"
 
-    def reserve_local_retention(self, token, *, operation_id, inventory, expected_inventory_sha256):
+    def reserve_local_retention(self, token, *, operation_id, inventory, expected_inventory_sha256, recover_only=False):
         self.reserves += 1
         assert expected_inventory_sha256 == _digest(inventory)
         after = deepcopy(inventory)
@@ -50,7 +50,7 @@ class Central:
                 "fence": deepcopy(self.grant["fence"]) if self.grant else None,
                 "closure": deepcopy(self.abandoned or self.closed)}
 
-    def authorize_local_retention(self, token, *, operation_id, reservation_sha256, local_report):
+    def authorize_local_retention(self, token, *, operation_id, reservation_sha256, local_report, reservation_credential_id=None):
         self.executes += 1
         proof = {"schema_version": 2, "operation_id": operation_id, "registry_sha256": "c"*64,
                  "archive_reference_sha256": "a"*64, "runtime_reference_sha256": "b"*64,
@@ -211,3 +211,23 @@ def test_abandonment_cannot_override_a_durable_grant(tmp_path, monkeypatch):
     assert txn.load_state(layout) == before
     assert rc.has_pending(layout)
     assert install_coordinator.snapshot(root=rc._coord_root(layout)) is not None
+
+
+
+@pytest.mark.parametrize("boundary", ["grant_durable", "rename_durable", "local_receipt_durable"])
+def test_bound_replacement_credential_resumes_original_journal(tmp_path, monkeypatch, boundary):
+    layout, before, config, central = setup(tmp_path, monkeypatch)
+
+    def interrupted(stage):
+        if stage == boundary:
+            raise InterruptedError(stage)
+
+    with pytest.raises(InterruptedError):
+        rc.run_once(central, config, layout=layout, start=True, checkpoint=interrupted)
+    # This fake server represents the separately tested server-side binding:
+    # returned original reservation/grant remains immutable.
+    new_config = SimpleNamespace(client_id=config.client_id, credential_id="replacement")
+    result = rc.run_once(central, new_config, layout=layout)
+    assert result["status"] == "retention_completed"
+    assert central.closed is not None and not rc.has_pending(layout)
+    assert txn.load_state(layout)["installed"] == {rid: before["installed"][rid] for rid in (ACTIVE, PREVIOUS)}

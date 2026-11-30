@@ -60,7 +60,7 @@ def _load(layout, config):
     data = load_secure_json(journal_path(layout), max_bytes=JOURNAL_LIMIT)
     require(set(data) == JOURNAL_KEYS and data["schema_version"] == 1
             and data["client_id"] == config.client_id
-            and data["credential_id"] == config.credential_id
+            and isinstance(data["credential_id"], str) and bool(data["credential_id"])
             and isinstance(data["context"], dict)
             and set(data["context"]) == {"inventory", "plan", "archive", "journal_sha256", "execution_enabled"}
             and data["context"]["execution_enabled"] is True,
@@ -257,8 +257,9 @@ def _resume(transport, config, layout, data, checkpoint):
     checkpoint("claim_durable")
     if data["reservation"] is None:
         token = transport.issue_access_token()
+        recovery = {"recover_only": True} if data["credential_id"] != config.credential_id else {}
         response = transport.reserve_local_retention(token, operation_id=plan["operation_id"],
-            inventory=data["context"]["inventory"], expected_inventory_sha256=_digest(data["context"]["inventory"]))
+            inventory=data["context"]["inventory"], expected_inventory_sha256=_digest(data["context"]["inventory"]), **recovery)
         checkpoint("reservation_response")
         require(response.get("state") in {"reserved", "abandoned"},
                 "Unexpected central operation state before local report")
@@ -286,7 +287,8 @@ def _resume(transport, config, layout, data, checkpoint):
         # A pre-rename retry always gets a fresh live-archive grant. Lost
         # execute responses replay the exact report and committed fence.
         token = transport.issue_access_token()
-        grant = transport.authorize_local_retention(token, **args, local_report=report)
+        recovery = {"reservation_credential_id": data["credential_id"]} if data["credential_id"] != config.credential_id else {}
+        grant = transport.authorize_local_retention(token, **args, local_report=report, **recovery)
         received = time.monotonic()
         checkpoint("grant_response")
         data["grant"] = _grant(data, grant)

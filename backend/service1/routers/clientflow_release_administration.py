@@ -878,3 +878,35 @@ def abandon_pending_retention(client_id: int, operation_id: str, payload: Retent
     except (ValueError, RuntimeError) as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail="Retention kan ikke annulleres sikkert") from exc
+
+
+
+@managed_router.post("/retention/clients/{client_id}/{operation_id}/recover-credential")
+def authorize_retention_credential_recovery(client_id: int, operation_id: str,
+                                             payload: RetentionAbandonRequest, request: Request,
+                                             response: Response, session: Session = Depends(get_session),
+                                             user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_update_auth import create_provisioning_token, ClientFlowUpdateAuthError
+    _no_store(response)
+    _reauth(request, session, user, payload.password)
+    if payload.confirmed is not True:
+        raise HTTPException(status_code=409, detail="Credential-recovery skal bekræftes")
+    client = session.get(Client, client_id)
+    if client is None:
+        raise HTTPException(status_code=404, detail="Klient findes ikke")
+    try:
+        token, code = create_provisioning_token(session, client=client, created_by_user_id=int(user.id),
+            retention_operation_id=operation_id, reservation_sha256=payload.reservation_sha256)
+        add_audit_log(session, action="clientflow_retention_credential_recovery_authorized",
+                      request=request, actor=user, target_organization_id=client.organization_id,
+                      entity_type="client", entity_id=client_id, entity_label=client.name,
+                      severity="critical", is_critical=True,
+                      details={"operation_id": operation_id, "reservation_sha256": payload.reservation_sha256,
+                               "token_id": token.id})
+        expires_at = token.expires_at
+        session.commit()
+        return {"code": code, "expires_at": expires_at, "purpose": "recovery",
+                "operation_id": operation_id, "deletion_authorized": False}
+    except (ClientFlowUpdateAuthError, ValueError, RuntimeError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Credential-recovery kunne ikke autoriseres") from exc

@@ -936,7 +936,7 @@ def reserve_clientflow_local_retention(body: retention_protocol.ReservationReque
     try:
         result = reserve(session, **identity, operation_id=body.operation_id, inventory=body.inventory,
                          expected_inventory_sha256=body.expected_inventory_sha256,
-                         allow_new=retention_protocol.enabled())
+                         allow_new=retention_protocol.enabled() and not body.recover_only)
         session.commit()
         return result
     except (ValueError, RuntimeError, OSError) as exc:
@@ -979,7 +979,8 @@ def execute_clientflow_local_retention(operation_id: str, body: retention_protoc
             _retention_denied(session, "Local retention execution disabled")
         fence = fence_execution(session, **args, archive_observation=observation)
         session.commit()  # Never return a grant before the durable fence.
-        return {"mode": "local_retention_execution_grant", **identity, "operation_id": operation_id,
+        return {"mode": "local_retention_execution_grant", "client_id": identity["client_id"],
+                "credential_id": context["reservation_credential_id"], "operation_id": operation_id,
                 "reservation_sha256": body.reservation_sha256, "fence": fence,
                 "live_archive_availability_verified": True, "deletion_authorized": True}
     except (ValueError, RuntimeError, OSError) as exc:

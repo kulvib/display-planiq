@@ -159,7 +159,8 @@ def _existing(session, operation_id, client_id, credential_id):
         return None
     body = _view(row)
     require(body["reservation"]["client_id"] == client_id
-            and row.credential_id == credential_id, "Retention operation belongs to another identity")
+            and (row.credential_id == credential_id or recovery_binding_matches(session, row, body, credential_id)),
+            "Retention operation belongs to another identity")
     return row, body
 
 
@@ -464,7 +465,7 @@ def execution_context(session, *, client_id, credential_id, operation_id, reserv
     if marker is not None:
         require(marker.payload["integrity"]["local"] == local, "Retention execution proof retry differs")
     return {"registry": registry, "registry_sha256": doc["registry_sha256"],
-            "required_ids": sorted(_required_records(doc))}
+            "required_ids": sorted(_required_records(doc)), "reservation_credential_id": row.credential_id}
 
 
 def fence_execution(session, *, client_id, credential_id, operation_id, reservation_sha256,
@@ -506,7 +507,7 @@ def fence_execution(session, *, client_id, credential_id, operation_id, reservat
         require(marker.payload == payload, "Retention execution proof retry differs")
     else:
         append_event(session, deployment_id=row.deployment_id, event_type=FENCED,
-                     credential_id=credential_id, event_id=fence_id(operation_id), payload=payload)
+                     credential_id=row.credential_id, event_id=fence_id(operation_id), payload=payload)
         session.flush()
     return deepcopy(payload)
 
@@ -614,7 +615,7 @@ def reconcile(session, *, client_id, credential_id, operation_id,
         return deepcopy(payload)
     _require_current_authority(session, row, doc)
     append_event(session, deployment_id=row.deployment_id, event_type=CLOSED,
-                 credential_id=credential_id, event_id=closure_id(operation_id), payload=payload)
+                 credential_id=row.credential_id, event_id=closure_id(operation_id), payload=payload)
     session.flush()
     return deepcopy(payload)
 
@@ -654,3 +655,115 @@ def operator_status(session, *, client_id, operation_id=None):
         "can_abandon": state == "reserved",
         "closure": deepcopy(closed.payload) if closed else None,
     }, "deletion_authorized": False}
+
+
+
+RECOVERY_PROVISION = "managed_local_retention_recovery_provision"
+RECOVERY_BOUND = "managed_local_retention_recovery_bound"
+
+
+def recovery_event_id(kind, identifier):
+    return str(uuid.uuid5(NAMESPACE, kind + ":" + operation_uuid(identifier)))
+
+
+def recovery_binding_matches(session, row, body, credential_id):
+    """Only a durably bound successor of this exact reservation may resume it."""
+    original = session.get(ClientFlowUpdateCredential, row.credential_id)
+    if original is None or original.revoked_at is None:
+        return False
+    try:
+        event_id = recovery_event_id(RECOVERY_BOUND, credential_id)
+    except RetentionReservationDenied:
+        return False
+    marker = session.get(ClientFlowDeploymentEvent, event_id)
+    return bool(marker is not None and marker.event_type == RECOVERY_BOUND
+                and marker.deployment_id == row.deployment_id and marker.credential_id == credential_id
+                and isinstance(marker.payload, dict)
+                and marker.payload.get("operation_id") == row.id
+                and marker.payload.get("reservation_sha256") == body["reservation_sha256"]
+                and marker.payload.get("original_credential_id") == row.credential_id
+                and marker.payload.get("client_id") == body["reservation"]["client_id"])
+
+
+def recovery_provision_context(session, *, client_id, operation_id, reservation_sha256, actor_user_id):
+    """Exact operation only; require emergency revocation before replacement.
+
+    Called under the same client lock as all credential writers. Never reopen
+    an abandoned operation or bypass a different pending reservation.
+    """
+    from .models import User
+    from .system_control import lock_system_client
+    lock_system_client(session, client_id)
+    operation_uuid(operation_id)
+    actor = session.exec(select(User).where(User.id == actor_user_id)
+        .execution_options(populate_existing=True).with_for_update()).one_or_none()
+    require(actor is not None and actor.is_active is True and actor.is_superadmin is True,
+            "Active superadministrator required")
+    row = session.get(ClientFlowDeploymentEvent, operation_id)
+    require(row is not None, "Retention reservation missing")
+    body = _view(row)
+    doc = body["reservation"]
+    require(doc["client_id"] == client_id and body["reservation_sha256"] == reservation_sha256,
+            "Retention recovery reservation differs")
+    _require_client_scope(session, doc)
+    marker = _fence(session, row, body)
+    closed = _closure(session, row, body)
+    require(marker is not None or closed is not None,
+            "Unissued reservation must be abandoned before credential recovery")
+    pending = pending_reservation(session, client_id=client_id)
+    require(pending in (None, operation_id), "Another retention operation is pending")
+    original = session.get(ClientFlowUpdateCredential, row.credential_id)
+    require(original is not None and original.client_id == client_id and original.revoked_at is not None,
+            "Original credential must remain revoked")
+    credentials = session.exec(select(ClientFlowUpdateCredential).where(
+        ClientFlowUpdateCredential.client_id == client_id,
+        ClientFlowUpdateCredential.revoked_at.is_(None)).limit(1)).all()
+    require(not credentials, "Active credential must not be replaced by retention recovery")
+    latest = session.exec(select(ClientFlowUpdateCredential).where(
+        ClientFlowUpdateCredential.client_id == client_id).order_by(
+        ClientFlowUpdateCredential.created_at.desc(), ClientFlowUpdateCredential.id.desc()).limit(1)).first()
+    require(latest is not None and latest.revoked_at is not None
+            and (latest.id == row.credential_id or recovery_binding_matches(session, row, body, latest.id)),
+            "Latest revoked identity is not bound to this retention operation")
+    return row, body, latest
+
+
+def record_recovery_provision(session, *, row, body, predecessor, token):
+    from .clientflow_deployments import append_event
+    append_event(session, deployment_id=row.deployment_id, event_type=RECOVERY_PROVISION,
+                 event_id=recovery_event_id(RECOVERY_PROVISION, token.id), credential_id=row.credential_id,
+                 payload={"operation_id": row.id, "client_id": token.client_id,
+                          "reservation_sha256": body["reservation_sha256"],
+                          "predecessor_id": predecessor.id, "token_id": token.id,
+                          "actor_user_id": token.created_by_user_id})
+    session.flush()
+
+
+def recovery_token_context(session, token):
+    marker = session.get(ClientFlowDeploymentEvent, recovery_event_id(RECOVERY_PROVISION, token.id))
+    if marker is None:
+        return None
+    payload = marker.payload
+    require(marker.event_type == RECOVERY_PROVISION and isinstance(payload, dict)
+            and payload.get("token_id") == token.id and payload.get("client_id") == token.client_id
+            and payload.get("actor_user_id") == token.created_by_user_id and token.purpose == "recovery",
+            "Retention recovery provisioning binding differs")
+    row, body, predecessor = recovery_provision_context(session, client_id=token.client_id,
+        operation_id=payload["operation_id"], reservation_sha256=payload["reservation_sha256"],
+        actor_user_id=token.created_by_user_id)
+    require(marker.deployment_id == row.deployment_id and marker.credential_id == row.credential_id
+            and payload.get("predecessor_id") == predecessor.id, "Retention recovery predecessor changed")
+    return row, body, predecessor
+
+
+def record_recovery_binding(session, *, row, body, predecessor, credential, token):
+    from .clientflow_deployments import append_event
+    require(credential.client_id == token.client_id and credential.rotated_from_credential_id == predecessor.id,
+            "Retention recovery credential lineage differs")
+    append_event(session, deployment_id=row.deployment_id, event_type=RECOVERY_BOUND,
+                 event_id=recovery_event_id(RECOVERY_BOUND, credential.id), credential_id=credential.id,
+                 payload={"operation_id": row.id, "client_id": token.client_id,
+                          "reservation_sha256": body["reservation_sha256"],
+                          "original_credential_id": row.credential_id, "predecessor_id": predecessor.id,
+                          "token_id": token.id, "actor_user_id": token.created_by_user_id})
+    session.flush()

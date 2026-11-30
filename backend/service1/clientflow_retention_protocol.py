@@ -26,6 +26,7 @@ class ReservationRequest(Strict):
     operation_id: OperationID
     expected_inventory_sha256: Hash
     inventory: LocalRetentionReviewRequest
+    recover_only: bool = False
 
 
 class StatusRequest(Strict):

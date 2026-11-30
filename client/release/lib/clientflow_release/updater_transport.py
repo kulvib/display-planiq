@@ -227,12 +227,12 @@ class UpdaterTransport:
             raise UpdaterTransportError("Invalid retention operation path") from exc
         return "/api/clientflow-update/local-retention/reservations/" + operation_id + "/" + action
 
-    def reserve_local_retention(self, access_token, *, operation_id, inventory, expected_inventory_sha256):
+    def reserve_local_retention(self, access_token, *, operation_id, inventory, expected_inventory_sha256, recover_only=False):
         self._retention_path(operation_id, "status")
         response = self._json_request(method="POST",
             path="/api/clientflow-update/local-retention/reservations", access_token=access_token,
             payload={"operation_id": operation_id, "inventory": inventory,
-                     "expected_inventory_sha256": expected_inventory_sha256})
+                     "expected_inventory_sha256": expected_inventory_sha256, **({"recover_only": True} if recover_only else {})})
         if (not isinstance(response, dict) or response.get("deletion_authorized") is not False
                 or response.get("state") not in {"reserved", "execution_fenced", "abandoned", "reconciled"}
                 or not isinstance(response.get("reservation"), dict)
@@ -252,7 +252,7 @@ class UpdaterTransport:
             raise UpdaterTransportError("Invalid retention status")
         return response
 
-    def authorize_local_retention(self, access_token, *, operation_id, reservation_sha256, local_report):
+    def authorize_local_retention(self, access_token, *, operation_id, reservation_sha256, local_report, reservation_credential_id=None):
         response = self._json_request(method="POST", path=self._retention_path(operation_id, "execute"),
             access_token=access_token, payload={"reservation_sha256": reservation_sha256,
                                                "local_report": local_report}, timeout=270)
@@ -260,7 +260,7 @@ class UpdaterTransport:
                 or response.get("deletion_authorized") is not True
                 or response.get("live_archive_availability_verified") is not True
                 or response.get("client_id") != self.config.client_id
-                or response.get("credential_id") != self.config.credential_id
+                or response.get("credential_id") != (reservation_credential_id or self.config.credential_id)
                 or response.get("operation_id") != operation_id
                 or response.get("reservation_sha256") != reservation_sha256
                 or not isinstance(response.get("fence"), dict)

@@ -2070,5 +2070,44 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
         fence_execution(session, **unused_abandon, credential_id=credential,
                         archive_report=archive_report, local_report=local_report)
     session.rollback()
+    recovery_path = admin_status + "/" + unused_id + "/recover-credential"
+    assert http.post(recovery_path, json={**admin_body, "confirmed": False}).status_code == 409
+    assert http.post(recovery_path, json={**admin_body, "reservation_sha256": "f"*64}).status_code == 409
+    reply = http.post(recovery_path, json=admin_body)
+    assert reply.status_code == 200, reply.text
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from service1.clientflow_update_auth import canonical_update_public_key
+    replacement = Ed25519PrivateKey.generate()
+    pem = replacement.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode("ascii")
+    _, _, replacement_jwk, replacement_thumbprint = canonical_update_public_key(pem)
+    provision_body = {"code": reply.json()["code"], "public_key_pem": pem}
+    provision = http.post("/api/clientflow-update/provision", json=provision_body)
+    assert provision.status_code == 200, provision.text
+    new_id = provision.json()["id"]
+    assert provision.json()["rotated_from_credential_id"] == credential
+    assert http.post("/api/clientflow-update/provision", json=provision_body).status_code == 401
+    assert http.post(recovery_path, json=admin_body).status_code == 409
+    new_token, _ = issue_update_access_token(credential=session.get(ClientFlowUpdateCredential, new_id),
+        client=session.get(Client, 3), scopes=normalize_scopes("deployment:read deployment:report"),
+        dpop_thumbprint=replacement_thumbprint)
+    session.rollback()
+    def recovery_headers(path):
+        return {"Authorization": "DPoP " + new_token, "DPoP": _dpop(replacement, replacement_jwk,
+                method="POST", htu="http://testserver" + path, access_token=new_token)}
+    recovered_path = protocol_base + "/" + unused_id + "/status"
+    reply = http.post(recovered_path, headers=recovery_headers(recovered_path),
+                     json={"reservation_sha256": unused["reservation_sha256"]})
+    assert reply.status_code == 200 and reply.json()["state"] == "abandoned", reply.text
+    assert reply.json()["reservation"]["credential_id"] == credential
+    assert http.post(status_path, headers=recovery_headers(status_path), json=status_body).status_code == 409
+    reply = http.post(protocol_base, headers=recovery_headers(protocol_base), json={**reserve_body,
+        "operation_id": unused_id, "recover_only": True})
+    assert reply.status_code == 200 and reply.json()["state"] == "abandoned"
+    assert http.post(protocol_base, headers=recovery_headers(protocol_base), json={**reserve_body,
+        "operation_id": str(uuid4()), "recover_only": True}).status_code == 409
+    assert session.get(ClientFlowUpdateCredential, credential).revoked_at is not None
+    session.rollback()
+
 
 
