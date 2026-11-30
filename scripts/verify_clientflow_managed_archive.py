@@ -260,6 +260,9 @@ def main():
     try:
         require(not (args.review_successor and args.release_id), "Choose one audit mode")
         result = review_successor() if args.review_successor else audit(load_registry(), release_ids=args.release_id)
+        if args.review_successor:
+            from service1.clientflow_retention_archive_reference import require_fresh_ci_match
+            require_fresh_ci_match(load_registry(), result["archive"])
         print(json.dumps(result, indent=2, sort_keys=True))
         print("PHASE_69_GITHUB_ARCHIVE_BYTES=PASS")
         if args.review_successor:

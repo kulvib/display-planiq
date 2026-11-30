@@ -634,3 +634,20 @@ def test_51d_bootstrap_missing_ack_falls_back_to_historical_active_deployment_ge
         assert result == {"status": "idle", "deployment_id": None, "artifact": None}
         assert len(opener.requests) == 2
         assert opener.requests[1][0].full_url.endswith("/api/clientflow-update/deployments/active")
+
+def test_retention_transport_never_accepts_execution_grant(monkeypatch):
+    transport = UpdaterTransport.__new__(UpdaterTransport)
+    payload = {"records": []}
+    answer = {"mode": "read_only_local_retention_preflight", "reservation_created": False,
+              "deletion_authorized": False, "review": {},
+              "archive_reference": {"mode": "reviewed_archive_reference",
+                  "live_archive_availability_verified": False, "deletion_authorized": False}}
+    def request(**kwargs):
+        assert kwargs == {"method": "POST", "path": "/api/clientflow-update/local-retention/preflight",
+                          "access_token": "fixture-token", "payload": payload}
+        return answer
+    monkeypatch.setattr(transport, "_json_request", request)
+    assert transport.review_local_retention("fixture-token", payload) == answer
+    answer["deletion_authorized"] = True
+    with pytest.raises(UpdaterTransportError):
+        transport.review_local_retention("fixture-token", payload)

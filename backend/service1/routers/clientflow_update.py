@@ -882,3 +882,30 @@ def review_clientflow_local_retention(body: LocalRetentionReviewRequest, request
         session.rollback()
         raise HTTPException(status_code=409, detail="Local retention review denied",
                             headers={"Cache-Control": "no-store"}) from exc
+
+@router.post("/clientflow-update/local-retention/preflight")
+def preflight_clientflow_local_retention(body: LocalRetentionReviewRequest, request: Request,
+                                         response: Response, session: Session = Depends(get_session)):
+    """Read-only authenticated reference delivery; never create a reservation."""
+    from .. import clientflow_managed_rollout as managed
+    from ..clientflow_local_retention_review import review_local_retention
+    from ..clientflow_retention_archive_reference import preflight_reference
+    from ..clientflow_retention_reservation import select_retirement_candidate
+    principal = _principal(session, request, scope="deployment:read")
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        review = review_local_retention(session, client_id=int(principal.client.id),
+            credential_id=principal.credential.id, inventory=body)
+        candidate = select_retirement_candidate(review)
+        reference = preflight_reference(managed.load_registry(), body,
+            [body.active_release_id, body.previous_release_id, candidate])
+        if reference["registry_sha256"] != review["registry_sha256"]:
+            raise ValueError("Archive reference review changed")
+        session.rollback()
+        return {"mode": "read_only_local_retention_preflight", "review": review,
+                "retire_release_id": candidate, "archive_reference": reference,
+                "reservation_created": False, "deletion_authorized": False}
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Local retention preflight denied",
+                            headers={"Cache-Control": "no-store"}) from exc

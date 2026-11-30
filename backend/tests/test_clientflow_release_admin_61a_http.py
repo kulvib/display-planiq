@@ -1708,6 +1708,33 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     assert held.json()["deletion_authorized"] is False
     assert session.get(ClientFlowReleaseControl, 1).revision == policy.revision+1
 
+    # Actual checked-in archive reference, delivered only through DPoP.
+    from service1.clientflow_retention_archive_reference import load_reference
+    reference = load_reference(managed.load_registry())
+    actual_manifests = {row["snapshot"]["target_release_id"]: row["manifest_sha256"]
+                        for row in reference["verified"]}
+    preflight_report = deepcopy(report)
+    for record in preflight_report["records"]:
+        record["manifest_sha256"] = actual_manifests[record["target_release_id"]]
+    preflight_path = "/api/clientflow-update/local-retention/preflight"
+    def preflight_headers():
+        return {"Authorization": "DPoP " + token,
+                "DPoP": _dpop(private, jwk, method="POST",
+                    htu="http://testserver" + preflight_path, access_token=token)}
+    assert http.post(preflight_path, json=preflight_report).status_code == 401
+    assert http.post(preflight_path, headers=retention_headers(), json=preflight_report).status_code == 401
+    signed_preflight = preflight_headers()
+    preflight = http.post(preflight_path, headers=signed_preflight, json=preflight_report)
+    assert preflight.status_code == 200, preflight.text
+    data = preflight.json()
+    assert data["reservation_created"] is False and data["deletion_authorized"] is False
+    assert data["archive_reference"]["live_archive_availability_verified"] is False
+    assert len(data["archive_reference"]["verified"]) == 3
+    assert http.post(preflight_path, headers=signed_preflight, json=preflight_report).status_code == 401
+    assert http.post(preflight_path, headers=preflight_headers(), json=report).status_code == 409
+    from service1.clientflow_retention_reservation import pending_reservation as preflight_pending
+    assert preflight_pending(session) is None
+
     # Internal ledger integration, with real committed DB state in SQLite
     # and disposable PostgreSQL. There is deliberately no reservation API.
     from service1.clientflow_local_retention_review import LocalRetentionReviewRequest

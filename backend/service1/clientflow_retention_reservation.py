@@ -153,6 +153,14 @@ def _existing(session, operation_id, client_id, credential_id):
     return row, body
 
 
+def select_retirement_candidate(review):
+    candidates = sorted(item["release_id"] for item in review["review_candidates"])
+    require(bool(candidates) and len(candidates) == len(set(candidates)),
+            "No exact registered retirement candidates")
+    require(not set(candidates) & set(review["protected_release_ids"]), "Protected retirement candidate")
+    return min(candidates, key=lambda rid: int(rid.rsplit("-seq-", 1)[1]))
+
+
 def reserve(session, *, client_id, credential_id, operation_id, inventory,
             expected_inventory_sha256):
     """Create an internal reservation after re-running the real locked review.
@@ -185,13 +193,8 @@ def reserve(session, *, client_id, credential_id, operation_id, inventory,
     require(review["inventory_sha256"] == expected_inventory_sha256,
             "Locked retention review differs")
     require_no_pending(session)
-    candidates = sorted(item["release_id"] for item in review["review_candidates"])
-    require(bool(candidates) and len(candidates) == len(set(candidates)),
-            "No exact registered retirement candidates")
-    require(not set(candidates) & set(review["protected_release_ids"]), "Protected retirement candidate")
-    # Match the local engine's single durable intent and receipt. Select
-    # oldest registered candidate by release sequence, not lexical version.
-    candidates = [min(candidates, key=lambda rid: int(rid.rsplit("-seq-", 1)[1]))]
+    # Match the local engine's single durable intent and receipt.
+    candidates = [select_retirement_candidate(review)]
     after = deepcopy(before)
     after["records"] = [row for row in after["records"] if row["target_release_id"] not in candidates]
     document = {

@@ -202,6 +202,21 @@ class UpdaterTransport:
             raise UpdaterTransportError("Update token bootstrap deployment skal være et objekt eller null")
         return token, True, dict(deployment) if isinstance(deployment, dict) else None
 
+    def review_local_retention(self, access_token: str, inventory: dict[str, Any]) -> dict[str, Any]:
+        response = self._json_request(method="POST",
+            path="/api/clientflow-update/local-retention/preflight",
+            access_token=access_token, payload=inventory)
+        if (not isinstance(response, dict) or response.get("mode") != "read_only_local_retention_preflight"
+                or response.get("reservation_created") is not False
+                or response.get("deletion_authorized") is not False
+                or not isinstance(response.get("review"), dict)
+                or not isinstance(response.get("archive_reference"), dict)
+                or response["archive_reference"].get("mode") != "reviewed_archive_reference"
+                or response["archive_reference"].get("live_archive_availability_verified") is not False
+                or response["archive_reference"].get("deletion_authorized") is not False):
+            raise UpdaterTransportError("Invalid read-only retention preflight response")
+        return response
+
     def report_rollback_result(self, access_token: str, receipt: dict[str, Any]) -> dict[str, Any]:
         """Authenticated, bounded exact-path rollback report with DPoP auth."""
         response = self._json_request(
