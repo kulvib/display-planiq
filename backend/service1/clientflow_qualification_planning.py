@@ -10,7 +10,7 @@ from copy import deepcopy
 from collections.abc import Mapping
 
 from .clientflow_managed_release_registry import (
-    validate_registry, release_record, require,
+    validate_registry, release_record, require, transition_record,
 )
 from .clientflow_rotation_planning import fingerprint
 
@@ -156,3 +156,18 @@ def pending_qualification_edges(current):
 def qualification_pending(current):
     """A pre-registered future qualification is a separate backup/rotation hold."""
     return bool(pending_qualification_edges(current))
+
+
+def registered_incoming_qualification(current):
+    """Reuse the actual next ordinary package; never register a disposable one.
+
+    A closed exact active edge is required. An outstanding outgoing exercise
+    must be reconciled, not silently switched to the incoming mode.
+    """
+    validate_registry(current)
+    active = current["active"]
+    require(active["enabled"] is False, "Ordinary order policy must be closed")
+    require(not qualification_pending(current), "Existing qualification must be reconciled first")
+    source, target = transition_record(current, source=active["source_release_id"],
+        target=active["target_release_id"], revision=active["revision"])
+    return source, target, active["revision"]

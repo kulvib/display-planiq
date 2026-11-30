@@ -779,12 +779,13 @@ def preview_qualification_order(client_id: int, request: Request, response: Resp
     session: Session = Depends(get_session), user=Depends(get_current_superadmin_user)):
     """Explicit, on-demand review; never poll or grant deployment authority."""
     from .. import clientflow_managed_rollout as managed
-    from ..clientflow_qualification_authority import require_enabled_control, WINDOW_SECONDS
+    from ..clientflow_qualification_authority import require_enabled_control, WINDOW_SECONDS, require_qualification_client
     from ..clientflow_qualification_artifact import open_qualification_artifact
     _require_actor(request, user)
     _no_store(response)
     try:
         primary, policy, control = require_enabled_control(session)
+        require_qualification_client(client_id)
         managed.require_quiescent_release_authority(session, now=datetime.now(timezone.utc))
         client = managed.require_client(session, client_id, policy, lock=False)
         managed.require_store(primary)
