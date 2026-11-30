@@ -1,0 +1,264 @@
+"""Crash-resumable local retirement primitive; not a public command or scheduler.
+
+A future authenticated controller must establish central dependency/boot
+evidence and own the exact durable installation claim before calling this.
+The callback must revalidate that authority at every checkpoint, not merely
+return an operator-supplied boolean. Never infer authorization from a version
+number, empty deployment queue, or local inventory alone.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from copy import deepcopy
+import fcntl
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import uuid
+
+from . import install_coordinator, transaction as txn
+from .filesystem import fsync_directory, load_secure_json
+
+SCHEMA = 1
+PLAN_KEYS = {"schema_version", "operation_id", "active_release_id", "previous_release_id",
+             "highest_release_sequence", "release_id", "record"}
+
+
+def require(condition, message):
+    if not condition:
+        raise txn.TransactionError(message)
+
+
+def validate_plan(plan):
+    require(isinstance(plan, dict) and set(plan) == PLAN_KEYS
+            and type(plan["schema_version"]) is int and plan["schema_version"] == SCHEMA,
+            "Invalid retention plan")
+    try:
+        require(str(uuid.UUID(plan["operation_id"])) == plan["operation_id"],
+                "Invalid retention operation")
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise txn.TransactionError("Invalid retention operation") from exc
+    for name in ("active_release_id", "previous_release_id", "release_id"):
+        txn._validate_release_id(plan[name])
+    require(len({plan[k] for k in ("active_release_id", "previous_release_id", "release_id")}) == 3,
+            "Protected release cannot be retired")
+    require(type(plan["highest_release_sequence"]) is int and
+            plan["highest_release_sequence"] >= max(int(plan[k].rsplit("-seq-", 1)[1])
+                for k in ("active_release_id", "previous_release_id", "release_id")),
+            "Invalid retention high-water")
+    record = plan["record"]
+    require(isinstance(record, dict) and
+            record.get("release_sequence") == int(plan["release_id"].rsplit("-seq-", 1)[1]) and
+            record.get("version") == plan["release_id"].removeprefix("clientflow-").rsplit("-seq-", 1)[0] and
+            isinstance(record.get("manifest_sha256"), str) and
+            txn._SHA256_RE.fullmatch(record["manifest_sha256"]) and
+            isinstance(record.get("bundle_sha256"), str) and
+            txn._SHA256_RE.fullmatch(record["bundle_sha256"]),
+            "Invalid retirement record")
+    return deepcopy(plan)
+
+
+def _trusted(path, *, owner, directory=False, private=False):
+    meta = path.lstat()
+    require((stat.S_ISDIR(meta.st_mode) if directory else stat.S_ISREG(meta.st_mode))
+            and meta.st_uid == owner and not meta.st_mode & (0o077 if private else 0o022),
+            "Untrusted retention filesystem entry")
+    return meta
+
+
+@contextmanager
+def _exclusive_existing(layout):
+    owner = os.geteuid()
+    require(layout.root != Path("/") or owner == 0, "Retention requires root")
+    for path in (layout.install_root, layout.releases, layout.state_root):
+        _trusted(path, owner=owner, directory=True, private=path == layout.state_root)
+    fd = os.open(layout.lock_file, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        meta = os.fstat(fd)
+        require(stat.S_ISREG(meta.st_mode) and meta.st_uid == owner and not meta.st_mode & 0o077,
+                "Untrusted transaction lock")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        current = layout.lock_file.lstat()
+        require((meta.st_dev, meta.st_ino) == (current.st_dev, current.st_ino),
+                "Transaction lock replaced")
+        _trusted(layout.state_file, owner=owner, private=True)
+        yield owner
+    finally:
+        os.close(fd)
+
+
+def _identity(meta):
+    return [meta.st_dev, meta.st_ino]
+
+
+def _no_mounts_below(path):
+    # st_dev alone cannot detect same-device bind mounts. Linux mountinfo
+    # escapes whitespace and backslashes as octal sequences.
+    path = path.resolve(strict=True)
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        fields = line.split()
+        require(len(fields) >= 6, "Invalid mount table")
+        mount = Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), fields[4]))
+        require(mount != path and path not in mount.parents, "Mounted release subtree")
+
+
+def _tree(path, *, owner, device, allow_partial=False):
+    root = _trusted(path, owner=owner, directory=True)
+    require(root.st_dev == device, "Release crosses filesystem")
+    _no_mounts_below(path)
+    count = 0
+    for parent, directories, files in os.walk(path, followlinks=False):
+        for name in directories + files:
+            meta = (Path(parent) / name).lstat()
+            count += 1
+            require(count <= 250000 and meta.st_uid == owner and meta.st_dev == device and
+                    not meta.st_mode & 0o022 and
+                    (stat.S_ISDIR(meta.st_mode) or stat.S_ISREG(meta.st_mode)) and
+                    (not stat.S_ISREG(meta.st_mode) or meta.st_nlink == 1),
+                    "Unsafe release subtree")
+    require(allow_partial or count > 0, "Empty release tree")
+    return root
+
+
+def _manifest(path, record, rid, *, owner):
+    _trusted(path / "release-manifest.json", owner=owner)
+    manifest = load_secure_json(path / "release-manifest.json", forbidden_mode_bits=0o022)
+    require(manifest.get("release_id") == rid and manifest.get("version") == record.get("version") and
+            manifest.get("release_sequence") == record.get("release_sequence") and
+            txn._manifest_digest(manifest) == record.get("manifest_sha256"),
+            "Release manifest differs from journal")
+    txn._assert_record_provenance(record, txn._manifest_provenance(
+        manifest, bundle_size=record.get("bundle_size"), bundle_sha256=record.get("bundle_sha256")))
+    return manifest
+
+
+def _coordinator(layout, plan):
+    root = layout.path("/var/lib/clientflow/install-coordinator")
+    require(install_coordinator.snapshot(root=root) == {
+        "schema_version": 1, "owner": "update_clientflow", "operation_id": plan["operation_id"]},
+        "Exact retention installation claim required")
+
+
+def _state(layout, plan, *, owner):
+    _coordinator(layout, plan)
+    state = txn.load_state(layout)
+    require(state.get("active_release_id") == plan["active_release_id"] ==
+            txn._read_active_release_id(layout) and
+            state.get("previous_release_id") == plan["previous_release_id"] and
+            state.get("highest_release_sequence") == plan["highest_release_sequence"] and
+            state.get("staged_release_id") is None and state.get("activation_intent") is None and
+            state.get("rollback_reports", {}) == {}, "Release state is not quiescent")
+    controller_path = layout.path("/var/lib/clientflow/update-controller/state.json")
+    _trusted(controller_path, owner=owner, private=True)
+    controller = load_secure_json(controller_path, max_bytes=1024 * 1024)
+    require(controller.get("schema_version") == 1 and controller.get("phase") == "idle"
+            and controller.get("deployment") is None and controller.get("previous_release_id") is None
+            and controller.get("reboot_boundary") is None,
+            "Update controller is not idle")
+    installed = state["installed"]
+    require(len(installed) <= 128 and all(isinstance(row, dict) for row in installed.values()),
+            "Invalid installed inventory")
+    for name in installed:
+        txn._validate_release_id(name)
+    for rid in (plan["active_release_id"], plan["previous_release_id"]):
+        require(rid in installed, "Protected release missing from journal")
+        path = layout.releases / rid
+        _trusted(path, owner=owner, directory=True)
+        manifest = _manifest(path, installed[rid], rid, owner=owner)
+        txn._validate_prepared_release_tree(path, manifest)
+    return state
+
+
+def retire_local_release(plan, *, layout=txn.Layout(), verify_authority, checkpoint=lambda _: None):
+    """Retire exactly one reviewed record with a durable intent and receipt.
+
+    Caller owns and later releases the coordinator. On failure it must retain
+    ownership until reconciled. The function does not grant central authority,
+    change active/previous, prune rollback receipts, or lower high-water.
+    """
+    plan = validate_plan(plan)
+    require(callable(verify_authority), "Authenticated retention review required")
+    require(shutil.rmtree.avoids_symlink_attacks, "Safe directory removal unavailable")
+    rid = plan["release_id"]
+    quarantine_name = ".retire-" + plan["operation_id"]
+    with _exclusive_existing(layout) as owner:
+        state = _state(layout, plan, owner=owner)
+        source = layout.releases / rid
+        quarantine = layout.releases / quarantine_name
+        device = layout.releases.lstat().st_dev
+        intent = state.get("retention_intent")
+        receipt = {"schema_version": SCHEMA, "plan": plan, "status": "retired"}
+        def authorize():
+            _coordinator(layout, plan)
+            require(verify_authority(deepcopy(plan)) is True, "Retention authority not verified")
+
+        def present(path):
+            return path.exists() or path.is_symlink()
+
+        def inventory(expected):
+            require(set(os.listdir(layout.releases)) == expected, "Unrecognized release inventory")
+
+        if intent is None and state.get("retention_last_completed") == receipt:
+            require(rid not in state["installed"] and not present(source) and not present(quarantine),
+                    "Completed retirement differs from disk")
+            inventory(set(state["installed"]))
+            return receipt
+        authorize()
+        if intent is None:
+            require(state["installed"].get(rid) == plan["record"], "Retirement record changed")
+            inventory(set(state["installed"]))
+            _manifest(source, plan["record"], rid, owner=owner)
+            root = _tree(source, owner=owner, device=device)
+            intent = {"schema_version": SCHEMA, "plan": plan, "inode": _identity(root), "phase": "prepared"}
+            state["retention_intent"] = intent
+            txn._append_history(state, "retention_prepared", release_id=rid, operation_id=plan["operation_id"])
+            txn.save_state(layout, state)
+            checkpoint("intent_durable")
+        require(isinstance(intent, dict) and set(intent) == {"schema_version", "plan", "inode", "phase"}
+                and intent["schema_version"] == SCHEMA and intent["plan"] == plan and
+                intent["phase"] in {"prepared", "detached"},
+                "Retention intent differs from requested plan")
+        if intent["phase"] == "prepared":
+            require(state["installed"].get(rid) == plan["record"], "Retirement journal record changed")
+            require(present(source) != present(quarantine), "Ambiguous retirement location")
+            location = source if present(source) else quarantine
+            inventory((set(state["installed"]) - {rid}) | {location.name})
+            require(_identity(_tree(location, owner=owner, device=device)) == intent["inode"],
+                    "Retirement inode changed")
+            _manifest(location, plan["record"], rid, owner=owner)
+            authorize()
+            if location == source:
+                os.rename(source, quarantine)
+            fsync_directory(layout.releases)
+            checkpoint("rename_durable")
+            require(not present(source) and _identity(quarantine.lstat()) == intent["inode"],
+                    "Retirement rename differs")
+            del state["installed"][rid]
+            intent["phase"] = "detached"
+            txn.save_state(layout, state)
+            checkpoint("journal_detached")
+        require(rid not in state["installed"] and not present(source), "Retirement source reappeared")
+        inventory(set(state["installed"]) | ({quarantine_name} if present(quarantine) else set()))
+        authorize()
+        if present(quarantine):
+            require(_identity(_tree(quarantine, owner=owner, device=device, allow_partial=True)) == intent["inode"],
+                    "Retirement quarantine replaced")
+            # Root on Ubuntu can unlink immutable-mode files. No chmod of
+            # protected releases, no following symlinks, no crossing mounts.
+            fd = os.open(layout.releases, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                shutil.rmtree(quarantine_name, dir_fd=fd)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        fsync_directory(layout.releases)
+        checkpoint("quarantine_removed")
+        inventory(set(state["installed"]))
+        state["retention_intent"] = None
+        state["retention_last_completed"] = receipt
+        txn._append_history(state, "retention_completed", release_id=rid, operation_id=plan["operation_id"])
+        txn.save_state(layout, state)
+        checkpoint("receipt_durable")
+        return receipt

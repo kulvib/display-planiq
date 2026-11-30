@@ -203,6 +203,11 @@ def save_state(layout: Layout, state: dict[str, Any]) -> None:
     atomic_write_json(layout.state_file, state, mode=0o600)
 
 
+def _require_no_retention(state: dict[str, Any]) -> None:
+    if state.get("retention_intent") is not None:
+        raise TransactionError("Uafsluttet retentiontransaktion blokerer releaseændringer")
+
+
 def _append_history(state: dict[str, Any], event: str, **details: Any) -> None:
     state.setdefault("history", []).append({"at": _now(), "event": event, **details})
 
@@ -497,6 +502,7 @@ def stage_bundle(
         # reopen or payload-sized memory copy participates in staging.
         with TransactionLock(layout):
             state = load_state(layout)
+            _require_no_retention(state)
             if state.get("activation_intent") is not None:
                 raise TransactionError(
                     "Ny release kan ikke stages, mens en activation transaction er uafsluttet"
@@ -1583,6 +1589,7 @@ def activate_release(
     release_id = _validate_release_id(release_id)
     with TransactionLock(layout):
         state = load_state(layout)
+        _require_no_retention(state)
         # ``activate`` is a first-install or forward-update entry point, not a
         # way to silently bypass the explicitly reasoned ``rollback`` path.
         # An already-installed older release may be restored with
@@ -2012,6 +2019,7 @@ def rollback_release(
         raise TransactionError("Rollback-begrundelsen er ugyldig")
     with TransactionLock(layout):
         state = load_state(layout)
+        _require_no_retention(state)
         current = _read_active_release_id(layout)
         target = _validate_manual_rollback_target(
             state,
@@ -2263,6 +2271,8 @@ def release_inventory(layout: Layout = Layout()) -> dict[str, Any]:
         active = _read_active_release_id(layout)
         protected = {}
         blockers = []
+        if state.get("retention_intent") is not None:
+            blockers.append("retention_transaction_pending")
 
         def protect(release_id, reason):
             if release_id is not None:
