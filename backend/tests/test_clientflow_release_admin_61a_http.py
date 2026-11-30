@@ -97,15 +97,16 @@ class _ASGITestClient:
             async def send(message: dict[str, Any]) -> None:
                 messages.append(message)
 
+            request_path, _, query = path.partition("?")
             scope = {
                 "type": "http",
                 "asgi": {"version": "3.0", "spec_version": "2.3"},
                 "http_version": "1.1",
                 "method": method.upper(),
                 "scheme": "http",
-                "path": path,
-                "raw_path": path.encode("ascii"),
-                "query_string": b"",
+                "path": request_path,
+                "raw_path": request_path.encode("ascii"),
+                "query_string": query.encode("ascii"),
                 "root_path": "",
                 "headers": header_items,
                 "client": ("127.0.0.1", 50000),

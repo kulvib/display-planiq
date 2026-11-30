@@ -212,7 +212,8 @@ def _finish(layout, data, *, abandoned=False):
     journal_path(layout).unlink()
     fsync_directory(layout.state_root)
     return {"status": "retention_abandoned" if abandoned else "retention_completed", "operation_id": plan["operation_id"],
-            "release_id": plan["release_id"], "central_reconciled": True}
+            "release_id": plan["release_id"], "central_reconciled": not abandoned,
+            **({"central_abandoned": True} if abandoned else {})}
 
 
 def _retirement_state(layout, plan):
