@@ -1735,6 +1735,70 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     assert session.exec(select(ClientFlowRollbackPermit)).all() == []
     session.rollback()
 
+    # Explicit default-closed preparation. Use synthetic signed trust only
+    # for the future-release protocol test; never change historical bytes.
+    from service1 import clientflow_managed_rollback_preparation as rbprep
+    from service1.clientflow_retention_reservation import require_no_pending as shared_interlock
+    from service1.clientflow_retention_reservation import RetentionReservationDenied as InterlockDenied
+    prep_path="/api/clientflow/release-administration/rollback/clients/3/preparations"
+    prep_body={"source_id":policy.target["target_release_id"],"target_id":policy.source["target_release_id"],
+               "confirmed":True,"password":"correct-password"}
+    monkeypatch.setenv(rbprep.FLAG,"false")
+    assert http.post(prep_path,json=prep_body).status_code==409
+    monkeypatch.setenv(rbprep.FLAG,"true")
+    assert http.post(prep_path,json=prep_body).status_code==409  # historical trust disabled
+    identity={"key_id":"a"*32,"public_key_b64":"synthetic-public-identity"}
+    monkeypatch.setattr(rollback_readiness,"approved_source_trust",lambda record:{
+        "schema_version":1,"enabled":True,"keys":[{**identity,"min_policy_revision":1,"minimum_safe_release_sequence":1239}]})
+    created=http.post(prep_path,json=prep_body)
+    assert created.status_code==200,created.text
+    operation=created.json()
+    operation_id=operation["request"]["operation_id"]
+    assert operation["state"]=="requested" and operation["rollback_authorized"] is False
+    assert http.post(prep_path,json=prep_body).json()==operation
+    assert http.get(prep_path).json()["operation"]==operation
+    with pytest.raises(InterlockDenied,match="rollbackforberedelse"):
+        shared_interlock(session,client_id=3)
+    session.rollback()
+    prep_token,_=issue_update_access_token(credential=session.get(ClientFlowUpdateCredential,credential),
+        client=session.get(Client,3),scopes=normalize_scopes("deployment:read deployment:report"),dpop_thumbprint=thumbprint)
+    session.rollback()
+    prep_status="/api/clientflow-update/managed-rollback/preparation/status"
+    prep_observe="/api/clientflow-update/managed-rollback/preparation/observe"
+    def prep_headers(path):
+        return {"Authorization":"DPoP "+prep_token,"DPoP":_dpop(private,jwk,method="POST",
+                htu="http://testserver"+path,access_token=prep_token)}
+    assert http.post(prep_status,json={}).status_code==401
+    assert http.post(prep_status,json={},headers=prep_headers(prep_status)).json()["operation"]==operation
+    proof={"operation_id":operation_id,"request_sha256":operation["request_sha256"],
+           "inventory":report,"state_sha256":"a"*64}
+    changed=deepcopy(proof)
+    changed["inventory"]["previous_release_id"]=policy.target["target_release_id"]
+    assert http.post(prep_observe,json=changed,headers=prep_headers(prep_observe)).status_code==409
+    observed=http.post(prep_observe,json=proof,headers=prep_headers(prep_observe))
+    assert observed.status_code==200,observed.text
+    prepared=observed.json()
+    assert prepared["state"]=="prepared" and prepared["rollback_authorized"] is False
+    assert http.post(prep_observe,json=proof,headers=prep_headers(prep_observe)).json()==prepared
+    assert http.post(prep_observe,json={**proof,"state_sha256":"f"*64},headers=prep_headers(prep_observe)).status_code==409
+    assert session.exec(select(ClientFlowRollbackPermit)).all()==[]
+    session.rollback()
+    cancel_path=prep_path+"/"+operation_id+"/cancel"
+    cancel_body={"request_sha256":operation["request_sha256"],"confirmed":True,"password":"correct-password"}
+    monkeypatch.setenv(rbprep.FLAG,"false")
+    assert http.post(cancel_path,json={**cancel_body,"request_sha256":"f"*64}).status_code==409
+    cancelled_prep=http.post(cancel_path,json=cancel_body)
+    assert cancelled_prep.status_code==200,cancelled_prep.text
+    assert cancelled_prep.json()["state"]=="cancelled" and cancelled_prep.json()["rollback_authorized"] is False
+    assert http.post(cancel_path,json=cancel_body).json()==cancelled_prep.json()
+    assert http.post(prep_status,json={"operation_id":operation_id},headers=prep_headers(prep_status)).json()["operation"]==cancelled_prep.json()
+    assert http.post(prep_observe,json=proof,headers=prep_headers(prep_observe)).json()==cancelled_prep.json()
+    assert http.get(prep_path).json()["operation"] is None
+    session.rollback()
+    shared_interlock(session,client_id=3)
+    session.rollback()
+    monkeypatch.setattr(rollback_readiness,"approved_source_trust",historical_trust)
+
     # Actual checked-in archive reference, delivered only through DPoP.
     from service1.clientflow_retention_archive_reference import load_reference
     reference = load_reference(managed.load_registry())

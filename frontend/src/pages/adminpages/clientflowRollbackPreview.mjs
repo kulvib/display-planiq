@@ -25,3 +25,26 @@ export function validateRollbackPreview(value,clientId) {
     throw new Error("Rollbackreview kunne ikke verificeres.");
   return value;
 }
+
+
+
+const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const SHA=/^[a-f0-9]{64}$/;
+export function validateRollbackPreparation(value,clientId) {
+  const request=value?.request;
+  if(value?.rollback_authorized!==false || !request || request.rollback_authorized!==false ||
+      request.client_id!==clientId || !UUID.test(request.operation_id||"") || !SHA.test(value.request_sha256||"") ||
+      !snapshot(request.source)||!snapshot(request.target)||request.source.target_release_sequence<=request.target.target_release_sequence ||
+      !["requested","prepared","cancelled"].includes(value.state) ||
+      (value.state==="prepared"&&!SHA.test(value.proof_sha256||"")) ||
+      (value.state==="cancelled"&&(!value.cancellation||value.cancellation.operation_id!==request.operation_id||
+        value.cancellation.request_sha256!==value.request_sha256)) ||
+      (value.state!=="cancelled"&&value.cancellation!==null))
+    throw new Error("Rollbackforberedelse kunne ikke verificeres.");
+  return value;
+}
+export function canPrepareRollback(review,status) {
+  return status?.preparation_enabled===true && status.operation===null && !!review?.source && !!review?.target &&
+    review.rollback_authorized===false && review.checks.length===Object.keys(CHECK_LABELS).length &&
+    review.checks.every(check=>check.verified===true);
+}

@@ -1,0 +1,103 @@
+"""Exercise real local journal and coordinator; no release activation."""
+from copy import deepcopy
+from types import SimpleNamespace
+import os
+from uuid import uuid4
+
+import pytest
+
+from test_clientflow_local_retention_transaction import fixture, ACTIVE, PREVIOUS
+from clientflow_release import managed_rollback_preparation as prep, install_coordinator, transaction as txn
+from clientflow_release.local_retention import _digest, _inventory
+from clientflow_release.updater_transport import UpdaterHTTPError
+
+
+class Central:
+    def __init__(self, request):
+        self.body={"request":request,"request_sha256":_digest(request)}
+        self.proof=None
+        self.cancelled=False
+        self.revoked=False
+        self.observations=0
+
+    def issue_access_token(self):
+        if self.revoked:
+            raise UpdaterHTTPError(401,"revoked")
+        return "fixture-token"
+
+    def status(self):
+        doc=self.body["request"]
+        return {**deepcopy(self.body),"state":"cancelled" if self.cancelled else "prepared" if self.proof else "requested",
+                "proof_sha256":_digest(self.proof) if self.proof else None,
+                "cancellation":{"operation_id":doc["operation_id"],"request_sha256":self.body["request_sha256"],
+                                "actor_user_id":1} if self.cancelled else None,"rollback_authorized":False}
+
+    def _json_request(self,*,method,path,access_token,payload):
+        assert method=="POST" and access_token=="fixture-token"
+        if path==prep.PATH+"/status":
+            assert payload["operation_id"] in (None,self.body["request"]["operation_id"])
+            return {"operation":self.status(),"rollback_authorized":False}
+        assert path==prep.PATH+"/observe"
+        self.observations+=1
+        assert payload["request_sha256"]==self.body["request_sha256"]
+        self.proof={"inventory":payload["inventory"],"state_sha256":payload["state_sha256"],
+                    "local_claim_reported":True,"rollback_authorized":False}
+        return self.status()
+
+
+def setup(tmp_path,monkeypatch):
+    layout,state,old=fixture(tmp_path,monkeypatch)
+    root=prep._root(layout)
+    install_coordinator.release(owner="update_clientflow",operation_id=old["operation_id"],root=root)
+    inventory=_inventory(state,layout,owner=os.geteuid())
+    rows={r["target_release_id"]:{k:v for k,v in r.items() if k!="manifest_sha256"} for r in inventory["records"]}
+    config=SimpleNamespace(client_id=3,credential_id=str(uuid4()))
+    request={"schema_version":1,"operation_id":str(uuid4()),"client_id":3,"credential_id":config.credential_id,
+             "source":rows[ACTIVE],"target":rows[PREVIOUS],"rollback_authorized":False}
+    return layout,state,config,Central(request)
+
+
+@pytest.mark.parametrize("interrupt",[None,"journal_durable","claim_durable","observation_response"])
+def test_restartable_preparation_and_cancellation(tmp_path,monkeypatch,interrupt):
+    layout,state,config,central=setup(tmp_path,monkeypatch)
+    def checkpoint(stage):
+        if stage==interrupt:
+            raise InterruptedError(stage)
+    if interrupt:
+        with pytest.raises(InterruptedError):
+            prep.run_once(central,config,layout=layout,start=True,checkpoint=checkpoint)
+    result=prep.run_once(central,config,layout=layout,start=True)
+    assert result["status"]=="rollback_prepared" and result["rollback_authorized"] is False
+    assert install_coordinator.snapshot(root=prep._root(layout))==prep._binding(central.body)
+    assert txn.load_state(layout)==state
+    assert central.observations==1
+    prep.run_once(central,config,layout=layout)
+    assert central.observations==1
+    central.revoked=True
+    with pytest.raises(UpdaterHTTPError):
+        prep.run_once(central,config,layout=layout)
+    assert prep.has_pending(layout)
+    assert install_coordinator.snapshot(root=prep._root(layout))==prep._binding(central.body)
+    central.revoked=False
+    central.cancelled=True
+    def cancellation_checkpoint(stage):
+        if stage=="cancellation_durable":
+            raise InterruptedError(stage)
+    with pytest.raises(InterruptedError):
+        prep.run_once(central,config,layout=layout,checkpoint=cancellation_checkpoint)
+    assert prep.has_pending(layout)
+    assert prep.run_once(central,config,layout=layout)["status"]=="rollback_preparation_cancelled"
+    assert not prep.has_pending(layout)
+    assert install_coordinator.snapshot(root=prep._root(layout)) is None
+    assert txn.load_state(layout)==state
+
+
+def test_preparation_does_not_claim_wrong_predecessor(tmp_path,monkeypatch):
+    layout,state,config,central=setup(tmp_path,monkeypatch)
+    central.body["request"]["target"]["bundle_sha256"]="f"*64
+    central.body["request_sha256"]=_digest(central.body["request"])
+    with pytest.raises(txn.TransactionError,match="provenance"):
+        prep.run_once(central,config,layout=layout,start=True)
+    assert not prep.has_pending(layout)
+    assert install_coordinator.snapshot(root=prep._root(layout)) is None
+    assert txn.load_state(layout)==state

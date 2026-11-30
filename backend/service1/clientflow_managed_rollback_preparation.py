@@ -297,6 +297,12 @@ def cancel(session, *, client_id, operation_id, actor_user_id, request_sha256):
     require(client is not None and client.organization_id == body["request"]["organization_id"],
             "Rollback organization differs")
     if not _marker(session, row, body, CANCELLED):
+        from .clientflow_rollback_models import ClientFlowRollbackPermit
+        require(session.get(ClientFlowRollbackPermit, operation_id) is None
+                and session.exec(select(ClientFlowRollbackPermit.id).where(
+                    ClientFlowRollbackPermit.client_id == client_id,
+                    ClientFlowRollbackPermit.state == "issued").limit(1)).first() is None,
+                "A signed permit exists; preparation cancellation is not permitted")
         append_event(session, deployment_id=row.deployment_id, credential_id=row.credential_id,
             event_type=CANCELLED, event_id=event_id(CANCELLED, row.id),
             payload={"operation_id": row.id, "request_sha256": request_sha256, "actor_user_id": actor_user_id})

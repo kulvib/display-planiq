@@ -254,7 +254,7 @@ test("retention cancellation is bound to the reviewed client and operation, neve
 
 
 
-import {validateRollbackPreview} from "../src/pages/adminpages/clientflowRollbackPreview.mjs";
+import {validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,CHECK_LABELS} from "../src/pages/adminpages/clientflowRollbackPreview.mjs";
 test("rollback review never converts diagnostics into an authorization",()=>{
   const base={mode:"read_only_managed_rollback_review",client_id:3,source:null,target:null,
     checks:[{id:"approved_client",verified:false}],signing_enabled:false,rollback_authorized:false,
@@ -265,5 +265,16 @@ test("rollback review never converts diagnostics into an authorization",()=>{
   assert.throws(()=>validateRollbackPreview(base,4));
   assert.throws(()=>validateRollbackPreview({...base,checks:[{id:"unknown",verified:true}]},3));
   const panel=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRollbackPanel.jsx",import.meta.url),"utf8");
-  assert.doesNotMatch(panel,/client\.post|signed_permit|setInterval/);
+  assert.doesNotMatch(panel,/signed_permit|setInterval|\/execute|\/sign/);
+  assert.match(panel,/Annullér klargøring/);
+  const snap=(version,seq)=>({target_release_id:"clientflow-"+version+"-seq-"+seq,target_version:version,target_release_sequence:seq,bundle_sha256:"a".repeat(64)});
+  const source=snap("1.4.4",1254),target=snap("1.4.2",1252);
+  const review={...base,source,target,checks:Object.keys(CHECK_LABELS).map(id=>({id,verified:true}))};
+  assert.equal(canPrepareRollback(review,{preparation_enabled:true,operation:null}),true);
+  assert.equal(canPrepareRollback(review,{preparation_enabled:false,operation:null}),false);
+  const prep={request:{operation_id:"11111111-1111-4111-8111-111111111111",client_id:3,source,target,rollback_authorized:false},
+    request_sha256:"a".repeat(64),state:"requested",cancellation:null,proof_sha256:null,rollback_authorized:false};
+  assert.equal(validateRollbackPreparation(prep,3),prep);
+  assert.throws(()=>validateRollbackPreparation({...prep,rollback_authorized:true},3));
+  assert.throws(()=>validateRollbackPreparation({...prep,state:"prepared"},3));
 });

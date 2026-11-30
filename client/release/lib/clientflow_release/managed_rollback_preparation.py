@@ -94,6 +94,15 @@ def _status(transport, token, operation_id=None):
     return response.get("operation")
 
 
+def _validate_cancellation(operation, closure):
+    require(isinstance(closure,dict) and set(closure)=={"operation_id","request_sha256","actor_user_id"}
+            and closure["operation_id"]==operation["request"]["operation_id"]
+            and closure["request_sha256"]==operation["request_sha256"]
+            and type(closure["actor_user_id"]) is int and closure["actor_user_id"]>0,
+            "Invalid rollback cancellation")
+    return closure
+
+
 def _finish(layout, data):
     with _exclusive_existing(layout) as owner, install_coordinator._locked(_root(layout)):
         _check_local(layout, data, owner)
@@ -128,6 +137,7 @@ def run_once(transport, config, *, layout=txn.Layout(), start=False, checkpoint=
     else:
         data = _load(layout,config)
     if data["cancellation"] is not None:
+        _validate_cancellation(data["operation"], data["cancellation"])
         return _finish(layout,data)
     with _exclusive_existing(layout) as owner, install_coordinator._locked(_root(layout)):
         _check_local(layout,data,owner)
@@ -140,7 +150,7 @@ def run_once(transport, config, *, layout=txn.Layout(), start=False, checkpoint=
     operation_id = op["request"]["operation_id"]
     status = _status(transport,transport.issue_access_token(),operation_id)
     require(_operation(status,config)==op, "Central rollback preparation differs")
-    if status["state"] != "cancelled":
+    if status["state"] == "requested":
         report = {"operation_id":operation_id, "request_sha256":op["request_sha256"],
                   "inventory":data["inventory"], "state_sha256":data["state_sha256"]}
         status = transport._json_request(method="POST",path=PATH+"/observe", access_token=transport.issue_access_token(),
@@ -149,12 +159,7 @@ def run_once(transport, config, *, layout=txn.Layout(), start=False, checkpoint=
                 "Central rollback preparation not verified")
         checkpoint("observation_response")
     if status["state"]=="cancelled":
-        closure=status.get("cancellation")
-        require(isinstance(closure,dict) and set(closure)=={"operation_id","request_sha256","actor_user_id"}
-                and closure["operation_id"]==operation_id and closure["request_sha256"]==op["request_sha256"]
-                and type(closure["actor_user_id"]) is int and closure["actor_user_id"]>0,
-                "Invalid rollback cancellation")
-        data["cancellation"]=closure
+        data["cancellation"]=_validate_cancellation(op,status.get("cancellation"))
         _save(layout,data)
         checkpoint("cancellation_durable")
         return _finish(layout,data)
