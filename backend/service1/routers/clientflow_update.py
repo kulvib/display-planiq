@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any, Optional
 import uuid
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field as PydanticField
 from sqlmodel import Session
@@ -50,6 +50,7 @@ from ..clientflow_update_auth import (
     verify_new_key_proof,
 )
 from ..clientflow_update_models import ClientFlowDeployment, ClientFlowUpdateCredential
+from ..clientflow_local_retention_review import LocalRetentionReviewRequest
 from ..db import get_session
 from ..models import Client
 from ..rate_limit import enforce_request_rate_limit
@@ -854,3 +855,22 @@ def read_qualification_staging_close(deployment_id: str, request: Request,
     except (ValueError, RuntimeError, OSError) as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail="Qualification staging closure proof denied") from exc
+
+
+
+@router.post("/clientflow-update/local-retention/review")
+def review_clientflow_local_retention(body: LocalRetentionReviewRequest, request: Request,
+                                      response: Response, session: Session = Depends(get_session)):
+    """Authenticated observation review, explicitly not a deletion permit."""
+    from ..clientflow_local_retention_review import review_local_retention
+    principal = _principal(session, request, scope="deployment:read")
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        result = review_local_retention(session, client_id=int(principal.client.id),
+            credential_id=principal.credential.id, inventory=body)
+        session.rollback()  # release review locks, never authorize mutation
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Local retention review denied",
+                            headers={"Cache-Control": "no-store"}) from exc

@@ -109,7 +109,9 @@ def _tree(path, *, owner, device, allow_partial=False):
     require(root.st_dev == device, "Release crosses filesystem")
     _no_mounts_below(path)
     count = 0
-    for parent, directories, files in os.walk(path, followlinks=False):
+    def walk_error(exc):
+        raise txn.TransactionError("Release subtree could not be inspected") from exc
+    for parent, directories, files in os.walk(path, followlinks=False, onerror=walk_error):
         for name in directories + files:
             meta = (Path(parent) / name).lstat()
             count += 1

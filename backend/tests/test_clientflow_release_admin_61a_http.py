@@ -1527,9 +1527,11 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     status_row.agent_version = policy.source["target_version"]
     status_row.reported_at = now
     session.add(status_row)
+    from tests.test_clientflow_update_auth_crypto import _key_material, _dpop
+    private, public_pem, key_id, jwk, thumbprint = _key_material()
     credential = str(uuid4())
     session.add(ClientFlowUpdateCredential(id=credential, client_id=3,
-        key_id="incoming-ci-key", public_key_pem="fixture-only", created_at=now))
+        key_id=key_id, public_key_pem=public_pem, created_at=now))
     # Durable historical source installation, linked to the exact earlier edge.
     edges = [edge for edge in registry["transitions"]
         if edge["target_release_id"] == policy.source["target_release_id"]]
@@ -1646,3 +1648,63 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     assert session.get(ClientFlowReleaseControl, 1).revision == policy.revision
     assert session.get(ClientFlowDeployment, ident).state == "rolled_back"
     assert session.get(ClientFlowDeployment, final.id).state == "succeeded"
+
+    # The same real updater identity may review local retention only after
+    # closed standard promotion. No deletion permit is ever returned.
+    from service1.routers import clientflow_update as update_route
+    from service1.clientflow_update_auth import issue_update_access_token, normalize_scopes
+    http.app.include_router(update_route.router, prefix="/api")
+    token, _ = issue_update_access_token(credential=session.get(ClientFlowUpdateCredential, credential),
+        client=session.get(Client, 3), scopes=normalize_scopes("deployment:read"), dpop_thumbprint=thumbprint)
+    retention_path = "/api/clientflow-update/local-retention/review"
+    def retention_headers():
+        return {"Authorization": "DPoP " + token,
+                "DPoP": _dpop(private, jwk, method="POST",
+                    htu="http://testserver" + retention_path, access_token=token)}
+    records = [{**entry["snapshot"], "manifest_sha256": "a"*64} for entry in registry["releases"]]
+    report = {"active_release_id": policy.target["target_release_id"],
+              "previous_release_id": policy.source["target_release_id"],
+              "highest_release_sequence": policy.target["target_release_sequence"], "records": records}
+    assert http.post(retention_path, json=report).status_code == 401
+    assert http.post(retention_path, headers=retention_headers(), json=report).status_code == 409
+    stamp = datetime.now(timezone.utc)
+    proposal = managed.review_promotion(session, now=stamp)
+    monkeypatch.setattr(managed, "load_catalog", lambda: proposal["catalog"])
+    managed.apply_closed_promotion(session, now=stamp,
+        expected_acceptance_id=saved.id, expected_revision=policy.revision+1)
+    session.commit()
+    signed = retention_headers()
+    reviewed = http.post(retention_path, headers=signed, json=report)
+    assert reviewed.status_code == 200, reviewed.text
+    result = reviewed.json()
+    assert result["client_id"] == 3 and result["credential_id"] == credential
+    assert result["deployment_id"] == final.id
+    assert set(result["protected_release_ids"]) == {
+        policy.source["target_release_id"], policy.target["target_release_id"]}
+    assert {row["release_id"] for row in result["review_candidates"]} == {
+        row["target_release_id"] for row in records} - set(result["protected_release_ids"])
+    assert result["central_dependencies_reviewed"] is True
+    assert result["durable_reservation_required"] is True
+    assert result["deletion_authorized"] is False
+    assert result["automatic_cleanup_enabled"] is False
+    assert http.post(retention_path, headers=signed, json=report).status_code == 401
+    bad = deepcopy(report)
+    bad["previous_release_id"] = report["active_release_id"]
+    assert http.post(retention_path, headers=retention_headers(), json=bad).status_code == 409
+    bad = deepcopy(report)
+    bad["records"][0]["bundle_sha256"] = "f"*64
+    assert http.post(retention_path, headers=retention_headers(), json=bad).status_code == 409
+    bad = deepcopy(report)
+    bad["records"].append(bad["records"][0])
+    assert http.post(retention_path, headers=retention_headers(), json=bad).status_code == 409
+    bad = deepcopy(report)
+    unknown = {**records[0], "target_release_id": "clientflow-1.0.0-seq-1",
+               "target_version": "1.0.0", "target_release_sequence": 1}
+    bad["records"].append(unknown)
+    held = http.post(retention_path, headers=retention_headers(), json=bad)
+    assert held.status_code == 200, held.text
+    assert held.json()["held_releases"] == [{"release_id": unknown["target_release_id"],
+        "reason": "unregistered_historical_release"}]
+    assert held.json()["deletion_authorized"] is False
+    assert session.get(ClientFlowReleaseControl, 1).revision == policy.revision+1
+
