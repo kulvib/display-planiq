@@ -126,6 +126,13 @@ class UpdaterTransport:
             raise UpdaterTransportError("Updater JSON-respons skal være et objekt eller null")
         return value
 
+    def provision_retention_credential(self, code, public_key_pem):
+        path = "/api/clientflow-update/provision"
+        proof = build_dpop_proof(self.config.private_key, method="POST", url=self._url(path),
+                                 forbidden_mode_bits=self.config.private_key_forbidden_mode_bits)
+        return self._json_request(method="POST", path=path,
+            payload={"code": code, "public_key_pem": public_key_pem, "recovery_proof": proof})
+
     def _issue_access_token_response(self, *, include_active_deployment: bool) -> dict[str, Any]:
         path = "/api/clientflow-update/token"
         url = self._url(path)

@@ -231,3 +231,73 @@ def test_bound_replacement_credential_resumes_original_journal(tmp_path, monkeyp
     assert result["status"] == "retention_completed"
     assert central.closed is not None and not rc.has_pending(layout)
     assert txn.load_state(layout)["installed"] == {rid: before["installed"][rid] for rid in (ACTIVE, PREVIOUS)}
+
+
+
+@pytest.mark.parametrize("interrupt", [None, "receipt_durable", "binding_verified", "key_published", "credential_published"])
+def test_recovery_key_install_resumes_without_replacing_retention_journal(tmp_path, monkeypatch, interrupt):
+    from pathlib import Path
+    from uuid import uuid4
+    from clientflow_release import retention_credential_recovery as recovery
+    from clientflow_release.filesystem import atomic_write_json
+    from clientflow_release.update_auth import generate_update_key, UPDATE_TOKEN_AUDIENCE
+    from clientflow_release.updater_config import UpdaterConfig
+    layout, before, config, central = setup(tmp_path, monkeypatch)
+    config.credential_id = str(uuid4())
+    def stop_reservation(stage):
+        if stage == "reservation_durable":
+            raise InterruptedError(stage)
+    with pytest.raises(InterruptedError):
+        rc.run_once(central, config, layout=layout, start=True, checkpoint=stop_reservation)
+    root = layout.path("/etc/clientflow/update")
+    root.mkdir(parents=True, mode=0o700)
+    _, old_key_id, _, _ = generate_update_key(root / "private-key.pem")
+    baseline = {"schema_version": 1, "backend_url": "https://display.example.invalid",
+        "client_id": config.client_id, "credential_id": config.credential_id, "key_id": old_key_id,
+        "algorithm": "Ed25519", "token_audience": UPDATE_TOKEN_AUDIENCE,
+        "access_token_issuer": "planiq-clientflow-update", "access_token_audience": "urn:planiq:clientflow-update:resource"}
+    atomic_write_json(root / "credential.json", baseline)
+    old_journal = rc.journal_path(layout).read_bytes()
+    prepared = recovery.prepare(layout=layout)
+    assert prepared["key_id"] != old_key_id and prepared["credential_installed"] is False
+    assert recovery.prepare(layout=layout) == prepared
+    assert rc.journal_path(layout).read_bytes() == old_journal
+    replacement = str(uuid4())
+    calls = []
+    code = "cfup_" + "a"*43
+    doc = central.reservation["reservation"]
+    central.abandoned = {"operation_id": doc["operation_id"], "reservation_sha256": central.reservation["reservation_sha256"],
+        "before_sha256": doc["before_sha256"], "actor_user_id": 1}
+    class Transport:
+        def __init__(self, value):
+            self.config = value
+        def provision_retention_credential(self, supplied_code, public_key_pem):
+            assert supplied_code == code and "BEGIN PUBLIC KEY" in public_key_pem
+            calls.append(self.config.key_id)
+            return {"id": replacement, "client_id": config.client_id,
+                "key_id": prepared["key_id"], "revoked_at": None,
+                "rotated_from_credential_id": config.credential_id,
+                **{k: baseline[k] for k in ("algorithm", "token_audience",
+                    "access_token_issuer", "access_token_audience")}}
+        def issue_access_token(self):
+            assert self.config.credential_id == replacement
+            return "fixture-recovery"
+        def local_retention_status(self, token, **args):
+            return central.local_retention_status(token, **args)
+    def checkpoint(stage):
+        if stage == interrupt:
+            raise InterruptedError(stage)
+    if interrupt:
+        with pytest.raises(InterruptedError):
+            recovery.install(layout=layout, code_provider=lambda: code, transport_factory=Transport, checkpoint=checkpoint)
+    result = recovery.install(layout=layout, code_provider=lambda: code, transport_factory=Transport)
+    assert result["credential_id"] == replacement and result["retention_completed"] is False
+    assert calls == [prepared["key_id"]]
+    installed = UpdaterConfig.from_paths(credential_file=root / "credential.json", private_key=root / "private-key.pem",
+        state_root=layout.path("/var/lib/clientflow/updater"))
+    assert installed.credential_id == replacement and installed.key_id == prepared["key_id"]
+    assert rc.journal_path(layout).read_bytes() == old_journal
+    assert txn.load_state(layout) == before
+    assert install_coordinator.snapshot(root=rc._coord_root(layout)) == rc._binding(central.context["plan"])
+    assert not (root / "retention-recovery/update/private-key.pem").exists()
+    assert recovery.prepare(layout=layout)["credential_installed"] is True
