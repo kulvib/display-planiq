@@ -1760,10 +1760,19 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
                 inventory=inventory, expected_inventory_sha256=data["review"]["inventory_sha256"])
     from service1 import clientflow_retention_protocol
     protocol_base = "/api/clientflow-update/local-retention/reservations"
-    def protocol_headers(path):
-        return {"Authorization": "DPoP " + token,
+    # Keep the read-only token for explicit privilege separation tests.
+    read_token = token
+    report_token, _ = issue_update_access_token(
+        credential=session.get(ClientFlowUpdateCredential, credential),
+        client=session.get(Client, 3),
+        scopes=normalize_scopes("deployment:read deployment:report"),
+        dpop_thumbprint=thumbprint)
+    session.rollback()
+
+    def protocol_headers(path, access_token=report_token):
+        return {"Authorization": "DPoP " + access_token,
                 "DPoP": _dpop(private, jwk, method="POST",
-                    htu="http://testserver" + path, access_token=token)}
+                    htu="http://testserver" + path, access_token=access_token)}
     reserve_body = {"operation_id": operation_id, "inventory": preflight_report,
                     "expected_inventory_sha256": args["expected_inventory_sha256"]}
     monkeypatch.delenv(clientflow_retention_protocol.ENABLE_FLAG, raising=False)
@@ -1771,6 +1780,9 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     assert http.post(protocol_base, headers=protocol_headers(protocol_base), json=reserve_body).status_code == 409
     assert pending_reservation(session) is None
     monkeypatch.setenv(clientflow_retention_protocol.ENABLE_FLAG, "true")
+    assert http.post(protocol_base, headers=protocol_headers(protocol_base, read_token),
+                     json=reserve_body).status_code == 401
+    assert pending_reservation(session) is None
     signed = protocol_headers(protocol_base)
     reply = http.post(protocol_base, headers=signed, json=reserve_body)
     assert reply.status_code == 200, reply.text
@@ -1779,7 +1791,7 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     assert http.post(protocol_base, headers=signed, json=reserve_body).status_code == 401
     status_path = protocol_base + "/" + operation_id + "/status"
     status_body = {"reservation_sha256": reserved["reservation_sha256"]}
-    reply = http.post(status_path, headers=protocol_headers(status_path), json=status_body)
+    reply = http.post(status_path, headers=protocol_headers(status_path, read_token), json=status_body)
     assert reply.status_code == 200 and reply.json()["state"] == "reserved"
     assert reply.json()["fence"] is None and reply.json()["deletion_authorized"] is False
     session.rollback()
@@ -1945,6 +1957,8 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     monkeypatch.setattr(live_archive, "verify_live_archive", observe)
     execute_path = protocol_base + "/" + operation_id + "/execute"
     execute_body = {**status_body, "local_report": local_report}
+    assert http.post(execute_path, headers=protocol_headers(execute_path, read_token),
+                     json=execute_body).status_code == 401
     assert http.post(execute_path, headers=protocol_headers(execute_path),
                      json={**execute_body, "archive_report": archive_report}).status_code == 422
     invalid_body = deepcopy(execute_body)
@@ -1979,6 +1993,8 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     monkeypatch.delenv(clientflow_retention_protocol.ENABLE_FLAG)
     reconcile_path = protocol_base + "/" + operation_id + "/reconcile"
     terminal_body = {**status_body, "inventory": document["expected_after"], "local_receipt": local_receipt}
+    assert http.post(reconcile_path, headers=protocol_headers(reconcile_path, read_token),
+                     json=terminal_body).status_code == 401
     reply = http.post(reconcile_path, headers=protocol_headers(reconcile_path), json=terminal_body)
     assert reply.status_code == 200, reply.text
     receipt = reply.json()["closure"]
