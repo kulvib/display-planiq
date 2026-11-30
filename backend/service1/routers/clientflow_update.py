@@ -42,6 +42,7 @@ from ..clientflow_update_auth import (
     create_provisioning_token,
     http_auth_error,
     issue_update_access_token,
+    lock_update_identity_client,
     normalize_scopes,
     rotate_update_credential,
     utcnow,
@@ -315,7 +316,14 @@ def revoke_clientflow_update_credential(
     session: Session = Depends(get_session),
     user=Depends(get_current_superadmin_user),
 ):
-    client = _client_or_404(session, client_id)
+    _client_or_404(session, client_id)
+    # Emergency revocation remains available during retention. Serialize it
+    # against reservation creation, but do NOT close the outstanding ledger.
+    try:
+        client = lock_update_identity_client(session, client_id)
+    except ClientFlowUpdateAuthError as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     credential = active_update_credential(session, client_id=client_id, for_update=True)
     if credential is None:
         raise HTTPException(status_code=404, detail="Aktiv ClientFlow update credential blev ikke fundet")

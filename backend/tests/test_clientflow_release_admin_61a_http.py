@@ -1746,6 +1746,23 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
         create_authorized_deployment(session, client_id=3, requested_by_user_id=1,
             **policy.target, allow_downgrade=False, reason=None)
     session.rollback()
+    from service1.clientflow_update_auth import (
+        ClientFlowUpdateAuthError, create_provisioning_token, rotate_update_credential,
+    )
+    from service1.lifecycle import ClientPurgeBlocked, prepare_client_for_permanent_delete
+    with pytest.raises(ClientFlowUpdateAuthError, match="retention"):
+        create_provisioning_token(session, client=session.get(Client, 3), created_by_user_id=1)
+    session.rollback()
+    with pytest.raises(ClientFlowUpdateAuthError, match="retention"):
+        rotate_update_credential(session, current=session.get(ClientFlowUpdateCredential, credential),
+                                 new_public_key_pem="not-reached")
+    session.rollback()
+    with pytest.raises(ClientPurgeBlocked, match="retention"):
+        prepare_client_for_permanent_delete(session, client_id=3)
+    session.rollback()
+    assert session.get(Client, 3).status == "approved"
+    assert session.get(ClientFlowUpdateCredential, credential).revoked_at is None
+    assert pending_reservation(session, client_id=3) == operation_id
     document = reserved["reservation"]
     final_inventory = LocalRetentionReviewRequest.model_validate(document["expected_after"])
     closure_args = dict(client_id=3, credential_id=credential, operation_id=operation_id,

@@ -8,7 +8,7 @@ import os
 
 from ..db import get_session
 from ..audit import add_audit_log
-from ..lifecycle import prepare_client_for_permanent_delete
+from ..lifecycle import ClientPurgeBlocked, prepare_client_for_permanent_delete, require_client_purge_safe
 from ..models import (
     Organization,
     Client,
@@ -448,8 +448,21 @@ def delete_organization(
 
     # Organisation-sletning er en permanent oprydning. Ryd eksplicit alle kendte
     # afhængigheder først, så databasen ikke ender i FK-fejl/500.
-    clients = session.exec(select(Client).where(Client.organization_id == organization_id)).all()
+    clients = session.exec(select(Client).where(
+        Client.organization_id == organization_id).order_by(Client.id)).all()
     client_ids = [client.id for client in clients if client.id is not None]
+    # Acquire the same ordered client locks as release authority before any
+    # destructive write. A pending operation blocks the entire organization.
+    try:
+        for client_id in client_ids:
+            require_client_purge_safe(session, client_id=client_id)
+        for client in clients:
+            session.refresh(client)
+            if client.organization_id != organization_id:
+                raise ClientPurgeBlocked("Klientens organisation er ændret")
+    except ClientPurgeBlocked as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     organization_logo = session.get(OrganizationLogo, organization_id)
     if organization_logo:

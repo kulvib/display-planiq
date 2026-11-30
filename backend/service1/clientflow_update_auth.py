@@ -549,12 +549,39 @@ def provisioning_code_hash(code: str) -> str:
     return hashlib.sha256(f"clientflow-update-provision-v1:{value}".encode("utf-8")).hexdigest()
 
 
+def lock_update_identity_client(session: Session, client_id: int) -> Client:
+    """Serialize identity writers with retention, before token/credential locks."""
+    from .system_control import lock_system_client
+    try:
+        lock_system_client(session, client_id)
+    except ValueError as exc:
+        raise ClientFlowUpdateAuthError(str(exc)) from exc
+    client = session.get(Client, client_id)
+    if client is None:
+        raise ClientFlowUpdateAuthError("Update client findes ikke")
+    session.refresh(client)
+    return client
+
+
+def _require_identity_change_allowed(session: Session, client_id: int) -> Client:
+    from .clientflow_retention_reservation import require_no_pending, RetentionReservationDenied
+    client = lock_update_identity_client(session, client_id)
+    try:
+        require_no_pending(session, client_id=client_id)
+    except RetentionReservationDenied as exc:
+        raise ClientFlowUpdateAuthError(str(exc)) from exc
+    if client.deleted_at is not None or client.status != "approved":
+        raise ClientFlowUpdateAuthError("Update provisioning kræver en aktiv godkendt klient")
+    return client
+
+
 def create_provisioning_token(
     session: Session,
     *,
     client: Client,
     created_by_user_id: int | None,
 ) -> tuple[ClientFlowUpdateProvisioningToken, str]:
+    client = _require_identity_change_allowed(session, int(client.id))
     now = utcnow()
     existing_tokens = session.exec(
         select(ClientFlowUpdateProvisioningToken).where(
@@ -601,23 +628,31 @@ def consume_provisioning_token(
     code: str,
     public_key_pem: str,
 ) -> tuple[ClientFlowUpdateCredential, ClientFlowUpdateProvisioningToken, Client]:
-    now = utcnow()
     code_hash = provisioning_code_hash(code)
+    # Discover only the immutable owner first; then lock the client before
+    # taking any token/credential lock and recheck the complete token.
+    client_id = session.exec(
+        select(ClientFlowUpdateProvisioningToken.client_id)
+        .where(ClientFlowUpdateProvisioningToken.code_hash == code_hash)
+    ).one_or_none()
+    if client_id is None:
+        raise ClientFlowUpdateAuthError("Update provisioning-koden er ugyldig, brugt eller udløbet")
+    client = _require_identity_change_allowed(session, client_id)
+    now = utcnow()
     token = session.exec(
         select(ClientFlowUpdateProvisioningToken)
         .where(ClientFlowUpdateProvisioningToken.code_hash == code_hash)
+        .execution_options(populate_existing=True)
         .with_for_update()
     ).one_or_none()
     if (
         token is None
+        or token.client_id != client_id
         or token.used_at is not None
         or token.revoked_at is not None
         or token.expires_at < now
     ):
         raise ClientFlowUpdateAuthError("Update provisioning-koden er ugyldig, brugt eller udløbet")
-    client = session.get(Client, token.client_id)
-    if client is None or getattr(client, "deleted_at", None) is not None or str(client.status) != "approved":
-        raise ClientFlowUpdateAuthError("Update provisioning kræver en aktiv godkendt klient")
     old = active_update_credential(session, client_id=int(client.id), for_update=True)
     if token.purpose == "bootstrap" and old is not None:
         raise ClientFlowUpdateAuthError("Bootstrap-token kan ikke erstatte en eksisterende update credential")
@@ -651,10 +686,15 @@ def rotate_update_credential(
     current: ClientFlowUpdateCredential,
     new_public_key_pem: str,
 ) -> ClientFlowUpdateCredential:
+    client_id = current.client_id
+    credential_id = current.id
+    _require_identity_change_allowed(session, client_id)
     now = utcnow()
     locked = session.exec(
         select(ClientFlowUpdateCredential)
-        .where(ClientFlowUpdateCredential.id == current.id)
+        .where(ClientFlowUpdateCredential.id == credential_id,
+               ClientFlowUpdateCredential.client_id == client_id)
+        .execution_options(populate_existing=True)
         .with_for_update()
     ).one_or_none()
     if locked is None or locked.revoked_at is not None:

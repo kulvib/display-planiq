@@ -58,7 +58,15 @@ class ClientPurgeBlocked(RuntimeError):
     """Permanent purge cannot destroy authority state for an active deployment."""
 
 
-def _reject_active_clientflow_deployment(session: Session, *, client_id: int) -> None:
+def require_client_purge_safe(session: Session, *, client_id: int) -> None:
+    """Hold the client lock until the caller commits or rolls back."""
+    from .system_control import lock_system_client
+    from .clientflow_retention_reservation import require_no_pending
+    try:
+        lock_system_client(session, client_id)
+        require_no_pending(session, client_id=client_id)
+    except ValueError as exc:
+        raise ClientPurgeBlocked(str(exc)) from exc
     active = session.exec(
         select(ClientFlowDeployment).where(
             ClientFlowDeployment.client_id == client_id,
@@ -228,7 +236,7 @@ def prepare_client_for_permanent_delete(
     reason: str = "platform_client_permanently_deleted",
 ) -> ClientPurgeStats:
     """Decommission isolated domains and clear platform-owned FK children."""
-    _reject_active_clientflow_deployment(session, client_id=client_id)
+    require_client_purge_safe(session, client_id=client_id)
     terminal_disabled, rd_disabled = decommission_isolated_client_domains(
         session, client_id=client_id, reason=reason
     )
