@@ -1758,8 +1758,6 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     assert http.post(prep_path,json=prep_body).json()==operation
     assert http.get(prep_path).json()["operation"]==operation
     assert http.get(prep_path).json()["recovery"]["credential_state"]=="original_active"
-    from datetime import datetime
-    from datetime import timezone
     nested_revocation=session.begin_nested()
     try:
         revoked=session.get(ClientFlowUpdateCredential,credential)
