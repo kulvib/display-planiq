@@ -14,7 +14,9 @@ sys.path[:0] = [str(ROOT), str(ROOT / "backend"), str(ROOT / "client/release/lib
 
 from scripts.verify_clientflow_managed_archive import download, metadata, verify_download  # noqa: E402
 from service1.clientflow_managed_release_registry import load_registry  # noqa: E402
-from service1.clientflow_retention_archive_reference import load_reference, verified_rows  # noqa: E402
+from service1.clientflow_retention_archive_reference import (  # noqa: E402
+    load_reference, verified_rows, require_fresh_runtime_match,
+)
 from clientflow_release.local_retention import (  # noqa: E402
     reconstruct_runtime_reference, compare_reconstructed_runtimes, require,
 )
@@ -68,6 +70,8 @@ def main():
         "historical_client_runtime_verified": False, "deletion_authorized": False}, sort_keys=True))
     require(all(row["relocation_equivalent"] for row in comparisons),
             "Unexpected runtime difference beyond verified relocated metadata")
+    require_fresh_runtime_match(registry, comparisons)
+    print("RUNTIME_PINNED_REFERENCE_MATCH=PASS_NOT_AUTHORIZED")
     print("RUNTIME_RELOCATION_EQUIVALENCE=PASS_NOT_AUTHORIZED")
     print("RUNTIME_RECONSTRUCTION_MEASUREMENT=COMPLETE_NOT_AUTHORIZED")
 

@@ -1730,6 +1730,14 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     assert data["reservation_created"] is False and data["deletion_authorized"] is False
     assert data["archive_reference"]["live_archive_availability_verified"] is False
     assert len(data["archive_reference"]["verified"]) == 3
+    from service1.clientflow_retention_archive_reference import load_runtime_reference
+    runtime = load_runtime_reference(managed.load_registry())
+    by_release = {row["release_id"]: row for row in runtime["verified"]}
+    delivered = data["archive_reference"]["runtime_reference"]
+    assert delivered["historical_client_runtime_verified"] is False
+    assert delivered["deletion_authorized"] is False
+    assert len(delivered["verified"]) == 3
+    assert all(row == by_release[row["release_id"]] for row in delivered["verified"])
     assert http.post(preflight_path, headers=signed_preflight, json=preflight_report).status_code == 401
     assert http.post(preflight_path, headers=preflight_headers(), json=report).status_code == 409
     from service1.clientflow_retention_reservation import pending_reservation as preflight_pending

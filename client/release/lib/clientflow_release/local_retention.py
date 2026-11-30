@@ -474,6 +474,27 @@ def run_retention_preflight(transport, *, client_id, credential_id, layout=txn.L
             and isinstance(review.get("protected_release_ids"), list)
             and set(review["protected_release_ids"]) == protected and rid not in protected,
             "Retention candidate or protected releases differ")
+    runtime_reference = archive.get("runtime_reference")
+    require(isinstance(runtime_reference, dict)
+            and runtime_reference.get("comparison_schema") == "clientflow-relocated-record-v1"
+            and runtime_reference.get("archive_reference_sha256") == archive["reference_sha256"]
+            and runtime_reference.get("registry_sha256") == archive["registry_sha256"]
+            and isinstance(runtime_reference.get("reference_sha256"), str)
+            and txn._SHA256_RE.fullmatch(runtime_reference["reference_sha256"])
+            and runtime_reference.get("historical_client_runtime_verified") is False
+            and runtime_reference.get("deletion_authorized") is False,
+            "Runtime reference identity differs")
+    runtime_rows = runtime_reference.get("verified")
+    require(isinstance(runtime_rows, list) and len(runtime_rows) == 3, "Exact runtime reference required")
+    runtime_by_id = {}
+    for row in runtime_rows:
+        require(isinstance(row, dict) and isinstance(row.get("release_id"), str)
+                and row["release_id"] in protected | {rid} and row["release_id"] not in runtime_by_id
+                and isinstance(row.get("relocated_runtime_sha256"), str)
+                and txn._SHA256_RE.fullmatch(row["relocated_runtime_sha256"])
+                and row.get("pre_relocation_hashes_verified") is True,
+                "Malformed runtime reference")
+        runtime_by_id[row["release_id"]] = row
     reconstructed = {}
     if legacy_bundles:
         require(isinstance(legacy_bundles, dict) and set(legacy_bundles) <= protected | {rid},
@@ -512,6 +533,8 @@ def run_retention_preflight(transport, *, client_id, credential_id, layout=txn.L
                                state=state, require_runtime=False)
         missing = []
         comparisons = []
+        observations = []
+        from .runtime_record_evidence import relocation_evidence
         for row in proof["verified"]:
             release_id = row["release_id"]
             record = state["installed"][release_id]
@@ -520,12 +543,32 @@ def run_retention_preflight(transport, *, client_id, credential_id, layout=txn.L
             else:
                 row["prepared_runtime_sha256"] = txn._verify_prepared_runtime_seal(
                     layout.releases / release_id, record)
+            manifest = _manifest(layout.releases / release_id, record, release_id, owner=owner)
+            observed = relocation_evidence(layout.releases / release_id, manifest)
+            expected = runtime_by_id[release_id]
+            require(all(row[key] == expected.get(key) for key in ("bundle_sha256", "manifest_sha256",
+                    "source_tree_sha256"))
+                    and all(observed[key] == expected.get(key) for key in ("record_path",
+                        "relocated_runtime_sha256", "normalized_script_rows"))
+                    and observed["schema"] == runtime_reference["comparison_schema"]
+                    and observed["pre_relocation_hashes_verified"] is False,
+                    "Installed runtime differs from independent runtime reference")
+            if release_id not in missing:
+                require(row["prepared_runtime_sha256"] == observed["original_runtime_sha256"],
+                        "Original preparation seal differs from observed runtime")
+            observations.append({"release_id": release_id,
+                **{key: row[key] for key in ("bundle_sha256", "manifest_sha256", "source_tree_sha256")},
+                **{key: observed[key] for key in ("record_path", "relocated_runtime_sha256",
+                                                   "normalized_script_rows")},
+                "observed_runtime_sha256": observed["original_runtime_sha256"],
+                "observed_record_sha256": observed["original_record_sha256"],
+                "original_preparation_seal_verified": release_id not in missing,
+                "historical_pre_relocation_hashes_verified": False})
             if release_id in reconstructed:
                 reference = reconstructed[release_id]
-                actual = txn._prepared_runtime_digest(layout.releases / release_id)
-                from .runtime_record_evidence import relocation_evidence
-                manifest = _manifest(layout.releases / release_id, record, release_id, owner=owner)
-                observed = relocation_evidence(layout.releases / release_id, manifest)
+                actual = observed["original_runtime_sha256"]
+                require(reference["relocation"]["relocated_runtime_sha256"] == expected["relocated_runtime_sha256"],
+                        "Local independent reconstruction differs from reviewed reference")
                 comparisons.append({**reference, "observed_runtime_sha256": actual,
                     "byte_identical_to_reconstruction": actual == reference["reconstructed_runtime_sha256"],
                     "observed_relocation": observed,
@@ -543,6 +586,10 @@ def run_retention_preflight(transport, *, client_id, credential_id, layout=txn.L
                 "runtime_matches_original_preparation_seal": not missing,
                 "missing_preparation_seal_release_ids": sorted(missing),
                 "reconstruction_comparisons": comparisons,
+                "runtime_reference_sha256": runtime_reference["reference_sha256"],
+                "runtime_observations": observations,
+                "relocated_runtime_matches_independent_reference": True,
+                "historical_pre_relocation_hashes_verified": False,
                 "original_seal_backfilled": False,
                 "live_archive_availability_verified": False,
                 "reservation_created": False, "deletion_authorized": False}

@@ -13,6 +13,7 @@ name: ClientFlow managed archive byte audit
       - 'backend/service1/clientflow_successor_planning.py'
       - 'backend/service1/clientflow_retention_planning.py'
       - 'backend/service1/clientflow_retention_archive_reference.*'
+      - 'backend/service1/clientflow_retention_runtime_reference.json'
       - 'backend/service1/clientflow_qualification_planning.py'
       - 'backend/clientflow_release_format/**'
       - 'scripts/verify_clientflow_runtime_reconstruction.py'

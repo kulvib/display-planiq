@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "comparison_schema": "clientflow-relocated-record-v1",
+  "repository": "kulvib/display-planiq",
+  "source_commit": "418ae3d601ef3135ae91bc1eafe97ad301de8db2",
+  "workflow_run_id": 46487055540,
+  "workflow_job_id": 142089420680,
+  "registry_sha256": "81d07459041120d1364b7cdaf1536165ed13e93e19dd5e366f4c5ce6c9796602",
+  "archive_reference_sha256": "e8db56c593b3adf833eb3f28324d1e6dfd52de13029f89939c6b778cf7411530",
+  "verified": [
+    {
+      "release_id": "clientflow-1.4.0-seq-1250",
+      "bundle_sha256": "cf4a3077975b9740ef7d1e34a58731a83f2f4b1e43f4ab0f2fad54772e35b446",
+      "manifest_sha256": "94fcb581f5162fdf46eb2783af8988d5c05d5b40f3f6d2766b6b519749c93a79",
+      "source_tree_sha256": "5b42c6662185acf266853d1a2a1c0d2df0c35c39b5fea11a571e9a72acbcdd72",
+      "record_path": "lib/python3.13/site-packages/clientflow_runtime-1.4.0.dist-info/RECORD",
+      "relocated_runtime_sha256": "8aa38bf8b7830610235d7f14e5906ff6ff717cf455c0b8d54e8933b473d356d1",
+      "normalized_script_rows": 31,
+      "pre_relocation_hashes_verified": true
+    },
+    {
+      "release_id": "clientflow-1.4.1-seq-1251",
+      "bundle_sha256": "835610b0a59510b2119601468ad47c0aa1fb418b96c4cfaaa8cdd81042dc1ab6",
+      "manifest_sha256": "dddccaf470c31785cbe9d62a02a0b239e59d6ed18665f18d5e5b2d80225e8697",
+      "source_tree_sha256": "14713e9fdd19b1bbb76b820cbae8b871bc68e8be00f438c101d60c14dbdb4f38",
+      "record_path": "lib/python3.13/site-packages/clientflow_runtime-1.4.1.dist-info/RECORD",
+      "relocated_runtime_sha256": "927e891c598253baa11e19ac3c9ed721efe757e84cd4807a06612d0e9faa4342",
+      "normalized_script_rows": 31,
+      "pre_relocation_hashes_verified": true
+    },
+    {
+      "release_id": "clientflow-1.4.2-seq-1252",
+      "bundle_sha256": "8ddabdb5429f116b93a4b3ee7433c09572bcc8d8cbeda18160ececb5dde130a1",
+      "manifest_sha256": "ac3f65e6b63a3dfcc2988a4304502bc2f6446cef840f97d45567e014a7e1974a",
+      "source_tree_sha256": "60405315eeb71351ddf73c6a4454b854dea46b9f90fa32cfc1f2836180c7f933",
+      "record_path": "lib/python3.13/site-packages/clientflow_runtime-1.4.2.dist-info/RECORD",
+      "relocated_runtime_sha256": "477d5ca224c1c992fb466a0772f5682cf137611057e23f7dd37bf481379d619c",
+      "normalized_script_rows": 31,
+      "pre_relocation_hashes_verified": true
+    },
+    {
+      "release_id": "clientflow-1.4.3-seq-1253",
+      "bundle_sha256": "d7d63a8dedba9ac36b86c4a39e1d2ab9641e862c413213dbabfc471ccce1c3bc",
+      "manifest_sha256": "00e464bdbe1e7c2743907af10e593aefc68d6736df9bacd75f5bf963eebad011",
+      "source_tree_sha256": "0a9c04a588598e4e579fcff8923796275c6f33cba257f9d1d972bdd19993220e",
+      "record_path": "lib/python3.13/site-packages/clientflow_runtime-1.4.3.dist-info/RECORD",
+      "relocated_runtime_sha256": "2ab4c347ffc4e83df579d24f41c28742a894d71f2ac99c99ac5ec9fd9b2f60a1",
+      "normalized_script_rows": 31,
+      "pre_relocation_hashes_verified": true
+    },
+    {
+      "release_id": "clientflow-1.4.4-seq-1254",
+      "bundle_sha256": "47506835d899e7e6f826c80281862adff20056174721e182c81126042fb18637",
+      "manifest_sha256": "a860aef7b602500d2eda12aa472272798a11491a43d40b78872b817f5784c924",
+      "source_tree_sha256": "d305922c410e70530dea3fb2448a0bfe99bc4ae9303362f285be5b98b7bde5b7",
+      "record_path": "lib/python3.13/site-packages/clientflow_runtime-1.4.4.dist-info/RECORD",
+      "relocated_runtime_sha256": "571e02ae4a7a96c800a9abaab06c362a16f528e5dcf2625cdc48fe8e2d2fa750",
+      "normalized_script_rows": 31,
+      "pre_relocation_hashes_verified": true
+    }
+  ]
+}

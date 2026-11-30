@@ -240,13 +240,15 @@ def test_strict_local_evidence_requires_original_runtime_seal(tmp_path, monkeypa
     assert layout.state_file.read_bytes() == before
     assert set(p.name for p in layout.releases.iterdir()) == {ACTIVE, PREVIOUS, OLDER}
 
-@pytest.mark.parametrize("change", [None, "identity", "digest", "journal", "coordinator", "runtime"])
+@pytest.mark.parametrize("change", [None, "identity", "digest", "journal", "coordinator", "runtime",
+                                    "reference_runtime", "reference_scope"])
 def test_end_to_end_preflight_never_claims_or_retires(tmp_path, monkeypatch, change):
     from clientflow_release.local_retention import _digest
     layout, state, plan = fixture(tmp_path, monkeypatch)
     root = layout.path("/var/lib/clientflow/install-coordinator")
     install_coordinator.release(owner="update_clientflow", operation_id=plan["operation_id"], root=root)
     archive_rows = []
+    runtime_rows = []
     for rid, record in state["installed"].items():
         path = layout.releases / rid
         source = path / "source"
@@ -259,13 +261,26 @@ def test_end_to_end_preflight_never_claims_or_retires(tmp_path, monkeypatch, cha
         archive_rows.append({"snapshot": snapshot, "downloaded_bytes_verified": True,
                              "manifest_sha256": record["manifest_sha256"],
                              "source_tree_sha256": txn._source_tree_digest(path)})
+        runtime = path / "runtime"
+        runtime.mkdir()
+        (runtime / "python").write_bytes(b"prepared")
+        (runtime / "python").chmod(0o555)
+        runtime.chmod(0o555)
         if rid == ACTIVE:
-            runtime = path / "runtime"
-            runtime.mkdir()
-            (runtime / "python").write_bytes(b"prepared")
-            (runtime / "python").chmod(0o555)
-            runtime.chmod(0o555)
             record["prepared_runtime_sha256"] = txn._prepared_runtime_digest(path)
+        runtime_rows.append({"release_id": rid, "bundle_sha256": record["bundle_sha256"],
+            "manifest_sha256": record["manifest_sha256"], "source_tree_sha256": archive_rows[-1]["source_tree_sha256"],
+            "record_path": "fixture/RECORD", "normalized_script_rows": 31,
+            "relocated_runtime_sha256": "f"*64 if change == "reference_runtime" else "d"*64,
+            "pre_relocation_hashes_verified": True})
+    from clientflow_release import runtime_record_evidence
+    # The real RECORD and relocation implementation has independent dedicated
+    # tests and CI archive measurements; this fixture tests orchestration.
+    monkeypatch.setattr(runtime_record_evidence, "relocation_evidence", lambda root, manifest: {
+        "schema": "clientflow-relocated-record-v1", "record_path": "fixture/RECORD",
+        "normalized_script_rows": 31, "relocated_runtime_sha256": "d"*64,
+        "original_runtime_sha256": txn._prepared_runtime_digest(root),
+        "original_record_sha256": "e"*64, "pre_relocation_hashes_verified": False})
     write(layout.state_file, state)
     before = layout.state_file.read_bytes()
     if change == "runtime":
@@ -296,7 +311,12 @@ def test_end_to_end_preflight_never_claims_or_retires(tmp_path, monkeypatch, cha
                     "archive_reference": {"mode": "reviewed_archive_reference",
                         "repository": "kulvib/display-planiq", "registry_sha256": "a"*64,
                         "reference_sha256": "b"*64, "live_archive_availability_verified": False,
-                        "deletion_authorized": False, "verified": archive_rows}}
+                        "deletion_authorized": False, "verified": archive_rows,
+                        "runtime_reference": {"comparison_schema": "clientflow-relocated-record-v1",
+                            "archive_reference_sha256": "f"*64 if change == "reference_scope" else "b"*64,
+                            "registry_sha256": "a"*64, "reference_sha256": "c"*64,
+                            "historical_client_runtime_verified": False, "deletion_authorized": False,
+                            "verified": runtime_rows}}}
     if change:
         with pytest.raises(txn.TransactionError):
             run_retention_preflight(Transport(), client_id=3, credential_id="fixture-credential", layout=layout)
@@ -305,6 +325,10 @@ def test_end_to_end_preflight_never_claims_or_retires(tmp_path, monkeypatch, cha
         assert result["source_payload_matches_archive"]
         assert result["missing_preparation_seal_release_ids"] == sorted([PREVIOUS, OLDER])
         assert not result["runtime_matches_original_preparation_seal"]
+        assert result["relocated_runtime_matches_independent_reference"]
+        assert not result["historical_pre_relocation_hashes_verified"]
+        assert len(result["runtime_observations"]) == 3
+        assert sum(row["original_preparation_seal_verified"] for row in result["runtime_observations"]) == 1
         assert not result["reservation_created"] and not result["deletion_authorized"]
     if change != "journal":
         assert layout.state_file.read_bytes() == before
