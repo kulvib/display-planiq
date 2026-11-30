@@ -234,17 +234,3 @@ def verify_live_archive(registry, release_ids, *, token=None, opener=None):
         raise LiveArchiveDenied("Live archive stream unavailable") from None
     finally:
         _GATE.release()
-
-
-def main():
-    from .clientflow_managed_release_registry import load_registry
-    registry = load_registry()
-    ids = registry["retained_release_ids"]
-    observation = verify_live_archive(registry, ids)
-    print(json.dumps(observation.current_report(registry_sha256=digest(registry), required_ids=ids),
-                     sort_keys=True))
-    print("SERVER_LIVE_ARCHIVE_BYTES=PASS_NOT_AUTHORIZED")
-
-
-if __name__ == "__main__":
-    main()
