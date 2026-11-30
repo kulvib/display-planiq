@@ -125,7 +125,6 @@ def reserve(session, *, client_id, credential_id, operation_id, inventory,
     a new operation is the promotion review's sorted client rows then control.
     This alone is NOT permission to remove any bytes.
     """
-    from . import clientflow_managed_rollout as managed
     from .clientflow_local_retention_review import review_local_retention
     from .clientflow_deployments import append_event
     from .system_control import lock_system_client
