@@ -726,20 +726,13 @@ def _recovery_predecessor(session, row, body):
             "Unissued reservation must be abandoned before credential recovery")
     pending = pending_reservation(session, client_id=client_id)
     require(pending in (None, operation_id), "Another retention operation is pending")
-    original = session.get(ClientFlowUpdateCredential, row.credential_id)
-    require(original is not None and original.client_id == client_id and original.revoked_at is not None,
-            "Original credential must remain revoked")
-    credentials = session.exec(select(ClientFlowUpdateCredential).where(
-        ClientFlowUpdateCredential.client_id == client_id,
-        ClientFlowUpdateCredential.revoked_at.is_(None)).limit(1)).all()
-    require(not credentials, "Active credential must not be replaced by retention recovery")
-    latest = session.exec(select(ClientFlowUpdateCredential).where(
-        ClientFlowUpdateCredential.client_id == client_id).order_by(
-        ClientFlowUpdateCredential.created_at.desc(), ClientFlowUpdateCredential.id.desc()).limit(1)).first()
-    require(latest is not None and latest.revoked_at is not None
-            and (latest.id == row.credential_id or recovery_binding_matches(session, row, body, latest.id)),
-            "Latest revoked identity is not bound to this retention operation")
-    return latest
+    from .clientflow_managed_rollback_preparation import pending as pending_rollback
+    require(pending_rollback(session,client_id=client_id) is None,
+            "Another rollback operation is pending")
+    from .clientflow_operation_recovery_identity import require_revoked_predecessor
+    return require_revoked_predecessor(session,client_id=client_id,original_id=row.credential_id,
+        bound_successor=lambda credential_id: recovery_binding_matches(session,row,body,credential_id),
+        require=require)
 
 
 def record_recovery_provision(session, *, row, body, predecessor, token, expected_key_id):
