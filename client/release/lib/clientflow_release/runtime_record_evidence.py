@@ -14,7 +14,6 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
 import posixpath
 import re
 import stat
@@ -44,6 +43,12 @@ def _hash(data):
     return "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode("ascii").rstrip("=")
 
 
+def _identity(info):
+    # Reading may legitimately update atime; it is not content mutation.
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+            info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 def _read(path, limit, mode):
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
@@ -51,10 +56,10 @@ def _read(path, limit, mode):
             and 0 < info.st_size <= limit, "Unsafe relocation evidence file")
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
-        require(os.fstat(fd) == info, "Relocation evidence file changed")
+        require(_identity(os.fstat(fd)) == _identity(info), "Relocation evidence file changed")
         with os.fdopen(os.dup(fd), "rb") as stream:
             raw = stream.read(limit + 1)
-        require(len(raw) == info.st_size and os.fstat(fd) == info,
+        require(len(raw) == info.st_size and _identity(os.fstat(fd)) == _identity(info),
                 "Relocation evidence file changed during read")
         return raw
     finally:
