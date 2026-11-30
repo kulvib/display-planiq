@@ -1784,9 +1784,45 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     document = reserved["reservation"]
     assert document["organization_id"] == session.get(Client, 3).organization_id
     final_inventory = LocalRetentionReviewRequest.model_validate(document["expected_after"])
+    assert len(document["retire_release_ids"]) == 1
+    rid = document["retire_release_ids"][0]
+    assert rid == min((row["release_id"] for row in result["review_candidates"]),
+                      key=lambda value: int(value.rsplit("-seq-", 1)[1]))
+    from service1.clientflow_local_retention_review import digest as retention_digest
+    selected = {document["before"]["active_release_id"], document["before"]["previous_release_id"], rid}
+    observations = {row["target_release_id"]: row for row in document["before"]["records"]}
+    current_registry = managed.load_registry()
+    archive_rows = []
+    local_rows = []
+    for index, row in enumerate(current_registry["releases"], 1):
+        snapshot = row["snapshot"]
+        release_id = snapshot["target_release_id"]
+        if release_id not in selected:
+            continue
+        archive_rows.append({"snapshot": snapshot, "github_release_id": index, "asset_id": index,
+            "tag": row["approval"]["github_release_tag"], "approval_run_id": row["approval"]["approval_run_id"],
+            "manifest_sha256": observations[release_id]["manifest_sha256"], "source_tree_sha256": "b"*64,
+            "downloaded_bytes_verified": True})
+        local_rows.append({"release_id": release_id, "manifest_sha256": observations[release_id]["manifest_sha256"],
+            "source_tree_sha256": "b"*64, "bundle_sha256": snapshot["bundle_sha256"],
+            "prepared_runtime_sha256": "c"*64})
+    archive_report = {"mode": "read_only_github_archive_verification", "repository": "kulvib/display-planiq",
+        "registry_fingerprint": retention_digest(current_registry), "independent_github_bytes_observed": True,
+        "deletion_authorized": False, "verified": archive_rows}
+    local_report = {"schema_version": 1, "operation_id": operation_id, "source_payload_matches_archive": True,
+        "generated_runtime_bytes_verified": True, "runtime_matches_original_preparation_seal": True,
+        "deletion_authorized": False, "verified": local_rows}
+    candidate = observations[rid]
+    record = {key: candidate[key] for key in ("bundle_sha256", "bundle_size", "release_approval_reference",
+        "release_candidate_sha256", "source_commit", "manifest_sha256")}
+    record.update(version=candidate["target_version"], release_sequence=candidate["target_release_sequence"],
+                  prepared_runtime_sha256="c"*64)
+    local_receipt = {"schema_version": 1, "status": "retired", "plan": {
+        "schema_version": 1, "operation_id": operation_id, "release_id": rid, "record": record,
+        **{key: document["before"][key] for key in ("active_release_id", "previous_release_id", "highest_release_sequence")}}}
     closure_args = dict(client_id=3, credential_id=credential, operation_id=operation_id,
         reservation_sha256=reserved["reservation_sha256"],
-        inventory=final_inventory, local_receipt_sha256="b"*64)
+        inventory=final_inventory, local_receipt=local_receipt)
     with pytest.raises(RetentionReservationDenied):
         reconcile(session, **{**closure_args, "inventory":inventory})
     session.rollback()
@@ -1819,8 +1855,21 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     session.rollback()
     fence_args = {key: closure_args[key] for key in
                   ("client_id", "credential_id", "operation_id", "reservation_sha256")}
+    fence_args.update(archive_report=archive_report, local_report=local_report)
+    for field in ("archive_report", "local_report"):
+        invalid = deepcopy(fence_args)
+        invalid[field]["verified"].pop()
+        with pytest.raises(RetentionReservationDenied):
+            fence_execution(session, **invalid)
+        session.rollback()
+    invalid = deepcopy(fence_args)
+    invalid["local_report"]["verified"][0]["source_tree_sha256"] = "f"*64
+    with pytest.raises(RetentionReservationDenied, match="Local integrity proof differs"):
+        fence_execution(session, **invalid)
+    session.rollback()
     fence = fence_execution(session, **fence_args)
     assert fence["deletion_authorized"] is False
+    assert fence["integrity_sha256"] == retention_digest(fence["integrity"])
     session.commit()
     abandon_args = {key: fence_args[key] for key in ("client_id", "operation_id", "reservation_sha256")}
     with Session(session.get_bind()) as fresh:
@@ -1829,7 +1878,13 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
         with pytest.raises(RetentionReservationDenied, match="recovery required"):
             abandon_unissued(fresh, **abandon_args, actor_user_id=1)
         fresh.rollback()
+    wrong_receipt = deepcopy(local_receipt)
+    wrong_receipt["plan"]["record"]["prepared_runtime_sha256"] = "f"*64
+    with pytest.raises(RetentionReservationDenied, match="receipt record differs"):
+        reconcile(session, **{**closure_args, "local_receipt": wrong_receipt})
+    session.rollback()
     receipt = reconcile(session, **closure_args)
+    assert receipt["local_receipt_sha256"] == retention_digest(local_receipt)
     session.commit()
     with Session(session.get_bind()) as fresh:
         require_no_pending(fresh, client_id=3)
@@ -1840,7 +1895,7 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
             ClientFlowDeploymentEvent.event_type.in_([RESERVED, FENCED, CLOSED]))).all()) == 3
         fresh.commit()
     with pytest.raises(RetentionReservationDenied):
-        reconcile(session, **{**closure_args, "local_receipt_sha256":"c"*64})
+        reconcile(session, **{**closure_args, "local_receipt": wrong_receipt})
     session.rollback()
     assert session.get(ClientFlowDeployment, final.id).state == "succeeded"
 
@@ -1870,7 +1925,8 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
             ClientFlowDeploymentEvent.event_type == ABANDONED)).all()) == 1
         fresh.commit()
     with pytest.raises(RetentionReservationDenied, match="credential changed"):
-        fence_execution(session, **unused_abandon, credential_id=credential)
+        fence_execution(session, **unused_abandon, credential_id=credential,
+                        archive_report=archive_report, local_report=local_report)
     session.rollback()
 
 

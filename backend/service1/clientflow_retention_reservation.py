@@ -189,6 +189,9 @@ def reserve(session, *, client_id, credential_id, operation_id, inventory,
     require(bool(candidates) and len(candidates) == len(set(candidates)),
             "No exact registered retirement candidates")
     require(not set(candidates) & set(review["protected_release_ids"]), "Protected retirement candidate")
+    # Match the local engine's single durable intent and receipt. Select
+    # oldest registered candidate by release sequence, not lexical version.
+    candidates = [min(candidates, key=lambda rid: int(rid.rsplit("-seq-", 1)[1]))]
     after = deepcopy(before)
     after["records"] = [row for row in after["records"] if row["target_release_id"] not in candidates]
     document = {
@@ -212,14 +215,101 @@ def reserve(session, *, client_id, credential_id, operation_id, inventory,
     return {**deepcopy(body), "state": "reserved", "deletion_authorized": False}
 
 
+def _sha(value):
+    return isinstance(value, str) and SHA.fullmatch(value) is not None
+
+
+def _required_records(doc):
+    before = doc["before"]
+    require(len(doc["retire_release_ids"]) == 1, "Exactly one retirement candidate required")
+    required = {before["active_release_id"], before["previous_release_id"], *doc["retire_release_ids"]}
+    records = {row["target_release_id"]: row for row in before["records"]
+               if row["target_release_id"] in required}
+    require(len(required) == 3 and set(records) == required, "Retention proof inventory differs")
+    return records
+
+
+def _integrity_binding(doc, *, registry, archive_report, local_report):
+    """Compare server-sourced archive observation and authenticated local report.
+
+    This function validates content and scope, not transport provenance. The
+    archive argument must come from the trusted server verifier, never from
+    an updater request. The local argument must come from the exact DPoP
+    principal. Neither transport is mounted for this mutation path yet.
+    """
+    required = _required_records(doc)
+    require(isinstance(archive_report, dict) and
+            archive_report.get("mode") == "read_only_github_archive_verification" and
+            archive_report.get("repository") == "kulvib/display-planiq" and
+            archive_report.get("registry_fingerprint") == doc["registry_sha256"] == _digest(registry)
+            and archive_report.get("independent_github_bytes_observed") is True
+            and archive_report.get("deletion_authorized") is False,
+            "Independent archive report differs")
+    rows = archive_report.get("verified")
+    require(isinstance(rows, list) and len(rows) == len(required), "Exact archive proof required")
+    registered = {row["snapshot"]["target_release_id"]: row for row in registry["releases"]}
+    archive = {}
+    for row in rows:
+        require(isinstance(row, dict) and isinstance(row.get("snapshot"), dict),
+                "Malformed archive proof")
+        rid = row["snapshot"].get("target_release_id")
+        require(isinstance(rid, str) and rid in required and rid not in archive
+                and rid in registered, "Archive proof release differs")
+        registered_row = registered[rid]
+        approval = registered_row["approval"]
+        expected = required[rid]
+        require(row["snapshot"] == registered_row["snapshot"] ==
+                {key: value for key, value in expected.items() if key != "manifest_sha256"}
+                and row.get("manifest_sha256") == expected["manifest_sha256"]
+                and _sha(row.get("source_tree_sha256"))
+                and row.get("downloaded_bytes_verified") is True
+                and row.get("tag") == approval["github_release_tag"]
+                and row.get("approval_run_id") == approval["approval_run_id"]
+                and type(row.get("github_release_id")) is int and row["github_release_id"] > 0
+                and type(row.get("asset_id")) is int and row["asset_id"] > 0,
+                "Archive proof does not match registered artifact")
+        archive[rid] = {key: row[key] for key in ("github_release_id", "asset_id", "tag",
+            "approval_run_id", "manifest_sha256", "source_tree_sha256")}
+    require(len({row["asset_id"] for row in archive.values()}) == len(required),
+            "Duplicate archive asset identity")
+    require(isinstance(local_report, dict)
+            and type(local_report.get("schema_version")) is int and local_report["schema_version"] == 1
+            and local_report.get("operation_id") == doc["operation_id"]
+            and local_report.get("source_payload_matches_archive") is True
+            and local_report.get("generated_runtime_bytes_verified") is True
+            and local_report.get("runtime_matches_original_preparation_seal") is True
+            and local_report.get("deletion_authorized") is False,
+            "Local retention integrity evidence incomplete")
+    rows = local_report.get("verified")
+    require(isinstance(rows, list) and len(rows) == len(required), "Exact local proof required")
+    local = {}
+    for row in rows:
+        require(isinstance(row, dict) and set(row) == {"release_id", "manifest_sha256",
+                "source_tree_sha256", "bundle_sha256", "prepared_runtime_sha256"},
+                "Malformed local integrity proof")
+        rid = row["release_id"]
+        require(isinstance(rid, str) and rid in required and rid not in local
+                and row["manifest_sha256"] == archive[rid]["manifest_sha256"]
+                and row["source_tree_sha256"] == archive[rid]["source_tree_sha256"]
+                and row["bundle_sha256"] == required[rid]["bundle_sha256"]
+                and _sha(row["prepared_runtime_sha256"]), "Local integrity proof differs")
+        local[rid] = deepcopy(row)
+    return {"schema_version": 1, "archive": archive, "local": local,
+            "registry_sha256": doc["registry_sha256"], "operation_id": doc["operation_id"]}
+
+
 def _fence(session, row, body):
     marker = session.get(ClientFlowDeploymentEvent, fence_id(row.id))
     if marker is not None:
         require(marker.deployment_id == row.deployment_id and marker.event_type == FENCED
                 and marker.credential_id == row.credential_id
-                and marker.payload == {"operation_id": row.id,
-                    "reservation_sha256": body["reservation_sha256"],
-                    "deletion_authorized": False}
+                and isinstance(marker.payload, dict)
+                and set(marker.payload) == {"operation_id", "reservation_sha256", "integrity",
+                                             "integrity_sha256", "deletion_authorized"}
+                and marker.payload["operation_id"] == row.id
+                and marker.payload["reservation_sha256"] == body["reservation_sha256"]
+                and marker.payload["integrity_sha256"] == _digest(marker.payload["integrity"])
+                and marker.payload["deletion_authorized"] is False
                 and row.received_at <= marker.received_at, "Invalid retention execution fence")
     return marker
 
@@ -265,12 +355,14 @@ def _require_current_authority(session, row, doc):
             "Retention installation anchor changed")
 
 
-def fence_execution(session, *, client_id, credential_id, operation_id, reservation_sha256):
+def fence_execution(session, *, client_id, credential_id, operation_id, reservation_sha256,
+                    archive_report, local_report):
     """Internal pre-handoff fence. Commit BEFORE any future execution grant.
 
     This marker is not an execution grant. No mounted endpoint may call it
-    until independent archive and local payload proofs are integrated.
+    until authenticated archive and local evidence transport is integrated.
     """
+    from . import clientflow_managed_rollout as managed
     from .clientflow_deployments import append_event
     from .system_control import lock_system_client
     operation_uuid(operation_id)
@@ -284,9 +376,14 @@ def fence_execution(session, *, client_id, credential_id, operation_id, reservat
     require(_closure(session, row, body) is None, "Retention operation already closed")
     _require_current_authority(session, row, body["reservation"])
     marker = _fence(session, row, body)
+    integrity = _integrity_binding(body["reservation"], registry=managed.load_registry(),
+                                  archive_report=archive_report, local_report=local_report)
     payload = {"operation_id": operation_id, "reservation_sha256": reservation_sha256,
+               "integrity": integrity, "integrity_sha256": _digest(integrity),
                "deletion_authorized": False}
-    if marker is None:
+    if marker is not None:
+        require(marker.payload == payload, "Retention execution proof retry differs")
+    else:
         append_event(session, deployment_id=row.deployment_id, event_type=FENCED,
                      credential_id=credential_id, event_id=fence_id(operation_id), payload=payload)
         session.flush()
@@ -329,8 +426,37 @@ def abandon_unissued(session, *, client_id, operation_id, reservation_sha256, ac
     return deepcopy(payload)
 
 
+def _validate_local_receipt(doc, marker, receipt):
+    """Match the actual local engine receipt, not a caller-chosen digest."""
+    require(isinstance(receipt, dict) and set(receipt) == {"schema_version", "plan", "status"}
+            and type(receipt["schema_version"]) is int and receipt["schema_version"] == 1
+            and receipt["status"] == "retired" and isinstance(receipt["plan"], dict),
+            "Malformed local retention receipt")
+    plan = receipt["plan"]
+    before = doc["before"]
+    rid = doc["retire_release_ids"][0]
+    require(set(plan) == {"schema_version", "operation_id", "active_release_id", "previous_release_id",
+                           "highest_release_sequence", "release_id", "record"}
+            and type(plan["schema_version"]) is int and plan["schema_version"] == 1
+            and plan["operation_id"] == doc["operation_id"] and plan["release_id"] == rid
+            and all(plan[key] == before[key] for key in ("active_release_id", "previous_release_id",
+                                                        "highest_release_sequence"))
+            and isinstance(plan["record"], dict), "Local retention receipt plan differs")
+    expected = _required_records(doc)[rid]
+    record = plan["record"]
+    require(record.get("version") == expected["target_version"]
+            and record.get("release_sequence") == expected["target_release_sequence"]
+            and all(record.get(key) == expected[key] for key in (
+                "bundle_sha256", "bundle_size", "release_approval_reference",
+                "release_candidate_sha256", "source_commit", "manifest_sha256"))
+            and record.get("prepared_runtime_sha256") ==
+                marker.payload["integrity"]["local"][rid]["prepared_runtime_sha256"],
+            "Local retention receipt record differs")
+    return _digest(receipt)
+
+
 def reconcile(session, *, client_id, credential_id, operation_id,
-              reservation_sha256, inventory, local_receipt_sha256):
+              reservation_sha256, inventory, local_receipt):
     """Internal exact terminal observation binding; not proof of actual deletion.
 
     No endpoint or controller calls this until the authenticated local receipt
@@ -339,8 +465,6 @@ def reconcile(session, *, client_id, credential_id, operation_id,
     from .clientflow_deployments import append_event
     from .system_control import lock_system_client
     operation_uuid(operation_id)
-    require(isinstance(local_receipt_sha256, str) and SHA.fullmatch(local_receipt_sha256),
-            "Invalid local receipt digest")
     lock_system_client(session, client_id)
     _credential(session, client_id, credential_id)
     existing = _existing(session, operation_id, client_id, credential_id)
@@ -351,6 +475,9 @@ def reconcile(session, *, client_id, credential_id, operation_id,
     require(reservation_sha256 == body["reservation_sha256"]
             and _canonical_inventory(inventory) == doc["expected_after"],
             "Retention terminal inventory differs")
+    marker = _fence(session, row, body)
+    require(marker is not None, "Retention execution fence missing")
+    local_receipt_sha256 = _validate_local_receipt(doc, marker, local_receipt)
     payload = {"operation_id": operation_id, "reservation_sha256": reservation_sha256,
                "after_sha256": _digest(doc["expected_after"]),
                "local_receipt_sha256": local_receipt_sha256}
@@ -358,7 +485,6 @@ def reconcile(session, *, client_id, credential_id, operation_id,
     if closed is not None:
         require(closed.event_type == CLOSED and closed.payload == payload, "Retention terminal retry differs")
         return deepcopy(payload)
-    require(_fence(session, row, body) is not None, "Retention execution fence missing")
     _require_current_authority(session, row, doc)
     append_event(session, deployment_id=row.deployment_id, event_type=CLOSED,
                  credential_id=credential_id, event_id=closure_id(operation_id), payload=payload)
