@@ -431,3 +431,81 @@ def test_managed_executor_restarts_without_repeating_activation(tmp_path,monkeyp
     assert central.result is not None
     assert prep.has_pending(layout) and executor.has_pending(layout)
     assert install_coordinator.snapshot(root=root)==prep._binding(data["operation"])
+
+
+
+@pytest.mark.parametrize("interrupt",[None,"cleanup_journal_durable","cleanup_grant_durable",
+    "cleanup_state_durable","cleanup_claim_released","cleanup_ack_durable","cleanup_auxiliary_removed",
+    "lost_closure_response"])
+def test_managed_cleanup_restart_keeps_consumed_permit(tmp_path,monkeypatch,interrupt):
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from clientflow_release import install_coordinator,managed_rollback_preparation as prep
+    from clientflow_release import managed_rollback_closure as close,managed_rollback_execution as executor
+    from clientflow_release.local_retention import _digest
+    layout,calls,payload,sign=setup(tmp_path,monkeypatch)
+    token=sign()
+    opid=payload["permit_id"]
+    doc={"schema_version":1,"operation_id":opid,"client_id":payload["client_id"],
+         "credential_id":payload["update_credential_id"],"rollback_authorized":False,
+         "coordination_id":transaction._manual_rollback_coordination_id(permit_id=opid,
+             active=CURRENT,target=PREVIOUS,approval=APPROVAL,reason=REASON),
+         "source":{"target_release_id":CURRENT},"target":{"target_release_id":PREVIOUS,
+             "release_approval_reference":APPROVAL}}
+    data={"operation":{"request":doc,"request_sha256":_digest(doc)},
+          "inventory":{},"state_sha256":"a"*64,"cancellation":None}
+    prep._save(layout,data)
+    root=prep._root(layout)
+    install_coordinator.claim(owner="update_clientflow",operation_id=doc["coordination_id"],root=root)
+    transaction.rollback_release(release_id=PREVIOUS,expected_release_approval_reference=APPROVAL,
+        reason=REASON,permit_file=token,layout=layout,managed_operation_id=opid)
+    state=transaction.load_state(layout)
+    result={"operation_id":opid,"request_sha256":data["operation"]["request_sha256"],
+        "active_release_id":PREVIOUS,"previous_release_id":CURRENT,"highest_release_sequence":1241,
+        "state_sha256":_digest(state),"receipt":state["rollback_reports"][opid]}
+    execution={"result":result,"ack":{"state":"result_recorded","result_sha256":_digest(result),"closure_authorized":False}}
+    executor.journal_path(layout).write_text("{}")
+    executor.journal_path(layout).chmod(0o600)
+    config=SimpleNamespace(credential_id=doc["credential_id"])
+    class Central:
+        grant=None
+        ack=None
+        lost=False
+        def issue_access_token(self):
+            return "fixture"
+        def _json_request(self,*,method,path,access_token,payload):
+            assert access_token=="fixture" and method=="POST"
+            if path==close.PATH+"/cleanup":
+                assert install_coordinator.snapshot(root=root)==prep._binding(data["operation"])
+                assert transaction.load_state(layout)["rollback_reports"][opid]==result["receipt"]
+                g={**payload,"local_cleanup_authorized":True}
+                self.grant={"grant":g,"grant_sha256":_digest(g)}
+                return deepcopy(self.grant)
+            assert path==close.PATH+"/close" and self.grant is not None
+            assert install_coordinator.snapshot(root=root) is None
+            cleaned=transaction.load_state(layout)
+            assert opid not in cleaned["rollback_reports"]
+            assert cleaned["used_rollback_permits"][opid]==PREVIOUS
+            assert _digest(cleaned)==payload["cleanup_state_sha256"]
+            body={**payload,"installation":{"snapshot":doc["target"],"highest_release_sequence":1241,
+                "previous_release_id":CURRENT},"closure_authorized":True}
+            ack={"closure":body,"closure_sha256":_digest(body)}
+            assert self.ack is None or self.ack==ack
+            self.ack=ack
+            if interrupt=="lost_closure_response" and not self.lost:
+                self.lost=True
+                raise InterruptedError("lost closure response")
+            return deepcopy(ack)
+    central=Central()
+    def checkpoint(stage):
+        if stage==interrupt:
+            raise InterruptedError(stage)
+    if interrupt is not None:
+        with pytest.raises(InterruptedError):
+            close.run_once(central,config,layout=layout,data=data,execution=execution,checkpoint=checkpoint)
+        assert prep.has_pending(layout)
+    closed=close.run_once(central,config,layout=layout,data=data,execution=execution)
+    assert closed["status"]=="rollback_closed" and closed["closure_authorized"] is True
+    assert not prep.has_pending(layout) and not executor.has_pending(layout) and not close.has_pending(layout,data)
+    assert transaction.load_state(layout)["used_rollback_permits"][opid]==PREVIOUS
+    assert calls.count("switch:"+PREVIOUS)==1

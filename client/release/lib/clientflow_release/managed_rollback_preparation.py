@@ -143,7 +143,9 @@ def run_once(transport, config, *, layout=txn.Layout(), start=False, checkpoint=
             checkpoint("claim_durable")
     else:
         data = _load(layout,config)
-    from . import managed_rollback_execution
+    from . import managed_rollback_execution, managed_rollback_closure
+    if managed_rollback_closure.has_pending(layout,data):
+        return managed_rollback_closure.run_once(transport,config,layout=layout,data=data,checkpoint=checkpoint)
     if managed_rollback_execution.has_pending(layout):
         return managed_rollback_execution.run_once(transport,config,layout=layout,data=data,checkpoint=checkpoint)
     if data["cancellation"] is not None:

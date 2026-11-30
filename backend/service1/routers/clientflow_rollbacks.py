@@ -256,8 +256,19 @@ def report_rollback_result(
         raise http_auth_error(exc) from exc
     from ..clientflow_managed_rollback_authority import is_managed_permit
     if is_managed_permit(session, permit_id):
-        # Legacy reports lack the managed execution/closure proof. Leave the
-        # reservation fenced until the new stable reconciler is mounted.
+        # The stable unprivileged exporter may retry a receipt emitted before
+        # managed cleanup. Acknowledge ONLY the already committed exact event,
+        # without modifying the permit, releasing a fence or trusting it anew.
+        permit=session.get(ClientFlowRollbackPermit,permit_id)
+        event=session.get(ClientFlowRollbackEvent,body.event_id)
+        occurred=body.occurred_at
+        if occurred is not None and occurred.tzinfo is not None:
+            occurred=occurred.astimezone(timezone.utc).replace(tzinfo=None)
+        if (permit is not None and event is not None and permit.client_id==principal.client.id
+                and event.client_id==permit.client_id and event.permit_id==permit.id
+                and event.credential_id==permit.credential_id and event.event_type==permit.state==body.outcome
+                and event.details.get("managed") is True and event.occurred_at==occurred):
+            return {"status":permit.state,"replayed":True}
         raise HTTPException(status_code=409, detail="Managed rollback kræver særskilt afstemning")
     if body.outcome not in {"succeeded", "failed"}:
         raise HTTPException(status_code=400, detail="Ukendt rollback-resultat")

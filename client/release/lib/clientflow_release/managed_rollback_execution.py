@@ -185,6 +185,11 @@ def run_once(transport,config,*,layout,data,status=None,checkpoint=lambda _:None
     else:
         execution=_load(layout,data)
     if execution["ack"] is not None:
+        from . import managed_rollback_closure
+        closed=managed_rollback_closure.maybe_start(transport,config,layout=layout,data=data,
+            execution=execution,checkpoint=checkpoint)
+        if closed is not None:
+            return closed
         with _exclusive_existing(layout):
             result=_terminal(layout,data,execution,txn.load_state(layout))
         require(result==execution["result"],"Recorded rollback local result changed")
@@ -234,5 +239,10 @@ def run_once(transport,config,*,layout,data,status=None,checkpoint=lambda _:None
     _save(layout,execution)
     checkpoint("result_ack_durable")
     _claim(layout,data)
+    from . import managed_rollback_closure
+    closed=managed_rollback_closure.maybe_start(transport,config,layout=layout,data=data,
+        execution=execution,checkpoint=checkpoint)
+    if closed is not None:
+        return closed
     return {"status":"rollback_result_recorded","operation_id":execution["request"]["operation_id"],
             "closure_authorized":False}
