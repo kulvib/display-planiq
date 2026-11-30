@@ -115,3 +115,53 @@ def verify_envelope_structure(raw: bytes) -> tuple[dict, bytes]:
     payload = outer["payload"]
     validate_payload(payload)
     return payload, b64_decode(outer["signature_b64"], 64)
+
+
+ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
+
+
+def parse_rollback_trust(raw: bytes) -> dict:
+    """Parse immutable trust configuration, not an operator authorization."""
+    if not isinstance(raw, bytes) or not 1 <= len(raw) <= 4096:
+        raise RollbackPermitError("Rollback-trust har ugyldig størrelse")
+
+    def unique_fields(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise RollbackPermitError("Rollback-trust har dubleret felt")
+            result[key] = value
+        return result
+
+    try:
+        trust = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields,
+                           parse_constant=lambda _: (_ for _ in ()).throw(ValueError("non-finite")))
+    except RollbackPermitError:
+        raise
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        raise RollbackPermitError("Rollback-trust har ugyldig JSON") from exc
+    if (not isinstance(trust, dict) or set(trust) != {"schema_version", "enabled", "keys"}
+            or type(trust["schema_version"]) is not int or trust["schema_version"] != 1
+            or type(trust["enabled"]) is not bool or not isinstance(trust["keys"], list)):
+        raise RollbackPermitError("Rollback-trust har ugyldigt schema")
+    if not trust["enabled"]:
+        if trust["keys"]:
+            raise RollbackPermitError("Deaktiveret manuel rollback må ikke indeholde nøgler")
+        return trust
+    if not 1 <= len(trust["keys"]) <= 3:
+        raise RollbackPermitError("Signeret manuel rollback kræver 1-3 pinned Ed25519-nøgler")
+    seen = set()
+    for key in trust["keys"]:
+        if not isinstance(key, dict) or set(key) != {
+            "key_id", "public_key_b64", "min_policy_revision", "minimum_safe_release_sequence"
+        }:
+            raise RollbackPermitError("Rollback trust-nøgle er ugyldig")
+        raw_key = b64_decode(key["public_key_b64"], 32)
+        identifier = hashlib.sha256(ED25519_SPKI_PREFIX + raw_key).hexdigest()[:32]
+        if raw_key == bytes(32) or key["key_id"] != identifier or identifier in seen:
+            raise RollbackPermitError("Rollback trust-nøglens ID eller indhold er ugyldigt")
+        seen.add(identifier)
+        for field in ("min_policy_revision", "minimum_safe_release_sequence"):
+            if type(key[field]) is not int or key[field] < 1:
+                raise RollbackPermitError("Rollback trust-sikkerhedsgulv er ugyldigt")
+    return trust

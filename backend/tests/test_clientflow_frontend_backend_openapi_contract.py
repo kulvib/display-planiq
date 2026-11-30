@@ -163,3 +163,14 @@ def test_running_app_exposes_only_managed_release_administration():
     assert ("POST", direct) not in live and "post" not in paths[direct]
     assert ("POST", "/api/clientflow-deployments/{deployment_id}/cancel") in live
     assert ("POST", "/api/clientflow-deployments/{deployment_id}/acknowledge-recovery") in live
+
+
+def test_legacy_rollback_issuance_is_not_mounted_but_receipts_remain():
+    live = set(_live_http_operations(app.routes))
+    paths = app.openapi()["paths"]
+    old = "/api/clients/{client_id}/clientflow-rollback-permits"
+    assert ("POST", old) not in live
+    assert old not in paths
+    for path in ("/api/clientflow-rollback-permits/{permit_id}/revoke",
+                 "/api/clientflow-update/rollback-permits/{permit_id}/events"):
+        assert ("POST", path) in live and "post" in paths[path]

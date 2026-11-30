@@ -286,3 +286,20 @@ def report_rollback_result(
            details={"was_revoked": was_revoked})
     session.commit()
     return {"status": row.state, "replayed": False, "was_revoked": was_revoked}
+
+
+# The legacy issuer returns a bearer-like signed file to the browser and
+# does not establish a managed local predecessor or a durable execution claim.
+# Retain its historical source for regression, but never mount new issuance.
+# Existing authenticated outcome reports and revocation remain available.
+managed_router = APIRouter()
+_managed_paths = {
+    ("POST", "/clientflow-rollback-permits/{permit_id}/revoke"),
+    ("POST", "/clientflow-update/rollback-permits/{permit_id}/events"),
+}
+for _route in router.routes:
+    if len(_route.methods) == 1 and (next(iter(_route.methods)), _route.path) in _managed_paths:
+        managed_router.routes.append(_route)
+if ({(next(iter(route.methods)), route.path) for route in managed_router.routes} != _managed_paths
+        or len(managed_router.routes) != len(_managed_paths)):
+    raise RuntimeError("Managed rollback report route inventory differs")

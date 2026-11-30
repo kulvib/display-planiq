@@ -1,0 +1,92 @@
+"""Exercise the actual bounded trust reader and registered reverse edges."""
+import hashlib
+import io
+import json
+import tarfile
+
+import pytest
+
+from clientflow_release_format.archive import FileRegion
+from clientflow_release_format.rollback_permit import (
+    ED25519_SPKI_PREFIX, RollbackPermitError, b64_encode, parse_rollback_trust,
+)
+from service1.clientflow_managed_release_registry import load_registry, RegistryDenied
+from service1.clientflow_rollback_readiness import (
+    registered_reverse_edge, read_payload_trust, require_matching_signer,
+)
+
+
+def trust_document():
+    public = bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+    key = {"key_id": hashlib.sha256(ED25519_SPKI_PREFIX + public).hexdigest()[:32],
+           "public_key_b64": b64_encode(public), "min_policy_revision": 2,
+           "minimum_safe_release_sequence": 1252}
+    return {"schema_version": 1, "enabled": True, "keys": [key]}
+
+
+def test_current_ordinary_edge_excludes_archived_qualification():
+    registry = load_registry()
+    active = registry["active"]
+    source, target = registered_reverse_edge(registry,
+        source_id=active["target_release_id"], target_id=active["source_release_id"])
+    assert source["snapshot"]["target_release_id"] == active["target_release_id"]
+    assert target["snapshot"]["target_release_id"] == active["source_release_id"]
+    for archived in registry["archived_qualification_ids"]:
+        with pytest.raises(RegistryDenied):
+            registered_reverse_edge(registry, source_id=active["target_release_id"], target_id=archived)
+    with pytest.raises(RegistryDenied):
+        registered_reverse_edge(registry, source_id=active["source_release_id"], target_id=active["target_release_id"])
+
+
+@pytest.mark.parametrize("kind", ["valid", "disabled", "duplicate", "oversize", "link", "writable", "missing"])
+def test_trust_is_read_from_exact_pinned_payload(tmp_path, kind):
+    document = trust_document()
+    if kind == "disabled":
+        document = {"schema_version": 1, "enabled": False, "keys": []}
+    raw = json.dumps(document).encode()
+    if kind == "oversize":
+        raw += b" " * 4096
+    path = tmp_path / "payload.tar"
+    with tarfile.open(path, "w") as archive:
+        for _ in range(2 if kind == "duplicate" else 0 if kind == "missing" else 1):
+            item = tarfile.TarInfo("payload/release/rollback-trust.json")
+            item.mode = 0o666 if kind == "writable" else 0o444
+            if kind == "link":
+                item.type = tarfile.SYMTYPE
+                item.linkname = "/etc/passwd"
+                archive.addfile(item)
+            else:
+                item.size = len(raw)
+                archive.addfile(item, io.BytesIO(raw))
+    with path.open("rb") as handle:
+        payload = FileRegion(handle.fileno(), 0, path.stat().st_size)
+        if kind in {"valid", "disabled"}:
+            assert read_payload_trust(payload, "payload") == document
+        else:
+            with pytest.raises(RollbackPermitError):
+                read_payload_trust(payload, "payload")
+
+
+def test_matching_signer_does_not_authorize_untrusted_key_or_unsafe_target():
+    trust = parse_rollback_trust(json.dumps(trust_document()).encode())
+    key = trust["keys"][0]
+    args = {"key_id": key["key_id"], "public_key_b64": key["public_key_b64"],
+            "policy_revision": 2, "minimum_safe_release_sequence": 1252, "target_sequence": 1252}
+    assert require_matching_signer(trust, **args) == key
+    for delta in ({"policy_revision": 1}, {"minimum_safe_release_sequence": 1251},
+                  {"target_sequence": 1251}, {"key_id": "0"*32}, {"public_key_b64": "other"}):
+        with pytest.raises(RollbackPermitError):
+            require_matching_signer(trust, **(args | delta))
+    with pytest.raises(RollbackPermitError):
+        require_matching_signer({"schema_version":1,"enabled":False,"keys":[]}, **args)
+
+
+def test_shared_parser_rejects_duplicate_and_zero_key():
+    with pytest.raises(RollbackPermitError, match="dubleret"):
+        parse_rollback_trust(b'{"schema_version":1,"enabled":true,"enabled":false,"keys":[]}')
+    trust = trust_document()
+    raw = bytes(32)
+    trust["keys"][0]["public_key_b64"] = b64_encode(raw)
+    trust["keys"][0]["key_id"] = hashlib.sha256(ED25519_SPKI_PREFIX + raw).hexdigest()[:32]
+    with pytest.raises(RollbackPermitError):
+        parse_rollback_trust(json.dumps(trust).encode())
