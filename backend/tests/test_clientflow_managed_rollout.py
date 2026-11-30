@@ -2,9 +2,33 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from sqlmodel import SQLModel, Session, create_engine, select
+
+from service1.clientflow_update_models import (
+    ClientFlowDeployment, ClientFlowDeploymentEvent, ClientFlowUpdateCredential,
+)
+from service1.models import Client, Organization, User
 
 from service1 import clientflow_managed_rollout as managed
 from service1.clientflow_deployments import create_authorized_deployment, ClientFlowDeploymentConflict
+
+
+@pytest.fixture()
+def creation_session():
+    """Exercise the real client lock lookup and retention query in isolation."""
+    engine = create_engine("sqlite://")
+    try:
+        SQLModel.metadata.create_all(engine, tables=[
+            User.__table__, Organization.__table__, Client.__table__,
+            ClientFlowUpdateCredential.__table__, ClientFlowDeployment.__table__,
+            ClientFlowDeploymentEvent.__table__,
+        ])
+        with Session(engine) as session:
+            session.add(Client(id=7, name="managed-test", status="approved", ubuntu_version="26.04"))
+            session.commit()
+            yield session
+    finally:
+        engine.dispose()
 
 
 def target(client_id, version="1.4.2"):
@@ -31,13 +55,15 @@ def test_selection_accepts_arbitrary_compatible_client_ids():
             managed.select_targets(policy, invalid)
 
 
-def test_managed_target_cannot_use_ordinary_creation_or_mixed_identity():
+def test_managed_target_cannot_use_ordinary_creation_or_mixed_identity(creation_session):
     policy = managed.current_policy()
     for change in ({}, {"target_release_id":policy.source["target_release_id"]},
                    {"target_version":policy.source["target_version"]}):
-        with pytest.raises(ClientFlowDeploymentConflict):
-            create_authorized_deployment(None, client_id=7, requested_by_user_id=1,
+        with pytest.raises(ClientFlowDeploymentConflict, match="Særskilt managed bestilling kræves"):
+            create_authorized_deployment(creation_session, client_id=7, requested_by_user_id=1,
                 **{**policy.target, **change}, allow_downgrade=False, reason="fixture")
+    assert creation_session.exec(select(ClientFlowDeployment)).all() == []
+    assert creation_session.exec(select(ClientFlowDeploymentEvent)).all() == []
 
 
 def test_exact_order_evidence_rejects_missing_or_mixed_snapshot():
@@ -108,7 +134,7 @@ def test_registry_cross_checks_bootstrap_and_preserves_history():
         validate_successor_registry(registry, proposed)
 
 
-def test_historical_order_policy_is_independent_of_active_revision(monkeypatch):
+def test_historical_order_policy_is_independent_of_active_revision(monkeypatch, creation_session):
     from copy import deepcopy
     from scripts.tests.qualification_registry_fixture import baseline_registry
     monkeypatch.setattr(managed, "load_registry", baseline_registry)
@@ -146,9 +172,11 @@ def test_historical_order_policy_is_independent_of_active_revision(monkeypatch):
     with pytest.raises(managed.ManagedRolloutDenied):
         managed.require_observation(session, row, "rolled_back", {
             "failed_release_id":policy.target["target_release_id"], "restored_release_id":rid})
-    with pytest.raises(ClientFlowDeploymentConflict):
-        create_authorized_deployment(None, client_id=7, requested_by_user_id=1,
+    with pytest.raises(ClientFlowDeploymentConflict, match="Særskilt managed bestilling kræves"):
+        create_authorized_deployment(creation_session, client_id=7, requested_by_user_id=1,
             **policy.target, allow_downgrade=False, reason="historical bypass")
+    assert creation_session.exec(select(ClientFlowDeployment)).all() == []
+    assert creation_session.exec(select(ClientFlowDeploymentEvent)).all() == []
 
 
 def test_closed_promotion_contract_never_grants_new_installation_or_order():
