@@ -55,8 +55,16 @@ def event_id(kind, operation_id):
     return str(uuid.uuid5(NAMESPACE, kind + ":" + operation_id))
 
 
+def coordination_id(operation_id):
+    # The future signed permit must use the exact operation ID. This is the
+    # existing client's deterministic manual-rollback coordinator identity.
+    event_id(PREPARED, operation_id)
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "planiq-display:manual-rollback:v1:permit:" + operation_id))
+
+
 class LocalPreparation(Strict):
     operation_id: OperationID
+    coordination_id: OperationID
     request_sha256: Hash
     inventory: LocalRetentionReviewRequest
     state_sha256: Hash
@@ -112,6 +120,7 @@ def _view(row):
             and doc.get("credential_id") == row.credential_id
             and doc.get("cancellation_event_id") == event_id(CANCELLED, row.id)
             and doc.get("preparation_event_id") == event_id(PREPARED, row.id)
+            and doc.get("coordination_id") == coordination_id(row.id)
             and doc.get("rollback_authorized") is False
             and body["request_sha256"] == digest(doc), "Rollback request binding differs")
     return deepcopy(body)
@@ -196,6 +205,7 @@ def create(session, *, client_id, actor_user_id, source_id, target_id):
            "source": source, "target": target, "control_revision": control.revision,
            "registry_sha256": digest(managed.load_registry()),
            "security_policy_sha256": digest(read_release_security_policy()),
+           "coordination_id": coordination_id(operation_id),
            "preparation_event_id": event_id(PREPARED, operation_id),
            "cancellation_event_id": event_id(CANCELLED, operation_id), "rollback_authorized": False}
     body = {"request": doc, "request_sha256": digest(doc)}
@@ -263,7 +273,8 @@ def observe(session, *, client_id, credential_id, report):
     row, body = _get(session, client_id, report.operation_id)
     doc = body["request"]
     require(row.credential_id == credential_id and doc["organization_id"] == client.organization_id
-            and report.request_sha256 == body["request_sha256"], "Rollback preparation identity differs")
+            and report.request_sha256 == body["request_sha256"]
+            and report.coordination_id == doc["coordination_id"], "Rollback preparation identity differs")
     if _marker(session, row, body, CANCELLED):
         return _status(session, row, body)
     require(enabled(), "New rollback preparation observations disabled")
@@ -275,7 +286,7 @@ def observe(session, *, client_id, credential_id, report):
             and digest(read_release_security_policy()) == doc["security_policy_sha256"],
             "Rollback authority changed")
     proof = {"inventory": _validate_inventory(doc, report.inventory), "state_sha256": report.state_sha256,
-             "local_claim_reported": True, "rollback_authorized": False}
+             "coordination_id": report.coordination_id, "local_claim_reported": True, "rollback_authorized": False}
     payload = {"operation_id": row.id, "request_sha256": body["request_sha256"],
                "proof": proof, "proof_sha256": digest(proof)}
     existing = _marker(session, row, body, PREPARED)

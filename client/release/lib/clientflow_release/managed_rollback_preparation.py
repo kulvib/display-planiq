@@ -31,7 +31,12 @@ def _root(layout):
 
 
 def _binding(operation):
-    return {"schema_version": 1, "owner": "update_clientflow", "operation_id": operation["request"]["operation_id"]}
+    doc = operation["request"]
+    expected = txn._manual_rollback_coordination_id(permit_id=doc["operation_id"],
+        active=doc["source"]["target_release_id"], target=doc["target"]["target_release_id"],
+        approval=doc["target"]["release_approval_reference"], reason="")
+    require(doc.get("coordination_id") == expected, "Rollback coordinator identity differs")
+    return {"schema_version": 1, "owner": "update_clientflow", "operation_id": expected}
 
 
 def _operation(value, config):
@@ -45,7 +50,9 @@ def _operation(value, config):
             and value.get("request_sha256") == _digest(doc)
             and str(uuid.UUID(doc["operation_id"])) == doc["operation_id"],
             "Rollback preparation identity differs")
-    return {"request": doc, "request_sha256": value["request_sha256"]}
+    result = {"request": doc, "request_sha256": value["request_sha256"]}
+    _binding(result)
+    return result
 
 
 def _save(layout, data):
@@ -152,6 +159,7 @@ def run_once(transport, config, *, layout=txn.Layout(), start=False, checkpoint=
     require(_operation(status,config)==op, "Central rollback preparation differs")
     if status["state"] == "requested":
         report = {"operation_id":operation_id, "request_sha256":op["request_sha256"],
+                  "coordination_id":_binding(op)["operation_id"],
                   "inventory":data["inventory"], "state_sha256":data["state_sha256"]}
         status = transport._json_request(method="POST",path=PATH+"/observe", access_token=transport.issue_access_token(),
                                          payload=report)
@@ -164,6 +172,7 @@ def run_once(transport, config, *, layout=txn.Layout(), start=False, checkpoint=
         checkpoint("cancellation_durable")
         return _finish(layout,data)
     proof = {"inventory":data["inventory"],"state_sha256":data["state_sha256"],
+             "coordination_id":_binding(op)["operation_id"],
              "local_claim_reported":True,"rollback_authorized":False}
     require(status.get("proof_sha256")==_digest(proof), "Rollback observation digest differs")
     return {"status":"rollback_prepared", "operation_id":operation_id,"rollback_authorized":False}

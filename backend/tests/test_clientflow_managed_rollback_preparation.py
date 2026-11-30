@@ -41,7 +41,7 @@ class Central:
         self.observations+=1
         assert payload["request_sha256"]==self.body["request_sha256"]
         self.proof={"inventory":payload["inventory"],"state_sha256":payload["state_sha256"],
-                    "local_claim_reported":True,"rollback_authorized":False}
+                    "coordination_id":payload["coordination_id"],"local_claim_reported":True,"rollback_authorized":False}
         return self.status()
 
 
@@ -52,7 +52,11 @@ def setup(tmp_path,monkeypatch):
     inventory=_inventory(state,layout,owner=os.geteuid())
     rows={r["target_release_id"]:{k:v for k,v in r.items() if k!="manifest_sha256"} for r in inventory["records"]}
     config=SimpleNamespace(client_id=3,credential_id=str(uuid4()))
-    request={"schema_version":1,"operation_id":str(uuid4()),"client_id":3,"credential_id":config.credential_id,
+    operation_id=str(uuid4())
+    coordination_id=txn._manual_rollback_coordination_id(permit_id=operation_id,active=ACTIVE,target=PREVIOUS,
+        approval=rows[PREVIOUS]["release_approval_reference"],reason="fixture")
+    request={"schema_version":1,"operation_id":operation_id,"coordination_id":coordination_id,
+             "client_id":3,"credential_id":config.credential_id,
              "source":rows[ACTIVE],"target":rows[PREVIOUS],"rollback_authorized":False}
     return layout,state,config,Central(request)
 

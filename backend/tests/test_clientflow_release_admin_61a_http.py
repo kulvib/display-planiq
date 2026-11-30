@@ -1771,7 +1771,9 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     assert http.post(prep_status,json={}).status_code==401
     assert http.post(prep_status,json={},headers=prep_headers(prep_status)).json()["operation"]==operation
     proof={"operation_id":operation_id,"request_sha256":operation["request_sha256"],
-           "inventory":report,"state_sha256":"a"*64}
+           "coordination_id":operation["request"]["coordination_id"],"inventory":report,"state_sha256":"a"*64}
+    assert proof["coordination_id"]==rbprep.coordination_id(operation_id)
+    assert http.post(prep_observe,json={**proof,"coordination_id":str(uuid4())},headers=prep_headers(prep_observe)).status_code==409
     changed=deepcopy(proof)
     changed["inventory"]["previous_release_id"]=policy.target["target_release_id"]
     assert http.post(prep_observe,json=changed,headers=prep_headers(prep_observe)).status_code==409
