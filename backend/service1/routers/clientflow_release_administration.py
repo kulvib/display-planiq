@@ -1010,11 +1010,12 @@ def read_rollback_preparation(client_id: int, request: Request, response: Respon
                               operation_id: str | None = None, session: Session = Depends(get_session),
                               user: User = Depends(get_current_superadmin_user)):
     from ..clientflow_managed_rollback_preparation import operator_status, enabled
+    from ..clientflow_managed_rollback_delivery import delivery_enabled
     _require_actor(request,user)
     _no_store(response)
     try:
         return {**operator_status(session,client_id=client_id,operation_id=operation_id),
-                "preparation_enabled":enabled()}
+                "preparation_enabled":enabled(),"execution_enabled":delivery_enabled()}
     except (ValueError,RuntimeError) as exc:
         raise HTTPException(status_code=409,detail="Rollbackforberedelse kunne ikke verificeres") from exc
     finally:

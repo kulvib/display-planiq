@@ -106,8 +106,6 @@ def projection(session,row,body):
     if result is not None:
         return {"state":"result_recorded","result_sha256":result.payload["result_sha256"],
                 "closure_authorized":False}
-    if not delivery_enabled():
-        return None
     proof=prep._marker(session,row,body,prep.PREPARED)
     approval=authority._marker(session,row,body,authority.APPROVED)
     fence=authority._marker(session,row,body,authority.ISSUED)
@@ -117,7 +115,8 @@ def projection(session,row,body):
                  "Rollback approval and proof differ")
     return {"state":"fenced" if fence else "approved",
             "approval_sha256":digest(approval.payload),
-            "expires_at":approval.payload["expires_at"],"closure_authorized":False}
+            "expires_at":approval.payload["expires_at"],"delivery_enabled":delivery_enabled(),
+            "closure_authorized":False}
 
 
 def _verify_pair(doc, proof, rows):

@@ -169,9 +169,11 @@ def run_once(transport,config,*,layout,data,status=None,checkpoint=lambda _:None
     require(layout.root!=Path("/") or os.geteuid()==0,"Managed rollback requires root")
     require(data["operation"]["request"]["credential_id"]==config.credential_id,"Rollback credential differs")
     _claim(layout,data)
+    require(data.get("cancellation") is None,"Cancelled rollback cannot execute")
     if not has_pending(layout):
         projected=(status or {}).get("execution")
-        if not isinstance(projected,dict) or projected.get("state") not in {"approved","fenced"}:
+        if (not isinstance(projected,dict) or projected.get("state") not in {"approved","fenced"}
+                or projected.get("delivery_enabled") is not True):
             return None
         with _exclusive_existing(layout) as owner:
             rows=_pair(layout,data,owner)

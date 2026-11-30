@@ -39,7 +39,8 @@ export function validateRollbackPreparation(value,clientId) {
       (value.state==="prepared"&&!SHA.test(value.proof_sha256||"")) ||
       (value.state==="cancelled"&&(!value.cancellation||value.cancellation.operation_id!==request.operation_id||
         value.cancellation.request_sha256!==value.request_sha256)) ||
-      (value.state!=="cancelled"&&value.cancellation!==null))
+      (value.state!=="cancelled"&&value.cancellation!==null) ||
+      (value.execution!==undefined && !validExecution(value.execution,value.state)))
     throw new Error("Rollbackforberedelse kunne ikke verificeres.");
   return value;
 }
@@ -47,4 +48,31 @@ export function canPrepareRollback(review,status) {
   return status?.preparation_enabled===true && status.operation===null && !!review?.source && !!review?.target &&
     review.rollback_authorized===false && review.checks.length===Object.keys(CHECK_LABELS).length &&
     review.checks.every(check=>check.verified===true);
+}
+
+
+
+function validExecution(execution,state) {
+  if(state!=="prepared" || !execution || execution.closure_authorized!==false)return false;
+  if(execution.state==="result_recorded")
+    return Object.keys(execution).length===3 && SHA.test(execution.result_sha256||"");
+  return ["approved","fenced"].includes(execution.state) && Object.keys(execution).length===5 &&
+    SHA.test(execution.approval_sha256||"") && Number.isSafeInteger(execution.expires_at) &&
+    typeof execution.delivery_enabled==="boolean";
+}
+export function canApproveRollback(status) {
+  const operation=status?.operation;
+  return status?.execution_enabled===true && operation?.state==="prepared" &&
+    operation.execution===undefined && SHA.test(operation.proof_sha256||"");
+}
+export function canCancelRollback(status) {
+  const operation=status?.operation;
+  return !!operation && operation.state!=="cancelled" &&
+    !["fenced","result_recorded"].includes(operation.execution?.state);
+}
+export function validateRollbackApproval(value,operation) {
+  if(value?.rollback_authorized!==false || Object.keys(value).length!==3 ||
+    value.operation_id!==operation.request.operation_id || !SHA.test(value.approval_sha256||""))
+    throw new Error("Rollbackgodkendelse kunne ikke verificeres.");
+  return value;
 }

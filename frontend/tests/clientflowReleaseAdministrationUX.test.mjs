@@ -254,7 +254,7 @@ test("retention cancellation is bound to the reviewed client and operation, neve
 
 
 
-import {validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,CHECK_LABELS} from "../src/pages/adminpages/clientflowRollbackPreview.mjs";
+import {validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,CHECK_LABELS,canApproveRollback,canCancelRollback,validateRollbackApproval} from "../src/pages/adminpages/clientflowRollbackPreview.mjs";
 test("rollback review never converts diagnostics into an authorization",()=>{
   const base={mode:"read_only_managed_rollback_review",client_id:3,source:null,target:null,
     checks:[{id:"approved_client",verified:false}],signing_enabled:false,rollback_authorized:false,
@@ -277,4 +277,15 @@ test("rollback review never converts diagnostics into an authorization",()=>{
   assert.equal(validateRollbackPreparation(prep,3),prep);
   assert.throws(()=>validateRollbackPreparation({...prep,rollback_authorized:true},3));
   assert.throws(()=>validateRollbackPreparation({...prep,state:"prepared"},3));
+  const prepared={...prep,state:"prepared",proof_sha256:"b".repeat(64)};
+  assert.equal(canApproveRollback({execution_enabled:false,operation:prepared}),false);
+  assert.equal(canApproveRollback({execution_enabled:true,operation:prepared}),true);
+  const approval={operation_id:prep.request.operation_id,approval_sha256:"c".repeat(64),rollback_authorized:false};
+  assert.equal(validateRollbackApproval(approval,prepared),approval);
+  assert.throws(()=>validateRollbackApproval({...approval,signed_envelope:"never in browser"},prepared));
+  const fenced={...prepared,execution:{state:"fenced",approval_sha256:approval.approval_sha256,
+    expires_at:123456,delivery_enabled:false,closure_authorized:false}};
+  assert.equal(validateRollbackPreparation(fenced,3),fenced);
+  assert.equal(canCancelRollback({operation:fenced}),false);
+  assert.throws(()=>validateRollbackPreparation({...fenced,execution:{...fenced.execution,closure_authorized:true}},3));
 });

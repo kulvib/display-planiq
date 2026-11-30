@@ -344,3 +344,90 @@ def test_managed_signed_transaction_keeps_exact_installation_claim(tmp_path,monk
     assert transaction.load_state(layout)["rollback_reports"][operation_id]["outcome"]=="succeeded"
     assert install_coordinator.snapshot(root=root)==prep._binding(operation)
     assert "health:"+PREVIOUS in calls
+
+
+
+@pytest.mark.parametrize("interrupt",[None,"grant_durable","before_activation","activation_returned",
+                                      "result_durable","result_ack_durable","lost_result_response"])
+def test_managed_executor_restarts_without_repeating_activation(tmp_path,monkeypatch,interrupt):
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from clientflow_release import install_coordinator,managed_rollback_preparation as prep
+    from clientflow_release import managed_rollback_execution as executor
+    from clientflow_release.local_retention import _digest
+    from clientflow_release.updater_transport import UpdaterHTTPError
+    layout,calls,payload,sign=setup(tmp_path,monkeypatch)
+    envelope=sign().read_text()
+    opid=payload["permit_id"]
+    doc={"schema_version":1,"operation_id":opid,"client_id":payload["client_id"],
+         "credential_id":payload["update_credential_id"],"rollback_authorized":False,
+         "coordination_id":transaction._manual_rollback_coordination_id(permit_id=opid,
+             active=CURRENT,target=PREVIOUS,approval=APPROVAL,reason=REASON),
+         "source":{"target_release_id":CURRENT,"target_release_sequence":1241},
+         "target":{"target_release_id":PREVIOUS,"target_release_sequence":1239,
+                   "release_approval_reference":APPROVAL,"bundle_sha256":SHA}}
+    data={"operation":{"request":doc,"request_sha256":_digest(doc)},
+          "inventory":{},"state_sha256":"a"*64,"cancellation":None}
+    prep._save(layout,data)
+    with transaction.TransactionLock(layout):
+        pass
+    root=prep._root(layout)
+    install_coordinator.claim(owner="update_clientflow",operation_id=doc["coordination_id"],root=root)
+    config=SimpleNamespace(client_id=doc["client_id"],credential_id=doc["credential_id"])
+    # The signed transaction and coordinator are real. Artifact and host
+    # filesystem evidence have their own tests; the packages here are minimal.
+    pair=[{"release_id":rid,"manifest_sha256":"a"*64,"source_tree_sha256":"b"*64,
+           "prepared_runtime_sha256":"c"*64} for rid in sorted([CURRENT,PREVIOUS])]
+    monkeypatch.setattr(executor,"_pair",lambda *args:deepcopy(pair))
+    status={"proof_sha256":"d"*64,"execution":{"state":"approved","approval_sha256":"e"*64,"delivery_enabled":True}}
+    class Central:
+        denied=False
+        result=None
+        lost=False
+        grants=0
+        def issue_access_token(self):
+            if self.denied:
+                raise UpdaterHTTPError(401,"revoked")
+            return "fixture"
+        def _json_request(self,*,method,path,access_token,payload):
+            assert method=="POST" and access_token=="fixture"
+            if path==executor.PATH+"/grant":
+                self.grants+=1
+                assert payload["verified_pair"]==pair
+                return {**{k:payload[k] for k in ("operation_id","request_sha256","proof_sha256","approval_sha256")},
+                        "mode":"managed_rollback_execution_grant","rollback_authorized":True,
+                        "evidence_sha256":_digest({"pair":pair,"stable_dispatcher_verified":True}),
+                        "envelope_sha256":hashlib.sha256(envelope.encode("ascii")).hexdigest(),
+                        "signed_envelope":envelope,"reason":REASON}
+            assert path==executor.PATH+"/reconcile"
+            assert payload["receipt"]["outcome"]=="succeeded" and payload["active_release_id"]==PREVIOUS
+            assert self.result is None or self.result==payload
+            self.result=deepcopy(payload)
+            if interrupt=="lost_result_response" and not self.lost:
+                self.lost=True
+                raise InterruptedError("lost result response")
+            return {"state":"result_recorded","result_sha256":_digest(payload),"closure_authorized":False}
+    central=Central()
+    def checkpoint(stage):
+        if stage==interrupt:
+            raise InterruptedError(stage)
+    if interrupt is not None:
+        with pytest.raises(InterruptedError):
+            executor.run_once(central,config,layout=layout,data=data,status=status,checkpoint=checkpoint)
+        assert executor.has_pending(layout)
+        assert install_coordinator.snapshot(root=root)==prep._binding(data["operation"])
+        if interrupt in {"grant_durable","before_activation"}:
+            central.denied=True
+            with pytest.raises(UpdaterHTTPError):
+                executor.run_once(central,config,layout=layout,data=data,status=status)
+            assert transaction.load_state(layout)["active_release_id"]==CURRENT
+            assert not calls
+            central.denied=False
+    result=executor.run_once(central,config,layout=layout,data=data,status=status)
+    assert result["status"]=="rollback_result_recorded" and result["closure_authorized"] is False
+    assert executor.run_once(central,config,layout=layout,data=data)==result
+    assert calls.count("switch:"+PREVIOUS)==1 and calls.count("health:"+PREVIOUS)==1
+    assert transaction.load_state(layout)["highest_release_sequence"]==1241
+    assert central.result is not None
+    assert prep.has_pending(layout) and executor.has_pending(layout)
+    assert install_coordinator.snapshot(root=root)==prep._binding(data["operation"])

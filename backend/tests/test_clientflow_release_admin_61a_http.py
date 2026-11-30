@@ -1847,7 +1847,6 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     # this uncommitted integration transaction.
     from service1 import clientflow_managed_rollback_delivery as rbdelivery
     from types import SimpleNamespace
-    from datetime import timezone
     import uuid as rollback_uuid
     before=prepared_row.payload["request"]
     pairs=[{"release_id":r["target_release_id"],"manifest_sha256":r["manifest_sha256"],
