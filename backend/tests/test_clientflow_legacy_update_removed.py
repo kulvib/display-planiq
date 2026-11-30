@@ -66,6 +66,20 @@ def test_b1_clientflow_and_ubuntu_updates_are_mutually_exclusive() -> None:
     assert '_require_deployable_client(session, client)' in deployments
     assert 'getattr(client, "pending_os_update", False)' not in deployments
 
+    # The current managed order path must enforce the same System exclusion
+    # and serialize/recheck client readiness; historical assertions above do
+    # not suffice after retiring the old direct order endpoint.
+    managed = read("backend/service1/clientflow_managed_rollout.py")
+    standard = read("backend/service1/routers/clientflow_standard_deployments.py")
+    guard = managed.split("def require_client(", 1)[1].split("def authorization_payload(", 1)[0]
+    authorize = managed.split("def authorize_creation(", 1)[1].split("def require_order_evidence(", 1)[0]
+    assert "active_system_command(session, client_id) is None" in guard
+    assert "active_deployment(session, client_id=client_id, for_update=lock) is None" in guard
+    assert 'presence.is_online and presence.agent_version == policy.source["target_version"]' in guard
+    assert authorize.index("lock_system_client(session, client_id)") < authorize.index("client = require_client(session, client_id, policy)")
+    assert "require_control(session, policy, lock=True)" in authorize
+    assert "managed_authority=managed.MANAGED_AUTHORITY" in standard
+
 
 def test_b1_frontend_uses_only_first_class_clientflow_deployments() -> None:
     api = read("frontend/src/api/api.js")
@@ -73,7 +87,12 @@ def test_b1_frontend_uses_only_first_class_clientflow_deployments() -> None:
     actions = read("frontend/src/pages/clientdetailspage/ClientDetailsActionsSection.jsx")
     page = read("frontend/src/pages/clientdetailspage/ClientDetailsPage.jsx")
 
-    assert "requestClientflowDeployment" in api
+    assert "requestClientflowDeployment" not in api
+    assert "requestClientflowDeployment" not in info
+    assert "executeClientFlowUpdate" not in info
+    assert 'const path = "/api/clientflow/standard-deployments/managed"' in info
+    assert "validateOrderAvailability(data, policy)" in info
+    assert "apiClient.post(standardIntent.path, body" in info
     assert "getClientflowDeployments" in api
     assert "getActiveClientflowDeployment" in api
     assert "cancelClientflowDeployment" in api
