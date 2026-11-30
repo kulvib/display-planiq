@@ -180,6 +180,12 @@ def test_legacy_rollback_issuance_is_not_mounted_but_receipts_remain():
     old = "/api/clients/{client_id}/clientflow-rollback-permits"
     assert ("POST", old) not in live
     assert old not in paths
+    # The new signing core is deliberately not exposed until stable execution
+    # and result reconciliation are verified.
+    assert not any(path.startswith("/api/clientflow-update/managed-rollback/")
+                   and path.endswith(("/grant", "/execute", "/permit", "/delivery")) for _, path in live)
+    assert not any(path.startswith("/api/clientflow/release-administration/rollback/")
+                   and path.endswith(("/authorize", "/sign", "/execute")) for _, path in live)
     for path in ("/api/clientflow-rollback-permits/{permit_id}/revoke",
                  "/api/clientflow-update/rollback-permits/{permit_id}/events"):
         assert ("POST", path) in live and "post" in paths[path]

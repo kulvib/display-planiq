@@ -278,6 +278,10 @@ def _fake_future_release(layout, *, release_id="clientflow-1.3.41-seq-1242"):
     pyz.write_bytes(b"#!/usr/bin/python3\nimmutable updater\n")
     pyz.chmod(0o555)
     (target / "release-manifest.json").write_text('{"release_id": "' + release_id + '"}')
+    dispatcher=target/"client-runtime/libexec/managed-rollback-controller.py"
+    dispatcher.parent.mkdir(parents=True)
+    dispatcher.write_bytes((ROOT/"client/libexec/managed-rollback-controller.py").read_bytes())
+    dispatcher.chmod(0o444)
     layout.active.parent.mkdir(parents=True, exist_ok=True)
     layout.active.unlink(missing_ok=True)
     layout.active.symlink_to("releases/" + release_id)
@@ -297,6 +301,11 @@ def test_new_release_host_promotion_is_stable_and_cannot_downgrade(tmp_path, mon
     assert (layout.unit_root / transaction._STABLE_ROLLBACK_UNITS[1]).is_file()
     assert (layout.stable_updater_root / "rollback-promotion.json").is_file()
     assert result["updater_sha256"] == hashlib.sha256(installed.read_bytes()).hexdigest()
+    dispatcher=layout.stable_updater_root/"managed-rollback-controller.py"
+    dropin=layout.unit_root/"clientflow-update-controller.service.d/70-planiq-managed-rollback.conf"
+    assert dispatcher.read_bytes()==(ROOT/"client/libexec/managed-rollback-controller.py").read_bytes()
+    assert stat.S_IMODE(dispatcher.stat().st_mode)==0o555
+    assert "ExecStart=/usr/bin/python3 -I /usr/lib/clientflow/updater/managed-rollback-controller.py" in dropin.read_text()
 
     # The current active release can roll back, but its stable outbox exporter
     # and verified updater remain installed independently of managed units.
@@ -306,7 +315,7 @@ def test_new_release_host_promotion_is_stable_and_cannot_downgrade(tmp_path, mon
     assert not client_unit.exists()
     assert (layout.unit_root / transaction._STABLE_ROLLBACK_UNITS[0]).exists()
     assert installed.read_bytes().endswith(b"immutable updater\n")
-
+    assert dispatcher.is_file() and dropin.is_file()
     newer = {"schema_version": 1, "release_sequence": 1243}
     (layout.stable_updater_root / "rollback-promotion.json").write_text(json.dumps(newer))
     outcome = transaction.promote_durable_rollback_host(layout=layout)

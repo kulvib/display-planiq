@@ -1412,6 +1412,25 @@ def promote_durable_rollback_host(*, layout: Layout = Layout()) -> dict[str, Any
     except Exception as exc:
         import sys
         print(f"clientflow-maintenance-screen: independent host promotion unavailable ({type(exc).__name__})", file=sys.stderr)
+    # A stable dispatcher preserves the original controller after a managed
+    # rollback swaps active to an older release. It uses the SAME controller
+    # service/timer and credentials, not an extra root daemon.
+    dispatcher = source_root / "client-runtime/libexec/managed-rollback-controller.py"
+    if dispatcher.exists() or dispatcher.is_symlink():
+        meta = dispatcher.lstat()
+        if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid() or meta.st_mode & 0o022:
+            raise TransactionError("Stable rollback dispatcher is not trusted")
+        stable_dispatcher = layout.stable_updater_root / "managed-rollback-controller.py"
+        _atomic_copy(dispatcher, stable_dispatcher, mode=0o555)
+        if sha256_file(dispatcher) != sha256_file(stable_dispatcher):
+            raise TransactionError("Stable rollback dispatcher copy differs")
+        dropin = layout.unit_root / "clientflow-update-controller.service.d"
+        ensure_real_directory(dropin, mode=0o755)
+        atomic_write_bytes(dropin / "70-planiq-managed-rollback.conf",
+            b"[Service]\nExecStart=\nExecStart=/usr/bin/python3 -I /usr/lib/clientflow/updater/managed-rollback-controller.py\n",
+            mode=0o644)
+        if layout.root == Path("/"):
+            _run(["/usr/bin/systemctl", "daemon-reload"])
     # Marker only after the complete handoff; partial failures retry next boot
     # or during activation recovery. Never downgrade to a previous version.
     atomic_write_json(marker, {"schema_version": 1, "release_sequence": seq,
