@@ -159,7 +159,8 @@ def controller_command(root=Path("/"), *, owner=None):
     # The privileged import path is confined to the sealed original release.
     for package in ("clientflow_release","clientflow_release_format"):
         base = lib/package
-        for parent, directories, files in os.walk(base,followlinks=False):
+        trusted(base,owner=owner,directory=True,sealed=True)
+        for parent, directories, files in os.walk(base,followlinks=False,onerror=lambda exc: (_ for _ in ()).throw(exc)):
             trusted(Path(parent),owner=owner,directory=True,sealed=True)
             for name in directories:
                 trusted(Path(parent)/name,owner=owner,directory=True,sealed=True)

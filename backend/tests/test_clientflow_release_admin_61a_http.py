@@ -31,7 +31,7 @@ from service1.auth import get_current_superadmin_user
 from service1.models import User, Client, Organization, AuditLog, EnrollmentToken
 from service1.enrollment_models import ClientEnrollmentReceipt, ClientSystemEncryptionKey
 from service1.clientflow_update_models import ClientFlowUpdateProvisioningToken
-from service1.clientflow_rollback_models import ClientFlowRollbackPermit
+from service1.clientflow_rollback_models import ClientFlowRollbackPermit, ClientFlowRollbackEvent
 from service1.routers import clientflow_release_administration as route
 from service1.routers import clientflow_standard_deployments as standard_route
 from service1.clientflow_standard_release import BASELINE_ID, BASELINE_VERSION
@@ -181,7 +181,7 @@ def environment(monkeypatch, request):
         ClientFlowDeployment.__table__, ClientFlowUpdateCredential.__table__, ClientFlowDeploymentEvent.__table__,
         ClientDomainCredential.__table__, ClientDomainStatus.__table__, ClientCommand.__table__,
         EnrollmentToken.__table__, ClientEnrollmentReceipt.__table__, ClientSystemEncryptionKey.__table__,
-        ClientFlowUpdateProvisioningToken.__table__, ClientFlowRollbackPermit.__table__,
+        ClientFlowUpdateProvisioningToken.__table__, ClientFlowRollbackPermit.__table__, ClientFlowRollbackEvent.__table__,
         ClientFlowUpdateReplay.__table__, RemoteDesktopClient.__table__, RemoteDesktopCredential.__table__,
     ]
     if postgres:
@@ -1837,6 +1837,8 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     assert parsed["to_release_id"]==policy.source["target_release_id"]
     assert rbexec.fence_and_sign(session,**signed_args)==issued
     assert session.get(ClientFlowRollbackPermit,operation_id).signed_envelope==envelope
+    events=session.exec(select(ClientFlowRollbackEvent).where(ClientFlowRollbackEvent.permit_id==operation_id)).all()
+    assert len(events)==1 and events[0].details["approval_sha256"]==approval["approval_sha256"]
     with pytest.raises(rbprep.PreparationDenied,match="signed permit"):
         rbprep.cancel(session,client_id=3,operation_id=operation_id,actor_user_id=actor_id,
                       request_sha256=operation["request_sha256"])
