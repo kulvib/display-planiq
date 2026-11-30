@@ -188,3 +188,43 @@ def finalize(session, deployment, credential_id, proof_sha256):
                                               "coordinator_released": True})
     session.flush()
     return require_completed(session, deployment)
+
+
+
+def pending_repair_inventory(session):
+    """Use the same recovery gate as deployment admission, not terminal history.
+
+    Completed repairs are never offered again. Unverifiable or non-current
+    failures remain visible as a warning, not as selectable repair authority.
+    Query only approved clients with historical recovery failures; bounded by
+    the existing fleet limit, not the last twenty deployments.
+    """
+    from sqlmodel import select
+    from .models import Client
+    from .clientflow_update_models import ClientFlowDeployment
+    from .clientflow_deployments import unacknowledged_recovery_failure
+
+    candidates = session.exec(select(Client.id, Client.name)
+        .join(ClientFlowDeployment, ClientFlowDeployment.client_id == Client.id)
+        .where(Client.status == "approved", Client.deleted_at.is_(None),
+               ClientFlowDeployment.state == "recovery_failed")
+        .distinct().order_by(Client.id).limit(1001)).all()
+    rows = []
+    for client_id, name in candidates[:1000]:
+        failure = unacknowledged_recovery_failure(session, client_id=client_id)
+        if failure is None:
+            continue
+        stage = "review_required"
+        if managed.is_managed(failure):
+            latest = managed.latest_order(session, client_id)
+            if latest is not None and latest.id == failure.id:
+                try:
+                    proof = inspect(session, failure)
+                    if proof["stage"] != "finalized":
+                        stage = proof["stage"]
+                except (ValueError, RuntimeError, OSError):
+                    pass
+        rows.append({"id": failure.id, "client_id": client_id, "client_name": name,
+                     "target_version": failure.target_version, "state": "recovery_failed",
+                     "repair_stage": stage})
+    return {"pending_recoveries": rows, "pending_recoveries_complete": len(candidates) <= 1000}

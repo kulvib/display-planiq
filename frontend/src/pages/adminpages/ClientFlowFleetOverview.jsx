@@ -31,25 +31,12 @@ export default function ClientFlowFleetOverview({clients, release, stableVersion
   const safePage = Math.min(page, Math.max(0, Math.ceil(filtered.length / 25) - 1));
   return <Paper elevation={0} sx={panel}>
     <Stack spacing={2}>
-      <Box sx={{display:"grid",gridTemplateColumns:{xs:"1fr",sm:managedPolicy && managedPolicy.target_version !== stableVersion ? "repeat(2,minmax(0,1fr))" : "1fr"},gap:1.5}}>
-        <Box sx={{p:2,border:1,borderColor:"divider",borderRadius:2,minWidth:0}}>
-          <Typography variant="caption" color="text.secondary">Godkendt standardrelease</Typography>
-          <Typography variant="h4" fontWeight={850}>ClientFlow {stableVersion}</Typography>
-          <Typography variant="caption" color="text.secondary">Release {release?.release_id?.match(/-seq-(\d+)$/)?.[1] || "–"} · ikke nødvendigvis installeret</Typography>
-        </Box>
-        {managedPolicy && managedPolicy.target_version !== stableVersion && <Box sx={{p:2,border:1,borderColor:"divider",borderRadius:2,minWidth:0}}>
-          <Typography variant="caption" color="text.secondary">Mål for administreret opdatering</Typography>
-          <Typography variant="h4" fontWeight={850}>ClientFlow {managedPolicy.target_version}</Typography>
-          <Typography variant="caption" color="text.secondary">{managedPolicy.review_available === true ? "Bestilling kan gennemgås" : "Bestilling er lukket"}</Typography>
-        </Box>}
-      </Box>
-      <Box sx={{display:"grid",gridTemplateColumns:{xs:"repeat(2,minmax(0,1fr))",md:"repeat(5,minmax(0,1fr))"},gap:1}}>
-        {[["Klienter",counts.total],["På standard",counts.standard],["Ældre",counts.older],["Nyere",counts.newer],["Ukendt",counts.unknown]].map(([label,count]) =>
-          <Box key={label} sx={{p:1.5,border:1,borderColor:"divider",borderRadius:2,minWidth:0}}>
-            <Typography variant="caption" color="text.secondary">{label}</Typography>
-            <Typography variant="h5" fontWeight={800}>{count}</Typography>
-          </Box>)}
-      </Box>
+      <Stack direction="row" gap={1} alignItems="baseline" flexWrap="wrap">
+        <Typography variant="h6" fontWeight={850}>Klienter ({counts.total})</Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ml:"auto"}}>Standard: {stableVersion}</Typography>
+        {managedPolicy && managedPolicy.target_version !== stableVersion && managedPolicy.review_available === true &&
+          <Typography variant="body2" color="text.secondary">Opdatering: {managedPolicy.target_version}</Typography>}
+      </Stack>
       <Stack direction={{xs:"column",sm:"row"}} gap={1.5}>
         <TextField fullWidth size="small" label="Søg klient, organisation eller version" value={query} onChange={(event)=>{setQuery(event.target.value);setPage(0);}} />
         <TextField select size="small" label="Version" value={filter} onChange={(event)=>{setFilter(event.target.value);setPage(0);}} sx={{minWidth:170}}>
@@ -68,7 +55,7 @@ export default function ClientFlowFleetOverview({clients, release, stableVersion
                 ? { ...deploymentPresentation(deployment.state), label: "Afventer udrulningskø" }
                 : deploymentPresentation(deployment.state) : null;
               return <TableRow key={row.id}>
-                <TableCell><Typography fontWeight={750}>{row.name}</Typography><Typography variant="caption" color="text.secondary">{[row.organization_name,row.locality,`#${row.id}`].filter(Boolean).join(" · ")}</Typography></TableCell>
+                <TableCell><Typography fontWeight={750}>{row.name}</Typography><Typography variant="caption" color="text.secondary">{[row.organization_name,row.locality].filter(Boolean).join(" · ")}</Typography></TableCell>
                 <TableCell>{row.reported_version || "Ukendt"}<Typography component="span" variant="caption" color="text.secondary" sx={{display:"block"}}>{dateLabel(row.version_reported_at)}</Typography></TableCell>
                 <TableCell><Chip size="small" variant="outlined" color={versionState.color} label={versionState.label} /></TableCell>
                 <TableCell>{update ? <Chip size="small" variant="outlined" color={update.color} label={update.label} /> : activeComplete ? "Ingen aktiv" : "Ukendt"}</TableCell>
@@ -78,11 +65,11 @@ export default function ClientFlowFleetOverview({clients, release, stableVersion
           </TableBody>
         </Table>
       </TableContainer>
-      <Stack direction="row" alignItems="center" justifyContent="space-between" flexWrap="wrap" gap={1}>
+      {filtered.length > 25 && <Stack direction="row" alignItems="center" justifyContent="space-between" flexWrap="wrap" gap={1}>
         <Typography variant="caption" color="text.secondary">{filtered.length ? safePage*25+1 : 0}–{Math.min(filtered.length,(safePage+1)*25)} af {filtered.length}</Typography>
         <Box><Button size="small" disabled={safePage===0} onClick={()=>setPage(safePage-1)}>Forrige</Button><Button size="small" disabled={(safePage+1)*25>=filtered.length} onClick={()=>setPage(safePage+1)}>Næste</Button></Box>
-      </Stack>
-      <Typography variant="caption" color="text.secondary">Senest rapporterede versioner · ikke aktuel online- eller installationsstatus.</Typography>
+      </Stack>}
+      <Typography variant="caption" color="text.secondary">Senest rapporterede versioner</Typography>
     </Stack>
   </Paper>;
 }

@@ -1363,6 +1363,10 @@ def test_forward_qualification_order_arm_rollback_and_acceptance(environment, mo
                 "failure_message":"physical fixture"})
         session.commit()
         ident = row.id
+        inventory = repair.pending_repair_inventory(session)
+        assert inventory == {"pending_recoveries": [{"id":ident,"client_id":3,"client_name":"Viborg1",
+            "target_version":row.target_version,"state":"recovery_failed","repair_stage":"awaiting_client"}],
+            "pending_recoveries_complete":True}
         assert admission.release_eligibility(session,client_id=3) == "installation_in_progress_or_failed"
         http.app.include_router(update_route.router,prefix="/api")
         token, _ = issue_update_access_token(credential=session.get(ClientFlowUpdateCredential,credential),
@@ -1397,6 +1401,8 @@ def test_forward_qualification_order_arm_rollback_and_acceptance(environment, mo
         report = http.post(endpoint,headers=signed,json=body_report)
         assert report.status_code == 200, report.text
         assert report.json()["stage"] == "awaiting_admin"
+        session.expire_all()
+        assert repair.pending_repair_inventory(session)["pending_recoveries"][0]["repair_stage"] == "awaiting_admin"
         assert http.post(endpoint,headers=signed,json=body_report).status_code == 401
         assert http.post(endpoint,headers=headers("POST",endpoint),json=body_report).status_code == 200
         assert http.post(admin_path+"/acknowledge",json={**ack_body,"confirmed":False}).status_code == 409
@@ -1404,6 +1410,8 @@ def test_forward_qualification_order_arm_rollback_and_acceptance(environment, mo
         ack = http.post(admin_path+"/acknowledge",json=ack_body)
         assert ack.status_code == 200, ack.text
         assert ack.json()["stage"] == "awaiting_local_finalize"
+        session.expire_all()
+        assert repair.pending_repair_inventory(session)["pending_recoveries"][0]["repair_stage"] == "awaiting_local_finalize"
         assert unacknowledged_recovery_failure(session,client_id=3).id == ident
         assert admission.release_eligibility(session,client_id=3) == "installation_in_progress_or_failed"
         final_path=endpoint+"-finalize"
@@ -1414,6 +1422,7 @@ def test_forward_qualification_order_arm_rollback_and_acceptance(environment, mo
         session.expire_all()
         assert session.get(ClientFlowDeployment,ident).state == "recovery_failed"
         assert unacknowledged_recovery_failure(session,client_id=3) is None
+        assert repair.pending_repair_inventory(session) == {"pending_recoveries": [], "pending_recoveries_complete":True}
         managed.require_installed_evidence(session,session.get(Client,3),primary.target)
         assert admission.release_eligibility(session,client_id=3) == "eligible"
         assert all(len(managed._events(session,ident,kind)) == 1 for kind in (repair.REPORT,repair.ACK,repair.FINAL))

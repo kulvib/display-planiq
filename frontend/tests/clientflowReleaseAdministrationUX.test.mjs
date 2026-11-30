@@ -204,3 +204,16 @@ test("fleet shows managed target separately from approved stable and respects de
   assert.match(fleet, /deployment\.queue_status === "queued" && deployment\.state === "authorized"/);
   assert.match(fleet, /Afventer udrulningskø/);
 });
+
+
+test("daily administration separates open recovery work from immutable history and hides empty active panel", () => {
+  const ui = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
+  const repair = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowLocalRepairPanel.jsx", import.meta.url), "utf8");
+  assert.match(ui, /rows=\{status.pending_recoveries\}/);
+  assert.doesNotMatch(ui, /ClientFlowLocalRepairPanel rows=\{recentRows\}/);
+  assert.match(ui, /pending_recoveries_complete !== true/);
+  assert.match(ui, /!activeComplete \|\| activeRows.length > 0/);
+  assert.match(repair, /row.repair_stage === "awaiting_admin"/);
+  assert.match(repair, /if \(!pending.length\) return null/);
+  assert.match(ui, /Central rollback er endnu ikke tilgængelig/);
+});

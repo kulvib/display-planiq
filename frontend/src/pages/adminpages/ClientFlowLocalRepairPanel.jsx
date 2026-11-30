@@ -23,7 +23,9 @@ function verify(data, id) {
 }
 
 export default function ClientFlowLocalRepairPanel({ rows, onChanged }) {
-  const failed = rows.filter(row => row.state === "recovery_failed" && ID.test(row.id));
+  const pending = Array.isArray(rows) ? rows : [];
+  const failed = pending.filter(row => row.state === "recovery_failed" && ID.test(row.id) && ["awaiting_client","awaiting_admin","awaiting_local_finalize"].includes(row.repair_stage));
+  const unresolved = pending.length - failed.length;
   const [id, setId] = React.useState("");
   const [preview, setPreview] = React.useState(null);
   const [password, setPassword] = React.useState("");
@@ -35,7 +37,7 @@ export default function ClientFlowLocalRepairPanel({ rows, onChanged }) {
   React.useEffect(() => () => request.current?.abort(), []);
   const clear = () => {setPreview(null);setPassword("");setReason("");setConfirmed(false);setError("");};
   const review = async () => {
-    if (!ID.test(id) || request.current) return;
+    if (!ID.test(id) || !failed.some(row => row.id === id) || request.current) return;
     const controller = new AbortController();
     request.current = controller;clear();setBusy(true);
     try {
@@ -47,7 +49,7 @@ export default function ClientFlowLocalRepairPanel({ rows, onChanged }) {
   };
   const submit = async event => {
     event.preventDefault();
-    if (busy || request.current || preview?.deployment_id !== id || preview.stage !== "awaiting_admin"
+    if (busy || request.current || !failed.some(row => row.id === id && row.repair_stage === "awaiting_admin") || preview?.deployment_id !== id || preview.stage !== "awaiting_admin"
         || !confirmed || reason.trim().length < 12 || !password) return;
     const controller = new AbortController();
     request.current = controller;setBusy(true);setError("");
@@ -63,21 +65,21 @@ export default function ClientFlowLocalRepairPanel({ rows, onChanged }) {
       if(!controller.signal.aborted) {setPreview(null);setConfirmed(false);setError((err?.message || "Resultat ukendt.")+" Hent status før nyt forsøg.");}
     } finally {body.password="";if(request.current===controller)request.current=null;if(!controller.signal.aborted)setBusy(false);}
   };
-  if (!failed.length) return null;
+  if (!pending.length) return null;
   return <Stack spacing={1.5} sx={{p:2,border:1,borderColor:"divider",borderRadius:2}}>
     <Typography variant="h6" fontWeight={850}>Lokal recoveryreparation</Typography>
-    <Typography color="text.secondary">Normal drift og native RDP kræver verificeret lokal reparation. Den oprindelige automatiske recoveryfejl bevares.</Typography>
-    <Stack direction={{xs:"column",sm:"row"}} gap={1}>
+    {unresolved > 0 && <Alert severity="warning">{unresolved} recoveryopgave(r) kræver særskilt kontrol i Control Room. Ingen reparationsautorisation er verificeret.</Alert>}
+    {failed.length > 0 && <Stack direction={{xs:"column",sm:"row"}} gap={1}>
       <TextField select size="small" fullWidth label="Fejlet deployment" value={failed.some(row=>row.id===id)?id:""} disabled={busy}
         onChange={event=>{setId(event.target.value);clear();}}>
         <MenuItem value="">Vælg deployment</MenuItem>
-        {failed.map(row=><MenuItem key={row.id} value={row.id}>{row.client_name || "Klient #"+row.client_id} · {row.target_version} · {row.id.slice(0,8)}</MenuItem>)}
+        {failed.map(row=><MenuItem key={row.id} value={row.id}>{row.client_name || "Klient #"+row.client_id} · Fejlet opdatering til {row.target_version}</MenuItem>)}
       </TextField>
-      <Button variant="outlined" disabled={busy||!ID.test(id)} onClick={review}>Gennemgå</Button>
-    </Stack>
+      <Button variant="outlined" disabled={busy||!failed.some(row=>row.id===id)} onClick={review}>Gennemgå</Button>
+    </Stack>}
     {error && <Alert severity="error">{error}</Alert>}
-    {preview && <Alert severity={preview.stage === "finalized"?"success":"info"}>{LABELS[preview.stage]} · gendannet {preview.source.target_version}</Alert>}
-    {preview?.stage==="awaiting_admin" && <Stack component="form" spacing={1.5} onSubmit={submit}>
+    {preview && failed.some(row=>row.id===id) && <Alert severity={preview.stage === "finalized"?"success":"info"}>{LABELS[preview.stage]} · gendannet {preview.source.target_version}</Alert>}
+    {preview?.stage==="awaiting_admin" && failed.some(row=>row.id===id && row.repair_stage==="awaiting_admin") && <Stack component="form" spacing={1.5} onSubmit={submit}>
       <FormControlLabel control={<Checkbox checked={confirmed} disabled={busy} onChange={event=>setConfirmed(event.target.checked)}/>}
         label="Jeg har verificeret den lokale reparation, systemtilstand og fysiske funktioner."/>
       <TextField label="Begrundelse" value={reason} onChange={event=>setReason(event.target.value)} inputProps={{maxLength:500}} disabled={busy}/>
