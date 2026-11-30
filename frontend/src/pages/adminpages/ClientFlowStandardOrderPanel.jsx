@@ -130,7 +130,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
       <Button variant="contained" disabled={!allowed || busy || !visible.length} onClick={review}>Gennemgå installation af ClientFlow {targetVersion}</Button>
       </>}
       {error && <Alert severity="error">{error}</Alert>}
-      {message && <Alert severity="success">{message}</Alert>
+      {message && <Alert severity="success">{message}</Alert>}
     </Stack>
     <Dialog open={Boolean(intent)} onClose={close} fullWidth maxWidth="sm">
       <Box component="form" onSubmit={confirm}>
