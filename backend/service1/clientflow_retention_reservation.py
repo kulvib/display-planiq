@@ -67,11 +67,21 @@ def pending_reservation(session, *, client_id=None):
     has_fence = exists(select(marker.id).where(
         marker.id == reservation.payload["reservation"]["fence_event_id"].as_string(),
     )).correlate(reservation)
+    valid_fence = exists(select(marker.id).where(
+        marker.id == reservation.payload["reservation"]["fence_event_id"].as_string(),
+        marker.deployment_id == reservation.deployment_id,
+        marker.credential_id == reservation.credential_id,
+        marker.event_type == FENCED,
+        marker.payload["operation_id"].as_string() == reservation.id,
+        marker.payload["reservation_sha256"].as_string() == reservation.payload["reservation_sha256"].as_string(),
+        marker.received_at >= reservation.received_at,
+        marker.received_at <= closure.received_at,
+    )).correlate(reservation, closure)
     done = exists(select(closure.id).where(
         closure.deployment_id == reservation.deployment_id,
         closure.id == reservation.payload["reservation"]["closure_event_id"].as_string(),
         or_(
-            and_(closure.event_type == CLOSED, has_fence,
+            and_(closure.event_type == CLOSED, valid_fence,
                  closure.payload["after_sha256"].as_string() ==
                  reservation.payload["reservation"]["after_sha256"].as_string()),
             and_(closure.event_type == ABANDONED, ~has_fence,
@@ -195,6 +205,12 @@ def reserve(session, *, client_id, credential_id, operation_id, inventory,
     require_no_pending(session)
     # Match the local engine's single durable intent and receipt.
     candidates = [select_retirement_candidate(review)]
+    from . import clientflow_managed_rollout as managed
+    from .clientflow_retention_archive_reference import preflight_reference
+    reference = preflight_reference(managed.load_registry(), inventory,
+        [before["active_release_id"], before["previous_release_id"], *candidates])
+    require(reference["registry_sha256"] == review["registry_sha256"],
+            "Retention reference registry changed")
     after = deepcopy(before)
     after["records"] = [row for row in after["records"] if row["target_release_id"] not in candidates]
     document = {
@@ -204,6 +220,8 @@ def reserve(session, *, client_id, credential_id, operation_id, inventory,
         "deployment_id": review["deployment_id"],
         "physical_acceptance_id": review["physical_acceptance_id"],
         "control_revision": review["control_revision"], "registry_sha256": review["registry_sha256"],
+        "archive_reference_sha256": reference["reference_sha256"],
+        "runtime_reference_sha256": reference["runtime_reference"]["reference_sha256"],
         "before": before, "expected_after": after,
         "before_sha256": _digest(before), "after_sha256": _digest(after),
         "closure_event_id": closure_id(operation_id), "fence_event_id": fence_id(operation_id),
@@ -275,29 +293,62 @@ def _integrity_binding(doc, *, registry, archive_report, local_report):
             "approval_run_id", "manifest_sha256", "source_tree_sha256")}
     require(len({row["asset_id"] for row in archive.values()}) == len(required),
             "Duplicate archive asset identity")
+    from .clientflow_retention_archive_reference import (
+        load_reference, load_runtime_reference, REFERENCE_SHA256, RUNTIME_REFERENCE_SHA256,
+        RUNTIME_COMPARISON_SCHEMA,
+    )
+    pinned_archive = {item["snapshot"]["target_release_id"]: item
+                      for item in load_reference(registry)["verified"]}
+    pinned_runtime = {item["release_id"]: item for item in load_runtime_reference(registry)["verified"]}
+    require(doc.get("archive_reference_sha256") == REFERENCE_SHA256
+            and doc.get("runtime_reference_sha256") == RUNTIME_REFERENCE_SHA256
+            and all(archive[rid] == {key: pinned_archive[rid][key] for key in archive[rid]}
+                    for rid in required), "Fresh archive differs from reviewed reference")
     require(isinstance(local_report, dict)
-            and type(local_report.get("schema_version")) is int and local_report["schema_version"] == 1
-            and local_report.get("operation_id") == doc["operation_id"]
-            and local_report.get("source_payload_matches_archive") is True
-            and local_report.get("generated_runtime_bytes_verified") is True
-            and local_report.get("runtime_matches_original_preparation_seal") is True
-            and local_report.get("deletion_authorized") is False,
+            and set(local_report) == {"schema_version", "operation_id", "reservation_sha256",
+                "inventory_sha256", "archive_reference_sha256", "runtime_reference_sha256",
+                "comparison_schema", "verified", "source_payload_matches_archive",
+                "relocated_runtime_matches_independent_reference", "historical_pre_relocation_hashes_verified",
+                "deletion_authorized"}
+            and type(local_report["schema_version"]) is int and local_report["schema_version"] == 2
+            and local_report["operation_id"] == doc["operation_id"]
+            and local_report["reservation_sha256"] == _digest(doc)
+            and local_report["inventory_sha256"] == doc["before_sha256"]
+            and local_report["archive_reference_sha256"] == REFERENCE_SHA256
+            and local_report["runtime_reference_sha256"] == RUNTIME_REFERENCE_SHA256
+            and local_report["comparison_schema"] == RUNTIME_COMPARISON_SCHEMA
+            and local_report["source_payload_matches_archive"] is True
+            and local_report["relocated_runtime_matches_independent_reference"] is True
+            and local_report["historical_pre_relocation_hashes_verified"] is False
+            and local_report["deletion_authorized"] is False,
             "Local retention integrity evidence incomplete")
-    rows = local_report.get("verified")
+    rows = local_report["verified"]
     require(isinstance(rows, list) and len(rows) == len(required), "Exact local proof required")
     local = {}
     for row in rows:
         require(isinstance(row, dict) and set(row) == {"release_id", "manifest_sha256",
-                "source_tree_sha256", "bundle_sha256", "prepared_runtime_sha256"},
-                "Malformed local integrity proof")
+                "source_tree_sha256", "bundle_sha256", "record_path", "relocated_runtime_sha256",
+                "normalized_script_rows", "observed_runtime_sha256", "observed_record_sha256",
+                "original_preparation_seal_verified", "historical_pre_relocation_hashes_verified",
+                "journal_record_sha256"}, "Malformed local integrity proof")
         rid = row["release_id"]
         require(isinstance(rid, str) and rid in required and rid not in local
+                and all(row[key] == pinned_runtime[rid][key] for key in (
+                    "manifest_sha256", "source_tree_sha256", "bundle_sha256", "record_path",
+                    "relocated_runtime_sha256", "normalized_script_rows"))
                 and row["manifest_sha256"] == archive[rid]["manifest_sha256"]
                 and row["source_tree_sha256"] == archive[rid]["source_tree_sha256"]
                 and row["bundle_sha256"] == required[rid]["bundle_sha256"]
-                and _sha(row["prepared_runtime_sha256"]), "Local integrity proof differs")
+                and type(row["normalized_script_rows"]) is int
+                and all(_sha(row[key]) for key in ("observed_runtime_sha256", "observed_record_sha256",
+                                                   "journal_record_sha256"))
+                and type(row["original_preparation_seal_verified"]) is bool
+                and row["historical_pre_relocation_hashes_verified"] is False,
+                "Local integrity proof differs")
         local[rid] = deepcopy(row)
-    return {"schema_version": 1, "archive": archive, "local": local,
+    return {"schema_version": 2, "archive": archive, "local": local,
+            "archive_reference_sha256": REFERENCE_SHA256,
+            "runtime_reference_sha256": RUNTIME_REFERENCE_SHA256,
             "registry_sha256": doc["registry_sha256"], "operation_id": doc["operation_id"]}
 
 
@@ -447,13 +498,19 @@ def _validate_local_receipt(doc, marker, receipt):
             and isinstance(plan["record"], dict), "Local retention receipt plan differs")
     expected = _required_records(doc)[rid]
     record = plan["record"]
+    proof = marker.payload["integrity"]["local"][rid]
+    require(marker.payload["integrity"]["schema_version"] == 2
+            and _digest(record) == proof["journal_record_sha256"]
+            and ((proof["original_preparation_seal_verified"] is True
+                  and record.get("prepared_runtime_sha256") == proof["observed_runtime_sha256"])
+                 or (proof["original_preparation_seal_verified"] is False
+                     and "prepared_runtime_sha256" not in record)),
+            "Local retention receipt record differs")
     require(record.get("version") == expected["target_version"]
             and record.get("release_sequence") == expected["target_release_sequence"]
             and all(record.get(key) == expected[key] for key in (
                 "bundle_sha256", "bundle_size", "release_approval_reference",
-                "release_candidate_sha256", "source_commit", "manifest_sha256"))
-            and record.get("prepared_runtime_sha256") ==
-                marker.payload["integrity"]["local"][rid]["prepared_runtime_sha256"],
+                "release_candidate_sha256", "source_commit", "manifest_sha256")),
             "Local retention receipt record differs")
     return _digest(receipt)
 

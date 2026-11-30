@@ -8,6 +8,7 @@ from clientflow_release import transaction as txn, install_coordinator
 from clientflow_release.local_retention import (
     retire_local_release, verify_local_source_evidence, verify_local_retention_evidence,
     run_retention_preflight, reconstruct_runtime_reference, compare_reconstructed_runtimes,
+    verify_reserved_retention_evidence,
 )
 
 
@@ -407,3 +408,64 @@ def test_runtime_reconstruction_reports_exact_differences():
     assert result["different_entries"] == ["lib/site/RECORD"]
     assert result["different_entry_count"] == 1
     assert not result["deletion_authorized"]
+
+@pytest.mark.parametrize("change", [None, "operation", "inventory", "runtime", "reference"])
+def test_reserved_retention_evidence_binds_exact_claim_and_legacy_record(tmp_path, monkeypatch, change):
+    from clientflow_release.local_retention import _digest, _inventory
+    from clientflow_release import runtime_record_evidence
+    layout, state, plan = fixture(tmp_path, monkeypatch)
+    archive_rows, runtime_rows = [], []
+    for rid, record in state["installed"].items():
+        root = layout.releases / rid
+        runtime = root / "runtime"
+        runtime.mkdir()
+        (runtime / "python").write_bytes(b"fixture runtime")
+        (runtime / "python").chmod(0o555)
+        runtime.chmod(0o555)
+        snapshot = {"target_release_id": rid, "target_version": record["version"],
+                    "target_release_sequence": record["release_sequence"],
+                    **{key: record[key] for key in ("bundle_sha256", "bundle_size",
+                        "release_approval_reference", "release_candidate_sha256", "source_commit")}}
+        source = txn._source_tree_digest(root)
+        archive_rows.append({"snapshot": snapshot, "downloaded_bytes_verified": True,
+                             "manifest_sha256": record["manifest_sha256"], "source_tree_sha256": source})
+        runtime_rows.append({"release_id": rid, "bundle_sha256": record["bundle_sha256"],
+            "manifest_sha256": record["manifest_sha256"], "source_tree_sha256": source,
+            "record_path": "fixture/RECORD", "normalized_script_rows": 31,
+            "relocated_runtime_sha256": "f"*64 if change == "runtime" else "d"*64,
+            "pre_relocation_hashes_verified": True})
+    import os
+    before = _inventory(state, layout, owner=os.geteuid())
+    archive = {"mode": "reviewed_archive_reference", "repository": "kulvib/display-planiq",
+        "registry_sha256": "a"*64, "reference_sha256": "b"*64,
+        "deletion_authorized": False, "verified": archive_rows,
+        "runtime_reference": {"comparison_schema": "clientflow-relocated-record-v1",
+            "archive_reference_sha256": "f"*64 if change == "reference" else "b"*64,
+            "registry_sha256": "a"*64, "reference_sha256": "c"*64,
+            "historical_client_runtime_verified": False, "deletion_authorized": False,
+            "verified": runtime_rows}}
+    doc = {"operation_id": str(uuid.uuid4()) if change == "operation" else plan["operation_id"],
+        "retire_release_ids": [OLDER], "deletion_authorized": False, "registry_sha256": "a"*64,
+        "archive_reference_sha256": "b"*64, "runtime_reference_sha256": "c"*64,
+        "before": before, "before_sha256": "f"*64 if change == "inventory" else _digest(before)}
+    reservation = {"reservation": doc, "reservation_sha256": _digest(doc),
+                   "state": "reserved", "deletion_authorized": False}
+    monkeypatch.setattr(runtime_record_evidence, "relocation_evidence", lambda root, manifest: {
+        "schema": "clientflow-relocated-record-v1", "record_path": "fixture/RECORD",
+        "normalized_script_rows": 31, "relocated_runtime_sha256": "d"*64,
+        "original_runtime_sha256": txn._prepared_runtime_digest(root),
+        "original_record_sha256": "e"*64, "pre_relocation_hashes_verified": False})
+    original = layout.state_file.read_bytes()
+    if change:
+        with pytest.raises(txn.TransactionError):
+            verify_reserved_retention_evidence(plan, archive, reservation, layout=layout)
+    else:
+        result = verify_reserved_retention_evidence(plan, archive, reservation, layout=layout)
+        assert result["schema_version"] == 2 and result["operation_id"] == plan["operation_id"]
+        assert result["reservation_sha256"] == reservation["reservation_sha256"]
+        assert not result["deletion_authorized"]
+        assert all(not row["original_preparation_seal_verified"] for row in result["verified"])
+        assert all(row["journal_record_sha256"] == _digest(state["installed"][row["release_id"]])
+                   for row in result["verified"])
+    assert layout.state_file.read_bytes() == original
+    assert set(p.name for p in layout.releases.iterdir()) == {ACTIVE, PREVIOUS, OLDER}

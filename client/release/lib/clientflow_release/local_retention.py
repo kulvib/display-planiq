@@ -595,6 +595,93 @@ def run_retention_preflight(transport, *, client_id, credential_id, layout=txn.L
                 "reservation_created": False, "deletion_authorized": False}
 
 
+def verify_reserved_retention_evidence(plan, archive, reservation, *, layout=txn.Layout()):
+    """Build the exact operation-bound v2 report under the durable claim.
+
+    The caller must authenticate the reservation and central reference.
+    Nothing here grants deletion, writes a seal, or changes the journal.
+    """
+    plan = validate_plan(plan)
+    require(isinstance(reservation, dict) and set(reservation) ==
+            {"reservation", "reservation_sha256", "state", "deletion_authorized"}
+            and reservation["state"] == "reserved" and reservation["deletion_authorized"] is False
+            and isinstance(reservation["reservation"], dict)
+            and reservation["reservation_sha256"] == _digest(reservation["reservation"]),
+            "Retention reservation binding differs")
+    doc = reservation["reservation"]
+    require(doc.get("operation_id") == plan["operation_id"]
+            and doc.get("retire_release_ids") == [plan["release_id"]]
+            and doc.get("deletion_authorized") is False
+            and isinstance(archive, dict)
+            and archive.get("mode") == "reviewed_archive_reference"
+            and archive.get("repository") == "kulvib/display-planiq"
+            and archive.get("registry_sha256") == doc.get("registry_sha256")
+            and archive.get("reference_sha256") == doc.get("archive_reference_sha256")
+            and archive.get("deletion_authorized") is False,
+            "Reserved archive reference differs")
+    runtime = archive.get("runtime_reference")
+    require(isinstance(runtime, dict) and runtime.get("comparison_schema") == "clientflow-relocated-record-v1"
+            and runtime.get("reference_sha256") == doc.get("runtime_reference_sha256")
+            and runtime.get("archive_reference_sha256") == archive["reference_sha256"]
+            and runtime.get("registry_sha256") == archive["registry_sha256"]
+            and runtime.get("historical_client_runtime_verified") is False
+            and runtime.get("deletion_authorized") is False,
+            "Reserved runtime reference differs")
+    required = {plan["active_release_id"], plan["previous_release_id"], plan["release_id"]}
+    rows = runtime.get("verified")
+    require(isinstance(rows, list) and len(rows) == len(required), "Exact reserved runtime reference required")
+    by_id = {}
+    for row in rows:
+        require(isinstance(row, dict) and isinstance(row.get("release_id"), str)
+                and row["release_id"] in required and row["release_id"] not in by_id
+                and row.get("pre_relocation_hashes_verified") is True,
+                "Malformed reserved runtime reference")
+        by_id[row["release_id"]] = row
+    with _exclusive_existing(layout) as owner:
+        state = _state(layout, plan, owner=owner)
+        inventory = _inventory(state, layout, owner=owner)
+        require(inventory == doc.get("before") and _digest(inventory) == doc.get("before_sha256"),
+                "Reserved local inventory differs")
+        proof = _verify_locked(plan, archive.get("verified"), layout=layout, owner=owner,
+                               state=state, require_runtime=False)
+        from .runtime_record_evidence import relocation_evidence
+        observations = []
+        for row in proof["verified"]:
+            rid = row["release_id"]
+            record = state["installed"][rid]
+            root = layout.releases / rid
+            expected = by_id[rid]
+            manifest = _manifest(root, record, rid, owner=owner)
+            observed = relocation_evidence(root, manifest)
+            require(all(row[key] == expected.get(key) for key in (
+                "bundle_sha256", "manifest_sha256", "source_tree_sha256"))
+                and all(observed[key] == expected.get(key) for key in (
+                    "record_path", "relocated_runtime_sha256", "normalized_script_rows"))
+                and observed["schema"] == runtime["comparison_schema"]
+                and observed["pre_relocation_hashes_verified"] is False,
+                "Reserved runtime differs from independent reference")
+            sealed = "prepared_runtime_sha256" in record
+            if sealed:
+                require(txn._verify_prepared_runtime_seal(root, record) == observed["original_runtime_sha256"],
+                        "Reserved original preparation seal differs")
+            observations.append({**row, **{key: observed[key] for key in (
+                "record_path", "relocated_runtime_sha256", "normalized_script_rows")},
+                "observed_runtime_sha256": observed["original_runtime_sha256"],
+                "observed_record_sha256": observed["original_record_sha256"],
+                "journal_record_sha256": _digest(record),
+                "original_preparation_seal_verified": sealed,
+                "historical_pre_relocation_hashes_verified": False})
+        return {"schema_version": 2, "operation_id": plan["operation_id"],
+                "reservation_sha256": reservation["reservation_sha256"],
+                "inventory_sha256": doc["before_sha256"],
+                "archive_reference_sha256": archive["reference_sha256"],
+                "runtime_reference_sha256": runtime["reference_sha256"],
+                "comparison_schema": runtime["comparison_schema"], "verified": observations,
+                "source_payload_matches_archive": True,
+                "relocated_runtime_matches_independent_reference": True,
+                "historical_pre_relocation_hashes_verified": False, "deletion_authorized": False}
+
+
 def retire_local_release(plan, *, layout=txn.Layout(), verify_authority, checkpoint=lambda _: None):
     """Retire exactly one reviewed record with a durable intent and receipt.
 

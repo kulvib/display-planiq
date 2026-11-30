@@ -1755,9 +1755,9 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     from service1.system_control import queue_system_command
     from fastapi import HTTPException
     operation_id = str(uuid4())
-    inventory = LocalRetentionReviewRequest.model_validate(report)
+    inventory = LocalRetentionReviewRequest.model_validate(preflight_report)
     args = dict(client_id=3, credential_id=credential, operation_id=operation_id,
-                inventory=inventory, expected_inventory_sha256=result["inventory_sha256"])
+                inventory=inventory, expected_inventory_sha256=data["review"]["inventory_sha256"])
     reserved = reserve(session, **args)
     assert reserved["state"] == "reserved" and reserved["deletion_authorized"] is False
     session.commit()
@@ -1827,31 +1827,30 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     selected = {document["before"]["active_release_id"], document["before"]["previous_release_id"], rid}
     observations = {row["target_release_id"]: row for row in document["before"]["records"]}
     current_registry = managed.load_registry()
-    archive_rows = []
+    archive_rows = [row for row in reference["verified"] if row["snapshot"]["target_release_id"] in selected]
     local_rows = []
-    for index, row in enumerate(current_registry["releases"], 1):
-        snapshot = row["snapshot"]
-        release_id = snapshot["target_release_id"]
-        if release_id not in selected:
-            continue
-        archive_rows.append({"snapshot": snapshot, "github_release_id": index, "asset_id": index,
-            "tag": row["approval"]["github_release_tag"], "approval_run_id": row["approval"]["approval_run_id"],
-            "manifest_sha256": observations[release_id]["manifest_sha256"], "source_tree_sha256": "b"*64,
-            "downloaded_bytes_verified": True})
-        local_rows.append({"release_id": release_id, "manifest_sha256": observations[release_id]["manifest_sha256"],
-            "source_tree_sha256": "b"*64, "bundle_sha256": snapshot["bundle_sha256"],
-            "prepared_runtime_sha256": "c"*64})
-    archive_report = {"mode": "read_only_github_archive_verification", "repository": "kulvib/display-planiq",
-        "registry_fingerprint": retention_digest(current_registry), "independent_github_bytes_observed": True,
-        "deletion_authorized": False, "verified": archive_rows}
-    local_report = {"schema_version": 1, "operation_id": operation_id, "source_payload_matches_archive": True,
-        "generated_runtime_bytes_verified": True, "runtime_matches_original_preparation_seal": True,
-        "deletion_authorized": False, "verified": local_rows}
     candidate = observations[rid]
     record = {key: candidate[key] for key in ("bundle_sha256", "bundle_size", "release_approval_reference",
         "release_candidate_sha256", "source_commit", "manifest_sha256")}
-    record.update(version=candidate["target_version"], release_sequence=candidate["target_release_sequence"],
-                  prepared_runtime_sha256="c"*64)
+    record.update(version=candidate["target_version"], release_sequence=candidate["target_release_sequence"])
+    # The candidate is historical and has no original preparation seal.
+    for release_id in sorted(selected):
+        expected = by_release[release_id]
+        local_rows.append({key: expected[key] for key in ("release_id", "manifest_sha256", "source_tree_sha256",
+            "bundle_sha256", "record_path", "relocated_runtime_sha256", "normalized_script_rows")})
+        local_rows[-1].update(observed_runtime_sha256="c"*64, observed_record_sha256="d"*64,
+            original_preparation_seal_verified=release_id != rid, historical_pre_relocation_hashes_verified=False,
+            journal_record_sha256=retention_digest(record) if release_id == rid else "e"*64)
+    archive_report = {"mode": "read_only_github_archive_verification", "repository": "kulvib/display-planiq",
+        "registry_fingerprint": retention_digest(current_registry), "independent_github_bytes_observed": True,
+        "deletion_authorized": False, "verified": archive_rows}
+    local_report = {"schema_version": 2, "operation_id": operation_id,
+        "reservation_sha256": reserved["reservation_sha256"], "inventory_sha256": document["before_sha256"],
+        "archive_reference_sha256": document["archive_reference_sha256"],
+        "runtime_reference_sha256": document["runtime_reference_sha256"],
+        "comparison_schema": delivered["comparison_schema"], "source_payload_matches_archive": True,
+        "relocated_runtime_matches_independent_reference": True,
+        "historical_pre_relocation_hashes_verified": False, "deletion_authorized": False, "verified": local_rows}
     local_receipt = {"schema_version": 1, "status": "retired", "plan": {
         "schema_version": 1, "operation_id": operation_id, "release_id": rid, "record": record,
         **{key: document["before"][key] for key in ("active_release_id", "previous_release_id", "highest_release_sequence")}}}
@@ -1902,7 +1901,19 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     with pytest.raises(RetentionReservationDenied, match="Local integrity proof differs"):
         fence_execution(session, **invalid)
     session.rollback()
+    for key in ("relocated_runtime_sha256", "record_path", "journal_record_sha256"):
+        invalid = deepcopy(fence_args)
+        invalid["local_report"]["verified"][0][key] = "not-valid"
+        with pytest.raises(RetentionReservationDenied):
+            fence_execution(session, **invalid)
+        session.rollback()
+    invalid = deepcopy(fence_args)
+    invalid["archive_report"]["verified"][0]["asset_id"] += 1
+    with pytest.raises(RetentionReservationDenied, match="reviewed reference"):
+        fence_execution(session, **invalid)
+    session.rollback()
     fence = fence_execution(session, **fence_args)
+    assert fence["integrity"]["schema_version"] == 2
     assert fence["deletion_authorized"] is False
     assert fence["integrity_sha256"] == retention_digest(fence["integrity"])
     session.commit()
