@@ -225,7 +225,7 @@ def test_source_wiring_is_reauth_and_database_only():
     assert 'version != "1.3.45"' in route
     assert "prior is not None" in route
     assert 'release-pilot-1247' in route
-    assert 'clientflow_release_pilot_63d11.router' in (SVC/'main.py').read_text()
+    assert 'clientflow_release_pilot_63d11.router' not in (SVC/'main.py').read_text()
 
 
 def test_duplicate_1247_build_rejected_for_new_main(tmp_path):
