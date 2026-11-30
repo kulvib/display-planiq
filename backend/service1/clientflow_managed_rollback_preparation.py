@@ -26,6 +26,7 @@ from .system_control import lock_system_client
 REQUESTED = "managed_rollback_preparation_requested"
 PREPARED = "managed_rollback_preparation_observed"
 CANCELLED = "managed_rollback_preparation_cancelled"
+CANCEL_ACK = "managed_rollback_cancellation_acknowledged"
 CLOSED = "managed_rollback_execution_closed"
 NAMESPACE = uuid.UUID("da540145-9d99-4c25-98dc-e056bf0b1667")
 FLAG = "CLIENTFLOW_MANAGED_ROLLBACK_PREPARATION_ENABLED"
@@ -74,7 +75,8 @@ class LocalPreparation(Strict):
 def pending(session, *, client_id=None):
     row = aliased(ClientFlowDeploymentEvent)
     closure = aliased(ClientFlowDeploymentEvent)
-    closed = exists(select(closure.id).where(
+    ack = aliased(ClientFlowDeploymentEvent)
+    closed = exists(select(closure.id).join(ack, ack.id == row.payload["request"]["cancellation_ack_event_id"].as_string()).where(
         closure.id == row.payload["request"]["cancellation_event_id"].as_string(),
         closure.deployment_id == row.deployment_id,
         closure.credential_id == row.credential_id,
@@ -82,6 +84,14 @@ def pending(session, *, client_id=None):
         closure.received_at >= row.received_at,
         closure.payload["operation_id"].as_string() == row.id,
         closure.payload["request_sha256"].as_string() == row.payload["request_sha256"].as_string(),
+        ack.deployment_id == row.deployment_id,
+        ack.credential_id == row.credential_id,
+        ack.event_type == CANCEL_ACK,
+        ack.received_at >= closure.received_at,
+        ack.payload["operation_id"].as_string() == row.id,
+        ack.payload["request_sha256"].as_string() == row.payload["request_sha256"].as_string(),
+        ack.payload["cancellation_event_id"].as_string() == closure.id,
+        ack.payload["local_claim_released"].as_boolean().is_(True),
     )).correlate(row)
     completed = aliased(ClientFlowDeploymentEvent)
     finished = exists(select(completed.id).where(
@@ -132,6 +142,7 @@ def _view(row):
             and doc.get("deployment_id") == row.deployment_id
             and doc.get("credential_id") == row.credential_id
             and doc.get("cancellation_event_id") == event_id(CANCELLED, row.id)
+            and doc.get("cancellation_ack_event_id") == event_id(CANCEL_ACK, row.id)
             and doc.get("closure_event_id") == event_id(CLOSED, row.id)
             and doc.get("preparation_event_id") == event_id(PREPARED, row.id)
             and doc.get("coordination_id") == coordination_id(row.id)
@@ -171,6 +182,10 @@ def _status(session, row, body):
             "proof_sha256": proof.payload["proof_sha256"] if proof else None,
             "cancellation": deepcopy(closure.payload) if closure else None,
             "rollback_authorized": False}
+    if closure is not None:
+        ack = cancellation_ack(session,row,body,closure)
+        if ack is not None:
+            result["cancellation_ack"]=deepcopy(ack.payload)
     if closure is None and proof is not None:
         from .clientflow_managed_rollback_delivery import projection
         execution = projection(session,row,body)
@@ -232,6 +247,7 @@ def create(session, *, client_id, actor_user_id, source_id, target_id):
            "coordination_id": coordination_id(operation_id),
            "preparation_event_id": event_id(PREPARED, operation_id),
            "cancellation_event_id": event_id(CANCELLED, operation_id),
+           "cancellation_ack_event_id": event_id(CANCEL_ACK, operation_id),
            "closure_event_id": event_id(CLOSED, operation_id), "rollback_authorized": False}
     body = {"request": doc, "request_sha256": digest(doc)}
     row = append_event(session, deployment_id=latest.id, credential_id=credential.id,
@@ -244,7 +260,11 @@ def client_status(session, *, client_id, credential_id, operation_id=None):
     lock_system_client(session, client_id)
     client, _ = _identity(session, client_id, credential_id)
     if operation_id is None:
-        operation_id = pending(session, client_id=client_id) if enabled() else None
+        operation_id = pending(session, client_id=client_id)
+        if operation_id is not None and not enabled():
+            pending_row,pending_body=_get(session,client_id,operation_id)
+            if _marker(session,pending_row,pending_body,CANCELLED) is None:
+                operation_id=None
         if operation_id is None:
             return {"operation": None, "rollback_authorized": False}
     row, body = _get(session, client_id, operation_id)
@@ -279,7 +299,7 @@ def operator_status(session, *, client_id, operation_id=None):
         state="identity_mismatch"
     return {"operation":operation,"rollback_authorized":False,
             "recovery":{"operation_id":row.id,"credential_state":state,
-                "requires_recovery":state!="original_active" and operation["state"]!="cancelled"
+                "requires_recovery":state!="original_active" and operation.get("cancellation_ack") is None
                     and operation.get("execution",{}).get("state")!="closed",
                 "automatic_recovery_available":False,"local_claim_verified":False}}
 
@@ -367,3 +387,56 @@ def cancel(session, *, client_id, operation_id, actor_user_id, request_sha256):
             payload={"operation_id": row.id, "request_sha256": request_sha256, "actor_user_id": actor_user_id})
         session.flush()
     return _status(session, row, body)
+
+
+
+class CancellationReceipt(Strict):
+    operation_id: OperationID
+    request_sha256: Hash
+    cancellation_sha256: Hash
+    state_sha256: Hash
+    coordination_id: OperationID
+    local_claim_released: bool
+
+
+def cancellation_ack(session,row,body,cancellation):
+    ack=_marker(session,row,body,CANCEL_ACK)
+    if ack is not None:
+        data=ack.payload
+        proof=_marker(session,row,body,PREPARED)
+        require(cancellation is not None and ack.received_at>=cancellation.received_at
+                and set(data)=={"operation_id","request_sha256","cancellation_sha256","state_sha256",
+                                "coordination_id","local_claim_released","cancellation_event_id"}
+                and data["cancellation_event_id"]==cancellation.id
+                and data["cancellation_sha256"]==digest(cancellation.payload)
+                and data["coordination_id"]==body["request"]["coordination_id"]
+                and data["local_claim_released"] is True
+                and (proof is None or data["state_sha256"]==proof.payload["proof"]["state_sha256"]),
+                "Rollback cancellation acknowledgement differs")
+    return ack
+
+
+def acknowledge_cancellation(session,*,client_id,credential_id,report):
+    lock_system_client(session,client_id)
+    client,credential=_identity(session,client_id,credential_id)
+    row,body=_get(session,client_id,report.operation_id)
+    doc=body["request"]
+    require(row.credential_id==credential.id and doc["organization_id"]==client.organization_id
+            and report.request_sha256==body["request_sha256"] and report.coordination_id==doc["coordination_id"]
+            and report.local_claim_released is True,"Rollback cancellation receipt identity differs")
+    cancellation=_marker(session,row,body,CANCELLED)
+    require(cancellation is not None and report.cancellation_sha256==digest(cancellation.payload),
+            "Exact central cancellation required")
+    proof=_marker(session,row,body,PREPARED)
+    require(proof is None or report.state_sha256==proof.payload["proof"]["state_sha256"],
+            "Rollback cancellation receipt state differs")
+    data={**report.model_dump(),"cancellation_event_id":cancellation.id}
+    existing=cancellation_ack(session,row,body,cancellation)
+    if existing is None:
+        require(pending(session,client_id=client_id)==row.id,"Rollback cancellation not pending")
+        append_event(session,deployment_id=row.deployment_id,credential_id=row.credential_id,
+                     event_type=CANCEL_ACK,event_id=event_id(CANCEL_ACK,row.id),payload=data)
+        session.flush()
+    else:
+        require(existing.payload==data,"Rollback cancellation receipt retry differs")
+    return {"ack":data,"ack_sha256":digest(data)}

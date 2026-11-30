@@ -19,6 +19,7 @@ class Central:
         self.cancelled=False
         self.revoked=False
         self.observations=0
+        self.ack=None
 
     def issue_access_token(self):
         if self.revoked:
@@ -36,7 +37,15 @@ class Central:
         assert method=="POST" and access_token=="fixture-token"
         if path==prep.PATH+"/status":
             assert payload["operation_id"] in (None,self.body["request"]["operation_id"])
-            return {"operation":self.status(),"rollback_authorized":False}
+            value=self.status()
+            if self.ack is not None:
+                value["cancellation_ack"]=self.ack
+            return {"operation":value,"rollback_authorized":False}
+        if path==prep.PATH+"/cancellation-receipt":
+            ack={**payload,"cancellation_event_id":self.body["request"].get("cancellation_event_id")}
+            assert self.ack is None or self.ack==ack
+            self.ack=ack
+            return {"ack":ack,"ack_sha256":_digest(ack)}
         assert path==prep.PATH+"/observe"
         self.observations+=1
         assert payload["request_sha256"]==self.body["request_sha256"]
@@ -161,3 +170,23 @@ def test_expiry_never_releases_changed_local_state(tmp_path,monkeypatch):
         execution._expire_unstarted(central,config,layout,data,"a"*64,lambda _:None)
     assert prep.has_pending(layout)
     assert install_coordinator.snapshot(root=prep._root(layout))==prep._binding(central.body)
+
+
+
+@pytest.mark.parametrize("stage",["cancellation_claim_released","cancellation_ack_received"])
+def test_cancellation_keeps_journal_until_authenticated_ack(tmp_path,monkeypatch,stage):
+    layout,state,config,central=setup(tmp_path,monkeypatch)
+    prep.run_once(central,config,layout=layout,start=True)
+    central.cancelled=True
+    def interrupt(observed):
+        if observed==stage:
+            raise InterruptedError(stage)
+    with pytest.raises(InterruptedError):
+        prep.run_once(central,config,layout=layout,checkpoint=interrupt)
+    assert prep.has_pending(layout)
+    assert install_coordinator.snapshot(root=prep._root(layout)) is None
+    assert (central.ack is not None)==(stage=="cancellation_ack_received")
+    assert prep.run_once(central,config,layout=layout)["status"]=="rollback_preparation_cancelled"
+    assert central.ack["local_claim_released"] is True
+    assert not prep.has_pending(layout)
+    assert txn.load_state(layout)==state

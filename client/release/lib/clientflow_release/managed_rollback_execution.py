@@ -242,7 +242,7 @@ def _expire_unstarted(transport,config,layout,data,envelope_sha256,checkpoint):
     data["cancellation"]=prep._validate_cancellation(op,status["cancellation"],data=data)
     prep._save(layout,data)
     checkpoint("expiry_cancellation_durable")
-    return prep._finish(layout,data)
+    return prep._finish(layout,data,transport,config,checkpoint)
 
 
 def run_once(transport,config,*,layout,data,status=None,checkpoint=lambda _:None):

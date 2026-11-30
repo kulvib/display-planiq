@@ -40,6 +40,11 @@ export function validateRollbackPreparation(value,clientId) {
       (value.state==="cancelled"&&(!value.cancellation||value.cancellation.operation_id!==request.operation_id||
         value.cancellation.request_sha256!==value.request_sha256)) ||
       (value.state!=="cancelled"&&value.cancellation!==null) ||
+      (value.cancellation_ack!==undefined && (value.state!=="cancelled" ||
+        value.cancellation_ack?.operation_id!==request.operation_id ||
+        value.cancellation_ack?.request_sha256!==value.request_sha256 ||
+        value.cancellation_ack?.local_claim_released!==true ||
+        !SHA.test(value.cancellation_ack?.cancellation_sha256||""))) ||
       (value.execution!==undefined && !validExecution(value.execution,value.state)))
     throw new Error("Rollbackforberedelse kunne ikke verificeres.");
   return value;

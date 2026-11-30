@@ -116,7 +116,8 @@ export default function ClientFlowRollbackPanel({clients}) {
         {preparation?.execution_enabled!==true&&<Alert severity="info">Rollbackudførelse er ikke aktiveret. Ingen ny signeret tilladelse udleveres.</Alert>}
         {operation&&<Alert severity={active?"warning":"info"}>
           {operation.state==="requested"?"Klargøring bestilt. Afventer klientens lokale observation.":operation.state==="prepared"?
-          "Klienten har rapporteret lokal klargøring og installationsreservation.":"Centralt annulleret. Lokal frigivelse er endnu ikke verificeret."}
+          "Klienten har rapporteret lokal klargøring og installationsreservation.":
+          operation.cancellation_ack?"Annullering kvitteret af klienten.":"Annullering besluttet. Central reservation bevares indtil klientens kvittering."}
         </Alert>}
         {preparation?.last_completed&&!operation&&<Alert severity="info">
           Seneste afsluttede rollback: {preparation.last_completed.outcome==="succeeded"?"Gennemført":"Kilden gendannet"} ·

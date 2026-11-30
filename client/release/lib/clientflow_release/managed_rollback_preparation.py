@@ -129,11 +129,28 @@ def _validate_cancellation(operation, closure, *, data=None):
     return closure
 
 
-def _finish(layout, data):
+def _finish(layout, data, transport, config, checkpoint):
+    op=data["operation"]
+    doc=op["request"]
+    closure=_validate_cancellation(op,data["cancellation"],data=data)
+    receipt={"operation_id":doc["operation_id"],"request_sha256":op["request_sha256"],
+             "cancellation_sha256":_digest(closure),"state_sha256":data["state_sha256"],
+             "coordination_id":doc["coordination_id"],"local_claim_released":True}
+    status=_status(transport,transport.issue_access_token(),doc["operation_id"])
+    require(_operation(status,config)==op and status["state"]=="cancelled"
+            and status["cancellation"]==closure,"Central cancellation differs")
+    from . import managed_rollback_execution as execution
     with _exclusive_existing(layout) as owner, install_coordinator._locked(_root(layout)):
+        existing=status.get("cancellation_ack")
+        if existing is not None:
+            expected_id=doc.get("cancellation_event_id")
+            require(existing=={**receipt,"cancellation_event_id":expected_id}
+                    and install_coordinator._load(_root(layout))!=_binding(op)
+                    and not execution.has_pending(layout),"Rollback cancellation acknowledgement differs")
+            journal_path(layout).unlink()
+            fsync_directory(layout.state_root)
+            return {"status":"rollback_preparation_cancelled","rollback_authorized":False}
         _check_local(layout, data, owner)
-        closure=_validate_cancellation(data["operation"],data["cancellation"],data=data)
-        from . import managed_rollback_execution as execution
         if closure.get("reason")=="expired_unstarted":
             state=txn.load_state(layout)
             require(closure["operation_id"] not in state.get("used_rollback_permits",{}),
@@ -155,6 +172,12 @@ def _finish(layout, data):
             install_coordinator._save(_root(layout), None)
         elif current is not None:
             require(False, "Another local operation owns installation coordination")
+        checkpoint("cancellation_claim_released")
+        reply=transport._json_request(method="POST",path=PATH+"/cancellation-receipt",
+            access_token=transport.issue_access_token(),payload=receipt)
+        expected={**receipt,"cancellation_event_id":doc.get("cancellation_event_id")}
+        require(reply=={"ack":expected,"ack_sha256":_digest(expected)},"Rollback cancellation receipt differs")
+        checkpoint("cancellation_ack_received")
         journal_path(layout).unlink()
         fsync_directory(layout.state_root)
     return {"status":"rollback_preparation_cancelled", "rollback_authorized":False}
@@ -169,7 +192,9 @@ def run_once(transport, config, *, layout=txn.Layout(), start=False, checkpoint=
         if status is None:
             return None
         operation = _operation(status, config)
-        require(status["state"] == "requested", "Missing original local rollback preparation journal")
+        require(status["state"]=="requested" or (status["state"]=="cancelled"
+                and status.get("proof_sha256") is None and status.get("cancellation_ack") is None),
+                "Missing original local rollback preparation journal")
         with _exclusive_existing(layout) as owner, install_coordinator._locked(_root(layout)):
             require(install_coordinator._load(_root(layout)) is None, "Installation coordinator occupied")
             inventory, sha = _observe(layout, operation, owner=owner)
@@ -185,7 +210,7 @@ def run_once(transport, config, *, layout=txn.Layout(), start=False, checkpoint=
         return managed_rollback_closure.run_once(transport,config,layout=layout,data=data,checkpoint=checkpoint)
     if data["cancellation"] is not None:
         _validate_cancellation(data["operation"],data["cancellation"],data=data)
-        return _finish(layout,data)
+        return _finish(layout,data,transport,config,checkpoint)
     if managed_rollback_execution.has_pending(layout):
         return managed_rollback_execution.run_once(transport,config,layout=layout,data=data,checkpoint=checkpoint)
     with _exclusive_existing(layout) as owner, install_coordinator._locked(_root(layout)):
@@ -212,7 +237,7 @@ def run_once(transport, config, *, layout=txn.Layout(), start=False, checkpoint=
         data["cancellation"]=_validate_cancellation(op,status.get("cancellation"),data=data)
         _save(layout,data)
         checkpoint("cancellation_durable")
-        return _finish(layout,data)
+        return _finish(layout,data,transport,config,checkpoint)
     proof = _proof(data)
     require(status.get("proof_sha256")==_digest(proof), "Rollback observation digest differs")
     execution = managed_rollback_execution.run_once(transport,config,layout=layout,data=data,status=status,checkpoint=checkpoint)

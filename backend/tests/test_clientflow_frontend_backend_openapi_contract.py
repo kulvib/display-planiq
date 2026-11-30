@@ -184,6 +184,8 @@ def test_legacy_rollback_issuance_is_not_mounted_but_receipts_remain():
     # Only the explicit authenticated managed execution routes are mounted.
     from service1.clientflow_managed_rollback_delivery import DELIVERY_PROTOCOL_RELEASED
     assert DELIVERY_PROTOCOL_RELEASED is False
+    cancellation="/api/clientflow-update/managed-rollback/preparation/cancellation-receipt"
+    assert ("POST",cancellation) in live and "post" in paths[cancellation]
     execution = "/api/clientflow-update/managed-rollback/execution"
     assert {(method,path) for method,path in live if path.startswith(execution+"/")} == {
         ("POST",execution+"/grant"),("POST",execution+"/reconcile"),

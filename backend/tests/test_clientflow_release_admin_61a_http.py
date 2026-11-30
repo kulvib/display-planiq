@@ -1910,6 +1910,13 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
             cancellation=rbexpiry.reconcile_expired(session,client_id=3,credential_id=credential,report=expiry)
             assert cancellation["state"]=="cancelled" and cancellation["cancellation"]["reason"]=="expired_unstarted"
             assert rbexpiry.reconcile_expired(session,client_id=3,credential_id=credential,report=expiry)==cancellation
+            with pytest.raises(InterlockDenied):
+                shared_interlock(session,client_id=3)
+            receipt=rbprep.CancellationReceipt(operation_id=operation_id,request_sha256=operation["request_sha256"],
+                cancellation_sha256=rbprep.digest(cancellation["cancellation"]),state_sha256=proof["state_sha256"],
+                coordination_id=proof["coordination_id"],local_claim_released=True)
+            ack=rbprep.acknowledge_cancellation(session,client_id=3,credential_id=credential,report=receipt)
+            assert rbprep.acknowledge_cancellation(session,client_id=3,credential_id=credential,report=receipt)==ack
             shared_interlock(session,client_id=3)
             assert session.get(ClientFlowRollbackPermit,operation_id).state=="revoked"
     finally:
@@ -1992,6 +1999,20 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     assert http.post(cancel_path,json=cancel_body).json()==cancelled_prep.json()
     assert http.post(prep_status,json={"operation_id":operation_id},headers=prep_headers(prep_status)).json()["operation"]==cancelled_prep.json()
     assert http.post(prep_observe,json=proof,headers=prep_headers(prep_observe)).json()==cancelled_prep.json()
+    assert http.get(prep_path).json()["operation"]==cancelled_prep.json()
+    with pytest.raises(InterlockDenied):
+        shared_interlock(session,client_id=3)
+    session.rollback()
+    receipt_path="/api/clientflow-update/managed-rollback/preparation/cancellation-receipt"
+    receipt={"operation_id":operation_id,"request_sha256":operation["request_sha256"],
+        "cancellation_sha256":rbprep.digest(cancelled_prep.json()["cancellation"]),
+        "state_sha256":proof["state_sha256"],"coordination_id":proof["coordination_id"],"local_claim_released":True}
+    assert http.post(receipt_path,json=receipt).status_code==401
+    assert http.post(receipt_path,json={**receipt,"local_claim_released":False},headers=prep_headers(receipt_path)).status_code==409
+    assert http.post(receipt_path,json={**receipt,"state_sha256":"f"*64},headers=prep_headers(receipt_path)).status_code==409
+    acknowledged=http.post(receipt_path,json=receipt,headers=prep_headers(receipt_path))
+    assert acknowledged.status_code==200,acknowledged.text
+    assert http.post(receipt_path,json=receipt,headers=prep_headers(receipt_path)).json()==acknowledged.json()
     assert http.get(prep_path).json()["operation"] is None
     session.rollback()
     shared_interlock(session,client_id=3)

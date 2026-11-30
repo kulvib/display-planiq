@@ -1151,3 +1151,20 @@ def client_managed_rollback_expiry(body: ManagedRollbackExpiry,request: Request,
         return result
     except (ValueError,RuntimeError,OSError) as exc:
         _retention_denied(session,"Managed rollback expiry denied",exc)
+
+
+
+from ..clientflow_managed_rollback_preparation import CancellationReceipt as ManagedRollbackCancellationReceipt
+
+
+@router.post("/clientflow-update/managed-rollback/preparation/cancellation-receipt")
+def client_managed_rollback_cancellation_receipt(body: ManagedRollbackCancellationReceipt,request: Request,
+                                                response: Response,session: Session=Depends(get_session)):
+    from ..clientflow_managed_rollback_preparation import acknowledge_cancellation
+    identity=_retention_identity(session,request,response,scope="deployment:report")
+    try:
+        result=acknowledge_cancellation(session,**identity,report=body)
+        session.commit()
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        _retention_denied(session,"Managed rollback cancellation receipt denied",exc)
