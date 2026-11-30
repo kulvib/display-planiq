@@ -112,3 +112,29 @@ def test_frontend_clientflow_contract_matches_actual_fastapi_routes_and_schemas(
                 f"{operation['name']} list-item drift: frontend requires {sorted(response_item_properties)}, "
                 f"backend schema exposes {sorted(actual)}"
             )
+
+
+
+def test_running_app_exposes_only_managed_release_administration():
+    paths = app.openapi()["paths"]
+    live = {(method, route.path) for route in app.routes
+            for method in getattr(route, "methods", ())}
+    admin = "/api/clientflow/release-administration"
+    standard = "/api/clientflow/standard-deployments"
+    assert {(method, path) for method, path in live if path == admin or path.startswith(admin + "/")} == {
+        ("GET", admin),
+    }
+    assert {(method, path) for method, path in live if path == standard or path.startswith(standard + "/")} == {
+        ("GET", standard + "/managed/clients/{client_id}/preview"),
+        ("GET", standard + "/managed/availability"),
+        ("POST", standard + "/managed"),
+        ("GET", standard + "/managed/physical-acceptance/clients/{client_id}/preview"),
+        ("POST", standard + "/managed/physical-acceptance"),
+        ("POST", standard + "/qualification"),
+        ("GET", standard + "/qualification/clients/{client_id}/preview"),
+        ("GET", standard + "/local-repair/{deployment_id}/preview"),
+        ("POST", standard + "/local-repair/{deployment_id}/acknowledge"),
+    }
+    assert not any(path.startswith("/api/clientflow/release-pilot-") for _, path in live)
+    assert not any(path.startswith("/api/clientflow/release-pilot-") for path in paths)
+    assert paths[admin]["get"]["operationId"].startswith("read_managed_release_administration_")

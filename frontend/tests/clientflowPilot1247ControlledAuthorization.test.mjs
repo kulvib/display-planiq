@@ -31,7 +31,7 @@ test('1247 source approval is pinned but cannot be inferred as deployment permis
   }
 });
 
-test('UI only exposes 1247 after exact staged catalog and retains reauthentication',()=>{
+test('historical 1247 panel retains offline contract but is not mounted',()=>{
   const root=new URL('../src/pages/adminpages/',import.meta.url);
   const panel=fs.readFileSync(new URL('ClientFlowPilot1247Panel.jsx',root),'utf8');
   const old=fs.readFileSync(new URL('ClientFlowPilot1246Panel.jsx',root),'utf8');
@@ -43,6 +43,6 @@ test('UI only exposes 1247 after exact staged catalog and retains reauthenticati
   assert.match(panel,/Genbekræft superadministratorens adgangskode/);
   assert.match(panel,/device\?\.name === "Viborg1"/);
   assert.match(old,/candidate\?\.release_id !== RELEASE_ID/);
-  assert.match(admin,/<ClientFlowPilot1247Panel status=\{status\} onAuthorized=\{refresh\}/);
+  assert.doesNotMatch(admin,/ClientFlowPilot1247Panel/);
   assert.doesNotMatch(panel,/setInterval|setTimeout|useEffect\(/);
 });

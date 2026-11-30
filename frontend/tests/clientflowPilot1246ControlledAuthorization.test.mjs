@@ -6,11 +6,9 @@ const page = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseA
 const panel = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowPilot1246Panel.jsx", import.meta.url), "utf8");
 const route = fs.readFileSync(new URL("../../backend/service1/routers/clientflow_release_pilot_63d7.py", import.meta.url), "utf8");
 
-test("63D-7 keeps inert waves and exposes one separately verified physical pilot", () => {
-  assert.match(page, /<ClientFlowPilot1246Panel status=\{status\} onAuthorized=\{refresh\}/);
-  assert.match(page, /Gennemgå og gem inaktiv plan/);
-  assert.match(page, /Rollback til valgte klienter · spærret/);
-  assert.match(page, /Installer på nye klienter · spærret/);
+test("63D-7 historical panel is not mounted in managed administration", () => {
+  assert.doesNotMatch(page, /ClientFlowPilot1246Panel|Gennemgå og gem inaktiv plan/);
+  assert.match(page, /data\?\.managed_catalog !== true/);
   assert.match(panel, /candidate\?\.active_catalog_promoted === true/);
   assert.match(panel, /candidate\.pilot_client_id === 3/);
   assert.match(panel, /device\?\.name === "Viborg1"/);

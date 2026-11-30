@@ -122,7 +122,7 @@ def test_rollout_admin_is_inert_and_legacy_gates_remain_untouched():
     assert "require_pilot_1245" in deploy and "require_stable_rollout" in deploy
     assert "CLIENTFLOW_FRESH_INSTALL_SUSPENDED" in maintenance
     assert '"physical_pilot_accepted": false' in _source("backend/service1/clientflow_1245_fleet_acceptance.json")
-    assert "clientflow_release_administration.router" in _source("backend/service1/main.py")
+    assert "clientflow_release_administration.managed_router" in _source("backend/service1/main.py")
     ui = _source("frontend/src/pages/adminpages/ClientFlowReleaseAdministration.jsx")
     assert "Gennemgå og gem inaktiv plan" in ui and "Ingen installation" in ui
     assert "ClientFlowReleaseAdministration" in _source("frontend/src/pages/adminpages/AdminPage.jsx")
