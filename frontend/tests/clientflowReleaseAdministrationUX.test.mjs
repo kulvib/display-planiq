@@ -296,4 +296,8 @@ test("rollback review never converts diagnostics into an authorization",()=>{
     closure_sha256:history.closure_sha256,closure_authorized:true}};
   assert.equal(validateRollbackPreparation(closed,3),closed);
   assert.equal(canCancelRollback({operation:closed}),false);
+  const expired={...prepared,execution:{state:"expired_unstarted_review",envelope_sha256:"d".repeat(64),
+    closure_authorized:false}};
+  assert.equal(validateRollbackPreparation(expired,3),expired);
+  assert.equal(canCancelRollback({operation:expired}),false);
 });

@@ -6,6 +6,7 @@ cancellation. No signed permit, private key or access token is stored here.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 import uuid
 
@@ -101,18 +102,54 @@ def _status(transport, token, operation_id=None):
     return response.get("operation")
 
 
-def _validate_cancellation(operation, closure):
-    require(isinstance(closure,dict) and set(closure)=={"operation_id","request_sha256","actor_user_id"}
-            and closure["operation_id"]==operation["request"]["operation_id"]
-            and closure["request_sha256"]==operation["request_sha256"]
-            and type(closure["actor_user_id"]) is int and closure["actor_user_id"]>0,
+def _proof(data):
+    return {"inventory":data["inventory"],"state_sha256":data["state_sha256"],
+            "coordination_id":_binding(data["operation"])["operation_id"],
+            "local_claim_reported":True,"rollback_authorized":False}
+
+
+def _validate_cancellation(operation, closure, *, data=None):
+    require(isinstance(closure,dict)
+            and closure.get("operation_id")==operation["request"]["operation_id"]
+            and closure.get("request_sha256")==operation["request_sha256"],
             "Invalid rollback cancellation")
+    if closure.get("reason")=="expired_unstarted":
+        require(data is not None and set(closure)=={"operation_id","request_sha256","reason",
+                "proof_sha256","state_sha256","coordination_id","envelope_sha256"}
+                and closure["proof_sha256"]==_digest(_proof(data))
+                and closure["state_sha256"]==data["state_sha256"]
+                and closure["coordination_id"]==_binding(operation)["operation_id"]
+                and isinstance(closure["envelope_sha256"],str)
+                and re.fullmatch(r"[a-f0-9]{64}",closure["envelope_sha256"]),
+                "Invalid rollback expiry cancellation")
+    else:
+        require(set(closure)=={"operation_id","request_sha256","actor_user_id"}
+                and type(closure["actor_user_id"]) is int and closure["actor_user_id"]>0,
+                "Invalid rollback cancellation")
     return closure
 
 
 def _finish(layout, data):
     with _exclusive_existing(layout) as owner, install_coordinator._locked(_root(layout)):
         _check_local(layout, data, owner)
+        closure=_validate_cancellation(data["operation"],data["cancellation"],data=data)
+        from . import managed_rollback_execution as execution
+        if closure.get("reason")=="expired_unstarted":
+            state=txn.load_state(layout)
+            require(closure["operation_id"] not in state.get("used_rollback_permits",{}),
+                    "Consumed rollback cannot be cancelled by expiry")
+            if execution.has_pending(layout):
+                saved=execution._load(layout,data)
+                require(saved["grant"]["envelope_sha256"]==closure["envelope_sha256"]
+                        and saved["result"] is None and saved["ack"] is None,
+                        "Expired rollback execution journal differs")
+            for path in (execution.journal_path(layout),layout.state_root/"managed-rollback-permit.json"):
+                if path.exists() or path.is_symlink():
+                    _trusted(path,owner=owner,private=True)
+                    path.unlink()
+            fsync_directory(layout.state_root)
+        else:
+            require(not execution.has_pending(layout),"Signed rollback requires expiry or outcome proof")
         current = install_coordinator._load(_root(layout))
         if current == _binding(data["operation"]):
             install_coordinator._save(_root(layout), None)
@@ -146,11 +183,11 @@ def run_once(transport, config, *, layout=txn.Layout(), start=False, checkpoint=
     from . import managed_rollback_execution, managed_rollback_closure
     if managed_rollback_closure.has_pending(layout,data):
         return managed_rollback_closure.run_once(transport,config,layout=layout,data=data,checkpoint=checkpoint)
+    if data["cancellation"] is not None:
+        _validate_cancellation(data["operation"],data["cancellation"],data=data)
+        return _finish(layout,data)
     if managed_rollback_execution.has_pending(layout):
         return managed_rollback_execution.run_once(transport,config,layout=layout,data=data,checkpoint=checkpoint)
-    if data["cancellation"] is not None:
-        _validate_cancellation(data["operation"], data["cancellation"])
-        return _finish(layout,data)
     with _exclusive_existing(layout) as owner, install_coordinator._locked(_root(layout)):
         _check_local(layout,data,owner)
         current = install_coordinator._load(_root(layout))
@@ -172,13 +209,11 @@ def run_once(transport, config, *, layout=txn.Layout(), start=False, checkpoint=
                 "Central rollback preparation not verified")
         checkpoint("observation_response")
     if status["state"]=="cancelled":
-        data["cancellation"]=_validate_cancellation(op,status.get("cancellation"))
+        data["cancellation"]=_validate_cancellation(op,status.get("cancellation"),data=data)
         _save(layout,data)
         checkpoint("cancellation_durable")
         return _finish(layout,data)
-    proof = {"inventory":data["inventory"],"state_sha256":data["state_sha256"],
-             "coordination_id":_binding(op)["operation_id"],
-             "local_claim_reported":True,"rollback_authorized":False}
+    proof = _proof(data)
     require(status.get("proof_sha256")==_digest(proof), "Rollback observation digest differs")
     execution = managed_rollback_execution.run_once(transport,config,layout=layout,data=data,status=status,checkpoint=checkpoint)
     if execution is not None:

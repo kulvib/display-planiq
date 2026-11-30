@@ -105,3 +105,59 @@ def test_preparation_does_not_claim_wrong_predecessor(tmp_path,monkeypatch):
     assert not prep.has_pending(layout)
     assert install_coordinator.snapshot(root=prep._root(layout)) is None
     assert txn.load_state(layout)==state
+
+
+
+@pytest.mark.parametrize("interrupt",[None,"lost_response","expiry_cancellation_durable"])
+def test_expired_lost_grant_never_activates(tmp_path,monkeypatch,interrupt):
+    from clientflow_release import managed_rollback_execution as execution
+    layout,state,config,central=setup(tmp_path,monkeypatch)
+    assert prep.run_once(central,config,layout=layout,start=True)["status"]=="rollback_prepared"
+    previous=central._json_request
+    expired={"state":"expired_unstarted_review","envelope_sha256":"a"*64,"closure_authorized":False}
+    closure=None
+    def status():
+        value={**deepcopy(central.body),"state":"cancelled" if closure else "prepared",
+            "proof_sha256":_digest(central.proof),"cancellation":closure,"rollback_authorized":False}
+        if closure is None:
+            value["execution"]=expired
+        return value
+    def post(*,method,path,access_token,payload):
+        nonlocal closure
+        if path!=execution.PATH+"/expire":
+            return previous(method=method,path=path,access_token=access_token,payload=payload)
+        assert txn.load_state(layout)==state
+        assert payload["proof_sha256"]==_digest(central.proof)
+        assert payload["state_sha256"]==_digest(state)
+        assert install_coordinator.snapshot(root=prep._root(layout))==prep._binding(central.body)
+        closure={**payload,"reason":"expired_unstarted"}
+        if interrupt=="lost_response":
+            raise InterruptedError("lost expiry response")
+        return status()
+    monkeypatch.setattr(central,"status",status)
+    monkeypatch.setattr(central,"_json_request",post)
+    def checkpoint(stage):
+        if stage==interrupt:
+            raise InterruptedError(stage)
+    if interrupt:
+        with pytest.raises(InterruptedError):
+            prep.run_once(central,config,layout=layout,checkpoint=checkpoint)
+        assert prep.has_pending(layout)
+    assert prep.run_once(central,config,layout=layout)["status"]=="rollback_preparation_cancelled"
+    assert not prep.has_pending(layout)
+    assert install_coordinator.snapshot(root=prep._root(layout)) is None
+    assert txn.load_state(layout)==state
+
+
+def test_expiry_never_releases_changed_local_state(tmp_path,monkeypatch):
+    from clientflow_release import managed_rollback_execution as execution
+    layout,state,config,central=setup(tmp_path,monkeypatch)
+    prep.run_once(central,config,layout=layout,start=True)
+    data=prep._load(layout,config)
+    changed=deepcopy(state)
+    changed["used_rollback_permits"]={central.body["request"]["operation_id"]:PREVIOUS}
+    txn.save_state(layout,changed)
+    with pytest.raises(txn.TransactionError,match="state changed"):
+        execution._expire_unstarted(central,config,layout,data,"a"*64,lambda _:None)
+    assert prep.has_pending(layout)
+    assert install_coordinator.snapshot(root=prep._root(layout))==prep._binding(central.body)

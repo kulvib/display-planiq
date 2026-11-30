@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import time
 import uuid
 
 from clientflow_release_format.rollback_permit import verify_envelope_structure, reason_hash
@@ -164,6 +165,33 @@ def _verify_ack(result,ack):
             and ack["closure_authorized"] is False,"Managed rollback result acknowledgement differs")
 
 
+def _expire_unstarted(transport,config,layout,data,envelope_sha256,checkpoint):
+    op=data["operation"]
+    doc=op["request"]
+    require(isinstance(envelope_sha256,str) and SHA.fullmatch(envelope_sha256),
+            "Rollback expiry envelope differs")
+    with _exclusive_existing(layout) as owner:
+        _claim(layout,data)
+        prep._check_local(layout,data,owner)
+        state=txn.load_state(layout)
+        require(doc["operation_id"] not in state.get("used_rollback_permits",{})
+                and state.get("activation_intent") is None
+                and doc["operation_id"] not in state.get("rollback_reports",{}),
+                "Started rollback cannot expire unstarted")
+    request={"operation_id":doc["operation_id"],"request_sha256":op["request_sha256"],
+        "proof_sha256":_digest(prep._proof(data)),"state_sha256":data["state_sha256"],
+        "coordination_id":prep._binding(op)["operation_id"],"envelope_sha256":envelope_sha256}
+    status=transport._json_request(method="POST",path=PATH+"/expire",
+        access_token=transport.issue_access_token(),payload=request)
+    require(prep._operation(status,config)==op and status["state"]=="cancelled"
+            and status["cancellation"]=={**request,"reason":"expired_unstarted"},
+            "Central rollback expiry not verified")
+    data["cancellation"]=prep._validate_cancellation(op,status["cancellation"],data=data)
+    prep._save(layout,data)
+    checkpoint("expiry_cancellation_durable")
+    return prep._finish(layout,data)
+
+
 def run_once(transport,config,*,layout,data,status=None,checkpoint=lambda _:None):
     # Caller holds the privileged ControllerLock. Preparation is never removed.
     require(layout.root!=Path("/") or os.geteuid()==0,"Managed rollback requires root")
@@ -172,6 +200,8 @@ def run_once(transport,config,*,layout,data,status=None,checkpoint=lambda _:None
     require(data.get("cancellation") is None,"Cancelled rollback cannot execute")
     if not has_pending(layout):
         projected=(status or {}).get("execution")
+        if isinstance(projected,dict) and projected.get("state")=="expired_unstarted_review":
+            return _expire_unstarted(transport,config,layout,data,projected.get("envelope_sha256"),checkpoint)
         if (not isinstance(projected,dict) or projected.get("state") not in {"approved","fenced"}
                 or projected.get("delivery_enabled") is not True):
             return None
@@ -207,6 +237,9 @@ def run_once(transport,config,*,layout,data,status=None,checkpoint=lambda _:None
             require(intent.get("manual_rollback_permit_id")==opid,"Unrelated rollback activation intent")
     if terminal is None:
         if intent is None:
+            payload,_=verify_envelope_structure(execution["grant"]["signed_envelope"].encode("ascii"))
+            if not consumed and int(time.time())>payload["expires_at"]:
+                return _expire_unstarted(transport,config,layout,data,execution["grant"]["envelope_sha256"],checkpoint)
             # Fresh online permission even after a lost grant response; an
             # expired or revoked permit cannot start a new activation.
             require(_get_grant(transport,data,execution["request"])==execution["grant"],
