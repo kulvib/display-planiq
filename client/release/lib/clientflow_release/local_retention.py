@@ -11,6 +11,8 @@ from __future__ import annotations
 from contextlib import contextmanager
 from copy import deepcopy
 import fcntl
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -146,11 +148,18 @@ def _coordinator(layout, plan):
 
 def _state(layout, plan, *, owner):
     _coordinator(layout, plan)
+    state = _quiescent_state(layout, owner=owner)
+    require(all(state.get(key) == plan[key] for key in
+                ("active_release_id", "previous_release_id", "highest_release_sequence")),
+            "Retention plan differs from local release state")
+    return state
+
+
+def _quiescent_state(layout, *, owner):
     state = txn.load_state(layout)
-    require(state.get("active_release_id") == plan["active_release_id"] ==
-            txn._read_active_release_id(layout) and
-            state.get("previous_release_id") == plan["previous_release_id"] and
-            state.get("highest_release_sequence") == plan["highest_release_sequence"] and
+    active, previous = state.get("active_release_id"), state.get("previous_release_id")
+    require(isinstance(active, str) and isinstance(previous, str) and active != previous
+            and active == txn._read_active_release_id(layout) and
             state.get("staged_release_id") is None and state.get("activation_intent") is None and
             state.get("rollback_reports", {}) == {}, "Release state is not quiescent")
     controller_path = layout.path("/var/lib/clientflow/update-controller/state.json")
@@ -165,7 +174,7 @@ def _state(layout, plan, *, owner):
             "Invalid installed inventory")
     for name in installed:
         txn._validate_release_id(name)
-    for rid in (plan["active_release_id"], plan["previous_release_id"]):
+    for rid in (active, previous):
         require(rid in installed, "Protected release missing from journal")
         path = layout.releases / rid
         _trusted(path, owner=owner, directory=True)
@@ -216,6 +225,13 @@ def _verify_local_evidence(plan, archive_rows, *, layout, require_runtime):
     grants execution authority, or changes the journal or release store.
     """
     plan = validate_plan(plan)
+    with _exclusive_existing(layout) as owner:
+        state = _state(layout, plan, owner=owner)
+        return _verify_locked(plan, archive_rows, layout=layout, owner=owner, state=state,
+                              require_runtime=require_runtime)
+
+
+def _verify_locked(plan, archive_rows, *, layout, owner, state, require_runtime):
     required = {plan["active_release_id"], plan["previous_release_id"], plan["release_id"]}
     require(isinstance(archive_rows, list) and len(archive_rows) == len(required),
             "Exact archive evidence required")
@@ -230,45 +246,165 @@ def _verify_local_evidence(plan, archive_rows, *, layout, require_runtime):
                         for key in ("manifest_sha256", "source_tree_sha256")),
                 "Invalid archive evidence")
         evidence[rid] = row
+    require(state.get("retention_intent") is None and
+            state["installed"].get(plan["release_id"]) == plan["record"],
+            "Local retirement state differs")
+    require(set(os.listdir(layout.releases)) == set(state["installed"]),
+            "Unrecognized release inventory")
+    observed = []
+    device = layout.releases.lstat().st_dev
+    for rid in sorted(required):
+        record = state["installed"][rid]
+        row = evidence[rid]
+        snapshot = {"target_release_id": rid, "target_version": record["version"],
+                    "target_release_sequence": record["release_sequence"],
+                    **{key: record.get(key) for key in (
+                        "bundle_sha256", "bundle_size", "release_approval_reference",
+                        "release_candidate_sha256", "source_commit")}}
+        require(row["snapshot"] == snapshot and row["manifest_sha256"] == record["manifest_sha256"],
+                "Archive evidence differs from release journal")
+        path = layout.releases / rid
+        _tree(path, owner=owner, device=device)
+        manifest = _manifest(path, record, rid, owner=owner)
+        txn._validate_prepared_release_tree(path, manifest)
+        require(not (path / ".python-extract").exists() and not (path / "runtime-python").exists(),
+                "Unexpected generated runtime staging directory")
+        actual = _bounded_source_tree(path)
+        require(actual == row["source_tree_sha256"], "Local source payload differs from archive")
+        observation = {"release_id": rid, "manifest_sha256": row["manifest_sha256"],
+                       "source_tree_sha256": actual, "bundle_sha256": record["bundle_sha256"]}
+        if require_runtime:
+            observation["prepared_runtime_sha256"] = txn._verify_prepared_runtime_seal(path, record)
+        observed.append(observation)
+    return {"schema_version": SCHEMA, "operation_id": plan["operation_id"],
+            "verified": observed, "source_payload_matches_archive": True,
+            "archive_evidence_authenticated": False,
+            "generated_runtime_bytes_verified": require_runtime,
+            "runtime_matches_original_preparation_seal": require_runtime,
+            "independent_runtime_reconstruction_verified": False,
+            "deletion_authorized": False}
+
+
+def _inventory(state, layout, *, owner):
+    require(state.get("retention_intent") is None, "Pending retention requires recovery")
+    installed = state["installed"]
+    require(2 <= len(installed) <= 128 and set(os.listdir(layout.releases)) == set(installed),
+            "Unrecognized release inventory")
+    records = []
+    sequences = set()
+    for rid, record in sorted(installed.items()):
+        path = layout.releases / rid
+        _trusted(path, owner=owner, directory=True)
+        _manifest(path, record, rid, owner=owner)
+        seq = record.get("release_sequence")
+        require(type(seq) is int and 0 < seq <= 2147483647 and seq not in sequences
+                and rid == f"clientflow-{record.get('version')}-seq-{seq}",
+                "Ambiguous local release inventory")
+        sequences.add(seq)
+        records.append({"target_release_id": rid, "target_version": record["version"],
+                        "target_release_sequence": seq,
+                        **{key: record[key] for key in ("bundle_sha256", "bundle_size",
+                            "release_approval_reference", "release_candidate_sha256",
+                            "source_commit", "manifest_sha256")}})
+    require(type(state.get("highest_release_sequence")) is int
+            and max(sequences) == state["highest_release_sequence"],
+            "Local high-water differs from inventory")
+    return {"active_release_id": state["active_release_id"],
+            "previous_release_id": state["previous_release_id"],
+            "highest_release_sequence": state["highest_release_sequence"], "records": records}
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=True, allow_nan=False).encode()).hexdigest()
+
+
+@contextmanager
+def _idle_preflight(layout):
+    # Same lock order as privileged release operations. Do not claim a
+    # durable installation operation merely to perform an advisory review.
     with _exclusive_existing(layout) as owner:
-        state = _state(layout, plan, owner=owner)
-        require(state.get("retention_intent") is None and
-                state["installed"].get(plan["release_id"]) == plan["record"],
-                "Local retirement state differs")
-        require(set(os.listdir(layout.releases)) == set(state["installed"]),
-                "Unrecognized release inventory")
-        observed = []
-        device = layout.releases.lstat().st_dev
-        for rid in sorted(required):
-            record = state["installed"][rid]
-            row = evidence[rid]
-            snapshot = {"target_release_id": rid, "target_version": record["version"],
-                        "target_release_sequence": record["release_sequence"],
-                        **{key: record.get(key) for key in (
-                            "bundle_sha256", "bundle_size", "release_approval_reference",
-                            "release_candidate_sha256", "source_commit")}}
-            require(row["snapshot"] == snapshot and row["manifest_sha256"] == record["manifest_sha256"],
-                    "Archive evidence differs from release journal")
-            path = layout.releases / rid
-            _tree(path, owner=owner, device=device)
-            manifest = _manifest(path, record, rid, owner=owner)
-            txn._validate_prepared_release_tree(path, manifest)
-            require(not (path / ".python-extract").exists() and not (path / "runtime-python").exists(),
-                    "Unexpected generated runtime staging directory")
-            actual = _bounded_source_tree(path)
-            require(actual == row["source_tree_sha256"], "Local source payload differs from archive")
-            observation = {"release_id": rid, "manifest_sha256": row["manifest_sha256"],
-                           "source_tree_sha256": actual, "bundle_sha256": record["bundle_sha256"]}
-            if require_runtime:
-                observation["prepared_runtime_sha256"] = txn._verify_prepared_runtime_seal(path, record)
-            observed.append(observation)
-        return {"schema_version": SCHEMA, "operation_id": plan["operation_id"],
-                "verified": observed, "source_payload_matches_archive": True,
-                "archive_evidence_authenticated": False,
-                "generated_runtime_bytes_verified": require_runtime,
-                "runtime_matches_original_preparation_seal": require_runtime,
-                "independent_runtime_reconstruction_verified": False,
-                "deletion_authorized": False}
+        root = layout.path("/var/lib/clientflow/install-coordinator")
+        with install_coordinator._locked(root):
+            require(install_coordinator._load(root) is None,
+                    "Installation coordinator is occupied")
+            state = _quiescent_state(layout, owner=owner)
+            yield owner, state
+
+
+def run_retention_preflight(transport, *, client_id, credential_id, layout=txn.Layout()):
+    """On-demand end-to-end observation, not an execution protocol.
+
+    Never hold local locks across HTTPS. Recheck the complete inventory and
+    original journal after the response. A missing original preparation
+    seal is reported, not manufactured or repaired. No reservation, claim,
+    release mutation, or automatic scheduler is created by this function.
+    """
+    with _idle_preflight(layout) as (owner, state):
+        inventory = _inventory(state, layout, owner=owner)
+        journal_sha256 = _digest(state)
+    token = transport.issue_access_token()
+    response = transport.review_local_retention(token, deepcopy(inventory))
+    require(isinstance(response, dict) and response.get("mode") == "read_only_local_retention_preflight"
+            and response.get("reservation_created") is False
+            and response.get("deletion_authorized") is False,
+            "Retention response is not read-only")
+    review, archive = response.get("review"), response.get("archive_reference")
+    require(isinstance(review, dict) and isinstance(archive, dict)
+            and review.get("client_id") == client_id and review.get("credential_id") == credential_id
+            and review.get("inventory_sha256") == _digest(inventory)
+            and review.get("central_dependencies_reviewed") is True
+            and review.get("deletion_authorized") is False
+            and archive.get("mode") == "reviewed_archive_reference"
+            and archive.get("repository") == "kulvib/display-planiq"
+            and archive.get("registry_sha256") == review.get("registry_sha256")
+            and isinstance(archive.get("reference_sha256"), str)
+            and txn._SHA256_RE.fullmatch(archive["reference_sha256"])
+            and archive.get("live_archive_availability_verified") is False
+            and archive.get("deletion_authorized") is False,
+            "Retention preflight identity or evidence differs")
+    rid = response.get("retire_release_id")
+    protected = {inventory["active_release_id"], inventory["previous_release_id"]}
+    candidates = review.get("review_candidates")
+    require(isinstance(rid, str) and isinstance(candidates, list)
+            and bool(candidates) and all(isinstance(row, dict) and
+                isinstance(row.get("release_id"), str) for row in candidates)
+            and rid in {row["release_id"] for row in candidates}
+            and isinstance(review.get("protected_release_ids"), list)
+            and set(review["protected_release_ids"]) == protected and rid not in protected,
+            "Retention candidate or protected releases differ")
+    with _idle_preflight(layout) as (owner, state):
+        require(_digest(state) == journal_sha256 and _inventory(state, layout, owner=owner) == inventory,
+                "Local release state changed during retention preflight")
+        require(rid in state["installed"], "Retention candidate missing")
+        plan = validate_plan({"schema_version": SCHEMA, "operation_id": str(uuid.uuid4()),
+            "release_id": rid, "record": deepcopy(state["installed"][rid]),
+            **{key: inventory[key] for key in ("active_release_id", "previous_release_id",
+                                              "highest_release_sequence")}})
+        # Verify source bytes first; then verify every available original seal
+        # and explicitly distinguish a missing seal from a failed comparison.
+        proof = _verify_locked(plan, archive.get("verified"), layout=layout, owner=owner,
+                               state=state, require_runtime=False)
+        missing = []
+        for row in proof["verified"]:
+            release_id = row["release_id"]
+            record = state["installed"][release_id]
+            if "prepared_runtime_sha256" not in record:
+                missing.append(release_id)
+            else:
+                row["prepared_runtime_sha256"] = txn._verify_prepared_runtime_seal(
+                    layout.releases / release_id, record)
+        proof["generated_runtime_bytes_verified"] = not missing
+        proof["runtime_matches_original_preparation_seal"] = not missing
+        return {"mode": "read_only_local_retention_preflight_result",
+                "client_id": client_id, "inventory_sha256": _digest(inventory),
+                "reference_sha256": archive["reference_sha256"], "retire_release_id": rid,
+                "protected_release_ids": sorted(protected), "verified": proof["verified"],
+                "source_payload_matches_archive": True,
+                "runtime_matches_original_preparation_seal": not missing,
+                "missing_preparation_seal_release_ids": sorted(missing),
+                "live_archive_availability_verified": False,
+                "reservation_created": False, "deletion_authorized": False}
 
 
 def retire_local_release(plan, *, layout=txn.Layout(), verify_authority, checkpoint=lambda _: None):

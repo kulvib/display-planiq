@@ -7,6 +7,7 @@ from test_clientflow_local_release_inventory_140 import setup, write, ACTIVE, PR
 from clientflow_release import transaction as txn, install_coordinator
 from clientflow_release.local_retention import (
     retire_local_release, verify_local_source_evidence, verify_local_retention_evidence,
+    run_retention_preflight,
 )
 
 
@@ -238,3 +239,75 @@ def test_strict_local_evidence_requires_original_runtime_seal(tmp_path, monkeypa
         assert not result["deletion_authorized"]
     assert layout.state_file.read_bytes() == before
     assert set(p.name for p in layout.releases.iterdir()) == {ACTIVE, PREVIOUS, OLDER}
+
+@pytest.mark.parametrize("change", [None, "identity", "digest", "journal", "coordinator", "runtime"])
+def test_end_to_end_preflight_never_claims_or_retires(tmp_path, monkeypatch, change):
+    from clientflow_release.local_retention import _digest
+    layout, state, plan = fixture(tmp_path, monkeypatch)
+    root = layout.path("/var/lib/clientflow/install-coordinator")
+    install_coordinator.release(owner="update_clientflow", operation_id=plan["operation_id"], root=root)
+    archive_rows = []
+    for rid, record in state["installed"].items():
+        path = layout.releases / rid
+        source = path / "source"
+        source.write_bytes(b"fixture")
+        source.chmod(0o444)
+        snapshot = {"target_release_id": rid, "target_version": record["version"],
+                    "target_release_sequence": record["release_sequence"],
+                    **{key: record[key] for key in ("bundle_sha256", "bundle_size",
+                        "release_approval_reference", "release_candidate_sha256", "source_commit")}}
+        archive_rows.append({"snapshot": snapshot, "downloaded_bytes_verified": True,
+                             "manifest_sha256": record["manifest_sha256"],
+                             "source_tree_sha256": txn._source_tree_digest(path)})
+        if rid == ACTIVE:
+            runtime = path / "runtime"
+            runtime.mkdir()
+            (runtime / "python").write_bytes(b"prepared")
+            (runtime / "python").chmod(0o555)
+            runtime.chmod(0o555)
+            record["prepared_runtime_sha256"] = txn._prepared_runtime_digest(path)
+    write(layout.state_file, state)
+    before = layout.state_file.read_bytes()
+    if change == "runtime":
+        python = layout.releases / ACTIVE / "runtime/python"
+        python.chmod(0o755)
+        python.write_bytes(b"changed")
+        python.chmod(0o555)
+    class Transport:
+        def issue_access_token(self):
+            return "test"
+        def review_local_retention(self, token, inventory):
+            assert token == "test"
+            # Network is outside both filesystem locks.
+            assert install_coordinator.snapshot(root=root) is None
+            if change == "journal":
+                txn._append_history(state, "fixture-change")
+                write(layout.state_file, state)
+            if change == "coordinator":
+                install_coordinator.claim(owner="update_os", operation_id=plan["operation_id"], root=root)
+            return {"mode": "read_only_local_retention_preflight", "reservation_created": False,
+                    "deletion_authorized": False, "retire_release_id": OLDER,
+                    "review": {"client_id": 4 if change == "identity" else 3,
+                        "credential_id": "fixture-credential", "registry_sha256": "a"*64,
+                        "inventory_sha256": "f"*64 if change == "digest" else _digest(inventory),
+                        "central_dependencies_reviewed": True, "deletion_authorized": False,
+                        "protected_release_ids": [ACTIVE, PREVIOUS],
+                        "review_candidates": [{"release_id": OLDER}]},
+                    "archive_reference": {"mode": "reviewed_archive_reference",
+                        "repository": "kulvib/display-planiq", "registry_sha256": "a"*64,
+                        "reference_sha256": "b"*64, "live_archive_availability_verified": False,
+                        "deletion_authorized": False, "verified": archive_rows}}
+    if change:
+        with pytest.raises(txn.TransactionError):
+            run_retention_preflight(Transport(), client_id=3, credential_id="fixture-credential", layout=layout)
+    else:
+        result = run_retention_preflight(Transport(), client_id=3, credential_id="fixture-credential", layout=layout)
+        assert result["source_payload_matches_archive"]
+        assert result["missing_preparation_seal_release_ids"] == sorted([PREVIOUS, OLDER])
+        assert not result["runtime_matches_original_preparation_seal"]
+        assert not result["reservation_created"] and not result["deletion_authorized"]
+    if change != "journal":
+        assert layout.state_file.read_bytes() == before
+    assert set(p.name for p in layout.releases.iterdir()) == {ACTIVE, PREVIOUS, OLDER}
+    if change != "coordinator":
+        assert install_coordinator.snapshot(root=root) is None

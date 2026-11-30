@@ -1364,6 +1364,7 @@ def transaction_main(argv: list[str] | None = None) -> int:
     recover.add_argument("--expected-release-approval-reference", required=True)
     sub.add_parser("promote-rollback-host")
     sub.add_parser("release-inventory")
+    sub.add_parser("retention-preflight")
     boot = sub.add_parser("baseline-boot-evidence")
     boot.add_argument("--expected-release-id", required=True)
     boot.add_argument("--expected-bundle-sha256", required=True)
@@ -1400,6 +1401,14 @@ def transaction_main(argv: list[str] | None = None) -> int:
     elif args.operation == "release-inventory":
         _require_root(Layout())
         result = release_inventory()
+    elif args.operation == "retention-preflight":
+        _require_root(Layout())
+        from .local_retention import run_retention_preflight
+        from .updater_config import UpdaterConfig
+        from .updater_transport import UpdaterTransport
+        config = UpdaterConfig.from_environment()
+        result = run_retention_preflight(UpdaterTransport(config), client_id=config.client_id,
+                                         credential_id=config.credential_id)
     elif args.operation == "promote-rollback-host":
         _require_root(Layout())
         from .transaction import promote_durable_rollback_host
