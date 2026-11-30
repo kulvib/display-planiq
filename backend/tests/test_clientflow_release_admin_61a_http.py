@@ -2071,23 +2071,30 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
                         archive_report=archive_report, local_report=local_report)
     session.rollback()
     recovery_path = admin_status + "/" + unused_id + "/recover-credential"
-    assert http.post(recovery_path, json={**admin_body, "confirmed": False}).status_code == 409
-    assert http.post(recovery_path, json={**admin_body, "reservation_sha256": "f"*64}).status_code == 409
-    reply = http.post(recovery_path, json=admin_body)
+    replacement, pem, replacement_key_id, replacement_jwk, replacement_thumbprint = _key_material()
+    recovery_body = {**admin_body, "expected_key_id": replacement_key_id}
+    assert http.post(recovery_path, json={**recovery_body, "confirmed": False}).status_code == 409
+    assert http.post(recovery_path, json={**recovery_body, "reservation_sha256": "f"*64}).status_code == 409
+    reply = http.post(recovery_path, json=recovery_body)
     assert reply.status_code == 200, reply.text
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-    from service1.clientflow_update_auth import canonical_update_public_key
-    replacement = Ed25519PrivateKey.generate()
-    pem = replacement.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode("ascii")
-    _, _, replacement_jwk, replacement_thumbprint = canonical_update_public_key(pem)
+    assert reply.json()["expected_key_id"] == replacement_key_id
+    provision_path = "/api/clientflow-update/provision"
+    def proof_for(key, jwk):
+        return _dpop(key, jwk, method="POST", htu="http://testserver" + provision_path)
     provision_body = {"code": reply.json()["code"], "public_key_pem": pem}
-    provision = http.post("/api/clientflow-update/provision", json=provision_body)
+    wrong_key, wrong_pem, _, wrong_jwk, _ = _key_material()
+    assert http.post(provision_path, json={**provision_body, "public_key_pem": wrong_pem,
+        "recovery_proof": proof_for(wrong_key, wrong_jwk)}).status_code == 401
+    assert http.post(provision_path, json=provision_body).status_code == 401
+    provision_body["recovery_proof"] = proof_for(replacement, replacement_jwk)
+    provision = http.post(provision_path, json=provision_body)
     assert provision.status_code == 200, provision.text
     new_id = provision.json()["id"]
     assert provision.json()["rotated_from_credential_id"] == credential
-    assert http.post("/api/clientflow-update/provision", json=provision_body).status_code == 401
-    assert http.post(recovery_path, json=admin_body).status_code == 409
+    assert http.post(provision_path, json=provision_body).status_code == 401
+    retry = http.post(provision_path, json={**provision_body, "recovery_proof": proof_for(replacement, replacement_jwk)})
+    assert retry.status_code == 200 and retry.json() == provision.json()
+    assert http.post(recovery_path, json=recovery_body).status_code == 409
     new_token, _ = issue_update_access_token(credential=session.get(ClientFlowUpdateCredential, new_id),
         client=session.get(Client, 3), scopes=normalize_scopes("deployment:read deployment:report"),
         dpop_thumbprint=replacement_thumbprint)

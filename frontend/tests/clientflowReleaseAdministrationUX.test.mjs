@@ -219,12 +219,12 @@ test("daily administration separates open recovery work from immutable history a
 });
 
 
-import { validateRetentionStatus, verifyRetentionAbandonment } from "../src/pages/adminpages/clientflowRetention.mjs";
+import { validateRetentionStatus, verifyRetentionAbandonment, verifyRetentionRecoveryCode } from "../src/pages/adminpages/clientflowRetention.mjs";
 
 test("retention cancellation is bound to the reviewed client and operation, never a grant", () => {
   const id = "00000000-0000-4000-8000-000000000003";
   const row = {operation_id:id,client_id:3,reservation_sha256:"a".repeat(64),state:"reserved",
-    can_abandon:true,credential_revoked:false,retire_release_ids:["clientflow-1.4.2-seq-1252"],closure:null};
+    can_abandon:true,can_recover_credential:false,credential_revoked:false,retire_release_ids:["clientflow-1.4.2-seq-1252"],closure:null};
   const data = {operation:row,deletion_authorized:false};
   assert.equal(validateRetentionStatus(data,3),row);
   assert.equal(validateRetentionStatus({operation:null,deletion_authorized:false},3),null);
@@ -235,6 +235,12 @@ test("retention cancellation is bound to the reviewed client and operation, neve
     reservation_sha256:row.reservation_sha256,before_sha256:"b".repeat(64),actor_user_id:1}};
   assert.equal(verifyRetentionAbandonment(result,row),result.closure);
   assert.throws(()=>verifyRetentionAbandonment({...result,closure:{...result.closure,operation_id:"wrong"}},row));
+  const keyId="a".repeat(32);
+  const recover = {deletion_authorized:false,purpose:"recovery",operation_id:id,expected_key_id:keyId,
+    code:"cfup_"+"a".repeat(43),expires_at:"2026-11-30T20:00:00Z"};
+  assert.equal(verifyRetentionRecoveryCode(recover,row,keyId).code,recover.code);
+  assert.throws(()=>verifyRetentionRecoveryCode({...recover,expected_key_id:"b".repeat(32)},row,keyId));
+  assert.throws(()=>validateRetentionStatus({...data,operation:{...row,can_recover_credential:true}},3));
   const panel=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRetentionPanel.jsx",import.meta.url),"utf8");
   assert.doesNotMatch(panel,/setInterval|localStorage|sessionStorage/);
   assert.match(panel,/getAuthSessionSignal/);

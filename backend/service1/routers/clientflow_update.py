@@ -87,6 +87,7 @@ class UpdateProvisioningTokenRead(BaseModel):
 class UpdateProvisionRequest(BaseModel):
     code: str = PydanticField(min_length=24, max_length=200)
     public_key_pem: str = PydanticField(min_length=80, max_length=4096)
+    recovery_proof: str | None = PydanticField(default=None, min_length=40, max_length=16384)
 
 
 class UpdateCredentialRead(BaseModel):
@@ -365,12 +366,27 @@ def provision_clientflow_update_credential(
         window_seconds=60,
         detail="For mange ClientFlow update-provisioning forsøg",
     )
+    from ..clientflow_update_auth import retention_provisioning_receipt
+    from ..clientflow_retention_reservation import recovery_token_marker, RetentionReservationDenied
     try:
-        credential, token, client = consume_provisioning_token(
-            session,
-            code=body.code,
-            public_key_pem=body.public_key_pem,
-        )
+        receipt = retention_provisioning_receipt(session, code=body.code, public_key_pem=body.public_key_pem) if body.recovery_proof else None
+        if receipt is not None:
+            credential, token, client = receipt
+        else:
+            credential, token, client = consume_provisioning_token(
+                session, code=body.code, public_key_pem=body.public_key_pem)
+        recovery = recovery_token_marker(session, token) is not None
+        if recovery:
+            if not body.recovery_proof:
+                raise ClientFlowUpdateAuthError("Retention recovery requires new-key proof")
+            verify_dpop_proof(session, request=request, proof=body.recovery_proof, credential=credential,
+                              access_token=None)
+        elif body.recovery_proof:
+            raise ClientFlowUpdateAuthError("Recovery proof requires retention-bound code")
+        if receipt is not None:
+            session.commit()
+            session.refresh(credential)
+            return _credential_read(credential)
         add_audit_log(
             session,
             action="clientflow_update_credential_provisioned",
@@ -391,7 +407,7 @@ def provision_clientflow_update_credential(
         session.commit()
         session.refresh(credential)
         return _credential_read(credential)
-    except ClientFlowUpdateAuthError as exc:
+    except (ClientFlowUpdateAuthError, RetentionReservationDenied) as exc:
         session.rollback()
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
 

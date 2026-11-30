@@ -582,10 +582,11 @@ def create_provisioning_token(
     created_by_user_id: int | None,
     retention_operation_id: str | None = None,
     reservation_sha256: str | None = None,
+    expected_key_id: str | None = None,
 ) -> tuple[ClientFlowUpdateProvisioningToken, str]:
     from . import clientflow_retention_reservation as retention
     recovery = None
-    if retention_operation_id is not None or reservation_sha256 is not None:
+    if retention_operation_id is not None or reservation_sha256 is not None or expected_key_id is not None:
         try:
             client = lock_update_identity_client(session, int(client.id))
             recovery = retention.recovery_provision_context(session, client_id=int(client.id),
@@ -634,7 +635,11 @@ def create_provisioning_token(
         ) from exc
     if recovery is not None:
         row, body, predecessor = recovery
-        retention.record_recovery_provision(session, row=row, body=body, predecessor=predecessor, token=token)
+        try:
+            retention.record_recovery_provision(session, row=row, body=body, predecessor=predecessor,
+                                               token=token, expected_key_id=expected_key_id)
+        except retention.RetentionReservationDenied as exc:
+            raise ClientFlowUpdateAuthError(str(exc)) from exc
     return token, code
 
 
@@ -671,7 +676,8 @@ def consume_provisioning_token(
         raise ClientFlowUpdateAuthError("Update provisioning-koden er ugyldig, brugt eller udløbet")
     from . import clientflow_retention_reservation as retention
     try:
-        recovery = retention.recovery_token_context(session, token)
+        _, key_id, _, _ = canonical_update_public_key(public_key_pem)
+        recovery = retention.recovery_token_context(session, token, key_id=key_id)
     except retention.RetentionReservationDenied as exc:
         raise ClientFlowUpdateAuthError(str(exc)) from exc
     if recovery is None:
@@ -752,3 +758,35 @@ def http_auth_error(exc: ClientFlowUpdateAuthError, *, scheme: str = "DPoP") -> 
         detail=str(exc),
         headers={"WWW-Authenticate": scheme},
     )
+
+
+
+def retention_provisioning_receipt(session, *, code: str, public_key_pem: str):
+    """Idempotent recovery read, not second credential issuance.
+
+    The caller must additionally prove possession using fresh DPoP before
+    returning the public credential metadata. Ordinary codes remain single-use.
+    """
+    from . import clientflow_retention_reservation as retention
+    digest = provisioning_code_hash(code)
+    token = session.exec(select(ClientFlowUpdateProvisioningToken).where(
+        ClientFlowUpdateProvisioningToken.code_hash == digest)).one_or_none()
+    if token is None or token.used_at is None:
+        return None
+    client = lock_update_identity_client(session, token.client_id)
+    token = session.exec(select(ClientFlowUpdateProvisioningToken).where(
+        ClientFlowUpdateProvisioningToken.id == token.id)
+        .execution_options(populate_existing=True).with_for_update()).one_or_none()
+    if token is None or token.used_at is None or token.revoked_at is not None or token.expires_at < utcnow():
+        raise ClientFlowUpdateAuthError("Update provisioning-koden er ugyldig eller udløbet")
+    try:
+        if retention.recovery_token_marker(session, token) is None:
+            return None
+        canonical, key_id, _, _ = canonical_update_public_key(public_key_pem)
+        credential = active_update_credential(session, client_id=client.id, for_update=True)
+        retention.require(credential is not None and credential.key_id == key_id
+                          and credential.public_key_pem == canonical, "Retention recovery key differs")
+        retention.recovery_receipt_binding(session, token=token, credential=credential)
+        return credential, token, client
+    except retention.RetentionReservationDenied as exc:
+        raise ClientFlowUpdateAuthError(str(exc)) from exc

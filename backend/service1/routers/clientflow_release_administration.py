@@ -881,9 +881,13 @@ def abandon_pending_retention(client_id: int, operation_id: str, payload: Retent
 
 
 
+class RetentionRecoveryCredentialRequest(RetentionAbandonRequest):
+    expected_key_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
 @managed_router.post("/retention/clients/{client_id}/{operation_id}/recover-credential")
 def authorize_retention_credential_recovery(client_id: int, operation_id: str,
-                                             payload: RetentionAbandonRequest, request: Request,
+                                             payload: RetentionRecoveryCredentialRequest, request: Request,
                                              response: Response, session: Session = Depends(get_session),
                                              user: User = Depends(get_current_superadmin_user)):
     from ..clientflow_update_auth import create_provisioning_token, ClientFlowUpdateAuthError
@@ -896,17 +900,19 @@ def authorize_retention_credential_recovery(client_id: int, operation_id: str,
         raise HTTPException(status_code=404, detail="Klient findes ikke")
     try:
         token, code = create_provisioning_token(session, client=client, created_by_user_id=int(user.id),
-            retention_operation_id=operation_id, reservation_sha256=payload.reservation_sha256)
+            retention_operation_id=operation_id, reservation_sha256=payload.reservation_sha256,
+            expected_key_id=payload.expected_key_id)
         add_audit_log(session, action="clientflow_retention_credential_recovery_authorized",
                       request=request, actor=user, target_organization_id=client.organization_id,
                       entity_type="client", entity_id=client_id, entity_label=client.name,
                       severity="critical", is_critical=True,
                       details={"operation_id": operation_id, "reservation_sha256": payload.reservation_sha256,
-                               "token_id": token.id})
+                               "token_id": token.id, "expected_key_id": payload.expected_key_id})
         expires_at = token.expires_at
         session.commit()
         return {"code": code, "expires_at": expires_at, "purpose": "recovery",
-                "operation_id": operation_id, "deletion_authorized": False}
+                "operation_id": operation_id, "expected_key_id": payload.expected_key_id,
+                "deletion_authorized": False}
     except (ClientFlowUpdateAuthError, ValueError, RuntimeError) as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail="Credential-recovery kunne ikke autoriseres") from exc

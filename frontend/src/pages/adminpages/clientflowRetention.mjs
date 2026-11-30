@@ -10,7 +10,8 @@ export function validateRetentionStatus(data, clientId, operationId = null) {
       (operationId !== null && row.operation_id !== operationId) ||
       !SHA.test(row.reservation_sha256 || "") ||
       !["reserved", "execution_fenced", "abandoned", "reconciled"].includes(row.state) ||
-      typeof row.credential_revoked !== "boolean" ||
+      typeof row.credential_revoked !== "boolean" || typeof row.can_recover_credential !== "boolean" ||
+      (row.can_recover_credential && (!row.credential_revoked || row.state === "reserved")) ||
       row.can_abandon !== (row.state === "reserved") ||
       !Array.isArray(row.retire_release_ids) || row.retire_release_ids.length !== 1 ||
       !RELEASE.test(row.retire_release_ids[0]) ||
@@ -28,4 +29,15 @@ export function verifyRetentionAbandonment(data, reviewed) {
       receipt.actor_user_id <= 0)
     throw new Error("Annulleringskvitteringen kunne ikke verificeres.");
   return receipt;
+}
+
+
+
+export function verifyRetentionRecoveryCode(data, reviewed, keyId) {
+  if (data?.deletion_authorized !== false || data.purpose !== "recovery" ||
+      data.operation_id !== reviewed.operation_id || data.expected_key_id !== keyId ||
+      !/^cfup_[A-Za-z0-9_-]{43}$/.test(data.code || "") ||
+      typeof data.expires_at !== "string" || !Number.isFinite(Date.parse(data.expires_at)))
+    throw new Error("Recoverykoden kunne ikke verificeres.");
+  return {code:data.code, expires_at:data.expires_at};
 }

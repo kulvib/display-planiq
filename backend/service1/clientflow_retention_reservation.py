@@ -647,12 +647,17 @@ def operator_status(session, *, client_id, operation_id=None):
             "Retention credential missing")
     state = ("abandoned" if closed.event_type == ABANDONED else "reconciled") if closed else (
         "execution_fenced" if marker else "reserved")
+    try:
+        _recovery_predecessor(session, row, body)
+        can_recover = True
+    except RetentionReservationDenied:
+        can_recover = False
     return {"operation": {
         "operation_id": operation_id, "client_id": client_id,
         "reservation_sha256": body["reservation_sha256"],
         "state": state, "credential_revoked": credential.revoked_at is not None,
         "retire_release_ids": doc["retire_release_ids"],
-        "can_abandon": state == "reserved",
+        "can_abandon": state == "reserved", "can_recover_credential": can_recover,
         "closure": deepcopy(closed.payload) if closed else None,
     }, "deletion_authorized": False}
 
@@ -706,6 +711,12 @@ def recovery_provision_context(session, *, client_id, operation_id, reservation_
     require(doc["client_id"] == client_id and body["reservation_sha256"] == reservation_sha256,
             "Retention recovery reservation differs")
     _require_client_scope(session, doc)
+    return row, body, _recovery_predecessor(session, row, body)
+
+
+def _recovery_predecessor(session, row, body):
+    client_id = body["reservation"]["client_id"]
+    operation_id = row.id
     marker = _fence(session, row, body)
     closed = _closure(session, row, body)
     require(marker is not None or closed is not None,
@@ -725,21 +736,23 @@ def recovery_provision_context(session, *, client_id, operation_id, reservation_
     require(latest is not None and latest.revoked_at is not None
             and (latest.id == row.credential_id or recovery_binding_matches(session, row, body, latest.id)),
             "Latest revoked identity is not bound to this retention operation")
-    return row, body, latest
+    return latest
 
 
-def record_recovery_provision(session, *, row, body, predecessor, token):
+def record_recovery_provision(session, *, row, body, predecessor, token, expected_key_id):
+    require(isinstance(expected_key_id, str) and re.fullmatch(r"[a-f0-9]{32}", expected_key_id),
+            "Recovery key fingerprint required")
     from .clientflow_deployments import append_event
     append_event(session, deployment_id=row.deployment_id, event_type=RECOVERY_PROVISION,
                  event_id=recovery_event_id(RECOVERY_PROVISION, token.id), credential_id=row.credential_id,
                  payload={"operation_id": row.id, "client_id": token.client_id,
                           "reservation_sha256": body["reservation_sha256"],
                           "predecessor_id": predecessor.id, "token_id": token.id,
-                          "actor_user_id": token.created_by_user_id})
+                          "expected_key_id": expected_key_id, "actor_user_id": token.created_by_user_id})
     session.flush()
 
 
-def recovery_token_context(session, token):
+def recovery_token_marker(session, token):
     marker = session.get(ClientFlowDeploymentEvent, recovery_event_id(RECOVERY_PROVISION, token.id))
     if marker is None:
         return None
@@ -748,6 +761,17 @@ def recovery_token_context(session, token):
             and payload.get("token_id") == token.id and payload.get("client_id") == token.client_id
             and payload.get("actor_user_id") == token.created_by_user_id and token.purpose == "recovery",
             "Retention recovery provisioning binding differs")
+    require(isinstance(payload.get("expected_key_id"), str) and re.fullmatch(r"[a-f0-9]{32}", payload["expected_key_id"]),
+            "Retention recovery key fingerprint missing")
+    return marker
+
+
+def recovery_token_context(session, token, *, key_id):
+    marker = recovery_token_marker(session, token)
+    if marker is None:
+        return None
+    payload = marker.payload
+    require(payload["expected_key_id"] == key_id, "Retention recovery key fingerprint differs")
     row, body, predecessor = recovery_provision_context(session, client_id=token.client_id,
         operation_id=payload["operation_id"], reservation_sha256=payload["reservation_sha256"],
         actor_user_id=token.created_by_user_id)
@@ -767,3 +791,22 @@ def record_recovery_binding(session, *, row, body, predecessor, credential, toke
                           "original_credential_id": row.credential_id, "predecessor_id": predecessor.id,
                           "token_id": token.id, "actor_user_id": token.created_by_user_id})
     session.flush()
+
+
+
+def recovery_receipt_binding(session, *, token, credential):
+    """Return only the already committed identity for the exact used code/key."""
+    marker = recovery_token_marker(session, token)
+    require(marker is not None and marker.payload["expected_key_id"] == credential.key_id,
+            "Retention recovery key differs")
+    row = session.get(ClientFlowDeploymentEvent, marker.payload["operation_id"])
+    require(row is not None, "Retention recovery reservation missing")
+    body = _view(row)
+    _require_client_scope(session, body["reservation"])
+    binding = session.get(ClientFlowDeploymentEvent, recovery_event_id(RECOVERY_BOUND, credential.id))
+    require(recovery_binding_matches(session, row, body, credential.id) and binding is not None
+            and binding.payload.get("token_id") == token.id
+            and marker.deployment_id == row.deployment_id and marker.credential_id == row.credential_id
+            and marker.payload["reservation_sha256"] == body["reservation_sha256"]
+            and credential.client_id == token.client_id and credential.revoked_at is None,
+            "Retention recovery receipt differs")
