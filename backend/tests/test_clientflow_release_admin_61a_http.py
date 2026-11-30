@@ -1789,6 +1789,10 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     reserved = reply.json()
     assert reserved["state"] == "reserved" and reserved["deletion_authorized"] is False
     assert http.post(protocol_base, headers=signed, json=reserve_body).status_code == 401
+    monkeypatch.delenv(clientflow_retention_protocol.ENABLE_FLAG)
+    retry = http.post(protocol_base, headers=protocol_headers(protocol_base), json=reserve_body)
+    assert retry.status_code == 200 and retry.json() == reserved
+    monkeypatch.setenv(clientflow_retention_protocol.ENABLE_FLAG, "true")
     status_path = protocol_base + "/" + operation_id + "/status"
     status_body = {"reservation_sha256": reserved["reservation_sha256"]}
     reply = http.post(status_path, headers=protocol_headers(status_path, read_token), json=status_body)

@@ -905,6 +905,7 @@ def preflight_clientflow_local_retention(body: LocalRetentionReviewRequest, requ
         session.rollback()
         return {"mode": "read_only_local_retention_preflight", "review": review,
                 "retire_release_id": candidate, "archive_reference": reference,
+                "execution_enabled": retention_protocol.enabled(),
                 "reservation_created": False, "deletion_authorized": False}
     except (ValueError, RuntimeError, OSError) as exc:
         session.rollback()
@@ -932,11 +933,10 @@ def reserve_clientflow_local_retention(body: retention_protocol.ReservationReque
                                        response: Response, session: Session = Depends(get_session)):
     from ..clientflow_retention_reservation import reserve
     identity = _retention_identity(session, request, response, scope="deployment:report")
-    if not retention_protocol.enabled():
-        _retention_denied(session, "Local retention execution disabled")
     try:
         result = reserve(session, **identity, operation_id=body.operation_id, inventory=body.inventory,
-                         expected_inventory_sha256=body.expected_inventory_sha256)
+                         expected_inventory_sha256=body.expected_inventory_sha256,
+                         allow_new=retention_protocol.enabled())
         session.commit()
         return result
     except (ValueError, RuntimeError, OSError) as exc:

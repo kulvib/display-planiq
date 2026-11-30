@@ -433,7 +433,7 @@ def compare_reconstructed_runtimes(first, second):
 
 
 def run_retention_preflight(transport, *, client_id, credential_id, layout=txn.Layout(),
-                            legacy_bundles=None):
+                            legacy_bundles=None, _include_context=False):
     """On-demand end-to-end observation, not an execution protocol.
 
     Never hold local locks across HTTPS. Recheck the complete inventory and
@@ -578,7 +578,7 @@ def run_retention_preflight(transport, *, client_id, credential_id, layout=txn.L
                     "historical_pre_relocation_hashes_verified": False})
         proof["generated_runtime_bytes_verified"] = not missing
         proof["runtime_matches_original_preparation_seal"] = not missing
-        return {"mode": "read_only_local_retention_preflight_result",
+        result = {"mode": "read_only_local_retention_preflight_result",
                 "client_id": client_id, "inventory_sha256": _digest(inventory),
                 "reference_sha256": archive["reference_sha256"], "retire_release_id": rid,
                 "protected_release_ids": sorted(protected), "verified": proof["verified"],
@@ -593,6 +593,12 @@ def run_retention_preflight(transport, *, client_id, credential_id, layout=txn.L
                 "original_seal_backfilled": False,
                 "live_archive_availability_verified": False,
                 "reservation_created": False, "deletion_authorized": False}
+        if _include_context:
+            # Internal root-only orchestration input, never a grant.
+            result["operation_context"] = {"inventory": inventory, "plan": plan,
+                "archive": deepcopy(archive), "journal_sha256": journal_sha256,
+                "execution_enabled": response.get("execution_enabled") is True}
+        return result
 
 
 def verify_reserved_retention_evidence(plan, archive, reservation, *, layout=txn.Layout()):
@@ -602,6 +608,12 @@ def verify_reserved_retention_evidence(plan, archive, reservation, *, layout=txn
     Nothing here grants deletion, writes a seal, or changes the journal.
     """
     plan = validate_plan(plan)
+    with _exclusive_existing(layout) as owner:
+        state = _state(layout, plan, owner=owner)
+        return _reserved_evidence_locked(plan, archive, reservation, layout=layout, owner=owner, state=state)
+
+
+def _reserved_evidence_locked(plan, archive, reservation, *, layout, owner, state):
     require(isinstance(reservation, dict) and set(reservation) ==
             {"reservation", "reservation_sha256", "state", "deletion_authorized"}
             and reservation["state"] == "reserved" and reservation["deletion_authorized"] is False
@@ -637,52 +649,63 @@ def verify_reserved_retention_evidence(plan, archive, reservation, *, layout=txn
                 and row.get("pre_relocation_hashes_verified") is True,
                 "Malformed reserved runtime reference")
         by_id[row["release_id"]] = row
-    with _exclusive_existing(layout) as owner:
-        state = _state(layout, plan, owner=owner)
-        inventory = _inventory(state, layout, owner=owner)
-        require(inventory == doc.get("before") and _digest(inventory) == doc.get("before_sha256"),
-                "Reserved local inventory differs")
-        proof = _verify_locked(plan, archive.get("verified"), layout=layout, owner=owner,
-                               state=state, require_runtime=False)
-        from .runtime_record_evidence import relocation_evidence
-        observations = []
-        for row in proof["verified"]:
-            rid = row["release_id"]
-            record = state["installed"][rid]
-            root = layout.releases / rid
-            expected = by_id[rid]
-            manifest = _manifest(root, record, rid, owner=owner)
-            observed = relocation_evidence(root, manifest)
-            require(all(row[key] == expected.get(key) for key in (
-                "bundle_sha256", "manifest_sha256", "source_tree_sha256"))
-                and all(observed[key] == expected.get(key) for key in (
-                    "record_path", "relocated_runtime_sha256", "normalized_script_rows"))
-                and observed["schema"] == runtime["comparison_schema"]
-                and observed["pre_relocation_hashes_verified"] is False,
-                "Reserved runtime differs from independent reference")
-            sealed = "prepared_runtime_sha256" in record
-            if sealed:
-                require(txn._verify_prepared_runtime_seal(root, record) == observed["original_runtime_sha256"],
-                        "Reserved original preparation seal differs")
-            observations.append({**row, **{key: observed[key] for key in (
-                "record_path", "relocated_runtime_sha256", "normalized_script_rows")},
-                "observed_runtime_sha256": observed["original_runtime_sha256"],
-                "observed_record_sha256": observed["original_record_sha256"],
-                "journal_record_sha256": _digest(record),
-                "original_preparation_seal_verified": sealed,
-                "historical_pre_relocation_hashes_verified": False})
-        return {"schema_version": 2, "operation_id": plan["operation_id"],
-                "reservation_sha256": reservation["reservation_sha256"],
-                "inventory_sha256": doc["before_sha256"],
-                "archive_reference_sha256": archive["reference_sha256"],
-                "runtime_reference_sha256": runtime["reference_sha256"],
-                "comparison_schema": runtime["comparison_schema"], "verified": observations,
-                "source_payload_matches_archive": True,
-                "relocated_runtime_matches_independent_reference": True,
-                "historical_pre_relocation_hashes_verified": False, "deletion_authorized": False}
+    intent = state.get("retention_intent")
+    if intent is not None:
+        # A crash before rename may leave a prepared intent. Exact plan and
+        # source inode are required; never pretend a quarantined tree is live.
+        source = layout.releases / plan["release_id"]
+        require(isinstance(intent, dict) and intent.get("phase") == "prepared"
+                and intent.get("plan") == plan and source.is_dir()
+                and not (layout.releases / (".retire-" + plan["operation_id"])).exists()
+                and _identity(source.lstat()) == intent.get("inode"),
+                "Retention already crossed local rename boundary")
+        state = deepcopy(state)
+        state["retention_intent"] = None
+    inventory = _inventory(state, layout, owner=owner)
+    require(inventory == doc.get("before") and _digest(inventory) == doc.get("before_sha256"),
+            "Reserved local inventory differs")
+    proof = _verify_locked(plan, archive.get("verified"), layout=layout, owner=owner,
+                           state=state, require_runtime=False)
+    from .runtime_record_evidence import relocation_evidence
+    observations = []
+    for row in proof["verified"]:
+        rid = row["release_id"]
+        record = state["installed"][rid]
+        root = layout.releases / rid
+        expected = by_id[rid]
+        manifest = _manifest(root, record, rid, owner=owner)
+        observed = relocation_evidence(root, manifest)
+        require(all(row[key] == expected.get(key) for key in (
+            "bundle_sha256", "manifest_sha256", "source_tree_sha256"))
+            and all(observed[key] == expected.get(key) for key in (
+                "record_path", "relocated_runtime_sha256", "normalized_script_rows"))
+            and observed["schema"] == runtime["comparison_schema"]
+            and observed["pre_relocation_hashes_verified"] is False,
+            "Reserved runtime differs from independent reference")
+        sealed = "prepared_runtime_sha256" in record
+        if sealed:
+            require(txn._verify_prepared_runtime_seal(root, record) == observed["original_runtime_sha256"],
+                    "Reserved original preparation seal differs")
+        observations.append({**row, **{key: observed[key] for key in (
+            "record_path", "relocated_runtime_sha256", "normalized_script_rows")},
+            "observed_runtime_sha256": observed["original_runtime_sha256"],
+            "observed_record_sha256": observed["original_record_sha256"],
+            "journal_record_sha256": _digest(record),
+            "original_preparation_seal_verified": sealed,
+            "historical_pre_relocation_hashes_verified": False})
+    return {"schema_version": 2, "operation_id": plan["operation_id"],
+            "reservation_sha256": reservation["reservation_sha256"],
+            "inventory_sha256": doc["before_sha256"],
+            "archive_reference_sha256": archive["reference_sha256"],
+            "runtime_reference_sha256": runtime["reference_sha256"],
+            "comparison_schema": runtime["comparison_schema"], "verified": observations,
+            "source_payload_matches_archive": True,
+            "relocated_runtime_matches_independent_reference": True,
+            "historical_pre_relocation_hashes_verified": False, "deletion_authorized": False}
 
 
-def retire_local_release(plan, *, layout=txn.Layout(), verify_authority, checkpoint=lambda _: None):
+def retire_local_release(plan, *, layout=txn.Layout(), verify_authority, checkpoint=lambda _: None,
+                         before_rename=None):
     """Retire exactly one reviewed record with a durable intent and receipt.
 
     Caller owns and later releases the coordinator. On failure it must retain
@@ -741,6 +764,11 @@ def retire_local_release(plan, *, layout=txn.Layout(), verify_authority, checkpo
             _manifest(location, plan["record"], rid, owner=owner)
             authorize()
             if location == source:
+                if before_rename is not None:
+                    # Caller must compare fresh proof with the committed
+                    # fence under this same exclusive transaction lock.
+                    require(before_rename(state, owner) is True,
+                            "Retention final integrity check denied")
                 os.rename(source, quarantine)
             fsync_directory(layout.releases)
             checkpoint("rename_durable")

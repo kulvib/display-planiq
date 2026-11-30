@@ -1407,6 +1407,9 @@ class UpdateController:
         _require_root(self.layout)
         with ControllerLock(self.controller_state_root):
             self.controller_state.reload()
+            from . import retention_controller
+            if retention_controller.has_pending(self.layout):
+                return retention_controller.run_once(self.transport, self.config, layout=self.layout)
             previous_phase = self.controller_state.phase
             previous_state = dict(getattr(self.controller_state, "_state", {}))
             result = self._run_locked()
@@ -1445,6 +1448,10 @@ class UpdateController:
                     self._complete_advisory_release_status(result)
             except Exception as exc:  # never turn a green controller into a failure
                 print(f"clientflow-update-controller: advisory status check unavailable ({type(exc).__name__})", file=sys.stderr)
+            if result.get("status") == "idle":
+                retention = retention_controller.maybe_start(self.transport, self.config, layout=self.layout)
+                if retention is not None:
+                    return retention
             return result
 
     def _access_token_and_active_deployment(self) -> tuple[str, dict[str, Any] | None]:

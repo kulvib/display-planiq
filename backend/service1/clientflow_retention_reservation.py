@@ -172,7 +172,7 @@ def select_retirement_candidate(review):
 
 
 def reserve(session, *, client_id, credential_id, operation_id, inventory,
-            expected_inventory_sha256):
+            expected_inventory_sha256, allow_new=True):
     """Create an internal reservation after re-running the real locked review.
 
     Caller must commit before communicating a reservation. The lock order for
@@ -198,6 +198,7 @@ def reserve(session, *, client_id, credential_id, operation_id, inventory,
         state = ("abandoned" if closed.event_type == ABANDONED else "reconciled") if closed else (
             "execution_fenced" if _fence(session, row, body) else "reserved")
         return {**body, "state": state, "deletion_authorized": False}
+    require(allow_new is True, "New retention reservations disabled")
     review = review_local_retention(session, client_id=client_id,
         credential_id=credential_id, inventory=inventory)
     require(review["inventory_sha256"] == expected_inventory_sha256,

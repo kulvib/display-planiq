@@ -1364,6 +1364,7 @@ def transaction_main(argv: list[str] | None = None) -> int:
     recover.add_argument("--expected-release-approval-reference", required=True)
     sub.add_parser("promote-rollback-host")
     sub.add_parser("release-inventory")
+    sub.add_parser("retention-run")
     retention_preflight = sub.add_parser("retention-preflight")
     retention_preflight.add_argument("--legacy-bundle", action="append", default=[],
                                      metavar="RELEASE_ID=PATH")
@@ -1403,6 +1404,15 @@ def transaction_main(argv: list[str] | None = None) -> int:
     elif args.operation == "release-inventory":
         _require_root(Layout())
         result = release_inventory()
+    elif args.operation == "retention-run":
+        layout = Layout()
+        _require_root(layout)
+        from .retention_controller import run_once
+        from .update_controller import ControllerLock
+        from .updater_transport import UpdaterTransport
+        config = UpdaterConfig.from_environment()
+        with ControllerLock(layout.path("/var/lib/clientflow/update-controller")):
+            result = run_once(UpdaterTransport(config), config, layout=layout, start=True)
     elif args.operation == "retention-preflight":
         _require_root(Layout())
         from .local_retention import run_retention_preflight
