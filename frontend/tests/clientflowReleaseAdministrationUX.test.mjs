@@ -217,3 +217,26 @@ test("daily administration separates open recovery work from immutable history a
   assert.match(repair, /if \(!pending.length\) return null/);
   assert.match(ui, /Central rollback er endnu ikke tilgængelig/);
 });
+
+
+import { validateRetentionStatus, verifyRetentionAbandonment } from "../src/pages/adminpages/clientflowRetention.mjs";
+
+test("retention cancellation is bound to the reviewed client and operation, never a grant", () => {
+  const id = "00000000-0000-4000-8000-000000000003";
+  const row = {operation_id:id,client_id:3,reservation_sha256:"a".repeat(64),state:"reserved",
+    can_abandon:true,credential_revoked:false,retire_release_ids:["clientflow-1.4.2-seq-1252"],closure:null};
+  const data = {operation:row,deletion_authorized:false};
+  assert.equal(validateRetentionStatus(data,3),row);
+  assert.equal(validateRetentionStatus({operation:null,deletion_authorized:false},3),null);
+  for (const change of [{client_id:4},{state:"execution_fenced"},{can_abandon:false},{credential_revoked:null},{reservation_sha256:"bad"}])
+    assert.throws(()=>validateRetentionStatus({...data,operation:{...row,...change}},3));
+  assert.throws(()=>validateRetentionStatus({...data,deletion_authorized:true},3));
+  const result = {state:"abandoned",deletion_authorized:false,closure:{operation_id:id,
+    reservation_sha256:row.reservation_sha256,before_sha256:"b".repeat(64),actor_user_id:1}};
+  assert.equal(verifyRetentionAbandonment(result,row),result.closure);
+  assert.throws(()=>verifyRetentionAbandonment({...result,closure:{...result.closure,operation_id:"wrong"}},row));
+  const panel=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRetentionPanel.jsx",import.meta.url),"utf8");
+  assert.doesNotMatch(panel,/setInterval|localStorage|sessionStorage/);
+  assert.match(panel,/getAuthSessionSignal/);
+  assert.match(panel,/Lokal journal og installationslås er ikke verificeret afsluttet/);
+});
