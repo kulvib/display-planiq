@@ -33,17 +33,16 @@ import SaveIcon from "@mui/icons-material/Save";
 import SystemUpdateAltIcon from "@mui/icons-material/SystemUpdateAlt";
 import DeleteSweepIcon from "@mui/icons-material/DeleteSweep";
 import RefreshIcon from "@mui/icons-material/Refresh";
-import { buildClientflowUpdateRequest } from "./clientflowUpdateRequest.mjs";
 import { editConfigurationDraft, reconcileConfigurationDraft } from "./configurationDraft.mjs";
 import apiClient from "../../api/client";
-import { BASELINE_ID, BASELINE_VERSION, validateManagedPreview, validateOrderAvailability, verifyOrderResult } from "../adminpages/clientflowStandardOrders.mjs";
-import { normalizeClientflowReleaseCatalog, selectableClientflowUpdateReleases, compatibleClientflowUpdateReleases, managedUpdateNotice } from "./clientflowCatalogOptions.mjs";
-import { getOrganizations as apiGetOrganizations, updateClient as apiUpdateClient, changeClientOrganization as apiChangeClientOrganization, getClientflowReleases, getActiveClientflowDeployment, getClientflowRecoveryGate, acknowledgeClientflowRecovery, requestClientflowDeployment, cancelClientflowDeployment, requestOsUpdate, requestFirmwareUpdate, requestCfadminPasswordChange as apiRequestCfadminPasswordChange, requestLocalHostnameChange as apiRequestLocalHostnameChange, getClientLocalManagement as apiGetClientLocalManagement } from "../../api";
+import { validateManagedPreview, validateOrderAvailability, verifyOrderResult } from "../adminpages/clientflowStandardOrders.mjs";
+import { normalizeClientflowReleaseCatalog, selectableClientflowUpdateReleases, managedUpdateNotice } from "./clientflowCatalogOptions.mjs";
+import { getOrganizations as apiGetOrganizations, updateClient as apiUpdateClient, changeClientOrganization as apiChangeClientOrganization, getClientflowReleases, getActiveClientflowDeployment, getClientflowRecoveryGate, acknowledgeClientflowRecovery, cancelClientflowDeployment, requestOsUpdate, requestFirmwareUpdate, requestCfadminPasswordChange as apiRequestCfadminPasswordChange, requestLocalHostnameChange as apiRequestLocalHostnameChange, getClientLocalManagement as apiGetClientLocalManagement } from "../../api";
 import { useAuth } from "../../auth/AuthProvider";
 import { compactDarkChipSx } from "../../utils/chipStyles";
 import DateTimeEditDialog from "../calendarpage/DateTimeEditDialog";
 import { summarizeServiceLevels } from "../../utils/serviceHealthSummary.mjs";
-import { ubuntuInventoryView, ubuntuInstallAllowed, firmwareInventoryView, diagnosticServiceLevel, defaultClientflowTarget, livestreamDiagnosticsView } from "../../utils/controlRoomPresentation.mjs";
+import { ubuntuInventoryView, ubuntuInstallAllowed, firmwareInventoryView, diagnosticServiceLevel, livestreamDiagnosticsView } from "../../utils/controlRoomPresentation.mjs";
 import { calendarRebootView } from "./calendarRebootStatus.mjs";
 import ClientFlowHistoryOnDemand from "./ClientFlowHistoryOnDemand";
 
@@ -75,18 +74,6 @@ const CLIENTFLOW_DEPLOYMENT_CANCELLABLE_STATES = new Set([
 ]);
 const UPDATE_DETAIL_FINISHED_FEEDBACK_MS = 5_000;
 const CLIENTFLOW_FINISHED_FEEDBACK_MS = UPDATE_DETAIL_FINISHED_FEEDBACK_MS;
-
-function compareClientflowVersions(left, right) {
-  const parse = (value) => String(value || "").replace(/^v/i, "").split(".").map((part) => Number.parseInt(part, 10) || 0);
-  const a = parse(left);
-  const b = parse(right);
-  const width = Math.max(a.length, b.length);
-  for (let index = 0; index < width; index += 1) {
-    const delta = (a[index] || 0) - (b[index] || 0);
-    if (delta !== 0) return delta > 0 ? 1 : -1;
-  }
-  return 0;
-}
 
 const UBUNTU_UPDATE_STEPS = [
   { key: "requested", label: "Afventer klient", description: "Backend har registreret Ubuntu-opdateringen. Klienten henter den ved næste sync.", progress: 12 },
@@ -231,9 +218,6 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
   const [catalogLoading, setCatalogLoading] = React.useState(false);
   const [catalogError, setCatalogError] = React.useState("");
   const [catalogRetryKey, setCatalogRetryKey] = React.useState(0);
-  const [selectedVersion, setSelectedVersion] = React.useState("auto");
-  const [updateReasonDialogOpen, setUpdateReasonDialogOpen] = React.useState(false);
-  const [updateReason, setUpdateReason] = React.useState("");
   const [recoveryGate, setRecoveryGate] = React.useState(null);
   const [recoveryGateLoading, setRecoveryGateLoading] = React.useState(true);
   const [recoveryGateError, setRecoveryGateError] = React.useState("");
@@ -255,27 +239,13 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
     () => selectableClientflowUpdateReleases(releaseCatalog),
     [releaseCatalog],
   );
-  const selectableReleases = React.useMemo(
-    () => compatibleClientflowUpdateReleases(releaseCatalog, installedVersion),
-    [releaseCatalog, installedVersion],
-  );
-  const requestedVersion = selectedVersion === "auto" ? defaultClientflowTarget(installedVersion, latestVersion, selectableReleases) : selectedVersion;
-  const resolvedSelectedVersion = selectableReleases.some((release) => release.version === requestedVersion) ? requestedVersion : "";
-  React.useEffect(() => { setSelectedVersion("auto"); }, [installedVersion]);
-  const selectedRelease = selectableReleases.find((release) => release.version === resolvedSelectedVersion) || null;
-  const standardBaseline = releaseCatalog?.catalog_sequence >= 1250;
-  const legacyStandardEligible = standardBaseline && releaseCatalog?.catalog_sequence === 1250 &&
-    latestVersion === BASELINE_VERSION && resolvedSelectedVersion === BASELINE_VERSION &&
-    selectedRelease?.release_id === BASELINE_ID && selectedRelease?.rollback_allowed === false &&
-    String(installedVersion || "").replace(/^v/i, "") === "1.3.47" &&
-    Number.isSafeInteger(Number(clientId)) && Number(clientId) > 0 && isSuperadmin && clientOnline === true;
-  const managedEligible = Boolean(standardBaseline && isSuperadmin && clientOnline === true &&
+  const catalogReady = Boolean(releaseCatalog);
+  const managedEligible = Boolean(catalogReady && isSuperadmin && clientOnline === true &&
     managedPreview?.client_id === Number(clientId) && managedPreview.source_version === String(installedVersion || "").replace(/^v/i, ""));
-  const standardEligible = legacyStandardEligible || managedEligible;
   React.useEffect(() => {
     setManagedPreview(null);
     setManagedPreviewState({ phase: "idle" });
-    if (!standardBaseline || !isSuperadmin || !clientId || !clientOnline || inProgress || !installedVersion) return undefined;
+    if (!catalogReady || !isSuperadmin || !clientId || !clientOnline || inProgress || !installedVersion) return undefined;
     const controller = new AbortController();
     setManagedPreviewState({ phase: "loading" });
     apiClient.get("/api/clientflow/standard-deployments/managed/clients/" + Number(clientId) + "/preview", { signal: controller.signal })
@@ -291,16 +261,10 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
         }
       });
     return () => controller.abort();
-  }, [standardBaseline, isSuperadmin, clientId, clientOnline, installedVersion, inProgress, catalogRetryKey, recoveryRefreshKey]);
-  const selectedReleaseRequiresReboot = managedEligible ? managedPreview.requires_reboot === true : selectedRelease?.requires_reboot === true;
+  }, [catalogReady, isSuperadmin, clientId, clientOnline, installedVersion, inProgress, catalogRetryKey, recoveryRefreshKey]);
+  const selectedReleaseRequiresReboot = managedEligible && managedPreview.requires_reboot === true;
   const deploymentRelease = catalogUpdateReleases.find((release) => release.version === deployment?.target_version) || null;
   const deploymentRequiresReboot = deployment?.requires_reboot === true || deploymentRelease?.requires_reboot === true;
-  const isDowngrade = Boolean(
-    installedVersion && resolvedSelectedVersion && compareClientflowVersions(resolvedSelectedVersion, installedVersion) < 0
-  );
-  const sameVersionSelected = Boolean(
-    installedVersion && resolvedSelectedVersion && compareClientflowVersions(resolvedSelectedVersion, installedVersion) === 0
-  );
   const requestedAt = formatUpdateDateTime(deployment?.requested_at);
   const updatedAt = formatUpdateDateTime(deployment?.state_updated_at);
   const finishedAt = formatUpdateDateTime(deployment?.completed_at);
@@ -314,7 +278,6 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
   React.useEffect(() => {
     let cancelled = false;
     setReleaseCatalog(null);
-    setSelectedVersion("auto");
     setCatalogError("");
     setCatalogLoading(Boolean(clientId));
 
@@ -393,28 +356,6 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
     return () => window.clearTimeout(timer);
   }, [feedbackVisible, inProgress, starting, cancelling, finished, state]);
 
-  const executeClientFlowUpdate = async ({ confirmDowngrade = false, reason = null } = {}) => {
-    if (standardBaseline || !clientId || starting || inProgress || otherUpdateInProgress || sameVersionSelected) return;
-    setFeedbackVisible(true);
-    setStarting(true);
-    try {
-      const options = buildClientflowUpdateRequest({
-        targetVersion: resolvedSelectedVersion,
-        sourceVersion: installedVersion,
-        confirmDowngrade,
-        reason,
-      });
-      const created = await requestClientflowDeployment(clientId, options);
-      onDeploymentChange?.(created || null);
-      setPolling(CLIENTFLOW_DEPLOYMENT_ACTIVE_STATES.has(normalizeClientflowDeploymentState(created?.state)));
-      showSnackbar?.({ message: `ClientFlow-deployment til v${created?.target_version || resolvedSelectedVersion} er autoriseret`, severity: "success" });
-    } catch (err) {
-      showSnackbar?.({ message: `Fejl: ${err?.message || "Kunne ikke oprette ClientFlow-deployment"}`, severity: "error" });
-    } finally {
-      setStarting(false);
-    }
-  };
-
   const cancelDeployment = async () => {
     if (!deployment?.id || !canCancel || cancelling) return;
     setCancelling(true);
@@ -435,19 +376,19 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
   // Standard orders share the exact same backend authorization path as
   // Administration. Review is an explicit action, never a polling loop.
   const reviewStandardUpdate = async () => {
-    if (disabled || !standardEligible || standardRequest.current) return;
+    if (disabled || !managedEligible || standardRequest.current) return;
     const controller = new AbortController();
     standardRequest.current = controller;
     setStarting(true);
     setStandardPassword("");
     try {
-      const policy = managedEligible ? managedPreview : null;
-      const path = "/api/clientflow/standard-deployments" + (policy ? "/managed" : "");
+      const policy = managedPreview;
+      const path = "/api/clientflow/standard-deployments/managed";
       const { data } = await apiClient.get(path + "/availability", { signal: controller.signal });
       const authority = validateOrderAvailability(data, policy);
       if (!standardMounted.current || controller.signal.aborted) return;
-      setStandardIntent({ authority, clientId: Number(clientId), sourceVersion: policy?.source_version ?? "1.3.47",
-        organizationId: policy?.organization_id, managed: Boolean(policy), path });
+      setStandardIntent({ authority, clientId: Number(clientId), sourceVersion: policy.source_version,
+        organizationId: policy.organization_id, path });
     } catch (err) {
       if (standardMounted.current && !controller.signal.aborted) showSnackbar?.({ message: err?.message || "Releaseautorisation kunne ikke kontrolleres", severity: "error" });
     } finally {
@@ -463,11 +404,11 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
   };
 
   const confirmStandardUpdate = async () => {
-    if (disabled || !standardEligible || !standardIntent || !standardPassword || standardRequest.current ||
+    if (disabled || !managedEligible || !standardIntent || !standardPassword || standardRequest.current ||
         standardIntent.clientId !== Number(clientId)) return;
-    if (standardIntent.managed && (!managedEligible || managedPreview.revision !== standardIntent.authority.revision ||
+    if (!managedEligible || managedPreview.revision !== standardIntent.authority.revision ||
         managedPreview.target_release_id !== standardIntent.authority.target_release_id ||
-        managedPreview.organization_id !== standardIntent.organizationId || managedPreview.source_version !== standardIntent.sourceVersion)) {
+        managedPreview.organization_id !== standardIntent.organizationId || managedPreview.source_version !== standardIntent.sourceVersion) {
       closeStandardUpdate();
       showSnackbar?.({ message: "Klientens releasepolitik eller organisation er ændret", severity: "error" });
       return;
@@ -477,10 +418,8 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
     const targets = [{ client_id: standardIntent.clientId, expected_source_version: standardIntent.sourceVersion }];
     const body = { target_release_id: standardIntent.authority.target_release_id, expected_bundle_sha256: standardIntent.authority.bundle_sha256,
       expected_revision: standardIntent.authority.revision, targets, confirmed: true, password: standardPassword };
-    if (standardIntent.managed) {
-      targets[0].expected_organization_id = standardIntent.organizationId;
-      body.organization_scope = {kind: standardIntent.organizationId === null ? "unassigned" : "organization", organization_id: standardIntent.organizationId};
-    }
+    targets[0].expected_organization_id = standardIntent.organizationId;
+    body.organization_scope = {kind: standardIntent.organizationId === null ? "unassigned" : "organization", organization_id: standardIntent.organizationId};
     setStandardPassword("");
     setStarting(true);
     try {
@@ -517,29 +456,18 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
     event?.preventDefault?.();
     event?.stopPropagation?.();
     if (disabled) return;
-    if (standardBaseline) { void reviewStandardUpdate(); return; }
-    // Keep an explicit confirmation; ordinary updates generate audit text.
-    setUpdateReason("");
-    setUpdateReasonDialogOpen(true);
+    void reviewStandardUpdate();
   };
 
-  const confirmClientFlowUpdate = async () => {
-    const reason = updateReason.trim();
-    if ((isDowngrade && !reason) || reason.length > 500) return;
-    setUpdateReasonDialogOpen(false);
-    setUpdateReason("");
-    await executeClientFlowUpdate({ confirmDowngrade: isDowngrade, reason });
-  };
-
-  const disabled = !clientId || starting || inProgress || otherUpdateInProgress || !releaseCatalog || (!managedEligible && (!selectedRelease || sameVersionSelected)) || recoveryGateLoading || !!recoveryGateError || recoveryGate?.blocked !== false || (standardBaseline && !standardEligible);
+  const disabled = !clientId || starting || inProgress || otherUpdateInProgress || !releaseCatalog || !managedEligible || recoveryGateLoading || !!recoveryGateError || recoveryGate?.blocked !== false;
   const stateIsError = state === "failed" || state === "recovery_failed";
   const stateIsWarning = state === "cancelled" || state === "rolled_back" || state === "rolling_back";
   const stateIsSuccess = state === "succeeded";
-  const managedNotice = managedUpdateNotice({ standardBaseline, legacyStandardEligible, managedEligible,
+  const managedNotice = managedUpdateNotice({ catalogReady, managedEligible,
     isSuperadmin, clientOnline, installedVersion, inProgress, previewState: managedPreviewState });
   const statusColor = inProgress ? "#38bdf8" : otherUpdateInProgress ? "#fbbf24" : managedEligible && !disabled ? "#22c55e" : stateIsError && showPanel ? "#f87171" : stateIsSuccess && showPanel ? "#22c55e" : stateIsWarning && showPanel ? "#fbbf24" : MUTED;
-  const statusText = starting ? "Autoriserer deployment" : inProgress ? meta.label : otherUpdateInProgress ? "Afventer anden opdatering" : recoveryGate?.blocked ? "Recovery kræver kontrol" : managedEligible && !disabled ? "Opdatering tilgængelig" : managedEligible ? "Afventer sikkerhedskontrol" : showPanel && deployment ? meta.label : managedNotice?.text || (releaseCatalog && selectableReleases.length === 0 ? "Ingen kompatibel opdatering" : "Klar");
-  const targetVersionLabel = inProgress && deployment?.target_version ? deployment.target_version : managedEligible ? managedPreview.target_version : resolvedSelectedVersion;
+  const statusText = starting ? "Autoriserer deployment" : inProgress ? meta.label : otherUpdateInProgress ? "Afventer anden opdatering" : recoveryGate?.blocked ? "Recovery kræver kontrol" : managedEligible && !disabled ? "Opdatering tilgængelig" : managedEligible ? "Afventer sikkerhedskontrol" : showPanel && deployment ? meta.label : managedNotice?.text || (catalogLoading ? "Henter versioner…" : "Releasekontrol afventer");
+  const targetVersionLabel = inProgress && deployment?.target_version ? deployment.target_version : managedEligible ? managedPreview.target_version : null;
 
   return (
     <Box sx={{ p: 1.15, borderRadius: 2, background: FIELD_BG, border: `1px solid ${BORDER}` }}>
@@ -548,22 +476,14 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
         installedLabel="Installeret version"
         installed={installedVersion ? String(installedVersion).replace(/^v/i, "") : "Ukendt"}
         targetLabel="Målversion"
-        target={managedEligible || inProgress ? (targetVersionLabel || "Afventer") : standardBaseline && !legacyStandardEligible ? "—" : (
-          <TextField select size="small" fullWidth aria-label="Målversion" value={resolvedSelectedVersion || ""} onChange={(event) => setSelectedVersion(event.target.value)} disabled={starting || inProgress || otherUpdateInProgress || catalogLoading || !releaseCatalog || selectableReleases.length === 0} slotProps={{ select: { displayEmpty: true } }}>
-            <MenuItem value="">{catalogLoading ? "Henter versioner…" : !releaseCatalog ? "Versioner ikke tilgængelige" : selectableReleases.length === 0 ? "Ingen kompatible versioner" : "Vælg målversion"}</MenuItem>
-            {latestVersion && selectableReleases.some((release) => release.version === latestVersion) && <MenuItem value={latestVersion}>Seneste stabile (v{latestVersion})</MenuItem>}
-            {selectableReleases.filter((release) => release.version !== latestVersion).map((release) => (
-              <MenuItem key={release.version} value={release.version}>v{release.version} · {release.status === "supported" ? "understøttet" : release.status}</MenuItem>
-            ))}
-          </TextField>
-        )}
+        target={targetVersionLabel || "—"}
         status={statusText}
         statusColor={statusColor}
         helper={latestVersion ? `Stabil standard: v${String(latestVersion).replace(/^v/i, "")}` : null}
         action={<>
           {canCancel && <Button fullWidth size="small" variant="outlined" color="warning" disabled={cancelling} onClick={cancelDeployment}>{cancelling ? "Annullerer…" : "Annuller deployment"}</Button>}
-          <Button fullWidth size="medium" variant="contained" color={isDowngrade ? "warning" : "primary"} startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />} disabled={disabled} type="button" onClick={startClientFlowUpdate} sx={{ borderRadius: 2, fontWeight: 850 }}>
-            {starting || inProgress ? "Opdaterer ClientFlow…" : managedEligible ? "Opdater ClientFlow" : sameVersionSelected ? "Versionen er installeret" : isDowngrade ? `Nedgrader til v${resolvedSelectedVersion}` : "Opdater ClientFlow"}
+          <Button fullWidth size="medium" variant="contained" color="primary" startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />} disabled={disabled} type="button" onClick={startClientFlowUpdate} sx={{ borderRadius: 2, fontWeight: 850 }}>
+            {starting || inProgress ? "Opdaterer ClientFlow…" : "Opdater ClientFlow"}
           </Button>
         </>}
       />
@@ -621,13 +541,10 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
           Kunne ikke hente ClientFlow-versionskataloget: {catalogError}
         </Alert>
       )}
-      {!catalogLoading && !catalogError && releaseCatalog && !standardBaseline && selectableReleases.length === 0 && (
-        <Alert severity="info" sx={{ mt: 1 }}>{installedVersion ? "Ingen kompatibel ClientFlow-opdatering i det aktuelle katalog." : "Installeret version er endnu ikke verificeret."}</Alert>
-      )}
       {managedNotice?.retry && !inProgress && !catalogLoading && !catalogError && (
         <Button size="small" color="info" onClick={() => setCatalogRetryKey((previous) => previous + 1)} sx={{ mt: 1 }}>Kontrollér opdatering igen</Button>
       )}
-      {selectedReleaseRequiresReboot && !disabled && !sameVersionSelected && !showPanel && (
+      {selectedReleaseRequiresReboot && !disabled && !showPanel && (
         <Alert severity="info" sx={{ mt: 1 }}>
           v{targetVersionLabel} kræver én kontrolleret genstart efter grøn ClientFlow-activation, før reboot/reconnect-gaten er afsluttet.
         </Alert>
@@ -680,23 +597,7 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
         </DialogContent>
         <DialogActions>
           <Button onClick={closeStandardUpdate} disabled={starting}>Annuller</Button>
-          <Button variant="contained" disabled={disabled || !standardEligible || !standardPassword} onClick={confirmStandardUpdate}>Bestil opdatering</Button>
-        </DialogActions>
-      </Dialog>
-      <Dialog open={updateReasonDialogOpen && !standardBaseline} onClose={() => setUpdateReasonDialogOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle>{isDowngrade ? "Bekræft ClientFlow-nedgradering" : "Bekræft ClientFlow-opdatering"}</DialogTitle>
-        <DialogContent>
-          <Alert severity={isDowngrade ? "warning" : "info"} sx={{ mb: 2 }}>
-            Du er ved at ændre ClientFlow fra {installedVersion ? `v${installedVersion}` : "en ukendt version"} til v{resolvedSelectedVersion}.
-            {isDowngrade ? " Nedgraderingen logges som en kritisk administratorhandling." : " Opdateringen registreres automatisk i auditloggen."}
-          </Alert>
-          {isDowngrade && <TextField autoFocus fullWidth multiline minRows={3} label="Begrundelse" value={updateReason} onChange={(event) => setUpdateReason(event.target.value)} helperText={`${updateReason.trim().length}/500 · obligatorisk`} slotProps={{ htmlInput: { maxLength: 500 } }} />}
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setUpdateReasonDialogOpen(false)}>Annuller</Button>
-          <Button color={isDowngrade ? "warning" : "primary"} variant="contained" disabled={(isDowngrade && !updateReason.trim()) || starting || inProgress || disabled} onClick={confirmClientFlowUpdate}>
-            {isDowngrade ? "Bekræft nedgradering" : "Bestil ClientFlow-opdatering"}
-          </Button>
+          <Button variant="contained" disabled={disabled || !managedEligible || !standardPassword} onClick={confirmStandardUpdate}>Bestil opdatering</Button>
         </DialogActions>
       </Dialog>
     </Box>

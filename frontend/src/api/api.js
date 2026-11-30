@@ -1555,27 +1555,6 @@ export async function acknowledgeClientflowRecovery(deploymentId, { restoredVers
   return readJsonResponse(res);
 }
 
-export async function requestClientflowDeployment(clientId, options = {}) {
-  const targetVersion = String(options.targetVersion || "").trim();
-  if (!targetVersion || targetVersion.toLowerCase() === "latest") {
-    throw new Error("ClientFlow-deployment kræver en konkret katalogversion");
-  }
-  const res = await apiFetch(`${apiUrl}/api/clients/${encodeURIComponent(clientId)}/clientflow-deployments`, {
-    method: "POST",
-    headers: authHeaders({ "Content-Type": "application/json" }),
-    credentials: "include",
-    body: JSON.stringify({
-      target_version: targetVersion,
-      confirm_downgrade: options.confirmDowngrade === true,
-      reason: options.reason || null,
-      pre_first_activation_repair: options.preFirstActivationRepair === true,
-    }),
-  });
-  if (res.status === 401) { handle401(); throw new Error("Login udløbet"); }
-  if (!res.ok) throw new Error(await extractError(res, "Kunne ikke oprette ClientFlow-deployment"));
-  return readJsonResponse(res);
-}
-
 export async function cancelClientflowDeployment(deploymentId, reason = null) {
   const res = await apiFetch(`${apiUrl}/api/clientflow-deployments/${encodeURIComponent(deploymentId)}/cancel`, {
     method: "POST",

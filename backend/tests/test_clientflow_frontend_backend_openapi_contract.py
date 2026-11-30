@@ -158,3 +158,8 @@ def test_running_app_exposes_only_managed_release_administration():
     assert not any(path.startswith("/api/clientflow/release-pilot-") for _, path in live)
     assert not any(path.startswith("/api/clientflow/release-pilot-") for path in paths)
     assert paths[admin]["get"]["operationId"].startswith("read_managed_release_administration_")
+    direct = "/api/clients/{client_id}/clientflow-deployments"
+    assert ("GET", direct) in live and ("GET", direct + "/active") in live
+    assert ("POST", direct) not in live and "post" not in paths[direct]
+    assert ("POST", "/api/clientflow-deployments/{deployment_id}/cancel") in live
+    assert ("POST", "/api/clientflow-deployments/{deployment_id}/acknowledge-recovery") in live

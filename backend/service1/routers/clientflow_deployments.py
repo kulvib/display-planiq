@@ -592,3 +592,22 @@ def cancel_clientflow_deployment(
         session.rollback()
         status_code = 404 if isinstance(exc, ClientFlowDeploymentNotFound) else 409
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+
+
+
+# Historical order creation is intentionally not exposed by the running app.
+# Keep the existing history, cancellation and recovery acknowledgement contracts.
+managed_router = APIRouter()
+_managed_paths = {
+    ("GET", "/clients/{client_id}/clientflow-recovery-gate"),
+    ("POST", "/clientflow-deployments/{deployment_id}/acknowledge-recovery"),
+    ("GET", "/clients/{client_id}/clientflow-deployments"),
+    ("GET", "/clients/{client_id}/clientflow-deployments/active"),
+    ("POST", "/clientflow-deployments/{deployment_id}/cancel"),
+}
+for _route in router.routes:
+    if len(_route.methods) == 1 and (next(iter(_route.methods)), _route.path) in _managed_paths:
+        managed_router.routes.append(_route)
+if ({(next(iter(route.methods)), route.path) for route in managed_router.routes} != _managed_paths
+        or len(managed_router.routes) != len(_managed_paths)):
+    raise RuntimeError("Managed deployment history route inventory differs")
