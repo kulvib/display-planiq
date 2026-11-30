@@ -1,0 +1,304 @@
+"""Default-closed preparation of a managed rollback, NOT a signing authority.
+
+An append-only operation anchors the exact approved predecessor and current
+credential. A preparation may be cancelled because this protocol cannot
+issue or deliver a permit. The local coordinator must be held before reporting
+the observed installed pair; neither expiry nor network failure releases it.
+"""
+from __future__ import annotations
+
+import os
+import uuid
+from copy import deepcopy
+
+from sqlalchemy import exists
+from sqlalchemy.orm import aliased
+from sqlmodel import select
+
+from .clientflow_deployments import append_event
+from .clientflow_local_retention_review import LocalRetentionReviewRequest, digest
+from .clientflow_retention_protocol import Strict, Hash, OperationID
+from .clientflow_update_models import ClientFlowDeployment, ClientFlowDeploymentEvent, ClientFlowUpdateCredential
+from .clientflow_release_admin_models import ClientFlowReleaseControl
+from .models import Client, User
+from .system_control import lock_system_client
+
+REQUESTED = "managed_rollback_preparation_requested"
+PREPARED = "managed_rollback_preparation_observed"
+CANCELLED = "managed_rollback_preparation_cancelled"
+NAMESPACE = uuid.UUID("da540145-9d99-4c25-98dc-e056bf0b1667")
+FLAG = "CLIENTFLOW_MANAGED_ROLLBACK_PREPARATION_ENABLED"
+CHECKS = frozenset({"approved_client", "operation_quiescence", "active_update_identity",
+    "registered_predecessor", "fresh_source_status", "immutable_source_trust",
+    "source_accepts_signed_rollback", "configured_signer", "pinned_signer_and_policy"})
+
+
+class PreparationDenied(ValueError):
+    pass
+
+
+def require(condition, reason):
+    if not condition:
+        raise PreparationDenied(reason)
+
+
+def enabled():
+    return os.environ.get(FLAG, "false").strip().lower() == "true"
+
+
+def event_id(kind, operation_id):
+    require(isinstance(operation_id, str), "Invalid rollback operation")
+    try:
+        require(str(uuid.UUID(operation_id)) == operation_id, "Invalid rollback operation")
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise PreparationDenied("Invalid rollback operation") from exc
+    return str(uuid.uuid5(NAMESPACE, kind + ":" + operation_id))
+
+
+class LocalPreparation(Strict):
+    operation_id: OperationID
+    request_sha256: Hash
+    inventory: LocalRetentionReviewRequest
+    state_sha256: Hash
+
+
+def pending(session, *, client_id=None):
+    row = aliased(ClientFlowDeploymentEvent)
+    closure = aliased(ClientFlowDeploymentEvent)
+    closed = exists(select(closure.id).where(
+        closure.id == row.payload["request"]["cancellation_event_id"].as_string(),
+        closure.deployment_id == row.deployment_id,
+        closure.credential_id == row.credential_id,
+        closure.event_type == CANCELLED,
+        closure.received_at >= row.received_at,
+        closure.payload["operation_id"].as_string() == row.id,
+        closure.payload["request_sha256"].as_string() == row.payload["request_sha256"].as_string(),
+    )).correlate(row)
+    query = select(row.id).join(ClientFlowDeployment, ClientFlowDeployment.id == row.deployment_id).where(
+        row.event_type == REQUESTED, ~closed)
+    if client_id is not None:
+        query = query.where(ClientFlowDeployment.client_id == client_id)
+    return session.exec(query.limit(1)).first()
+
+
+def _actor(session, actor_user_id):
+    actor = session.exec(select(User).where(User.id == actor_user_id)
+        .execution_options(populate_existing=True).with_for_update()).one_or_none()
+    require(actor is not None and actor.is_active is True and actor.is_superadmin is True,
+            "Active superadministrator required")
+    return actor
+
+
+def _identity(session, client_id, credential_id=None):
+    client = session.get(Client, client_id)
+    require(client is not None, "Rollback client missing")
+    session.refresh(client)
+    require(client.status == "approved" and client.deleted_at is None, "Rollback client not approved")
+    credentials = session.exec(select(ClientFlowUpdateCredential).where(
+        ClientFlowUpdateCredential.client_id == client_id,
+        ClientFlowUpdateCredential.revoked_at.is_(None)).limit(2)).all()
+    require(len(credentials) == 1 and (credential_id is None or credentials[0].id == credential_id),
+            "Rollback Update identity differs")
+    return client, credentials[0]
+
+
+def _view(row):
+    require(row is not None and row.event_type == REQUESTED and isinstance(row.payload, dict)
+            and set(row.payload) == {"request", "request_sha256"}, "Rollback operation missing")
+    body = row.payload
+    doc = body["request"]
+    require(isinstance(doc, dict) and doc.get("operation_id") == row.id
+            and doc.get("deployment_id") == row.deployment_id
+            and doc.get("credential_id") == row.credential_id
+            and doc.get("cancellation_event_id") == event_id(CANCELLED, row.id)
+            and doc.get("preparation_event_id") == event_id(PREPARED, row.id)
+            and doc.get("rollback_authorized") is False
+            and body["request_sha256"] == digest(doc), "Rollback request binding differs")
+    return deepcopy(body)
+
+
+def _marker(session, row, body, kind):
+    marker = session.get(ClientFlowDeploymentEvent, event_id(kind, row.id))
+    if marker is not None:
+        require(marker.event_type == kind and marker.deployment_id == row.deployment_id
+                and marker.credential_id == row.credential_id and marker.received_at >= row.received_at
+                and isinstance(marker.payload, dict)
+                and marker.payload.get("operation_id") == row.id
+                and marker.payload.get("request_sha256") == body["request_sha256"],
+                "Rollback preparation marker differs")
+        if kind == PREPARED:
+            require(set(marker.payload) == {"operation_id", "request_sha256", "proof", "proof_sha256"}
+                    and marker.payload["proof_sha256"] == digest(marker.payload["proof"]),
+                    "Rollback preparation proof differs")
+        elif kind == CANCELLED:
+            require(set(marker.payload) == {"operation_id", "request_sha256", "actor_user_id"}
+                    and type(marker.payload["actor_user_id"]) is int and marker.payload["actor_user_id"] > 0,
+                    "Rollback cancellation differs")
+    return marker
+
+
+def _status(session, row, body):
+    proof = _marker(session, row, body, PREPARED)
+    closure = _marker(session, row, body, CANCELLED)
+    return {**body, "state": "cancelled" if closure else "prepared" if proof else "requested",
+            "proof_sha256": proof.payload["proof_sha256"] if proof else None,
+            "cancellation": deepcopy(closure.payload) if closure else None,
+            "rollback_authorized": False}
+
+
+def _get(session, client_id, operation_id):
+    row = session.get(ClientFlowDeploymentEvent, operation_id)
+    body = _view(row)
+    require(body["request"]["client_id"] == client_id, "Rollback belongs to another client")
+    return row, body
+
+
+def _control(session):
+    from . import clientflow_managed_rollout as managed
+    row = session.exec(select(ClientFlowReleaseControl).where(
+        ClientFlowReleaseControl.id == 1).with_for_update()).one_or_none()
+    require(row is not None, "Release control missing")
+    stable = managed.require_managed_binding(managed.load_catalog(), row)
+    return row, stable
+
+
+def create(session, *, client_id, actor_user_id, source_id, target_id):
+    from . import clientflow_managed_rollout as managed
+    from .clientflow_rollback_readiness import review_managed_rollback
+    from .clientflow_retention_reservation import require_no_pending
+    from .clientflow_release_security_policy import read_release_security_policy
+    require(enabled(), "Rollback preparation is disabled")
+    lock_system_client(session, client_id)
+    _actor(session, actor_user_id)
+    client, credential = _identity(session, client_id)
+    prior = pending(session, client_id=client_id)
+    if prior is not None:
+        row, body = _get(session, client_id, prior)
+        doc = body["request"]
+        require(row.credential_id == credential.id and doc["organization_id"] == client.organization_id
+                and doc["source"]["target_release_id"] == source_id
+                and doc["target"]["target_release_id"] == target_id, "Another rollback preparation is pending")
+        return _status(session, row, body)
+    require_no_pending(session, client_id=client_id)
+    control, stable = _control(session)
+    review = review_managed_rollback(session, client_id=client_id)
+    require({item["id"] for item in review["checks"] if item["verified"] is True} == CHECKS
+            and all(item["verified"] is True for item in review["checks"]), "Rollback readiness not verified")
+    source, target = review["source"], review["target"]
+    require(source["target_release_id"] == source_id and target["target_release_id"] == target_id
+            and stable == source, "Rollback source or target changed")
+    latest = managed.latest_order(session, client_id)
+    require(latest is not None and latest.state == "succeeded", "Rollback installation anchor missing")
+    operation_id = str(uuid.uuid4())
+    doc = {"schema_version": 1, "operation_id": operation_id, "client_id": client_id,
+           "organization_id": client.organization_id, "credential_id": credential.id,
+           "deployment_id": latest.id, "actor_user_id": actor_user_id,
+           "source": source, "target": target, "control_revision": control.revision,
+           "registry_sha256": digest(managed.load_registry()),
+           "security_policy_sha256": digest(read_release_security_policy()),
+           "preparation_event_id": event_id(PREPARED, operation_id),
+           "cancellation_event_id": event_id(CANCELLED, operation_id), "rollback_authorized": False}
+    body = {"request": doc, "request_sha256": digest(doc)}
+    row = append_event(session, deployment_id=latest.id, credential_id=credential.id,
+        event_type=REQUESTED, event_id=operation_id, payload=body)
+    session.flush()
+    return _status(session, row, body)
+
+
+def client_status(session, *, client_id, credential_id, operation_id=None):
+    lock_system_client(session, client_id)
+    client, _ = _identity(session, client_id, credential_id)
+    if operation_id is None:
+        operation_id = pending(session, client_id=client_id) if enabled() else None
+        if operation_id is None:
+            return {"operation": None, "rollback_authorized": False}
+    row, body = _get(session, client_id, operation_id)
+    require(row.credential_id == credential_id and body["request"]["organization_id"] == client.organization_id,
+            "Rollback credential or organization differs")
+    return {"operation": _status(session, row, body), "rollback_authorized": False}
+
+
+def operator_status(session, *, client_id, operation_id=None):
+    lock_system_client(session, client_id)
+    if operation_id is None:
+        operation_id = pending(session, client_id=client_id)
+    if operation_id is None:
+        return {"operation": None, "rollback_authorized": False}
+    row, body = _get(session, client_id, operation_id)
+    client = session.get(Client, client_id)
+    require(client is not None and client.organization_id == body["request"]["organization_id"],
+            "Rollback organization differs")
+    return {"operation": _status(session, row, body), "rollback_authorized": False}
+
+
+def _validate_inventory(doc, inventory):
+    data = inventory.model_dump()
+    records = {record["target_release_id"]: record for record in data["records"]}
+    require(len(records) == len(data["records"])
+            and len({r["target_release_sequence"] for r in records.values()}) == len(records),
+            "Ambiguous local rollback inventory")
+    for record in records.values():
+        require(record["target_release_id"] ==
+                f"clientflow-{record['target_version']}-seq-{record['target_release_sequence']}",
+                "Rollback inventory identity differs")
+    source, target = doc["source"], doc["target"]
+    require(data["active_release_id"] == source["target_release_id"]
+            and data["previous_release_id"] == target["target_release_id"]
+            and data["highest_release_sequence"] == source["target_release_sequence"]
+            and max(r["target_release_sequence"] for r in records.values()) == data["highest_release_sequence"],
+            "Local rollback predecessor or high-water differs")
+    for snap in (source, target):
+        record = records.get(snap["target_release_id"])
+        require(record is not None and {k:v for k,v in record.items() if k != "manifest_sha256"} == snap,
+                "Local rollback provenance differs")
+    data["records"] = [records[rid] for rid in sorted(records)]
+    return data
+
+
+def observe(session, *, client_id, credential_id, report):
+    from . import clientflow_managed_rollout as managed
+    from .clientflow_release_security_policy import read_release_security_policy
+    lock_system_client(session, client_id)
+    client, _ = _identity(session, client_id, credential_id)
+    row, body = _get(session, client_id, report.operation_id)
+    doc = body["request"]
+    require(row.credential_id == credential_id and doc["organization_id"] == client.organization_id
+            and report.request_sha256 == body["request_sha256"], "Rollback preparation identity differs")
+    if _marker(session, row, body, CANCELLED):
+        return _status(session, row, body)
+    require(enabled(), "New rollback preparation observations disabled")
+    control, stable = _control(session)
+    latest = managed.latest_order(session, client_id)
+    require(control.revision == doc["control_revision"] and stable == doc["source"]
+            and latest is not None and latest.id == row.deployment_id and latest.state == "succeeded"
+            and digest(managed.load_registry()) == doc["registry_sha256"]
+            and digest(read_release_security_policy()) == doc["security_policy_sha256"],
+            "Rollback authority changed")
+    proof = {"inventory": _validate_inventory(doc, report.inventory), "state_sha256": report.state_sha256,
+             "local_claim_reported": True, "rollback_authorized": False}
+    payload = {"operation_id": row.id, "request_sha256": body["request_sha256"],
+               "proof": proof, "proof_sha256": digest(proof)}
+    existing = _marker(session, row, body, PREPARED)
+    if existing is None:
+        append_event(session, deployment_id=row.deployment_id, credential_id=row.credential_id,
+                     event_type=PREPARED, event_id=event_id(PREPARED, row.id), payload=payload)
+        session.flush()
+    else:
+        require(existing.payload == payload, "Rollback preparation retry differs")
+    return _status(session, row, body)
+
+
+def cancel(session, *, client_id, operation_id, actor_user_id, request_sha256):
+    lock_system_client(session, client_id)
+    _actor(session, actor_user_id)
+    row, body = _get(session, client_id, operation_id)
+    require(body["request_sha256"] == request_sha256, "Rollback cancellation identity differs")
+    client = session.get(Client, client_id)
+    require(client is not None and client.organization_id == body["request"]["organization_id"],
+            "Rollback organization differs")
+    if not _marker(session, row, body, CANCELLED):
+        append_event(session, deployment_id=row.deployment_id, credential_id=row.credential_id,
+            event_type=CANCELLED, event_id=event_id(CANCELLED, row.id),
+            payload={"operation_id": row.id, "request_sha256": request_sha256, "actor_user_id": actor_user_id})
+        session.flush()
+    return _status(session, row, body)

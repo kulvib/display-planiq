@@ -1,0 +1,172 @@
+"""Root-only, restartable rollback preparation. Never executes rollback.
+
+The durable local claim fences other installers until authenticated central
+cancellation. No signed permit, private key or access token is stored here.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import uuid
+
+from . import install_coordinator, transaction as txn
+from .filesystem import atomic_write_json, fsync_directory, load_secure_json
+from .local_retention import require, _digest, _trusted, _exclusive_existing, _quiescent_state, _inventory
+
+AUTO_FLAG = "CLIENTFLOW_MANAGED_ROLLBACK_PREPARATION_AUTO_START"
+PATH = "/api/clientflow-update/managed-rollback/preparation"
+
+
+def journal_path(layout):
+    return layout.state_root / "managed-rollback-preparation.json"
+
+
+def has_pending(layout):
+    path = journal_path(layout)
+    return path.exists() or path.is_symlink()
+
+
+def _root(layout):
+    return layout.path("/var/lib/clientflow/install-coordinator")
+
+
+def _binding(operation):
+    return {"schema_version": 1, "owner": "update_clientflow", "operation_id": operation["request"]["operation_id"]}
+
+
+def _operation(value, config):
+    require(isinstance(value, dict) and value.get("rollback_authorized") is False
+            and value.get("state") in {"requested", "prepared", "cancelled"}
+            and isinstance(value.get("request"), dict), "Invalid rollback preparation response")
+    doc = value["request"]
+    require(doc.get("schema_version") == 1 and doc.get("client_id") == config.client_id
+            and doc.get("credential_id") == config.credential_id
+            and doc.get("rollback_authorized") is False
+            and value.get("request_sha256") == _digest(doc)
+            and str(uuid.UUID(doc["operation_id"])) == doc["operation_id"],
+            "Rollback preparation identity differs")
+    return {"request": doc, "request_sha256": value["request_sha256"]}
+
+
+def _save(layout, data):
+    _trusted(layout.state_root, owner=os.geteuid(), directory=True, private=True)
+    atomic_write_json(journal_path(layout), data, mode=0o600)
+
+
+def _load(layout, config):
+    _trusted(journal_path(layout), owner=os.geteuid(), private=True)
+    data = load_secure_json(journal_path(layout), max_bytes=1024*1024)
+    require(set(data) == {"operation", "inventory", "state_sha256", "cancellation"},
+            "Invalid rollback preparation journal")
+    require(_operation({**data["operation"], "state":"requested", "rollback_authorized":False}, config)
+            == data["operation"], "Rollback preparation journal differs")
+    return data
+
+
+def _observe(layout, operation, *, owner):
+    state = _quiescent_state(layout, owner=owner)
+    inventory = _inventory(state, layout, owner=owner)
+    doc = operation["request"]
+    source, target = doc["source"], doc["target"]
+    require(inventory["active_release_id"] == source["target_release_id"]
+            and inventory["previous_release_id"] == target["target_release_id"]
+            and inventory["highest_release_sequence"] == source["target_release_sequence"],
+            "Local rollback predecessor differs")
+    records = {record["target_release_id"]: record for record in inventory["records"]}
+    for snap in (source,target):
+        record = records.get(snap["target_release_id"])
+        require(record is not None and {k:v for k,v in record.items() if k!="manifest_sha256"} == snap,
+                "Local rollback provenance differs")
+    return inventory, _digest(state)
+
+
+def _check_local(layout, data, owner):
+    observed, sha = _observe(layout, data["operation"], owner=owner)
+    require(observed == data["inventory"] and sha == data["state_sha256"],
+            "Local state changed during rollback preparation")
+
+
+def _status(transport, token, operation_id=None):
+    response = transport._json_request(method="POST", path=PATH + "/status", access_token=token,
+                                       payload={"operation_id":operation_id})
+    require(isinstance(response,dict) and response.get("rollback_authorized") is False,
+            "Invalid rollback preparation status")
+    return response.get("operation")
+
+
+def _finish(layout, data):
+    with _exclusive_existing(layout) as owner, install_coordinator._locked(_root(layout)):
+        _check_local(layout, data, owner)
+        current = install_coordinator._load(_root(layout))
+        if current == _binding(data["operation"]):
+            install_coordinator._save(_root(layout), None)
+        elif current is not None:
+            require(False, "Another local operation owns installation coordination")
+        journal_path(layout).unlink()
+        fsync_directory(layout.state_root)
+    return {"status":"rollback_preparation_cancelled", "rollback_authorized":False}
+
+
+def run_once(transport, config, *, layout=txn.Layout(), start=False, checkpoint=lambda _:None):
+    require(layout.root != Path("/") or os.geteuid()==0, "Rollback preparation requires root")
+    if not has_pending(layout):
+        if not start:
+            return None
+        status = _status(transport, transport.issue_access_token())
+        if status is None:
+            return None
+        operation = _operation(status, config)
+        require(status["state"] == "requested", "Missing original local rollback preparation journal")
+        with _exclusive_existing(layout) as owner, install_coordinator._locked(_root(layout)):
+            require(install_coordinator._load(_root(layout)) is None, "Installation coordinator occupied")
+            inventory, sha = _observe(layout, operation, owner=owner)
+            data = {"operation":operation, "inventory":inventory, "state_sha256":sha, "cancellation":None}
+            _save(layout,data)
+            checkpoint("journal_durable")
+            install_coordinator._save(_root(layout),_binding(operation))
+            checkpoint("claim_durable")
+    else:
+        data = _load(layout,config)
+    if data["cancellation"] is not None:
+        return _finish(layout,data)
+    with _exclusive_existing(layout) as owner, install_coordinator._locked(_root(layout)):
+        _check_local(layout,data,owner)
+        current = install_coordinator._load(_root(layout))
+        if current is None:
+            install_coordinator._save(_root(layout),_binding(data["operation"]))
+        else:
+            require(current == _binding(data["operation"]), "Rollback preparation coordinator differs")
+    op = data["operation"]
+    operation_id = op["request"]["operation_id"]
+    status = _status(transport,transport.issue_access_token(),operation_id)
+    require(_operation(status,config)==op, "Central rollback preparation differs")
+    if status["state"] != "cancelled":
+        report = {"operation_id":operation_id, "request_sha256":op["request_sha256"],
+                  "inventory":data["inventory"], "state_sha256":data["state_sha256"]}
+        status = transport._json_request(method="POST",path=PATH+"/observe", access_token=transport.issue_access_token(),
+                                         payload=report)
+        require(_operation(status,config)==op and status["state"] in {"prepared","cancelled"},
+                "Central rollback preparation not verified")
+        checkpoint("observation_response")
+    if status["state"]=="cancelled":
+        closure=status.get("cancellation")
+        require(isinstance(closure,dict) and set(closure)=={"operation_id","request_sha256","actor_user_id"}
+                and closure["operation_id"]==operation_id and closure["request_sha256"]==op["request_sha256"]
+                and type(closure["actor_user_id"]) is int and closure["actor_user_id"]>0,
+                "Invalid rollback cancellation")
+        data["cancellation"]=closure
+        _save(layout,data)
+        checkpoint("cancellation_durable")
+        return _finish(layout,data)
+    proof = {"inventory":data["inventory"],"state_sha256":data["state_sha256"],
+             "local_claim_reported":True,"rollback_authorized":False}
+    require(status.get("proof_sha256")==_digest(proof), "Rollback observation digest differs")
+    return {"status":"rollback_prepared", "operation_id":operation_id,"rollback_authorized":False}
+
+
+def maybe_start(transport,config,*,layout):
+    if os.environ.get(AUTO_FLAG,"false").strip().lower()!="true":
+        return None
+    if not layout.state_file.is_file() or install_coordinator.snapshot(root=_root(layout)) is not None:
+        return None
+    return run_once(transport,config,layout=layout,start=True)

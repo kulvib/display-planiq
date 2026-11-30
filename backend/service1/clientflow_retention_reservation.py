@@ -105,6 +105,9 @@ def pending_reservation(session, *, client_id=None):
 def require_no_pending(session, *, client_id=None):
     require(pending_reservation(session, client_id=client_id) is None,
             "Uafsluttet lokal retentionreservation")
+    from .clientflow_managed_rollback_preparation import pending as pending_rollback
+    require(pending_rollback(session, client_id=client_id) is None,
+            "Uafsluttet rollbackforberedelse")
 
 
 def _digest(value):

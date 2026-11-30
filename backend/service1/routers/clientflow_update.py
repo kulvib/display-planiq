@@ -53,6 +53,7 @@ from ..clientflow_update_auth import (
 from ..clientflow_update_models import ClientFlowDeployment, ClientFlowUpdateCredential
 from ..clientflow_local_retention_review import LocalRetentionReviewRequest
 from .. import clientflow_retention_protocol as retention_protocol
+from ..clientflow_managed_rollback_preparation import LocalPreparation
 from ..db import get_session
 from ..models import Client
 from ..rate_limit import enforce_request_rate_limit
@@ -1044,3 +1045,34 @@ def read_retention_recovery_credential_receipt(body: RetentionCredentialReceiptR
     except (ClientFlowUpdateAuthError, RetentionReservationDenied) as exc:
         session.rollback()
         raise HTTPException(status_code=401, detail="Recoverykvittering ikke verificeret") from exc
+
+
+
+class RollbackPreparationStatusRequest(retention_protocol.Strict):
+    operation_id: retention_protocol.OperationID | None = None
+
+
+@router.post("/clientflow-update/managed-rollback/preparation/status")
+def client_rollback_preparation_status(body: RollbackPreparationStatusRequest, request: Request,
+                                        response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_managed_rollback_preparation import client_status
+    identity = _retention_identity(session,request,response,scope="deployment:read")
+    try:
+        result=client_status(session,**identity,operation_id=body.operation_id)
+        session.rollback()
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        _retention_denied(session,"Rollback preparation status denied",exc)
+
+
+@router.post("/clientflow-update/managed-rollback/preparation/observe")
+def client_rollback_preparation_observe(body: LocalPreparation, request: Request,response: Response,
+                                         session: Session = Depends(get_session)):
+    from ..clientflow_managed_rollback_preparation import observe
+    identity = _retention_identity(session,request,response,scope="deployment:report")
+    try:
+        result=observe(session,**identity,report=body)
+        session.commit()
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        _retention_denied(session,"Rollback preparation observation denied",exc)

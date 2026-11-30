@@ -987,3 +987,79 @@ def preview_managed_rollback(client_id: int, request: Request, response: Respons
         return result
     finally:
         session.rollback()
+
+
+
+class RollbackPreparationCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    source_id: str = Field(pattern=r"^clientflow-[0-9]+\.[0-9]+\.[0-9]+-seq-[1-9][0-9]*$", max_length=160)
+    target_id: str = Field(pattern=r"^clientflow-[0-9]+\.[0-9]+\.[0-9]+-seq-[1-9][0-9]*$", max_length=160)
+    password: str = Field(min_length=1, max_length=1024)
+    confirmed: bool
+
+
+class RollbackPreparationCancel(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    request_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    password: str = Field(min_length=1, max_length=1024)
+    confirmed: bool
+
+
+@managed_router.get("/rollback/clients/{client_id}/preparations")
+def read_rollback_preparation(client_id: int, request: Request, response: Response,
+                              operation_id: str | None = None, session: Session = Depends(get_session),
+                              user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_managed_rollback_preparation import operator_status, enabled
+    _require_actor(request,user)
+    _no_store(response)
+    try:
+        return {**operator_status(session,client_id=client_id,operation_id=operation_id),
+                "preparation_enabled":enabled()}
+    except (ValueError,RuntimeError) as exc:
+        raise HTTPException(status_code=409,detail="Rollbackforberedelse kunne ikke verificeres") from exc
+    finally:
+        session.rollback()
+
+
+@managed_router.post("/rollback/clients/{client_id}/preparations")
+def create_rollback_preparation(client_id: int, payload: RollbackPreparationCreate, request: Request,
+                                response: Response, session: Session = Depends(get_session),
+                                user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_managed_rollback_preparation import create
+    _no_store(response)
+    _reauth(request,session,user,payload.password)
+    if payload.confirmed is not True:
+        raise HTTPException(status_code=409,detail="Rollbackforberedelse skal bekræftes")
+    try:
+        result=create(session,client_id=client_id,actor_user_id=int(user.id),
+                      source_id=payload.source_id,target_id=payload.target_id)
+        add_audit_log(session,action="clientflow_rollback_preparation_requested",request=request,actor=user,
+                      entity_type="client",entity_id=client_id,severity="critical",is_critical=True,
+                      details={"operation_id":result["request"]["operation_id"],"request_sha256":result["request_sha256"]})
+        session.commit()
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409,detail="Rollbackforberedelse kunne ikke oprettes") from exc
+
+
+@managed_router.post("/rollback/clients/{client_id}/preparations/{operation_id}/cancel")
+def cancel_rollback_preparation(client_id: int, operation_id: str, payload: RollbackPreparationCancel,
+                                request: Request,response: Response,session: Session = Depends(get_session),
+                                user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_managed_rollback_preparation import cancel
+    _no_store(response)
+    _reauth(request,session,user,payload.password)
+    if payload.confirmed is not True:
+        raise HTTPException(status_code=409,detail="Annullering skal bekræftes")
+    try:
+        result=cancel(session,client_id=client_id,operation_id=operation_id,actor_user_id=int(user.id),
+                      request_sha256=payload.request_sha256)
+        add_audit_log(session,action="clientflow_rollback_preparation_cancelled",request=request,actor=user,
+                      entity_type="client",entity_id=client_id,severity="critical",is_critical=True,
+                      details={"operation_id":operation_id,"request_sha256":payload.request_sha256})
+        session.commit()
+        return result
+    except (ValueError,RuntimeError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409,detail="Rollbackforberedelse kunne ikke annulleres") from exc

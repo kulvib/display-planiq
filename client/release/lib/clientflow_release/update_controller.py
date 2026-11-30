@@ -1407,7 +1407,9 @@ class UpdateController:
         _require_root(self.layout)
         with ControllerLock(self.controller_state_root):
             self.controller_state.reload()
-            from . import retention_controller
+            from . import retention_controller, managed_rollback_preparation
+            if managed_rollback_preparation.has_pending(self.layout):
+                return managed_rollback_preparation.run_once(self.transport, self.config, layout=self.layout)
             if retention_controller.has_pending(self.layout):
                 return retention_controller.run_once(self.transport, self.config, layout=self.layout)
             previous_phase = self.controller_state.phase
@@ -1449,6 +1451,9 @@ class UpdateController:
             except Exception as exc:  # never turn a green controller into a failure
                 print(f"clientflow-update-controller: advisory status check unavailable ({type(exc).__name__})", file=sys.stderr)
             if result.get("status") == "idle":
+                rollback_preparation = managed_rollback_preparation.maybe_start(self.transport, self.config, layout=self.layout)
+                if rollback_preparation is not None:
+                    return rollback_preparation
                 retention = retention_controller.maybe_start(self.transport, self.config, layout=self.layout)
                 if retention is not None:
                     return retention
