@@ -5,7 +5,7 @@ import pytest
 
 from test_clientflow_local_release_inventory_140 import setup, write, ACTIVE, PREVIOUS, OLDER
 from clientflow_release import transaction as txn, install_coordinator
-from clientflow_release.local_retention import retire_local_release
+from clientflow_release.local_retention import retire_local_release, verify_local_source_evidence
 
 
 def fixture(tmp_path, monkeypatch):
@@ -109,3 +109,77 @@ def test_interrupted_retirement_rejects_changed_plan_and_revoked_authority(tmp_p
         retire_local_release(changed, layout=layout, verify_authority=lambda p: True)
     assert layout.state_file.read_bytes() == before
     assert (layout.releases / (".retire-" + plan["operation_id"])).is_dir()
+
+def test_archive_source_digest_matches_extracted_tree_and_detects_changes(tmp_path):
+    import io
+    import tarfile
+    from clientflow_release_format.archive import FileRegion, payload_source_tree_sha256
+    from clientflow_release.archive import safe_extract_payload
+
+    path = tmp_path / "source.tar"
+    with tarfile.open(path, "w") as archive:
+        root = tarfile.TarInfo("payload")
+        root.type = tarfile.DIRTYPE
+        root.mode = 0o755
+        archive.addfile(root)
+        for name, mode, content in (("sub/executable", 0o755, b"example"), ("plain", 0o644, b"data")):
+            item = tarfile.TarInfo("payload/" + name)
+            item.mode = mode
+            item.size = len(content)
+            archive.addfile(item, io.BytesIO(content))
+    with path.open("rb") as stream:
+        region = FileRegion(stream.fileno(), 0, path.stat().st_size)
+        expected = payload_source_tree_sha256(region, expected_root="payload")
+        extracted = safe_extract_payload(region, tmp_path / "extracted", expected_root="payload")
+    assert txn._source_tree_digest(extracted) == expected
+    (extracted / "sub/executable").chmod(0o644)
+    assert txn._source_tree_digest(extracted) != expected
+    (extracted / "sub/executable").chmod(0o755)
+    assert txn._source_tree_digest(extracted) == expected
+    (extracted / "plain").write_bytes(b"evil")
+    assert txn._source_tree_digest(extracted) != expected
+
+
+@pytest.mark.parametrize("change", [None, "source", "mode", "extra", "manifest", "snapshot", "missing"])
+def test_local_source_proof_is_read_only_and_exact(tmp_path, monkeypatch, change):
+    layout, state, plan = fixture(tmp_path, monkeypatch)
+    evidence = []
+    for rid, record in state["installed"].items():
+        source = layout.releases / rid / "source"
+        source.write_bytes(b"expected")
+        source.chmod(0o555)
+        snapshot = {"target_release_id": rid, "target_version": record["version"],
+                    "target_release_sequence": record["release_sequence"],
+                    **{key: record[key] for key in (
+                        "bundle_sha256", "bundle_size", "release_approval_reference",
+                        "release_candidate_sha256", "source_commit")}}
+        evidence.append({"snapshot": snapshot, "downloaded_bytes_verified": True,
+                         "manifest_sha256": record["manifest_sha256"],
+                         "source_tree_sha256": txn._source_tree_digest(source.parent)})
+    source = layout.releases / PREVIOUS / "source"
+    if change == "source":
+        source.chmod(0o755)
+        source.write_bytes(b"modified")
+        source.chmod(0o555)
+    elif change == "mode":
+        source.chmod(0o444)
+    elif change == "extra":
+        (source.parent / "extra").write_bytes(b"unexpected")
+    elif change == "manifest":
+        evidence[0]["manifest_sha256"] = "f"*64
+    elif change == "snapshot":
+        evidence[0]["snapshot"]["bundle_size"] += 1
+    elif change == "missing":
+        evidence.pop()
+    before = layout.state_file.read_bytes()
+    if change:
+        with pytest.raises(txn.TransactionError):
+            verify_local_source_evidence(plan, evidence, layout=layout)
+    else:
+        result = verify_local_source_evidence(plan, evidence, layout=layout)
+        assert result["source_payload_matches_archive"]
+        assert len(result["verified"]) == 3
+        assert not any(result[key] for key in ("archive_evidence_authenticated",
+            "generated_runtime_bytes_verified", "deletion_authorized"))
+    assert layout.state_file.read_bytes() == before
+    assert set(p.name for p in layout.releases.iterdir()) == {ACTIVE, PREVIOUS, OLDER}

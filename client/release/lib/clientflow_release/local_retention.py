@@ -20,6 +20,7 @@ import uuid
 
 from . import install_coordinator, transaction as txn
 from .filesystem import fsync_directory, load_secure_json
+from clientflow_release_format.constants import MAX_MEMBER_BYTES, MAX_PAYLOAD_BYTES, MAX_PAYLOAD_FILES
 
 SCHEMA = 1
 PLAN_KEYS = {"schema_version", "operation_id", "active_release_id", "previous_release_id",
@@ -171,6 +172,84 @@ def _state(layout, plan, *, owner):
         manifest = _manifest(path, installed[rid], rid, owner=owner)
         txn._validate_prepared_release_tree(path, manifest)
     return state
+
+
+def _bounded_source_tree(path):
+    # The existing transaction digest excludes generated runtime directories.
+    # Bound its source reads independently of the size of prepared runtime.
+    count = total = 0
+    for parent, directories, files in os.walk(path, followlinks=False):
+        relative = Path(parent).relative_to(path)
+        if relative == Path("."):
+            directories[:] = [name for name in directories
+                              if name not in {"runtime", "runtime-python", ".python-extract"}]
+            files = [name for name in files
+                     if name not in {"release-ready.json", "release-manifest.json"}]
+        count += len(directories) + len(files)
+        require(count <= MAX_PAYLOAD_FILES, "Source tree exceeds entry limit")
+        for name in files:
+            meta = (Path(parent) / name).lstat()
+            total += meta.st_size
+            require(meta.st_size <= MAX_MEMBER_BYTES and total <= MAX_PAYLOAD_BYTES,
+                    "Source tree exceeds byte limit")
+    return txn._source_tree_digest(path)
+
+
+def verify_local_source_evidence(plan, archive_rows, *, layout=txn.Layout()):
+    """Read-only comparison with independently obtained archive observations.
+
+    The caller must authenticate archive evidence independently. This helper
+    neither authenticates the evidence nor proves generated runtime bytes,
+    grants execution authority, or changes the journal or release store.
+    """
+    plan = validate_plan(plan)
+    required = {plan["active_release_id"], plan["previous_release_id"], plan["release_id"]}
+    require(isinstance(archive_rows, list) and len(archive_rows) == len(required),
+            "Exact archive evidence required")
+    evidence = {}
+    for row in archive_rows:
+        require(isinstance(row, dict) and isinstance(row.get("snapshot"), dict),
+                "Invalid archive evidence")
+        rid = row["snapshot"].get("target_release_id")
+        require(isinstance(rid, str) and rid in required and rid not in evidence
+                and row.get("downloaded_bytes_verified") is True
+                and all(isinstance(row.get(key), str) and txn._SHA256_RE.fullmatch(row[key])
+                        for key in ("manifest_sha256", "source_tree_sha256")),
+                "Invalid archive evidence")
+        evidence[rid] = row
+    with _exclusive_existing(layout) as owner:
+        state = _state(layout, plan, owner=owner)
+        require(state.get("retention_intent") is None and
+                state["installed"].get(plan["release_id"]) == plan["record"],
+                "Local retirement state differs")
+        require(set(os.listdir(layout.releases)) == set(state["installed"]),
+                "Unrecognized release inventory")
+        observed = []
+        device = layout.releases.lstat().st_dev
+        for rid in sorted(required):
+            record = state["installed"][rid]
+            row = evidence[rid]
+            snapshot = {"target_release_id": rid, "target_version": record["version"],
+                        "target_release_sequence": record["release_sequence"],
+                        **{key: record.get(key) for key in (
+                            "bundle_sha256", "bundle_size", "release_approval_reference",
+                            "release_candidate_sha256", "source_commit")}}
+            require(row["snapshot"] == snapshot and row["manifest_sha256"] == record["manifest_sha256"],
+                    "Archive evidence differs from release journal")
+            path = layout.releases / rid
+            _tree(path, owner=owner, device=device)
+            manifest = _manifest(path, record, rid, owner=owner)
+            txn._validate_prepared_release_tree(path, manifest)
+            require(not (path / ".python-extract").exists() and not (path / "runtime-python").exists(),
+                    "Unexpected generated runtime staging directory")
+            actual = _bounded_source_tree(path)
+            require(actual == row["source_tree_sha256"], "Local source payload differs from archive")
+            observed.append({"release_id": rid, "manifest_sha256": row["manifest_sha256"],
+                             "source_tree_sha256": actual, "bundle_sha256": record["bundle_sha256"]})
+        return {"schema_version": SCHEMA, "operation_id": plan["operation_id"],
+                "verified": observed, "source_payload_matches_archive": True,
+                "archive_evidence_authenticated": False, "generated_runtime_bytes_verified": False,
+                "deletion_authorized": False}
 
 
 def retire_local_release(plan, *, layout=txn.Layout(), verify_authority, checkpoint=lambda _: None):

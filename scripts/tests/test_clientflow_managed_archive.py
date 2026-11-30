@@ -1,4 +1,5 @@
 from copy import deepcopy
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -58,10 +59,14 @@ def test_verified_download_matches_all_locked_fields(monkeypatch):
         source={"commit": snap["source_commit"], "dirty": False},
         release_approval={"reference": snap["release_approval_reference"],
                           "candidate_sha256": snap["release_candidate_sha256"]},
-        fresh_installer={"sha256": approval["installer_sha256"]})
-    monkeypatch.setattr(audit, "verify_bundle_structure",
-                        lambda *a, **k: (manifest, snap["bundle_size"], snap["bundle_sha256"]))
-    audit.verify_download(Path("unused"), row)
+        fresh_installer={"sha256": approval["installer_sha256"]},
+        payload={"root": "fixture"})
+    monkeypatch.setattr(audit, "open_verified_bundle_structure",
+                        lambda *a, **k: (manifest, None, snap["bundle_size"], snap["bundle_sha256"], BytesIO()))
+    monkeypatch.setattr(audit, "payload_source_tree_sha256", lambda *a, **k: "a"*64)
+    proof = audit.verify_download(Path("unused"), row)
+    assert proof["source_tree_sha256"] == "a"*64
+    assert len(proof["manifest_sha256"]) == 64
     manifest["fresh_installer"]["sha256"] = "0"*64
     with pytest.raises(audit.ArchiveDenied):
         audit.verify_download(Path("unused"), row)
@@ -69,12 +74,13 @@ def test_verified_download_matches_all_locked_fields(monkeypatch):
 
 def test_archive_rechecks_identity_and_cleans_stage(tmp_path, monkeypatch):
     _, row, endpoints = fixture()
-    monkeypatch.setattr(audit, "verify_download", lambda *a: None)
+    monkeypatch.setattr(audit, "verify_download", lambda *a: {"source_tree_sha256": "a"*64, "manifest_sha256": "b"*64})
     def fetch(asset, path, size):
         assert asset == 101
         path.write_bytes(b"synthetic")
     result = audit.verify_one(row, tmp_path, get=endpoints.__getitem__, fetch=fetch)
     assert result["downloaded_bytes_verified"]
+    assert result["source_tree_sha256"] == "a"*64 and result["manifest_sha256"] == "b"*64
     assert not list(tmp_path.iterdir())
     def change(asset, path, size):
         fetch(asset, path, size)
@@ -87,7 +93,7 @@ def test_archive_rechecks_identity_and_cleans_stage(tmp_path, monkeypatch):
 
 def test_legacy_inventory_is_not_deletion_authority(monkeypatch):
     registry, row, endpoints = fixture()
-    monkeypatch.setattr(audit, "verify_download", lambda *a: None)
+    monkeypatch.setattr(audit, "verify_download", lambda *a: {"source_tree_sha256": "a"*64, "manifest_sha256": "b"*64})
     def fetch(asset, path, size):
         path.write_bytes(b"synthetic")
     result = audit.audit(registry, release_ids=[row["snapshot"]["target_release_id"]],
