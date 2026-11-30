@@ -186,8 +186,9 @@ def test_legacy_rollback_issuance_is_not_mounted_but_receipts_remain():
     assert DELIVERY_PROTOCOL_RELEASED is False
     execution = "/api/clientflow-update/managed-rollback/execution"
     assert {(method,path) for method,path in live if path.startswith(execution+"/")} == {
-        ("POST",execution+"/grant"),("POST",execution+"/reconcile")}
-    assert all(path in paths for path in (execution+"/grant",execution+"/reconcile"))
+        ("POST",execution+"/grant"),("POST",execution+"/reconcile"),
+        ("POST",execution+"/cleanup"),("POST",execution+"/close")}
+    assert all(path in paths for path in (execution+"/grant",execution+"/reconcile",execution+"/cleanup",execution+"/close"))
     assert not any(path.startswith("/api/clientflow/release-administration/rollback/")
                    and path.endswith(("/authorize", "/sign", "/execute")) for _, path in live)
     for path in ("/api/clientflow-rollback-permits/{permit_id}/revoke",

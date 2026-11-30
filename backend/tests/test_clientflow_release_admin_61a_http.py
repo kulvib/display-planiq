@@ -1892,9 +1892,34 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     with pytest.raises(rbprep.PreparationDenied,match="retry differs"):
         rbdelivery.reconcile(session,client_id=3,credential_id=credential,
             report=result_request.model_copy(update={"state_sha256":"f"*64}))
-    # The new fence cannot be cleared by simply waiting for the permit to expire.
+    # The result alone cannot clear the reservation.
     with pytest.raises(InterlockDenied):
         shared_interlock(session,client_id=3)
+    from service1 import clientflow_managed_rollback_closure as rbclose
+    monkeypatch.setattr(rbclose,"load_client_presence",lambda *args:SimpleNamespace(status=SimpleNamespace(
+        is_online=True,agent_version=before["target"]["target_version"])))
+    cleanup=rbclose.ClosureRequest(operation_id=operation_id,request_sha256=operation["request_sha256"],
+        result_sha256=ack["result_sha256"],cleanup_state_sha256="e"*64)
+    with pytest.raises(rbprep.PreparationDenied):
+        rbclose.authorize_cleanup(session,client_id=3,credential_id=credential,
+            report=cleanup.model_copy(update={"result_sha256":"f"*64}))
+    cleanup_grant=rbclose.authorize_cleanup(session,client_id=3,credential_id=credential,report=cleanup)
+    assert rbclose.authorize_cleanup(session,client_id=3,credential_id=credential,report=cleanup)==cleanup_grant
+    with pytest.raises(InterlockDenied):
+        shared_interlock(session,client_id=3)
+    closed_report=rbclose.ClosureReceipt(**cleanup.model_dump(),grant_sha256=cleanup_grant["grant_sha256"],
+                                       local_claim_released=True)
+    with pytest.raises(rbprep.PreparationDenied):
+        rbclose.finish(session,client_id=3,credential_id=credential,
+            report=closed_report.model_copy(update={"local_claim_released":False}))
+    closure=rbclose.finish(session,client_id=3,credential_id=credential,report=closed_report)
+    assert closure["closure"]["installation"]["snapshot"]==policy.source
+    assert closure["closure"]["installation"]["highest_release_sequence"]==policy.target["target_release_sequence"]
+    assert rbclose.finish(session,client_id=3,credential_id=credential,report=closed_report)==closure
+    shared_interlock(session,client_id=3)
+    original=session.get(ClientFlowDeployment,before["deployment_id"])
+    assert original.state=="succeeded"
+    assert rbclose.installation_after(session,original)==closure["closure"]["installation"]
     session.rollback()
     assert session.get(ClientFlowRollbackPermit,operation_id) is None
     monkeypatch.setenv(rollback_signing.MANAGED_SIGNING_FLAG,"false")

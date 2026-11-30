@@ -1104,3 +1104,33 @@ def client_managed_rollback_reconcile(body: ManagedRollbackResult, request: Requ
         return result
     except (ValueError,RuntimeError,OSError) as exc:
         _retention_denied(session,"Managed rollback result denied",exc)
+
+
+
+from ..clientflow_managed_rollback_closure import ClosureRequest as ManagedRollbackCleanup, ClosureReceipt as ManagedRollbackClosure
+
+
+@router.post("/clientflow-update/managed-rollback/execution/cleanup")
+def client_managed_rollback_cleanup(body: ManagedRollbackCleanup, request: Request,
+                                    response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_managed_rollback_closure import authorize_cleanup
+    identity = _retention_identity(session,request,response,scope="deployment:report")
+    try:
+        result=authorize_cleanup(session,**identity,report=body)
+        session.commit()
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        _retention_denied(session,"Managed rollback cleanup denied",exc)
+
+
+@router.post("/clientflow-update/managed-rollback/execution/close")
+def client_managed_rollback_close(body: ManagedRollbackClosure, request: Request,
+                                  response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_managed_rollback_closure import finish
+    identity = _retention_identity(session,request,response,scope="deployment:report")
+    try:
+        result=finish(session,**identity,report=body)
+        session.commit()
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        _retention_denied(session,"Managed rollback closure denied",exc)

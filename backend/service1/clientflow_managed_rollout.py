@@ -481,7 +481,7 @@ def require_restored_source(session, deployment, policy):
     require(start.credential_id == finish.credential_id, "Recovery-identitet er ændret")
 
 
-def require_source_evidence(session, client, policy, *, exclude_deployment_id=None):
+def require_source_evidence(session, client, policy, *, exclude_deployment_id=None, check_forward_highwater=True):
     from .native_rdp_admission import matches_completed_update, matches_completed_enrollment
     # Inspect only the bounded tail through the newest success. Never skip
     # ambiguous or failed recovery to select an older convenient success.
@@ -492,6 +492,15 @@ def require_source_evidence(session, client, policy, *, exclude_deployment_id=No
         ClientFlowDeployment.requested_at.desc(), ClientFlowDeployment.id.desc()).limit(101)).all()
     for row in history:
         if row.state == "succeeded":
+            from .clientflow_managed_rollback_closure import installation_after
+            rollback = installation_after(session,row)
+            if rollback is not None:
+                require(rollback["snapshot"] == policy.source,
+                        "Kilderelease matcher ikke afsluttet rollback")
+                if check_forward_highwater:
+                    require(policy.target["target_release_sequence"] > rollback["highest_release_sequence"],
+                            "Fremadrettet release skal overstige rollback high-water")
+                return
             require(row.allow_downgrade is False and matches_completed_update(
                 row, client_id=client.id, artifact=dict(policy.source)),
                 "Kilderelease mangler verificeret deployment")
@@ -509,7 +518,7 @@ def require_source_evidence(session, client, policy, *, exclude_deployment_id=No
 
 def require_installed_evidence(session, client, snapshot):
     policy = current_policy()
-    require_source_evidence(session, client, replace(policy, source=snapshot))
+    require_source_evidence(session, client, replace(policy, source=snapshot),check_forward_highwater=False)
 
 
 def registered_runtime_record(client, version, *, expected=None):
@@ -531,6 +540,12 @@ def registered_runtime_record(client, version, *, expected=None):
 def require_target_evidence(session, client, policy):
     from .native_rdp_admission import matches_completed_update
     latest = latest_order(session, client.id)
+    if latest is not None and latest.state == "succeeded":
+        from .clientflow_managed_rollback_closure import installation_after
+        rollback = installation_after(session,latest)
+        if rollback is not None:
+            require(rollback["snapshot"]==policy.target,"Målrelease matcher ikke afsluttet rollback")
+            return
     if latest is not None and latest.state == "rolled_back":
         from .clientflow_qualification_evidence import require_restored_target_tail
         require_restored_target_tail(session, client, latest, policy)

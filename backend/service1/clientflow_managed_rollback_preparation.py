@@ -26,6 +26,7 @@ from .system_control import lock_system_client
 REQUESTED = "managed_rollback_preparation_requested"
 PREPARED = "managed_rollback_preparation_observed"
 CANCELLED = "managed_rollback_preparation_cancelled"
+CLOSED = "managed_rollback_execution_closed"
 NAMESPACE = uuid.UUID("da540145-9d99-4c25-98dc-e056bf0b1667")
 FLAG = "CLIENTFLOW_MANAGED_ROLLBACK_PREPARATION_ENABLED"
 CHECKS = frozenset({"approved_client", "operation_quiescence", "active_update_identity",
@@ -82,8 +83,20 @@ def pending(session, *, client_id=None):
         closure.payload["operation_id"].as_string() == row.id,
         closure.payload["request_sha256"].as_string() == row.payload["request_sha256"].as_string(),
     )).correlate(row)
+    completed = aliased(ClientFlowDeploymentEvent)
+    finished = exists(select(completed.id).where(
+        completed.id == row.payload["request"]["closure_event_id"].as_string(),
+        completed.deployment_id == row.deployment_id,
+        completed.credential_id == row.credential_id,
+        completed.event_type == CLOSED,
+        completed.received_at >= row.received_at,
+        completed.payload["operation_id"].as_string() == row.id,
+        completed.payload["request_sha256"].as_string() == row.payload["request_sha256"].as_string(),
+        completed.payload["closure_authorized"].as_boolean().is_(True),
+        completed.payload["local_claim_released"].as_boolean().is_(True),
+    )).correlate(row)
     query = select(row.id).join(ClientFlowDeployment, ClientFlowDeployment.id == row.deployment_id).where(
-        row.event_type == REQUESTED, ~closed)
+        row.event_type == REQUESTED, ~closed, ~finished)
     if client_id is not None:
         query = query.where(ClientFlowDeployment.client_id == client_id)
     return session.exec(query.limit(1)).first()
@@ -119,6 +132,7 @@ def _view(row):
             and doc.get("deployment_id") == row.deployment_id
             and doc.get("credential_id") == row.credential_id
             and doc.get("cancellation_event_id") == event_id(CANCELLED, row.id)
+            and doc.get("closure_event_id") == event_id(CLOSED, row.id)
             and doc.get("preparation_event_id") == event_id(PREPARED, row.id)
             and doc.get("coordination_id") == coordination_id(row.id)
             and doc.get("rollback_authorized") is False
@@ -213,7 +227,8 @@ def create(session, *, client_id, actor_user_id, source_id, target_id):
            "security_policy_sha256": digest(read_release_security_policy()),
            "coordination_id": coordination_id(operation_id),
            "preparation_event_id": event_id(PREPARED, operation_id),
-           "cancellation_event_id": event_id(CANCELLED, operation_id), "rollback_authorized": False}
+           "cancellation_event_id": event_id(CANCELLED, operation_id),
+           "closure_event_id": event_id(CLOSED, operation_id), "rollback_authorized": False}
     body = {"request": doc, "request_sha256": digest(doc)}
     row = append_event(session, deployment_id=latest.id, credential_id=credential.id,
         event_type=REQUESTED, event_id=operation_id, payload=body)
