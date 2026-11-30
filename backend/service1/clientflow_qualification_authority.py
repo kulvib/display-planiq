@@ -16,21 +16,55 @@ from sqlmodel import select
 from . import clientflow_managed_rollout as managed
 from .clientflow_qualification_planning import (
     QUALIFICATION_EVENT, qualification_order_payload, registered_qualification,
+    registered_incoming_qualification,
 )
 from .clientflow_update_models import ClientFlowUpdateCredential
 from .models import User
 
 ENABLE_FLAG = "CLIENTFLOW_QUALIFICATION_ENABLED"
+MODE_FLAG = "CLIENTFLOW_QUALIFICATION_MODE"
+CLIENT_FLAG = "CLIENTFLOW_QUALIFICATION_CLIENT_ID"
 WINDOW_EVENT = "qualification_window_bound"
 ARM_EVENT = "qualification_client_armed"
 WINDOW_SECONDS = 1800
 
 
+def qualification_mode():
+    mode = os.environ.get(MODE_FLAG, "outgoing")
+    managed.require(mode in {"outgoing", "incoming"}, "Unknown qualification mode")
+    return mode
+
+
+def incoming_client_id():
+    raw = os.environ.get(CLIENT_FLAG, "")
+    managed.require(raw.isascii() and raw.isdecimal() and len(raw) <= 10,
+                    "Explicit incoming test client required")
+    value = int(raw)
+    managed.require(0 < value <= 2147483647 and str(value) == raw,
+                    "Invalid incoming test client")
+    return value
+
+
+def require_qualification_client(client_id):
+    if qualification_mode() == "incoming":
+        managed.require(type(client_id) is int and client_id == incoming_client_id(),
+                        "Incoming qualification is restricted to the designated test client")
+
+
 def current_qualification():
     primary = managed.current_policy()
-    source, target, revision = registered_qualification(managed.load_registry())
-    managed.require(primary.enabled is False and source["snapshot"] == primary.target
-                    and revision == primary.revision + 1, "Qualification edge is not current")
+    mode = qualification_mode()
+    registry = managed.load_registry()
+    if mode == "incoming":
+        incoming_client_id()
+        source, target, revision = registered_incoming_qualification(registry)
+        managed.require(primary.enabled is False and source["snapshot"] == primary.source
+                        and target["snapshot"] == primary.target and revision == primary.revision,
+                        "Incoming qualification edge is not current")
+    else:
+        source, target, revision = registered_qualification(registry)
+        managed.require(primary.enabled is False and source["snapshot"] == primary.target
+                        and revision == primary.revision + 1, "Qualification edge is not current")
     return primary, managed.ReleasePolicy(source["snapshot"], target["snapshot"],
                                           target["release"], revision, False)
 
@@ -55,6 +89,7 @@ def require_creation(session, *, snapshot, client_id, requested_by_user_id,
                     "Aktiv superadministrator kræves")
     managed.lock_system_client(session, client_id)
     primary, policy, _ = require_enabled_control(session, lock=True)
+    require_qualification_client(client_id)
     managed.require_snapshot(policy, snapshot)
     managed.require(expected_source_version == policy.source["target_version"],
                     "Kvalificering matcher ikke kildeversion")
@@ -159,6 +194,7 @@ def visible_to_updater(session, deployment, credential_id):
 def require_pre_activation(session, deployment, historical, *, lock=False):
     from .clientflow_deployments import utcnow
     _, policy, _ = require_enabled_control(session, lock=lock)
+    require_qualification_client(deployment.client_id)
     managed.require((historical.source, historical.target, historical.revision) ==
                     (policy.source, policy.target, policy.revision),
                     "Kvalificeringspolitik er ændret")
@@ -188,11 +224,15 @@ def preview_arm(session, deployment, credential_id):
 def arm(session, deployment, credential_id, receipt_sha256):
     from .clientflow_deployments import append_event, deployment_for_update
     managed.lock_system_client(session, deployment.client_id)
-    require_enabled_control(session, lock=True)
+    _, selected_policy, _ = require_enabled_control(session, lock=True)
+    require_qualification_client(deployment.client_id)
     deployment = deployment_for_update(session, deployment.id)
     session.refresh(deployment)
     historical = marker(session, deployment)
     managed.require(historical is not None, "Ikke en kvalificeringsbestilling")
+    managed.require((historical.source, historical.target, historical.revision) ==
+                    (selected_policy.source, selected_policy.target, selected_policy.revision),
+                    "Kvalificeringspolitik er ændret")
     credential_binding(session, deployment, credential_id)
     managed.require_credential(session, deployment, credential_id)
     data = arm_payload(deployment, historical, receipt_sha256)

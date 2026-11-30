@@ -233,12 +233,10 @@ def review_successor(root=ROOT, *, get=api, fetch=download):
         and proposal["archived_qualification_ids"] == [QUALIFICATION],
         "Unexpected successor retention")
     actual = pinned_json(root, "backend/service1/clientflow_managed_release_registry.json",
-                         "e0317e16b93c634dbb27baa7c746cafc4ef27fe584d45c52e30a1af862bb54fa")
-    # Rotation evidence is immutable and closed. The deployed registry may
-    # differ only by the explicitly reviewed managed rollout flag.
-    require(actual["active"]["enabled"] is True and
-            {**actual, "active": {**actual["active"], "enabled": False}} == proposal["registry"],
-            "Active registry differs from independently reviewed successor")
+                         "096271a727fa6ca20753dc5ce2148b63ca7589a894a6f4aa17230ea6c687f8a5")
+    # The single test client has completed installation; new ordinary orders
+    # are closed pending recovery acceptance. The immutable rotation is unchanged.
+    require(actual == proposal["registry"], "Active registry differs from independently reviewed successor")
     return {"mode": "read_only_verified_successor_proposal", "archive": result,
             "proposal": proposal, "expected_control": control,
             "live_control_verified": False, "live_store_verified": False,

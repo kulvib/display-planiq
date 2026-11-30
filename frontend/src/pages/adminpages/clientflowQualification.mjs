@@ -18,6 +18,16 @@ export function eligibleQualificationClients(status) {
       status?.client_inventory_complete !== true || status?.active_deployments_complete !== true ||
       !Array.isArray(status.active_deployments) || status.active_deployments.length ||
       !Array.isArray(status.available_clients)) return [];
+  const scope = status.qualification_scope;
+  if (scope != null) {
+    if (scope.mode !== "incoming" || !Number.isSafeInteger(scope.client_id) || scope.client_id <= 0 ||
+        scope.revision !== status.revision || scope.target_release_id !== status.managed_rollout.target_release_id ||
+        scope.target_version !== status.managed_rollout.target_version ||
+        scope.source_release_id !== status.stable_release_id ||
+        scope.source_version !== status.stable_version ||
+        !VERSION.test(scope.source_version || "") || scope.source_version === scope.target_version) return [];
+    return status.available_clients.filter(row => row.id === scope.client_id && row.reported_version === scope.source_version);
+  }
   return status.available_clients.filter(row => row.reported_version === status.managed_rollout.target_version);
 }
 
@@ -27,7 +37,10 @@ export function validateQualificationPreview(data, status, client) {
       data.organization_id !== (client.organization_id ?? null) || data.revision !== status.revision ||
       data.window_seconds !== 1800 || data.ordinary_rollout_authorized !== false ||
       !validSnapshot(data.source) || !validSnapshot(data.target) ||
-      data.source.target_release_id !== status.managed_rollout.target_release_id ||
+      data.source.target_release_id !== (status.qualification_scope?.source_release_id ?? status.managed_rollout.target_release_id) ||
+      (status.qualification_scope != null &&
+        (data.target.target_release_id !== status.qualification_scope.target_release_id ||
+         data.target.target_version !== status.qualification_scope.target_version)) ||
       data.source.target_version !== client.reported_version ||
       data.target.target_release_sequence <= data.source.target_release_sequence ||
       data.target.target_version === data.source.target_version)

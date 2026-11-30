@@ -75,3 +75,65 @@ def test_qualification_visibility_requires_arm(monkeypatch):
     assert authority.visible_to_updater(None,row,"credential-1")
     with pytest.raises(managed.ManagedRolloutDenied):
         authority.visible_to_updater(None,row,"different")
+
+
+def test_incoming_mode_reuses_exact_retained_edge_and_restricts_client(monkeypatch):
+    from copy import deepcopy
+    from service1.clientflow_managed_release_registry import load_registry, RegistryDenied
+    from service1.clientflow_qualification_planning import registered_incoming_qualification
+    registry = load_registry()
+    registry["active"]["enabled"] = False
+    monkeypatch.setattr(managed, "load_registry", lambda: deepcopy(registry))
+    monkeypatch.setenv(authority.MODE_FLAG, "incoming")
+    monkeypatch.delenv(authority.CLIENT_FLAG, raising=False)
+    with pytest.raises(managed.ManagedRolloutDenied, match="Explicit incoming"):
+        authority.current_qualification()
+    for raw in ("0", "03", "-3", "3 ", "9999999999"):
+        monkeypatch.setenv(authority.CLIENT_FLAG, raw)
+        with pytest.raises(managed.ManagedRolloutDenied):
+            authority.current_qualification()
+    monkeypatch.setenv(authority.CLIENT_FLAG, "3")
+    primary, policy = authority.current_qualification()
+    assert primary == policy and not policy.enabled
+    assert policy.target["target_release_id"] in registry["retained_release_ids"]
+    assert policy.source["target_release_id"] in registry["retained_release_ids"]
+    authority.require_qualification_client(3)
+    for wrong in (True, "3", 4):
+        with pytest.raises(managed.ManagedRolloutDenied):
+            authority.require_qualification_client(wrong)
+    registry["active"]["enabled"] = True
+    with pytest.raises(RegistryDenied):
+        registered_incoming_qualification(registry)
+    registry["active"]["enabled"] = False
+    monkeypatch.setenv(authority.MODE_FLAG, "unexpected")
+    with pytest.raises(managed.ManagedRolloutDenied):
+        authority.current_qualification()
+
+
+def test_incoming_rejects_pending_outgoing_qualification():
+    from scripts.tests.qualification_registry_fixture import pre_rotation_registry
+    from service1.clientflow_managed_release_registry import RegistryDenied
+    from service1.clientflow_qualification_planning import registered_incoming_qualification
+    with pytest.raises(RegistryDenied, match="Existing qualification"):
+        registered_incoming_qualification(pre_rotation_registry())
+
+
+def test_incoming_artifact_reuses_retained_path_not_private_publication(monkeypatch):
+    from copy import deepcopy
+    from service1 import clientflow_qualification_artifact as artifacts
+    from service1.clientflow_managed_release_registry import load_registry
+    registry = load_registry()
+    registry["active"]["enabled"] = False
+    monkeypatch.setenv(authority.MODE_FLAG, "incoming")
+    monkeypatch.setenv(authority.CLIENT_FLAG, "3")
+    monkeypatch.setattr(artifacts, "load_registry", lambda: deepcopy(registry))
+    _, target, _ = artifacts.registered_incoming_qualification(registry)
+    calls = []
+    sentinel = object()
+    monkeypatch.setattr(artifacts, "_open_retained_qualification",
+                        lambda row: calls.append(row) or sentinel)
+    assert artifacts.open_qualification_artifact(target["snapshot"]) is sentinel
+    assert calls == [target]
+    with pytest.raises(artifacts.ClientFlowReleaseArtifactError):
+        artifacts.open_qualification_artifact({**target["snapshot"], "bundle_sha256": "0"*64})
+    assert calls == [target]

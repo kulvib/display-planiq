@@ -1,6 +1,6 @@
 {
   "active": {
-    "enabled": true,
+    "enabled": false,
     "revision": 4,
     "source_release_id": "clientflow-1.4.2-seq-1252",
     "target_release_id": "clientflow-1.4.4-seq-1254"

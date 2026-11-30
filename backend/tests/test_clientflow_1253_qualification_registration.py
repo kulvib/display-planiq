@@ -60,9 +60,8 @@ def test_pending_qualification_holds_all_four_archives_and_blocks_new_plan():
 def test_current_registry_archives_1253_without_rewriting_history():
     from service1.clientflow_managed_release_registry import validate_successor_registry
     prior, current = pre_rotation_registry(), load_registry()
-    assert current["active"]["enabled"] is True
-    closed = {**current, "active": {**current["active"], "enabled": False}}
-    assert validate_successor_registry(prior, closed) == closed
+    assert current["active"]["enabled"] is False
+    assert validate_successor_registry(prior, current) == current
     assert current["archived_qualification_ids"] == ["clientflow-1.4.3-seq-1253"]
     assert current["retained_release_ids"] == [
         "clientflow-1.4.1-seq-1251", "clientflow-1.4.2-seq-1252", "clientflow-1.4.4-seq-1254"]

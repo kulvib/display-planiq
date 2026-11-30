@@ -54,7 +54,7 @@ def test_51f_source_build_identity_is_monotonic_and_catalog_never_leads_it() -> 
         assert registry["active"] == {
             "source_release_id": "clientflow-1.4.2-seq-1252",
             "target_release_id": "clientflow-1.4.4-seq-1254",
-            "revision": 4, "enabled": True,
+            "revision": 4, "enabled": False,
         }
         assert registry["retained_release_ids"] == [
             "clientflow-1.4.1-seq-1251", "clientflow-1.4.2-seq-1252", "clientflow-1.4.4-seq-1254",

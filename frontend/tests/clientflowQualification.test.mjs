@@ -22,3 +22,21 @@ test("qualification preview and prepared order bind exact identities",()=>{
   for(const delta of [{awaiting_client_arm:false},{target:{...target,bundle_sha256:"e".repeat(64)}},{client_id:20}])
     assert.throws(()=>verifyQualificationOrder({...result,...delta},preview));
 });
+
+
+test("incoming qualification selects only designated predecessor and exact same candidate",()=>{
+  const other={...client,id:20};
+  const s={...status,stable_release_id:source.target_release_id,stable_version:source.target_version,
+    managed_rollout:{review_available:false,target_version:target.target_version,target_release_id:target.target_release_id},
+    available_clients:[client,other,{...client,id:21,reported_version:target.target_version}],
+    qualification_scope:{mode:"incoming",client_id:19,source_release_id:source.target_release_id,
+      source_version:source.target_version,target_release_id:target.target_release_id,
+      target_version:target.target_version,revision:3}};
+  assert.deepEqual(eligibleQualificationClients(s),[client]);
+  assert.equal(validateQualificationPreview(preview,s,client),preview);
+  assert.throws(()=>validateQualificationPreview({...preview,client_id:20},s,other));
+  assert.throws(()=>validateQualificationPreview({...preview,target:{...target,target_release_id:"clientflow-1.4.4-seq-1254",
+    target_version:"1.4.4",target_release_sequence:1254}},s,client));
+  for (const delta of [{client_id:0},{mode:"other"},{revision:4},{source_version:target.target_version},{target_release_id:source.target_release_id}])
+    assert.deepEqual(eligibleQualificationClients({...s,qualification_scope:{...s.qualification_scope,...delta}}),[]);
+});
