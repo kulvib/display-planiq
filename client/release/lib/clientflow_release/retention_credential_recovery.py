@@ -276,7 +276,7 @@ def remote(request, *, layout=txn.Layout(), transport_factory=UpdaterTransport):
         "retention_recovery_prepare", "retention_recovery_install"}, "Invalid remote recovery action")
     expected = {"action", "client_id", "operation_id", "reservation_sha256"}
     if request["action"] == "retention_recovery_install":
-        expected |= {"key_id", "code"}
+        expected |= {"key_id", "receipt_only"} if request.get("receipt_only") is True else {"key_id", "code"}
     require(set(request) == expected and type(request["client_id"]) is int and request["client_id"] > 0
             and _uuid(request["operation_id"]) and isinstance(request["reservation_sha256"], str)
             and re.fullmatch(r"[a-f0-9]{64}", request["reservation_sha256"]), "Invalid remote recovery identity")
@@ -288,5 +288,8 @@ def remote(request, *, layout=txn.Layout(), transport_factory=UpdaterTransport):
         return prepare(layout=layout)
     _, _, stage, state, _ = _load_stage(layout, create=False)
     require(state["key_id"] == request["key_id"], "Remote recovery key differs")
-    return install(layout=layout, code_provider=lambda: request["code"],
+    def code_provider():
+        require(request.get("receipt_only") is not True, "Committed recovery receipt required")
+        return request["code"]
+    return install(layout=layout, code_provider=code_provider,
                    transport_factory=transport_factory, recover_receipt=True)

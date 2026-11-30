@@ -29,7 +29,7 @@ from service1.client_domain_models import ClientDomainCredential, ClientDomainSt
 from service1.clientflow_update_models import ClientFlowDeployment, ClientFlowDeploymentEvent, ClientFlowUpdateCredential
 from service1.auth import get_current_superadmin_user
 from service1.models import User, Client, Organization, AuditLog, EnrollmentToken
-from service1.enrollment_models import ClientEnrollmentReceipt
+from service1.enrollment_models import ClientEnrollmentReceipt, ClientSystemEncryptionKey
 from service1.clientflow_update_models import ClientFlowUpdateProvisioningToken
 from service1.clientflow_rollback_models import ClientFlowRollbackPermit
 from service1.routers import clientflow_release_administration as route
@@ -180,7 +180,7 @@ def environment(monkeypatch, request):
         # production table. This isolated SQLite fixture must model it too.
         ClientFlowDeployment.__table__, ClientFlowUpdateCredential.__table__, ClientFlowDeploymentEvent.__table__,
         ClientDomainCredential.__table__, ClientDomainStatus.__table__, ClientCommand.__table__,
-        EnrollmentToken.__table__, ClientEnrollmentReceipt.__table__,
+        EnrollmentToken.__table__, ClientEnrollmentReceipt.__table__, ClientSystemEncryptionKey.__table__,
         ClientFlowUpdateProvisioningToken.__table__, ClientFlowRollbackPermit.__table__,
         ClientFlowUpdateReplay.__table__, RemoteDesktopClient.__table__, RemoteDesktopCredential.__table__,
     ]
@@ -2078,10 +2078,72 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     reply = http.post(recovery_path, json=recovery_body)
     assert reply.status_code == 200, reply.text
     assert reply.json()["expected_key_id"] == replacement_key_id
+    # The normal administrative path prepares the key remotely and delivers
+    # only an RSA-OAEP envelope to the independent root broker.
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    import base64, hashlib
+    manual_code = reply.json()["code"]
+    system_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    system_pem = system_key.public_key().public_bytes(serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo).decode("ascii")
+    session.add(ClientSystemEncryptionKey(id="retention-system-key", client_id=3,
+        public_key_pem=system_pem, created_at=datetime.now(timezone.utc).replace(tzinfo=None)))
+    system_credential = session.exec(select(ClientDomainCredential).where(
+        ClientDomainCredential.client_id == 3, ClientDomainCredential.domain == "system")).one_or_none()
+    if system_credential is None:
+        system_credential = ClientDomainCredential(id=str(uuid4()),client_id=3,domain="system",
+            secret_hash="synthetic",created_at=datetime.now(timezone.utc).replace(tzinfo=None))
+        session.add(system_credential)
+        session.flush()
+    system_status = session.exec(select(ClientDomainStatus).where(
+        ClientDomainStatus.client_id == 3, ClientDomainStatus.domain == "system")).one_or_none()
+    if system_status is None:
+        system_status = ClientDomainStatus(id=str(uuid4()),client_id=3,domain="system",
+            credential_id=system_credential.id,reported_at=datetime.now(timezone.utc).replace(tzinfo=None))
+    system_status.credential_id=system_credential.id
+    system_status.observed_state="online"
+    system_status.status_payload={"broker_socket":True,"retention_recovery_protocol":1}
+    system_status.reported_at=datetime.now(timezone.utc).replace(tzinfo=None)
+    session.add(system_status)
+    session.commit()
+    remote_prepare = admin_status + "/" + unused_id + "/remote-prepare"
+    remote_authorize = admin_status + "/" + unused_id + "/remote-authorize"
+    assert http.post(remote_authorize,json=admin_body).status_code == 409
+    prepared = http.post(remote_prepare,json={"reservation_sha256":unused["reservation_sha256"]})
+    assert prepared.status_code == 200, prepared.text
+    prepare_row = session.get(ClientCommand,prepared.json()["command_id"])
+    assert prepare_row.command_type == "retention_recovery_prepare" and prepare_row.status == "queued"
+    prepare_row.status="succeeded"
+    prepare_row.completed_at=datetime.now(timezone.utc).replace(tzinfo=None)
+    prepare_row.result={"status":"recovery_key_prepared","client_id":3,"operation_id":unused_id,
+                        "key_id":replacement_key_id,"credential_installed":False}
+    session.add(prepare_row)
+    session.commit()
+    ready=http.get(admin_status+"?operation_id="+unused_id).json()["operation"]["remote_recovery"]
+    assert ready["can_authorize"] is True
+    assert http.post(remote_authorize,json={**admin_body,"confirmed":False}).status_code==409
+    authorized=http.post(remote_authorize,json=admin_body)
+    assert authorized.status_code==200,authorized.text
+    assert "code" not in authorized.json() and "expected_key_id" not in authorized.json()
+    install_row=session.get(ClientCommand,authorized.json()["command_id"])
+    assert install_row.command_type=="retention_recovery_install" and install_row.status=="queued"
+    assert install_row.payload_encryption_key_id=="retention-system-key"
+    encrypted=install_row.payload["encrypted_payload"]
+    plaintext=system_key.decrypt(base64.b64decode(encrypted["ciphertext_b64"]),
+        padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=b"clientflow-retention-recovery-v1"))
+    binding={"client_id":3,"command_id":install_row.id,"operation_id":unused_id,
+             "reservation_sha256":unused["reservation_sha256"],"key_id":replacement_key_id}
+    assert plaintext[:32]==hashlib.sha256(json.dumps(binding,sort_keys=True,separators=(",",":")).encode("ascii")).digest()
+    remote_code=plaintext[32:].decode("ascii")
+    assert remote_code != manual_code and remote_code not in json.dumps(install_row.payload)
+    assert http.post(remote_authorize,json=admin_body).status_code==409
     provision_path = "/api/clientflow-update/provision"
     def proof_for(key, jwk):
         return _dpop(key, jwk, method="POST", htu="http://testserver" + provision_path)
-    provision_body = {"code": reply.json()["code"], "public_key_pem": pem}
+    assert http.post(provision_path,json={"code":manual_code,"public_key_pem":pem,
+        "recovery_proof":proof_for(replacement,replacement_jwk)}).status_code==401
+    provision_body = {"code": remote_code, "public_key_pem": pem}
     wrong_key, wrong_pem, _, wrong_jwk, _ = _key_material()
     assert http.post(provision_path, json={**provision_body, "public_key_pem": wrong_pem,
         "recovery_proof": proof_for(wrong_key, wrong_jwk)}).status_code == 401
@@ -2095,6 +2157,26 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     retry = http.post(provision_path, json={**provision_body, "recovery_proof": proof_for(replacement, replacement_jwk)})
     assert retry.status_code == 200 and retry.json() == provision.json()
     assert http.post(recovery_path, json=recovery_body).status_code == 409
+    receipt_path="/api/clientflow-update/local-retention/recovery-credential-receipt"
+    receipt_body={"operation_id":unused_id,"public_key_pem":pem}
+    assert http.post(receipt_path,json=receipt_body).status_code==401
+    signed_receipt={"DPoP":_dpop(replacement,replacement_jwk,method="POST",htu="http://testserver"+receipt_path)}
+    read_receipt=http.post(receipt_path,headers=signed_receipt,json=receipt_body)
+    assert read_receipt.status_code==200 and read_receipt.json()["id"]==new_id
+    assert http.post(receipt_path,headers=signed_receipt,json=receipt_body).status_code==401
+    assert http.post(receipt_path,headers={"DPoP":_dpop(replacement,replacement_jwk,method="POST",
+        htu="http://testserver"+receipt_path)},json={**receipt_body,"operation_id":operation_id}).status_code==401
+    # Simulate the command expiring after central provisioning committed.
+    install_row=session.get(ClientCommand,authorized.json()["command_id"])
+    install_row.status="expired"
+    install_row.completed_at=datetime.now(timezone.utc).replace(tzinfo=None)
+    session.add(install_row)
+    session.commit()
+    assert http.get(admin_status+"?operation_id="+unused_id).json()["operation"]["remote_recovery"]["can_resume"] is True
+    resumed=http.post(remote_authorize,json=admin_body)
+    assert resumed.status_code==200,resumed.text
+    resume_row=session.get(ClientCommand,resumed.json()["command_id"])
+    assert resume_row.payload["receipt_only"] is True and "encrypted_payload" not in resume_row.payload
     new_token, _ = issue_update_access_token(credential=session.get(ClientFlowUpdateCredential, new_id),
         client=session.get(Client, 3), scopes=normalize_scopes("deployment:read deployment:report"),
         dpop_thumbprint=replacement_thumbprint)

@@ -27,6 +27,8 @@ def test_system_broker_has_no_parallel_clientflow_release_authority(monkeypatch)
         "shutdown",
         "change_hostname",
         "change_password",
+        "retention_recovery_prepare",
+        "retention_recovery_install",
     }
 
     monkeypatch.setattr(system_broker, "_fixed_binary", lambda name: f"/usr/bin/{name}")
@@ -259,3 +261,46 @@ def test_unprivileged_system_agent_remains_kernel_module_sandboxed():
     assert "ProtectKernelModules=yes" in agent
     assert "NoNewPrivileges=yes" in agent
     assert "RestrictSUIDSGID=yes" in agent
+
+
+
+def test_recovery_envelope_is_bound_to_client_command_operation_and_key(tmp_path, monkeypatch):
+    import base64
+    import hashlib
+    import json
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    from uuid import uuid4
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    path = tmp_path / "system-private-key.pem"
+    path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                       serialization.NoEncryption()))
+    path.chmod(0o600)
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(tmp_path))
+    command_id, operation_id = str(uuid4()), str(uuid4())
+    binding = {"client_id":42,"command_id":command_id,"operation_id":operation_id,
+               "reservation_sha256":"a"*64,"key_id":"b"*32}
+    code = "cfup_"+"c"*43
+    digest = hashlib.sha256(json.dumps(binding,sort_keys=True,separators=(",",":")).encode("ascii")).digest()
+    ciphertext = key.public_key().encrypt(digest+code.encode("ascii"),
+        padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),
+                     label=b"clientflow-retention-recovery-v1"))
+    payload = {k:binding[k] for k in ("operation_id","reservation_sha256","key_id")}
+    payload["encrypted_payload"]={"algorithm":"RSA-OAEP-SHA256","ciphertext_b64":base64.b64encode(ciphertext).decode("ascii")}
+    assert code not in json.dumps(payload)
+    decoded = json.loads(system_broker._retention_recovery_input("retention_recovery_install",payload,
+                         client_id=42,command_id=command_id))
+    assert decoded == {"action":"retention_recovery_install","client_id":42,
+                       "operation_id":operation_id,"reservation_sha256":"a"*64,"key_id":"b"*32,"code":code}
+    for change in ({"operation_id":str(uuid4())},{"reservation_sha256":"d"*64},{"key_id":"e"*32}):
+        with pytest.raises(ValueError):
+            system_broker._retention_recovery_input("retention_recovery_install",{**payload,**change},
+                                                  client_id=42,command_id=command_id)
+    for client, command in ((43,command_id),(42,str(uuid4()))):
+        with pytest.raises(ValueError):
+            system_broker._retention_recovery_input("retention_recovery_install",payload,
+                                                  client_id=client,command_id=command)
+    receipt = {k:payload[k] for k in ("operation_id","reservation_sha256","key_id")}
+    receipt["receipt_only"] = True
+    assert "code" not in json.loads(system_broker._retention_recovery_input("retention_recovery_install",receipt,
+                                    client_id=42,command_id=command_id))

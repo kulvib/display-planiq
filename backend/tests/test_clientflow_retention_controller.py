@@ -235,7 +235,8 @@ def test_bound_replacement_credential_resumes_original_journal(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("interrupt", [None, "receipt_durable", "binding_verified", "key_published", "credential_published"])
-def test_recovery_key_install_resumes_without_replacing_retention_journal(tmp_path, monkeypatch, interrupt):
+@pytest.mark.parametrize("remote_receipt", [False, True])
+def test_recovery_key_install_resumes_without_replacing_retention_journal(tmp_path, monkeypatch, interrupt, remote_receipt):
     from pathlib import Path
     from uuid import uuid4
     from clientflow_release import retention_credential_recovery as recovery
@@ -258,7 +259,12 @@ def test_recovery_key_install_resumes_without_replacing_retention_journal(tmp_pa
         "access_token_issuer": "planiq-clientflow-update", "access_token_audience": "urn:planiq:clientflow-update:resource"}
     atomic_write_json(root / "credential.json", baseline)
     old_journal = rc.journal_path(layout).read_bytes()
-    prepared = recovery.prepare(layout=layout)
+    remote_request={"action":"retention_recovery_prepare","client_id":config.client_id,
+                    "operation_id":central.reservation["reservation"]["operation_id"],
+                    "reservation_sha256":central.reservation["reservation_sha256"]}
+    with pytest.raises(txn.TransactionError):
+        recovery.remote({**remote_request,"reservation_sha256":"f"*64},layout=layout)
+    prepared = recovery.remote(remote_request,layout=layout)
     assert prepared["key_id"] != old_key_id and prepared["credential_installed"] is False
     assert recovery.prepare(layout=layout) == prepared
     assert rc.journal_path(layout).read_bytes() == old_journal
@@ -271,6 +277,9 @@ def test_recovery_key_install_resumes_without_replacing_retention_journal(tmp_pa
     class Transport:
         def __init__(self, value):
             self.config = value
+        def recover_retention_credential_receipt(self, operation_id, public_key_pem):
+            assert operation_id == prepared["operation_id"] and remote_receipt
+            return self.provision_retention_credential(code, public_key_pem)
         def provision_retention_credential(self, supplied_code, public_key_pem):
             assert supplied_code == code and "BEGIN PUBLIC KEY" in public_key_pem
             calls.append(self.config.key_id)
@@ -287,10 +296,18 @@ def test_recovery_key_install_resumes_without_replacing_retention_journal(tmp_pa
     def checkpoint(stage):
         if stage == interrupt:
             raise InterruptedError(stage)
+    def provide_code():
+        assert not remote_receipt
+        return code
     if interrupt:
         with pytest.raises(InterruptedError):
-            recovery.install(layout=layout, code_provider=lambda: code, transport_factory=Transport, checkpoint=checkpoint)
-    result = recovery.install(layout=layout, code_provider=lambda: code, transport_factory=Transport)
+            recovery.install(layout=layout, code_provider=provide_code, transport_factory=Transport,
+                             checkpoint=checkpoint,recover_receipt=remote_receipt)
+    if remote_receipt:
+        result=recovery.remote({**remote_request,"action":"retention_recovery_install",
+            "key_id":prepared["key_id"],"receipt_only":True},layout=layout,transport_factory=Transport)
+    else:
+        result = recovery.install(layout=layout, code_provider=provide_code, transport_factory=Transport)
     assert result["credential_id"] == replacement and result["retention_completed"] is False
     assert calls == [prepared["key_id"]]
     installed = UpdaterConfig.from_paths(credential_file=root / "credential.json", private_key=root / "private-key.pem",

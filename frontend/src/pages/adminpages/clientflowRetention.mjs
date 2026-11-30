@@ -21,9 +21,10 @@ export function validateRetentionStatus(data, clientId, operationId = null) {
     const remote = row.remote_recovery;
     const states = ["not_requested","queued","claimed","succeeded","failed","expired","cancelled"];
     if (!remote || remote.deletion_authorized !== false || !states.includes(remote.prepare_state) || !states.includes(remote.install_state) ||
-        !["channel_available","can_prepare","can_authorize","credential_install_reported"].every(k=>typeof remote[k]==="boolean") ||
+        !["channel_available","can_prepare","can_authorize","can_resume","credential_install_reported"].every(k=>typeof remote[k]==="boolean") ||
         ((remote.can_prepare || remote.can_authorize) && (!remote.channel_available || !row.can_recover_credential)) ||
-        (remote.can_authorize && remote.prepare_state!=="succeeded")) throw new Error("Remote recoverystatus kunne ikke verificeres.");
+        ((remote.can_authorize || remote.can_resume) && remote.prepare_state!=="succeeded") ||
+        (remote.can_resume && (!remote.channel_available || remote.can_authorize || remote.credential_install_reported))) throw new Error("Remote recoverystatus kunne ikke verificeres.");
   }
   return row;
 }

@@ -83,7 +83,7 @@ export default function ClientFlowRetentionPanel({ clients, onChanged }) {
   const remoteRecovery = (event, authorize) => {
     event.preventDefault();
     if (!selected || busy || review?.client_id !== selected.id ||
-        (authorize ? !review.remote_recovery?.can_authorize || !confirmed || !password : !review.remote_recovery?.can_prepare)) return;
+        (authorize ? !(review.remote_recovery?.can_authorize || review.remote_recovery?.can_resume) || !confirmed || !password : !review.remote_recovery?.can_prepare)) return;
     const reviewed = review;
     const body = {reservation_sha256:reviewed.reservation_sha256, ...(authorize ? {confirmed:true,password} : {})};
     setPassword("");setError("");setMessage("");
@@ -147,8 +147,8 @@ export default function ClientFlowRetentionPanel({ clients, onChanged }) {
             {!review.remote_recovery.channel_available && review.can_recover_credential && <Alert severity="warning">Den uafhængige System-kanal er ikke verificeret. Automatisk recovery er spærret.</Alert>}
             {review.remote_recovery.can_prepare && <Button variant="outlined" disabled={busy} onClick={event=>remoteRecovery(event,false)}>Klargør recovery</Button>}
             {["queued","claimed"].includes(review.remote_recovery.prepare_state) && <Alert severity="info">Klienten klargør automatisk en ny nøgle.</Alert>}
-            {review.remote_recovery.can_authorize && <Stack component="form" spacing={1.5} onSubmit={event=>remoteRecovery(event,true)}>
-              <Alert severity="info">Ny nøgle klargjort på klienten. Ingen manuel nøgleudveksling.</Alert>
+            {(review.remote_recovery.can_authorize || review.remote_recovery.can_resume) && <Stack component="form" spacing={1.5} onSubmit={event=>remoteRecovery(event,true)}>
+              <Alert severity="info">{review.remote_recovery.can_resume ? "Erstatningsnøgle registreret. Genoptag sikker installation." : "Ny nøgle klargjort på klienten. Ingen manuel nøgleudveksling."}</Alert>
               <FormControlLabel control={<Checkbox checked={confirmed} disabled={busy} onChange={event=>setConfirmed(event.target.checked)}/>} label="Genetablér updaterens adgang for denne klient og operation."/>
               <TextField type="password" autoComplete="current-password" label="Genbekræft adgangskode" value={password} disabled={busy} onChange={event=>setPassword(event.target.value)}/>
               <Button type="submit" variant="contained" disabled={busy||!confirmed||!password}>Godkend recovery</Button>

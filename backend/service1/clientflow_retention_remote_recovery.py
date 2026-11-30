@@ -20,7 +20,7 @@ from sqlmodel import select
 from . import clientflow_retention_reservation as retention
 from .client_domain_models import ClientCommand, ClientDomainCredential
 from .clientflow_update_auth import create_provisioning_token
-from .clientflow_update_models import ClientFlowUpdateCredential
+from .clientflow_update_models import ClientFlowUpdateCredential, ClientFlowDeploymentEvent
 from .models import Client
 from .system_control import (_active_system_encryption_key, active_system_command, latest_system_status,
                              lock_system_client, system_status_has_broker, utcnow)
@@ -70,6 +70,21 @@ def _prepared(row, document, reservation_sha256):
     return result["key_id"]
 
 
+def _active_bound(session, client_id, operation_id, key_id):
+    row = session.get(ClientFlowDeploymentEvent, operation_id)
+    if row is None or key_id is None:
+        return None
+    body = retention._view(row)
+    if body["reservation"]["client_id"] != client_id:
+        return None
+    credential = session.exec(select(ClientFlowUpdateCredential).where(
+        ClientFlowUpdateCredential.client_id == client_id,
+        ClientFlowUpdateCredential.revoked_at.is_(None))).one_or_none()
+    if credential is None or credential.key_id != key_id or not retention.recovery_binding_matches(session, row, body, credential.id):
+        return None
+    return credential
+
+
 def status(session, operation):
     client_id, operation_id = operation["client_id"], operation["operation_id"]
     row = _latest(session, client_id, operation_id, PREPARE)
@@ -77,12 +92,17 @@ def status(session, operation):
     channel = _channel(session, client_id)
     idle = active_system_command(session, client_id) is None
     prepared = _prepared(row, operation, operation["reservation_sha256"])
+    bound = _active_bound(session, client_id, operation_id, prepared)
+    install_reported = bool(_phase(install) == "succeeded" and isinstance(install.result, dict)
+                and install.result.get("status") == "recovery_credential_installed"
+                and install.result.get("client_id") == client_id and install.result.get("operation_id") == operation_id
+                and bound is not None and install.result.get("credential_id") == bound.id
+                and install.result.get("key_id") == bound.key_id)
     return {"channel_available": channel, "prepare_state": _phase(row), "install_state": _phase(install),
             "can_prepare": bool(channel and idle and operation["can_recover_credential"] and not prepared),
             "can_authorize": bool(channel and idle and operation["can_recover_credential"] and prepared),
-            "credential_install_reported": bool(_phase(install) == "succeeded" and
-                isinstance(install.result, dict) and install.result.get("status") == "recovery_credential_installed" and
-                install.result.get("client_id") == client_id and install.result.get("operation_id") == operation_id),
+            "can_resume": bool(channel and idle and bound is not None and not install_reported),
+            "credential_install_reported": install_reported,
             "deletion_authorized": False}
 
 
@@ -132,12 +152,27 @@ def _encrypt(session, *, client_id, binding, code):
 
 
 def authorize(session, *, client_id, operation_id, reservation_sha256, actor_user_id):
-    _, body = _context(session, client_id=client_id, operation_id=operation_id,
-        reservation_sha256=reservation_sha256, actor_user_id=actor_user_id)
+    lock_system_client(session, client_id)
+    operation = retention.operator_status(session, client_id=client_id, operation_id=operation_id)["operation"]
+    retention.require(operation["reservation_sha256"] == reservation_sha256, "Recovery reservation differs")
+    current = status(session, operation)
     prior = _latest(session, client_id, operation_id, PREPARE)
-    key_id = _prepared(prior, body["reservation"], reservation_sha256)
+    key_id = _prepared(prior, operation, reservation_sha256)
     retention.require(key_id is not None, "Verified local key preparation required")
     command_id = str(uuid.uuid4())
+    if current["can_resume"]:
+        # No new token or credential is minted. Only possession of the bound
+        # replacement key permits the root helper to retrieve its receipt.
+        from .models import User
+        actor = session.get(User, actor_user_id)
+        retention.require(actor is not None and actor.is_active is True and actor.is_superadmin is True,
+                          "Active superadministrator required")
+        return _queue(session, client_id=client_id, operation_id=operation_id, actor_user_id=actor_user_id,
+            action=INSTALL, command_id=command_id,
+            payload={"operation_id": operation_id, "reservation_sha256": reservation_sha256,
+                     "key_id": key_id, "receipt_only": True})
+    _, body = _context(session, client_id=client_id, operation_id=operation_id,
+        reservation_sha256=reservation_sha256, actor_user_id=actor_user_id)
     token, code = create_provisioning_token(session, client=session.get(Client, client_id),
         created_by_user_id=actor_user_id, retention_operation_id=operation_id,
         reservation_sha256=reservation_sha256, expected_key_id=key_id)

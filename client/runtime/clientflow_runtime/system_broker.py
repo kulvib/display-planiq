@@ -486,13 +486,18 @@ def _cross_update_reboot_boundary() -> None:
 def _retention_recovery_input(action, payload, *, client_id, command_id):
     expected = {"operation_id", "reservation_sha256"}
     if action == "retention_recovery_install":
-        expected |= {"key_id", "encrypted_payload"}
+        expected |= {"key_id", "receipt_only"} if payload.get("receipt_only") is True else {"key_id", "encrypted_payload"}
     if set(payload) != expected or str(uuid.UUID(payload["operation_id"])) != payload["operation_id"] or not re.fullmatch(r"[a-f0-9]{64}", payload["reservation_sha256"]):
         raise ValueError("Invalid retention recovery binding")
     value = {"action": action, "client_id": client_id, "operation_id": payload["operation_id"],
              "reservation_sha256": payload["reservation_sha256"]}
     if action == "retention_recovery_install":
         key_id = payload["key_id"]
+        if payload.get("receipt_only") is True:
+            if not isinstance(key_id, str) or not re.fullmatch(r"[a-f0-9]{32}", key_id):
+                raise ValueError("Invalid receipt-only recovery key")
+            value.update(key_id=key_id, receipt_only=True)
+            return json.dumps(value, separators=(",", ":")).encode("ascii")
         envelope = payload["encrypted_payload"]
         if not re.fullmatch(r"[a-f0-9]{32}", key_id) or not isinstance(envelope, dict) or set(envelope) != {"algorithm", "ciphertext_b64"} or envelope["algorithm"] != "RSA-OAEP-SHA256":
             raise ValueError("Invalid retention recovery envelope")
