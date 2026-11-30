@@ -1757,6 +1757,24 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     assert operation["state"]=="requested" and operation["rollback_authorized"] is False
     assert http.post(prep_path,json=prep_body).json()==operation
     assert http.get(prep_path).json()["operation"]==operation
+    assert http.get(prep_path).json()["recovery"]["credential_state"]=="original_active"
+    from datetime import datetime
+    from datetime import timezone
+    nested_revocation=session.begin_nested()
+    try:
+        revoked=session.get(ClientFlowUpdateCredential,credential)
+        revoked.revoked_at=datetime.now(timezone.utc).replace(tzinfo=None)
+        session.add(revoked)
+        session.flush()
+        blocked=rbprep.operator_status(session,client_id=3)
+        assert blocked["recovery"]=={"operation_id":operation_id,"credential_state":"original_revoked",
+            "requires_recovery":True,"automatic_recovery_available":False,"local_claim_verified":False}
+        with pytest.raises(rbprep.PreparationDenied,match="identity differs"):
+            rbprep.cancel(session,client_id=3,operation_id=operation_id,
+                actor_user_id=operation["request"]["actor_user_id"],request_sha256=operation["request_sha256"])
+    finally:
+        nested_revocation.rollback()
+    session.rollback()
     with pytest.raises(InterlockDenied,match="rollbackforberedelse"):
         shared_interlock(session,client_id=3)
     session.rollback()

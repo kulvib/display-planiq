@@ -266,7 +266,22 @@ def operator_status(session, *, client_id, operation_id=None):
     client = session.get(Client, client_id)
     require(client is not None and client.organization_id == body["request"]["organization_id"],
             "Rollback organization differs")
-    return {"operation": _status(session, row, body), "rollback_authorized": False}
+    operation=_status(session,row,body)
+    original=session.get(ClientFlowUpdateCredential,row.credential_id)
+    active=session.exec(select(ClientFlowUpdateCredential.id).where(
+        ClientFlowUpdateCredential.client_id==client_id,
+        ClientFlowUpdateCredential.revoked_at.is_(None)).limit(2)).all()
+    if original is not None and original.client_id==client_id and original.revoked_at is None and active==[row.credential_id]:
+        state="original_active"
+    elif original is not None and original.client_id==client_id and original.revoked_at is not None:
+        state="original_revoked"
+    else:
+        state="identity_mismatch"
+    return {"operation":operation,"rollback_authorized":False,
+            "recovery":{"operation_id":row.id,"credential_state":state,
+                "requires_recovery":state!="original_active" and operation["state"]!="cancelled"
+                    and operation.get("execution",{}).get("state")!="closed",
+                "automatic_recovery_available":False,"local_claim_verified":False}}
 
 
 def _validate_inventory(doc, inventory):
@@ -342,6 +357,11 @@ def cancel(session, *, client_id, operation_id, actor_user_id, request_sha256):
                     ClientFlowRollbackPermit.client_id == client_id,
                     ClientFlowRollbackPermit.state == "issued").limit(1)).first() is None,
                 "A signed permit exists; preparation cancellation is not permitted")
+        # Otherwise a revoked original identity could never receive the
+        # cancellation, stranding the root journal while clearing its central
+        # fence. Recovery must preserve the operation until a bound successor
+        # is implemented; no forced unlock.
+        _identity(session,client_id,row.credential_id)
         append_event(session, deployment_id=row.deployment_id, credential_id=row.credential_id,
             event_type=CANCELLED, event_id=event_id(CANCELLED, row.id),
             payload={"operation_id": row.id, "request_sha256": request_sha256, "actor_user_id": actor_user_id})

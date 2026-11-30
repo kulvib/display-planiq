@@ -589,6 +589,9 @@ def test_managed_failed_restore_uses_existing_source_recovery_engine(tmp_path,mo
         assert state_arg["rollback_reports"][opid]==receipt
         checked.append(True)
     monkeypatch.setattr(executor,"verify_recovery_source",verify)
+    monkeypatch.setattr(transaction,"_validate_prepared_release_tree",lambda path,observed:
+        None if path==layout.releases/CURRENT and observed==manifest else
+        (_ for _ in ()).throw(AssertionError("wrong synthetic recovery source")))
     result=transaction.recover_failed_update(expected_failed_release_id=PREVIOUS,expected_previous_release_id=CURRENT,
         expected_release_approval_reference=APPROVAL,layout=layout,managed_operation_id=opid)
     state=transaction.load_state(layout)

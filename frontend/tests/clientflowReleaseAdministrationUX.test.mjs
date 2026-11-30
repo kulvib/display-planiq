@@ -254,7 +254,7 @@ test("retention cancellation is bound to the reviewed client and operation, neve
 
 
 
-import {validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,CHECK_LABELS,canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackHistory} from "../src/pages/adminpages/clientflowRollbackPreview.mjs";
+import {validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,CHECK_LABELS,canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackHistory,validateRollbackRecovery} from "../src/pages/adminpages/clientflowRollbackPreview.mjs";
 test("rollback review never converts diagnostics into an authorization",()=>{
   const base={mode:"read_only_managed_rollback_review",client_id:3,source:null,target:null,
     checks:[{id:"approved_client",verified:false}],signing_enabled:false,rollback_authorized:false,
@@ -300,4 +300,10 @@ test("rollback review never converts diagnostics into an authorization",()=>{
     closure_authorized:false}};
   assert.equal(validateRollbackPreparation(expired,3),expired);
   assert.equal(canCancelRollback({operation:expired}),false);
+  const recovery={operation_id:prepared.request.operation_id,credential_state:"original_revoked",
+    requires_recovery:true,automatic_recovery_available:false,local_claim_verified:false};
+  assert.equal(validateRollbackRecovery(recovery,prepared),recovery);
+  assert.throws(()=>validateRollbackRecovery({...recovery,automatic_recovery_available:true},prepared));
+  assert.equal(canCancelRollback({operation:prepared,recovery}),false);
+  assert.equal(canApproveRollback({operation:prepared,recovery,execution_enabled:true}),false);
 });

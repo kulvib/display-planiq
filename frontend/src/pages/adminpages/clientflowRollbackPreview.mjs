@@ -68,12 +68,12 @@ function validExecution(execution,state) {
 }
 export function canApproveRollback(status) {
   const operation=status?.operation;
-  return status?.execution_enabled===true && operation?.state==="prepared" &&
+  return status?.execution_enabled===true && status?.recovery?.requires_recovery!==true && operation?.state==="prepared" &&
     operation.execution===undefined && SHA.test(operation.proof_sha256||"");
 }
 export function canCancelRollback(status) {
   const operation=status?.operation;
-  return !!operation && operation.state!=="cancelled" &&
+  return !!operation && status?.recovery?.requires_recovery!==true && operation.state!=="cancelled" &&
     !["fenced","expired_unstarted_review","result_recorded","cleanup_granted","closed"].includes(operation.execution?.state);
 }
 export function validateRollbackApproval(value,operation) {
@@ -94,5 +94,18 @@ export function validateRollbackHistory(value) {
       installation.highest_release_sequence<installation.snapshot.target_release_sequence||
       (installation.previous_release_id!==null&&!ID.test(installation.previous_release_id||"")))
     throw new Error("Rollbackhistorik kunne ikke verificeres.");
+  return value;
+}
+
+
+
+export function validateRollbackRecovery(value,operation) {
+  if(value===undefined||value===null)return null;
+  if(!operation||value.operation_id!==operation.request.operation_id||
+      !["original_active","original_revoked","identity_mismatch"].includes(value.credential_state)||
+      typeof value.requires_recovery!=="boolean"||
+      (value.credential_state==="original_active"&&value.requires_recovery)||
+      value.automatic_recovery_available!==false||value.local_claim_verified!==false)
+    throw new Error("Rollbackidentitet kunne ikke verificeres.");
   return value;
 }

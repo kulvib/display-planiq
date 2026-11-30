@@ -2035,8 +2035,7 @@ def recover_failed_update(
         # Prepare the durable commit on a distinct copy. If the atomic save
         # fails, the in-memory state must not be mistaken for a committed
         # recovery, and the original activation intent remains on disk.
-        committed = dict(state)
-        committed["history"] = list(state["history"])
+        committed = deepcopy(state)
         committed["active_release_id"] = previous
         committed["previous_release_id"] = None
         committed["activation_intent"] = None
@@ -2050,7 +2049,21 @@ def recover_failed_update(
             committed, "automatic_rollback_completed", failed_release_id=failed,
             restored_release_id=previous, resumed_after_recovery_failure=True,
         )
-        save_state(layout, committed)
+        try:
+            save_state(layout, committed)
+        except Exception as exc:
+            if managed_operation_id is not None:
+                # A failed final commit is not a verified healthy installation.
+                for action in (_disable_target,_quiesce_runtime,_disable_power_lifecycle_reporters):
+                    try:
+                        action(layout)
+                    except Exception:
+                        pass
+                _append_history(state,"automatic_rollback_failed",release_id=failed,
+                    previous_release_id=previous,resumed_recovery=True,
+                    rollback_failure=_safe_failure_details(exc,"commit_recovery_outcome"))
+                save_state(layout,state)
+            raise
         return {"status": "rolled_back", "release_id": failed, "restored_release_id": previous}
 
 

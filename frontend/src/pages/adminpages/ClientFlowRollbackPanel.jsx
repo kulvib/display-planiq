@@ -4,7 +4,7 @@ import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import client from "../../api/client";
 import {getAuthSessionSignal,assertActiveAuthSession} from "../../api";
 import {CHECK_LABELS,validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,
-  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackHistory} from "./clientflowRollbackPreview.mjs";
+  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackHistory,validateRollbackRecovery} from "./clientflowRollbackPreview.mjs";
 const PATH="/api/clientflow/release-administration/rollback/clients/";
 
 export default function ClientFlowRollbackPanel({clients}) {
@@ -52,7 +52,8 @@ export default function ClientFlowRollbackPanel({clients}) {
     const operation=data.operation===null?null:validateRollbackPreparation(data.operation,selected.id);
     const result=await client.get(base+"/preview",{signal});
     const last_completed=validateRollbackHistory(data.last_completed);
-    if(!signal.aborted){setPreparation({...data,operation,last_completed});setReview(validateRollbackPreview(result.data,selected.id));}
+    const recovery=validateRollbackRecovery(data.recovery,operation);
+    if(!signal.aborted){setPreparation({...data,operation,last_completed,recovery});setReview(validateRollbackPreview(result.data,selected.id));}
   });
   const action=(event,kind)=>{
     event.preventDefault();
@@ -120,6 +121,10 @@ export default function ClientFlowRollbackPanel({clients}) {
         {preparation?.last_completed&&!operation&&<Alert severity="info">
           Seneste afsluttede rollback: {preparation.last_completed.outcome==="succeeded"?"Gennemført":"Kilden gendannet"} ·
           {" "}{preparation.last_completed.installation.snapshot.target_version}. Lokal journaloprydning efter central kvittering er ikke særskilt verificeret.
+        </Alert>}
+        {preparation?.recovery?.requires_recovery&&<Alert severity="warning">
+          Updateridentiteten er ikke længere verificeret for denne rollback. Reservationen bevares.
+          Automatisk credential-recovery er endnu ikke tilgængelig; ingen tvungen oplåsning.
         </Alert>}
         {operation?.execution&&<Alert severity={operation.execution.state==="closed"?"info":"warning"}>
           {operation.execution.state==="closed"?"Central afstemning og rapporteret installationsfrigivelse gennemført.":
