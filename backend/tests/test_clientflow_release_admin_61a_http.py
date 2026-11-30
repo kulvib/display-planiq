@@ -1709,6 +1709,32 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     assert held.json()["deletion_authorized"] is False
     assert session.get(ClientFlowReleaseControl, 1).revision == policy.revision+1
 
+    # Read-only rollback review on the actual managed installation history.
+    # Artifact IO is separately verified by the bounded trust-reader tests.
+    from service1 import clientflow_rollback_readiness as rollback_readiness
+    from service1 import clientflow_rollback_signing as rollback_signing
+    http.app.include_router(route.managed_router, prefix="/api")
+    def historical_trust(record):
+        assert record["snapshot"] == policy.target
+        return {"schema_version": 1, "enabled": False, "keys": []}
+    monkeypatch.setattr(rollback_readiness, "approved_source_trust", historical_trust)
+    monkeypatch.setattr(rollback_signing, "configured_public_identity", lambda: {
+        "key_id": "a"*32, "public_key_b64": "synthetic-public-identity"})
+    preview = http.get("/api/clientflow/release-administration/rollback/clients/3/preview")
+    assert preview.status_code == 200, preview.text
+    rollback = preview.json()
+    assert rollback["source"] == policy.target and rollback["target"] == policy.source
+    checks = {row["id"]: row["verified"] for row in rollback["checks"]}
+    assert checks["approved_client"] and checks["operation_quiescence"] and checks["registered_predecessor"]
+    assert checks["immutable_source_trust"] and not checks["source_accepts_signed_rollback"]
+    assert not checks["pinned_signer_and_policy"]
+    assert rollback["rollback_authorized"] is False
+    assert rollback["execution_claim_verified"] is False
+    assert rollback["local_predecessor_verified"] is False
+    assert rollback["signing_enabled"] is False
+    assert session.exec(select(ClientFlowRollbackPermit)).all() == []
+    session.rollback()
+
     # Actual checked-in archive reference, delivered only through DPoP.
     from service1.clientflow_retention_archive_reference import load_reference
     reference = load_reference(managed.load_registry())
@@ -2026,7 +2052,6 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     session.commit()
     unused_abandon = dict(client_id=3, operation_id=unused_id,
                           reservation_sha256=unused["reservation_sha256"])
-    http.app.include_router(route.managed_router, prefix="/api")
     admin_status = "/api/clientflow/release-administration/retention/clients/3"
     admin_abandon = admin_status + "/" + unused_id + "/abandon"
     admin_body = {"reservation_sha256": unused["reservation_sha256"],
