@@ -5,7 +5,9 @@ import pytest
 
 from test_clientflow_local_release_inventory_140 import setup, write, ACTIVE, PREVIOUS, OLDER
 from clientflow_release import transaction as txn, install_coordinator
-from clientflow_release.local_retention import retire_local_release, verify_local_source_evidence
+from clientflow_release.local_retention import (
+    retire_local_release, verify_local_source_evidence, verify_local_retention_evidence,
+)
 
 
 def fixture(tmp_path, monkeypatch):
@@ -181,5 +183,58 @@ def test_local_source_proof_is_read_only_and_exact(tmp_path, monkeypatch, change
         assert len(result["verified"]) == 3
         assert not any(result[key] for key in ("archive_evidence_authenticated",
             "generated_runtime_bytes_verified", "deletion_authorized"))
+    assert layout.state_file.read_bytes() == before
+    assert set(p.name for p in layout.releases.iterdir()) == {ACTIVE, PREVIOUS, OLDER}
+
+@pytest.mark.parametrize("change", [None, "legacy", "bytes", "mode", "extra", "symlink"])
+def test_strict_local_evidence_requires_original_runtime_seal(tmp_path, monkeypatch, change):
+    layout, state, plan = fixture(tmp_path, monkeypatch)
+    evidence = []
+    for rid, record in state["installed"].items():
+        path = layout.releases / rid
+        runtime = path / "runtime"
+        runtime.mkdir()
+        (runtime / "python").write_bytes(b"synthetic prepared runtime")
+        (runtime / "python").chmod(0o555)
+        runtime.chmod(0o555)
+        record["prepared_runtime_sha256"] = txn._prepared_runtime_digest(path)
+        snapshot = {"target_release_id": rid, "target_version": record["version"],
+                    "target_release_sequence": record["release_sequence"],
+                    **{key: record[key] for key in (
+                        "bundle_sha256", "bundle_size", "release_approval_reference",
+                        "release_candidate_sha256", "source_commit")}}
+        evidence.append({"snapshot": snapshot, "downloaded_bytes_verified": True,
+                         "manifest_sha256": record["manifest_sha256"],
+                         "source_tree_sha256": txn._source_tree_digest(path)})
+    runtime = layout.releases / PREVIOUS / "runtime"
+    executable = runtime / "python"
+    if change == "legacy":
+        state["installed"][PREVIOUS].pop("prepared_runtime_sha256")
+    elif change == "bytes":
+        executable.chmod(0o755)
+        executable.write_bytes(b"changed")
+        executable.chmod(0o555)
+    elif change == "mode":
+        executable.chmod(0o444)
+    elif change in {"extra", "symlink"}:
+        runtime.chmod(0o755)
+        if change == "extra":
+            (runtime / "extra").write_bytes(b"unexpected")
+            (runtime / "extra").chmod(0o444)
+        else:
+            (runtime / "extra").symlink_to(executable)
+        runtime.chmod(0o555)
+    plan["record"] = deepcopy(state["installed"][OLDER])
+    write(layout.state_file, state)
+    before = layout.state_file.read_bytes()
+    if change:
+        with pytest.raises(txn.TransactionError):
+            verify_local_retention_evidence(plan, evidence, layout=layout)
+    else:
+        result = verify_local_retention_evidence(plan, evidence, layout=layout)
+        assert result["generated_runtime_bytes_verified"]
+        assert result["runtime_matches_original_preparation_seal"]
+        assert not result["independent_runtime_reconstruction_verified"]
+        assert not result["deletion_authorized"]
     assert layout.state_file.read_bytes() == before
     assert set(p.name for p in layout.releases.iterdir()) == {ACTIVE, PREVIOUS, OLDER}

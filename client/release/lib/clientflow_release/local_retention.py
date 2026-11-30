@@ -196,6 +196,19 @@ def _bounded_source_tree(path):
 
 
 def verify_local_source_evidence(plan, archive_rows, *, layout=txn.Layout()):
+    return _verify_local_evidence(plan, archive_rows, layout=layout, require_runtime=False)
+
+
+def verify_local_retention_evidence(plan, archive_rows, *, layout=txn.Layout()):
+    """Strict preflight: source evidence and original preparation seals.
+
+    No legacy seal backfill, no trust in observed runtime hashes alone.
+    Authentication and execution are still separate protocol gates.
+    """
+    return _verify_local_evidence(plan, archive_rows, layout=layout, require_runtime=True)
+
+
+def _verify_local_evidence(plan, archive_rows, *, layout, require_runtime):
     """Read-only comparison with independently obtained archive observations.
 
     The caller must authenticate archive evidence independently. This helper
@@ -244,11 +257,17 @@ def verify_local_source_evidence(plan, archive_rows, *, layout=txn.Layout()):
                     "Unexpected generated runtime staging directory")
             actual = _bounded_source_tree(path)
             require(actual == row["source_tree_sha256"], "Local source payload differs from archive")
-            observed.append({"release_id": rid, "manifest_sha256": row["manifest_sha256"],
-                             "source_tree_sha256": actual, "bundle_sha256": record["bundle_sha256"]})
+            observation = {"release_id": rid, "manifest_sha256": row["manifest_sha256"],
+                           "source_tree_sha256": actual, "bundle_sha256": record["bundle_sha256"]}
+            if require_runtime:
+                observation["prepared_runtime_sha256"] = txn._verify_prepared_runtime_seal(path, record)
+            observed.append(observation)
         return {"schema_version": SCHEMA, "operation_id": plan["operation_id"],
                 "verified": observed, "source_payload_matches_archive": True,
-                "archive_evidence_authenticated": False, "generated_runtime_bytes_verified": False,
+                "archive_evidence_authenticated": False,
+                "generated_runtime_bytes_verified": require_runtime,
+                "runtime_matches_original_preparation_seal": require_runtime,
+                "independent_runtime_reconstruction_verified": False,
                 "deletion_authorized": False}
 
 

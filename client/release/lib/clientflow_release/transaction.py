@@ -35,6 +35,7 @@ from .runtime_prepare import prepare_runtime
 from .rollback_verifier import verify_for_transaction
 from clientflow_release_format.rollback_permit import SIGNED_ROLLBACK_MIN_SOURCE_SEQUENCE
 from clientflow_release_format.rollback_permit import RollbackPermitError
+from clientflow_release_format.constants import MAX_MEMBER_BYTES, MAX_PAYLOAD_BYTES
 
 _RELEASE_ID_RE = re.compile(r"^clientflow-\d+\.\d+\.\d+-seq-[1-9]\d*$")
 _APPROVAL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._:/@+-]{0,199}$")
@@ -307,6 +308,7 @@ def _canonical_activation_approval(
         bundle_sha256=str(record.get("bundle_sha256") or ""),
     )
     _assert_record_provenance(record, provenance)
+    _verify_prepared_runtime_seal(release_root, record, required=False)
     expected = _validate_approval(expected_approval_reference)
     canonical = provenance["release_approval_reference"]
     if expected != canonical:
@@ -375,6 +377,93 @@ def _source_tree_digest(root: Path) -> str:
             + file_digest.digest()
         )
     return digest.hexdigest()
+
+
+def _prepared_runtime_digest(release_root: Path) -> str:
+    """Bounded digest of the *sealed, generated* runtime, not a bundle digest.
+
+    Use only after preparation from verified inputs, or for comparison with
+    a previously recorded digest. Never execute the inspected interpreter.
+    """
+    runtime = release_root / "runtime"
+    owner = os.geteuid()
+    root = runtime.lstat()
+    if not stat.S_ISDIR(root.st_mode) or root.st_uid != owner or stat.S_IMODE(root.st_mode) != 0o555:
+        raise TransactionError("Generated runtime root is not sealed")
+    entries = []
+    total = 0
+
+    def walk_error(exc):
+        raise TransactionError("Generated runtime cannot be inspected") from exc
+
+    for parent, directories, files in os.walk(runtime, followlinks=False, onerror=walk_error):
+        for name in directories + files:
+            path = Path(parent) / name
+            meta = path.lstat()
+            mode = stat.S_IMODE(meta.st_mode)
+            if meta.st_uid != owner or meta.st_dev != root.st_dev:
+                raise TransactionError("Generated runtime ownership or device differs")
+            if stat.S_ISDIR(meta.st_mode):
+                if mode != 0o555:
+                    raise TransactionError("Generated runtime directory is not sealed")
+            elif stat.S_ISREG(meta.st_mode):
+                total += meta.st_size
+                if (mode not in {0o444, 0o555} or meta.st_nlink != 1
+                        or meta.st_size > MAX_MEMBER_BYTES or total > MAX_PAYLOAD_BYTES):
+                    raise TransactionError("Generated runtime file is unsafe or exceeds bound")
+            else:
+                raise TransactionError("Generated runtime contains link or special file")
+            entries.append((path.relative_to(runtime).as_posix(), path, meta))
+            if len(entries) > 250000:
+                raise TransactionError("Generated runtime exceeds entry bound")
+    if not entries:
+        raise TransactionError("Generated runtime is empty")
+    digest = hashlib.sha256(b"clientflow-prepared-runtime-v1\0")
+
+    def identity(meta):
+        return (meta.st_dev, meta.st_ino, meta.st_mode, meta.st_uid,
+                meta.st_nlink, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns)
+
+    for name, path, meta in sorted(entries):
+        encoded = name.encode("utf-8")
+        if stat.S_ISDIR(meta.st_mode):
+            if identity(path.lstat()) != identity(meta):
+                raise TransactionError("Generated runtime directory changed")
+            digest.update(b"D\0" + encoded + b"\0")
+            continue
+        file_digest = hashlib.sha256()
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            if identity(os.fstat(fd)) != identity(meta):
+                raise TransactionError("Generated runtime file changed before hashing")
+            count = 0
+            while chunk := os.read(fd, 1024 * 1024):
+                count += len(chunk)
+                if count > meta.st_size:
+                    raise TransactionError("Generated runtime file grew during hashing")
+                file_digest.update(chunk)
+            if count != meta.st_size or identity(os.fstat(fd)) != identity(meta):
+                raise TransactionError("Generated runtime file changed during hashing")
+        finally:
+            os.close(fd)
+        digest.update(b"F\0" + encoded + b"\0" +
+                      str(stat.S_IMODE(meta.st_mode)).encode("ascii") + b"\0" +
+                      str(meta.st_size).encode("ascii") + b"\0" + file_digest.digest())
+    if identity(runtime.lstat()) != identity(root):
+        raise TransactionError("Generated runtime root changed")
+    return digest.hexdigest()
+
+
+def _verify_prepared_runtime_seal(release_root: Path, record: dict, *, required: bool = True):
+    """Legacy/orphan records stay unsealed; never backfill from observed bytes."""
+    if "prepared_runtime_sha256" not in record and not required:
+        return None
+    expected = record.get("prepared_runtime_sha256")
+    if not isinstance(expected, str) or not _SHA256_RE.fullmatch(expected):
+        raise TransactionError("Generated runtime has no trusted preparation seal")
+    if _prepared_runtime_digest(release_root) != expected:
+        raise TransactionError("Generated runtime differs from preparation seal")
+    return expected
 
 
 def _make_immutable(root: Path, *, seal_root: bool = True) -> None:
@@ -529,6 +618,7 @@ def stage_bundle(
                     raise TransactionError("Installeret release har samme ID men andet indhold")
                 _assert_record_provenance(record, provenance)
                 _validate_prepared_release_tree(final_root, existing_manifest)
+                _verify_prepared_runtime_seal(final_root, record, required=False)
                 state["staged_release_id"] = release_id
                 _append_history(
                     state,
@@ -606,6 +696,7 @@ def stage_bundle(
                 atomic_write_json(staged_root / "release-manifest.json", manifest, mode=0o444)
                 _validate_prepared_release_tree(staged_root, manifest)
                 _make_immutable(staged_root, seal_root=False)
+                prepared_runtime_sha256 = _prepared_runtime_digest(staged_root)
                 os.replace(staged_root, final_root)
                 _seal_published_release(final_root)
                 temp_parent.rmdir()
@@ -618,6 +709,7 @@ def stage_bundle(
                 "release_sequence": sequence,
                 "manifest_sha256": digest,
                 **provenance,
+                "prepared_runtime_sha256": prepared_runtime_sha256,
                 "staged_at": _now(),
             }
             state["highest_release_sequence"] = sequence
