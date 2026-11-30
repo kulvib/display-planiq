@@ -142,3 +142,45 @@ def test_key_identifier_matches_existing_backend_signer(monkeypatch, tmp_path):
     assert backend_id == expected_id == report["key_id"]
     assert report["feature_flag"] == "enabled"
     assert report["release_publication_authorized"] is False
+
+
+
+def test_prepared_public_trust_is_valid_but_current_release_remains_disabled():
+    sys.path.insert(0, str(ROOT / "backend"))
+    from clientflow_release_format.rollback_permit import parse_rollback_trust
+    pending = parse_rollback_trust((ROOT / "client/release/rollback-trust.next.json").read_bytes())
+    policy = json.loads((ROOT / "backend/service1/clientflow_release_security_policy.json").read_bytes())
+    assert pending["enabled"] is True and len(pending["keys"]) == 1
+    assert pending["keys"][0]["min_policy_revision"] == policy["revision"]
+    assert pending["keys"][0]["minimum_safe_release_sequence"] == policy["minimum_safe_release_sequence"]
+    assert pending["keys"][0]["key_id"] == "05b86f31a6a517ffe542ac66020704a8"
+    assert parse_rollback_trust((ROOT / "client/release/rollback-trust.json").read_bytes()) == {
+        "schema_version": 1, "enabled": False, "keys": []}
+
+
+def test_next_trust_cli_proves_signer_without_enabling_or_exporting(tmp_path):
+    import os
+    encoded, kid, public = signer()
+    repo = repo_with_trust(tmp_path)
+    entry = {"key_id": kid, "public_key_b64": public, "min_policy_revision": 1,
+             "minimum_safe_release_sequence": 1239}
+    path = repo / "client/release/rollback-trust.next.json"
+    document = {"schema_version": 1, "enabled": True, "keys": [entry]}
+    path.write_text(json.dumps(document))
+    env = {**os.environ, "CLIENTFLOW_ROLLBACK_SIGNING_KEY_PEM_B64": encoded,
+           "CLIENTFLOW_SIGNED_ROLLBACK_ENABLED": "false"}
+    command = [sys.executable, str(ROOT / "backend/scripts/clientflow_existing_rollback_key.py"),
+               "--repo-root", str(repo), "--verify-next-trust"]
+    def execute(env):
+        proc = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+        assert encoded not in proc.stdout + proc.stderr
+        assert base64.b64decode(encoded).decode("ascii") not in proc.stdout + proc.stderr
+        return proc
+    proc = execute(env)
+    assert proc.returncode == 0 and "NEXT_RELEASE_SIGNER=PASS" in proc.stdout
+    assert "SIGNER_CHALLENGE_VERIFIED=PASS" in proc.stdout and "ROLLBACK_ACTIVATED=NO" in proc.stdout
+    assert execute(env | {"CLIENTFLOW_SIGNED_ROLLBACK_ENABLED": "true"}).returncode == 4
+    assert execute(env | {"CLIENTFLOW_ROLLBACK_SIGNING_KEY_PEM_B64": ""}).returncode == 4
+    entry["key_id"] = "0" * 32
+    path.write_text(json.dumps(document))
+    assert execute(env).returncode == 4

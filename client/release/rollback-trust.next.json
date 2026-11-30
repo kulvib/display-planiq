@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "enabled": true,
+  "keys": [
+    {
+      "key_id": "05b86f31a6a517ffe542ac66020704a8",
+      "public_key_b64": "AUQXGCYghQyMryWcMenXbFMub0170P2AiuesllAQj7o",
+      "min_policy_revision": 1,
+      "minimum_safe_release_sequence": 1239
+    }
+  ]
+}

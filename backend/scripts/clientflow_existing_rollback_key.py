@@ -34,6 +34,7 @@ def inspect_existing_key(*, environ: dict[str, str] | None = None, repo: Path = 
         "backend_feature_activation_authorized": False,
         "release_publication_authorized": False,
         "private_key_exported": False,
+        "signer_challenge_verified": False,
         "status": "missing",
         "key_id": None,
         "public_key_b64": None,
@@ -62,6 +63,10 @@ def inspect_existing_key(*, environ: dict[str, str] | None = None, repo: Path = 
         if len(der) != len(SPKI) + 32 or not der.startswith(SPKI):
             result["status"] = "invalid_key"
             return result
+        # Domain-separated random challenge, NOT a valid rollback permit.
+        challenge = b"planiq.clientflow.signer-inventory.v1\\x00" + os.urandom(32)
+        private.public_key().verify(private.sign(challenge), challenge)
+        result["signer_challenge_verified"] = True
     except Exception:
         # Library error details may contain offending input. Never echo them.
         result["status"] = "invalid_key"
@@ -109,6 +114,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Kontrollér en eksisterende ClientFlow-rollbacknøgle uden at vise den private nøgle")
     parser.add_argument("--repo-root", type=Path, default=REPO)
     parser.add_argument("--public-trust", action="store_true", help="Vis kun den offentlige nøglepost til senere godkendt release-pinning")
+    parser.add_argument("--verify-next-trust", action="store_true",
+                        help="Verificer den klargjorte offentlige nøgle uden at aktivere rollback")
     args = parser.parse_args(argv)
     report = inspect_existing_key(repo=args.repo_root)
     label = {
@@ -122,7 +129,26 @@ def main(argv: list[str] | None = None) -> int:
     print("Nøgle-ID (kun offentligt):", report["key_id"] or "ikke tilgængeligt")
     print("Offentlig trust i den aktuelle kilde:", report["source_trust"])
     print("Rollback-feature (kun observation):", report["feature_flag"])
+    print("SIGNER_CHALLENGE_VERIFIED=" + ("PASS" if report["signer_challenge_verified"] else "NO"))
     print("Ingen nøgle er genereret, gemt eller aktiveret. Ingen produktion er ændret.")
+    if args.verify_next_trust:
+        try:
+            path = args.repo_root / "client/release/rollback-trust.next.json"
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 4096:
+                raise ValueError("invalid next trust")
+            expected = json.loads(path.read_bytes())
+            policy = json.loads((args.repo_root / "backend/service1/clientflow_release_security_policy.json").read_bytes())
+            record = public_trust_record(report, policy)
+            if (record is None or report["signer_challenge_verified"] is not True
+                    or report["feature_flag"] != "disabled"
+                    or json.dumps(expected, sort_keys=True) != json.dumps({
+                        "schema_version": 1, "enabled": True, "keys": [record]}, sort_keys=True)):
+                raise ValueError("signer or policy mismatch")
+        except (OSError, ValueError, TypeError, RecursionError):
+            print("NEXT_RELEASE_SIGNER=FAIL")
+            return 4
+        print("NEXT_RELEASE_SIGNER=PASS")
+        print("ROLLBACK_ACTIVATED=NO")
     if args.public_trust and report["status"] == "valid_existing_key":
         try:
             policy_path = args.repo_root / "backend/service1/clientflow_release_security_policy.json"
