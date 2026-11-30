@@ -1763,7 +1763,25 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     assert session.get(Client, 3).status == "approved"
     assert session.get(ClientFlowUpdateCredential, credential).revoked_at is None
     assert pending_reservation(session, client_id=3) == operation_id
+    # Real mounted lifecycle endpoints must reject scope/status changes
+    # before any mutation, including the compatibility update path.
+    from service1.routers import clients as client_route
+    http.app.include_router(client_route.router, prefix="/api")
+    http.app.dependency_overrides[client_route.get_current_user_or_client] = lambda: session.get(User, 1)
+    for method, path, body in (
+        ("PUT", "/api/clients/3/update", {"organization_id": None}),
+        ("POST", "/api/clients/3/change-organization", {"organization_id": None}),
+        ("POST", "/api/clients/3/approve", {}),
+        ("DELETE", "/api/clients/3/remove", None),
+        ("POST", "/api/clients/3/restore", None),
+    ):
+        denied = http.request(method, path, json_body=body)
+        assert denied.status_code == 409 and "retention" in denied.text, denied.text
+        session.rollback()
+    assert session.get(Client, 3).status == "approved"
+    assert session.get(Client, 3).deleted_at is None
     document = reserved["reservation"]
+    assert document["organization_id"] == session.get(Client, 3).organization_id
     final_inventory = LocalRetentionReviewRequest.model_validate(document["expected_after"])
     closure_args = dict(client_id=3, credential_id=credential, operation_id=operation_id,
         reservation_sha256=reserved["reservation_sha256"],
@@ -1774,6 +1792,26 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     with pytest.raises(RetentionReservationDenied):
         reconcile(session, **{**closure_args, "reservation_sha256":"f"*64})
     session.rollback()
+    assert pending_reservation(session, client_id=3) == operation_id
+    # A bypassing writer or unexpected status change must not let an old
+    # authenticated reservation close against a different client scope.
+    organization = Organization(name="retention-scope-test")
+    session.add(organization)
+    session.flush()
+    scope_client = session.get(Client, 3)
+    scope_client.organization_id = organization.id
+    session.add(scope_client)
+    session.commit()
+    with pytest.raises(RetentionReservationDenied, match="scope"):
+        reserve(session, **args)
+    session.rollback()
+    with pytest.raises(RetentionReservationDenied, match="scope"):
+        reconcile(session, **closure_args)
+    session.rollback()
+    scope_client = session.get(Client, 3)
+    scope_client.organization_id = document["organization_id"]
+    session.add(scope_client)
+    session.commit()
     assert pending_reservation(session, client_id=3) == operation_id
     receipt = reconcile(session, **closure_args)
     session.commit()

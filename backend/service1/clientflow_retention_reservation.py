@@ -87,6 +87,17 @@ def _canonical_inventory(inventory):
     return value
 
 
+def _require_client_scope(session, document):
+    from .models import Client
+    client = session.get(Client, document["client_id"])
+    require(client is not None, "Retention client missing")
+    session.refresh(client)
+    require(client.status == "approved" and client.deleted_at is None
+            and "organization_id" in document
+            and client.organization_id == document["organization_id"],
+            "Retention client scope changed")
+
+
 def _credential(session, client_id, credential_id):
     credentials = session.exec(select(ClientFlowUpdateCredential.id).where(
         ClientFlowUpdateCredential.client_id == client_id,
@@ -138,6 +149,7 @@ def reserve(session, *, client_id, credential_id, operation_id, inventory,
         lock_system_client(session, client_id)
         _credential(session, client_id, credential_id)
         row, body = _existing(session, operation_id, client_id, credential_id)
+        _require_client_scope(session, body["reservation"])
         require(body["reservation"]["before"] == before, "Retention retry differs")
         return {**body, "state": "reconciled" if _closure(session, row, body) else "reserved",
                 "deletion_authorized": False}
@@ -155,6 +167,7 @@ def reserve(session, *, client_id, credential_id, operation_id, inventory,
     document = {
         "schema_version": 1, "operation_id": operation_id,
         "client_id": client_id, "credential_id": credential_id,
+        "organization_id": review["organization_id"],
         "deployment_id": review["deployment_id"],
         "physical_acceptance_id": review["physical_acceptance_id"],
         "control_revision": review["control_revision"], "registry_sha256": review["registry_sha256"],
@@ -162,6 +175,7 @@ def reserve(session, *, client_id, credential_id, operation_id, inventory,
         "retire_release_ids": candidates,
         "deletion_authorized": False,
     }
+    _require_client_scope(session, document)
     body = {"reservation": document, "reservation_sha256": _digest(document)}
     append_event(session, deployment_id=review["deployment_id"], event_type=RESERVED,
                  credential_id=credential_id, event_id=operation_id, payload=body)
@@ -207,6 +221,7 @@ def reconcile(session, *, client_id, credential_id, operation_id,
     require(existing is not None, "Retention reservation missing")
     row, body = existing
     doc = body["reservation"]
+    _require_client_scope(session, doc)
     require(reservation_sha256 == body["reservation_sha256"]
             and _canonical_inventory(inventory) == doc["expected_after"],
             "Retention terminal inventory differs")

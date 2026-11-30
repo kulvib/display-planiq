@@ -131,6 +131,7 @@ def review_local_retention(session, *, client_id, credential_id, inventory):
     return {
         "mode": "read_only_local_retention_review",
         "client_id": client_id, "credential_id": credential_id,
+        "organization_id": client.organization_id,
         "deployment_id": latest.id,
         "physical_acceptance_id": result["physical_acceptance_id"],
         "control_revision": result["control"]["revision"],
