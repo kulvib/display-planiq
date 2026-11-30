@@ -143,6 +143,9 @@ def run_once(transport, config, *, layout=txn.Layout(), start=False, checkpoint=
             checkpoint("claim_durable")
     else:
         data = _load(layout,config)
+    from . import managed_rollback_execution
+    if managed_rollback_execution.has_pending(layout):
+        return managed_rollback_execution.run_once(transport,config,layout=layout,data=data,checkpoint=checkpoint)
     if data["cancellation"] is not None:
         _validate_cancellation(data["operation"], data["cancellation"])
         return _finish(layout,data)
@@ -175,6 +178,9 @@ def run_once(transport, config, *, layout=txn.Layout(), start=False, checkpoint=
              "coordination_id":_binding(op)["operation_id"],
              "local_claim_reported":True,"rollback_authorized":False}
     require(status.get("proof_sha256")==_digest(proof), "Rollback observation digest differs")
+    execution = managed_rollback_execution.run_once(transport,config,layout=layout,data=data,status=status,checkpoint=checkpoint)
+    if execution is not None:
+        return execution
     return {"status":"rollback_prepared", "operation_id":operation_id,"rollback_authorized":False}
 
 

@@ -318,3 +318,29 @@ def test_historical_source_preserves_unsigned_rollback_contract(tmp_path, monkey
     assert result["status"] == "active"
     assert "rollback_permit_id" not in result
     assert calls
+
+
+
+def test_managed_signed_transaction_keeps_exact_installation_claim(tmp_path,monkeypatch):
+    from clientflow_release import install_coordinator, managed_rollback_preparation as prep
+    layout,calls,payload,sign=setup(tmp_path,monkeypatch)
+    token=sign()
+    operation_id=payload["permit_id"]
+    coordination_id=transaction._manual_rollback_coordination_id(permit_id=operation_id,
+        active=CURRENT,target=PREVIOUS,approval=APPROVAL,reason=REASON)
+    operation={"request":{"operation_id":operation_id,"coordination_id":coordination_id,
+               "source":{"target_release_id":CURRENT},"target":{"target_release_id":PREVIOUS,
+               "release_approval_reference":APPROVAL}}}
+    prep.journal_path(layout).write_text(json.dumps({"operation":operation}))
+    prep.journal_path(layout).chmod(0o600)
+    root=prep._root(layout)
+    install_coordinator.claim(owner="update_clientflow",operation_id=coordination_id,root=root)
+    with pytest.raises(transaction.TransactionError,match="Managed rollback"):
+        transaction.rollback_release(release_id=PREVIOUS,expected_release_approval_reference=APPROVAL,
+            reason=REASON,permit_file=token,layout=layout)
+    result=transaction.rollback_release(release_id=PREVIOUS,expected_release_approval_reference=APPROVAL,
+        reason=REASON,permit_file=token,layout=layout,managed_operation_id=operation_id)
+    assert result["rollback_permit_id"]==operation_id
+    assert transaction.load_state(layout)["rollback_reports"][operation_id]["outcome"]=="succeeded"
+    assert install_coordinator.snapshot(root=root)==prep._binding(operation)
+    assert "health:"+PREVIOUS in calls

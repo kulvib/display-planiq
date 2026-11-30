@@ -2124,6 +2124,7 @@ def rollback_release(
     release_id: str | None = None,
     permit_file: Path | None = None,
     layout: Layout = Layout(),
+    managed_operation_id: str | None = None,
 ) -> dict[str, Any]:
     reason = reason.strip()
     if not 3 <= len(reason) <= 500 or any(ord(char) < 32 and char not in "\t" for char in reason):
@@ -2201,6 +2202,18 @@ def rollback_release(
             approval=approval, reason=reason,
         )
         coordination_root = _manual_rollback_coordination_root(layout)
+        managed_journal = layout.state_root / "managed-rollback-preparation.json"
+        if managed_journal.exists() or managed_journal.is_symlink() or managed_operation_id is not None:
+            if (managed_operation_id is None or permit_id != managed_operation_id
+                    or not managed_journal.is_file() or managed_journal.is_symlink()):
+                raise TransactionError("Managed rollback kræver oprindelig installationsreservation")
+            from .managed_rollback_preparation import _binding
+            journal = load_secure_json(managed_journal,max_bytes=1024*1024)
+            expected = _binding(journal["operation"])
+            if (journal["operation"]["request"]["operation_id"] != permit_id
+                    or expected["operation_id"] != coordination_id
+                    or install_coordinator.snapshot(root=coordination_root) != expected):
+                raise TransactionError("Managed rollback installationsreservation matcher ikke")
         try:
             install_coordinator.claim(
                 owner='update_clientflow', operation_id=coordination_id,
@@ -2251,10 +2264,12 @@ def rollback_release(
                 or history[-1].get('to_release_id') != target
                 or history[-1].get('from_release_id') != active):
             raise TransactionError('Manuel rollback kræver efterkontrol af holdbart lokalt resultat')
-        install_coordinator.release(
-            owner='update_clientflow', operation_id=coordination_id,
-            root=coordination_root,
-        )
+        if managed_operation_id is None:
+            install_coordinator.release(
+                owner='update_clientflow', operation_id=coordination_id,
+                root=coordination_root,
+            )
+        # Managed operation retains ownership even after local health commit.
         return result
 
 

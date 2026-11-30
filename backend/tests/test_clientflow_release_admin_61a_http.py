@@ -1842,6 +1842,57 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     with pytest.raises(rbprep.PreparationDenied,match="signed permit"):
         rbprep.cancel(session,client_id=3,operation_id=operation_id,actor_user_id=actor_id,
                       request_sha256=operation["request_sha256"])
+    # Delivery is hard-closed until the whole protocol is released, even if
+    # environment flags are set. Synthetic evidence tests below run only in
+    # this uncommitted integration transaction.
+    from service1 import clientflow_managed_rollback_delivery as rbdelivery
+    from types import SimpleNamespace
+    from datetime import timezone
+    import uuid as rollback_uuid
+    before=prepared_row.payload["request"]
+    pairs=[{"release_id":r["target_release_id"],"manifest_sha256":r["manifest_sha256"],
+            "source_tree_sha256":"a"*64,"prepared_runtime_sha256":"b"*64}
+           for r in report["records"] if r["target_release_id"] in
+           (policy.source["target_release_id"],policy.target["target_release_id"])]
+    refs=[{"snapshot":snap,"manifest_sha256":next(r["manifest_sha256"] for r in pairs
+           if r["release_id"]==snap["target_release_id"]),"source_tree_sha256":"a"*64,
+           "downloaded_bytes_verified":True} for snap in (policy.source,policy.target)]
+    monkeypatch.setattr(rbdelivery,"load_reference",lambda registry:{"verified":refs})
+    grant_request=rbdelivery.GrantRequest.model_validate({**{k:v for k,v in signed_args.items()
+        if k not in {"client_id","credential_id"}},"verified_pair":pairs,"stable_dispatcher_verified":True})
+    monkeypatch.setenv(rbdelivery.DELIVERY_FLAG,"true")
+    assert rbdelivery.delivery_enabled() is False
+    with pytest.raises(rbprep.PreparationDenied,match="delivery disabled"):
+        rbdelivery.grant(session,client_id=3,credential_id=credential,report=grant_request)
+    monkeypatch.setattr(rbdelivery,"DELIVERY_PROTOCOL_RELEASED",True)
+    with pytest.raises(rbprep.PreparationDenied,match="archive"):
+        rbdelivery.grant(session,client_id=3,credential_id=credential,
+            report=grant_request.model_copy(update={"verified_pair":[grant_request.verified_pair[0].model_copy(
+                update={"source_tree_sha256":"f"*64}),grant_request.verified_pair[1]]}))
+    grant=rbdelivery.grant(session,client_id=3,credential_id=credential,report=grant_request)
+    assert grant["rollback_authorized"] is True and grant["signed_envelope"]==envelope
+    assert rbdelivery.grant(session,client_id=3,credential_id=credential,report=grant_request)==grant
+    result_request=rbdelivery.ResultRequest.model_validate({
+        **{k:v for k,v in signed_args.items() if k not in {"client_id","credential_id"}},
+        "envelope_sha256":grant["envelope_sha256"],"receipt":{"permit_id":operation_id,
+        "event_id":str(rollback_uuid.uuid5(rollback_uuid.NAMESPACE_URL,"planiq-clientflow-rollback-succeeded:"+operation_id)),
+        "outcome":"succeeded","occurred_at":permit.issued_at.replace(tzinfo=timezone.utc).isoformat(),
+        "to_release_id":before["target"]["target_release_id"]},
+        "active_release_id":before["target"]["target_release_id"],"previous_release_id":before["source"]["target_release_id"],
+        "highest_release_sequence":before["source"]["target_release_sequence"],"state_sha256":"d"*64})
+    monkeypatch.setattr(rbdelivery,"load_client_presence",lambda *args:SimpleNamespace(status=SimpleNamespace(
+        is_online=True,agent_version=before["source"]["target_version"])))
+    with pytest.raises(rbprep.PreparationDenied,match="Canonical Status"):
+        rbdelivery.reconcile(session,client_id=3,credential_id=credential,report=result_request)
+    monkeypatch.setattr(rbdelivery,"load_client_presence",lambda *args:SimpleNamespace(status=SimpleNamespace(
+        is_online=True,agent_version=before["target"]["target_version"])))
+    monkeypatch.setattr(rbdelivery,"DELIVERY_PROTOCOL_RELEASED",False)
+    ack=rbdelivery.reconcile(session,client_id=3,credential_id=credential,report=result_request)
+    assert ack["state"]=="result_recorded" and ack["closure_authorized"] is False
+    assert rbdelivery.reconcile(session,client_id=3,credential_id=credential,report=result_request)==ack
+    with pytest.raises(rbprep.PreparationDenied,match="retry differs"):
+        rbdelivery.reconcile(session,client_id=3,credential_id=credential,
+            report=result_request.model_copy(update={"state_sha256":"f"*64}))
     # The new fence cannot be cleared by simply waiting for the permit to expire.
     with pytest.raises(InterlockDenied):
         shared_interlock(session,client_id=3)
