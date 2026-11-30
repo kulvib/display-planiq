@@ -144,6 +144,7 @@ def test_running_app_exposes_only_managed_release_administration():
         ("GET", admin + "/rollback/clients/{client_id}/preparations"),
         ("POST", admin + "/rollback/clients/{client_id}/preparations"),
         ("POST", admin + "/rollback/clients/{client_id}/preparations/{operation_id}/cancel"),
+        ("POST", admin + "/rollback/clients/{client_id}/preparations/{operation_id}/approve"),
         ("POST", admin + "/retention/clients/{client_id}/{operation_id}/abandon"),
         ("POST", admin + "/retention/clients/{client_id}/{operation_id}/recover-credential"),
         ("POST", admin + "/retention/clients/{client_id}/{operation_id}/remote-prepare"),
@@ -180,10 +181,13 @@ def test_legacy_rollback_issuance_is_not_mounted_but_receipts_remain():
     old = "/api/clients/{client_id}/clientflow-rollback-permits"
     assert ("POST", old) not in live
     assert old not in paths
-    # The new signing core is deliberately not exposed until stable execution
-    # and result reconciliation are verified.
-    assert not any(path.startswith("/api/clientflow-update/managed-rollback/")
-                   and path.endswith(("/grant", "/execute", "/permit", "/delivery")) for _, path in live)
+    # Only the explicit authenticated managed execution routes are mounted.
+    from service1.clientflow_managed_rollback_delivery import DELIVERY_PROTOCOL_RELEASED
+    assert DELIVERY_PROTOCOL_RELEASED is False
+    execution = "/api/clientflow-update/managed-rollback/execution"
+    assert {(method,path) for method,path in live if path.startswith(execution+"/")} == {
+        ("POST",execution+"/grant"),("POST",execution+"/reconcile")}
+    assert all(path in paths for path in (execution+"/grant",execution+"/reconcile"))
     assert not any(path.startswith("/api/clientflow/release-administration/rollback/")
                    and path.endswith(("/authorize", "/sign", "/execute")) for _, path in live)
     for path in ("/api/clientflow-rollback-permits/{permit_id}/revoke",

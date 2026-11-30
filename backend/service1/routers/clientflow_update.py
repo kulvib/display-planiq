@@ -54,6 +54,7 @@ from ..clientflow_update_models import ClientFlowDeployment, ClientFlowUpdateCre
 from ..clientflow_local_retention_review import LocalRetentionReviewRequest
 from .. import clientflow_retention_protocol as retention_protocol
 from ..clientflow_managed_rollback_preparation import LocalPreparation
+from ..clientflow_managed_rollback_delivery import GrantRequest as ManagedRollbackGrant, ResultRequest as ManagedRollbackResult
 from ..db import get_session
 from ..models import Client
 from ..rate_limit import enforce_request_rate_limit
@@ -1076,3 +1077,30 @@ def client_rollback_preparation_observe(body: LocalPreparation, request: Request
         return result
     except (ValueError,RuntimeError,OSError) as exc:
         _retention_denied(session,"Rollback preparation observation denied",exc)
+
+
+
+@router.post("/clientflow-update/managed-rollback/execution/grant")
+def client_managed_rollback_grant(body: ManagedRollbackGrant, request: Request,
+                                  response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_managed_rollback_delivery import grant
+    identity = _retention_identity(session,request,response,scope="deployment:report")
+    try:
+        result=grant(session,**identity,report=body)
+        session.commit()  # No envelope before durable fence and evidence.
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        _retention_denied(session,"Managed rollback grant denied",exc)
+
+
+@router.post("/clientflow-update/managed-rollback/execution/reconcile")
+def client_managed_rollback_reconcile(body: ManagedRollbackResult, request: Request,
+                                      response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_managed_rollback_delivery import reconcile
+    identity = _retention_identity(session,request,response,scope="deployment:report")
+    try:
+        result=reconcile(session,**identity,report=body)
+        session.commit()
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        _retention_denied(session,"Managed rollback result denied",exc)

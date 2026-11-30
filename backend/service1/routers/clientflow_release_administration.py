@@ -1063,3 +1063,37 @@ def cancel_rollback_preparation(client_id: int, operation_id: str, payload: Roll
     except (ValueError,RuntimeError) as exc:
         session.rollback()
         raise HTTPException(status_code=409,detail="Rollbackforberedelse kunne ikke annulleres") from exc
+
+
+
+class RollbackExecutionApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    request_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    proof_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    reason: str = Field(min_length=3,max_length=500)
+    password: str = Field(min_length=1,max_length=1024)
+    confirmed: bool
+
+
+@managed_router.post("/rollback/clients/{client_id}/preparations/{operation_id}/approve")
+def approve_managed_rollback_execution(client_id: int, operation_id: str, payload: RollbackExecutionApproval,
+                                        request: Request,response: Response,session: Session = Depends(get_session),
+                                        user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_managed_rollback_delivery import delivery_enabled
+    from ..clientflow_managed_rollback_authority import approve
+    _no_store(response)
+    _reauth(request,session,user,payload.password)
+    if payload.confirmed is not True or not delivery_enabled():
+        raise HTTPException(status_code=409,detail="Rollbackudførelse er ikke aktiveret eller bekræftet")
+    try:
+        result=approve(session,client_id=client_id,operation_id=operation_id,
+                       request_sha256=payload.request_sha256,proof_sha256=payload.proof_sha256,
+                       actor_user_id=int(user.id),reason=payload.reason)
+        add_audit_log(session,action="clientflow_managed_rollback_execution_approved",request=request,actor=user,
+                      entity_type="client",entity_id=client_id,severity="critical",is_critical=True,
+                      details={"operation_id":operation_id,"approval_sha256":result["approval_sha256"]})
+        session.commit()
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409,detail="Rollbackudførelse kunne ikke godkendes") from exc

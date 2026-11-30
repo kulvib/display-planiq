@@ -149,10 +149,16 @@ def _marker(session, row, body, kind):
 def _status(session, row, body):
     proof = _marker(session, row, body, PREPARED)
     closure = _marker(session, row, body, CANCELLED)
-    return {**body, "state": "cancelled" if closure else "prepared" if proof else "requested",
+    result = {**body, "state": "cancelled" if closure else "prepared" if proof else "requested",
             "proof_sha256": proof.payload["proof_sha256"] if proof else None,
             "cancellation": deepcopy(closure.payload) if closure else None,
             "rollback_authorized": False}
+    if closure is None and proof is not None:
+        from .clientflow_managed_rollback_delivery import projection
+        execution = projection(session,row,body)
+        if execution is not None:
+            result["execution"] = execution
+    return result
 
 
 def _get(session, client_id, operation_id):
