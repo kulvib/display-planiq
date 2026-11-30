@@ -1785,6 +1785,69 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     assert http.post(prep_observe,json={**proof,"state_sha256":"f"*64},headers=prep_headers(prep_observe)).status_code==409
     assert session.exec(select(ClientFlowRollbackPermit)).all()==[]
     session.rollback()
+    # Exercise the new signing core in an uncommitted transaction, using an
+    # actual Ed25519 key. No HTTP delivery is mounted and the real preparation
+    # remains unchanged for the subsequent cancellation tests.
+    from service1 import clientflow_managed_rollback_authority as rbexec
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption
+    import base64
+    key=Ed25519PrivateKey.generate()
+    monkeypatch.setenv(rollback_signing.MANAGED_SIGNING_FLAG,"false")
+    monkeypatch.setenv("CLIENTFLOW_ROLLBACK_SIGNING_KEY_PEM_B64",base64.b64encode(
+        key.private_bytes(Encoding.PEM,PrivateFormat.PKCS8,NoEncryption())).decode("ascii"))
+    # Undo the synthetic public identity function only for this test.
+    from clientflow_release_format.rollback_permit import b64_encode, verify_envelope_structure, canonical_bytes
+    import hashlib
+    from cryptography.hazmat.primitives.serialization import PublicFormat
+    real_identity={"key_id":hashlib.sha256(key.public_key().public_bytes(Encoding.DER,PublicFormat.SubjectPublicKeyInfo)).hexdigest()[:32],
+                   "public_key_b64":b64_encode(key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw))}
+    monkeypatch.setattr(rollback_signing,"configured_public_identity",lambda:real_identity)
+    monkeypatch.setattr(rollback_readiness,"approved_source_trust",lambda record:{
+        "schema_version":1,"enabled":True,"keys":[{**real_identity,"min_policy_revision":1,"minimum_safe_release_sequence":1239}]})
+    monkeypatch.setattr(rbexec,"_verified_artifact",lambda record, manifest_sha256: None)
+    prepared_row=session.get(ClientFlowDeploymentEvent,operation_id)
+    signing_args={"client_id":3,"operation_id":operation_id,"request_sha256":operation["request_sha256"],
+                  "proof_sha256":prepared["proof_sha256"]}
+    actor_id=prepared_row.payload["request"]["actor_user_id"]
+    with pytest.raises(rbprep.PreparationDenied):
+        rbexec.approve(session,**signing_args,actor_user_id=actor_id,reason="Test rollback")
+    session.rollback()
+    monkeypatch.setenv(rollback_signing.MANAGED_SIGNING_FLAG,"true")
+    with pytest.raises(rbprep.PreparationDenied):
+        rbexec.approve(session,**{**signing_args,"proof_sha256":"f"*64},actor_user_id=actor_id,reason="Test rollback")
+    session.rollback()
+    approval=rbexec.approve(session,**signing_args,actor_user_id=actor_id,reason="Test rollback")
+    assert approval["rollback_authorized"] is False
+    assert rbexec.approve(session,**signing_args,actor_user_id=actor_id,reason="Test rollback")==approval
+    with pytest.raises(rbprep.PreparationDenied):
+        rbexec.fence_and_sign(session,**signing_args,credential_id=str(uuid4()),approval_sha256=approval["approval_sha256"])
+    with pytest.raises(rbprep.PreparationDenied):
+        rbexec.fence_and_sign(session,**signing_args,credential_id=credential,approval_sha256="f"*64)
+    signed_args={**signing_args,"credential_id":credential,"approval_sha256":approval["approval_sha256"]}
+    issued=rbexec.fence_and_sign(session,**signed_args)
+    assert issued["rollback_authorized"] is False and issued["delivery_enabled"] is False
+    assert "signed_envelope" not in issued
+    permit=session.get(ClientFlowRollbackPermit,operation_id)
+    envelope=permit.signed_envelope
+    parsed,signature=verify_envelope_structure(envelope.encode("ascii"))
+    key.public_key().verify(signature,canonical_bytes(parsed))
+    assert parsed["permit_id"]==operation_id and parsed["update_credential_id"]==credential
+    assert parsed["from_release_id"]==policy.target["target_release_id"]
+    assert parsed["to_release_id"]==policy.source["target_release_id"]
+    assert rbexec.fence_and_sign(session,**signed_args)==issued
+    assert session.get(ClientFlowRollbackPermit,operation_id).signed_envelope==envelope
+    with pytest.raises(rbprep.PreparationDenied,match="signed permit"):
+        rbprep.cancel(session,client_id=3,operation_id=operation_id,actor_user_id=actor_id,
+                      request_sha256=operation["request_sha256"])
+    # The new fence cannot be cleared by simply waiting for the permit to expire.
+    with pytest.raises(InterlockDenied):
+        shared_interlock(session,client_id=3)
+    session.rollback()
+    assert session.get(ClientFlowRollbackPermit,operation_id) is None
+    monkeypatch.setenv(rollback_signing.MANAGED_SIGNING_FLAG,"false")
+    monkeypatch.setattr(rollback_signing,"configured_public_identity",lambda:identity)
+    session.rollback()
     cancel_path=prep_path+"/"+operation_id+"/cancel"
     cancel_body={"request_sha256":operation["request_sha256"],"confirmed":True,"password":"correct-password"}
     monkeypatch.setenv(rbprep.FLAG,"false")

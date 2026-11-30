@@ -119,3 +119,15 @@ def test_rollback_preview_without_approved_client_is_never_authority():
     assert result["rollback_authorized"] is False
     assert result["local_predecessor_verified"] is False
     assert result["execution_claim_verified"] is False
+
+
+
+def test_managed_signer_is_separate_from_legacy_flag(monkeypatch):
+    from service1.clientflow_rollback_signing import managed_signing_enabled, MANAGED_SIGNING_FLAG
+    monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED", "false")
+    monkeypatch.delenv(MANAGED_SIGNING_FLAG, raising=False)
+    assert managed_signing_enabled() is False
+    monkeypatch.setenv(MANAGED_SIGNING_FLAG, "true")
+    assert managed_signing_enabled() is True
+    monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED", "true")
+    assert managed_signing_enabled() is False

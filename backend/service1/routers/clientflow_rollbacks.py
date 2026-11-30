@@ -224,6 +224,9 @@ def revoke_rollback_permit(
 ):
     if getattr(request.state, "impersonation_active", False):
         raise HTTPException(status_code=409, detail="Afslut bruger-skift før rollback-revokation")
+    from ..clientflow_managed_rollback_authority import is_managed_permit
+    if is_managed_permit(session, permit_id):
+        raise HTTPException(status_code=409, detail="Managed rollback kræver særskilt afstemning; legacy revokation er spærret")
     row = session.exec(select(ClientFlowRollbackPermit).where(ClientFlowRollbackPermit.id == permit_id).with_for_update()).one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Tilladelsen findes ikke")
@@ -251,6 +254,11 @@ def report_rollback_result(
     except ClientFlowUpdateAuthError as exc:
         session.rollback()
         raise http_auth_error(exc) from exc
+    from ..clientflow_managed_rollback_authority import is_managed_permit
+    if is_managed_permit(session, permit_id):
+        # Legacy reports lack the managed execution/closure proof. Leave the
+        # reservation fenced until the new stable reconciler is mounted.
+        raise HTTPException(status_code=409, detail="Managed rollback kræver særskilt afstemning")
     if body.outcome not in {"succeeded", "failed"}:
         raise HTTPException(status_code=400, detail="Ukendt rollback-resultat")
     try:
