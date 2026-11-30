@@ -52,6 +52,7 @@ from ..clientflow_update_auth import (
 )
 from ..clientflow_update_models import ClientFlowDeployment, ClientFlowUpdateCredential
 from ..clientflow_local_retention_review import LocalRetentionReviewRequest
+from .. import clientflow_retention_protocol as retention_protocol
 from ..db import get_session
 from ..models import Client
 from ..rate_limit import enforce_request_rate_limit
@@ -909,3 +910,94 @@ def preflight_clientflow_local_retention(body: LocalRetentionReviewRequest, requ
         session.rollback()
         raise HTTPException(status_code=409, detail="Local retention preflight denied",
                             headers={"Cache-Control": "no-store"}) from exc
+
+def _retention_identity(session, request, response, *, scope):
+    principal = _principal(session, request, scope=scope)
+    response.headers["Cache-Control"] = "no-store"
+    identity = {"client_id": int(principal.client.id), "credential_id": principal.credential.id}
+    # Principal attributes may have refreshed expired ORM objects after auth.
+    # No read transaction should survive external network I/O.
+    session.rollback()
+    return identity
+
+
+def _retention_denied(session, detail, exc=None):
+    session.rollback()
+    error = HTTPException(status_code=409, detail=detail, headers={"Cache-Control": "no-store"})
+    raise error from exc
+
+
+@router.post("/clientflow-update/local-retention/reservations")
+def reserve_clientflow_local_retention(body: retention_protocol.ReservationRequest, request: Request,
+                                       response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_retention_reservation import reserve
+    identity = _retention_identity(session, request, response, scope="deployment:report")
+    if not retention_protocol.enabled():
+        _retention_denied(session, "Local retention execution disabled")
+    try:
+        result = reserve(session, **identity, operation_id=body.operation_id, inventory=body.inventory,
+                         expected_inventory_sha256=body.expected_inventory_sha256)
+        session.commit()
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        _retention_denied(session, "Local retention reservation denied", exc)
+
+
+@router.post("/clientflow-update/local-retention/reservations/{operation_id}/status")
+def status_clientflow_local_retention(operation_id: str, body: retention_protocol.StatusRequest,
+                                      request: Request, response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_retention_reservation import operation_status
+    identity = _retention_identity(session, request, response, scope="deployment:read")
+    try:
+        result = operation_status(session, **identity, operation_id=operation_id,
+                                  reservation_sha256=body.reservation_sha256)
+        session.rollback()
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        _retention_denied(session, "Local retention status denied", exc)
+
+
+@router.post("/clientflow-update/local-retention/reservations/{operation_id}/execute")
+def execute_clientflow_local_retention(operation_id: str, body: retention_protocol.ExecutionRequest,
+                                       request: Request, response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_retention_reservation import execution_context, fence_execution
+    from ..clientflow_retention_live_archive import verify_live_archive
+    from ..rate_limit import enforce_key_rate_limit
+    identity = _retention_identity(session, request, response, scope="deployment:report")
+    if not retention_protocol.enabled():
+        _retention_denied(session, "Local retention execution disabled")
+    args = {**identity, "operation_id": operation_id, "reservation_sha256": body.reservation_sha256,
+            "local_report": body.local_report.model_dump()}
+    try:
+        context = execution_context(session, **args)
+        session.rollback()
+        enforce_key_rate_limit(bucket="clientflow-retention-execution", key=str(identity["client_id"]),
+                               max_attempts=6, window_seconds=300)
+        # No DB transaction/locks held during the bounded server-only read.
+        observation = verify_live_archive(context["registry"], context["required_ids"])
+        if not retention_protocol.enabled():
+            _retention_denied(session, "Local retention execution disabled")
+        fence = fence_execution(session, **args, archive_observation=observation)
+        session.commit()  # Never return a grant before the durable fence.
+        return {"mode": "local_retention_execution_grant", **identity, "operation_id": operation_id,
+                "reservation_sha256": body.reservation_sha256, "fence": fence,
+                "live_archive_availability_verified": True, "deletion_authorized": True}
+    except (ValueError, RuntimeError, OSError) as exc:
+        _retention_denied(session, "Local retention execution denied", exc)
+
+
+@router.post("/clientflow-update/local-retention/reservations/{operation_id}/reconcile")
+def reconcile_clientflow_local_retention(operation_id: str, body: retention_protocol.ReconcileRequest,
+                                         request: Request, response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_retention_reservation import reconcile
+    identity = _retention_identity(session, request, response, scope="deployment:report")
+    # Disabling new handoffs must not prevent an already fenced operation
+    # from reporting its exact terminal receipt.
+    try:
+        result = reconcile(session, **identity, operation_id=operation_id,
+                           reservation_sha256=body.reservation_sha256,
+                           inventory=body.inventory, local_receipt=body.local_receipt)
+        session.commit()
+        return {"state": "reconciled", "closure": result, "deletion_authorized": False}
+    except (ValueError, RuntimeError, OSError) as exc:
+        _retention_denied(session, "Local retention reconciliation denied", exc)

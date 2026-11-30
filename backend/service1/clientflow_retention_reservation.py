@@ -1,6 +1,6 @@
 """Durable, append-only reservation for the local retention integration.
 
-Not a mounted API and not a deletion permit. Use the existing successful
+The ledger itself is not a deletion permit. Use the existing successful
 deployment journal as the immutable anchor. A reservation is never expired
 by time. A durable execution fence prevents cancellation after any possible
 handoff. Before that fence a server-authorized operator can abandon an unused
@@ -256,7 +256,7 @@ def _integrity_binding(doc, *, registry, archive_report, local_report):
     This function validates content and scope, not transport provenance. The
     archive argument must come from the trusted server verifier, never from
     an updater request. The local argument must come from the exact DPoP
-    principal. Neither transport is mounted for this mutation path yet.
+    principal. The HTTP execution path only accepts server-created observations.
     """
     required = _required_records(doc)
     require(isinstance(archive_report, dict) and
@@ -294,16 +294,35 @@ def _integrity_binding(doc, *, registry, archive_report, local_report):
     require(len({row["asset_id"] for row in archive.values()}) == len(required),
             "Duplicate archive asset identity")
     from .clientflow_retention_archive_reference import (
-        load_reference, load_runtime_reference, REFERENCE_SHA256, RUNTIME_REFERENCE_SHA256,
-        RUNTIME_COMPARISON_SCHEMA,
+        load_reference, REFERENCE_SHA256, RUNTIME_REFERENCE_SHA256,
     )
     pinned_archive = {item["snapshot"]["target_release_id"]: item
                       for item in load_reference(registry)["verified"]}
-    pinned_runtime = {item["release_id"]: item for item in load_runtime_reference(registry)["verified"]}
     require(doc.get("archive_reference_sha256") == REFERENCE_SHA256
             and doc.get("runtime_reference_sha256") == RUNTIME_REFERENCE_SHA256
             and all(archive[rid] == {key: pinned_archive[rid][key] for key in archive[rid]}
                     for rid in required), "Fresh archive differs from reviewed reference")
+    local = _local_integrity_binding(doc, registry=registry, local_report=local_report)
+    require(all(local[rid]["manifest_sha256"] == archive[rid]["manifest_sha256"]
+                and local[rid]["source_tree_sha256"] == archive[rid]["source_tree_sha256"]
+                for rid in required), "Local integrity proof differs from live archive")
+    return {"schema_version": 2, "archive": archive, "local": local,
+            "archive_reference_sha256": REFERENCE_SHA256,
+            "runtime_reference_sha256": RUNTIME_REFERENCE_SHA256,
+            "registry_sha256": doc["registry_sha256"], "operation_id": doc["operation_id"]}
+
+
+def _local_integrity_binding(doc, *, registry, local_report):
+    """Validate local report against reviewed inputs, NOT live availability."""
+    from .clientflow_retention_archive_reference import (
+        load_runtime_reference, REFERENCE_SHA256, RUNTIME_REFERENCE_SHA256,
+        RUNTIME_COMPARISON_SCHEMA,
+    )
+    required = _required_records(doc)
+    pinned_runtime = {item["release_id"]: item for item in load_runtime_reference(registry)["verified"]}
+    require(doc.get("archive_reference_sha256") == REFERENCE_SHA256
+            and doc.get("runtime_reference_sha256") == RUNTIME_REFERENCE_SHA256
+            and doc.get("registry_sha256") == _digest(registry), "Retention reference changed")
     require(isinstance(local_report, dict)
             and set(local_report) == {"schema_version", "operation_id", "reservation_sha256",
                 "inventory_sha256", "archive_reference_sha256", "runtime_reference_sha256",
@@ -336,8 +355,7 @@ def _integrity_binding(doc, *, registry, archive_report, local_report):
                 and all(row[key] == pinned_runtime[rid][key] for key in (
                     "manifest_sha256", "source_tree_sha256", "bundle_sha256", "record_path",
                     "relocated_runtime_sha256", "normalized_script_rows"))
-                and row["manifest_sha256"] == archive[rid]["manifest_sha256"]
-                and row["source_tree_sha256"] == archive[rid]["source_tree_sha256"]
+                and row["manifest_sha256"] == required[rid]["manifest_sha256"]
                 and row["bundle_sha256"] == required[rid]["bundle_sha256"]
                 and type(row["normalized_script_rows"]) is int
                 and all(_sha(row[key]) for key in ("observed_runtime_sha256", "observed_record_sha256",
@@ -346,10 +364,7 @@ def _integrity_binding(doc, *, registry, archive_report, local_report):
                 and row["historical_pre_relocation_hashes_verified"] is False,
                 "Local integrity proof differs")
         local[rid] = deepcopy(row)
-    return {"schema_version": 2, "archive": archive, "local": local,
-            "archive_reference_sha256": REFERENCE_SHA256,
-            "runtime_reference_sha256": RUNTIME_REFERENCE_SHA256,
-            "registry_sha256": doc["registry_sha256"], "operation_id": doc["operation_id"]}
+    return local
 
 
 def _fence(session, row, body):
@@ -409,12 +424,55 @@ def _require_current_authority(session, row, doc):
             "Retention installation anchor changed")
 
 
-def fence_execution(session, *, client_id, credential_id, operation_id, reservation_sha256,
-                    archive_report, local_report):
-    """Internal pre-handoff fence. Commit BEFORE any future execution grant.
+def _locked_operation(session, *, client_id, credential_id, operation_id, reservation_sha256):
+    from .system_control import lock_system_client
+    operation_uuid(operation_id)
+    lock_system_client(session, client_id)
+    _credential(session, client_id, credential_id)
+    existing = _existing(session, operation_id, client_id, credential_id)
+    require(existing is not None, "Retention reservation missing")
+    row, body = existing
+    _require_client_scope(session, body["reservation"])
+    require(body["reservation_sha256"] == reservation_sha256, "Retention reservation differs")
+    return row, body
 
-    This marker is not an execution grant. No mounted endpoint may call it
-    until authenticated archive and local evidence transport is integrated.
+
+def operation_status(session, *, client_id, credential_id, operation_id, reservation_sha256):
+    """Status is never a grant, including when a prior handoff was possible."""
+    row, body = _locked_operation(session, client_id=client_id, credential_id=credential_id,
+                                  operation_id=operation_id, reservation_sha256=reservation_sha256)
+    closed = _closure(session, row, body)
+    marker = _fence(session, row, body)
+    state = ("abandoned" if closed.event_type == ABANDONED else "reconciled") if closed else (
+        "execution_fenced" if marker else "reserved")
+    return {**body, "state": state, "fence": deepcopy(marker.payload) if marker else None,
+            "closure": deepcopy(closed.payload) if closed else None, "deletion_authorized": False}
+
+
+def execution_context(session, *, client_id, credential_id, operation_id, reservation_sha256, local_report):
+    """Prevalidate before network I/O; caller must release all DB locks."""
+    from . import clientflow_managed_rollout as managed
+    row, body = _locked_operation(session, client_id=client_id, credential_id=credential_id,
+                                  operation_id=operation_id, reservation_sha256=reservation_sha256)
+    doc = body["reservation"]
+    require(_closure(session, row, body) is None, "Retention operation already closed")
+    _require_current_authority(session, row, doc)
+    registry = managed.load_registry()
+    local = _local_integrity_binding(doc, registry=registry, local_report=local_report)
+    marker = _fence(session, row, body)
+    if marker is not None:
+        require(marker.payload["integrity"]["local"] == local, "Retention execution proof retry differs")
+    return {"registry": registry, "registry_sha256": doc["registry_sha256"],
+            "required_ids": sorted(_required_records(doc))}
+
+
+def fence_execution(session, *, client_id, credential_id, operation_id, reservation_sha256,
+                    archive_report=None, local_report, archive_observation=None):
+    """Internal pre-handoff fence; never itself a grant.
+
+    The mounted execution path supplies a server-created live observation,
+    whose freshness is checked AFTER acquiring DB locks. The internal report
+    argument is not exposed as an API field. Commit before any execution grant.
     """
     from . import clientflow_managed_rollout as managed
     from .clientflow_deployments import append_event
@@ -430,7 +488,15 @@ def fence_execution(session, *, client_id, credential_id, operation_id, reservat
     require(_closure(session, row, body) is None, "Retention operation already closed")
     _require_current_authority(session, row, body["reservation"])
     marker = _fence(session, row, body)
-    integrity = _integrity_binding(body["reservation"], registry=managed.load_registry(),
+    registry = managed.load_registry()
+    if archive_observation is not None:
+        from .clientflow_retention_live_archive import LiveArchiveObservation
+        require(archive_report is None and isinstance(archive_observation, LiveArchiveObservation),
+                "Server-created live archive observation required")
+        archive_report = archive_observation.current_report(
+            registry_sha256=body["reservation"]["registry_sha256"],
+            required_ids=sorted(_required_records(body["reservation"])))
+    integrity = _integrity_binding(body["reservation"], registry=registry,
                                   archive_report=archive_report, local_report=local_report)
     payload = {"operation_id": operation_id, "reservation_sha256": reservation_sha256,
                "integrity": integrity, "integrity_sha256": _digest(integrity),
@@ -519,8 +585,8 @@ def reconcile(session, *, client_id, credential_id, operation_id,
               reservation_sha256, inventory, local_receipt):
     """Internal exact terminal observation binding; not proof of actual deletion.
 
-    No endpoint or controller calls this until the authenticated local receipt
-    integration exists. Never release a reservation merely because it expired.
+    The receipt is supplied by the authenticated updater, not hardware
+    attestation. Never release a reservation merely because it expired.
     """
     from .clientflow_deployments import append_event
     from .system_control import lock_system_client

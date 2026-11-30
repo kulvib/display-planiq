@@ -1743,8 +1743,8 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     from service1.clientflow_retention_reservation import pending_reservation as preflight_pending
     assert preflight_pending(session) is None
 
-    # Internal ledger integration, with real committed DB state in SQLite
-    # and disposable PostgreSQL. There is deliberately no reservation API.
+    # Mounted protocol with real committed DB state in SQLite and disposable
+    # PostgreSQL. Network bytes are exercised separately in archive CI.
     from service1.clientflow_local_retention_review import LocalRetentionReviewRequest
     from service1.clientflow_retention_reservation import (
         reserve, reconcile, pending_reservation, require_no_pending,
@@ -1758,9 +1758,31 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     inventory = LocalRetentionReviewRequest.model_validate(preflight_report)
     args = dict(client_id=3, credential_id=credential, operation_id=operation_id,
                 inventory=inventory, expected_inventory_sha256=data["review"]["inventory_sha256"])
-    reserved = reserve(session, **args)
+    from service1 import clientflow_retention_protocol
+    protocol_base = "/api/clientflow-update/local-retention/reservations"
+    def protocol_headers(path):
+        return {"Authorization": "DPoP " + token,
+                "DPoP": _dpop(private, jwk, method="POST",
+                    htu="http://testserver" + path, access_token=token)}
+    reserve_body = {"operation_id": operation_id, "inventory": preflight_report,
+                    "expected_inventory_sha256": args["expected_inventory_sha256"]}
+    monkeypatch.delenv(clientflow_retention_protocol.ENABLE_FLAG, raising=False)
+    assert http.post(protocol_base, json=reserve_body).status_code == 401
+    assert http.post(protocol_base, headers=protocol_headers(protocol_base), json=reserve_body).status_code == 409
+    assert pending_reservation(session) is None
+    monkeypatch.setenv(clientflow_retention_protocol.ENABLE_FLAG, "true")
+    signed = protocol_headers(protocol_base)
+    reply = http.post(protocol_base, headers=signed, json=reserve_body)
+    assert reply.status_code == 200, reply.text
+    reserved = reply.json()
     assert reserved["state"] == "reserved" and reserved["deletion_authorized"] is False
-    session.commit()
+    assert http.post(protocol_base, headers=signed, json=reserve_body).status_code == 401
+    status_path = protocol_base + "/" + operation_id + "/status"
+    status_body = {"reservation_sha256": reserved["reservation_sha256"]}
+    reply = http.post(status_path, headers=protocol_headers(status_path), json=status_body)
+    assert reply.status_code == 200 and reply.json()["state"] == "reserved"
+    assert reply.json()["fence"] is None and reply.json()["deletion_authorized"] is False
+    session.rollback()
     with Session(session.get_bind()) as fresh:
         assert pending_reservation(fresh, client_id=3) == operation_id
         assert pending_reservation(fresh, client_id=4) is None
@@ -1912,11 +1934,36 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     with pytest.raises(RetentionReservationDenied, match="reviewed reference"):
         fence_execution(session, **invalid)
     session.rollback()
-    fence = fence_execution(session, **fence_args)
+    from service1 import clientflow_retention_live_archive as live_archive
+    import time
+    live_calls = []
+    def observe(registry, ids):
+        assert not session.in_transaction()
+        live_calls.append(ids)
+        return live_archive.LiveArchiveObservation(json.dumps({**archive_report,
+            "reference_sha256": document["archive_reference_sha256"]}), time.monotonic())
+    monkeypatch.setattr(live_archive, "verify_live_archive", observe)
+    execute_path = protocol_base + "/" + operation_id + "/execute"
+    execute_body = {**status_body, "local_report": local_report}
+    assert http.post(execute_path, headers=protocol_headers(execute_path),
+                     json={**execute_body, "archive_report": archive_report}).status_code == 422
+    invalid_body = deepcopy(execute_body)
+    invalid_body["local_report"]["verified"][0]["relocated_runtime_sha256"] = "f"*64
+    assert http.post(execute_path, headers=protocol_headers(execute_path), json=invalid_body).status_code == 409
+    assert not live_calls
+    reply = http.post(execute_path, headers=protocol_headers(execute_path), json=execute_body)
+    assert reply.status_code == 200, reply.text
+    grant = reply.json()
+    assert grant["deletion_authorized"] is True and grant["live_archive_availability_verified"] is True
+    fence = grant["fence"]
     assert fence["integrity"]["schema_version"] == 2
     assert fence["deletion_authorized"] is False
     assert fence["integrity_sha256"] == retention_digest(fence["integrity"])
-    session.commit()
+    assert live_calls == [sorted(selected)]
+    reply = http.post(status_path, headers=protocol_headers(status_path), json=status_body)
+    assert reply.status_code == 200 and reply.json()["state"] == "execution_fenced"
+    assert reply.json()["fence"] == fence and reply.json()["deletion_authorized"] is False
+    session.rollback()
     abandon_args = {key: fence_args[key] for key in ("client_id", "operation_id", "reservation_sha256")}
     with Session(session.get_bind()) as fresh:
         assert fence_execution(fresh, **fence_args) == fence
@@ -1929,9 +1976,15 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     with pytest.raises(RetentionReservationDenied, match="receipt record differs"):
         reconcile(session, **{**closure_args, "local_receipt": wrong_receipt})
     session.rollback()
-    receipt = reconcile(session, **closure_args)
+    monkeypatch.delenv(clientflow_retention_protocol.ENABLE_FLAG)
+    reconcile_path = protocol_base + "/" + operation_id + "/reconcile"
+    terminal_body = {**status_body, "inventory": document["expected_after"], "local_receipt": local_receipt}
+    reply = http.post(reconcile_path, headers=protocol_headers(reconcile_path), json=terminal_body)
+    assert reply.status_code == 200, reply.text
+    receipt = reply.json()["closure"]
     assert receipt["local_receipt_sha256"] == retention_digest(local_receipt)
-    session.commit()
+    assert reply.json()["deletion_authorized"] is False
+    session.rollback()
     with Session(session.get_bind()) as fresh:
         require_no_pending(fresh, client_id=3)
         assert reconcile(fresh, **closure_args) == receipt
