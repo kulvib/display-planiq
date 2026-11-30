@@ -1920,6 +1920,20 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     original=session.get(ClientFlowDeployment,before["deployment_id"])
     assert original.state=="succeeded"
     assert rbclose.installation_after(session,original)==closure["closure"]["installation"]
+    from dataclasses import replace
+    rb_client=session.get(Client,3)
+    assert rbprep.operator_status(session,client_id=3)["last_completed"]["closure_sha256"]==closure["closure_sha256"]
+    assert rbprep.operator_status(session,client_id=3,operation_id=operation_id)["operation"]["execution"]["state"]=="closed"
+    # Runtime proof accepts the exact rolled-back predecessor, but not the
+    # historical target; a new forward order must exceed the durable high-water.
+    managed.require_source_evidence(session,rb_client,policy,check_forward_highwater=False)
+    with pytest.raises(ValueError,match="high-water"):
+        managed.require_source_evidence(session,rb_client,policy)
+    with pytest.raises(ValueError,match="afsluttet rollback"):
+        managed.require_source_evidence(session,rb_client,replace(policy,source=policy.target),
+                                       check_forward_highwater=False)
+    newer=replace(policy,target={**policy.target,"target_release_sequence":policy.target["target_release_sequence"]+1})
+    managed.require_source_evidence(session,rb_client,newer)
     session.rollback()
     assert session.get(ClientFlowRollbackPermit,operation_id) is None
     monkeypatch.setenv(rollback_signing.MANAGED_SIGNING_FLAG,"false")

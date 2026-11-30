@@ -53,8 +53,12 @@ export function canPrepareRollback(review,status) {
 
 
 function validExecution(execution,state) {
-  if(state!=="prepared" || !execution || execution.closure_authorized!==false)return false;
-  if(execution.state==="result_recorded")
+  if(state!=="prepared" || !execution)return false;
+  if(execution.state==="closed")
+    return execution.closure_authorized===true && Object.keys(execution).length===4 &&
+      SHA.test(execution.result_sha256||"") && SHA.test(execution.closure_sha256||"");
+  if(execution.closure_authorized!==false)return false;
+  if(["result_recorded","cleanup_granted"].includes(execution.state))
     return Object.keys(execution).length===3 && SHA.test(execution.result_sha256||"");
   return ["approved","fenced"].includes(execution.state) && Object.keys(execution).length===5 &&
     SHA.test(execution.approval_sha256||"") && Number.isSafeInteger(execution.expires_at) &&
@@ -68,11 +72,25 @@ export function canApproveRollback(status) {
 export function canCancelRollback(status) {
   const operation=status?.operation;
   return !!operation && operation.state!=="cancelled" &&
-    !["fenced","result_recorded"].includes(operation.execution?.state);
+    !["fenced","result_recorded","cleanup_granted","closed"].includes(operation.execution?.state);
 }
 export function validateRollbackApproval(value,operation) {
   if(value?.rollback_authorized!==false || Object.keys(value).length!==3 ||
     value.operation_id!==operation.request.operation_id || !SHA.test(value.approval_sha256||""))
     throw new Error("Rollbackgodkendelse kunne ikke verificeres.");
+  return value;
+}
+
+
+
+export function validateRollbackHistory(value) {
+  if(value===null||value===undefined)return null;
+  const installation=value.installation;
+  if(!UUID.test(value.operation_id||"")||!SHA.test(value.closure_sha256||"")||
+      !["succeeded","failed"].includes(value.outcome)||!snapshot(installation?.snapshot)||
+      !Number.isSafeInteger(installation.highest_release_sequence)||
+      installation.highest_release_sequence<installation.snapshot.target_release_sequence||
+      (installation.previous_release_id!==null&&!ID.test(installation.previous_release_id||"")))
+    throw new Error("Rollbackhistorik kunne ikke verificeres.");
   return value;
 }

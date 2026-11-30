@@ -4,7 +4,7 @@ import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import client from "../../api/client";
 import {getAuthSessionSignal,assertActiveAuthSession} from "../../api";
 import {CHECK_LABELS,validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,
-  canApproveRollback,canCancelRollback,validateRollbackApproval} from "./clientflowRollbackPreview.mjs";
+  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackHistory} from "./clientflowRollbackPreview.mjs";
 const PATH="/api/clientflow/release-administration/rollback/clients/";
 
 export default function ClientFlowRollbackPanel({clients}) {
@@ -51,7 +51,8 @@ export default function ClientFlowRollbackPanel({clients}) {
         typeof data.execution_enabled!=="boolean")throw new Error("Invalid preparation status");
     const operation=data.operation===null?null:validateRollbackPreparation(data.operation,selected.id);
     const result=await client.get(base+"/preview",{signal});
-    if(!signal.aborted){setPreparation({...data,operation});setReview(validateRollbackPreview(result.data,selected.id));}
+    const last_completed=validateRollbackHistory(data.last_completed);
+    if(!signal.aborted){setPreparation({...data,operation,last_completed});setReview(validateRollbackPreview(result.data,selected.id));}
   });
   const action=(event,kind)=>{
     event.preventDefault();
@@ -116,8 +117,14 @@ export default function ClientFlowRollbackPanel({clients}) {
           {operation.state==="requested"?"Klargøring bestilt. Afventer klientens lokale observation.":operation.state==="prepared"?
           "Klienten har rapporteret lokal klargøring og installationsreservation.":"Centralt annulleret. Lokal frigivelse er endnu ikke verificeret."}
         </Alert>}
-        {operation?.execution&&<Alert severity="warning">
-          {operation.execution.state==="result_recorded"?"Resultat registreret. Installation og releasehistorik er fortsat under afstemning.":
+        {preparation?.last_completed&&!operation&&<Alert severity="info">
+          Seneste afsluttede rollback: {preparation.last_completed.outcome==="succeeded"?"Gennemført":"Kilden gendannet"} ·
+          {" "}{preparation.last_completed.installation.snapshot.target_version}. Lokal journaloprydning efter central kvittering er ikke særskilt verificeret.
+        </Alert>}
+        {operation?.execution&&<Alert severity={operation.execution.state==="closed"?"info":"warning"}>
+          {operation.execution.state==="closed"?"Central afstemning og rapporteret installationsfrigivelse gennemført.":
+            operation.execution.state==="cleanup_granted"?"Afventer klientens holdbare afslutning.":
+            operation.execution.state==="result_recorded"?"Resultat registreret. Installation og releasehistorik er fortsat under afstemning.":
             operation.execution.state==="fenced"?"Tilladelse journalført. Afventer verificeret resultat.":"Udførelse godkendt. Afventer klientens sikkerhedskontrol."}
         </Alert>}
         {(canPrepare||canCancel||canApprove)&&<Stack component="form" spacing={1.5}

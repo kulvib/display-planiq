@@ -254,7 +254,10 @@ def operator_status(session, *, client_id, operation_id=None):
     if operation_id is None:
         operation_id = pending(session, client_id=client_id)
     if operation_id is None:
-        return {"operation": None, "rollback_authorized": False}
+        from .clientflow_managed_rollback_closure import historical_summary
+        client=session.get(Client,client_id)
+        require(client is not None,"Rollback client missing")
+        return {"operation":None,"rollback_authorized":False,"last_completed":historical_summary(session,client)}
     row, body = _get(session, client_id, operation_id)
     client = session.get(Client, client_id)
     require(client is not None and client.organization_id == body["request"]["organization_id"],

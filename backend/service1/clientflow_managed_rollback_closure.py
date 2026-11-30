@@ -11,7 +11,6 @@ from sqlmodel import select
 
 from . import clientflow_managed_rollback_preparation as prep
 from . import clientflow_managed_rollback_delivery as delivery
-from . import clientflow_managed_rollback_authority as authority
 from .clientflow_deployments import append_event
 from .clientflow_local_retention_review import digest
 from .clientflow_retention_protocol import Strict, Hash, OperationID
@@ -86,6 +85,15 @@ def _closed_marker(session,row,body):
                      "Rollback closure marker differs")
         report=result.payload["result"]
         doc=body["request"]
+        permit=session.get(ClientFlowRollbackPermit,row.id)
+        event=session.get(ClientFlowRollbackEvent,report["receipt"]["event_id"])
+        prep.require(permit is not None and permit.client_id==doc["client_id"]
+                     and permit.credential_id==row.credential_id and permit.state==report["receipt"]["outcome"]
+                     and event is not None and event.permit_id==row.id and event.client_id==doc["client_id"]
+                     and event.credential_id==row.credential_id and event.event_type==permit.state
+                     and event.details.get("managed") is True
+                     and event.details.get("result_sha256")==data["result_sha256"],
+                     "Rollback historical terminal audit differs")
         expected=doc["target"] if report["receipt"]["outcome"]=="succeeded" else doc["source"]
         prep.require(data["installation"]=={"snapshot":expected,
                      "highest_release_sequence":report["highest_release_sequence"],
@@ -150,6 +158,7 @@ def installation_after(session,deployment):
         ClientFlowDeploymentEvent.event_type==prep.REQUESTED).order_by(
         ClientFlowDeploymentEvent.received_at.desc(),ClientFlowDeploymentEvent.id.desc()).limit(101)).all()
     prep.require(len(requests)<101,"Rollback history requires review")
+    newest=None
     for row in requests:
         body=prep._view(row)
         doc=body["request"]
@@ -165,5 +174,25 @@ def installation_after(session,deployment):
         managed.require_success_evidence(session,deployment,historical)
         prep.require(doc["source"]==historical.target and doc["target"]==historical.source,
                      "Rollback history edge differs")
-        return closure.payload["installation"]
-    return None
+        if newest is None:
+            newest=closure.payload["installation"]
+    return newest
+
+
+
+def historical_summary(session,client):
+    from .clientflow_update_models import ClientFlowDeployment
+    marker=session.exec(select(ClientFlowDeploymentEvent).join(ClientFlowDeployment,
+        ClientFlowDeployment.id==ClientFlowDeploymentEvent.deployment_id).where(
+        ClientFlowDeployment.client_id==client.id,ClientFlowDeploymentEvent.event_type==CLOSED
+        ).order_by(ClientFlowDeploymentEvent.received_at.desc(),ClientFlowDeploymentEvent.id.desc()).limit(1)).first()
+    if marker is None:
+        return None
+    row,body=prep._get(session,client.id,marker.payload["operation_id"])
+    if body["request"]["organization_id"]!=client.organization_id:
+        return None
+    closure=_closed_marker(session,row,body)
+    prep.require(closure is not None and closure.id==marker.id,"Rollback historical closure differs")
+    result=delivery._result(session,row,body).payload["result"]
+    return {"operation_id":row.id,"outcome":result["receipt"]["outcome"],
+            "installation":closure.payload["installation"],"closure_sha256":digest(closure.payload)}

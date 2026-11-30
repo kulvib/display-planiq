@@ -254,7 +254,7 @@ test("retention cancellation is bound to the reviewed client and operation, neve
 
 
 
-import {validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,CHECK_LABELS,canApproveRollback,canCancelRollback,validateRollbackApproval} from "../src/pages/adminpages/clientflowRollbackPreview.mjs";
+import {validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,CHECK_LABELS,canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackHistory} from "../src/pages/adminpages/clientflowRollbackPreview.mjs";
 test("rollback review never converts diagnostics into an authorization",()=>{
   const base={mode:"read_only_managed_rollback_review",client_id:3,source:null,target:null,
     checks:[{id:"approved_client",verified:false}],signing_enabled:false,rollback_authorized:false,
@@ -288,4 +288,12 @@ test("rollback review never converts diagnostics into an authorization",()=>{
   assert.equal(validateRollbackPreparation(fenced,3),fenced);
   assert.equal(canCancelRollback({operation:fenced}),false);
   assert.throws(()=>validateRollbackPreparation({...fenced,execution:{...fenced.execution,closure_authorized:true}},3));
+  const history={operation_id:prep.request.operation_id,outcome:"succeeded",closure_sha256:"d".repeat(64),
+    installation:{snapshot:target,highest_release_sequence:1254,previous_release_id:source.target_release_id}};
+  assert.equal(validateRollbackHistory(history),history);
+  assert.throws(()=>validateRollbackHistory({...history,installation:{...history.installation,highest_release_sequence:1250}}));
+  const closed={...prepared,execution:{state:"closed",result_sha256:"b".repeat(64),
+    closure_sha256:history.closure_sha256,closure_authorized:true}};
+  assert.equal(validateRollbackPreparation(closed,3),closed);
+  assert.equal(canCancelRollback({operation:closed}),false);
 });

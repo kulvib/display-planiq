@@ -104,6 +104,15 @@ def projection(session,row,body):
     # Existing preparation status remains backward-compatible while closed.
     result=_result(session,row,body)
     if result is not None:
+        from .clientflow_managed_rollback_closure import _closed_marker,_grant_marker
+        closed=_closed_marker(session,row,body)
+        if closed is not None:
+            return {"state":"closed","result_sha256":result.payload["result_sha256"],
+                    "closure_sha256":digest(closed.payload),"closure_authorized":True}
+        cleanup=_grant_marker(session,row,body)
+        if cleanup is not None:
+            return {"state":"cleanup_granted","result_sha256":result.payload["result_sha256"],
+                    "closure_authorized":False}
         return {"state":"result_recorded","result_sha256":result.payload["result_sha256"],
                 "closure_authorized":False}
     proof=prep._marker(session,row,body,prep.PREPARED)
