@@ -110,3 +110,116 @@ def require_matching_signer(trust, *, key_id, public_key_b64, policy_revision,
             or type(target_sequence) is not int or target_sequence < minimum_safe_release_sequence):
         raise RollbackPermitError("Rollback overtræder kildereleasens sikkerhedsgulv")
     return dict(key)
+
+
+
+def review_managed_rollback(session, *, client_id):
+    """Explicit, read-only review of the exact last successful forward edge.
+
+    This cannot authorize rollback, generate permits or attest the current
+    local predecessor. No fleet polling, no browser exposure of signer
+    material. Expired unresolved permits remain blockers.
+    """
+    from sqlmodel import select
+    from . import clientflow_managed_rollout as managed
+    from .client_presence import load_client_presence
+    from .clientflow_deployments import active_deployment, unacknowledged_recovery_failure
+    from .clientflow_release_security_policy import read_release_security_policy
+    from .clientflow_rollback_models import ClientFlowRollbackPermit
+    from .clientflow_rollback_signing import configured_public_identity, enabled
+    from .clientflow_update_auth import active_update_credential
+    from .clientflow_retention_reservation import require_no_pending
+    from .models import Client
+    from .system_control import active_system_command
+
+    checks = []
+    result = {"mode": "read_only_managed_rollback_review", "client_id": client_id,
+              "source": None, "target": None, "checks": checks,
+              "rollback_authorized": False, "local_predecessor_verified": False,
+              "execution_claim_verified": False, "signing_enabled": False}
+
+    def check(name, action):
+        try:
+            value = action()
+        except (ValueError, RuntimeError, OSError):
+            checks.append({"id": name, "verified": False})
+            return None
+        checks.append({"id": name, "verified": True})
+        return value
+
+    def client_state():
+        client = session.get(Client, client_id)
+        require(client is not None and client.deleted_at is None and client.status == "approved",
+                "Client is not approved")
+        return client
+
+    client = check("approved_client", client_state)
+    if client is None:
+        return result
+
+    def idle():
+        require_no_pending(session, client_id=client_id)
+        require(active_system_command(session, client_id) is None
+                and active_deployment(session, client_id=client_id) is None
+                and unacknowledged_recovery_failure(session, client_id=client_id) is None,
+                "Client has unresolved operations")
+        require(session.exec(select(ClientFlowRollbackPermit.id).where(
+            ClientFlowRollbackPermit.client_id == client_id,
+            ClientFlowRollbackPermit.state == "issued").limit(1)).first() is None,
+            "Unresolved rollback permit")
+        return True
+
+    check("operation_quiescence", idle)
+
+    def credential():
+        row = active_update_credential(session, client_id=client_id)
+        require(row is not None, "Update credential missing")
+        return True
+
+    check("active_update_identity", credential)
+
+    def history():
+        row = managed.latest_order(session, client_id)
+        require(row is not None and row.state == "succeeded" and row.completed_at is not None
+                and row.allow_downgrade is False, "Exact successful managed installation missing")
+        policy = managed.historical_order_policy(session, row)
+        managed.require_success_evidence(session, row, policy)
+        source, target = registered_reverse_edge(managed.load_registry(),
+            source_id=policy.target["target_release_id"], target_id=policy.source["target_release_id"])
+        require(source["snapshot"] == policy.target and target["snapshot"] == policy.source,
+                "Registered reverse edge differs from installed history")
+        require(all(client.ubuntu_version in r["release"]["ubuntu_compatibility"]["certified_versions"]
+                    for r in (source, target)), "Ubuntu compatibility missing")
+        return source, target
+
+    edge = check("registered_predecessor", history)
+    if edge is None:
+        return result
+    source, target = edge
+    result["source"] = dict(source["snapshot"])
+    result["target"] = dict(target["snapshot"])
+
+    def presence():
+        status = load_client_presence(session, client).status
+        require(status.is_online and status.agent_version == source["snapshot"]["target_version"],
+                "Fresh status differs")
+        return True
+
+    check("fresh_source_status", presence)
+    trust = check("immutable_source_trust", lambda: approved_source_trust(source))
+    if trust is not None:
+        check("source_accepts_signed_rollback", lambda: require(trust["enabled"] is True,
+                                                             "Source has rollback disabled"))
+    identity = check("configured_signer", configured_public_identity)
+    if trust is not None and identity is not None:
+        def signer_matches():
+            policy = read_release_security_policy()
+            return require_matching_signer(trust, **identity, policy_revision=policy["revision"],
+                minimum_safe_release_sequence=policy["minimum_safe_release_sequence"],
+                target_sequence=target["snapshot"]["target_release_sequence"])
+        check("pinned_signer_and_policy", signer_matches)
+    try:
+        result["signing_enabled"] = enabled()
+    except RuntimeError:
+        pass
+    return result

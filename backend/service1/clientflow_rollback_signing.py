@@ -18,9 +18,8 @@ def enabled() -> bool:
     return flag == "true"
 
 
-def _signing_key():
-    if not enabled():
-        raise RollbackSigningUnavailable("Signeret rollback er ikke aktiveret")
+def _configured_key():
+    # Reading configuration for a diagnostic does not authorize signing.
     raw = os.environ.get("CLIENTFLOW_ROLLBACK_SIGNING_KEY_PEM_B64", "")
     if not 1 <= len(raw) <= 8192:
         raise RollbackSigningUnavailable("Rollback-signeringsnøglen er ikke konfigureret")
@@ -32,6 +31,18 @@ def _signing_key():
         raise RollbackSigningUnavailable("Rollback-signeringsnøglen skal være Ed25519")
     der = key.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
     return key, hashlib.sha256(der).hexdigest()[:32]
+
+
+def _signing_key():
+    if not enabled():
+        raise RollbackSigningUnavailable("Signeret rollback er ikke aktiveret")
+    return _configured_key()
+
+
+def configured_public_identity() -> dict:
+    key, key_id = _configured_key()
+    raw = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    return {"key_id": key_id, "public_key_b64": b64_encode(raw)}
 
 
 def sign_permit(payload: dict) -> tuple[str, str]:

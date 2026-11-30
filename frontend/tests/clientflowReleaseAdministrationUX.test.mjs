@@ -251,3 +251,19 @@ test("retention cancellation is bound to the reviewed client and operation, neve
   assert.throws(()=>verifyRetentionRemoteCommand({...order,code:"secret"},row));
   assert.match(panel,/Lokal journal og installationslås er ikke verificeret afsluttet/);
 });
+
+
+
+import {validateRollbackPreview} from "../src/pages/adminpages/clientflowRollbackPreview.mjs";
+test("rollback review never converts diagnostics into an authorization",()=>{
+  const base={mode:"read_only_managed_rollback_review",client_id:3,source:null,target:null,
+    checks:[{id:"approved_client",verified:false}],signing_enabled:false,rollback_authorized:false,
+    local_predecessor_verified:false,execution_claim_verified:false};
+  assert.equal(validateRollbackPreview(base,3),base);
+  for(const key of ["rollback_authorized","local_predecessor_verified","execution_claim_verified"])
+    assert.throws(()=>validateRollbackPreview({...base,[key]:true},3));
+  assert.throws(()=>validateRollbackPreview(base,4));
+  assert.throws(()=>validateRollbackPreview({...base,checks:[{id:"unknown",verified:true}]},3));
+  const panel=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRollbackPanel.jsx",import.meta.url),"utf8");
+  assert.doesNotMatch(panel,/client\.post|signed_permit|setInterval/);
+});

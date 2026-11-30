@@ -90,3 +90,32 @@ def test_shared_parser_rejects_duplicate_and_zero_key():
     trust["keys"][0]["key_id"] = hashlib.sha256(ED25519_SPKI_PREFIX + raw).hexdigest()[:32]
     with pytest.raises(RollbackPermitError):
         parse_rollback_trust(json.dumps(trust).encode())
+
+
+
+def test_signer_diagnostic_cannot_enable_signing(monkeypatch):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption
+    import base64
+    from service1.clientflow_rollback_signing import configured_public_identity, sign_permit, RollbackSigningUnavailable
+    key = Ed25519PrivateKey.generate()
+    monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED", "false")
+    monkeypatch.setenv("CLIENTFLOW_ROLLBACK_SIGNING_KEY_PEM_B64", base64.b64encode(
+        key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())).decode("ascii"))
+    identity = configured_public_identity()
+    assert set(identity) == {"key_id", "public_key_b64"}
+    with pytest.raises(RollbackSigningUnavailable):
+        sign_permit({})
+
+
+def test_rollback_preview_without_approved_client_is_never_authority():
+    from service1.clientflow_rollback_readiness import review_managed_rollback
+    class Session:
+        def get(self, model, key):
+            return None
+    result = review_managed_rollback(Session(), client_id=3)
+    assert result["checks"] == [{"id":"approved_client","verified":False}]
+    assert result["source"] is None and result["target"] is None
+    assert result["rollback_authorized"] is False
+    assert result["local_predecessor_verified"] is False
+    assert result["execution_claim_verified"] is False

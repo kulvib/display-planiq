@@ -972,3 +972,18 @@ def authorize_remote_retention_recovery(client_id: int, operation_id: str,
     except (ValueError, RuntimeError) as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail="Remote recovery kunne ikke autoriseres") from exc
+
+
+
+@managed_router.get("/rollback/clients/{client_id}/preview")
+def preview_managed_rollback(client_id: int, request: Request, response: Response,
+                             session: Session = Depends(get_session),
+                             user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_rollback_readiness import review_managed_rollback
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        result = review_managed_rollback(session, client_id=client_id)
+        return result
+    finally:
+        session.rollback()

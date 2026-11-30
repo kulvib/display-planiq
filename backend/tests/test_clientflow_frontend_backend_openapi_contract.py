@@ -140,6 +140,7 @@ def test_running_app_exposes_only_managed_release_administration():
     assert {(method, path) for method, path in live if path == admin or path.startswith(admin + "/")} == {
         ("GET", admin),
         ("GET", admin + "/retention/clients/{client_id}"),
+        ("GET", admin + "/rollback/clients/{client_id}/preview"),
         ("POST", admin + "/retention/clients/{client_id}/{operation_id}/abandon"),
         ("POST", admin + "/retention/clients/{client_id}/{operation_id}/recover-credential"),
         ("POST", admin + "/retention/clients/{client_id}/{operation_id}/remote-prepare"),
