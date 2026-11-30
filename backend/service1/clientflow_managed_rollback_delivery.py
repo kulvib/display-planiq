@@ -122,6 +122,12 @@ def projection(session,row,body):
         return None
     prep.require(approval.payload["proof_sha256"]==proof.payload["proof_sha256"],
                  "Rollback approval and proof differ")
+    if fence is not None:
+        permit=session.get(ClientFlowRollbackPermit,row.id)
+        prep.require(permit is not None and permit.state=="issued","Rollback fence permit differs")
+        if authority._stamp(authority._now())>permit.expires_at:
+            return {"state":"expired_unstarted_review","envelope_sha256":fence.payload["envelope_sha256"],
+                    "closure_authorized":False}
     return {"state":"fenced" if fence else "approved",
             "approval_sha256":digest(approval.payload),
             "expires_at":approval.payload["expires_at"],"delivery_enabled":delivery_enabled(),

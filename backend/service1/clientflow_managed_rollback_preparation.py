@@ -154,9 +154,13 @@ def _marker(session, row, body, kind):
                     and marker.payload["proof_sha256"] == digest(marker.payload["proof"]),
                     "Rollback preparation proof differs")
         elif kind == CANCELLED:
-            require(set(marker.payload) == {"operation_id", "request_sha256", "actor_user_id"}
-                    and type(marker.payload["actor_user_id"]) is int and marker.payload["actor_user_id"] > 0,
-                    "Rollback cancellation differs")
+            if marker.payload.get("reason")=="expired_unstarted":
+                from .clientflow_managed_rollback_expiry import expiry_marker_valid
+                require(expiry_marker_valid(session,row,body,marker),"Rollback expiry cancellation differs")
+            else:
+                require(set(marker.payload) == {"operation_id", "request_sha256", "actor_user_id"}
+                        and type(marker.payload["actor_user_id"]) is int and marker.payload["actor_user_id"] > 0,
+                        "Rollback cancellation differs")
     return marker
 
 

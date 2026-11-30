@@ -1871,6 +1871,33 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     grant=rbdelivery.grant(session,client_id=3,credential_id=credential,report=grant_request)
     assert grant["rollback_authorized"] is True and grant["signed_envelope"]==envelope
     assert rbdelivery.grant(session,client_id=3,credential_id=credential,report=grant_request)==grant
+    # The expiry branch is isolated by a savepoint. Never implicitly clear a
+    # signed reservation from a clock observation without root state evidence.
+    from service1 import clientflow_managed_rollback_expiry as rbexpiry
+    expiry=rbexpiry.ExpiryRequest(operation_id=operation_id,request_sha256=operation["request_sha256"],
+        proof_sha256=prepared["proof_sha256"],state_sha256=proof["state_sha256"],
+        coordination_id=proof["coordination_id"],envelope_sha256=grant["envelope_sha256"])
+    with pytest.raises(rbprep.PreparationDenied,match="not expired"):
+        rbexpiry.reconcile_expired(session,client_id=3,credential_id=credential,report=expiry)
+    nested=session.begin_nested()
+    try:
+        with monkeypatch.context() as expired:
+            expired.setattr(rbexec,"_now",lambda:int(permit.expires_at.replace(tzinfo=timezone.utc).timestamp())+1)
+            expired.setattr(rbexpiry,"load_client_presence",lambda *args:SimpleNamespace(status=SimpleNamespace(
+                is_online=True,agent_version=before["source"]["target_version"])))
+            assert rbprep.operator_status(session,client_id=3)["operation"]["execution"]["state"]=="expired_unstarted_review"
+            with pytest.raises(rbprep.PreparationDenied,match="proof differs"):
+                rbexpiry.reconcile_expired(session,client_id=3,credential_id=credential,
+                    report=expiry.model_copy(update={"state_sha256":"f"*64}))
+            with pytest.raises(InterlockDenied):
+                shared_interlock(session,client_id=3)
+            cancellation=rbexpiry.reconcile_expired(session,client_id=3,credential_id=credential,report=expiry)
+            assert cancellation["state"]=="cancelled" and cancellation["cancellation"]["reason"]=="expired_unstarted"
+            assert rbexpiry.reconcile_expired(session,client_id=3,credential_id=credential,report=expiry)==cancellation
+            shared_interlock(session,client_id=3)
+            assert session.get(ClientFlowRollbackPermit,operation_id).state=="revoked"
+    finally:
+        nested.rollback()
     result_request=rbdelivery.ResultRequest.model_validate({
         **{k:v for k,v in signed_args.items() if k not in {"client_id","credential_id"}},
         "envelope_sha256":grant["envelope_sha256"],"receipt":{"permit_id":operation_id,

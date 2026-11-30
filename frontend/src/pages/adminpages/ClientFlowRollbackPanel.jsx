@@ -124,6 +124,7 @@ export default function ClientFlowRollbackPanel({clients}) {
         {operation?.execution&&<Alert severity={operation.execution.state==="closed"?"info":"warning"}>
           {operation.execution.state==="closed"?"Central afstemning og rapporteret installationsfrigivelse gennemført.":
             operation.execution.state==="cleanup_granted"?"Afventer klientens holdbare afslutning.":
+            operation.execution.state==="expired_unstarted_review"?"Tilladelse udløbet. Afventer klientens bevis for ikke påbegyndt rollback.":
             operation.execution.state==="result_recorded"?"Resultat registreret. Installation og releasehistorik er fortsat under afstemning.":
             operation.execution.state==="fenced"?"Tilladelse journalført. Afventer verificeret resultat.":"Udførelse godkendt. Afventer klientens sikkerhedskontrol."}
         </Alert>}

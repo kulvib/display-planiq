@@ -1134,3 +1134,20 @@ def client_managed_rollback_close(body: ManagedRollbackClosure, request: Request
         return result
     except (ValueError,RuntimeError,OSError) as exc:
         _retention_denied(session,"Managed rollback closure denied",exc)
+
+
+
+from ..clientflow_managed_rollback_expiry import ExpiryRequest as ManagedRollbackExpiry
+
+
+@router.post("/clientflow-update/managed-rollback/execution/expire")
+def client_managed_rollback_expiry(body: ManagedRollbackExpiry,request: Request,
+                                  response: Response,session: Session=Depends(get_session)):
+    from ..clientflow_managed_rollback_expiry import reconcile_expired
+    identity=_retention_identity(session,request,response,scope="deployment:report")
+    try:
+        result=reconcile_expired(session,**identity,report=body)
+        session.commit()
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        _retention_denied(session,"Managed rollback expiry denied",exc)

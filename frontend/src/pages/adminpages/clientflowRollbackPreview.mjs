@@ -58,6 +58,8 @@ function validExecution(execution,state) {
     return execution.closure_authorized===true && Object.keys(execution).length===4 &&
       SHA.test(execution.result_sha256||"") && SHA.test(execution.closure_sha256||"");
   if(execution.closure_authorized!==false)return false;
+  if(execution.state==="expired_unstarted_review")
+    return Object.keys(execution).length===3 && SHA.test(execution.envelope_sha256||"");
   if(["result_recorded","cleanup_granted"].includes(execution.state))
     return Object.keys(execution).length===3 && SHA.test(execution.result_sha256||"");
   return ["approved","fenced"].includes(execution.state) && Object.keys(execution).length===5 &&
@@ -72,7 +74,7 @@ export function canApproveRollback(status) {
 export function canCancelRollback(status) {
   const operation=status?.operation;
   return !!operation && operation.state!=="cancelled" &&
-    !["fenced","result_recorded","cleanup_granted","closed"].includes(operation.execution?.state);
+    !["fenced","expired_unstarted_review","result_recorded","cleanup_granted","closed"].includes(operation.execution?.state);
 }
 export function validateRollbackApproval(value,operation) {
   if(value?.rollback_authorized!==false || Object.keys(value).length!==3 ||
