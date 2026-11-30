@@ -115,10 +115,26 @@ def test_frontend_clientflow_contract_matches_actual_fastapi_routes_and_schemas(
 
 
 
+def _live_http_operations(routes, prefix=""):
+    """Inspect both eager routes and FastAPI's lazy included-router wrappers."""
+    for route in routes:
+        path = getattr(route, "path", None)
+        if path is not None:
+            for method in getattr(route, "methods", ()) or ():
+                yield method, prefix + path
+            continue
+        original = getattr(route, "original_router", None)
+        context = getattr(route, "include_context", None)
+        if original is not None:
+            assert context is not None, "Included router has no prefix context"
+            yield from _live_http_operations(original.routes, prefix + context.prefix)
+
+
 def test_running_app_exposes_only_managed_release_administration():
     paths = app.openapi()["paths"]
-    live = {(method, route.path) for route in app.routes
-            for method in getattr(route, "methods", ())}
+    live = set(_live_http_operations(app.routes))
+    documented = {(method.upper(), path) for path, operations in paths.items()
+                  for method in operations if method in {"get", "post", "put", "patch", "delete", "head", "options", "trace"}}
     admin = "/api/clientflow/release-administration"
     standard = "/api/clientflow/standard-deployments"
     assert {(method, path) for method, path in live if path == admin or path.startswith(admin + "/")} == {
@@ -135,6 +151,10 @@ def test_running_app_exposes_only_managed_release_administration():
         ("GET", standard + "/local-repair/{deployment_id}/preview"),
         ("POST", standard + "/local-repair/{deployment_id}/acknowledge"),
     }
+    for root in (admin, standard):
+        assert {(method, path) for method, path in documented if path == root or path.startswith(root + "/")} == {
+            (method, path) for method, path in live if path == root or path.startswith(root + "/")
+        }
     assert not any(path.startswith("/api/clientflow/release-pilot-") for _, path in live)
     assert not any(path.startswith("/api/clientflow/release-pilot-") for path in paths)
     assert paths[admin]["get"]["operationId"].startswith("read_managed_release_administration_")
