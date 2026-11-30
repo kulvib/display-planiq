@@ -333,7 +333,8 @@ def _idle_preflight(layout):
             yield owner, state
 
 
-def reconstruct_runtime_reference(bundle, archive_row, *, include_file_inventory=False):
+def reconstruct_runtime_reference(bundle, archive_row, *, include_file_inventory=False,
+                                  include_relocation_evidence=False):
     """Prepare a separate runtime from exact independently approved bytes.
 
     The caller must obtain archive_row from authenticated central authority
@@ -379,6 +380,10 @@ def reconstruct_runtime_reference(bundle, archive_row, *, include_file_inventory
                       "manifest_sha256": archive_row["manifest_sha256"],
                       "source_tree_sha256": archive_row["source_tree_sha256"],
                       "reconstructed_runtime_sha256": digest}
+            if include_relocation_evidence:
+                from .runtime_record_evidence import relocation_evidence
+                result["relocation"] = relocation_evidence(root, manifest,
+                    original_python=root / "runtime/bin/python")
             if include_file_inventory:
                 # For isolated CI diagnostics only; never transmit this list
                 # from the ordinary updater or relax an exact hash comparison.
@@ -404,12 +409,27 @@ def compare_reconstructed_runtimes(first, second):
     changed = sorted(name for name in set(left) | set(right) if left.get(name) != right.get(name))
     equal = first["reconstructed_runtime_sha256"] == second["reconstructed_runtime_sha256"]
     require(equal == (not changed), "Runtime digest and file inventory disagree")
-    return {"release_id": first["release_id"], "bundle_sha256": first["bundle_sha256"],
+    result = {"release_id": first["release_id"], "bundle_sha256": first["bundle_sha256"],
             "first_runtime_sha256": first["reconstructed_runtime_sha256"],
             "second_runtime_sha256": second["reconstructed_runtime_sha256"],
             "byte_identical_in_two_preparations": equal,
             "different_entry_count": len(changed), "different_entries": changed[:100],
             "deletion_authorized": False}
+    if "relocation" in first or "relocation" in second:
+        left_proof, right_proof = first.get("relocation"), second.get("relocation")
+        require(isinstance(left_proof, dict) and isinstance(right_proof, dict)
+                and left_proof["pre_relocation_hashes_verified"] is True
+                and right_proof["pre_relocation_hashes_verified"] is True
+                and left_proof["schema"] == right_proof["schema"]
+                and left_proof["record_path"] == right_proof["record_path"],
+                "Fresh reconstruction relocation evidence incomplete")
+        result["relocation_equivalent"] = (
+            left_proof["relocated_runtime_sha256"] == right_proof["relocated_runtime_sha256"]
+            and set(changed) <= {left_proof["record_path"]})
+        result["relocated_runtime_sha256"] = left_proof["relocated_runtime_sha256"]
+        result["pre_relocation_hashes_verified"] = True
+        result["normalized_script_rows"] = left_proof["normalized_script_rows"]
+    return result
 
 
 def run_retention_preflight(transport, *, client_id, credential_id, layout=txn.Layout(),
@@ -476,7 +496,8 @@ def run_retention_preflight(transport, *, client_id, credential_id, layout=txn.L
         # The approved executable is only run from newly extracted verified
         # bytes, outside both local locks, and never installed on the host.
         for release_id, bundle in sorted(legacy_bundles.items()):
-            reconstructed[release_id] = reconstruct_runtime_reference(bundle, references[release_id])
+            reconstructed[release_id] = reconstruct_runtime_reference(bundle, references[release_id],
+                                                                       include_relocation_evidence=True)
     with _idle_preflight(layout) as (owner, state):
         require(_digest(state) == journal_sha256 and _inventory(state, layout, owner=owner) == inventory,
                 "Local release state changed during retention preflight")
@@ -502,8 +523,16 @@ def run_retention_preflight(transport, *, client_id, credential_id, layout=txn.L
             if release_id in reconstructed:
                 reference = reconstructed[release_id]
                 actual = txn._prepared_runtime_digest(layout.releases / release_id)
+                from .runtime_record_evidence import relocation_evidence
+                manifest = _manifest(layout.releases / release_id, record, release_id, owner=owner)
+                observed = relocation_evidence(layout.releases / release_id, manifest)
                 comparisons.append({**reference, "observed_runtime_sha256": actual,
-                    "byte_identical_to_reconstruction": actual == reference["reconstructed_runtime_sha256"]})
+                    "byte_identical_to_reconstruction": actual == reference["reconstructed_runtime_sha256"],
+                    "observed_relocation": observed,
+                    "relocation_equivalent_to_reconstruction": (
+                        observed["relocated_runtime_sha256"] ==
+                        reference["relocation"]["relocated_runtime_sha256"]),
+                    "historical_pre_relocation_hashes_verified": False})
         proof["generated_runtime_bytes_verified"] = not missing
         proof["runtime_matches_original_preparation_seal"] = not missing
         return {"mode": "read_only_local_retention_preflight_result",

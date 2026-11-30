@@ -18,6 +18,7 @@ name: ClientFlow managed archive byte audit
       - 'scripts/verify_clientflow_runtime_reconstruction.py'
       - 'client/release/lib/clientflow_release/local_retention.py'
       - 'client/release/lib/clientflow_release/runtime_prepare.py'
+      - 'client/release/lib/clientflow_release/runtime_record_evidence.py'
   workflow_dispatch:
 
 permissions:

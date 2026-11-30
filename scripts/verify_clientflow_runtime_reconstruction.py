@@ -54,15 +54,21 @@ def main():
     for row in selected:
         rid = row["snapshot"]["target_release_id"]
         path = args.directory / (rid + ".tar")
-        first = reconstruct_runtime_reference(path, references[rid], include_file_inventory=True)
-        second = reconstruct_runtime_reference(path, references[rid], include_file_inventory=True)
+        first = reconstruct_runtime_reference(path, references[rid], include_file_inventory=True,
+                                              include_relocation_evidence=True)
+        second = reconstruct_runtime_reference(path, references[rid], include_file_inventory=True,
+                                               include_relocation_evidence=True)
         comparison = compare_reconstructed_runtimes(first, second)
         comparisons.append(comparison)
         print(json.dumps(comparison, sort_keys=True), flush=True)
     print(json.dumps({"mode": "read_only_runtime_reconstruction_measurement",
         "platform": platform.platform(), "verified_releases": len(comparisons),
         "all_byte_identical": all(row["byte_identical_in_two_preparations"] for row in comparisons),
+        "all_relocation_equivalent": all(row["relocation_equivalent"] for row in comparisons),
         "historical_client_runtime_verified": False, "deletion_authorized": False}, sort_keys=True))
+    require(all(row["relocation_equivalent"] for row in comparisons),
+            "Unexpected runtime difference beyond verified relocated metadata")
+    print("RUNTIME_RELOCATION_EQUIVALENCE=PASS_NOT_AUTHORIZED")
     print("RUNTIME_RECONSTRUCTION_MEASUREMENT=COMPLETE_NOT_AUTHORIZED")
 
 
