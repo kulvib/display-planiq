@@ -8,7 +8,7 @@ export function normalizeClientflowReleaseCatalog(raw) {
   return raw;
 }
 
-/** This is a UI selector, NOT deployment authorization. Backend pilot gate is authoritative. */
+/** Catalog metadata is never deployment authorization; managed preview is authoritative. */
 export function selectableClientflowUpdateReleases(catalog) {
   if (!catalog || !Array.isArray(catalog.releases)) return [];
   return catalog.releases.filter((release) =>
@@ -36,7 +36,7 @@ function compareVersions(left, right) {
 
 /** A catalog entry can be globally selectable but incompatible with this installed version.
  * This is presentation only: the backend still checks authoritative version, platform,
- * pilot authorization, artifact provenance, permissions and recovery gates. */
+ * release authorization, artifact provenance, permissions and recovery gates. */
 export function compatibleClientflowUpdateReleases(catalog, installedVersion) {
   const current = parseVersion(installedVersion);
   if (!current) return [];
@@ -57,9 +57,9 @@ export function compatibleClientflowUpdateReleases(catalog, installedVersion) {
 
 /** Managed preview is separate from the stable public catalog. Never derive
  * a missing update from the closed catalog when the managed path applies. */
-export function managedUpdateNotice({ standardBaseline, legacyStandardEligible, managedEligible,
+export function managedUpdateNotice({ catalogReady, managedEligible,
   isSuperadmin, clientOnline, installedVersion, inProgress, previewState }) {
-  if (!standardBaseline || legacyStandardEligible || managedEligible || inProgress) return null;
+  if (!catalogReady || managedEligible || inProgress) return null;
   if (!isSuperadmin) return { text: "Kræver superadministrator", retry: false };
   if (clientOnline !== true) return { text: "Klienten skal være online", retry: false };
   if (!installedVersion) return { text: "Installeret version er endnu ikke verificeret", retry: false };

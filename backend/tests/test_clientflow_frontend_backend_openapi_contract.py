@@ -112,3 +112,54 @@ def test_frontend_clientflow_contract_matches_actual_fastapi_routes_and_schemas(
                 f"{operation['name']} list-item drift: frontend requires {sorted(response_item_properties)}, "
                 f"backend schema exposes {sorted(actual)}"
             )
+
+
+
+def _live_http_operations(routes, prefix=""):
+    """Inspect both eager routes and FastAPI's lazy included-router wrappers."""
+    for route in routes:
+        path = getattr(route, "path", None)
+        if path is not None:
+            for method in getattr(route, "methods", ()) or ():
+                yield method, prefix + path
+            continue
+        original = getattr(route, "original_router", None)
+        context = getattr(route, "include_context", None)
+        if original is not None:
+            assert context is not None, "Included router has no prefix context"
+            yield from _live_http_operations(original.routes, prefix + context.prefix)
+
+
+def test_running_app_exposes_only_managed_release_administration():
+    paths = app.openapi()["paths"]
+    live = set(_live_http_operations(app.routes))
+    documented = {(method.upper(), path) for path, operations in paths.items()
+                  for method in operations if method in {"get", "post", "put", "patch", "delete", "head", "options", "trace"}}
+    admin = "/api/clientflow/release-administration"
+    standard = "/api/clientflow/standard-deployments"
+    assert {(method, path) for method, path in live if path == admin or path.startswith(admin + "/")} == {
+        ("GET", admin),
+    }
+    assert {(method, path) for method, path in live if path == standard or path.startswith(standard + "/")} == {
+        ("GET", standard + "/managed/clients/{client_id}/preview"),
+        ("GET", standard + "/managed/availability"),
+        ("POST", standard + "/managed"),
+        ("GET", standard + "/managed/physical-acceptance/clients/{client_id}/preview"),
+        ("POST", standard + "/managed/physical-acceptance"),
+        ("POST", standard + "/qualification"),
+        ("GET", standard + "/qualification/clients/{client_id}/preview"),
+        ("GET", standard + "/local-repair/{deployment_id}/preview"),
+        ("POST", standard + "/local-repair/{deployment_id}/acknowledge"),
+    }
+    for root in (admin, standard):
+        assert {(method, path) for method, path in documented if path == root or path.startswith(root + "/")} == {
+            (method, path) for method, path in live if path == root or path.startswith(root + "/")
+        }
+    assert not any(path.startswith("/api/clientflow/release-pilot-") for _, path in live)
+    assert not any(path.startswith("/api/clientflow/release-pilot-") for path in paths)
+    assert paths[admin]["get"]["operationId"].startswith("read_managed_release_administration_")
+    direct = "/api/clients/{client_id}/clientflow-deployments"
+    assert ("GET", direct) in live and ("GET", direct + "/active") in live
+    assert ("POST", direct) not in live and "post" not in paths[direct]
+    assert ("POST", "/api/clientflow-deployments/{deployment_id}/cancel") in live
+    assert ("POST", "/api/clientflow-deployments/{deployment_id}/acknowledge-recovery") in live

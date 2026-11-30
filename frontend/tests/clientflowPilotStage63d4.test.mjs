@@ -44,9 +44,8 @@ test('unexpected source, checksum, reference or version is refused',()=>{
 
 test('UI is information-only and retains no deployment action in admin',()=>{
   const ui=fs.readFileSync(new URL('../src/pages/adminpages/ClientFlowReleaseAdministration.jsx',import.meta.url),'utf8');
-  assert.match(ui,/Godkendt GitHub-arkiv/);
-  assert.match(ui,/ikke verificeret som<\/strong> publiceret/);
-  assert.match(ui,/Fysisk Viborg1-pilot/);
+  assert.doesNotMatch(ui,/Godkendt GitHub-arkiv|Fysisk Viborg1-pilot|staged_pilot_candidate/);
+  assert.match(ui,/data\?\.managed_catalog !== true/);
   assert.doesNotMatch(ui,/client\.post\(.*(?:pilot-candidate|staged_pilot)/);
   const api=fs.readFileSync(new URL('../src/pages/adminpages/clientflowReleasePlan.mjs',import.meta.url),'utf8');
   assert.match(api,/validateStagedPilotCandidate\(data\.staged_pilot_candidate/);

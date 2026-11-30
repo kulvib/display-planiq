@@ -19,9 +19,12 @@ def test_62a_preview_is_superadmin_only_and_repeated_on_draft_write():
     assert 'state="approved"' not in ROUTE
 
 
-def test_62a_frontend_does_not_offer_approval_or_rollback_action():
-    assert 'client.post(`${RELEASE_PATH}/preview`' in UI
-    assert 'validatePlanningPreview(data,' in UI
+def test_62a_frontend_retires_historical_planning_and_uses_managed_release_panel():
+    assert 'client.post(`${RELEASE_PATH}/preview`' not in UI
+    assert 'validatePlanningPreview(data,' not in UI
+    assert 'openCreateDialog' not in UI
+    assert 'data?.managed_catalog !== true' in UI
+    assert 'ClientFlowStandardOrderPanel managed' in UI
     assert 'AdminRefreshButton' in UI
     assert 'ml: "auto", flexShrink: 0' in UI
     assert 'startReleaseDeployment' not in UI

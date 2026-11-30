@@ -849,3 +849,27 @@ def acknowledge_local_repair(deployment_id: str, body: LocalRepairAcknowledgemen
     except (ValueError, RuntimeError, IntegrityError, OSError) as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail="Lokal reparationskvittering afvist") from exc
+
+
+
+# Only the version-independent release workflow is mounted by the application.
+# The historical router above is retained for isolated compatibility tests of
+# old approved source; it is deliberately not included in the running app.
+managed_router = APIRouter()
+_managed_paths = {
+    ("GET", "/clientflow/standard-deployments/managed/clients/{client_id}/preview"),
+    ("GET", "/clientflow/standard-deployments/managed/availability"),
+    ("POST", "/clientflow/standard-deployments/managed"),
+    ("GET", "/clientflow/standard-deployments/managed/physical-acceptance/clients/{client_id}/preview"),
+    ("POST", "/clientflow/standard-deployments/managed/physical-acceptance"),
+    ("POST", "/clientflow/standard-deployments/qualification"),
+    ("GET", "/clientflow/standard-deployments/qualification/clients/{client_id}/preview"),
+    ("GET", "/clientflow/standard-deployments/local-repair/{deployment_id}/preview"),
+    ("POST", "/clientflow/standard-deployments/local-repair/{deployment_id}/acknowledge"),
+}
+for _route in router.routes:
+    if len(_route.methods) == 1 and (next(iter(_route.methods)), _route.path) in _managed_paths:
+        managed_router.routes.append(_route)
+if ({(next(iter(route.methods)), route.path) for route in managed_router.routes} != _managed_paths
+        or len(managed_router.routes) != len(_managed_paths)):
+    raise RuntimeError("Managed release route inventory differs")

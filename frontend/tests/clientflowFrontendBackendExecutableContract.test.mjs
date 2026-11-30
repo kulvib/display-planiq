@@ -119,7 +119,6 @@ const responseByOperation = {
   },
   getClientflowDeployments: [deploymentFixture()],
   getActiveClientflowDeployment: deploymentFixture(),
-  requestClientflowDeployment: deploymentFixture(),
   cancelClientflowDeployment: { ...deploymentFixture(), state: "cancelled" },
   createEnrollmentToken: enrollmentFixture(),
   getEnrollmentTokens: [enrollmentFixture()],
@@ -143,11 +142,6 @@ const invoke = {
   getClientflowReleases: (api) => api.getClientflowReleases(),
   getClientflowDeployments: (api) => api.getClientflowDeployments(42),
   getActiveClientflowDeployment: (api) => api.getActiveClientflowDeployment(42),
-  requestClientflowDeployment: (api) => api.requestClientflowDeployment(42, {
-    targetVersion: "9.8.7",
-    confirmDowngrade: true,
-    reason: "contract",
-  }),
   cancelClientflowDeployment: (api) => api.cancelClientflowDeployment("deployment-123", "contract"),
   createEnrollmentToken: (api) => api.createEnrollmentToken({ expires_in_hours: 12, note: "contract" }),
   getEnrollmentTokens: (api) => api.getEnrollmentTokens({ include_history: true }),
@@ -294,13 +288,8 @@ test("ClientFlow frontend API functions execute the shared backend contract", as
       assert.deepEqual(parsedBody(calls[0]), { action: expectedAction, source: "actionbutton" });
     }
 
-    currentOperation = "requestClientflowDeployment";
-    calls.length = 0;
-    await assert.rejects(
-      () => api.requestClientflowDeployment(42, { targetVersion: "latest" }),
-      /konkret katalogversion/,
-    );
-    assert.equal(calls.length, 0, "Frontend must reject implicit latest before any backend request");
+    assert.equal(typeof api.requestClientflowDeployment, "undefined",
+      "Retired direct deployment export must not be callable");
 
     // Verify logout kills subsequent protected calls without touching the
     // backend, and a new login installs an independent, usable session signal.

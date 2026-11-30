@@ -237,31 +237,6 @@
       ]
     },
     {
-      "name": "requestClientflowDeployment",
-      "method": "POST",
-      "path": "/api/clients/{client_id}/clientflow-deployments",
-      "example_path": "/api/clients/42/clientflow-deployments",
-      "success_status": "201",
-      "request_properties": [
-        "target_version",
-        "confirm_downgrade",
-        "reason",
-        "pre_first_activation_repair"
-      ],
-      "response_properties": [
-        "id",
-        "client_id",
-        "target_release_id",
-        "target_version",
-        "target_release_sequence",
-        "bundle_sha256",
-        "bundle_size",
-        "release_approval_reference",
-        "state",
-        "state_updated_at"
-      ]
-    },
-    {
       "name": "cancelClientflowDeployment",
       "method": "POST",
       "path": "/api/clientflow-deployments/{deployment_id}/cancel",

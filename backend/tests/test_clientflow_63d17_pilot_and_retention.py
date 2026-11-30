@@ -190,7 +190,7 @@ def test_admin_pilot_route_wiring_is_sequenced_before_database_write():
     assert "confirmed_single_pilot is not True" in route
     assert "prior is not None" in route
     assert 'version != "1.3.46"' in route
-    assert "clientflow_release_pilot_63d17.router" in (SVC / "main.py").read_text()
+    assert "clientflow_release_pilot_63d17.router" not in (SVC / "main.py").read_text()
     assert "systemctl" not in route
     assert "activate_release(" not in route
 

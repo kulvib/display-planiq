@@ -13,29 +13,18 @@ const auditSource = fs.readFileSync(
   "utf8",
 );
 
-test("Control Room only selects stable or supported ClientFlow releases", () => {
-  const optionSource = fs.readFileSync(new URL("../src/pages/clientdetailspage/clientflowCatalogOptions.mjs", import.meta.url), "utf8");
-  assert.match(optionSource, /\["stable", "supported"\]/);
-  assert.match(optionSource, /release\.update_allowed === true/);
-  assert.match(infoSource, /Seneste stabile/);
-  assert.match(infoSource, /Bekræft ClientFlow-nedgradering/);
-  assert.match(infoSource, /Begrundelse/);
-  assert.match(infoSource, /selectedRelease\?\.requires_reboot === true/);
+test("Control Room offers only backend-reviewed managed targets, not historical version selection", () => {
+  assert.match(infoSource, /managedPreview\.target_version/);
+  assert.match(infoSource, /target=\{targetVersionLabel \|\| "—"\}/);
+  assert.doesNotMatch(infoSource, /Bekræft ClientFlow-nedgradering|legacyStandardEligible|setSelectedVersion/);
+  assert.match(infoSource, /managedPreview\.requires_reboot === true/);
   assert.match(infoSource, /kræver én kontrolleret genstart efter grøn ClientFlow-activation/);
   assert.match(infoSource, /Verificér reconnect efter reboot/);
 });
 
-test("ClientFlow update request creates a canonical deployment", () => {
-  assert.match(
-    apiSource,
-    /requestClientflowDeployment[\s\S]*\/api\/clients\/\$\{encodeURIComponent\(clientId\)\}\/clientflow-deployments[\s\S]*headers: authHeaders\(\{ "Content-Type": "application\/json" \}\)/,
-  );
-  assert.match(apiSource, /target_version: targetVersion/);
-  assert.match(apiSource, /targetVersion\.toLowerCase\(\) === "latest"/);
-  assert.match(infoSource, /targetVersion: resolvedSelectedVersion/);
-  assert.match(apiSource, /confirm_downgrade: options\.confirmDowngrade === true/);
-  assert.match(apiSource, /reason: options\.reason \|\| null/);
-  assert.match(apiSource, /pre_first_activation_repair: options\.preFirstActivationRepair === true/);
+test("Historical direct update API is removed; status and cancellation remain", () => {
+  assert.doesNotMatch(apiSource, /requestClientflowDeployment/);
+  assert.doesNotMatch(infoSource, /requestClientflowDeployment|executeClientFlowUpdate/);
   assert.match(apiSource, /getClientflowDeployments/);
   assert.match(apiSource, /getActiveClientflowDeployment/);
   assert.match(apiSource, /cancelClientflowDeployment/);
@@ -51,17 +40,13 @@ test("canonical deployment events have Danish audit labels", () => {
   assert.match(auditSource, /ClientFlow-version bestilt \(historisk\)/);
 });
 
-test("Control Room confirms every deployment but requires human reason only for downgrade", () => {
-  assert.match(infoSource, /setUpdateReasonDialogOpen\(true\)/);
-  assert.match(infoSource, /buildClientflowUpdateRequest\(\{/);
-  assert.match(infoSource, /await executeClientFlowUpdate\(\{ confirmDowngrade: isDowngrade, reason \}\)/);
-  assert.match(infoSource, /disabled=\{\(isDowngrade && !updateReason\.trim\(\)\) \|\| starting \|\| inProgress \|\| disabled\}/);
-  assert.match(infoSource, /\{isDowngrade && <TextField autoFocus fullWidth multiline minRows=\{3\} label="Begrundelse"/);
-  assert.match(infoSource, /sourceVersion: installedVersion/);
-  assert.match(infoSource, /Bekræft ClientFlow-opdatering/);
-  assert.doesNotMatch(infoSource, /executeClientFlowUpdate\(\);/);
+test("Control Room requires explicit review and password for managed orders", () => {
+  assert.match(infoSource, /void reviewStandardUpdate\(\)/);
+  assert.match(infoSource, /!standardIntent \|\| !standardPassword/);
+  assert.match(infoSource, /password: standardPassword/);
+  assert.match(infoSource, /Genbekræft din adgangskode/);
+  assert.doesNotMatch(infoSource, /executeClientFlowUpdate|confirmClientFlowUpdate|updateReasonDialog/);
 });
-
 
 test("Control Room actually fetches the protected release catalog and fails closed on errors", () => {
   assert.match(infoSource, /const fetchCatalog = async \(\) => \{/);
@@ -72,7 +57,7 @@ test("Control Room actually fetches the protected release catalog and fails clos
   assert.match(infoSource, /return \(\) => \{ cancelled = true; \}/);
   assert.match(infoSource, /\[clientId, catalogRetryKey\]/);
   assert.match(infoSource, /setCatalogRetryKey\(\(previous\) => previous \+ 1\)/);
-  assert.match(infoSource, /!releaseCatalog \|\| \(!managedEligible && \(!selectedRelease \|\| sameVersionSelected\)\)/);
+  assert.match(infoSource, /!releaseCatalog \|\| !managedEligible \|\| recoveryGateLoading/);
   assert.match(infoSource, /managedPreview\?\.client_id === Number\(clientId\)/);
   assert.match(infoSource, /validateManagedPreview\(data, Number\(clientId\), installedVersion\)/);
 });
@@ -102,9 +87,9 @@ test("malformed or missing release catalog must be rejected, not interpreted as 
 
 
 test("1.4 Control Room uses the same standard order authority as administration", () => {
-  assert.match(infoSource, /if \(standardBaseline\) \{ void reviewStandardUpdate\(\); return; \}/);
-  assert.match(infoSource, /if \(standardBaseline \|\| !clientId/);
-  assert.match(infoSource, /const path = "\/api\/clientflow\/standard-deployments" \+ \(policy \? "\/managed" : ""\)/);
+  assert.match(infoSource, /void reviewStandardUpdate\(\)/);
+  assert.match(infoSource, /if \(disabled \|\| !managedEligible \|\| standardRequest.current\) return/);
+  assert.match(infoSource, /const path = "\/api\/clientflow\/standard-deployments\/managed"/);
   assert.match(infoSource, /apiClient\.get\(path \+ "\/availability"/);
   assert.match(infoSource, /validateOrderAvailability\(data, policy\)/);
   assert.match(infoSource, /apiClient\.post\(standardIntent\.path, body/);
@@ -130,12 +115,11 @@ test("Viborg1 on 1250 does not offer older non-rollback pilot releases", () => {
   assert.deepEqual(compatibleClientflowUpdateReleases({ releases: [release("1.4.1", "1.4.0")] }, "1.4.0").map(r => r.version), ["1.4.1"]);
   assert.deepEqual(compatibleClientflowUpdateReleases({ releases: [release("1.3.47", "1.4.0", { rollback_allowed: true })] }, "1.4.0").map(r => r.version), ["1.3.47"]);
   assert.deepEqual(compatibleClientflowUpdateReleases({ releases: [release("1.4.1", "invalid")] }, "1.4.0"), []);
-  assert.match(infoSource, /compatibleClientflowUpdateReleases\(releaseCatalog, installedVersion\)/);
-  assert.match(infoSource, /Ingen kompatible versioner/);
+  assert.doesNotMatch(infoSource, /compatibleClientflowUpdateReleases|selectableReleases/);
 });
 
 test("managed update presentation never derives a denial from the closed public catalog", () => {
-  const base = { standardBaseline:true, legacyStandardEligible:false, managedEligible:false,
+  const base = { catalogReady:true, managedEligible:false,
     isSuperadmin:true, clientOnline:true, installedVersion:"1.4.1", inProgress:false };
   assert.equal(managedUpdateNotice({...base, managedEligible:true, previewState:{phase:"denied"}}), null);
   assert.equal(managedUpdateNotice({...base, previewState:{phase:"loading"}}).retry, false);
@@ -144,7 +128,7 @@ test("managed update presentation never derives a denial from the closed public 
   assert.equal(managedUpdateNotice({...base, clientOnline:false}).retry, false);
   assert.equal(managedUpdateNotice({...base, isSuperadmin:false}).retry, false);
   assert.equal(managedUpdateNotice({...base, inProgress:true}), null);
-  assert.match(infoSource, /!standardBaseline && selectableReleases.length === 0/);
+  assert.doesNotMatch(infoSource, /standardBaseline|legacyStandardEligible|selectableReleases/);
   assert.equal((infoSource.match(/<UpdateSummary\b/g) || []).length, 3);
   assert.match(infoSource, /managedPreview\.requires_reboot === true/);
   assert.match(infoSource, /deployment\?\.requires_reboot === true/);

@@ -56,11 +56,10 @@ def test_61b_admin_display_never_confuses_plan_review_with_release_approval():
         assert guard in helper
     assert 'setClientIds("3")' not in ui
     assert 'React.useState("3")' not in ui
-    assert 'Ingen manuel versionsindtastning' in ui
-    assert 'ingen udrulning autoriseret' in ui
-    assert 'preparePlan(available, selectedIds, sourceVersion' in ui
-    assert 'Start opdatering til valgte klienter · spærret' in ui
-    assert 'Rollback til valgte klienter · spærret' in ui
-    for operation in ("review", "pause", "resume", "cancel"):
-        assert f'openPlanDialog(wave, "{operation}")' in ui
+    assert 'data?.managed_catalog !== true' in ui
+    assert 'validateStandardBaselineResponse(data)' in ui
+    assert 'preparePlan(' not in ui
+    assert 'openPlanDialog(' not in ui
+    assert 'ClientFlowPilot1246Panel' not in ui
+    assert 'ClientFlowPilot1247Panel' not in ui
     assert 'clientflow-deployments' not in ui

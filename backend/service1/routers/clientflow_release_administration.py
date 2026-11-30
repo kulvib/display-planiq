@@ -796,3 +796,28 @@ def cancel_rollout_draft(
     session.commit()
     return {"id": wave.id, "state": "cancelled", "revision": wave.revision,
             "deployment_authorized": False}
+
+
+
+# No legacy draft/planning mutations or version-specific catalog fallback in
+# the running administration API. Historic router remains offline-test-only.
+managed_router = APIRouter(prefix="/clientflow/release-administration",
+                           tags=["clientflow-release-administration"])
+
+
+@managed_router.get("")
+def read_managed_release_administration(
+    request: Request,
+    response: Response,
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_superadmin_user),
+):
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        catalog = load_catalog()
+    except ClientFlowCatalogError as exc:
+        raise HTTPException(status_code=503, detail="Releasekatalogets kryptografiske autoritet er utilgængelig") from exc
+    if catalog.get("managed_closed_standard") is not True:
+        raise HTTPException(status_code=503, detail="Managed standardkatalog kræves")
+    return _managed_standard_status(session, catalog)

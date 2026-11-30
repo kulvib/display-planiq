@@ -63,13 +63,9 @@ test("client versions are sourced from known approved inventory, never typed", (
 
 test("UX never directly authorizes client deployments; reauth retained; audit reason automatic", () => {
   const ui = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
-  assert.match(ui, /Genbekræft din adgangskode/);
-  assert.match(ui, /client\.post\(`\$\{RELEASE_PATH\}\/drafts`/);
-  assert.match(ui, /expected_revision: status\.revision, password/);
-  assert.match(ui, /expected_revision: intent\.wave\.revision, password/);
-  assert.doesNotMatch(ui, /clientflow-deployments|\/api\/clientflow\/releases\/.+post/);
-  assert.doesNotMatch(ui, /label="Begrundelse"|label="Type"|label="Klient-ID'er/);
-  assert.match(ui, /Gennemgå og gem inaktiv plan/);
+  assert.doesNotMatch(ui, /preparePlan|openPlanDialog|Gennemgå og gem inaktiv plan/);
+  assert.match(ui, /ClientFlowStandardOrderPanel managed/);
+  assert.doesNotMatch(ui, /requestClientflowDeployment\(/);
 });
 
 
@@ -88,7 +84,7 @@ test("62A preview fails closed on mismatched clients or imaginary rollout permis
     {target_release_id: "clientflow-1.3.45-seq-1246"},
   ]) assert.throws(() => validatePlanningPreview({...clean, ...changes}, [3,4], "1.3.43", body.stable_release_id, 1));
   const source = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
-  assert.match(source, /client\.post\(`\$\{RELEASE_PATH\}\/preview`/);
+  assert.doesNotMatch(source, /validatePlanningPreview|openCreateDialog/);
   assert.match(source, /ml: "auto", flexShrink: 0/);
   assert.match(source, /AdminRefreshButton/);
 });
@@ -109,7 +105,7 @@ test("63D readiness gate cannot be converted into implicit deployment permission
     assert.throws(() => validateReleasePlanningResponse(clone({release_readiness: value})));
   }
   assert.match(fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8"),
-    /Release readiness – obligatoriske gates/);
+    /data\?\.managed_catalog !== true/);
 });
 
 
@@ -155,7 +151,7 @@ test("active deployments are validated independently of historical rows", () => 
   const ui = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
   assert.match(ui, /cancelClientflowDeployment\(row\.id/);
   assert.doesNotMatch(ui, /requestClientflowDeployment\(/);
-  assert.match(ui, /Tekniske releasedetaljer og historiske pilotplaner/);
+  assert.doesNotMatch(ui, /historiske pilotplaner|ClientFlowPilot/);
   assert.match(ui, /active_deployments_complete === true/);
 });
 
@@ -171,7 +167,7 @@ test("fleet distinguishes standard, older, newer and unknown without inferring a
 test("1250 pilot uses explicit review and reauthentication, not the legacy plan", () => {
   const ui = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
   const panel = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowBaselinePilotPanel.jsx", import.meta.url), "utf8");
-  assert.match(ui, /<ClientFlowBaselinePilotPanel status=\{status\} onAuthorized=\{refresh\}/);
+  assert.doesNotMatch(ui, /ClientFlowBaselinePilotPanel/);
   assert.match(panel, /client\.get\(PATH \+ "\/availability"/);
   assert.match(panel, /client\.post\(PATH \+ "\/authorize", body/);
   assert.match(panel, /confirmed_prepared:true,password/);
@@ -185,8 +181,8 @@ test("1250 pilot uses explicit review and reauthentication, not the legacy plan"
 test("daily release view keeps live status, compact recent history and the explicit pre-cutover distinction", () => {
   const ui = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
   const history = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowDeploymentHistory.jsx", import.meta.url), "utf8");
-  assert.match(ui, /baselineInstalled && <Alert/);
-  assert.match(ui, /status\.stable_version\}, indtil den særskilte releasegodkendelse/);
+  assert.doesNotMatch(ui, /baselineInstalled|ClientFlowSuccessorPilotPanel/);
+  assert.match(ui, /ClientFlowManagedAcceptancePanel/);
   assert.match(ui, /recentRows\.slice\(0, 1\)/);
   assert.match(ui, /recentRows\.slice\(1, historyVisibleCount\)\} compact/);
   assert.match(ui, /recentProblems > 0/);
