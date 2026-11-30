@@ -26,7 +26,11 @@ from service1.client_domain_models import (
     ClientDomainStatus,
     DisplayDesiredConfiguration,
 )
-from service1.clientflow_update_models import ClientFlowDeployment
+from service1.clientflow_update_models import (
+    ClientFlowDeployment,
+    ClientFlowDeploymentEvent,
+    ClientFlowUpdateCredential,
+)
 from service1.display_control import display_read_projection
 from service1.models import CalendarMarking, Client
 from service1.season_service import current_and_next_seasons, season_dates
@@ -193,7 +197,9 @@ def operational_http(monkeypatch):
             ClientDomainStatus.__table__,
             DisplayDesiredConfiguration.__table__,
             ClientCommand.__table__,
+            ClientFlowUpdateCredential.__table__,
             ClientFlowDeployment.__table__,
+            ClientFlowDeploymentEvent.__table__,
             TerminalClient.__table__,
             TerminalCredential.__table__,
             RemoteDesktopClient.__table__,
