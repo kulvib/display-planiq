@@ -107,16 +107,23 @@ export default function ClientFlowRetentionPanel({ clients, onChanged }) {
   React.useEffect(() => {
     if (!selected || !review || busy || !["queued","claimed"].some(state =>
         [review.remote_recovery?.prepare_state,review.remote_recovery?.install_state].includes(state))) return undefined;
-    const timer = setTimeout(() => {
+    let timer;
+    const schedule = () => {
+      clearTimeout(timer);
       if (document.visibilityState !== "visible") return;
-      const reviewed = review;
-      void run(async signal => {
-        const {data} = await client.get(PATH + selected.id, {signal,params:{operation_id:reviewed.operation_id}});
-        if (!signal.aborted) setReview(validateRetentionStatus(data,selected.id,reviewed.operation_id));
-      });
-    },5000);
-    return () => clearTimeout(timer);
-  },[selected?.id,review,busy]);
+      timer = setTimeout(() => {
+        if (document.visibilityState !== "visible") return;
+        const reviewed = review;
+        void run(async signal => {
+          const {data} = await client.get(PATH + selected.id, {signal,params:{operation_id:reviewed.operation_id}});
+          if (!signal.aborted) setReview(validateRetentionStatus(data,selected.id,reviewed.operation_id));
+        });
+      },5000);
+    };
+    document.addEventListener("visibilitychange",schedule);
+    schedule();
+    return () => {clearTimeout(timer);document.removeEventListener("visibilitychange",schedule);};
+  },[selected,review,busy]);
 
   return <Accordion disableGutters defaultExpanded={false} sx={{border:1,borderColor:"divider",borderRadius:2}}>
     <AccordionSummary expandIcon={<ExpandMoreIcon/>}><Typography fontWeight={850}>Lokal releaseoprydning · recovery</Typography></AccordionSummary>
