@@ -1364,7 +1364,9 @@ def transaction_main(argv: list[str] | None = None) -> int:
     recover.add_argument("--expected-release-approval-reference", required=True)
     sub.add_parser("promote-rollback-host")
     sub.add_parser("release-inventory")
-    sub.add_parser("retention-preflight")
+    retention_preflight = sub.add_parser("retention-preflight")
+    retention_preflight.add_argument("--legacy-bundle", action="append", default=[],
+                                     metavar="RELEASE_ID=PATH")
     boot = sub.add_parser("baseline-boot-evidence")
     boot.add_argument("--expected-release-id", required=True)
     boot.add_argument("--expected-bundle-sha256", required=True)
@@ -1407,8 +1409,14 @@ def transaction_main(argv: list[str] | None = None) -> int:
         from .updater_config import UpdaterConfig
         from .updater_transport import UpdaterTransport
         config = UpdaterConfig.from_environment()
+        legacy_bundles = {}
+        for entry in args.legacy_bundle:
+            release_id, separator, path = entry.partition("=")
+            if not separator or not release_id or not path or release_id in legacy_bundles:
+                parser.error("--legacy-bundle requires unique RELEASE_ID=PATH")
+            legacy_bundles[release_id] = Path(path)
         result = run_retention_preflight(UpdaterTransport(config), client_id=config.client_id,
-                                         credential_id=config.credential_id)
+                                         credential_id=config.credential_id, legacy_bundles=legacy_bundles)
     elif args.operation == "promote-rollback-host":
         _require_root(Layout())
         from .transaction import promote_durable_rollback_host

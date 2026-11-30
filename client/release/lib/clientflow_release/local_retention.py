@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import tempfile
 import uuid
 
 from . import install_coordinator, transaction as txn
@@ -332,7 +333,87 @@ def _idle_preflight(layout):
             yield owner, state
 
 
-def run_retention_preflight(transport, *, client_id, credential_id, layout=txn.Layout()):
+def reconstruct_runtime_reference(bundle, archive_row, *, include_file_inventory=False):
+    """Prepare a separate runtime from exact independently approved bytes.
+
+    The caller must obtain archive_row from authenticated central authority
+    or a pinned, independently verified CI reference. Never run installed
+    runtime binaries to prove their own integrity. No host release mutation.
+    """
+    require(isinstance(archive_row, dict) and isinstance(archive_row.get("snapshot"), dict)
+            and archive_row.get("downloaded_bytes_verified") is True
+            and all(isinstance(archive_row.get(key), str) and txn._SHA256_RE.fullmatch(archive_row[key])
+                    for key in ("manifest_sha256", "source_tree_sha256")),
+            "Missing independent reconstruction reference")
+    snap = archive_row["snapshot"]
+    rid = snap.get("target_release_id")
+    require(isinstance(rid, str), "Invalid reconstruction release identity")
+    txn._validate_release_id(rid)
+    manifest, payload, size, bundle_sha256, handle = txn.open_verified_bundle(
+        Path(bundle), require_deployable=True, required_install_mode=txn.INSTALL_MODE_UPDATE)
+    with handle:
+        require(size == snap.get("bundle_size") and bundle_sha256 == snap.get("bundle_sha256")
+                and manifest.get("release_id") == rid
+                and manifest.get("version") == snap.get("target_version")
+                and manifest.get("release_sequence") == snap.get("target_release_sequence")
+                and txn._manifest_digest(manifest) == archive_row["manifest_sha256"]
+                and txn._manifest_provenance(manifest, bundle_size=size, bundle_sha256=bundle_sha256) ==
+                    {key: snap.get(key) for key in ("bundle_size", "bundle_sha256",
+                        "release_approval_reference", "release_candidate_sha256", "source_commit")},
+                "Reconstruction bundle differs from approved archive")
+        with tempfile.TemporaryDirectory(prefix="cfr-") as work:
+            root = txn.extract_verified_payload(payload, Path(work) / "payload",
+                                                expected_root=manifest["payload"]["root"])
+            payload.assert_unchanged()
+            _tree(root, owner=os.geteuid(), device=root.lstat().st_dev)
+            require(_bounded_source_tree(root) == archive_row["source_tree_sha256"],
+                    "Reconstruction source differs from approved archive")
+            txn._validate_release_tree(root, manifest)
+            txn.prepare_runtime(root, manifest)
+            txn._validate_prepared_release_tree(root, manifest)
+            require(_bounded_source_tree(root) == archive_row["source_tree_sha256"],
+                    "Runtime preparation modified source payload")
+            txn._make_immutable(root)
+            digest = txn._prepared_runtime_digest(root)
+            result = {"release_id": rid, "bundle_sha256": bundle_sha256,
+                      "manifest_sha256": archive_row["manifest_sha256"],
+                      "source_tree_sha256": archive_row["source_tree_sha256"],
+                      "reconstructed_runtime_sha256": digest}
+            if include_file_inventory:
+                # For isolated CI diagnostics only; never transmit this list
+                # from the ordinary updater or relax an exact hash comparison.
+                runtime = root / "runtime"
+                files = {}
+                for path in sorted(runtime.rglob("*")):
+                    info = path.lstat()
+                    relative = path.relative_to(runtime).as_posix()
+                    files[relative] = {"mode": stat.S_IMODE(info.st_mode),
+                        "type": "directory" if stat.S_ISDIR(info.st_mode) else "file"}
+                    if stat.S_ISREG(info.st_mode):
+                        file_size, file_hash = txn.sha256_file(path)
+                        files[relative].update(size=file_size, sha256=file_hash)
+                result["files"] = files
+            return result
+
+
+def compare_reconstructed_runtimes(first, second):
+    require(all(first.get(key) == second.get(key) for key in (
+        "release_id", "bundle_sha256", "manifest_sha256", "source_tree_sha256")),
+        "Reconstruction input identity differs")
+    left, right = first["files"], second["files"]
+    changed = sorted(name for name in set(left) | set(right) if left.get(name) != right.get(name))
+    equal = first["reconstructed_runtime_sha256"] == second["reconstructed_runtime_sha256"]
+    require(equal == (not changed), "Runtime digest and file inventory disagree")
+    return {"release_id": first["release_id"], "bundle_sha256": first["bundle_sha256"],
+            "first_runtime_sha256": first["reconstructed_runtime_sha256"],
+            "second_runtime_sha256": second["reconstructed_runtime_sha256"],
+            "byte_identical_in_two_preparations": equal,
+            "different_entry_count": len(changed), "different_entries": changed[:100],
+            "deletion_authorized": False}
+
+
+def run_retention_preflight(transport, *, client_id, credential_id, layout=txn.Layout(),
+                            legacy_bundles=None):
     """On-demand end-to-end observation, not an execution protocol.
 
     Never hold local locks across HTTPS. Recheck the complete inventory and
@@ -373,6 +454,29 @@ def run_retention_preflight(transport, *, client_id, credential_id, layout=txn.L
             and isinstance(review.get("protected_release_ids"), list)
             and set(review["protected_release_ids"]) == protected and rid not in protected,
             "Retention candidate or protected releases differ")
+    reconstructed = {}
+    if legacy_bundles:
+        require(isinstance(legacy_bundles, dict) and set(legacy_bundles) <= protected | {rid},
+                "Reconstruction bundle is outside the reviewed release set")
+        rows = archive.get("verified")
+        require(isinstance(rows, list) and len(rows) == 3, "Exact archive reference required")
+        observed = {row["target_release_id"]: row for row in inventory["records"]}
+        references = {}
+        for row in rows:
+            require(isinstance(row, dict) and isinstance(row.get("snapshot"), dict),
+                    "Malformed reconstruction reference")
+            release_id = row["snapshot"].get("target_release_id")
+            require(isinstance(release_id, str) and release_id in protected | {rid}
+                    and release_id not in references
+                    and row["snapshot"] == {key: value for key, value in observed[release_id].items()
+                                            if key != "manifest_sha256"}
+                    and row.get("manifest_sha256") == observed[release_id]["manifest_sha256"],
+                    "Reconstruction reference differs from observed inventory")
+            references[release_id] = row
+        # The approved executable is only run from newly extracted verified
+        # bytes, outside both local locks, and never installed on the host.
+        for release_id, bundle in sorted(legacy_bundles.items()):
+            reconstructed[release_id] = reconstruct_runtime_reference(bundle, references[release_id])
     with _idle_preflight(layout) as (owner, state):
         require(_digest(state) == journal_sha256 and _inventory(state, layout, owner=owner) == inventory,
                 "Local release state changed during retention preflight")
@@ -386,6 +490,7 @@ def run_retention_preflight(transport, *, client_id, credential_id, layout=txn.L
         proof = _verify_locked(plan, archive.get("verified"), layout=layout, owner=owner,
                                state=state, require_runtime=False)
         missing = []
+        comparisons = []
         for row in proof["verified"]:
             release_id = row["release_id"]
             record = state["installed"][release_id]
@@ -394,6 +499,11 @@ def run_retention_preflight(transport, *, client_id, credential_id, layout=txn.L
             else:
                 row["prepared_runtime_sha256"] = txn._verify_prepared_runtime_seal(
                     layout.releases / release_id, record)
+            if release_id in reconstructed:
+                reference = reconstructed[release_id]
+                actual = txn._prepared_runtime_digest(layout.releases / release_id)
+                comparisons.append({**reference, "observed_runtime_sha256": actual,
+                    "byte_identical_to_reconstruction": actual == reference["reconstructed_runtime_sha256"]})
         proof["generated_runtime_bytes_verified"] = not missing
         proof["runtime_matches_original_preparation_seal"] = not missing
         return {"mode": "read_only_local_retention_preflight_result",
@@ -403,6 +513,8 @@ def run_retention_preflight(transport, *, client_id, credential_id, layout=txn.L
                 "source_payload_matches_archive": True,
                 "runtime_matches_original_preparation_seal": not missing,
                 "missing_preparation_seal_release_ids": sorted(missing),
+                "reconstruction_comparisons": comparisons,
+                "original_seal_backfilled": False,
                 "live_archive_availability_verified": False,
                 "reservation_created": False, "deletion_authorized": False}
 

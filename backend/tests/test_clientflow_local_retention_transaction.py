@@ -7,7 +7,7 @@ from test_clientflow_local_release_inventory_140 import setup, write, ACTIVE, PR
 from clientflow_release import transaction as txn, install_coordinator
 from clientflow_release.local_retention import (
     retire_local_release, verify_local_source_evidence, verify_local_retention_evidence,
-    run_retention_preflight,
+    run_retention_preflight, reconstruct_runtime_reference, compare_reconstructed_runtimes,
 )
 
 
@@ -311,3 +311,75 @@ def test_end_to_end_preflight_never_claims_or_retires(tmp_path, monkeypatch, cha
     assert set(p.name for p in layout.releases.iterdir()) == {ACTIVE, PREVIOUS, OLDER}
     if change != "coordinator":
         assert install_coordinator.snapshot(root=root) is None
+
+@pytest.mark.parametrize("change", [None, "bundle", "manifest", "source", "preparation"])
+def test_runtime_reconstruction_uses_only_exact_approved_input(tmp_path, monkeypatch, change):
+    from io import BytesIO
+    layout, state, _plan = fixture(tmp_path, monkeypatch)
+    record = state["installed"][OLDER]
+    manifest = txn.load_secure_json(layout.releases / OLDER / "release-manifest.json",
+                                    forbidden_mode_bits=0o022)
+    manifest["payload"] = {"root": "fixture-payload"}
+    snapshot = {"target_release_id": OLDER, "target_version": record["version"],
+                "target_release_sequence": record["release_sequence"],
+                **{key: record[key] for key in ("bundle_size", "bundle_sha256",
+                    "release_approval_reference", "release_candidate_sha256", "source_commit")}}
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "file").write_bytes(b"approved source")
+    row = {"snapshot": snapshot, "downloaded_bytes_verified": True,
+           "manifest_sha256": txn._manifest_digest(manifest),
+           "source_tree_sha256": txn._source_tree_digest(source)}
+    class Payload:
+        def assert_unchanged(self):
+            pass
+    monkeypatch.setattr(txn, "open_verified_bundle", lambda *args, **kwargs: (
+        manifest, Payload(), record["bundle_size"],
+        "f"*64 if change == "bundle" else record["bundle_sha256"], BytesIO(b"bundle")))
+    def extract(_payload, destination, *, expected_root):
+        root = destination / expected_root
+        root.mkdir(parents=True)
+        (root / "file").write_bytes(b"wrong" if change == "source" else b"approved source")
+        return root
+    monkeypatch.setattr(txn, "extract_verified_payload", extract)
+    monkeypatch.setattr(txn, "_validate_release_tree", lambda *args: None)
+    prepared = []
+    def prepare(root, _manifest):
+        prepared.append(root)
+        runtime = root / "runtime"
+        runtime.mkdir()
+        (runtime / "python").write_bytes(b"fresh prepared bytes")
+        if change == "preparation":
+            (root / "file").write_bytes(b"unexpected change")
+    monkeypatch.setattr(txn, "prepare_runtime", prepare)
+    if change == "manifest":
+        row["manifest_sha256"] = "f"*64
+    before = layout.state_file.read_bytes()
+    if change:
+        with pytest.raises(txn.TransactionError):
+            reconstruct_runtime_reference(tmp_path / "bundle.tar", row)
+        assert bool(prepared) == (change == "preparation")
+    else:
+        first = reconstruct_runtime_reference(tmp_path / "bundle.tar", row, include_file_inventory=True)
+        second = reconstruct_runtime_reference(tmp_path / "bundle.tar", row, include_file_inventory=True)
+        assert prepared[0] != prepared[1]
+        comparison = compare_reconstructed_runtimes(first, second)
+        assert comparison["byte_identical_in_two_preparations"]
+        assert not comparison["deletion_authorized"]
+    assert layout.state_file.read_bytes() == before
+    assert set(p.name for p in layout.releases.iterdir()) == {ACTIVE, PREVIOUS, OLDER}
+    assert all(not path.exists() for path in prepared)
+
+
+def test_runtime_reconstruction_reports_exact_differences():
+    first = {"release_id": OLDER, "bundle_sha256": "a"*64, "manifest_sha256": "b"*64,
+             "source_tree_sha256": "c"*64, "reconstructed_runtime_sha256": "d"*64,
+             "files": {"lib/site/RECORD": {"sha256": "e"*64}, "bin/python": {"sha256": "a"*64}}}
+    second = deepcopy(first)
+    second["reconstructed_runtime_sha256"] = "f"*64
+    second["files"]["lib/site/RECORD"]["sha256"] = "f"*64
+    result = compare_reconstructed_runtimes(first, second)
+    assert not result["byte_identical_in_two_preparations"]
+    assert result["different_entries"] == ["lib/site/RECORD"]
+    assert result["different_entry_count"] == 1
+    assert not result["deletion_authorized"]

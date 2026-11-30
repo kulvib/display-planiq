@@ -15,6 +15,9 @@ name: ClientFlow managed archive byte audit
       - 'backend/service1/clientflow_retention_archive_reference.*'
       - 'backend/service1/clientflow_qualification_planning.py'
       - 'backend/clientflow_release_format/**'
+      - 'scripts/verify_clientflow_runtime_reconstruction.py'
+      - 'client/release/lib/clientflow_release/local_retention.py'
+      - 'client/release/lib/clientflow_release/runtime_prepare.py'
   workflow_dispatch:
 
 permissions:
@@ -39,3 +42,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/verify_clientflow_managed_archive.py --review-successor
+      - name: Download exact approved runtime reconstruction inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/verify_clientflow_runtime_reconstruction.py --directory "$RUNNER_TEMP/clientflow-runtime-proof" download
+      - name: Measure runtime reconstruction in separate directories without GitHub credentials
+        run: python3 scripts/verify_clientflow_runtime_reconstruction.py --directory "$RUNNER_TEMP/clientflow-runtime-proof" compare
