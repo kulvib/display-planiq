@@ -1713,7 +1713,8 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     from service1.clientflow_local_retention_review import LocalRetentionReviewRequest
     from service1.clientflow_retention_reservation import (
         reserve, reconcile, pending_reservation, require_no_pending,
-        RetentionReservationDenied, RESERVED, CLOSED,
+        RetentionReservationDenied, RESERVED, CLOSED, FENCED, ABANDONED,
+        fence_execution, abandon_unissued,
     )
     from service1.clientflow_deployments import create_authorized_deployment, ClientFlowDeploymentConflict
     from service1.system_control import queue_system_command
@@ -1813,6 +1814,21 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     session.add(scope_client)
     session.commit()
     assert pending_reservation(session, client_id=3) == operation_id
+    with pytest.raises(RetentionReservationDenied, match="fence missing"):
+        reconcile(session, **closure_args)
+    session.rollback()
+    fence_args = {key: closure_args[key] for key in
+                  ("client_id", "credential_id", "operation_id", "reservation_sha256")}
+    fence = fence_execution(session, **fence_args)
+    assert fence["deletion_authorized"] is False
+    session.commit()
+    abandon_args = {key: fence_args[key] for key in ("client_id", "operation_id", "reservation_sha256")}
+    with Session(session.get_bind()) as fresh:
+        assert fence_execution(fresh, **fence_args) == fence
+        assert reserve(fresh, **args)["state"] == "execution_fenced"
+        with pytest.raises(RetentionReservationDenied, match="recovery required"):
+            abandon_unissued(fresh, **abandon_args, actor_user_id=1)
+        fresh.rollback()
     receipt = reconcile(session, **closure_args)
     session.commit()
     with Session(session.get_bind()) as fresh:
@@ -1821,11 +1837,40 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
         assert reserve(fresh, **args)["state"] == "reconciled"
         assert len(fresh.exec(select(ClientFlowDeploymentEvent).where(
             ClientFlowDeploymentEvent.deployment_id == final.id,
-            ClientFlowDeploymentEvent.event_type.in_([RESERVED, CLOSED]))).all()) == 2
+            ClientFlowDeploymentEvent.event_type.in_([RESERVED, FENCED, CLOSED]))).all()) == 3
         fresh.commit()
     with pytest.raises(RetentionReservationDenied):
         reconcile(session, **{**closure_args, "local_receipt_sha256":"c"*64})
     session.rollback()
     assert session.get(ClientFlowDeployment, final.id).state == "succeeded"
+
+    # Separate operation, never fenced. Cancellation remains possible after
+    # emergency revocation, with immutable audit identity.
+    unused_id = str(uuid4())
+    unused = reserve(session, **{**args, "operation_id": unused_id})
+    session.commit()
+    unused_abandon = dict(client_id=3, operation_id=unused_id,
+                          reservation_sha256=unused["reservation_sha256"])
+    with pytest.raises(RetentionReservationDenied, match="superadministrator"):
+        abandon_unissued(session, **unused_abandon, actor_user_id=999999)
+    session.rollback()
+    revoked = session.get(ClientFlowUpdateCredential, credential)
+    revoked.revoked_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    session.add(revoked)
+    session.commit()
+    assert pending_reservation(session, client_id=3) == unused_id
+    cancelled = abandon_unissued(session, **unused_abandon, actor_user_id=1)
+    session.commit()
+    with Session(session.get_bind()) as fresh:
+        require_no_pending(fresh, client_id=3)
+        assert abandon_unissued(fresh, **unused_abandon, actor_user_id=1) == cancelled
+        assert fresh.get(ClientFlowUpdateCredential, credential).revoked_at is not None
+        assert len(fresh.exec(select(ClientFlowDeploymentEvent).where(
+            ClientFlowDeploymentEvent.deployment_id == final.id,
+            ClientFlowDeploymentEvent.event_type == ABANDONED)).all()) == 1
+        fresh.commit()
+    with pytest.raises(RetentionReservationDenied, match="credential changed"):
+        fence_execution(session, **unused_abandon, credential_id=credential)
+    session.rollback()
 
 
