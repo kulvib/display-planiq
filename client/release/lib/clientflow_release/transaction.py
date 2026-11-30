@@ -1887,6 +1887,7 @@ def recover_failed_update(
     expected_release_approval_reference: str,
     expected_previous_release_id: str,
     layout: Layout = Layout(),
+    managed_operation_id: str | None = None,
 ) -> dict[str, Any]:
     """Resume only an audited, failed in-place automatic rollback.
 
@@ -1913,7 +1914,16 @@ def recover_failed_update(
         )):
             raise TransactionError("Recovery afvist: durable activation-state matcher ikke forventet fejl")
         post_boot = intent.get("post_boot_deployment_id")
-        if post_boot is not None:
+        manual = intent.get("manual_rollback_permit_id")
+        if manual is not None or managed_operation_id is not None:
+            if (managed_operation_id is None or manual != managed_operation_id
+                    or post_boot is not None or state.get("active_release_id") != previous
+                    or state.get("previous_release_id") != failed or state.get("staged_release_id") is not None
+                    or state.get("used_rollback_permits",{}).get(manual) != failed):
+                raise TransactionError("Managed recovery mangler eksakt oprindelig rollbackbinding")
+            from .managed_rollback_execution import verify_recovery_source
+            verify_recovery_source(layout,state,managed_operation_id,failed,previous,approval)
+        elif post_boot is not None:
             root = (install_coordinator.DEFAULT_ROOT if layout.root == Path("/")
                     else layout.path("/var/lib/clientflow/install-coordinator"))
             if (state.get("active_release_id") != failed or state.get("previous_release_id") != previous
@@ -2030,6 +2040,12 @@ def recover_failed_update(
         committed["active_release_id"] = previous
         committed["previous_release_id"] = None
         committed["activation_intent"] = None
+        if managed_operation_id is not None:
+            receipt=committed.get("rollback_reports",{}).get(managed_operation_id)
+            if receipt is None:
+                _record_durable_rollback_outcome(committed,permit_id=managed_operation_id,target=failed,outcome="failed")
+            elif receipt.get("outcome")!="failed" or receipt.get("to_release_id")!=failed:
+                raise TransactionError("Managed recovery har modstridende rollbackkvittering")
         _append_history(
             committed, "automatic_rollback_completed", failed_release_id=failed,
             restored_release_id=previous, resumed_after_recovery_failure=True,
@@ -2234,7 +2250,15 @@ def rollback_release(
                 reason=reason,
                 release_approval_reference=approval,
             )
-            save_state(layout, state)
+            if managed_operation_id is not None:
+                # The consumed ID and activation intent are one durable commit.
+                # A crash cannot strand an expired consumed-but-unstarted permit.
+                _assert_no_temporary_media_override(layout)
+                _activation_intent(layout,state,release_id=target,
+                    release_approval_reference=approval,current_release_id=current,
+                    manual_rollback_permit_id=permit_id)
+            else:
+                save_state(layout, state)
         result = _activate_release(
             layout, state, target, approval, manual_rollback_permit_id=permit_id,
         )

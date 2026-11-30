@@ -509,3 +509,91 @@ def test_managed_cleanup_restart_keeps_consumed_permit(tmp_path,monkeypatch,inte
     assert not prep.has_pending(layout) and not executor.has_pending(layout) and not close.has_pending(layout,data)
     assert transaction.load_state(layout)["used_rollback_permits"][opid]==PREVIOUS
     assert calls.count("switch:"+PREVIOUS)==1
+
+
+
+def test_managed_consumption_and_intent_are_same_durable_checkpoint(tmp_path,monkeypatch):
+    from clientflow_release import install_coordinator,managed_rollback_preparation as prep
+    from clientflow_release import rollback_verifier
+    layout,calls,payload,sign=setup(tmp_path,monkeypatch)
+    token=sign()
+    opid=payload["permit_id"]
+    cid=transaction._manual_rollback_coordination_id(permit_id=opid,active=CURRENT,target=PREVIOUS,
+        approval=APPROVAL,reason=REASON)
+    operation={"request":{"operation_id":opid,"coordination_id":cid,
+        "source":{"target_release_id":CURRENT},"target":{"target_release_id":PREVIOUS,
+        "release_approval_reference":APPROVAL}}}
+    prep.journal_path(layout).write_text(json.dumps({"operation":operation}))
+    prep.journal_path(layout).chmod(0o600)
+    install_coordinator.claim(owner="update_clientflow",operation_id=cid,root=prep._root(layout))
+    original=transaction._activate_release
+    def interrupted(*args,**kwargs):
+        durable=transaction.load_state(layout)
+        assert durable["used_rollback_permits"][opid]==PREVIOUS
+        assert durable["activation_intent"]["manual_rollback_permit_id"]==opid
+        assert [x["event"] for x in durable["history"]]==["manual_rollback_requested","activation_intent_committed"]
+        raise InterruptedError("before runtime mutation")
+    with monkeypatch.context() as fault:
+        fault.setattr(transaction,"_activate_release",interrupted)
+        with pytest.raises(InterruptedError):
+            transaction.rollback_release(release_id=PREVIOUS,expected_release_approval_reference=APPROVAL,
+                reason=REASON,permit_file=token,layout=layout,managed_operation_id=opid)
+    assert transaction._activate_release is original and not calls
+    monkeypatch.setattr(rollback_verifier,"_time_verified",lambda _: (_ for _ in ()).throw(
+        AssertionError("durable intent must not require new time window")))
+    result=transaction.rollback_release(release_id=PREVIOUS,expected_release_approval_reference=APPROVAL,
+        reason=REASON,permit_file=token,layout=layout,managed_operation_id=opid)
+    assert result["rollback_permit_id"]==opid and calls.count("switch:"+PREVIOUS)==1
+    assert install_coordinator.snapshot(root=prep._root(layout))==prep._binding(operation)
+
+
+def test_managed_failed_restore_uses_existing_source_recovery_engine(tmp_path,monkeypatch):
+    from clientflow_release import install_coordinator,managed_rollback_preparation as prep
+    from clientflow_release import managed_rollback_execution as executor
+    layout,calls,payload,sign=setup(tmp_path,monkeypatch)
+    token=sign()
+    opid=payload["permit_id"]
+    cid=transaction._manual_rollback_coordination_id(permit_id=opid,active=CURRENT,target=PREVIOUS,
+        approval=APPROVAL,reason=REASON)
+    operation={"request":{"operation_id":opid,"coordination_id":cid,
+        "source":{"target_release_id":CURRENT},"target":{"target_release_id":PREVIOUS,
+        "release_approval_reference":APPROVAL}}}
+    prep.journal_path(layout).write_text(json.dumps({"operation":operation}))
+    prep.journal_path(layout).chmod(0o600)
+    root=prep._root(layout)
+    install_coordinator.claim(owner="update_clientflow",operation_id=cid,root=root)
+    state=transaction.load_state(layout)
+    manifest=json.loads((layout.releases/CURRENT/"release-manifest.json").read_text())
+    state["installed"][CURRENT]["manifest_sha256"]=transaction._manifest_digest(manifest)
+    transaction.save_state(layout,state)
+    def failed_health(*args,**kwargs):
+        calls.append("failed-health")
+        raise transaction.TransactionError("synthetic both health checks fail")
+    with monkeypatch.context() as fault:
+        fault.setattr(transaction,"_health_check",failed_health)
+        with pytest.raises(transaction.TransactionError,match="automatisk rollback fejlede"):
+            transaction.rollback_release(release_id=PREVIOUS,expected_release_approval_reference=APPROVAL,
+                reason=REASON,permit_file=token,layout=layout,managed_operation_id=opid)
+    state=transaction.load_state(layout)
+    assert executor._failed_recovery(state,opid)
+    receipt=state["rollback_reports"][opid]
+    assert receipt["outcome"]=="failed"
+    with pytest.raises(transaction.TransactionError,match="Managed recovery"):
+        transaction.recover_failed_update(expected_failed_release_id=PREVIOUS,expected_previous_release_id=CURRENT,
+            expected_release_approval_reference=APPROVAL,layout=layout)
+    # The synthetic fixture lacks full runtime payloads; the separate sealed
+    # pair tests exercise that boundary. The original source recovery is real.
+    checked=[]
+    def verify(layout_arg,state_arg,opid_arg,failed,previous,approval):
+        assert (layout_arg,opid_arg,failed,previous,approval)==(layout,opid,PREVIOUS,CURRENT,APPROVAL)
+        assert state_arg["rollback_reports"][opid]==receipt
+        checked.append(True)
+    monkeypatch.setattr(executor,"verify_recovery_source",verify)
+    result=transaction.recover_failed_update(expected_failed_release_id=PREVIOUS,expected_previous_release_id=CURRENT,
+        expected_release_approval_reference=APPROVAL,layout=layout,managed_operation_id=opid)
+    state=transaction.load_state(layout)
+    assert checked==[True] and result["restored_release_id"]==CURRENT
+    assert state["active_release_id"]==CURRENT and state["activation_intent"] is None
+    assert state["rollback_reports"][opid]==receipt and state["used_rollback_permits"][opid]==PREVIOUS
+    assert install_coordinator.snapshot(root=root)==prep._binding(operation)
+    assert calls.count("switch:"+PREVIOUS)==1

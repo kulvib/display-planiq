@@ -130,6 +130,59 @@ def _get_grant(transport,data,request):
     return _verify_grant(data,request,response)
 
 
+def _failed_recovery(state,opid):
+    intent=state.get("activation_intent")
+    if not isinstance(intent,dict) or intent.get("manual_rollback_permit_id")!=opid:
+        return False
+    history=state.get("history",[])
+    anchors=[i for i,event in enumerate(history) if event.get("event")=="activation_intent_committed"
+        and event.get("release_id")==intent["release_id"]
+        and event.get("previous_release_id")==intent["previous_release_id"]
+        and event.get("release_approval_reference")==intent["release_approval_reference"]]
+    if not anchors:
+        return False
+    return any(event.get("event")=="automatic_rollback_failed" and
+        event.get("release_id")==intent["release_id"] and
+        event.get("previous_release_id")==intent["previous_release_id"] for event in history[anchors[-1]+1:])
+
+
+def verify_recovery_source(layout,state,opid,failed,previous,approval):
+    """Called under TransactionLock by the existing root recovery engine."""
+    _trusted(prep.journal_path(layout),owner=os.geteuid(),private=True)
+    data=load_secure_json(prep.journal_path(layout),max_bytes=1024*1024)
+    execution=_load(layout,data)
+    doc=data["operation"]["request"]
+    require(doc["operation_id"]==opid and doc["source"]["target_release_id"]==previous
+            and doc["target"]["target_release_id"]==failed
+            and doc["target"]["release_approval_reference"]==approval
+            and data["cancellation"] is None and execution["result"] is None and execution["ack"] is None
+            and _failed_recovery(state,opid),"Exact failed managed rollback recovery required")
+    _claim(layout,data)
+    receipt=state.get("rollback_reports",{}).get(opid)
+    require(receipt is None or (receipt["outcome"]=="failed" and receipt["permit_id"]==opid
+            and receipt["to_release_id"]==failed and receipt["event_id"]==str(uuid.uuid5(
+                uuid.NAMESPACE_URL,"planiq-clientflow-rollback-failed:"+opid))),
+            "Managed rollback failed receipt differs")
+    intent=state["activation_intent"]
+    anchors=[i for i,event in enumerate(state["history"]) if event.get("event")=="activation_intent_committed"
+        and event.get("release_id")==failed and event.get("previous_release_id")==previous
+        and event.get("release_approval_reference")==approval]
+    require(not any(event.get("event")=="automatic_rollback_failed" and event.get("resumed_recovery") is True
+        and event.get("release_id")==intent["release_id"] and event.get("previous_release_id")==previous
+        for event in state["history"][anchors[-1]+1:]),
+        "Automatic managed rollback recovery exhausted; audited intervention required")
+    source=layout.releases/previous
+    owner=os.geteuid()
+    record=state["installed"][previous]
+    _tree(source,owner=owner,device=layout.releases.lstat().st_dev)
+    manifest=_manifest(source,record,previous,owner=owner)
+    txn._validate_prepared_release_tree(source,manifest)
+    observed={"release_id":previous,"manifest_sha256":record["manifest_sha256"],
+        "source_tree_sha256":_bounded_source_tree(source),
+        "prepared_runtime_sha256":txn._verify_prepared_runtime_seal(source,record)}
+    require(observed in execution["request"]["verified_pair"],"Managed rollback recovery source bytes differ")
+
+
 def _terminal(layout,data,execution,state):
     doc=data["operation"]["request"]
     opid=doc["operation_id"]
@@ -225,11 +278,20 @@ def run_once(transport,config,*,layout,data,status=None,checkpoint=lambda _:None
         require(result==execution["result"],"Recorded rollback local result changed")
         return {"status":"rollback_result_recorded","operation_id":execution["request"]["operation_id"],
                 "closure_authorized":False}
+    opid=execution["request"]["operation_id"]
+    with _exclusive_existing(layout):
+        restore=_failed_recovery(txn.load_state(layout),opid)
+    if restore:
+        doc=data["operation"]["request"]
+        txn.recover_failed_update(expected_failed_release_id=doc["target"]["target_release_id"],
+            expected_previous_release_id=doc["source"]["target_release_id"],
+            expected_release_approval_reference=doc["target"]["release_approval_reference"],
+            layout=layout,managed_operation_id=opid)
+        checkpoint("source_recovery_returned")
     with _exclusive_existing(layout) as owner:
         state=txn.load_state(layout)
         terminal=_terminal(layout,data,execution,state)
         intent=state.get("activation_intent")
-        opid=execution["request"]["operation_id"]
         consumed=opid in state.get("used_rollback_permits",{})
         if terminal is None and intent is None and not consumed:
             require(_pair(layout,data,owner)==execution["request"]["verified_pair"],"Rollback pair changed")
