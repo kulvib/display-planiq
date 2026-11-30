@@ -28,3 +28,11 @@ def pre_rotation_bytes():
 
 def pre_rotation_registry():
     return json.loads(pre_rotation_bytes())
+
+
+# Exact reviewed controller from af22ac72d88a85b42ab0addca0c0415151c276ad.
+# Test data only: never substitute this for the live controller or repin a build.
+def historical_1254_controller_bytes():
+    raw = (Path(__file__).parent / "fixtures/clientflow_1254_update_controller.py.txt").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == "6357dad5ed3ea8f36ee5676e9a340c82b51abfed4529fa1fc6119f4cabb302c1"
+    return raw

@@ -261,11 +261,14 @@ def test_1254_rejects_rehashed_reviewed_base_or_controller(tmp_path, name):
 
 
 def test_historical_exact_1254_build_base_remains_valid_but_current_source_does_not(tmp_path):
-    from scripts.tests.qualification_registry_fixture import pre_rotation_bytes
+    from scripts.tests.qualification_registry_fixture import pre_rotation_bytes, historical_1254_controller_bytes
     root = _copy_repository(tmp_path)
     name = 'backend/service1/clientflow_managed_release_registry.json'
     (root / name).write_bytes(pre_rotation_bytes())
     _rehash(root, name)
+    controller = 'client/release/lib/clientflow_release/update_controller.py'
+    (root / controller).write_bytes(historical_1254_controller_bytes())
+    _rehash(root, controller)
     historical = gate.inspect(root)
     assert historical['source_verified'] and historical['candidate_identity_advanced']
     assert historical['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
