@@ -1708,3 +1708,69 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     assert held.json()["deletion_authorized"] is False
     assert session.get(ClientFlowReleaseControl, 1).revision == policy.revision+1
 
+    # Internal ledger integration, with real committed DB state in SQLite
+    # and disposable PostgreSQL. There is deliberately no reservation API.
+    from service1.clientflow_local_retention_review import LocalRetentionReviewRequest
+    from service1.clientflow_retention_reservation import (
+        reserve, reconcile, pending_reservation, require_no_pending,
+        RetentionReservationDenied, RESERVED, CLOSED,
+    )
+    from service1.clientflow_deployments import create_authorized_deployment, ClientFlowDeploymentConflict
+    from service1.system_control import queue_system_command
+    from fastapi import HTTPException
+    operation_id = str(uuid4())
+    inventory = LocalRetentionReviewRequest.model_validate(report)
+    args = dict(client_id=3, credential_id=credential, operation_id=operation_id,
+                inventory=inventory, expected_inventory_sha256=result["inventory_sha256"])
+    reserved = reserve(session, **args)
+    assert reserved["state"] == "reserved" and reserved["deletion_authorized"] is False
+    session.commit()
+    with Session(session.get_bind()) as fresh:
+        assert pending_reservation(fresh, client_id=3) == operation_id
+        assert pending_reservation(fresh, client_id=4) is None
+        assert pending_reservation(fresh) == operation_id
+        assert reserve(fresh, **args) == reserved
+        fresh.commit()
+    with pytest.raises(RetentionReservationDenied):
+        reserve(session, **{**args, "operation_id":str(uuid4())})
+    session.rollback()
+    with pytest.raises(RetentionReservationDenied):
+        managed.require_quiescent_release_authority(session, now=stamp)
+    session.rollback()
+    with pytest.raises(HTTPException) as blocked:
+        queue_system_command(session, client_id=3, command_type="reboot", payload={},
+            requested_by_user_id=1, ttl_seconds=60, idempotency_prefix="retention-fixture")
+    assert blocked.value.status_code == 409
+    session.rollback()
+    with pytest.raises(ClientFlowDeploymentConflict, match="retention"):
+        create_authorized_deployment(session, client_id=3, requested_by_user_id=1,
+            **policy.target, allow_downgrade=False, reason=None)
+    session.rollback()
+    document = reserved["reservation"]
+    final_inventory = LocalRetentionReviewRequest.model_validate(document["expected_after"])
+    closure_args = dict(client_id=3, credential_id=credential, operation_id=operation_id,
+        reservation_sha256=reserved["reservation_sha256"],
+        inventory=final_inventory, local_receipt_sha256="b"*64)
+    with pytest.raises(RetentionReservationDenied):
+        reconcile(session, **{**closure_args, "inventory":inventory})
+    session.rollback()
+    with pytest.raises(RetentionReservationDenied):
+        reconcile(session, **{**closure_args, "reservation_sha256":"f"*64})
+    session.rollback()
+    assert pending_reservation(session, client_id=3) == operation_id
+    receipt = reconcile(session, **closure_args)
+    session.commit()
+    with Session(session.get_bind()) as fresh:
+        require_no_pending(fresh, client_id=3)
+        assert reconcile(fresh, **closure_args) == receipt
+        assert reserve(fresh, **args)["state"] == "reconciled"
+        assert len(fresh.exec(select(ClientFlowDeploymentEvent).where(
+            ClientFlowDeploymentEvent.deployment_id == final.id,
+            ClientFlowDeploymentEvent.event_type.in_([RESERVED, CLOSED]))).all()) == 2
+        fresh.commit()
+    with pytest.raises(RetentionReservationDenied):
+        reconcile(session, **{**closure_args, "local_receipt_sha256":"c"*64})
+    session.rollback()
+    assert session.get(ClientFlowDeployment, final.id).state == "succeeded"
+
+

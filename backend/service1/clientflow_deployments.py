@@ -186,7 +186,11 @@ def create_authorized_deployment(
     # Keep historical paths unchanged; a managed target must have its
     # own reviewed authority and exact durable source/target binding.
     from .clientflow_managed_rollout import authorize_creation
+    from .clientflow_retention_reservation import require_no_pending
+    from .system_control import lock_system_client
     try:
+        lock_system_client(session, client_id)
+        require_no_pending(session, client_id=client_id)
         managed_evidence = authorize_creation(session, snapshot={
             "target_release_id": target_release_id, "target_version": target_version,
             "target_release_sequence": target_release_sequence, "bundle_sha256": bundle_sha256,

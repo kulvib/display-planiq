@@ -224,6 +224,8 @@ def require_quiescent_release_authority(session, *, now):
     from .clientflow_deployments import utcnow
     from .client_domain_models import ClientCommand
     from .system_control import SYSTEM_DOMAIN, SYSTEM_ACTIVE_STATUSES
+    from .clientflow_retention_reservation import require_no_pending
+    require_no_pending(session)
     now = now.replace(tzinfo=None)
     acknowledgement = exists(select(ClientFlowDeploymentEvent.id).where(
         ClientFlowDeploymentEvent.deployment_id == ClientFlowDeployment.id,
@@ -558,6 +560,8 @@ def require_success_evidence(session, latest, policy):
 
 def require_client(session, client_id, policy, *, lock=True):
     from .clientflow_deployments import active_deployment, unacknowledged_recovery_failure
+    from .clientflow_retention_reservation import require_no_pending
+    require_no_pending(session, client_id=client_id)
     require_transition_security(policy)
     client = session.get(Client, client_id)
     require(client is not None, "Klient findes ikke")

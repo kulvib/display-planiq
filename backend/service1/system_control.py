@@ -114,6 +114,12 @@ def queue_system_command(
 ) -> ClientCommand:
     if command_type not in SYSTEM_COMMAND_TYPES:
         raise ValueError(f"Unsupported System command type: {command_type}")
+    from .clientflow_retention_reservation import require_no_pending, RetentionReservationDenied
+    lock_system_client(session, client_id)
+    try:
+        require_no_pending(session, client_id=client_id)
+    except RetentionReservationDenied as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     now = utcnow()
     row = ClientCommand(
         id=command_id or str(uuid.uuid4()),
