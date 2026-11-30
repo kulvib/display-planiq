@@ -308,7 +308,7 @@ def payload_source_tree_sha256(region: FileRegion, *, expected_root: str) -> str
                     if size != member.size:
                         raise ArchiveError("Truncated payload member")
                     executable = b"1" if member.mode & stat.S_IXUSR else b"0"
-                    entries[name] = b"F\\0" + executable + b"\\0" + str(size).encode("ascii") + b"\\0" + digest.digest()
+                    entries[name] = b"F\0" + executable + b"\0" + str(size).encode("ascii") + b"\0" + digest.digest()
                 if len(entries) > MAX_PAYLOAD_FILES:
                     raise ArchiveError("Payload tree exceeds entry limit")
     region.assert_unchanged()
@@ -316,9 +316,9 @@ def payload_source_tree_sha256(region: FileRegion, *, expected_root: str) -> str
     for name, value in sorted(entries.items()):
         encoded = name.encode("utf-8")
         if value == b"D":
-            tree.update(b"D\\0" + encoded + b"\\0")
+            tree.update(b"D\0" + encoded + b"\0")
         else:
-            tree.update(b"F\\0" + encoded + b"\\0" + value[2:])
+            tree.update(b"F\0" + encoded + b"\0" + value[2:])
     return tree.hexdigest()
 
 
