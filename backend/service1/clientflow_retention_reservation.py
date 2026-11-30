@@ -617,3 +617,40 @@ def reconcile(session, *, client_id, credential_id, operation_id,
                  credential_id=credential_id, event_id=closure_id(operation_id), payload=payload)
     session.flush()
     return deepcopy(payload)
+
+
+
+def operator_status(session, *, client_id, operation_id=None):
+    """Read the exact ledger state even after emergency credential revocation.
+
+    The caller must enforce human superadmin authorization. Never return a
+    client grant or infer local completion from central ledger closure.
+    """
+    from .system_control import lock_system_client
+    lock_system_client(session, client_id)
+    if operation_id is None:
+        operation_id = pending_reservation(session, client_id=client_id)
+        if operation_id is None:
+            return {"operation": None, "deletion_authorized": False}
+    operation_uuid(operation_id)
+    row = session.get(ClientFlowDeploymentEvent, operation_id)
+    require(row is not None, "Retention reservation missing")
+    body = _view(row)
+    doc = body["reservation"]
+    require(doc["client_id"] == client_id, "Retention reservation differs")
+    _require_client_scope(session, doc)
+    marker = _fence(session, row, body)
+    closed = _closure(session, row, body)
+    credential = session.get(ClientFlowUpdateCredential, row.credential_id)
+    require(credential is not None and credential.client_id == client_id,
+            "Retention credential missing")
+    state = ("abandoned" if closed.event_type == ABANDONED else "reconciled") if closed else (
+        "execution_fenced" if marker else "reserved")
+    return {"operation": {
+        "operation_id": operation_id, "client_id": client_id,
+        "reservation_sha256": body["reservation_sha256"],
+        "state": state, "credential_revoked": credential.revoked_at is not None,
+        "retire_release_ids": doc["retire_release_ids"],
+        "can_abandon": state == "reserved",
+        "closure": deepcopy(closed.payload) if closed else None,
+    }, "deletion_authorized": False}

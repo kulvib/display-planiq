@@ -2025,6 +2025,20 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     session.commit()
     unused_abandon = dict(client_id=3, operation_id=unused_id,
                           reservation_sha256=unused["reservation_sha256"])
+    http.app.include_router(route.managed_router, prefix="/api")
+    admin_status = "/api/clientflow/release-administration/retention/clients/3"
+    admin_abandon = admin_status + "/" + unused_id + "/abandon"
+    admin_body = {"reservation_sha256": unused["reservation_sha256"],
+                  "password": "correct-password", "confirmed": True}
+    reply = http.get(admin_status)
+    assert reply.status_code == 200 and reply.json()["operation"]["operation_id"] == unused_id
+    assert reply.json()["operation"]["can_abandon"] is True
+    assert http.get(admin_status + "?operation_id=" + operation_id).json()["operation"]["can_abandon"] is False
+    assert http.post(admin_status + "/" + operation_id + "/abandon",
+        json={**admin_body, "reservation_sha256": reserved["reservation_sha256"]}).status_code == 409
+    assert http.post(admin_abandon, json={**admin_body, "confirmed": False}).status_code == 409
+    assert http.post(admin_abandon, json={**admin_body, "reservation_sha256": "f"*64}).status_code == 409
+    assert http.post(admin_abandon, json={**admin_body, "password": "incorrect"}).status_code == 403
     with pytest.raises(RetentionReservationDenied, match="superadministrator"):
         abandon_unissued(session, **unused_abandon, actor_user_id=999999)
     session.rollback()
@@ -2033,8 +2047,16 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     session.add(revoked)
     session.commit()
     assert pending_reservation(session, client_id=3) == unused_id
-    cancelled = abandon_unissued(session, **unused_abandon, actor_user_id=1)
-    session.commit()
+    reply = http.get(admin_status)
+    assert reply.status_code == 200 and reply.json()["operation"]["credential_revoked"] is True
+    reply = http.post(admin_abandon, json=admin_body)
+    assert reply.status_code == 200, reply.text
+    cancelled = reply.json()["closure"]
+    assert reply.json()["deletion_authorized"] is False
+    assert http.post(admin_abandon, json=admin_body).json() == reply.json()
+    assert http.get(admin_status).json()["operation"] is None
+    assert http.get(admin_status + "?operation_id=" + unused_id).json()["operation"]["state"] == "abandoned"
+    session.rollback()
     with Session(session.get_bind()) as fresh:
         require_no_pending(fresh, client_id=3)
         assert abandon_unissued(fresh, **unused_abandon, actor_user_id=1) == cancelled

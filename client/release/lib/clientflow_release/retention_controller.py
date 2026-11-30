@@ -67,7 +67,13 @@ def _load(layout, config):
             "Retention operation journal identity differs; operator recovery required")
     validate_plan(data["context"]["plan"])
     previous = True
+    abandoned = isinstance(data["closure"], dict) and "actor_user_id" in data["closure"]
+    if abandoned:
+        require(isinstance(data["reservation"], dict) and data["grant"] is None
+                and data["receipt"] is None, "Incomplete abandonment journal")
     for name in ("reservation", "report", "grant", "receipt", "closure"):
+        if name == "closure" and abandoned:
+            continue
         value = data[name]
         require(value is None or (previous and isinstance(value, dict)),
                 "Incomplete retention operation journal")
@@ -165,7 +171,36 @@ def _claim(layout, data):
         install_coordinator._save(root, _binding(plan))
 
 
-def _finish(layout, data):
+def _abandonment(data, closure):
+    doc = data["reservation"]["reservation"]
+    require(isinstance(closure, dict) and set(closure) == {
+        "operation_id", "reservation_sha256", "before_sha256", "actor_user_id"}
+        and closure["operation_id"] == doc["operation_id"]
+        and closure["reservation_sha256"] == data["reservation"]["reservation_sha256"]
+        and closure["before_sha256"] == doc["before_sha256"]
+        and type(closure["actor_user_id"]) is int and closure["actor_user_id"] > 0
+        and data["grant"] is None and data["receipt"] is None,
+        "Retention abandonment differs")
+    return closure
+
+
+def _accept_abandonment(layout, data, status, checkpoint):
+    require(status.get("state") == "abandoned" and status.get("fence") is None,
+            "Unfenced abandonment required")
+    closure = _abandonment(data, status.get("closure"))
+    plan = data["context"]["plan"]
+    with _exclusive_existing(layout) as owner:
+        state = _state(layout, plan, owner=owner)
+        require(_digest(state) == data["context"]["journal_sha256"]
+                and _inventory(state, layout, owner=owner) == data["context"]["inventory"],
+                "Local state differs from abandoned reservation")
+        data["closure"] = closure
+        _save(layout, data)
+    checkpoint("abandonment_durable")
+    return _finish(layout, data, abandoned=True)
+
+
+def _finish(layout, data, *, abandoned=False):
     plan = data["context"]["plan"]
     root = _coord_root(layout)
     # Terminal acknowledgement is durable BEFORE claim release. A crash
@@ -176,7 +211,7 @@ def _finish(layout, data):
             install_coordinator._save(root, None)
     journal_path(layout).unlink()
     fsync_directory(layout.state_root)
-    return {"status": "retention_completed", "operation_id": plan["operation_id"],
+    return {"status": "retention_abandoned" if abandoned else "retention_completed", "operation_id": plan["operation_id"],
             "release_id": plan["release_id"], "central_reconciled": True}
 
 
@@ -212,6 +247,9 @@ def _proof(layout, data):
 def _resume(transport, config, layout, data, checkpoint):
     plan = data["context"]["plan"]
     if data["closure"] is not None:
+        if "actor_user_id" in data["closure"]:
+            _abandonment(data, data["closure"])
+            return _finish(layout, data, abandoned=True)
         _closure(data, data["closure"])
         return _finish(layout, data)
     _claim(layout, data)
@@ -221,7 +259,8 @@ def _resume(transport, config, layout, data, checkpoint):
         response = transport.reserve_local_retention(token, operation_id=plan["operation_id"],
             inventory=data["context"]["inventory"], expected_inventory_sha256=_digest(data["context"]["inventory"]))
         checkpoint("reservation_response")
-        require(response.get("state") == "reserved", "Unexpected central operation state before local report")
+        require(response.get("state") in {"reserved", "abandoned"},
+                "Unexpected central operation state before local report")
         data["reservation"] = _reservation(data, response)
         _save(layout, data)
         checkpoint("reservation_durable")
@@ -230,6 +269,8 @@ def _resume(transport, config, layout, data, checkpoint):
     token = transport.issue_access_token()
     status = transport.local_retention_status(token, **args)
     _reservation(data, status)
+    if status["state"] == "abandoned":
+        return _accept_abandonment(layout, data, status, checkpoint)
     require(status["state"] in {"reserved", "execution_fenced", "reconciled"},
             "Retention operation abandoned; operator recovery required")
     phase = _retirement_state(layout, plan)

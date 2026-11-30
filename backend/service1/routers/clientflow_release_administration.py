@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import and_
 from sqlmodel import Session, select
 
@@ -823,3 +823,58 @@ def read_managed_release_administration(
     if catalog.get("managed_closed_standard") is not True:
         raise HTTPException(status_code=503, detail="Managed standardkatalog kræves")
     return _managed_standard_status(session, catalog)
+
+
+
+class RetentionAbandonRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    reservation_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    password: str = Field(min_length=1, max_length=1024)
+    confirmed: bool
+
+
+@managed_router.get("/retention/clients/{client_id}")
+def read_pending_retention(client_id: int, request: Request, response: Response,
+                           operation_id: str | None = None,
+                           session: Session = Depends(get_session),
+                           user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_retention_reservation import operator_status
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        result = operator_status(session, client_id=client_id, operation_id=operation_id)
+        session.rollback()
+        return result
+    except (ValueError, RuntimeError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Retentionstatus kunne ikke verificeres") from exc
+
+
+@managed_router.post("/retention/clients/{client_id}/{operation_id}/abandon")
+def abandon_pending_retention(client_id: int, operation_id: str, payload: RetentionAbandonRequest,
+                              request: Request, response: Response,
+                              session: Session = Depends(get_session),
+                              user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_retention_reservation import operator_status, abandon_unissued
+    _no_store(response)
+    _reauth(request, session, user, payload.password)
+    if payload.confirmed is not True:
+        raise HTTPException(status_code=409, detail="Annullering skal bekræftes")
+    try:
+        prior = operator_status(session, client_id=client_id, operation_id=operation_id)["operation"]
+        closure = abandon_unissued(session, client_id=client_id, operation_id=operation_id,
+                                   reservation_sha256=payload.reservation_sha256, actor_user_id=int(user.id))
+        if prior["state"] != "abandoned":
+            client = session.get(Client, client_id)
+            add_audit_log(session, action="clientflow_retention_abandoned", request=request,
+                          actor=user, target_organization_id=client.organization_id,
+                          entity_type="client", entity_id=client_id, entity_label=client.name,
+                          severity="critical", is_critical=True,
+                          details={"operation_id": operation_id,
+                                   "reservation_sha256": payload.reservation_sha256})
+            queue_release_admin_wakeup(session)
+        session.commit()
+        return {"state": "abandoned", "closure": closure, "deletion_authorized": False}
+    except (ValueError, RuntimeError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Retention kan ikke annulleres sikkert") from exc

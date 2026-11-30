@@ -18,6 +18,7 @@ class Central:
         self.reservation = None
         self.grant = None
         self.closed = None
+        self.abandoned = None
         self.revoked = False
         self.reserves = self.executes = self.reconciles = 0
 
@@ -40,14 +41,14 @@ class Central:
                  "state": "reserved", "deletion_authorized": False}
         assert self.reservation is None or self.reservation == value
         self.reservation = value
-        return deepcopy(value)
+        return {**deepcopy(value), "state": "abandoned"} if self.abandoned else deepcopy(value)
 
     def local_retention_status(self, token, **args):
         assert args["reservation_sha256"] == self.reservation["reservation_sha256"]
-        return {**deepcopy(self.reservation), "state": "reconciled" if self.closed else
+        return {**deepcopy(self.reservation), "state": "abandoned" if self.abandoned else "reconciled" if self.closed else
                 "execution_fenced" if self.grant else "reserved",
                 "fence": deepcopy(self.grant["fence"]) if self.grant else None,
-                "closure": deepcopy(self.closed)}
+                "closure": deepcopy(self.abandoned or self.closed)}
 
     def authorize_local_retention(self, token, *, operation_id, reservation_sha256, local_report):
         self.executes += 1
@@ -158,3 +159,55 @@ def test_disabled_and_changed_final_proof_never_remove_candidate(tmp_path, monke
         rc.run_once(central, config, layout=layout, start=True)
     assert (layout.releases / OLDER).is_dir() and central.closed is None
     assert rc.has_pending(layout)
+
+
+
+@pytest.mark.parametrize("boundary", ["reservation_response", "reservation_durable", "report_durable"])
+@pytest.mark.parametrize("interrupt_finish", [False, True])
+def test_unissued_abandonment_preserves_entire_release_inventory(tmp_path, monkeypatch, boundary, interrupt_finish):
+    layout, before, config, central = setup(tmp_path, monkeypatch)
+
+    def interrupted(stage):
+        if stage == boundary:
+            raise InterruptedError(stage)
+
+    with pytest.raises(InterruptedError):
+        rc.run_once(central, config, layout=layout, start=True, checkpoint=interrupted)
+    doc = central.reservation["reservation"]
+    central.abandoned = {"operation_id": doc["operation_id"],
+        "reservation_sha256": central.reservation["reservation_sha256"],
+        "before_sha256": doc["before_sha256"], "actor_user_id": 1}
+    if interrupt_finish:
+        def finish_interrupted(stage):
+            if stage == "abandonment_durable":
+                raise InterruptedError(stage)
+        with pytest.raises(InterruptedError):
+            rc.run_once(central, config, layout=layout, checkpoint=finish_interrupted)
+        assert rc.has_pending(layout)
+    result = rc.run_once(central, config, layout=layout)
+    assert result["status"] == "retention_abandoned"
+    assert central.executes == central.reconciles == 0
+    assert txn.load_state(layout) == before
+    assert set(p.name for p in layout.releases.iterdir()) == {ACTIVE, PREVIOUS, OLDER}
+    assert not rc.has_pending(layout)
+    assert install_coordinator.snapshot(root=rc._coord_root(layout)) is None
+
+
+def test_abandonment_cannot_override_a_durable_grant(tmp_path, monkeypatch):
+    layout, before, config, central = setup(tmp_path, monkeypatch)
+
+    def interrupted(stage):
+        if stage == "grant_durable":
+            raise InterruptedError(stage)
+
+    with pytest.raises(InterruptedError):
+        rc.run_once(central, config, layout=layout, start=True, checkpoint=interrupted)
+    doc = central.reservation["reservation"]
+    central.abandoned = {"operation_id": doc["operation_id"],
+        "reservation_sha256": central.reservation["reservation_sha256"],
+        "before_sha256": doc["before_sha256"], "actor_user_id": 1}
+    with pytest.raises(txn.TransactionError):
+        rc.run_once(central, config, layout=layout)
+    assert txn.load_state(layout) == before
+    assert rc.has_pending(layout)
+    assert install_coordinator.snapshot(root=rc._coord_root(layout)) is not None
