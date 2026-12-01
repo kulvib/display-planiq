@@ -67,7 +67,7 @@ def collect():
         state = txn.load_state(layout)
         require(txn._definition_client_id(layout, None) == 3
                 and txn._read_active_release_id(layout) == SOURCE
-                and state["active_release_id"] == SOURCE and state["previous_release_id"] == PREVIOUS
+                and state["active_release_id"] == SOURCE and state["previous_release_id"] is None
                 and type(state["highest_release_sequence"]) is int and state["highest_release_sequence"] == 1255
                 and state["staged_release_id"] is None and state["activation_intent"] is None
                 and not state.get("rollback_reports", {}) and not state.get("retention_intent"),
@@ -101,7 +101,8 @@ def collect():
                 and install_coordinator._load(coord) is None, "Local approved retry differs")
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         require(str(uuid.UUID(boot)) == boot, "Invalid boot identity")
-        inventory = {"active_release_id": SOURCE, "previous_release_id": PREVIOUS,
+        require(PREVIOUS in state["installed"], "Historical predecessor record missing")
+        inventory = {"active_release_id": SOURCE, "previous_release_id": None,
                      "highest_release_sequence": 1255, "records": records}
         digest = hashlib.sha256(json.dumps(inventory, sort_keys=True, separators=(",", ":"),
             ensure_ascii=True, allow_nan=False).encode()).hexdigest()

@@ -16,7 +16,7 @@ from sqlmodel import select
 
 from . import clientflow_managed_rollout as managed
 from .clientflow_deployments import append_event
-from .clientflow_local_retention_review import LocalRetentionReviewRequest
+from .clientflow_local_retention_review import LocalReleaseObservation, ID
 from .clientflow_managed_release_registry import release_record, transition_record
 from .clientflow_qualification_evidence import require_acceptance_recovery
 from .clientflow_release_admin_models import ClientFlowPhysicalAcceptance, ClientFlowReleaseControl
@@ -36,13 +36,23 @@ SOURCE_SHA = "47506835d899e7e6f826c80281862adff20056174721e182c81126042fb18637"
 TARGET_SHA = "2b00fdeae09e28fd216f114a6dba53ec02607c63c8af9040e06124b7b2baa57a"
 
 
+class LegacyInventory(BaseModel):
+    # The immutable 1254 automatic rollback transaction deliberately clears
+    # its prior previous pointer. Never invent or rewrite that pointer.
+    model_config = ConfigDict(extra="forbid", strict=True)
+    active_release_id: str = Field(pattern=ID, max_length=160)
+    previous_release_id: None
+    highest_release_sequence: int = Field(gt=0, le=2147483647)
+    records: list[LocalReleaseObservation] = Field(min_length=2, max_length=128)
+
+
 class LegacyInventoryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     registry_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     boot_id: str = Field(min_length=36, max_length=36)
     observed_at: str = Field(min_length=20, max_length=64)
     inventory_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-    inventory: LocalRetentionReviewRequest
+    inventory: LegacyInventory
 
 
 def require_scope(registry):
@@ -122,8 +132,9 @@ def validate_report(registry, report, *, now):
     result = reconcile_rotation_surveys(registry, database, {CLIENT_ID: report}, now=_aware(now))
     managed.require(result["installed"] == {CLIENT_ID: SOURCE}
                     and result["installed_high_water"] == {CLIENT_ID: 1255}
-                    and report["inventory"]["previous_release_id"] == PREVIOUS,
-                    "Legacy survey lacks exact staged retry or predecessor")
+                    and report["inventory"]["previous_release_id"] is None
+                    and any(row["target_release_id"] == PREVIOUS for row in report["inventory"]["records"]),
+                    "Legacy survey lacks exact staged retry or historical predecessor")
     return result
 
 

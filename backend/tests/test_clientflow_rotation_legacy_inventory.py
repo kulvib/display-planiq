@@ -56,7 +56,7 @@ def test_bridge_denies_other_release_scope(change):
 
 
 def report_fixture(registry, now):
-    inventory = {"active_release_id": legacy.SOURCE, "previous_release_id": legacy.PREVIOUS,
+    inventory = {"active_release_id": legacy.SOURCE, "previous_release_id": None,
         "highest_release_sequence": 1255, "records": [
             {**row["snapshot"], "manifest_sha256": "a"*64} for row in registry["releases"]]}
     digest = hashlib.sha256(json.dumps(inventory, sort_keys=True, separators=(",", ":"),
@@ -85,7 +85,7 @@ def test_bridge_report_rejects_missing_exact_retry_or_stale_inventory(change):
     elif change == "missing_target":
         inv["records"].pop()
     elif change == "previous":
-        inv["previous_release_id"] = "clientflow-1.4.1-seq-1251"
+        inv["previous_release_id"] = legacy.PREVIOUS
     else:
         report["observed_at"] = (now-timedelta(minutes=11)).isoformat()
     report["inventory_sha256"] = hashlib.sha256(json.dumps(inv, sort_keys=True, separators=(",", ":"),
@@ -151,3 +151,18 @@ def test_bridge_collection_denies_replayed_or_changed_receipt(monkeypatch, chang
     with pytest.raises(ValueError):
         legacy.collect(session, registry, db, source_registry_fingerprint=fingerprint(registry),
                        now=now, survey_id=survey_id)
+
+def test_legacy_request_preserves_null_predecessor_after_automatic_rollback():
+    from pydantic import ValidationError
+    registry = registry_fixture()
+    report = report_fixture(registry, datetime.now(timezone.utc))
+    raw = {"registry_fingerprint": fingerprint(registry), "boot_id": str(uuid.uuid4()),
+           "observed_at": report["observed_at"], "inventory_sha256": report["inventory_sha256"],
+           "inventory": report["inventory"]}
+    request = legacy.LegacyInventoryRequest.model_validate(raw)
+    assert request.inventory.previous_release_id is None
+    assert request.inventory.highest_release_sequence == 1255
+    raw["inventory"]["previous_release_id"] = legacy.PREVIOUS
+    with pytest.raises(ValidationError):
+        legacy.LegacyInventoryRequest.model_validate(raw)
+
