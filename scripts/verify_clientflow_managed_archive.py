@@ -293,6 +293,25 @@ def review_ordinary_candidate(root=ROOT, *, get=api, fetch=download):
             "rotation_authorized": False}
 
 
+def review_historical_inventory(root=ROOT, *, get=api, fetch=download):
+    """Match the four old local manifests to actual approved archive bytes."""
+    from service1.clientflow_historical_inventory import load_historical_inventory
+    rows = load_historical_inventory(root / "backend/service1/clientflow_historical_inventory_review.json")
+    verified = []
+    with tempfile.TemporaryDirectory(prefix="clientflow-historical-audit-") as stage:
+        for rid, row in rows.items():
+            proof = verify_one(row, Path(stage), get=get, fetch=fetch)
+            require(proof["downloaded_bytes_verified"] is True
+                    and proof["snapshot"] == row["snapshot"]
+                    and proof["manifest_sha256"] == row["manifest_sha256"],
+                    "Historical local manifest differs from approved archive")
+            verified.append(proof)
+    return {"mode": "read_only_historical_inventory_archive",
+            "verified": verified, "registry_write_authorized": False,
+            "publication_authorized": False, "deployment_authorized": False,
+            "rotation_authorized": False, "deletion_authorized": False}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release-id", action="append",
@@ -301,11 +320,16 @@ def main():
                         help="Verify actual 1254 and all predecessor archives; derive closed proposal only")
     parser.add_argument("--review-ordinary-candidate", action="store_true",
                         help="Independently verify approved 1255 archive without registering or deploying it")
+    parser.add_argument("--review-historical-inventory", action="store_true",
+                        help="Verify legacy local manifests against approved GitHub archives")
     args = parser.parse_args()
     try:
         require(sum(bool(v) for v in (args.review_successor, args.review_ordinary_candidate,
-                                      args.release_id)) <= 1, "Choose one audit mode")
-        if args.review_ordinary_candidate:
+                                      args.review_historical_inventory, args.release_id)) <= 1,
+                "Choose one audit mode")
+        if args.review_historical_inventory:
+            result = review_historical_inventory()
+        elif args.review_ordinary_candidate:
             result = review_ordinary_candidate()
         elif args.review_successor:
             result = review_successor()

@@ -222,3 +222,23 @@ def test_ordinary_candidate_archive_denies_conflicting_registration(monkeypatch)
     with pytest.raises(audit.ArchiveDenied, match="Registered ordinary approval differs"):
         audit.review_ordinary_candidate()
 
+def test_historical_inventory_archive_requires_exact_manifest(monkeypatch):
+    from service1.clientflow_historical_inventory import load_historical_inventory
+    rows = load_historical_inventory()
+    seen = []
+    def verify(row, directory, **kwargs):
+        seen.append(row["snapshot"]["target_release_id"])
+        return {"downloaded_bytes_verified": True, "snapshot": row["snapshot"],
+                "manifest_sha256": row["manifest_sha256"]}
+    monkeypatch.setattr(audit, "verify_one", verify)
+    result = audit.review_historical_inventory()
+    assert seen == list(rows)
+    assert len(result["verified"]) == 4
+    assert not any(result[k] for k in ("registry_write_authorized", "publication_authorized",
+                         "deployment_authorized", "rotation_authorized", "deletion_authorized"))
+    def mismatch(row, directory, **kwargs):
+        return {**verify(row, directory, **kwargs), "manifest_sha256": "0"*64}
+    monkeypatch.setattr(audit, "verify_one", mismatch)
+    with pytest.raises(audit.ArchiveDenied, match="Historical local manifest differs"):
+        audit.review_historical_inventory()
+
