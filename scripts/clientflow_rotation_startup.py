@@ -157,7 +157,8 @@ def reviewed_generalized_transition(data):
         installed=installed, verified_render={rid: observed[rid] for rid in current["retained_release_ids"]},
         verified_archive=observed, verified_staged={proposed["active"]["target_release_id"]: observed[proposed["active"]["target_release_id"]]},
         required_artifacts=[stable], security_policy=security, database_blockers=[],
-        unclassified_archive_tags=archive["unclassified_tags"])
+        unclassified_archive_tags=archive["unclassified_tags"],
+        qualification_recovery=proof["machine_recovery"])
     require(not plan["blockers"], "Reviewed generalized rotation has blockers")
     if data["activation_enabled"]:
         require_activation_backup(data)
