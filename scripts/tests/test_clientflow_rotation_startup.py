@@ -289,3 +289,23 @@ def test_generalized_review_refuses_incomplete_evidence(change):
         data["production_preflight"]["client_inventory_verified"] = False
     with pytest.raises((ValueError,RuntimeError)):
         startup.reviewed_generalized_transition(data)
+
+
+def test_generalized_restore_only_rechecks_original_closed_authority_without_new_survey():
+    from scripts.clientflow_rotation_lock_review import validate_restore_dependencies
+    data,plan,_,installed=startup.reviewed_generalized_transition(_general_review_fixture())
+    db={"database_snapshot_complete":True,"blockers":[],
+        "stable_release_id":plan["stable_release_id"],"control_revision":plan["control_revision"],
+        "required_artifacts":[plan["stable_release_id"]]}
+    security=data["security_policy"]
+    result=validate_restore_dependencies(data["old_registry"],data["new_registry"],plan,db,security)
+    assert result=={"restore_only":True,"forward_authorized":False,"deletion_authorized":False}
+    for changed in ({**db,"blockers":["active_system_command"]},
+                    {**db,"control_revision":plan["control_revision"]+1},
+                    {**db,"required_artifacts":[plan["incoming"]]},
+                    {**db,"database_snapshot_complete":False}):
+        with pytest.raises(RuntimeError,match="Original closed"):
+            validate_restore_dependencies(data["old_registry"],data["new_registry"],plan,changed,security)
+    with pytest.raises(RuntimeError,match="no longer safe"):
+        validate_restore_dependencies(data["old_registry"],data["new_registry"],plan,db,
+                                      {**security,"revoked_release_ids":[plan["stable_release_id"]]})

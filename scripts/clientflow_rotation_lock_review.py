@@ -114,10 +114,36 @@ def validate_locked_dependencies(current, proposed, plan, database, verified_arc
     return report
 
 
+def validate_restore_dependencies(current, proposed, plan, database, security):
+    """Only restore the exact original store, never admit a new rotation.
+
+    Expired client surveys cannot grant forward publication. Restoring the
+    old active names from their independently verified aliases preserves all
+    bytes and the original closed control; no new compatibility is inferred.
+    """
+    validate_successor_registry(current, proposed)
+    if (plan.get("mode") != "review_only_generalized_rotation"
+            or plan["blockers"]
+            or fingerprint(current) != plan["current_registry_fingerprint"]
+            or fingerprint(proposed) != plan["proposed_registry_fingerprint"]
+            or set(current["retained_release_ids"]) != set(plan["before"])
+            or database["database_snapshot_complete"] is not True
+            or database["blockers"]
+            or database["stable_release_id"] != plan["stable_release_id"]
+            or database["control_revision"] != plan["control_revision"]
+            or not set(database["required_artifacts"]) <= set(plan["before"])):
+        raise RuntimeError("Original closed restore authority differs")
+    stable = release_record(current, plan["stable_release_id"])["snapshot"]
+    if (stable["target_release_sequence"] < security["minimum_safe_release_sequence"]
+            or stable["target_release_id"] in security["revoked_release_ids"]):
+        raise RuntimeError("Original stable release no longer safe")
+    return {"restore_only": True, "forward_authorized": False, "deletion_authorized": False}
+
+
 @contextmanager
 def locked_rotation_authority(engine, current, proposed, plan, *, verified_archive,
                               external_installations, verify_history=None, external_high_water=None,
-                              authenticated_survey_id=None, require_authenticated_survey=False):
+                              authenticated_survey_id=None, require_authenticated_survey=False, restore_only=False):
     """Read-only-in-effect authority context, nested inside filesystem locks.
 
     No DML or commit; hold NOWAIT table locks until rollback. The running
@@ -132,6 +158,10 @@ def locked_rotation_authority(engine, current, proposed, plan, *, verified_archi
             binding = fingerprint(registry)
             if binding not in (plan["current_registry_fingerprint"], plan["proposed_registry_fingerprint"]):
                 raise RuntimeError("Unknown runtime registry")
+            if type(restore_only) is not bool or (restore_only and (
+                    binding != plan["current_registry_fingerprint"]
+                    or authenticated_survey_id is not None or require_authenticated_survey)):
+                raise RuntimeError("Restore-only requires original closed registry")
             with Session(bind=conn, autoflush=False) as session:
                 database = collect_database(session, registry, now=datetime.now(timezone.utc))
                 if type(require_authenticated_survey) is not bool:
@@ -149,9 +179,13 @@ def locked_rotation_authority(engine, current, proposed, plan, *, verified_archi
                     if (survey["installed"] != external_installations
                             or survey["installed_high_water"] != external_high_water):
                         raise RuntimeError("Authenticated survey differs from reviewed rotation")
-                validate_locked_dependencies(current, proposed, plan, database,
-                    verified_archive, read_release_security_policy(), external_installations,
-                    external_high_water=external_high_water)
+                if restore_only:
+                    validate_restore_dependencies(current, proposed, plan, database,
+                                                  read_release_security_policy())
+                else:
+                    validate_locked_dependencies(current, proposed, plan, database,
+                        verified_archive, read_release_security_policy(), external_installations,
+                        external_high_water=external_high_water)
                 if verify_history is not None:
                     if not callable(verify_history):
                         raise RuntimeError("Invalid history verifier")

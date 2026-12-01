@@ -2607,6 +2607,8 @@ def test_authenticated_rotation_inventory_full_fleet_and_revocation(environment)
                             claim_token=claimed["claim_token"],result=result)
     session.commit()
     assert survey.batch_status(session,batch)["all_reported"]
+    from datetime import timedelta
+    assert survey._public_batch(batch,{3:row},now=survey.utcnow()+timedelta(minutes=11))["clients"]==[{"client_id":3,"state":"expired"}]
     db={"database_snapshot_complete":True,"blockers":[],
         "clients":{3:{"release_id":snapshot["target_release_id"],"evidence":"durable_installation"}}}
     args=dict(survey_id=batch,source_registry_fingerprint=pin,now=datetime.now(timezone.utc))

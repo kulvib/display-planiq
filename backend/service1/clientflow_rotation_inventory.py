@@ -116,6 +116,15 @@ def _public_batch(survey_id, rows, *, now):
         state = row.status
         if state in {"queued", "claimed"} and row.expires_at <= now:
             state = "expired"
+        elif state == "succeeded":
+            try:
+                observed = datetime.fromisoformat(row.result["survey"]["report"]["observed_at"])
+                if (observed.tzinfo is None or row.completed_at is None
+                        or not _aware(now)-timedelta(minutes=10) <= observed <= _aware(now)+timedelta(seconds=30)
+                        or not _aware(now)-timedelta(minutes=10) <= _aware(row.completed_at) <= _aware(now)+timedelta(seconds=30)):
+                    state = "expired"
+            except (TypeError, ValueError, KeyError, AttributeError):
+                state = "failed"
         states[cid] = state
     return {"survey_id": survey_id, "client_count": len(rows),
             "clients": [{"client_id": cid, "state": state} for cid, state in states.items()],

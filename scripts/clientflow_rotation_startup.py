@@ -521,16 +521,19 @@ def worker():
     incoming = sys.stdin.buffer
     outgoing = sys.stdout.buffer
     request = read_message(incoming)
-    require(request == {"plan_sha256": fingerprint(plan), "verified_archive": expected},
-            "Unexpected authority request")
-    extra = {}
-    if data["schema_version"] == 2:
+    standard_request = {"plan_sha256": fingerprint(plan), "verified_archive": expected}
+    restoring = (data["schema_version"] == 2 and
+                 request == {"plan_sha256": fingerprint(plan), "restore_only": True}
+                 and fingerprint(load_registry()) == plan["current_registry_fingerprint"])
+    require(restoring or request == standard_request, "Unexpected authority request")
+    extra = {"restore_only": True} if restoring else {}
+    if data["schema_version"] == 2 and not restoring:
         # Fresh authenticated reports are selected under the live database lock,
         # not committed to GitHub or accepted from the root process pipe.
         extra = {"external_high_water": _survey_map(data["expected_high_water"]),
                  "require_authenticated_survey": True}
     serve_authority(locked_rotation_authority(engine, data["old_registry"], data["new_registry"], plan,
-        verified_archive=request["verified_archive"], external_installations=installations,
+        verified_archive=expected if restoring else request["verified_archive"], external_installations=installations,
         verify_history=lambda session: verify_reviewed_recovery(session, data), **extra), incoming, outgoing)
 
 
@@ -590,6 +593,26 @@ def execute_startup(fd):
     require(startup_mode(MOUNT, fd, data, plan, binding, artifact_owner=owner) == "rotation",
             "No reviewed rotation at startup")
     require_activation_backup(data)
+    if data["schema_version"] == 2 and binding == plan["current_registry_fingerprint"]:
+        # Only a previously started exact transaction may use this route.
+        # It never fetches/stages a new archive, removes the last copy, or
+        # publishes the proposed registry. An incompatible terminal receipt
+        # is deliberately not overwritten by recover().
+        read_exact(fd, intent_document(plan, plan["rotation_snapshots"]))
+        request = {"plan_sha256": fingerprint(plan), "restore_only": True}
+        command = ["gosu", "display_app", sys.executable, "-u", str(Path(__file__)), "--authority-worker"]
+        with PersistentRotation(MOUNT, plan,
+                authority_scope=lambda: peer_scope(command, request),
+                artifact_owner=owner, inherited_mount_fd=fd) as rotation:
+            rotation._assert_authority(binding)
+            result = rotation.recover(begin=False)
+            require(result["pending_intent_cleared"] is True
+                    and result["registry_sha256"] == binding
+                    and set(rotation._observe("active")) == set(plan["before"]),
+                    "Original store restoration not verified")
+        require(not present(fd), "Rotation journal still pending")
+        print("DISPLAY_ROTATION_STARTUP_FILESYSTEM=RESTORED_ORIGINAL")
+        return
     require((Path("/tmp").stat().st_dev != MOUNT.stat().st_dev), "Archive staging must be off mount")
     # Never infer permission from a receipt or a locally present TAR.
     with tempfile.TemporaryDirectory(prefix="clientflow-startup-archive-", dir="/tmp") as tmp:
