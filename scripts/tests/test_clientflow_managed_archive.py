@@ -276,3 +276,15 @@ def test_historical_archive_scope_requires_exact_live_append(monkeypatch):
         monkeypatch.setattr(audit, "load_registry", lambda: changed)
         with pytest.raises(audit.ArchiveDenied, match="changed historical successor"):
             audit.reviewed_1254_archive_registry()
+
+
+def test_promoted_catalog_preserves_exact_historical_archive_input():
+    from service1.clientflow_managed_release_registry import closed_managed_catalog
+    from service1.clientflow_releases import load_catalog
+    historical = audit.pinned_json(audit.ROOT, audit.CLOSED_CATALOG_FILE,
+                                   audit.CLOSED_CATALOG_SHA256)
+    registry = audit.load_registry()
+    assert historical == closed_managed_catalog(registry, audit.STABLE)
+    assert load_catalog() == closed_managed_catalog(registry, audit.INCOMING)
+    assert load_catalog()["releases"][0]["installable"] is False
+    assert load_catalog()["releases"][0]["update_allowed"] is False
