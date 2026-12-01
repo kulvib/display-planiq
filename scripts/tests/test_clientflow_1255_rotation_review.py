@@ -85,3 +85,30 @@ def test_generalized_1255_startup_preserves_predecessor_and_handles_pending(tmp_
     with pytest.raises(RuntimeError, match="pinned completed retirement"):
         startup.startup_mode(tmp_path, 9, enabled, plan,
                              startup.enabled_successor_fingerprint(enabled), artifact_owner=0)
+
+
+def test_runtime_restore_review_is_pinned_and_matches_future_plan(tmp_path, monkeypatch):
+    raw = json.loads((startup.ROOT / "docs/CLIENTFLOW_1255_ROTATION_REVIEW.json").read_text())
+    data, plan, archive, installed = startup.runtime_reviewed_transition()
+    assert data == {**raw, "activation_enabled": True}
+    assert (plan, archive, installed) == startup.reviewed_generalized_transition(raw)[1:]
+    assert startup.GENERAL_REVIEW_SHA256 is None
+    assert startup.fingerprint(startup.load_registry()) == plan["current_registry_fingerprint"]
+    assert startup.reviewed_transition()[0]["schema_version"] == 1
+
+    changed = tmp_path / "restore.json"
+    changed.write_bytes(startup.RESTORE_1255_REVIEW.read_bytes() + b" ")
+    monkeypatch.setattr(startup, "RESTORE_1255_REVIEW", changed)
+    with pytest.raises(RuntimeError, match="restore review changed"):
+        startup.runtime_reviewed_transition()
+
+
+def test_restore_baseline_runtime_cannot_admit_new_registry(tmp_path, monkeypatch):
+    data, plan, _, _ = startup.runtime_reviewed_transition()
+    monkeypatch.setattr(startup, "load_registry", lambda: data["new_registry"])
+    historical, prior, _, _ = startup.runtime_reviewed_transition()
+    assert historical["schema_version"] == 1
+    monkeypatch.setattr(startup, "verify_inherited_mount", lambda *a, **k: None)
+    with pytest.raises(RuntimeError, match="Unreviewed deployed registry"):
+        startup.startup_mode(tmp_path, 9, historical, prior, plan["proposed_registry_fingerprint"],
+                             artifact_owner=0)

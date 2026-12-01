@@ -54,6 +54,11 @@ REVIEW_SHA256 = "b9c3200d4307e4564264d41666b2963f53c975b05a746f288ec171b15bb1516
 # introduce both the exact review document and its SHA-256 pin. No env toggle.
 GENERAL_REVIEW = ROOT / "backend/service1/clientflow_general_rotation_review.json"
 GENERAL_REVIEW_SHA256 = None
+# Restore-only source baseline for the exact forthcoming 1255 transition.
+# The live registry remains unchanged. This pin cannot start a forward
+# rotation; a separate source-reviewed general activation is required.
+RESTORE_1255_REVIEW = ROOT / "backend/service1/clientflow_1255_restore_review.json"
+RESTORE_1255_REVIEW_SHA256 = "b55a3529a9397f79c7250780983a1e76f24eb4f8967c8fc52c9ada0801d095f5"
 # A distinct source change must pin the post-rotation review. No environment
 # flag or previously successful rotation grants permission to retire bytes.
 RETIREMENT_REVIEW = ROOT / "backend/service1/clientflow_general_retirement_review.json"
@@ -188,6 +193,34 @@ def reviewed_transition():
         return reviewed_generalized_transition(json.loads(raw))
     require(not GENERAL_REVIEW.exists() and not GENERAL_REVIEW.is_symlink(), "Unpinned generalized startup review")
     return reviewed_historical_transition()
+
+
+def runtime_reviewed_transition():
+    """Choose the deployed review without granting forward authority.
+
+    Historical CI/source reviews retain their existing contract. The exact
+    preregistered 1255 source has a source-pinned restore-only review, allowing
+    rollback to this image with an existing valid new rotation intent.
+    """
+    binding = fingerprint(load_registry())
+    if GENERAL_REVIEW_SHA256 is None and binding == ORDINARY_1255_REGISTRATION:
+        require(not GENERAL_REVIEW.exists() and not GENERAL_REVIEW.is_symlink(),
+                "Unpinned generalized startup review")
+        require(not RESTORE_1255_REVIEW.is_symlink() and RESTORE_1255_REVIEW.is_file()
+                and RESTORE_1255_REVIEW.stat().st_size <= MAX_MESSAGE,
+                "Missing 1255 restore review")
+        raw = RESTORE_1255_REVIEW.read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == RESTORE_1255_REVIEW_SHA256,
+                "1255 restore review changed")
+        data, plan, archive, installed = reviewed_generalized_transition(json.loads(raw))
+        require(data["activation_enabled"] is True
+                and plan["current_registry_fingerprint"] == binding
+                and plan["inventory_protocol"] == "legacy_update_v1"
+                and plan["proposed_registry_fingerprint"] ==
+                    "2aaca7d090904edb63f79545094d73cb3201334aa2aa4b7012f4e72c8ce6a341",
+                "1255 restore review scope differs")
+        return data, plan, archive, installed
+    return reviewed_transition()
 
 
 def reviewed_historical_transition():
@@ -709,7 +742,7 @@ def worker():
     from scripts.clientflow_rotation_lock_review import locked_rotation_authority
     require(os.geteuid() == pwd.getpwnam("display_app").pw_uid and IS_PRODUCTION
             and os.environ.get("DATABASE_URL") == DB_URL, "Local peer authority required")
-    data, plan, expected, installations = reviewed_transition()
+    data, plan, expected, installations = runtime_reviewed_transition()
     require(data["activation_enabled"], "Startup rotation is not activated")
     require_activation_backup(data)
     incoming = sys.stdin.buffer
@@ -726,6 +759,8 @@ def worker():
                  and binding == plan["current_registry_fingerprint"])
     require(retiring if retirement is not None else restoring or request == standard_request,
             "Unexpected authority request")
+    if GENERAL_REVIEW_SHA256 is None and binding == ORDINARY_1255_REGISTRATION:
+        require(restoring, "1255 baseline is restore-only")
     extra = {"restore_only": True} if restoring else {}
     if data["schema_version"] == 2 and not restoring:
         # Fresh authenticated reports are selected under the live database lock,
@@ -789,7 +824,7 @@ def execute_startup(fd):
             and os.environ.get("CLIENTFLOW_QUALIFICATION_ENABLED", "0") == "0",
             "Single-node startup context required")
     require_startup_parent(fd)
-    data, plan, expected, _ = reviewed_transition()
+    data, plan, expected, _ = runtime_reviewed_transition()
     binding = fingerprint(load_registry())
     owner = pwd.getpwnam("display_app").pw_uid
     retirement = reviewed_retirement(data, plan)
@@ -911,7 +946,7 @@ def main():
         require(os.geteuid() == 0 and ROOT == Path("/opt/display"), "Root entrypoint required")
         fd = int(sys.argv[2])
         if sys.argv[1] == "--preflight":
-            data, plan, _, _ = reviewed_transition()
+            data, plan, _, _ = runtime_reviewed_transition()
             binding = fingerprint(load_registry())
             retirement = reviewed_retirement(data, plan)
             require_preflight_cluster(MOUNT, fd, data, plan, binding)
