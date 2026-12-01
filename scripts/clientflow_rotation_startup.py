@@ -54,6 +54,11 @@ REVIEW_SHA256 = "b9c3200d4307e4564264d41666b2963f53c975b05a746f288ec171b15bb1516
 # introduce both the exact review document and its SHA-256 pin. No env toggle.
 GENERAL_REVIEW = ROOT / "backend/service1/clientflow_general_rotation_review.json"
 GENERAL_REVIEW_SHA256 = None
+# Restore-only source baseline for the exact forthcoming 1255 transition.
+# The live registry remains unchanged. This pin cannot start a forward
+# rotation; a separate source-reviewed general activation is required.
+RESTORE_1255_REVIEW = ROOT / "backend/service1/clientflow_1255_restore_review.json"
+RESTORE_1255_REVIEW_SHA256 = "b55a3529a9397f79c7250780983a1e76f24eb4f8967c8fc52c9ada0801d095f5"
 # A distinct source change must pin the post-rotation review. No environment
 # flag or previously successful rotation grants permission to retire bytes.
 RETIREMENT_REVIEW = ROOT / "backend/service1/clientflow_general_retirement_review.json"
@@ -187,6 +192,39 @@ def reviewed_transition():
         require(hashlib.sha256(raw).hexdigest() == GENERAL_REVIEW_SHA256, "Generalized startup review changed")
         return reviewed_generalized_transition(json.loads(raw))
     require(not GENERAL_REVIEW.exists() and not GENERAL_REVIEW.is_symlink(), "Unpinned generalized startup review")
+    return reviewed_historical_transition()
+
+
+def runtime_reviewed_transition():
+    """Choose the deployed review without granting forward authority.
+
+    Historical CI/source reviews retain their existing contract. The exact
+    preregistered 1255 source has a source-pinned restore-only review, allowing
+    rollback to this image with an existing valid new rotation intent.
+    """
+    binding = fingerprint(load_registry())
+    if GENERAL_REVIEW_SHA256 is None and binding == ORDINARY_1255_REGISTRATION:
+        require(not GENERAL_REVIEW.exists() and not GENERAL_REVIEW.is_symlink(),
+                "Unpinned generalized startup review")
+        require(not RESTORE_1255_REVIEW.is_symlink() and RESTORE_1255_REVIEW.is_file()
+                and RESTORE_1255_REVIEW.stat().st_size <= MAX_MESSAGE,
+                "Missing 1255 restore review")
+        raw = RESTORE_1255_REVIEW.read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == RESTORE_1255_REVIEW_SHA256,
+                "1255 restore review changed")
+        data, plan, archive, installed = reviewed_generalized_transition(json.loads(raw))
+        require(data["activation_enabled"] is True
+                and plan["current_registry_fingerprint"] == binding
+                and plan["inventory_protocol"] == "legacy_update_v1"
+                and plan["proposed_registry_fingerprint"] ==
+                    "2aaca7d090904edb63f79545094d73cb3201334aa2aa4b7012f4e72c8ce6a341",
+                "1255 restore review scope differs")
+        return data, plan, archive, installed
+    return reviewed_transition()
+
+
+def reviewed_historical_transition():
+    """Read the immutable predecessor review even after a new review is pinned."""
     require(not REVIEW.is_symlink() and REVIEW.is_file() and REVIEW.stat().st_size <= MAX_MESSAGE,
             "Missing startup review")
     raw = REVIEW.read_bytes()
@@ -418,14 +456,10 @@ def verify_reviewed_recovery(session, data):
     return actual
 
 
-def verify_completed_store(fd, plan, control, binding, *, artifact_owner):
-    """Check exact terminal receipt and actual active bytes without network.
-
-    The receipt binds the previous rotation's closed control, not a claim that
-    later normal deployments leave control unchanged. Only the matching
-    deployed registry can use it. Parked/staged byte retirement must have its
-    own review; this function never writes or removes anything.
-    """
+def verify_completion_receipt(fd, plan, control, binding):
+    """Verify immutable historical receipt independently of today's store."""
+    require(binding in (plan["current_registry_fingerprint"], plan["proposed_registry_fingerprint"]),
+            "Unknown completion registry binding")
     snapshots = plan["rotation_snapshots"]
     forward = binding == plan["proposed_registry_fingerprint"]
     ids = plan["after"] if forward else plan["before"]
@@ -444,6 +478,14 @@ def verify_completed_store(fd, plan, control, binding, *, artifact_owner):
         verified = True
         break
     require(verified, "Completion receipt differs from deployed registry")
+
+
+def verify_completed_store(fd, plan, control, binding, *, artifact_owner):
+    """Verify exact terminal receipt and actual active bytes; no mutation."""
+    verify_completion_receipt(fd, plan, control, binding)
+    snapshots = plan["rotation_snapshots"]
+    ids = (plan["after"] if binding == plan["proposed_registry_fingerprint"]
+           else plan["before"])
     store = os.open("store", DIR_FLAGS, dir_fd=fd)
     try:
         info = checked_directory(store, owner=artifact_owner)
@@ -499,11 +541,43 @@ def verify_retirement_journals(fd, plan, retirement):
     require(token not in intents or retirement is not None, "Current retirement journal requires pinned review")
 
 
+def legacy_1255_historical_review(data, plan):
+    """Bind the next review to the immutable 1254 completion and exact append."""
+    if data["schema_version"] != 2 or plan["current_registry_fingerprint"] != ORDINARY_1255_REGISTRATION:
+        return None
+    require(plan.get("inventory_protocol") == "legacy_update_v1", "1255 review requires legacy inventory protocol")
+    historical, predecessor, _, _ = reviewed_historical_transition()
+    require(historical["activation_enabled"] and predecessor["proposed_registry_fingerprint"] == NEW,
+            "1255 requires completed historical rotation")
+    registered = data["old_registry"]
+    baseline = historical["new_registry"]
+    expected = {**baseline,
+        "releases": [*baseline["releases"], release_record(registered, "clientflow-1.4.5-seq-1255")],
+        "transitions": [*baseline["transitions"], {"source_release_id": "clientflow-1.4.4-seq-1254",
+            "target_release_id": "clientflow-1.4.5-seq-1255", "revision": 5}]}
+    require(registered == expected and fingerprint(registered) == ORDINARY_1255_REGISTRATION,
+            "1255 predecessor differs from exact append")
+    return historical, predecessor
+
+
 def startup_mode(mount, fd, data, plan, binding, *, artifact_owner=None, retirement=None):
     verify_inherited_mount(mount, fd, require_owner=data["activation_enabled"])
     old, new = plan["current_registry_fingerprint"], plan["proposed_registry_fingerprint"]
     if data["schema_version"] == 2:
         verify_retirement_journals(fd, plan, retirement)
+    predecessor = legacy_1255_historical_review(data, plan)
+    if predecessor is not None:
+        historical, prior_plan = predecessor
+        require(completion_present(fd, prior_plan), "1255 requires completed historical rotation")
+        verify_completion_receipt(fd, prior_plan, historical["expected_control"], NEW)
+        # Before any new journal/receipt, the old binding must still expose
+        # exactly the predecessor's store. Do not compare old bytes once the
+        # new transaction has begun: its own intent/receipt owns reconciliation.
+        if binding == old and not present(fd) and not completion_present(fd, plan):
+            require(artifact_owner is not None, "Artifact owner required")
+            verify_completed_store(fd, prior_plan, historical["expected_control"], NEW,
+                                   artifact_owner=artifact_owner)
+            return "ordinary"
     if retirement is not None:
         validate_retirement_review(retirement, data, plan)
         require(binding in (new, enabled_successor_fingerprint(data))
@@ -523,7 +597,7 @@ def startup_mode(mount, fd, data, plan, binding, *, artifact_owner=None, retirem
     # The next private candidate registration is not a rotation. Admit only
     # the exact reviewed append on top of the completed historical receipt;
     # never call its executor with the new registry or accept a pending journal.
-    if binding == ORDINARY_1255_REGISTRATION:
+    if binding == ORDINARY_1255_REGISTRATION and predecessor is None:
         require(data["schema_version"] == 1 and new == NEW
                 and data["activation_enabled"] and not present(fd)
                 and completion_present(fd, plan) and artifact_owner is not None,
@@ -552,6 +626,9 @@ def startup_mode(mount, fd, data, plan, binding, *, artifact_owner=None, retirem
     require(binding in (old, new), "Unreviewed deployed registry")
     if not data["activation_enabled"]:
         require(binding == old, "New registry requires explicit source activation")
+        if predecessor is not None:
+            require(not present(fd) and not completion_present(fd, plan),
+                    "Pending or completed generalized rotation requires its active review")
         return "ordinary"
     # Never allow a malformed marker to reach PostgreSQL startup.
     if present(fd):
@@ -665,7 +742,7 @@ def worker():
     from scripts.clientflow_rotation_lock_review import locked_rotation_authority
     require(os.geteuid() == pwd.getpwnam("display_app").pw_uid and IS_PRODUCTION
             and os.environ.get("DATABASE_URL") == DB_URL, "Local peer authority required")
-    data, plan, expected, installations = reviewed_transition()
+    data, plan, expected, installations = runtime_reviewed_transition()
     require(data["activation_enabled"], "Startup rotation is not activated")
     require_activation_backup(data)
     incoming = sys.stdin.buffer
@@ -682,6 +759,8 @@ def worker():
                  and binding == plan["current_registry_fingerprint"])
     require(retiring if retirement is not None else restoring or request == standard_request,
             "Unexpected authority request")
+    if GENERAL_REVIEW_SHA256 is None and binding == ORDINARY_1255_REGISTRATION:
+        require(restoring, "1255 baseline is restore-only")
     extra = {"restore_only": True} if restoring else {}
     if data["schema_version"] == 2 and not restoring:
         # Fresh authenticated reports are selected under the live database lock,
@@ -745,7 +824,7 @@ def execute_startup(fd):
             and os.environ.get("CLIENTFLOW_QUALIFICATION_ENABLED", "0") == "0",
             "Single-node startup context required")
     require_startup_parent(fd)
-    data, plan, expected, _ = reviewed_transition()
+    data, plan, expected, _ = runtime_reviewed_transition()
     binding = fingerprint(load_registry())
     owner = pwd.getpwnam("display_app").pw_uid
     retirement = reviewed_retirement(data, plan)
@@ -779,6 +858,11 @@ def execute_startup(fd):
         stage = Path(tmp)
         verified = verify_fresh_archives(data, stage)
         require(verified == expected, "Fresh independent archive bytes differ")
+        prior_review = legacy_1255_historical_review(data, plan)
+        historical_archives = None
+        if prior_review is not None and retirement is None and not present(fd) and not completion_present(fd, plan):
+            from scripts.clientflow_historical_storage_retirement import verify_historical_archives
+            historical_archives = verify_historical_archives()
         request = {"plan_sha256": fingerprint(plan), "verified_archive": verified}
         if retirement is not None:
             request["retirement_review_sha256"] = fingerprint(retirement)
@@ -800,7 +884,14 @@ def execute_startup(fd):
                 if not present(fd) and not completion_present(fd, plan):
                     # Fresh source-controlled activation only. A complete staged
                     # copy is reused, and an interrupted partial is safely resumed.
-                    rotation.stage_from(stage / (plan["incoming"] + ".tar"))
+                    if prior_review is not None:
+                        from scripts.clientflow_historical_storage_retirement import retire_historical_storage
+                        historical, prior_plan = prior_review
+                        verify_completion_receipt(fd, prior_plan, historical["expected_control"], NEW)
+                        retire_historical_storage(rotation, prior_plan, historical_archives)
+                        rotation.stage_from_prepared(stage / (plan["incoming"] + ".tar"))
+                    else:
+                        rotation.stage_from(stage / (plan["incoming"] + ".tar"))
                 result = rotation.recover(begin=True)
                 require(result["pending_intent_cleared"] is True
                         and result["registry_sha256"] == binding,
@@ -819,6 +910,20 @@ def execute_startup(fd):
 
 def require_preflight_cluster(mount, fd, data, plan, binding):
     """Reject missing cluster/receipt before mount normalization or DB startup."""
+    predecessor = legacy_1255_historical_review(data, plan)
+    if predecessor is not None:
+        require(binding in (plan["current_registry_fingerprint"], plan["proposed_registry_fingerprint"],
+                            enabled_successor_fingerprint(data)), "Unreviewed 1255 runtime registry")
+        version = mount / "postgres/data/PG_VERSION"
+        require(version.is_file() and not version.is_symlink(),
+                "1255 transition requires existing PostgreSQL cluster")
+        verify_mount_lock(mount, fd)
+        historical, prior_plan = predecessor
+        require(completion_present(fd, prior_plan), "1255 requires completed historical rotation")
+        verify_completion_receipt(fd, prior_plan, historical["expected_control"], NEW)
+        if data["activation_enabled"]:
+            require_activation_backup(data)
+        return
     if data["activation_enabled"] and binding in (
             plan["proposed_registry_fingerprint"], enabled_successor_fingerprint(data),
             ORDINARY_1255_REGISTRATION):
@@ -841,7 +946,7 @@ def main():
         require(os.geteuid() == 0 and ROOT == Path("/opt/display"), "Root entrypoint required")
         fd = int(sys.argv[2])
         if sys.argv[1] == "--preflight":
-            data, plan, _, _ = reviewed_transition()
+            data, plan, _, _ = runtime_reviewed_transition()
             binding = fingerprint(load_registry())
             retirement = reviewed_retirement(data, plan)
             require_preflight_cluster(MOUNT, fd, data, plan, binding)

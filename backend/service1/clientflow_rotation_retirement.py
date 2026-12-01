@@ -29,6 +29,16 @@ def expected_post_rotation(plan):
             "historical_recovery_verified": True, "operator_retirement_approved": True}
 
 
+def prepared_alias_required(plan, qualifier):
+    """The reviewed legacy retry stages by linking the original ready inode."""
+    if plan.get("inventory_protocol") != "legacy_update_v1":
+        return False
+    require(plan.get("mode") == "review_only_generalized_rotation" and qualifier is None
+            and bool(plan.get("qualified_retry_targets")),
+            "Prepared retirement requires exact reviewed retry")
+    return True
+
+
 def retirement_records(plan, previous, proposed, *, verified_archive, post_rotation, control):
     """Compile the exact immutable retirement contract; never authorize execution."""
     snapshots = plan["rotation_snapshots"]
@@ -77,6 +87,11 @@ def retirement_records(plan, previous, proposed, *, verified_archive, post_rotat
         "plan_sha256": fingerprint(plan), "rotation_receipt_sha256": fingerprint(receipt),
         "archive_snapshots_sha256": fingerprint(verified_archive),
         "archived_qualification": archived_snapshot, "review": expected_review}
+    prepared_alias = prepared_alias_required(plan, qualifier)
+    if prepared_alias:
+        # Preserve the schema/bytes of older receipts; bind this additional
+        # retirement action only when the reviewed plan used prepared reuse.
+        record["prepared_alias"] = snapshots[incoming]
     token = fingerprint(plan)
     intent_name = ".clientflow-rotation-retirement-intent-" + token + ".json"
     done_name = ".clientflow-rotation-retirement-completed-" + token + ".json"
@@ -85,6 +100,8 @@ def retirement_records(plan, previous, proposed, *, verified_archive, post_rotat
         "local_retired_release_ids": sorted({outgoing} | archived),
         "staged_alias_removed": True, "github_archive_mutated": False,
         "database_mutated": False, "deployment_authorized": False}
+    if prepared_alias:
+        done["prepared_alias_removed"] = True
     return qualifier, archived_snapshot, receipt, intent_name, record, done_name, done
 
 
@@ -124,10 +141,14 @@ def retirement_completed(mount, plan, previous, proposed, *, reviewed_archive,
         for name in ("staged", "parked"):
             fd = open_checked(operation, name, owner=os.geteuid())
             require(not os.listdir(fd), "Completed retirement has remaining copies")
-        if qualifier is not None:
+        if qualifier is not None or prepared_alias_required(plan, qualifier):
             active = open_checked(mount, "store", owner=artifact_owner, private=False)
             private = open_checked(active, ".managed-publication", owner=artifact_owner)
-            require(not os.listdir(private), "Completed qualification retirement has remaining copies")
+            if qualifier is not None:
+                require(not os.listdir(private), "Completed qualification retirement has remaining copies")
+            else:
+                require(not _entry_present(private, plan["incoming"] + ".ready"),
+                        "Completed prepared retirement has remaining alias")
     return True
 
 
@@ -154,14 +175,18 @@ def retire_completed(rotation, previous, proposed, *, verified_archive, post_rot
     _read_record(mount, receipt_name(plan), receipt)
     qualification = None
     private_info = None
+    prepared_alias = prepared_alias_required(plan, qualifier)
     try:
         names = [(staged, incoming + ".tar", snapshots[incoming]),
                  (parked, outgoing + ".tar", snapshots[outgoing])]
-        if qualifier is not None:
+        if qualifier is not None or prepared_alias:
             qualification = os.open(".managed-publication", DIR_FLAGS, dir_fd=active)
             private_info = checked_directory(qualification, owner=rotation.artifact_owner, private=True)
             require(private_info.st_dev == os.fstat(active).st_dev, "Qualification directory on different device")
-            names.append((qualification, qualifier + ".ready", archived_snapshot))
+            if prepared_alias:
+                names.append((qualification, incoming + ".ready", snapshots[incoming]))
+            else:
+                names.append((qualification, qualifier + ".ready", archived_snapshot))
         def observe():
             rotation._assert_authority(new)
             require(not present(mount), "Rotation journal reappeared")
@@ -179,9 +204,9 @@ def retire_completed(rotation, previous, proposed, *, verified_archive, post_rot
                 require(entries <= {name}, "Unknown private retirement entry")
                 if name in entries:
                     identity = _verify(fd, name, snap, owners=rotation.owners)
-                    if fd == staged:
-                        require(identity == _verify(active, name, snap, owners=rotation.owners),
-                                "Staged alias is not active inode")
+                    if fd == staged or (prepared_alias and fd == qualification):
+                        require(identity == _verify(active, incoming + ".tar", snap, owners=rotation.owners),
+                                "Retirement alias is not active inode")
                     else:
                         info = os.stat(name, dir_fd=fd, follow_symlinks=False)
                         require(inode(info) == identity and info.st_nlink == 1,
@@ -209,8 +234,8 @@ def retire_completed(rotation, previous, proposed, *, verified_archive, post_rot
             _read_record(mount, intent_name, record)
             if not remaining[index]:
                 continue
-            if index == 0:
-                _remove_active_link(staged, name, active, name, snap, owners=rotation.owners)
+            if index == 0 or (prepared_alias and fd == qualification):
+                _remove_active_link(fd, name, active, incoming + ".tar", snap, owners=rotation.owners)
             else:
                 # The last local name is removable only because the exact
                 # independently verified remote archive is bound to the intent.
@@ -221,7 +246,7 @@ def retire_completed(rotation, previous, proposed, *, verified_archive, post_rot
                 os.unlink(name, dir_fd=fd)
                 os.fsync(fd)
             checkpoint(("staged_alias_retired", "parked_release_retired",
-                        "qualification_retired")[index])
+                        "prepared_alias_retired" if prepared_alias else "qualification_retired")[index])
         require(not any(observe()), "Private copies remain")
         _publish_record(mount, done_name, done)
         checkpoint("retirement_receipt_durable")

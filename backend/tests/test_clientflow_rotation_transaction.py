@@ -308,3 +308,51 @@ def test_enabled_successor_fast_path_uses_real_original_receipt_and_store(tmp_pa
                                  artifact_owner=os.geteuid())
     finally:
         os.close(fd)
+
+
+def test_prepared_alias_avoids_full_copy_and_preserves_recovery(tmp_path):
+    plan, mount, source, state = setup(tmp_path)
+    plan["inventory_protocol"] = "legacy_update_v1"
+    plan["qualified_retry_targets"] = {"3": plan["incoming_snapshot"]}
+    private = mount / "store/.managed-publication"
+    (private / "historical.ready").unlink()
+    ready = private / (plan["incoming"] + ".ready")
+    ready.write_bytes(source.read_bytes())
+    original = ready.stat()
+    with open_engine(mount, plan, state) as engine:
+        assert engine.stage_from_prepared(source) == "prepared_alias_staged"
+        assert engine.stage_from_prepared(source) == "already_staged"
+        staged = os.stat(plan["incoming"] + ".tar", dir_fd=engine.fds["staged"])
+        assert (staged.st_dev, staged.st_ino) == (original.st_dev, original.st_ino)
+        assert active(mount) == set(plan["before"])
+        result = engine.recover(begin=True)
+        assert result["pending_intent_cleared"]
+        assert result["disposition"] == "forward"
+    published = mount / "store" / (plan["incoming"] + ".tar")
+    assert published.stat().st_ino == ready.stat().st_ino == original.st_ino
+    assert ready.read_bytes() == source.read_bytes()
+    assert active(mount) == set(plan["after"])
+
+
+@pytest.mark.parametrize("bad", ["archive", "ready", "extra", "unreviewed"])
+def test_prepared_alias_rejects_bad_evidence_before_active_mutation(tmp_path, bad):
+    plan, mount, source, state = setup(tmp_path)
+    if bad != "unreviewed":
+        plan["inventory_protocol"] = "legacy_update_v1"
+        plan["qualified_retry_targets"] = {"3": plan["incoming_snapshot"]}
+    private = mount / "store/.managed-publication"
+    (private / "historical.ready").unlink()
+    ready = private / (plan["incoming"] + ".ready")
+    ready.write_bytes(source.read_bytes())
+    if bad == "archive":
+        source.write_bytes(b"bad")
+    if bad == "ready":
+        ready.write_bytes(b"bad")
+    if bad == "extra":
+        (private / "unexpected").write_bytes(b"bad")
+    with open_engine(mount, plan, state) as engine:
+        with pytest.raises(RotationStop):
+            engine.stage_from_prepared(source)
+        assert not os.listdir(engine.fds["staged"])
+    assert active(mount) == set(plan["before"])
+    assert not (mount / JOURNAL_NAME).exists()
