@@ -491,3 +491,26 @@ def test_ordinary_registration_cannot_reopen_historical_rotation(tmp_path, monke
             startup.startup_mode(tmp_path, fd, data, plan, binding, artifact_owner=os.geteuid())
     finally:
         os.close(fd)
+
+
+def test_ordinary_registration_preflight_requires_cluster_and_receipt_before_mutation(tmp_path):
+    data, plan, _, _ = startup.reviewed_transition()
+    binding = startup.ORDINARY_1255_REGISTRATION
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        original_mode = tmp_path.stat().st_mode
+        with pytest.raises(RuntimeError, match="existing PostgreSQL cluster"):
+            startup.require_preflight_cluster(tmp_path, fd, data, plan, binding)
+        assert not list(tmp_path.iterdir())
+        assert tmp_path.stat().st_mode == original_mode
+        cluster = tmp_path / "postgres/data"
+        cluster.mkdir(parents=True)
+        version = cluster / "PG_VERSION"
+        version.write_text("18\n")
+        with pytest.raises(RuntimeError, match="completed historical rotation"):
+            startup.require_preflight_cluster(tmp_path, fd, data, plan, binding)
+        assert version.read_text() == "18\n"
+        assert tmp_path.stat().st_mode == original_mode
+    finally:
+        os.close(fd)

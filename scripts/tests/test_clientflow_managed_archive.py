@@ -263,3 +263,16 @@ def test_registered_ordinary_candidate_archive_is_observation_only(monkeypatch):
     result = audit.review_ordinary_candidate()
     assert result["candidate_registered"] is True and actual == before
     assert not any(v for k, v in result.items() if k.endswith("_authorized"))
+
+
+def test_historical_archive_scope_requires_exact_live_append(monkeypatch):
+    from scripts.tests.qualification_registry_fixture import pre_1255_registration_registry
+
+    historical = pre_1255_registration_registry()
+    assert audit.reviewed_1254_archive_registry() == historical
+    live = audit.load_registry()
+    for changed in (historical, {**live, "active": {**live["active"], "enabled": True}},
+                    {**live, "transitions": live["transitions"][:-1]}):
+        monkeypatch.setattr(audit, "load_registry", lambda: changed)
+        with pytest.raises(audit.ArchiveDenied, match="changed historical successor"):
+            audit.reviewed_1254_archive_registry()

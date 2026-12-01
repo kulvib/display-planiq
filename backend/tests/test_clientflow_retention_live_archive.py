@@ -9,7 +9,10 @@ import pytest
 
 from service1 import clientflow_retention_live_archive as live
 from service1.clientflow_managed_release_registry import load_registry
-from service1.clientflow_retention_archive_reference import load_reference, digest
+from service1.clientflow_retention_archive_reference import (
+    ArchiveReferenceDenied, load_reference, load_runtime_reference, digest,
+)
+from scripts.tests.qualification_registry_fixture import pre_1255_registration_registry
 
 
 class Response:
@@ -83,7 +86,7 @@ def test_bad_stream_denied(response):
 
 
 def test_live_report_exact_registered_scope_and_freshness(monkeypatch):
-    registry = load_registry()
+    registry = pre_1255_registration_registry()
     ids = registry["retained_release_ids"]
     rows = {r["snapshot"]["target_release_id"]: r for r in load_reference(registry)["verified"]}
     calls = []
@@ -109,7 +112,7 @@ def test_live_report_exact_registered_scope_and_freshness(monkeypatch):
 
 
 def test_metadata_requires_exact_pinned_release_asset_and_tag():
-    registry = load_registry()
+    registry = pre_1255_registration_registry()
     row = load_reference(registry)["verified"][0]
     s = row["snapshot"]
     release = {"id": row["github_release_id"], "tag_name": row["tag"], "draft": False,
@@ -128,3 +131,24 @@ def test_metadata_requires_exact_pinned_release_asset_and_tag():
     tag["object"]["sha"] = "f"*40
     with pytest.raises(live.LiveArchiveDenied):
         live._verify_metadata(Opener(response(release), response(tag)), "", row, time.monotonic()+10)
+
+
+def test_pending_registration_does_not_inherit_historical_archive_or_runtime_authority():
+    from service1.clientflow_qualification_planning import (
+        registered_incoming_qualification, registered_qualification,
+    )
+    from service1.clientflow_managed_release_registry import RegistryDenied
+
+    registry = load_registry()
+    source, target, revision = registered_qualification(registry)
+    assert source["snapshot"]["target_release_sequence"] == 1254
+    assert target["snapshot"]["target_release_sequence"] == 1255
+    assert revision == 5
+    with pytest.raises(RegistryDenied, match="Existing qualification"):
+        registered_incoming_qualification(registry)
+    with pytest.raises(ArchiveReferenceDenied, match="Archive reference registry differs"):
+        load_reference(registry)
+    with pytest.raises(ArchiveReferenceDenied, match="Archive reference registry differs"):
+        load_runtime_reference(registry)
+    with pytest.raises(ArchiveReferenceDenied, match="Archive reference registry differs"):
+        live.verify_live_archive(registry, registry["retained_release_ids"], opener=Opener())

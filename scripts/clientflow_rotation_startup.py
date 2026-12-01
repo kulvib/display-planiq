@@ -817,6 +817,21 @@ def execute_startup(fd):
         print("DISPLAY_ROTATION_STARTUP_FILESYSTEM=COMPLETE")
 
 
+def require_preflight_cluster(mount, fd, data, plan, binding):
+    """Reject missing cluster/receipt before mount normalization or DB startup."""
+    if data["activation_enabled"] and binding in (
+            plan["proposed_registry_fingerprint"], enabled_successor_fingerprint(data),
+            ORDINARY_1255_REGISTRATION):
+        require_activation_backup(data)
+        version = mount / "postgres/data/PG_VERSION"
+        require(version.is_file() and not version.is_symlink(),
+                "Activation requires existing PostgreSQL cluster")
+        if binding == ORDINARY_1255_REGISTRATION:
+            verify_mount_lock(mount, fd)
+            require(data["schema_version"] == 1 and not present(fd) and completion_present(fd, plan),
+                    "Ordinary registration requires completed historical rotation")
+
+
 def main():
     try:
         if sys.argv[1:] == ["--authority-worker"]:
@@ -829,13 +844,7 @@ def main():
             data, plan, _, _ = reviewed_transition()
             binding = fingerprint(load_registry())
             retirement = reviewed_retirement(data, plan)
-            if data["activation_enabled"] and binding in (plan["proposed_registry_fingerprint"], enabled_successor_fingerprint(data)):
-                # Reject an unreviewed deployment before changing mount permissions
-                # or creating PostgreSQL/store directories.
-                require_activation_backup(data)
-                require((MOUNT / "postgres/data/PG_VERSION").is_file()
-                        and not (MOUNT / "postgres/data/PG_VERSION").is_symlink(),
-                        "Activation requires existing PostgreSQL cluster")
+            require_preflight_cluster(MOUNT, fd, data, plan, binding)
             if prepare_render_mount(MOUNT, fd, data):
                 print("DISPLAY_ROTATION_MOUNT_NORMALIZED=PASS", file=sys.stderr)
             print(startup_mode(MOUNT, fd, data, plan, binding,
