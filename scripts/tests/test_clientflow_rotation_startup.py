@@ -12,9 +12,10 @@ from service1.clientflow_rotation_journal import create_intent, intent_document
 
 
 def test_actual_review_has_closed_successor_and_separate_backup_gate(tmp_path):
-    data, plan, archive, installations = startup.reviewed_transition()
+    data, plan, archive, installations = startup.reviewed_historical_transition()
     assert data["activation_enabled"] is True
-    deployed = startup.load_registry()
+    import json
+    deployed = json.loads(startup.RESTORE_1255_REVIEW.read_bytes())["old_registry"]
     assert deployed["active"]["enabled"] is False
     assert startup.fingerprint(deployed) == startup.ORDINARY_1255_REGISTRATION
     assert deployed["releases"][:-1] == data["new_registry"]["releases"]
@@ -23,7 +24,7 @@ def test_actual_review_has_closed_successor_and_separate_backup_gate(tmp_path):
     with pytest.raises(RuntimeError, match="Fresh activation backup review missing"):
         startup.require_activation_backup({**data, "activation_backup_review": None})
     data = {**data, "activation_enabled": False}
-    assert len(archive) == 5 and installations == {3: startup.reviewed_transition()[0]["expected_control"]["stable_release_id"]}
+    assert len(archive) == 5 and installations == {3: startup.reviewed_historical_transition()[0]["expected_control"]["stable_release_id"]}
     assert plan["before"] == data["old_registry"]["retained_release_ids"]
     assert plan["after"] == data["new_registry"]["retained_release_ids"]
     assert not plan["rotation_authorized"]
@@ -97,7 +98,7 @@ def test_peer_protocol_write_times_out_when_receiver_does_not_read():
 
 def test_ordinary_startup_accepts_secure_host_owned_mount_but_rotation_does_not(tmp_path, monkeypatch):
     from service1.clientflow_rotation_filesystem import RotationStop
-    data, plan, _, _ = startup.reviewed_transition()
+    data, plan, _, _ = startup.reviewed_historical_transition()
     data = {**data, "activation_enabled": False}
     fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -117,7 +118,7 @@ def test_ordinary_startup_accepts_secure_host_owned_mount_but_rotation_does_not(
 
 
 def test_writable_unknown_mount_is_not_normalized(tmp_path):
-    data, _, _, _ = startup.reviewed_transition()
+    data, _, _, _ = startup.reviewed_historical_transition()
     tmp_path.chmod(0o777)
     fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -130,7 +131,7 @@ def test_writable_unknown_mount_is_not_normalized(tmp_path):
 
 
 def test_secure_mount_is_unchanged(tmp_path):
-    data, _, _, _ = startup.reviewed_transition()
+    data, _, _, _ = startup.reviewed_historical_transition()
     fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -147,7 +148,7 @@ def test_production_history_uses_canonical_rollback_events_not_success_field(mon
     from service1 import clientflow_local_repair as repair
     from service1.clientflow_release_admin_models import ClientFlowPhysicalAcceptance
     from service1.clientflow_update_models import ClientFlowDeployment
-    data, _, _, _ = startup.reviewed_transition()
+    data, _, _, _ = startup.reviewed_historical_transition()
     evidence = data["production_preflight"]
     proof = evidence["machine_recovery"]
     acceptance = SimpleNamespace(client_id=3, decision="accepted",
@@ -177,7 +178,7 @@ def test_production_history_uses_canonical_rollback_events_not_success_field(mon
 
 
 def test_fresh_backup_review_requires_exact_deployed_source_and_inventory():
-    data, _, _, _ = startup.reviewed_transition()
+    data, _, _, _ = startup.reviewed_historical_transition()
     proof = dict(source_commit=data["production_preflight"]["deployed_source"],
         zip_sha256="a"*64, stage_manifest_sha256="b"*64,
         isolated_database_restore_verified=True, qualification_artifact_verified=True,
@@ -195,7 +196,7 @@ def test_fresh_backup_review_requires_exact_deployed_source_and_inventory():
 
 
 def test_enabled_successor_requires_exact_completed_closed_rotation(tmp_path, monkeypatch):
-    data, plan, _, _ = startup.reviewed_transition()
+    data, plan, _, _ = startup.reviewed_historical_transition()
     enabled = startup.enabled_successor_fingerprint(data)
     assert enabled not in (startup.OLD, startup.NEW)
     fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
@@ -237,7 +238,7 @@ def test_enabled_successor_requires_exact_completed_closed_rotation(tmp_path, mo
 
 def _general_review_fixture():
     from service1.clientflow_release_security_policy import read_release_security_policy
-    legacy, _, _, installed = startup.reviewed_transition()
+    legacy, _, _, installed = startup.reviewed_historical_transition()
     source = legacy["production_preflight"]
     data = {key: deepcopy(legacy[key]) for key in ("activation_enabled","old_registry","new_registry",
         "expected_control","expected_installations","archive_evidence","activation_backup_review")}
@@ -262,6 +263,7 @@ def test_generalized_review_is_explicit_and_never_uses_historical_sequence_const
     path = tmp_path / "review.json"
     path.write_text(json.dumps(data))
     monkeypatch.setattr(startup,"GENERAL_REVIEW",path)
+    monkeypatch.setattr(startup,"GENERAL_REVIEW_SHA256",None)
     with pytest.raises(RuntimeError, match="Unpinned"):
         startup.reviewed_transition()
     monkeypatch.setattr(startup,"GENERAL_REVIEW_SHA256",hashlib.sha256(path.read_bytes()).hexdigest())
@@ -464,7 +466,10 @@ def test_generalized_successor_without_retirement_review_stays_closed(tmp_path, 
 
 
 def test_ordinary_registration_cannot_reopen_historical_rotation(tmp_path, monkeypatch):
-    data, plan, _, _ = startup.reviewed_transition()
+    import json
+    registered = json.loads(startup.RESTORE_1255_REVIEW.read_bytes())["old_registry"]
+    monkeypatch.setattr(startup, "load_registry", lambda: deepcopy(registered))
+    data, plan, _, _ = startup.reviewed_historical_transition()
     binding = startup.ORDINARY_1255_REGISTRATION
     fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -494,7 +499,7 @@ def test_ordinary_registration_cannot_reopen_historical_rotation(tmp_path, monke
 
 
 def test_ordinary_registration_preflight_requires_cluster_and_receipt_before_mutation(tmp_path):
-    data, plan, _, _ = startup.reviewed_transition()
+    data, plan, _, _ = startup.reviewed_historical_transition()
     binding = startup.ORDINARY_1255_REGISTRATION
     fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
     try:

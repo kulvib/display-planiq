@@ -10,7 +10,7 @@ from scripts import clientflow_rotation_startup as startup
 def test_1255_review_only_proposal_preserves_exact_history_and_retry():
     raw = json.loads((startup.ROOT / "docs/CLIENTFLOW_1255_ROTATION_REVIEW.json").read_text())
     assert raw["activation_enabled"] is False
-    assert raw["old_registry"] == startup.load_registry()
+    assert raw["new_registry"] == startup.load_registry()
     _, plan, archive, installed = startup.reviewed_generalized_transition(raw)
     assert installed == {3: "clientflow-1.4.4-seq-1254"}
     assert raw["expected_high_water"] == {"3": 1255}
@@ -24,8 +24,8 @@ def test_1255_review_only_proposal_preserves_exact_history_and_retry():
     assert plan["qualified_retry_targets"] == {"3": archive[plan["incoming"]]}
     assert plan["inventory_protocol"] == "legacy_update_v1"
     assert not any(plan[k] for k in ("rotation_authorized", "deletion_authorized", "deployment_authorized"))
-    assert startup.GENERAL_REVIEW_SHA256 is None
-    assert not startup.GENERAL_REVIEW.exists()
+    assert startup.GENERAL_REVIEW_SHA256 == startup.RESTORE_1255_REVIEW_SHA256
+    assert startup.GENERAL_REVIEW.read_bytes() == startup.RESTORE_1255_REVIEW.read_bytes()
     assert startup.require_activation_backup(raw) == raw["activation_backup_review"]
     # Pure in-memory validation only; no startup execution, no mutable gate.
     enabled = deepcopy(raw)
@@ -89,6 +89,9 @@ def test_generalized_1255_startup_preserves_predecessor_and_handles_pending(tmp_
 
 def test_runtime_restore_review_is_pinned_and_matches_future_plan(tmp_path, monkeypatch):
     raw = json.loads((startup.ROOT / "docs/CLIENTFLOW_1255_ROTATION_REVIEW.json").read_text())
+    monkeypatch.setattr(startup, "GENERAL_REVIEW_SHA256", None)
+    monkeypatch.setattr(startup, "GENERAL_REVIEW", tmp_path / "absent-general.json")
+    monkeypatch.setattr(startup, "load_registry", lambda: deepcopy(raw["old_registry"]))
     data, plan, archive, installed = startup.runtime_reviewed_transition()
     assert data == {**raw, "activation_enabled": True}
     assert (plan, archive, installed) == startup.reviewed_generalized_transition(raw)[1:]
@@ -104,6 +107,10 @@ def test_runtime_restore_review_is_pinned_and_matches_future_plan(tmp_path, monk
 
 
 def test_restore_baseline_runtime_cannot_admit_new_registry(tmp_path, monkeypatch):
+    raw = json.loads(startup.RESTORE_1255_REVIEW.read_bytes())
+    monkeypatch.setattr(startup, "GENERAL_REVIEW_SHA256", None)
+    monkeypatch.setattr(startup, "GENERAL_REVIEW", tmp_path / "absent-general.json")
+    monkeypatch.setattr(startup, "load_registry", lambda: deepcopy(raw["old_registry"]))
     data, plan, _, _ = startup.runtime_reviewed_transition()
     monkeypatch.setattr(startup, "load_registry", lambda: data["new_registry"])
     historical, prior, _, _ = startup.runtime_reviewed_transition()
@@ -112,3 +119,24 @@ def test_restore_baseline_runtime_cannot_admit_new_registry(tmp_path, monkeypatc
     with pytest.raises(RuntimeError, match="Unreviewed deployed registry"):
         startup.startup_mode(tmp_path, 9, historical, prior, plan["proposed_registry_fingerprint"],
                              artifact_owner=0)
+
+
+
+def test_actual_closed_1255_activation_binds_registry_catalog_and_restore_plan():
+    from service1.clientflow_managed_release_registry import require_closed_managed_binding
+    from service1.clientflow_releases import load_catalog
+    from service1.clientflow_qualification_planning import qualification_pending
+    data, plan, archive, installed = startup.runtime_reviewed_transition()
+    live = startup.load_registry()
+    assert data["activation_enabled"] is True and live == data["new_registry"]
+    assert live["active"] == {"source_release_id": "clientflow-1.4.4-seq-1254",
+        "target_release_id": "clientflow-1.4.5-seq-1255", "revision": 5, "enabled": False}
+    assert startup.fingerprint(live) == plan["proposed_registry_fingerprint"]
+    assert live["retained_release_ids"] == plan["after"]
+    assert require_closed_managed_binding(live, load_catalog(), data["expected_control"]) == archive[
+        "clientflow-1.4.4-seq-1254"]
+    assert not qualification_pending(live)
+    assert installed == {3: "clientflow-1.4.4-seq-1254"}
+    assert startup.reviewed_generalized_transition(
+        json.loads(startup.RESTORE_1255_REVIEW.read_bytes())) == (data, plan, archive, installed)
+    assert startup.RETIREMENT_REVIEW_SHA256 is None

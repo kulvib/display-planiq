@@ -53,7 +53,7 @@ REVIEW_SHA256 = "b9c3200d4307e4564264d41666b2963f53c975b05a746f288ec171b15bb1516
 # No future ordinary release has been reviewed yet. A source change must
 # introduce both the exact review document and its SHA-256 pin. No env toggle.
 GENERAL_REVIEW = ROOT / "backend/service1/clientflow_general_rotation_review.json"
-GENERAL_REVIEW_SHA256 = None
+GENERAL_REVIEW_SHA256 = "b55a3529a9397f79c7250780983a1e76f24eb4f8967c8fc52c9ada0801d095f5"
 # Restore-only source baseline for the exact forthcoming 1255 transition.
 # The live registry remains unchanged. This pin cannot start a forward
 # rotation; a separate source-reviewed general activation is required.
