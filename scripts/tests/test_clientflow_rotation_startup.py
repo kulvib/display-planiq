@@ -232,3 +232,60 @@ def test_enabled_successor_requires_exact_completed_closed_rotation(tmp_path, mo
                                  artifact_owner=os.geteuid())
     finally:
         os.close(fd)
+
+
+def _general_review_fixture():
+    from service1.clientflow_release_security_policy import read_release_security_policy
+    legacy, _, _, installed = startup.reviewed_transition()
+    source = legacy["production_preflight"]
+    data = {key: deepcopy(legacy[key]) for key in ("activation_enabled","old_registry","new_registry",
+        "expected_control","expected_installations","archive_evidence","activation_backup_review")}
+    data["schema_version"] = 2
+    data["expected_high_water"] = {str(cid): startup.release_record(data["old_registry"], rid)["snapshot"]["target_release_sequence"]
+                                  for cid, rid in installed.items()}
+    data["security_policy"] = read_release_security_policy()
+    data["production_preflight"] = {key: deepcopy(source[key]) for key in ("deployed_source","acceptance_id",
+        "machine_recovery","exact_active_store_verified","quiescent_authority_verified","client_inventory_verified")}
+    backup = data["activation_backup_review"]
+    backup["retained_artifacts_verified"] = backup.pop("qualification_artifact_verified")
+    return data
+
+
+def test_generalized_review_is_explicit_and_never_uses_historical_sequence_constants(tmp_path, monkeypatch):
+    import json, hashlib
+    data = _general_review_fixture()
+    expected = startup.reviewed_generalized_transition(data)
+    assert expected[1]["mode"] == "review_only_generalized_rotation"
+    assert expected[1]["inventory_complete"] is True and not expected[1]["rotation_authorized"]
+    assert expected[1]["high_water_inventory_sha256"] == startup.fingerprint(startup._survey_map(data["expected_high_water"]))
+    path = tmp_path / "review.json"
+    path.write_text(json.dumps(data))
+    monkeypatch.setattr(startup,"GENERAL_REVIEW",path)
+    with pytest.raises(RuntimeError, match="Unpinned"):
+        startup.reviewed_transition()
+    monkeypatch.setattr(startup,"GENERAL_REVIEW_SHA256",hashlib.sha256(path.read_bytes()).hexdigest())
+    monkeypatch.setattr(startup,"OLD","0"*64)
+    monkeypatch.setattr(startup,"NEW","0"*64)
+    assert startup.reviewed_transition() == expected
+    path.write_text("{}")
+    with pytest.raises(RuntimeError,match="review changed"):
+        startup.reviewed_transition()
+
+
+@pytest.mark.parametrize("change", ["missing_client","invalid_floor","bad_control","archive","backup","unverified_physical"])
+def test_generalized_review_refuses_incomplete_evidence(change):
+    data = _general_review_fixture()
+    if change == "missing_client":
+        data["expected_high_water"] = {"4":1252}
+    elif change == "invalid_floor":
+        data["expected_high_water"]["3"] = True
+    elif change == "bad_control":
+        data["expected_control"]["revision"] += 1
+    elif change == "archive":
+        data["archive_evidence"]["verified"].pop()
+    elif change == "backup":
+        data["activation_backup_review"]["isolated_database_restore_verified"] = False
+    else:
+        data["production_preflight"]["client_inventory_verified"] = False
+    with pytest.raises((ValueError,RuntimeError)):
+        startup.reviewed_generalized_transition(data)

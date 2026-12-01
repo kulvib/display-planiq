@@ -291,6 +291,16 @@ def authenticated_completion(session, row, credential, result):
             "survey": {**result, "report": report}}
 
 
+def latest_survey_id(session, *, source_registry_fingerprint):
+    """Never select an older convenient success behind a newer failed batch."""
+    row = session.exec(select(ClientCommand).where(ClientCommand.domain == "system",
+        ClientCommand.command_type == ACTION,
+        ClientCommand.payload["registry_fingerprint"].as_string() == _hash(source_registry_fingerprint))
+        .order_by(ClientCommand.requested_at.desc(), ClientCommand.id.desc()).limit(1)).first()
+    require(row is not None and isinstance(row.payload, dict), "Fresh authenticated rotation survey missing")
+    return _uuid(row.payload.get("survey_id"))
+
+
 def collect_authenticated_surveys(session, registry, database, *, survey_id,
                                   source_registry_fingerprint, now):
     """Call under the existing database authority lock, not from a browser."""

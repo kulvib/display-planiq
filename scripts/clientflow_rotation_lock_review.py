@@ -117,7 +117,7 @@ def validate_locked_dependencies(current, proposed, plan, database, verified_arc
 @contextmanager
 def locked_rotation_authority(engine, current, proposed, plan, *, verified_archive,
                               external_installations, verify_history=None, external_high_water=None,
-                              authenticated_survey_id=None):
+                              authenticated_survey_id=None, require_authenticated_survey=False):
     """Read-only-in-effect authority context, nested inside filesystem locks.
 
     No DML or commit; hold NOWAIT table locks until rollback. The running
@@ -134,12 +134,16 @@ def locked_rotation_authority(engine, current, proposed, plan, *, verified_archi
                 raise RuntimeError("Unknown runtime registry")
             with Session(bind=conn, autoflush=False) as session:
                 database = collect_database(session, registry, now=datetime.now(timezone.utc))
-                if authenticated_survey_id is not None:
+                if type(require_authenticated_survey) is not bool:
+                    raise RuntimeError("Invalid authenticated survey requirement")
+                if authenticated_survey_id is not None or require_authenticated_survey:
                     if plan.get("mode") != "review_only_generalized_rotation":
                         raise RuntimeError("Authenticated survey requires generalized review")
-                    from service1.clientflow_rotation_inventory import collect_authenticated_surveys
+                    from service1.clientflow_rotation_inventory import collect_authenticated_surveys, latest_survey_id
+                    selected_survey = (authenticated_survey_id if authenticated_survey_id is not None else
+                        latest_survey_id(session, source_registry_fingerprint=plan["current_registry_fingerprint"]))
                     survey = collect_authenticated_surveys(session, registry, database,
-                        survey_id=authenticated_survey_id,
+                        survey_id=selected_survey,
                         source_registry_fingerprint=plan["current_registry_fingerprint"],
                         now=datetime.now(timezone.utc))
                     if (survey["installed"] != external_installations
