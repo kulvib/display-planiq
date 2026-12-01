@@ -389,3 +389,100 @@ def test_root_export_dispatch_is_not_available_to_unprivileged_updater(monkeypat
     result = updater_entrypoint.main(["export-rollback-reports"])
     assert result == 1
     assert "outbox export" in capsys.readouterr().err
+
+
+def _stable_system_fixture(tmp_path, *, seq=1255):
+    layout = transaction.Layout(tmp_path)
+    release_id = f"clientflow-1.4.5-seq-{seq}"
+    release = layout.releases / release_id
+    release.mkdir(parents=True)
+    manifest = {"version":"1.4.5", "release_id":release_id, "release_sequence":seq,
+                "runtime":{"python":"3.13.14"}}
+    files = {
+        "VERSION": b"1.4.5\n",
+        "client-runtime/systemd/clientflow.target": b"[Unit]\n",
+        "client-runtime/sysusers.d/clientflow.conf": b"fixture",
+        "client-runtime/tmpfiles.d/clientflow.conf": b"fixture",
+        "release/bin/clientflow-release-transaction": b"#!/opt/clientflow/active/runtime/bin/python\n",
+        "release/updater/clientflow-updater.pyz": b"fixture",
+        "release/lib/clientflow_release/transaction.py": b"fixture",
+        "release/lib/clientflow_release_format/manifest.py": b"fixture",
+        "runtime/bin/python": b"fixture-interpreter",
+        "runtime/lib/fixture.py": b"fixture-runtime",
+        "release-ready.json": json.dumps({"version":"1.4.5","release_id":release_id,
+                                          "release_sequence":seq,"python":"3.13.14"}).encode(),
+        "release-manifest.json": json.dumps(manifest).encode(),
+    }
+    for name, data in files.items():
+        path = release / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        path.chmod(0o755 if name == "runtime/bin/python" else 0o644)
+    transaction._make_immutable(release)
+    layout.active.symlink_to("releases/" + release_id)
+    state = transaction._initial_state()
+    state.update(active_release_id=release_id, highest_release_sequence=seq)
+    state["installed"][release_id] = {"version":"1.4.5","release_sequence":seq,
+        "activated_at":"fixture","manifest_sha256":transaction._manifest_digest(manifest),
+        "bundle_sha256":"a"*64,"prepared_runtime_sha256":transaction._prepared_runtime_digest(release)}
+    transaction.save_state(layout,state)
+    return layout, release_id, release, state
+
+
+def test_stable_system_runtime_preparation_is_independent_and_idempotent(tmp_path):
+    layout, rid, release, state = _stable_system_fixture(tmp_path)
+    before = layout.state_file.read_bytes()
+    result = transaction.prepare_stable_system_runtime(layout=layout)
+    assert result == transaction.prepare_stable_system_runtime(layout=layout)
+    stable = layout.stable_support_root / "system-runtime" / rid
+    assert transaction._prepared_runtime_digest(stable) == state["installed"][rid]["prepared_runtime_sha256"]
+    assert (stable/"runtime/bin/python").stat().st_ino != (release/"runtime/bin/python").stat().st_ino
+    assert layout.state_file.read_bytes() == before
+    assert transaction._read_active_release_id(layout) == rid
+    assert not layout.unit_root.exists()
+    assert not result["service_switch_authorized"] and not result["recovery_channel_authorized"]
+    for command in result["review_only_exec_start"].values():
+        assert command[0].startswith("/usr/lib/clientflow/system-runtime/")
+        assert "/opt/clientflow/active" not in command[0]
+        assert command[1:4] == ["-I","-B","-c"]
+
+
+@pytest.mark.parametrize("change", ["runtime", "seal", "intent", "high_water", "symlink", "incomplete"])
+def test_stable_system_runtime_refuses_untrusted_or_uncommitted_source(tmp_path, change):
+    layout,rid,release,state = _stable_system_fixture(tmp_path)
+    if change == "runtime":
+        path = release/"runtime/lib/fixture.py"
+        path.chmod(0o644)
+        path.write_bytes(b"tampered")
+        path.chmod(0o444)
+    elif change == "seal":
+        del state["installed"][rid]["prepared_runtime_sha256"]
+        transaction.save_state(layout,state)
+    elif change == "intent":
+        state["activation_intent"] = {"release_id":rid}
+        transaction.save_state(layout,state)
+    elif change == "high_water":
+        state["highest_release_sequence"] += 1
+        transaction.save_state(layout,state)
+    elif change == "symlink":
+        layout.stable_support_root.parent.mkdir(parents=True)
+        layout.stable_support_root.symlink_to(tmp_path/"foreign")
+    else:
+        pending = layout.stable_support_root/"system-runtime"/(".pending-"+rid)
+        pending.mkdir(parents=True, mode=0o700)
+        (pending/"foreign").write_bytes(b"preserve")
+    with pytest.raises((transaction.TransactionError, OSError)):
+        transaction.prepare_stable_system_runtime(layout=layout)
+    assert not layout.unit_root.exists()
+    if change == "incomplete":
+        assert (pending/"foreign").read_bytes() == b"preserve"
+
+
+def test_stable_system_runtime_resumes_sealed_pending_generation(tmp_path):
+    layout,rid,release,state = _stable_system_fixture(tmp_path)
+    result = transaction.prepare_stable_system_runtime(layout=layout)
+    stable = layout.stable_support_root/"system-runtime"/rid
+    pending = stable.parent/(".pending-"+rid)
+    stable.rename(pending)
+    assert transaction.prepare_stable_system_runtime(layout=layout) == result
+    assert stable.is_dir() and not pending.exists()

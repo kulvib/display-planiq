@@ -1337,6 +1337,157 @@ _STABLE_ROLLBACK_UNITS = (
 )
 
 
+_STABLE_SYSTEM_RUNTIME_LIMIT = 2
+_STABLE_SYSTEM_RUNTIME_RESERVE = 64 * 1024 * 1024
+_STABLE_SYSTEM_ENTRYPOINTS = {
+    "clientflow-system-agent.service": "clientflow_runtime.system_agent",
+    "clientflow-system-broker.service": "clientflow_runtime.system_broker",
+}
+
+
+def _trusted_system_runtime_directory(path: Path, *, sealed: bool = False) -> None:
+    meta = path.lstat()
+    if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.geteuid()
+            or meta.st_mode & 0o022 or (sealed and stat.S_IMODE(meta.st_mode) != 0o555)):
+        raise TransactionError("Stable System runtime directory is not trusted")
+
+
+def _system_runtime_root(layout: Layout, *, create: bool) -> Path:
+    path = layout.stable_support_root / "system-runtime"
+    # Check every component rather than normalizing permissions of an
+    # existing host path or following an unexpected symlink.
+    parent = layout.root
+    for component in path.relative_to(layout.root).parts:
+        parent = parent / component
+        if not parent.exists() and not parent.is_symlink() and create:
+            parent.mkdir(mode=0o755)
+            fsync_directory(parent.parent)
+        _trusted_system_runtime_directory(parent)
+    return path
+
+
+def _stable_system_runtime_receipt(generation: Path) -> dict[str, Any]:
+    _trusted_system_runtime_directory(generation, sealed=True)
+    if {entry.name for entry in generation.iterdir()} != {"runtime", "generation.json"}:
+        raise TransactionError("Stable System runtime generation inventory differs")
+    path = generation / "generation.json"
+    meta = path.lstat()
+    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
+            or meta.st_nlink != 1 or stat.S_IMODE(meta.st_mode) != 0o444):
+        raise TransactionError("Stable System runtime receipt is not trusted")
+    value = load_secure_json(path, max_bytes=4096, forbidden_mode_bits=0o222)
+    if (set(value) != {"schema_version", "release_id", "release_sequence", "manifest_sha256",
+                       "bundle_sha256", "prepared_runtime_sha256"}
+            or value["schema_version"] != 1
+            or not isinstance(value["release_id"], str)
+            or _validate_release_id(value["release_id"]) != value["release_id"]
+            or generation.name not in {value["release_id"], ".pending-" + value["release_id"]}
+            or type(value["release_sequence"]) is not int
+            or value["release_sequence"] != int(value["release_id"].rsplit("-seq-", 1)[1])
+            or any(not isinstance(value[k], str) or not _SHA256_RE.fullmatch(value[k])
+                   for k in ("manifest_sha256", "bundle_sha256", "prepared_runtime_sha256"))):
+        raise TransactionError("Stable System runtime receipt differs")
+    _verify_prepared_runtime_seal(generation, value)
+    executable = generation / "runtime/bin/python"
+    metadata = executable.lstat()
+    if not stat.S_ISREG(metadata.st_mode) or stat.S_IMODE(metadata.st_mode) != 0o555:
+        raise TransactionError("Stable System Python executable differs")
+    return value
+
+
+def prepare_stable_system_runtime(*, layout: Layout = Layout()) -> dict[str, Any]:
+    """Stage an independent, byte-verified generation, never switch services.
+
+    The root-owned prepared-runtime seal is established during verified bundle
+    preparation. Copying an old unsealed runtime or inferring the seal from
+    its current bytes is forbidden. TransactionLock excludes release mutation.
+    An incomplete private copy is a hard stop, not an instruction to remove
+    a directory. Retiring generations and changing systemd are separate gates.
+    """
+    if layout.root == Path("/") and os.geteuid() != 0:
+        raise TransactionError("Stable System runtime preparation requires root")
+    with TransactionLock(layout):
+        state = load_state(layout)
+        release_id = _read_active_release_id(layout)
+        if (release_id is None or state.get("active_release_id") != release_id
+                or state.get("activation_intent") is not None
+                or state.get("retention_intent") is not None
+                or state.get("staged_release_id") is not None):
+            raise TransactionError("A committed quiescent source release is required")
+        seq = int(release_id.rsplit("-seq-", 1)[1])
+        record = state["installed"].get(release_id)
+        if (not isinstance(record, dict) or type(record.get("release_sequence")) is not int
+                or record["release_sequence"] != seq or state.get("highest_release_sequence") != seq
+                or not record.get("activated_at")
+                or any(not isinstance(record.get(k), str) or not _SHA256_RE.fullmatch(record[k])
+                       for k in ("manifest_sha256", "bundle_sha256", "prepared_runtime_sha256"))):
+            raise TransactionError("Committed source identity or preparation seal differs")
+        source = layout.releases / release_id
+        for parent in (layout.install_root, layout.releases, source):
+            _trusted_system_runtime_directory(parent, sealed=parent == source)
+        manifest = load_secure_json(source / "release-manifest.json", forbidden_mode_bits=0o022)
+        if (_manifest_digest(manifest) != record["manifest_sha256"]
+                or manifest.get("release_id") != release_id or manifest.get("release_sequence") != seq
+                or manifest.get("version") != record.get("version")):
+            raise TransactionError("Committed source manifest differs")
+        _validate_prepared_release_tree(source, manifest)
+        _verify_prepared_runtime_seal(source, record)
+        expected = {"schema_version": 1, "release_id": release_id, "release_sequence": seq,
+                    **{k: record[k] for k in ("manifest_sha256", "bundle_sha256", "prepared_runtime_sha256")}}
+        root = _system_runtime_root(layout, create=True)
+        destination = root / release_id
+        pending = root / (".pending-" + release_id)
+        existing = []
+        for item in root.iterdir():
+            if item == pending:
+                continue
+            receipt = _stable_system_runtime_receipt(item)
+            if item.name != receipt["release_id"]:
+                raise TransactionError("Unrelated pending stable System generation")
+            existing.append(receipt)
+        if any(value["release_sequence"] > seq for value in existing):
+            raise TransactionError("Stable System runtime downgrade refused")
+        if len(existing) > _STABLE_SYSTEM_RUNTIME_LIMIT:
+            raise TransactionError("Stable System runtime generation limit exceeded")
+        if destination.exists() or destination.is_symlink():
+            if pending.exists() or pending.is_symlink() or _stable_system_runtime_receipt(destination) != expected:
+                raise TransactionError("Stable System runtime generation differs")
+        else:
+            if len(existing) >= _STABLE_SYSTEM_RUNTIME_LIMIT:
+                raise TransactionError("Stable System runtime retirement review required")
+            if pending.exists() or pending.is_symlink():
+                # A crash after sealing but before rename is resumable. A
+                # partial or foreign copy is not silently discarded.
+                if _stable_system_runtime_receipt(pending) != expected:
+                    raise TransactionError("Pending stable System runtime differs")
+            else:
+                required = sum(path.lstat().st_size for path in (source / "runtime").rglob("*")
+                               if path.is_file())
+                if shutil.disk_usage(root).free < required + _STABLE_SYSTEM_RUNTIME_RESERVE:
+                    raise TransactionError("Insufficient independent stable System runtime storage")
+                pending.mkdir(mode=0o700)
+                fsync_directory(root)
+                shutil.copytree(source / "runtime", pending / "runtime", symlinks=True)
+                _verify_prepared_runtime_seal(pending, expected)
+                atomic_write_json(pending / "generation.json", expected, mode=0o444)
+                _make_immutable(pending)
+                if _stable_system_runtime_receipt(pending) != expected:
+                    raise TransactionError("Stable System runtime copy differs")
+            os.replace(pending, destination)
+            fsync_directory(root)
+            if _stable_system_runtime_receipt(destination) != expected:
+                raise TransactionError("Published stable System runtime differs")
+        # Explicit interpreter path bypasses rewritten active-release shebangs.
+        # Return review-only commands; no drop-in, restart or capability change.
+        python = "/usr/lib/clientflow/system-runtime/" + release_id + "/runtime/bin/python"
+        commands = {unit: [python, "-I", "-B", "-c",
+                           "from " + module + " import main; raise SystemExit(main())"]
+                    for unit, module in _STABLE_SYSTEM_ENTRYPOINTS.items()}
+        return {"status": "stable_system_runtime_prepared", "generation": expected,
+                "review_only_exec_start": commands, "service_switch_authorized": False,
+                "recovery_channel_authorized": False, "deletion_authorized": False}
+
+
 def promote_durable_rollback_host(*, layout: Layout = Layout()) -> dict[str, Any]:
     """Root-only, lock-free handoff invoked from the NEW active release unit.
 

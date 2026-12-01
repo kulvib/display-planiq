@@ -1363,6 +1363,7 @@ def transaction_main(argv: list[str] | None = None) -> int:
     recover.add_argument("--expected-previous-release-id", required=True)
     recover.add_argument("--expected-release-approval-reference", required=True)
     sub.add_parser("promote-rollback-host")
+    sub.add_parser("prepare-stable-system-runtime")
     sub.add_parser("release-inventory")
     sub.add_parser("retention-run")
     sub.add_parser("retention-credential-prepare")
@@ -1451,6 +1452,10 @@ def transaction_main(argv: list[str] | None = None) -> int:
             legacy_bundles[release_id] = Path(path)
         result = run_retention_preflight(UpdaterTransport(config), client_id=config.client_id,
                                          credential_id=config.credential_id, legacy_bundles=legacy_bundles)
+    elif args.operation == "prepare-stable-system-runtime":
+        _require_root(Layout())
+        from .transaction import prepare_stable_system_runtime
+        result = prepare_stable_system_runtime()
     elif args.operation == "promote-rollback-host":
         _require_root(Layout())
         from .transaction import promote_durable_rollback_host
