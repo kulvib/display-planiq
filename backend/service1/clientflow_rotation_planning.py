@@ -156,6 +156,6 @@ def review_generalized_rotation(current,proposed,*,inventory_complete,installed_
             "Explicit installation and high-water evidence required")
     plan=plan_rotation(current,proposed,inventory_complete=inventory_complete,
                        installed_high_water=installed_high_water,**observations)
-    return {**plan,"inventory_complete":inventory_complete,
+    return {**plan,"mode":"review_only_generalized_rotation","inventory_complete":inventory_complete,
             "high_water_inventory_sha256":fingerprint(installed_high_water),
             "installation_inventory_sha256":fingerprint(observations["installed"])}

@@ -62,13 +62,15 @@ def lock_authority(conn, *, schema="public", tables=AUTHORITY_TABLES):
 
 
 def validate_locked_dependencies(current, proposed, plan, database, verified_archive,
-                                 security, external_installations):
+                                 security, external_installations, *, external_high_water=None):
     """Compare live locked dependencies with the reviewed future inventory.
 
     The expected final snapshots below are a projection, not an observation of
     local bytes. PersistentRotation separately rehashes the real active,
     staged and parked files. External installation reconciliation must be
     supplied explicitly; this does not prove that operator's survey.
+    Generalized plans also bind the independently observed per-client
+    high-water values. The historical source-pinned rotation stays unchanged.
     """
     validate_successor_registry(current, proposed)
     if (fingerprint(current) != plan["current_registry_fingerprint"]
@@ -85,6 +87,19 @@ def validate_locked_dependencies(current, proposed, plan, database, verified_arc
             or any(rid is None for rid in installed.values())
             or any(row["evidence"] != "durable_installation" for row in database["clients"].values())):
         raise RuntimeError("External installation reconciliation differs or unresolved client")
+    generalized_fields = {"inventory_complete", "high_water_inventory_sha256", "installation_inventory_sha256"}
+    if plan.get("mode") == "review_only_generalized_rotation":
+        if (not generalized_fields <= set(plan) or plan["inventory_complete"] is not True
+                or plan["blockers"] or not isinstance(external_high_water, dict)
+                or set(external_high_water) != set(installed)
+                or any(type(cid) is not int or type(value) is not int or not 0 < value <= 2147483647
+                       for cid, value in external_high_water.items())
+                or fingerprint(installed) != plan["installation_inventory_sha256"]
+                or fingerprint(external_high_water) != plan["high_water_inventory_sha256"]):
+            raise RuntimeError("Locked generalized inventory or high-water evidence differs")
+    elif (plan.get("mode") != "review_only_rotation" or generalized_fields & set(plan)
+          or external_high_water is not None):
+        raise RuntimeError("Unknown or mixed rotation review contract")
     expected = {rid: release_record(proposed, rid)["snapshot"] for rid in plan["after"]}
     required_archive = set(plan["before"]) | set(plan["after"]) | set(proposed.get("archived_qualification_ids", []))
     if (not required_archive <= set(verified_archive)
@@ -93,7 +108,7 @@ def validate_locked_dependencies(current, proposed, plan, database, verified_arc
         raise RuntimeError("Independent archive evidence incomplete")
     report = plan_retention(proposed, installed=installed, verified_render=expected,
         verified_archive=verified_archive, required_artifacts=database["required_artifacts"],
-        security_policy=security, inventory_complete=True)
+        security_policy=security, inventory_complete=True, installed_high_water=external_high_water)
     if report["blockers"] or set(report["proposed_render_ids"]) != set(plan["after"]):
         raise RuntimeError("Locked client dependencies block reviewed rotation")
     return report
@@ -101,7 +116,7 @@ def validate_locked_dependencies(current, proposed, plan, database, verified_arc
 
 @contextmanager
 def locked_rotation_authority(engine, current, proposed, plan, *, verified_archive,
-                              external_installations, verify_history=None):
+                              external_installations, verify_history=None, external_high_water=None):
     """Read-only-in-effect authority context, nested inside filesystem locks.
 
     No DML or commit; hold NOWAIT table locks until rollback. The running
@@ -119,7 +134,8 @@ def locked_rotation_authority(engine, current, proposed, plan, *, verified_archi
             with Session(bind=conn, autoflush=False) as session:
                 database = collect_database(session, registry, now=datetime.now(timezone.utc))
                 validate_locked_dependencies(current, proposed, plan, database,
-                    verified_archive, read_release_security_policy(), external_installations)
+                    verified_archive, read_release_security_policy(), external_installations,
+                    external_high_water=external_high_water)
                 if verify_history is not None:
                     if not callable(verify_history):
                         raise RuntimeError("Invalid history verifier")

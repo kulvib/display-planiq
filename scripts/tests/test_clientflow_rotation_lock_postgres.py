@@ -62,7 +62,7 @@ def test_dependency_review_uses_actual_1254_record_and_rejects_unclassified_or_a
     from scripts.clientflow_rotation_lock_review import validate_locked_dependencies
     from service1.clientflow_managed_release_registry import closed_managed_catalog, release_record
     from service1.clientflow_successor_planning import propose_successor
-    from service1.clientflow_rotation_planning import plan_rotation
+    from service1.clientflow_rotation_planning import plan_rotation, review_generalized_rotation, fingerprint
 
     from scripts.tests.qualification_registry_fixture import pre_rotation_registry
     current = pre_rotation_registry()
@@ -79,11 +79,12 @@ def test_dependency_review_uses_actual_1254_record_and_rejects_unclassified_or_a
     proposed = propose_successor(current, catalog=closed_managed_catalog(current, stable),
         control=control, candidate=candidate, certified_sources=[stable], security_policy=security,
         verified_archive=archive, archive_pending_qualification=audit.QUALIFICATION)["registry"]
-    plan = plan_rotation(current, proposed, stable_release_id=stable, control_revision=4,
+    observations = dict(stable_release_id=stable, control_revision=4,
         installed={3: stable}, verified_render={rid: archive[rid] for rid in current["retained_release_ids"]},
         verified_archive=archive, verified_staged={audit.INCOMING: archive[audit.INCOMING]},
         required_artifacts=[stable], security_policy=security,
         database_blockers=[], unclassified_archive_tags=[])
+    plan = plan_rotation(current, proposed, **observations)
     db = dict(database_snapshot_complete=True, blockers=[], stable_release_id=stable,
         control_revision=4, clients={3: dict(release_id=stable, evidence="durable_installation")},
         required_artifacts=[stable])
@@ -103,3 +104,30 @@ def test_dependency_review_uses_actual_1254_record_and_rejects_unclassified_or_a
     incomplete = {rid: snap for rid, snap in archive.items() if rid != audit.QUALIFICATION}
     with pytest.raises(RuntimeError, match="archive evidence"):
         validate_locked_dependencies(current, proposed, plan, db, incomplete, security, {3: stable})
+
+
+    # The historical pinned plan still has its original contract. Future
+    # rotations need independently observed, exact per-client high-water.
+    high_water = {3: stable_snapshot["target_release_sequence"]}
+    generalized = review_generalized_rotation(current, proposed,
+        inventory_complete=True, installed_high_water=high_water, **observations)
+    assert generalized["mode"] == "review_only_generalized_rotation"
+    assert not validate_locked_dependencies(current, proposed, generalized, db, archive,
+        security, {3: stable}, external_high_water=high_water)["blockers"]
+    for bad in (None, {}, {3: None}, {3: True}, {3: high_water[3]+1}, {3: high_water[3], 4: high_water[3]}):
+        with pytest.raises(RuntimeError, match="high-water"):
+            validate_locked_dependencies(current, proposed, generalized, db, archive,
+                security, {3: stable}, external_high_water=bad)
+    for altered in ({**generalized, "inventory_complete":False},
+                    {**generalized, "installation_inventory_sha256":"a"*64},
+                    {**generalized, "mode":"review_only_rotation"}):
+        with pytest.raises(RuntimeError):
+            validate_locked_dependencies(current, proposed, altered, db, archive,
+                security, {3:stable}, external_high_water=high_water)
+    # Even matching a changed digest cannot manufacture a compatible route:
+    # recompute the actual forward path with the observed floor under lock.
+    too_high={3: archive[audit.INCOMING]["target_release_sequence"]}
+    altered={**generalized,"high_water_inventory_sha256":fingerprint(too_high)}
+    with pytest.raises(RuntimeError, match="Locked client dependencies"):
+        validate_locked_dependencies(current, proposed, altered, db, archive,
+            security, {3:stable}, external_high_water=too_high)
