@@ -2995,6 +2995,54 @@ def release_inventory(layout: Layout = Layout()) -> dict[str, Any]:
         for key in ("active_release_id", "previous_release_id", "staged_release_id"):
             protect(state.get(key), key)
         protect(active, "active_symlink")
+        # Use the same canonical source inventory as the destructive guard.
+        # This is explicit operator evidence, not heartbeat work. Rehash each
+        # of at most two sealed generations and measure its file allocations.
+        from .local_retention import _system_runtime_sources
+        system_runtime = {"selected_release_id": None, "generations": [],
+                          "inventory_verified": False}
+        try:
+            selected, generations = _system_runtime_sources(layout)
+            system_runtime["selected_release_id"] = selected
+            for generation in generations:
+                protect(generation.name, "independent_system_runtime_source")
+            for generation in generations:
+                receipt = _stable_system_runtime_receipt(generation)
+                record = installed.get(generation.name)
+                if (not isinstance(record, dict)
+                        or any(record.get(key) != receipt[key] for key in
+                               ("release_sequence", "manifest_sha256", "bundle_sha256",
+                                "prepared_runtime_sha256"))):
+                    raise TransactionError("Stable System source differs from release journal")
+                logical_bytes = allocated_bytes = count = 0
+                # The seal verification above rejects links/special files.
+                # Measure the complete copy, including its receipt/directories.
+                def walk_error(exc):
+                    raise exc
+                for parent, directories, files in os.walk(generation, followlinks=False,
+                                                           onerror=walk_error):
+                    for path in [Path(parent), *(Path(parent) / name for name in files)]:
+                        meta = path.lstat()
+                        if (not (stat.S_ISDIR(meta.st_mode) or stat.S_ISREG(meta.st_mode))
+                                or meta.st_uid != owner or meta.st_mode & 0o222):
+                            raise TransactionError("Stable System inventory changed")
+                        allocated_bytes += meta.st_blocks * 512
+                        if stat.S_ISREG(meta.st_mode):
+                            logical_bytes += meta.st_size
+                            count += 1
+                            if count > 250001:
+                                raise TransactionError("Stable System inventory exceeds bound")
+                system_runtime["generations"].append({
+                    "release_id": generation.name, "bundle_sha256": receipt["bundle_sha256"],
+                    "logical_file_bytes": logical_bytes, "allocated_bytes": allocated_bytes,
+                    "file_count": count, "seal_verified": True,
+                })
+            system_runtime["inventory_verified"] = True
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+            blockers.append("system_runtime_inventory_unverified")
+            # An unknown dependency cannot become an apparent cleanup candidate.
+            for release_id in installed:
+                protect(release_id, "unverified_system_runtime_dependencies")
         if active is None or active != state.get("active_release_id"):
             blockers.append("active_state_not_confirmed")
         if state.get("staged_release_id") is not None:
@@ -3076,6 +3124,7 @@ def release_inventory(layout: Layout = Layout()) -> dict[str, Any]:
             "registered_count": len(installed),
             "directory_count": len(rows),
             "releases": rows,
+            "system_runtime": system_runtime,
             "blockers": sorted(set(blockers)),
             "full_payload_integrity_verified": False,
             "backend_dependency_review_required": True,

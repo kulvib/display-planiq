@@ -443,3 +443,21 @@ def test_retirement_scope_preserves_history_and_fences_unfinished_or_unpinned_jo
     finally:
         os.close(fd)
 
+def test_generalized_successor_without_retirement_review_stays_closed(tmp_path, monkeypatch):
+    data, plan, _ = _retirement_review_fixture()
+    monkeypatch.setattr(startup, "verify_inherited_mount", lambda *a, **k: None)
+    monkeypatch.setattr(startup, "present", lambda fd: False)
+    monkeypatch.setattr(startup, "completion_present", lambda fd, plan: True)
+    calls = []
+    monkeypatch.setattr(startup, "verify_completed_store", lambda *a, **k: calls.append("active"))
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert startup.startup_mode(tmp_path, fd, data, plan, plan["proposed_registry_fingerprint"],
+                                    artifact_owner=0) == "ordinary"
+        with pytest.raises(RuntimeError, match="pinned completed retirement"):
+            startup.startup_mode(tmp_path, fd, data, plan, startup.enabled_successor_fingerprint(data),
+                                 artifact_owner=0)
+        assert calls == ["active"]
+    finally:
+        os.close(fd)
+
