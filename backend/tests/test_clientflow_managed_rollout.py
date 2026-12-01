@@ -31,16 +31,19 @@ def creation_session():
         engine.dispose()
 
 
-def target(client_id, version="1.4.2"):
+def target(client_id, version="1.4.4"):
     return SimpleNamespace(client_id=client_id, expected_source_version=version)
 
 
 def test_current_registration_is_exact_and_reviewed():
     policy = managed.current_policy()
     assert policy.enabled is False
-    assert policy.target["target_release_sequence"] == 1254
-    assert policy.source["target_release_sequence"] == 1252
-    assert policy.target["bundle_sha256"] == "47506835d899e7e6f826c80281862adff20056174721e182c81126042fb18637"
+    assert policy.target["target_release_sequence"] == 1255
+    assert policy.source["target_release_sequence"] == 1254
+    assert policy.revision == 5
+    assert policy.source["bundle_sha256"] == "47506835d899e7e6f826c80281862adff20056174721e182c81126042fb18637"
+    assert policy.target["bundle_sha256"] == "2b00fdeae09e28fd216f114a6dba53ec02607c63c8af9040e06124b7b2baa57a"
+    assert managed.source_versions(policy) == ["1.4.4"]
     with pytest.raises(managed.ManagedRolloutDenied):
         managed.require_control(None, replace(policy, enabled=False))
 
@@ -49,7 +52,7 @@ def test_selection_accepts_arbitrary_compatible_client_ids():
     policy = managed.current_policy()
     assert [row.client_id for row in managed.select_targets(policy, [target(80), target(7)])] == [7,80]
     assert len(managed.select_targets(policy, [target(i) for i in range(1,201)])) == 200
-    for invalid in ([], [target(7),target(7)], [target(True)], [target(0)], [target(7,"1.4.0")],
+    for invalid in ([], [target(7),target(7)], [target(True)], [target(0)], [target(7,"1.4.0")], [target(7,"1.4.2")],
                     [target(i) for i in range(1,202)]):
         with pytest.raises(managed.ManagedRolloutDenied):
             managed.select_targets(policy, invalid)
@@ -232,11 +235,11 @@ def test_creation_cannot_substitute_a_different_reviewed_source_or_scope(monkeyp
     monkeypatch.setattr(managed, "require_client", lambda *a, **k: SimpleNamespace(organization_id=70))
     args = dict(snapshot=policy.target, client_id=7, requested_by_user_id=1,
         allow_downgrade=False, authority=managed.MANAGED_AUTHORITY)
-    for version, organization in ((None,70), ("1.4.0",70), ("1.4.2",80), ("1.4.2",True)):
+    for version, organization in ((None,70), ("1.4.0",70), ("1.4.2",70), ("1.4.4",80), ("1.4.4",True)):
         with pytest.raises(managed.ManagedRolloutDenied):
             managed.authorize_creation(None, **args, expected_source_version=version,
                                        expected_organization_id=organization)
-    assert managed.authorize_creation(None, **args, expected_source_version="1.4.2",
+    assert managed.authorize_creation(None, **args, expected_source_version="1.4.4",
         expected_organization_id=70) == managed.authorization_payload(policy)
 
 

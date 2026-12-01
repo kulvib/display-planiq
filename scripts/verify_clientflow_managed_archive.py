@@ -215,7 +215,15 @@ def reviewed_1254_archive_registry(root=ROOT):
     expected["transitions"].append({"source_release_id": INCOMING,
         "target_release_id": ORDINARY_CANDIDATE_ID, "revision": 5})
     validate_registry(expected)
-    require(load_registry() == expected, "Ordinary registration changed historical successor")
+    # Accept only the next exact closed rotation of the same immutable
+    # records. This remains a historical audit, not a deployment selector.
+    closed = deepcopy(expected)
+    closed["active"] = {"source_release_id": INCOMING, "target_release_id": ORDINARY_CANDIDATE_ID,
+                        "revision": 5, "enabled": False}
+    closed["retained_release_ids"] = expected["retained_release_ids"][1:] + [ORDINARY_CANDIDATE_ID]
+    from service1.clientflow_managed_release_registry import validate_successor_registry
+    validate_successor_registry(expected, closed)
+    require(load_registry() in (expected, closed), "Ordinary registration changed historical successor")
     return historical
 
 

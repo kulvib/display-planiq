@@ -30,8 +30,11 @@ def test_exact_approved_source_and_candidate_are_separate_from_active_catalog():
     assert row["approved_bundle_sha256"] == "8ddabdb5429f116b93a4b3ee7433c09572bcc8d8cbeda18160ececb5dde130a1"
     from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog
     assert closed_standard_catalog()["catalog_sequence"] == 1251
-    from scripts.tests.qualification_registry_fixture import closed_1252_catalog_bytes
-    assert json.loads(closed_1252_catalog_bytes()) == closed_managed_catalog(load_registry(), CANDIDATE_ID)
+    from scripts.tests.qualification_registry_fixture import (
+        closed_1252_catalog_bytes, pre_1255_registration_registry,
+    )
+    assert json.loads(closed_1252_catalog_bytes()) == closed_managed_catalog(
+        pre_1255_registration_registry(), CANDIDATE_ID)
     assert load_catalog() == closed_managed_catalog(load_registry(), "clientflow-1.4.4-seq-1254")
     assert load_catalog()["catalog_sequence"] == 1254
     assert load_catalog()["releases"][0]["update_allowed"] is False

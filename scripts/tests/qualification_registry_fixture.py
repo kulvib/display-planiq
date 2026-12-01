@@ -101,3 +101,13 @@ def pre_1255_registration_bytes():
 
 def pre_1255_registration_registry():
     return json.loads(pre_1255_registration_bytes())
+
+
+def reviewed_1255_transition():
+    """Frozen operator-reviewed before/after pair; not live authority."""
+    path = Path(__file__).resolve().parents[2] / "backend/service1/clientflow_1255_restore_review.json"
+    raw = path.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == "b55a3529a9397f79c7250780983a1e76f24eb4f8967c8fc52c9ada0801d095f5"
+    review = json.loads(raw)
+    assert review["schema_version"] == 2
+    return review["old_registry"], review["new_registry"]

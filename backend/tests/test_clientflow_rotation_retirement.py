@@ -15,7 +15,7 @@ from service1.clientflow_rotation_retirement import retire_completed, retirement
 
 def fixture(tmp_path, *, ordinary=False, prepared=False):
     assert not prepared or ordinary
-    data, _, _, installed = startup.reviewed_transition()
+    data, _, _, installed = startup.reviewed_historical_transition()
     old, new = deepcopy(data["old_registry"]), deepcopy(data["new_registry"])
     if ordinary:
         # Construct the equivalent ordinary successor without a qualification
@@ -132,7 +132,7 @@ def test_new_registry_runtime_and_backup_contract_remain_closed(monkeypatch):
     from scripts.tests.qualification_registry_fixture import closed_1252_catalog_bytes
     from service1.clientflow_backup_contract import profile
     from service1.clientflow_qualification_planning import qualification_pending
-    data, plan, _, _ = startup.reviewed_transition()
+    data, plan, _, _ = startup.reviewed_historical_transition()
     old, new = data["old_registry"], data["new_registry"]
     control = data["expected_control"]
     catalog = json.loads(closed_1252_catalog_bytes())

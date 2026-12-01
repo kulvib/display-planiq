@@ -1,9 +1,9 @@
 {
   "active": {
-    "enabled": false,
-    "revision": 4,
-    "source_release_id": "clientflow-1.4.2-seq-1252",
-    "target_release_id": "clientflow-1.4.4-seq-1254"
+    "source_release_id": "clientflow-1.4.4-seq-1254",
+    "target_release_id": "clientflow-1.4.5-seq-1255",
+    "revision": 5,
+    "enabled": false
   },
   "archived_qualification_ids": [
     "clientflow-1.4.3-seq-1253"
@@ -293,9 +293,9 @@
     }
   ],
   "retained_release_ids": [
-    "clientflow-1.4.1-seq-1251",
     "clientflow-1.4.2-seq-1252",
-    "clientflow-1.4.4-seq-1254"
+    "clientflow-1.4.4-seq-1254",
+    "clientflow-1.4.5-seq-1255"
   ],
   "schema_version": 1,
   "transitions": [

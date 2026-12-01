@@ -49,7 +49,13 @@ def main():
     expected["releases"].append(json.loads(candidate))
     expected["transitions"].append({"source_release_id": "clientflow-1.4.4-seq-1254",
         "target_release_id": "clientflow-1.4.5-seq-1255", "revision": 5})
-    assert deployed == expected
+    general = "backend/service1/clientflow_general_rotation_review.json"
+    general_raw = (root / general).read_bytes()
+    assert sha(general_raw) == "b55a3529a9397f79c7250780983a1e76f24eb4f8967c8fc52c9ada0801d095f5"
+    general_data = json.loads(general_raw)
+    assert general_data["old_registry"] == expected
+    assert general_data["new_registry"] == deployed
+    assert general_data["activation_enabled"] is True
     assert deployed["active"]["enabled"] is False
     def replace_once(raw, before, after):
         assert raw.count(before) == 1
@@ -67,7 +73,10 @@ def main():
         registry: old,
         loader: replace_once((root / loader).read_bytes(), sha(current).encode(), sha(old).encode()),
         review: reviewed,
-        startup: replace_once((root / startup).read_bytes(), sha(original_review).encode(), sha(reviewed).encode()),
+        startup: replace_once(replace_once((root / startup).read_bytes(),
+            sha(original_review).encode(), sha(reviewed).encode()),
+            ('GENERAL_REVIEW_SHA256 = "' + sha(general_raw) + '"').encode(),
+            b"GENERAL_REVIEW_SHA256 = None"),
     }
     manifest_path = root / "SHA256SUMS.txt"
     manifest = manifest_path.read_bytes()
@@ -77,6 +86,8 @@ def main():
         manifest = replace_once(manifest, (sha(before) + "  " + name).encode(),
                                 (sha(new) + "  " + name).encode())
         path.write_bytes(new)
+    manifest = replace_once(manifest, (sha(general_raw) + "  " + general + "\n").encode(), b"")
+    (root / general).unlink()
     manifest_path.write_bytes(manifest)
     print("DISPLAY_HISTORICAL_SMOKE_SOURCE_FIXTURE=READY")
 
