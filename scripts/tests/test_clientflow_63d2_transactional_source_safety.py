@@ -33,8 +33,8 @@ def test_stable_policy_and_inert_ui_are_never_implicitly_reopened():
     assert '"deployment_authorized": False' in admin
     catalog = (ROOT / 'backend/service1/clientflow_release_catalog.json').read_text(encoding='utf-8')
     import hashlib
-    assert hashlib.sha256(catalog.encode("utf-8")).hexdigest() == "5637e0c5de50c0310da4a2b4a3af150156a3903c452acdd5da2883e26e968c9c"
-    assert '"latest_stable": "1.4.2"' in catalog
+    assert hashlib.sha256(catalog.encode("utf-8")).hexdigest() == "cb3785ea4e347f023f169207496b39f34babb09556880947a8294b11eb108757"
+    assert '"latest_stable": "1.4.4"' in catalog
     assert '"default_install_version": null' in catalog
     assert '"managed_closed_standard": true' in catalog
     assert '"max_selectable_versions": 1' in catalog

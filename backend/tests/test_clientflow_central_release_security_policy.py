@@ -255,16 +255,18 @@ def test_standard_rechecks_security_policy_on_each_fresh_install(monkeypatch, tm
         resolve_fresh_install_release()
 
 
-def test_promoted_1252_catalog_denies_fresh_install_and_ordinary_update():
+def test_promoted_1254_catalog_denies_fresh_install_and_ordinary_update():
     from service1.clientflow_releases import (
         load_catalog, resolve_release, resolve_fresh_install_release, ClientFlowCatalogError,
     )
     load_catalog.cache_clear()
     try:
-        assert load_catalog()["catalog_sequence"] == 1252
+        assert load_catalog()["catalog_sequence"] == 1254
         with pytest.raises(ClientFlowCatalogError, match="ingen åben nyinstallation"):
             resolve_fresh_install_release()
         with pytest.raises(ClientFlowCatalogError, match="Versionen kan ikke installeres"):
+            resolve_release("1.4.4")
+        with pytest.raises(ClientFlowCatalogError, match="findes ikke"):
             resolve_release("1.4.2")
     finally:
         load_catalog.cache_clear()

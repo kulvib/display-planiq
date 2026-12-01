@@ -50,7 +50,7 @@ def test_51f_source_build_identity_is_monotonic_and_catalog_never_leads_it() -> 
         }
     else:
         assert sequence_gap in {0, 1}
-    if (catalog_sequence, source_sequence, version) in {(1252, 1254, "1.4.4"), (1252, 1255, "1.4.5")}:
+    if (catalog_sequence, source_sequence, version) in {(1252, 1254, "1.4.4"), (1252, 1255, "1.4.5"), (1254, 1255, "1.4.5")}:
         registry = json.loads((ROOT / "backend/service1/clientflow_managed_release_registry.json").read_text())
         assert registry["active"] == {
             "source_release_id": "clientflow-1.4.2-seq-1252",
@@ -77,12 +77,12 @@ def test_51f_source_build_identity_is_monotonic_and_catalog_never_leads_it() -> 
     assert selected["version"] == catalog["default_install_version"]
     assert selected["release_sequence"] == 1239
     assert historical_sequence == 1243
-    assert catalog_sequence == 1252
-    assert live_catalog["latest_stable"] == "1.4.2"
+    assert catalog_sequence == 1254
+    assert live_catalog["latest_stable"] == "1.4.4"
     assert live_catalog["default_install_version"] is None
     assert live_catalog["managed_closed_standard"] is True
     assert len(live_catalog["releases"]) == 1
-    assert live_catalog["releases"][0]["release_id"] == "clientflow-1.4.2-seq-1252"
+    assert live_catalog["releases"][0]["release_id"] == "clientflow-1.4.4-seq-1254"
     assert live_catalog["releases"][0]["install_modes"] == ["in_place_update"]
     assert live_catalog["releases"][0]["installable"] is False
     assert live_catalog["releases"][0]["update_allowed"] is False
@@ -94,7 +94,7 @@ def test_51f_source_build_identity_is_monotonic_and_catalog_never_leads_it() -> 
     assert selected_tuple <= source_tuple
     # 1240 remains revoked; 1241 and 1242 are update-only and never the default.
     # The default 1239 selector must never silently become an update target.
-    assert source_sequence == 1255 and catalog_sequence == 1252 and historical_sequence == 1243
+    assert source_sequence == 1255 and catalog_sequence == 1254 and historical_sequence == 1243
     assert selected_tuple < source_tuple
     pilot = catalog["releases"][1]
     assert pilot["release_sequence"] == 1241

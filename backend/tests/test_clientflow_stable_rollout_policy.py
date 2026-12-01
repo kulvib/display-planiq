@@ -86,7 +86,7 @@ def test_unpromoted_source_never_changes_existing_default(tmp_path, monkeypatch)
         releases.load_catalog.cache_clear()
     # Read-only synthetic test never changed the live catalog.
     from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog
-    assert json.loads((ROOT / "backend/service1/clientflow_release_catalog.json").read_text()) == closed_managed_catalog(load_registry(), "clientflow-1.4.2-seq-1252")
+    assert json.loads((ROOT / "backend/service1/clientflow_release_catalog.json").read_text()) == closed_managed_catalog(load_registry(), "clientflow-1.4.4-seq-1254")
 
 
 def test_stable_requires_explicit_operator_flag(monkeypatch):

@@ -58,8 +58,8 @@ def test_active_standard_is_exact_and_historical_catalog_remains_closed():
     assert catalog["releases"][0]["min_current_version"] == catalog["releases"][0]["max_current_version"] == "1.4.0"
     assert catalog["releases"][0]["rollback_allowed"] is False
     from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog
-    assert releases.load_catalog() == closed_managed_catalog(load_registry(), "clientflow-1.4.2-seq-1252")
-    assert source.verified_mode(ROOT) == "closed_1252_standard"
+    assert releases.load_catalog() == closed_managed_catalog(load_registry(), "clientflow-1.4.4-seq-1254")
+    assert source.verified_mode(ROOT) == "closed_1254_standard"
     assert source.projected_stable_1245(ROOT)["catalog_sequence"] == 1245
     with pytest.raises(pilot.Pilot1251Denied):
         standard.validate_closed_standard_catalog(pilot.closed_baseline_catalog())
@@ -207,10 +207,24 @@ def test_closed_1252_source_gate_preserves_history_and_rejects_modified_catalog(
     for path in paths:
         dst = tmp_path / path
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / path, dst)
+        shutil.copy2(ROOT / ("backend/service1/clientflow_release_catalog_1252_closed.stage.json" if path == source.ACTIVE_PATH else path), dst)
     assert source.verified_mode(tmp_path) == "closed_1252_standard"
     assert source.projected_stable_1245(tmp_path)["releases"][0]["release_id"] == "clientflow-1.3.44-seq-1245"
     active = tmp_path / source.ACTIVE_PATH
     active.write_bytes(active.read_bytes() + b"\n")
     with pytest.raises(source.ActiveCatalogDenied):
         source.verified_mode(tmp_path)
+    # The current reviewed catalogue is independently pinned and fail-closed.
+    for path in ("backend/service1/clientflow_release_catalog_1252_closed.stage.json",
+                 "backend/service1/clientflow_1254_successor_approval.json", source.ACTIVE_PATH):
+        shutil.copy2(ROOT / path, tmp_path / path)
+    assert source.verified_mode(tmp_path) == "closed_1254_standard"
+    assert source.projected_stable_1245(tmp_path)["catalog_sequence"] == 1245
+    for path in (source.ACTIVE_PATH, "backend/service1/clientflow_release_catalog_1252_closed.stage.json",
+                 "backend/service1/clientflow_1254_successor_approval.json"):
+        changed = tmp_path / path
+        original = changed.read_bytes()
+        changed.write_bytes(original + b"\n")
+        with pytest.raises(source.ActiveCatalogDenied):
+            source.verified_mode(tmp_path)
+        changed.write_bytes(original)
