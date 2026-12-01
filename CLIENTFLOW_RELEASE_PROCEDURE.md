@@ -1,6 +1,6 @@
 # ClientFlow 1.3 canonical release procedure
 
-This procedure describes the current v2 source/release contract. Historical multi-version installers and signed catalog flows are not part of the canonical repository.
+This procedure records the v2 release contract and historical transition details. For all future releases, the binding [ClientFlow release compatibility and operations policy](docs/CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md) applies. Every new release must prove direct compatibility with all supported installed sources before ordinary release approval; older examples do not grant current authority or override that requirement. Existing executable safety gates remain in force until replaced by reviewed implementation.
 
 ## 1. Inputs
 
