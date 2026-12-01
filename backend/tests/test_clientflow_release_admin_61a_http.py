@@ -1758,6 +1758,17 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     assert http.post(prep_path,json=prep_body).json()==operation
     assert http.get(prep_path).json()["operation"]==operation
     assert http.get(prep_path).json()["recovery"]["credential_state"]=="original_active"
+    from service1.clientflow_retention_remote_recovery import ROLLBACK_RECOVERY_ENABLED
+    monkeypatch.setenv(ROLLBACK_RECOVERY_ENABLED,"false")
+    remote_path=prep_path+"/"+operation_id
+    remote_body={"request_sha256":operation["request_sha256"]}
+    commands_before={row.id for row in session.exec(select(ClientCommand)).all()}
+    tokens_before={row.id for row in session.exec(select(ClientFlowUpdateProvisioningToken)).all()}
+    assert http.post(remote_path+"/remote-prepare",json=remote_body).status_code==409
+    assert http.post(remote_path+"/remote-authorize",json={**remote_body,"confirmed":True,"password":"correct-password"}).status_code==409
+    assert {row.id for row in session.exec(select(ClientCommand)).all()}==commands_before
+    assert {row.id for row in session.exec(select(ClientFlowUpdateProvisioningToken)).all()}==tokens_before
+    assert "remote_recovery" not in http.get(prep_path).json()
     nested_revocation=session.begin_nested()
     try:
         revoked=session.get(ClientFlowUpdateCredential,credential)

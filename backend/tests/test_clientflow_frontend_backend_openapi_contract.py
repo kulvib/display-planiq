@@ -145,6 +145,8 @@ def test_running_app_exposes_only_managed_release_administration():
         ("POST", admin + "/rollback/clients/{client_id}/preparations"),
         ("POST", admin + "/rollback/clients/{client_id}/preparations/{operation_id}/cancel"),
         ("POST", admin + "/rollback/clients/{client_id}/preparations/{operation_id}/approve"),
+        ("POST", admin + "/rollback/clients/{client_id}/preparations/{operation_id}/remote-prepare"),
+        ("POST", admin + "/rollback/clients/{client_id}/preparations/{operation_id}/remote-authorize"),
         ("POST", admin + "/retention/clients/{client_id}/{operation_id}/abandon"),
         ("POST", admin + "/retention/clients/{client_id}/{operation_id}/recover-credential"),
         ("POST", admin + "/retention/clients/{client_id}/{operation_id}/remote-prepare"),
@@ -198,3 +200,16 @@ def test_legacy_rollback_issuance_is_not_mounted_but_receipts_remain():
     for path in ("/api/clientflow-rollback-permits/{permit_id}/revoke",
                  "/api/clientflow-update/rollback-permits/{permit_id}/events"):
         assert ("POST", path) in live and "post" in paths[path]
+
+
+def test_rollback_remote_recovery_request_contract_is_exact():
+    openapi = app.openapi()
+    base = "/api/clientflow/release-administration/rollback/clients/{client_id}/preparations/{operation_id}"
+    for suffix, expected in (("/remote-prepare", {"request_sha256"}),
+                             ("/remote-authorize", {"request_sha256", "password", "confirmed"})):
+        operation = openapi["paths"][base + suffix]["post"]
+        schema = _resolve_ref(openapi, _json_schema(operation["requestBody"]["content"]))
+        assert set(schema["properties"]) == expected
+        assert set(schema["required"]) == expected
+        assert schema["additionalProperties"] is False
+        assert "200" in operation["responses"]
