@@ -486,3 +486,65 @@ def test_stable_system_runtime_resumes_sealed_pending_generation(tmp_path):
     stable.rename(pending)
     assert transaction.prepare_stable_system_runtime(layout=layout) == result
     assert stable.is_dir() and not pending.exists()
+
+
+def test_stable_system_configuration_is_one_atomic_shared_dropin(tmp_path):
+    layout,rid,release,state = _stable_system_fixture(tmp_path)
+    transaction.prepare_stable_system_runtime(layout=layout)
+    args = dict(release_id=rid, expected_bundle_sha256="a"*64, expected_previous="none", layout=layout)
+    result = transaction.configure_stable_system_runtime(**args)
+    assert result == transaction.configure_stable_system_runtime(**args)
+    path = transaction._stable_system_dropin_path(layout)
+    assert path.parent.name == "clientflow-system-.service.d"
+    assert path.read_bytes() == transaction._stable_system_dropin_bytes(rid)
+    assert not result["services_started"] and not result["recovery_channel_authorized"]
+    assert transaction._read_active_release_id(layout) == rid
+    restore = transaction.configure_stable_system_runtime(**{**args,"expected_previous":rid},restore_legacy=True)
+    assert restore["status"] == "legacy_system_runtime_restored"
+    assert not path.exists()
+    assert transaction.configure_stable_system_runtime(**{**args,"expected_previous":rid},restore_legacy=True) == restore
+
+
+def test_stable_system_configuration_restores_exact_prior_on_reload_failure(tmp_path, monkeypatch):
+    layout,rid,release,state = _stable_system_fixture(tmp_path)
+    transaction.prepare_stable_system_runtime(layout=layout)
+    observed = []
+    def reload(layout_arg, selected):
+        observed.append(selected)
+        if selected == rid:
+            raise transaction.TransactionError("fixture reload failed")
+    monkeypatch.setattr(transaction,"_reload_stable_system_dropin",reload)
+    with pytest.raises(transaction.TransactionError,match="fixture reload failed"):
+        transaction.configure_stable_system_runtime(release_id=rid, expected_bundle_sha256="a"*64,
+                                                    expected_previous="none",layout=layout)
+    assert observed == [rid,None]
+    assert not transaction._stable_system_dropin_path(layout).exists()
+    assert transaction._read_active_release_id(layout) == rid
+
+
+@pytest.mark.parametrize("blocker", ["journal","coordinator","rollback","foreign_dropin","wrong_hash","wrong_previous"])
+def test_stable_system_configuration_denies_unsafe_switch(tmp_path, blocker):
+    layout,rid,release,state = _stable_system_fixture(tmp_path)
+    transaction.prepare_stable_system_runtime(layout=layout)
+    args=dict(release_id=rid, expected_bundle_sha256="a"*64,expected_previous="none",layout=layout)
+    if blocker=="journal":
+        transaction.atomic_write_json(layout.path("/var/lib/clientflow/system-broker/command-journal.json"),
+                                      {"fixture":{"state":"in_doubt"}})
+    elif blocker=="coordinator":
+        transaction.install_coordinator.claim(owner="update_os",operation_id=str(uuid.uuid4()),
+                                               root=layout.path("/var/lib/clientflow/install-coordinator"))
+    elif blocker=="rollback":
+        transaction.atomic_write_json(layout.state_root/"managed-rollback-preparation.json",{})
+    elif blocker=="foreign_dropin":
+        transaction.atomic_write_bytes(transaction._stable_system_dropin_path(layout),b"[Service]\n# foreign\n",mode=0o644)
+    elif blocker=="wrong_hash":
+        args["expected_bundle_sha256"]="b"*64
+    else:
+        args["expected_previous"]="clientflow-1.4.4-seq-1254"
+    with pytest.raises(transaction.TransactionError):
+        transaction.configure_stable_system_runtime(**args)
+    path=transaction._stable_system_dropin_path(layout)
+    if blocker=="foreign_dropin":
+        assert path.read_bytes()==b"[Service]\n# foreign\n"
+    else:
+        assert not path.exists()

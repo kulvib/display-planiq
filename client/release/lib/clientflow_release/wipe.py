@@ -6,7 +6,9 @@ import grp
 import shutil
 import subprocess
 
-from .transaction import Layout, _disable_power_lifecycle_reporters, _quiesce_runtime, _remove_definitions
+from .transaction import (Layout, _disable_power_lifecycle_reporters, _quiesce_runtime, _remove_definitions,
+                          _read_stable_system_dropin, _stable_system_dropin_path)
+from .filesystem import fsync_directory
 
 USERS = (
     "clientflow",
@@ -45,6 +47,12 @@ def wipe(*, reason: str, confirm: str, layout: Layout = Layout()) -> None:
         _quiesce_runtime(layout, require_target=False)
         _disable_power_lifecycle_reporters(layout)
         subprocess.run(["/usr/bin/systemctl", "disable", "clientflow.target"], check=False)
+    # Never leave a managed override pointing at a removed host runtime.
+    _, stable_system_dropin = _read_stable_system_dropin(layout)
+    if stable_system_dropin is not None:
+        dropin_path = _stable_system_dropin_path(layout)
+        dropin_path.unlink()
+        fsync_directory(dropin_path.parent)
     _remove_definitions(layout)
     for unit_name in ("planiq-rollback-outbox-export.service", "planiq-rollback-outbox-export.timer"):
         path = layout.unit_root / unit_name

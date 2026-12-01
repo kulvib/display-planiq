@@ -1488,6 +1488,174 @@ def prepare_stable_system_runtime(*, layout: Layout = Layout()) -> dict[str, Any
                 "recovery_channel_authorized": False, "deletion_authorized": False}
 
 
+_STABLE_SYSTEM_DROPIN = "70-planiq-stable-system-runtime.conf"
+_STABLE_SYSTEM_SOCKET = "clientflow-system-broker.socket"
+_STABLE_SYSTEM_DISPATCH = (
+    "import importlib,sys; raise SystemExit(importlib.import_module("
+    "{'clientflow-system-agent.service':'clientflow_runtime.system_agent',"
+    "'clientflow-system-broker.service':'clientflow_runtime.system_broker'}[sys.argv[1]]).main())"
+)
+
+
+def _stable_system_dropin_path(layout):
+    return layout.unit_root / "clientflow-system-.service.d" / _STABLE_SYSTEM_DROPIN
+
+
+def _stable_system_dropin_bytes(release_id):
+    _validate_release_id(release_id)
+    python = "/usr/lib/clientflow/system-runtime/" + release_id + "/runtime/bin/python"
+    return ('[Service]\nExecStart=\nExecStart=' + python + ' -I -B -c "'
+            + _STABLE_SYSTEM_DISPATCH + '" %n\n').encode("ascii")
+
+
+def _read_stable_system_dropin(layout):
+    path = _stable_system_dropin_path(layout)
+    for folder in (layout.unit_root, path.parent):
+        if folder.exists() or folder.is_symlink():
+            _trusted_system_runtime_directory(folder)
+    if not path.exists() and not path.is_symlink():
+        return None, None
+    meta = path.lstat()
+    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
+            or meta.st_nlink != 1 or stat.S_IMODE(meta.st_mode) != 0o644 or meta.st_size > 4096):
+        raise TransactionError("Stable System drop-in is not trusted")
+    raw = path.read_bytes()
+    match = re.search(rb"/usr/lib/clientflow/system-runtime/(clientflow-\d+\.\d+\.\d+-seq-[1-9]\d*)/runtime/bin/python ", raw)
+    if match is None or raw != _stable_system_dropin_bytes(match.group(1).decode("ascii")):
+        raise TransactionError("Unknown stable System drop-in; preserve it")
+    return match.group(1).decode("ascii"), raw
+
+
+def _assert_system_services_stopped(layout):
+    if layout.root != Path("/"):
+        return
+    names = _run(["/usr/bin/systemctl", "list-unit-files", "clientflow-system-*.service",
+                  "--no-legend", "--no-pager"], timeout=15).stdout.splitlines()
+    if {line.split()[0] for line in names if line.strip()} != set(_STABLE_SYSTEM_ENTRYPOINTS):
+        raise TransactionError("Stable System service prefix inventory differs")
+    for unit in (*_STABLE_SYSTEM_ENTRYPOINTS, _STABLE_SYSTEM_SOCKET):
+        result = _run(["/usr/bin/systemctl", "show", unit, "-p", "ActiveState", "--value"], timeout=10)
+        if result.stdout.strip() != "inactive":
+            raise TransactionError("Stable System services and socket must be inactive")
+
+
+def _assert_system_journal_terminal(layout):
+    path = layout.path("/var/lib/clientflow/system-broker/command-journal.json")
+    if not path.exists() and not path.is_symlink():
+        return
+    meta = path.lstat()
+    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
+            or meta.st_nlink != 1 or meta.st_mode & 0o077):
+        raise TransactionError("System command journal is not trusted")
+    journal = load_secure_json(path)
+    if any(not isinstance(item, dict) or item.get("state") != "completed"
+           for item in journal.values()):
+        raise TransactionError("Unresolved System command blocks runtime switch")
+
+
+def _reload_stable_system_dropin(layout, release_id):
+    if layout.root != Path("/"):
+        return
+    _run(["/usr/bin/systemctl", "daemon-reload"], timeout=30)
+    for unit in _STABLE_SYSTEM_ENTRYPOINTS:
+        paths = _run(["/usr/bin/systemctl", "show", unit, "-p", "DropInPaths", "--value"],
+                     timeout=10).stdout.split()
+        command = _run(["/usr/bin/systemctl", "show", unit, "-p", "ExecStart", "--value"],
+                       timeout=10).stdout
+        expected = ("/usr/lib/clientflow/system-runtime/" + release_id + "/runtime/bin/python"
+                    if release_id is not None else "/opt/clientflow/active/runtime/bin/" + unit.removesuffix(".service"))
+        if ((str(_stable_system_dropin_path(layout)) in paths) != (release_id is not None)
+                or ("path=" + expected + " ;") not in command):
+            raise TransactionError("Effective System service configuration differs")
+        if release_id is not None and ("argv[]=" + expected + " -I -B -c ") not in command:
+            raise TransactionError("Effective System service arguments differ")
+
+
+def configure_stable_system_runtime(*, release_id, expected_bundle_sha256, expected_previous,
+                                    restore_legacy=False, layout: Layout = Layout()):
+    """Atomic paired service wiring on an externally quiesced host.
+
+    No service stop/start, release activation, or new recovery authority.
+    Restore the exact previous file on reload failure. A crash leaves a
+    single old or new selection, not two independently committed files.
+    """
+    if layout.root == Path("/") and os.geteuid() != 0:
+        raise TransactionError("Stable System wiring requires root")
+    _validate_release_id(release_id)
+    if not isinstance(expected_bundle_sha256, str) or not _SHA256_RE.fullmatch(expected_bundle_sha256):
+        raise TransactionError("Expected stable runtime bundle SHA-256 required")
+    if expected_previous != "none":
+        _validate_release_id(expected_previous)
+    coordinator = layout.path("/var/lib/clientflow/install-coordinator")
+    with TransactionLock(layout), install_coordinator._locked(coordinator):
+        if install_coordinator._load(coordinator) is not None:
+            raise TransactionError("Another installation is active or in doubt")
+        state = load_state(layout)
+        active = _read_active_release_id(layout)
+        if (active != state.get("active_release_id") or active is None
+                or state.get("activation_intent") is not None
+                or state.get("retention_intent") is not None
+                or state.get("staged_release_id") is not None):
+            raise TransactionError("A committed quiescent release is required")
+        from .managed_rollback_preparation import has_pending
+        if has_pending(layout):
+            raise TransactionError("Managed rollback preparation blocks runtime switch")
+        _assert_system_services_stopped(layout)
+        _assert_system_journal_terminal(layout)
+        root = _system_runtime_root(layout, create=False)
+        generation = _stable_system_runtime_receipt(root / release_id)
+        if generation["bundle_sha256"] != expected_bundle_sha256:
+            raise TransactionError("Stable System runtime bundle differs")
+        old_id, old_raw = _read_stable_system_dropin(layout)
+        if old_id is not None:
+            _stable_system_runtime_receipt(root / old_id)
+        desired_id = None if restore_legacy else release_id
+        if restore_legacy:
+            if active != release_id or expected_previous != release_id or old_id not in (release_id, None):
+                raise TransactionError("Legacy restore does not match the committed source")
+        else:
+            record = state["installed"].get(release_id)
+            if (active != release_id or not isinstance(record, dict)
+                    or state.get("highest_release_sequence") != generation["release_sequence"]
+                    or not record.get("activated_at")
+                    or any(record.get(k) != generation[k] for k in
+                           ("bundle_sha256", "manifest_sha256", "prepared_runtime_sha256", "release_sequence"))):
+                raise TransactionError("Stable System selection source differs")
+            if old_id is not None and old_id != release_id:
+                if int(old_id.rsplit("-seq-", 1)[1]) >= generation["release_sequence"]:
+                    raise TransactionError("Stable System downgrade refused")
+        previous_id = None if expected_previous == "none" else expected_previous
+        if old_id not in (previous_id, desired_id):
+            raise TransactionError("Stable System selection compare-and-swap failed")
+        path = _stable_system_dropin_path(layout)
+        desired = None if restore_legacy else _stable_system_dropin_bytes(release_id)
+        _assert_system_services_stopped(layout)
+        try:
+            if old_raw != desired:
+                if desired is None:
+                    path.unlink()
+                    fsync_directory(path.parent)
+                else:
+                    atomic_write_bytes(path, desired, mode=0o644)
+            _reload_stable_system_dropin(layout, desired_id)
+        except Exception:
+            _, observed_raw = _read_stable_system_dropin(layout)
+            if observed_raw != old_raw:
+                if observed_raw != desired:
+                    raise TransactionError("Stable System configuration changed during switch")
+                if old_raw is None:
+                    path.unlink()
+                    fsync_directory(path.parent)
+                else:
+                    atomic_write_bytes(path, old_raw, mode=0o644)
+            _reload_stable_system_dropin(layout, old_id)
+            raise
+        return {"status": "stable_system_runtime_configured" if desired_id else "legacy_system_runtime_restored",
+                "release_id": desired_id, "services_started": False,
+                "physical_acceptance_required": True, "recovery_channel_authorized": False,
+                "deletion_authorized": False}
+
+
 def promote_durable_rollback_host(*, layout: Layout = Layout()) -> dict[str, Any]:
     """Root-only, lock-free handoff invoked from the NEW active release unit.
 
