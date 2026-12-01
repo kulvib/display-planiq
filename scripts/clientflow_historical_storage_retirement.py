@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 import os
-import stat
 
 from service1.clientflow_rotation_filesystem import _verify, _remove_active_link, require
 from service1.clientflow_rotation_journal import _entry_present, _publish_record, _read_record, present

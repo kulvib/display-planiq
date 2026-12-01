@@ -13,7 +13,8 @@ from service1.clientflow_rotation_transaction import PersistentRotation
 from service1.clientflow_rotation_retirement import retire_completed, retirement_completed
 
 
-def fixture(tmp_path, *, ordinary=False):
+def fixture(tmp_path, *, ordinary=False, prepared=False):
+    assert not prepared or ordinary
     data, _, _, installed = startup.reviewed_transition()
     old, new = deepcopy(data["old_registry"]), deepcopy(data["new_registry"])
     if ordinary:
@@ -45,6 +46,11 @@ def fixture(tmp_path, *, ordinary=False):
         verified_archive=archive, verified_staged={incoming: archive[incoming]},
         required_artifacts=[stable], security_policy={"minimum_safe_release_sequence":1239,
             "revoked_release_ids":[]}, database_blockers=[], unclassified_archive_tags=[], **extra)
+    if prepared:
+        # Synthetic exercise of the prepared alias path, not production
+        # certification. Bind these fields before creating the rotation intent.
+        plan["inventory_protocol"] = "legacy_update_v1"
+        plan["qualified_retry_targets"] = {"3": archive[incoming]}
     control = {**data["expected_control"], "stable_bundle_sha256": archive[stable]["bundle_sha256"]}
     @contextmanager
     def scope():
@@ -64,7 +70,12 @@ def fixture(tmp_path, *, ordinary=False):
     def open_engine():
         return PersistentRotation(mount, plan, authority_scope=scope)
     with open_engine() as engine:
-        engine.stage_from(source)
+        if prepared:
+            private.mkdir(mode=0o700)
+            (private / (incoming + ".ready")).write_bytes(source.read_bytes())
+            engine.stage_from_prepared(source)
+        else:
+            engine.stage_from(source)
         engine.recover(begin=True)
     evidence = dict(registry_fingerprint=fingerprint(new), active_release_ids=sorted(plan["after"]),
         stable_release_id=stable, control_revision=4, backend_verified=True,
@@ -203,3 +214,57 @@ def test_retirement_completion_reader_never_infers_success_from_partial_state(tm
         with pytest.raises(ValueError, match="differs"):
             verify(engine)
 
+
+
+
+@pytest.mark.parametrize("cut", [None, "retirement_intent_durable", "staged_alias_retired",
+                                 "parked_release_retired", "prepared_alias_retired",
+                                 "retirement_receipt_durable"])
+def test_prepared_retirement_preserves_active_inode_and_resumes(tmp_path, cut):
+    open_engine, mount, plan, old, new, archive, evidence, _ = fixture(
+        tmp_path, ordinary=True, prepared=True)
+    incoming = plan["incoming"]
+    active = mount / "store" / (incoming + ".tar")
+    ready = mount / "store/.managed-publication" / (incoming + ".ready")
+    original = active.stat()
+    assert original.st_ino == ready.stat().st_ino and original.st_nlink == 3
+
+    def interrupt(label):
+        if label == cut:
+            raise InterruptedError(label)
+
+    with open_engine() as engine:
+        if cut is not None:
+            with pytest.raises(InterruptedError):
+                retire_completed(engine, old, new, verified_archive=archive,
+                                 post_rotation=evidence, checkpoint=interrupt)
+        result = retire_completed(engine, old, new, verified_archive=archive,
+                                  post_rotation=evidence)
+        assert result["prepared_alias_removed"] is True
+        assert result == retire_completed(engine, old, new, verified_archive=archive,
+                                          post_rotation=evidence)
+        _, control = engine._assert_authority(plan["proposed_registry_fingerprint"])
+        assert retirement_completed(engine.fds["mount"], plan, old, new,
+            reviewed_archive=archive, post_rotation=evidence, control=control,
+            artifact_owner=os.geteuid()) is True
+    assert active.stat().st_ino == original.st_ino
+    assert active.stat().st_nlink == 1
+    assert not ready.exists()
+    assert len(list((mount / "store").glob("*.tar"))) == 3
+
+
+def test_prepared_retirement_rejects_independent_same_byte_copy(tmp_path):
+    open_engine, mount, plan, old, new, archive, evidence, _ = fixture(
+        tmp_path, ordinary=True, prepared=True)
+    incoming = plan["incoming"]
+    active = mount / "store" / (incoming + ".tar")
+    ready = mount / "store/.managed-publication" / (incoming + ".ready")
+    original = active.read_bytes()
+    ready.unlink()
+    ready.write_bytes(original)
+    with open_engine() as engine:
+        with pytest.raises(RotationStop, match="alias is not active inode"):
+            retire_completed(engine, old, new, verified_archive=archive, post_rotation=evidence)
+        assert engine._observe("parked") and engine._observe("staged")
+    assert active.read_bytes() == ready.read_bytes() == original
+    assert not list(mount.glob(".clientflow-rotation-retirement-*.json"))
