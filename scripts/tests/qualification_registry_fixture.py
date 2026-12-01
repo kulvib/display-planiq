@@ -36,3 +36,40 @@ def historical_1254_controller_bytes():
     raw = (Path(__file__).parent / "fixtures/clientflow_1254_update_controller.py.txt").read_bytes()
     assert hashlib.sha256(raw).hexdigest() == "6357dad5ed3ea8f36ee5676e9a340c82b51abfed4529fa1fc6119f4cabb302c1"
     return raw
+
+# Frozen 1254 source inputs are test data, not a way to restore live source.
+# The byte hashes match the final 1254 main source manifest.
+HISTORICAL_1254_INPUTS = {
+    "client/VERSION": b"1.4.4\n",
+    "client/release/release-input.json": b"{\n  \"schema_version\": 1,\n  \"release_sequence\": 1254,\n  \"minimum_ubuntu_lts\": \"26.04\",\n  \"architecture\": \"amd64\",\n  \"runtime_python\": \"3.13.14\"\n}\n",
+    "client/release/rollback-trust.json": b"{\n  \"schema_version\": 1,\n  \"enabled\": false,\n  \"keys\": []\n}\n",
+}
+HISTORICAL_1254_INPUT_HASHES = {
+    "client/VERSION": "d03d8b268b4171328ac2458ce8ca82d69a1fde38469d4e4faae4f8fa8d8a5e35",
+    "client/release/release-input.json": "5c90b699abf1bff2ad8b2246b39381495419428bb1a013c6371efb1542efe8c3",
+    "client/release/rollback-trust.json": "8d193ee28a9b9ca2531f798bf98638c3baba031ad6c565349e3445fb1ac4ebb4",
+}
+
+
+def historical_1254_input(name):
+    raw = HISTORICAL_1254_INPUTS[name]
+    assert hashlib.sha256(raw).hexdigest() == HISTORICAL_1254_INPUT_HASHES[name]
+    return raw
+
+
+def freeze_1254_source_fixture(repo):
+    """Only for an isolated test checkout; preserve its manifest if present."""
+    if repo.resolve() == Path(__file__).resolve().parents[2]:
+        raise ValueError("Never rewrite the actual source checkout")
+    for name in HISTORICAL_1254_INPUTS:
+        path = repo / name
+        assert path.is_file() and not path.is_symlink()
+        path.write_bytes(historical_1254_input(name))
+    manifest = repo / "SHA256SUMS.txt"
+    if manifest.is_file():
+        lines = manifest.read_text(encoding="utf-8").splitlines()
+        for name, digest in HISTORICAL_1254_INPUT_HASHES.items():
+            assert sum(line.endswith("  " + name) for line in lines) == 1
+            lines = [digest + "  " + name if line.endswith("  " + name) else line for line in lines]
+        manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+

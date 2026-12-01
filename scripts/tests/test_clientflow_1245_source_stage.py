@@ -39,6 +39,8 @@ def fixture(tmp_path: Path) -> Path:
         destination.parent.mkdir(parents=True, exist_ok=True)
         source = "backend/service1/clientflow_release_catalog_1248_pilot.stage.json" if name.endswith("/clientflow_release_catalog.json") else name
         shutil.copy2(ROOT / source, destination)
+    from scripts.tests.qualification_registry_fixture import freeze_1254_source_fixture
+    freeze_1254_source_fixture(repo)
     return repo
 
 

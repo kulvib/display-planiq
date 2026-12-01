@@ -39,6 +39,8 @@ def _copy(tmp_path):
         target.parent.mkdir(parents=True, exist_ok=True)
         source = "backend/service1/clientflow_release_catalog_1248_pilot.stage.json" if name == "backend/service1/clientflow_release_catalog.json" else name
         shutil.copy2(ROOT / source, target)
+    from scripts.tests.qualification_registry_fixture import freeze_1254_source_fixture
+    freeze_1254_source_fixture(dest)
     return dest
 
 

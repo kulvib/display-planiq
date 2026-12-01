@@ -382,6 +382,9 @@ def _scenario_closed(scenario, version, seq):
             shutil.copy2(ROOT / name, repo / name)
         from scripts.tests.qualification_registry_fixture import baseline_bytes
         (repo / 'backend/service1/clientflow_managed_release_registry.json').write_bytes(baseline_bytes())
+        from scripts.tests.qualification_registry_fixture import historical_1254_input
+        (repo / 'client/release/rollback-trust.json').write_bytes(
+            historical_1254_input('client/release/rollback-trust.json'))
     if seq == 1254:
         from clientflow_69f_candidate_contract import SUCCESSOR_PINS
         for name in SUCCESSOR_PINS:
@@ -391,13 +394,17 @@ def _scenario_closed(scenario, version, seq):
         from scripts.tests.qualification_registry_fixture import pre_rotation_bytes, historical_1254_controller_bytes
         (repo / 'backend/service1/clientflow_managed_release_registry.json').write_bytes(pre_rotation_bytes())
         (repo / 'client/release/lib/clientflow_release/update_controller.py').write_bytes(historical_1254_controller_bytes())
+        from scripts.tests.qualification_registry_fixture import historical_1254_input
+        (repo / 'client/release/rollback-trust.json').write_bytes(
+            historical_1254_input('client/release/rollback-trust.json'))
     if seq == 1255:
         # Use the complete canonical input, not the legacy minimal fixture.
         inputs = json.loads((ROOT / 'client/release/release-input.json').read_bytes())
         inputs['release_sequence'] = seq
         _save(input_path, inputs)
         from clientflow_69f_candidate_contract import ORDINARY_PINS
-        for name in ORDINARY_PINS:
+        # verified_mode also checks the immutable closed-1252 approval.
+        for name in (*ORDINARY_PINS, 'backend/service1/clientflow_pilot_1252_approval.json'):
             destination = repo / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             source = ('client/release/rollback-trust.next.json'

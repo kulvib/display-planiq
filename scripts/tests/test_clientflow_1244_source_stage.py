@@ -40,6 +40,9 @@ def fixture(tmp_path: Path) -> Path:
     payload = json.loads(staged.read_text(encoding="utf-8"))
     payload["release_sequence"] = 1244
     staged.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    from scripts.tests.qualification_registry_fixture import historical_1254_input
+    (repo / 'client/release/rollback-trust.json').write_bytes(
+        historical_1254_input('client/release/rollback-trust.json'))
     return repo
 
 
@@ -89,7 +92,8 @@ def test_security_and_three_release_guard_regressions_rejected(tmp_path):
     trust = repo / "client/release/rollback-trust.json"
     trust.write_text('{"schema_version":1,"enabled":true,"keys":[]}')
     assert not inspect_source(repo)["source_stage_ready"]
-    shutil.copy2(ROOT / "client/release/rollback-trust.json", trust)
+    from scripts.tests.qualification_registry_fixture import historical_1254_input
+    trust.write_bytes(historical_1254_input("client/release/rollback-trust.json"))
     broker = repo / "client/systemd/clientflow-system-broker.service"
     original = broker.read_text()
     broker.write_text(original.replace("SystemCallFilter=~@module", "SystemCallFilter=~@mount"))
