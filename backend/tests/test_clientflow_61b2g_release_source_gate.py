@@ -38,6 +38,8 @@ def _copy_repository(tmp_path: Path) -> Path:
         target = root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / relative, target)
+    from scripts.tests.qualification_registry_fixture import freeze_1254_source_fixture
+    freeze_1254_source_fixture(root)
     return root
 
 
@@ -48,8 +50,8 @@ def _rehash(root: Path, name: str):
     (root / 'SHA256SUMS.txt').write_text('\n'.join(lines) + '\n')
 
 
-def test_current_source_verified_but_approved_1254_is_not_build_eligible():
-    report = gate.inspect(REPO)
+def test_closed_historical_1254_is_not_build_eligible(tmp_path):
+    report = gate.inspect(_copy_repository(tmp_path))
     assert report['source_verified'] is True
     assert report['version'] == '1.4.4' and report['release_sequence'] == 1254
     assert report['result'] == 'STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE'
@@ -273,7 +275,7 @@ def test_historical_exact_1254_build_base_remains_valid_but_current_source_does_
     assert historical['source_verified'] and historical['candidate_identity_advanced']
     assert historical['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
     assert not historical['deployment_authorized']
-    assert not gate.inspect(REPO)['candidate_identity_advanced']
+    assert gate.inspect(REPO)['candidate_identity_advanced']
 
 def _stage_ordinary_source(root):
     (root / 'client/VERSION').write_text('1.4.5\n')
@@ -320,4 +322,14 @@ def test_ordinary_1255_rejects_rehashed_reviewed_source_changes(tmp_path, name):
     assert report['checks']['complete_sha256_manifest']['pass']
     assert not report['candidate_identity_advanced']
     assert not report['deployment_authorized']
+
+def test_actual_ordinary_source_is_build_only_and_cannot_authorize_deployment():
+    report = gate.inspect(REPO)
+    assert report['source_verified'], report['checks']
+    assert (report['version'], report['release_sequence']) == ('1.4.5', 1255)
+    assert report['candidate_identity_advanced'] is True
+    assert report['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
+    for name in ('release_approved', 'deployment_authorized', 'signature_verified',
+                 'pilot_accepted', 'fresh_install_concurrency_proven'):
+        assert report[name] is False
 

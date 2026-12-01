@@ -24,11 +24,11 @@ def _json(name: str) -> dict:
 
 
 def test_1244_successor_preserves_strict_published_1242_pilot_catalog() -> None:
-    assert (ROOT / "client/VERSION").read_text(encoding="utf-8").strip() == "1.4.4"
+    assert (ROOT / "client/VERSION").read_text(encoding="utf-8").strip() == "1.4.5"
     source = _json("client/release/release-input.json")
     assert source == {
         "schema_version": 1,
-        "release_sequence": 1254,
+        "release_sequence": 1255,
         "minimum_ubuntu_lts": "26.04",
         "architecture": "amd64",
         "runtime_python": "3.13.14",
@@ -36,7 +36,7 @@ def test_1244_successor_preserves_strict_published_1242_pilot_catalog() -> None:
     catalog = _json("scripts/tests/fixtures/clientflow_1243_pre_reset_catalog.json")
     assert catalog["catalog_sequence"] == 1243
     assert catalog["catalog_sequence"] == 1243  # preserved pre-reset fixture
-    assert source["release_sequence"] == 1254
+    assert source["release_sequence"] == 1255
     assert catalog["latest_stable"] == catalog["default_install_version"] == "1.3.38"
     assert catalog["retention_policy"] == {"max_installable_versions": 1, "keep_blocked_metadata": False}
     assert [x["release_id"] for x in catalog["releases"]] == [
@@ -59,9 +59,11 @@ def test_1244_successor_preserves_strict_published_1242_pilot_catalog() -> None:
     assert new_pilot["min_current_version"] == new_pilot["max_current_version"] == "1.3.38"
 
 
-def test_historical_1242_preflight_rejects_1243_and_cannot_authorize() -> None:
-    trust = _json("client/release/rollback-trust.json")
+def test_historical_1242_preflight_rejects_new_source_and_cannot_authorize() -> None:
+    from scripts.tests.qualification_registry_fixture import historical_1254_input
+    trust = json.loads(historical_1254_input("client/release/rollback-trust.json"))
     assert trust == {"schema_version": 1, "enabled": False, "keys": []}
+    assert _json("client/release/rollback-trust.json") == _json("client/release/rollback-trust.next.json")
     assert _json("backend/service1/clientflow_release_security_policy.json") == {
         "schema_version": 1, "revision": 1,
         "minimum_safe_release_sequence": 1239, "revoked_release_ids": [],
@@ -73,10 +75,10 @@ def test_historical_1242_preflight_rejects_1243_and_cannot_authorize() -> None:
     report = inspect_source(ROOT)
     assert report["source_stage_ready"] is False
     assert report["phase"] == "source_stage_only"
-    assert report["manual_rollback_mode"] == "disabled"
+    assert report["manual_rollback_mode"] == "signed"
     assert report["publish_authorized"] is False
     assert report["activation_authorized"] is False
-    assert report["requires_operator_signer_identity_verification"] is False
+    assert report["requires_operator_signer_identity_verification"] is True
     assert report["requires_physical_pilot"] is True
 
 

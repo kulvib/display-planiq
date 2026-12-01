@@ -230,9 +230,9 @@ def test_workflows_run_same_strict_handoff_gate_before_attestation_and_manual_ap
 
 
 def test_actual_source_catalog_preserves_stable_1245_and_only_update_only_1248():
-    assert (ROOT / 'client/VERSION').read_text().strip() == '1.4.4'
+    assert (ROOT / 'client/VERSION').read_text().strip() == '1.4.5'
     inputs = json.loads((ROOT / 'client/release/release-input.json').read_text())
-    assert inputs['release_sequence'] == 1254
+    assert inputs['release_sequence'] == 1255
     cat = json.loads((ROOT / 'backend/service1/clientflow_release_catalog_1248_pilot.stage.json').read_text())
     assert cat['latest_stable'] == cat['default_install_version'] == '1.3.44'
     assert cat['catalog_sequence'] == 1248
@@ -341,9 +341,12 @@ def test_full_unsigned_1248_handoff_with_exact_active_1248_catalog(scenario):
     assert verified['deployment_authorized'] is False
 
 
-def test_actual_1254_source_only_handoff_preflight_denies_new_build():
-    with pytest.raises(handoff_gate.HandoffError):
-        handoff_gate.source_preflight(ROOT)
+def test_actual_1255_source_only_handoff_preflight_is_not_approval():
+    report = handoff_gate.source_preflight(ROOT)
+    assert report['release_id'] == 'clientflow-1.4.5-seq-1255'
+    assert report['artifact_verified'] is False
+    assert report['release_approved'] is False
+    assert report['deployment_authorized'] is False
 
 
 def _scenario_closed(scenario, version, seq):

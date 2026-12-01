@@ -145,7 +145,7 @@ def test_key_identifier_matches_existing_backend_signer(monkeypatch, tmp_path):
 
 
 
-def test_prepared_public_trust_is_valid_but_current_release_remains_disabled():
+def test_prepared_public_trust_is_used_only_by_new_source_and_historical_1254_remains_disabled():
     sys.path.insert(0, str(ROOT / "backend"))
     from clientflow_release_format.rollback_permit import parse_rollback_trust
     pending = parse_rollback_trust((ROOT / "client/release/rollback-trust.next.json").read_bytes())
@@ -154,7 +154,9 @@ def test_prepared_public_trust_is_valid_but_current_release_remains_disabled():
     assert pending["keys"][0]["min_policy_revision"] == policy["revision"]
     assert pending["keys"][0]["minimum_safe_release_sequence"] == policy["minimum_safe_release_sequence"]
     assert pending["keys"][0]["key_id"] == "05b86f31a6a517ffe542ac66020704a8"
-    assert parse_rollback_trust((ROOT / "client/release/rollback-trust.json").read_bytes()) == {
+    assert parse_rollback_trust((ROOT / "client/release/rollback-trust.json").read_bytes()) == pending
+    from scripts.tests.qualification_registry_fixture import historical_1254_input
+    assert parse_rollback_trust(historical_1254_input("client/release/rollback-trust.json")) == {
         "schema_version": 1, "enabled": False, "keys": []}
 
 
