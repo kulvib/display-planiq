@@ -30,7 +30,6 @@ from service1.clientflow_release_security_policy import (  # noqa: E402
 )
 from service1.clientflow_releases import load_catalog  # noqa: E402
 from service1.clientflow_retention_planning import plan_retention  # noqa: E402
-from service1.clientflow_rotation_inventory import reconcile_rotation_surveys  # noqa: E402
 from service1.clientflow_update_models import ClientFlowDeployment  # noqa: E402
 from service1.clientflow_managed_rollback_preparation import PreparationDenied  # noqa: E402
 from service1.clientflow_managed_rollback_closure import installation_after  # noqa: E402

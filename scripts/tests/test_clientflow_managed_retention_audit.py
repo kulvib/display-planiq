@@ -165,7 +165,8 @@ def test_reconcile_surveys_preserves_high_water_above_active_and_denies_incomple
         return {"schema_version":1,"client_id":3,"observed_at":now.isoformat(),"inventory":value,
                 "inventory_sha256":hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":")).encode()).hexdigest(),
                 "deletion_authorized":False}
-    result=audit.reconcile_rotation_surveys(registry,database,{3:report(inv)},now=now)
+    from service1.clientflow_rotation_inventory import reconcile_rotation_surveys
+    result=reconcile_rotation_surveys(registry,database,{3:report(inv)},now=now)
     assert result["installed"]=={3:source["target_release_id"]}
     assert result["installed_high_water"]=={3:target["target_release_sequence"]}
     assert not result["rotation_authorized"] and result["trusted_collection_required"]
@@ -173,4 +174,4 @@ def test_reconcile_surveys_preserves_high_water_above_active_and_denies_incomple
                 {3:{**report(inv),"observed_at":"2000-01-01T00:00:00+00:00"}},
                 {3:{**report(inv),"client_id":4}}, {3:{**report(inv),"inventory_sha256":"b"*64}}):
         with pytest.raises(ValueError):
-            audit.reconcile_rotation_surveys(registry,database,bad,now=now)
+            reconcile_rotation_surveys(registry,database,bad,now=now)
