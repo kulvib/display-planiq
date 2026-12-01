@@ -301,6 +301,55 @@ class PersistentRotation:
         finally:
             os.close(src)
 
+    def stage_from_prepared(self, independent_source: Path):
+        """Reuse exact prepared candidate bytes under both filesystem/DB locks.
+
+        The startup caller has freshly verified independent archive bytes.
+        This method rehashes them and the private prepared file, then creates
+        only a hardlink. No copy, chmod, unlink or new ordinary release name.
+        Preserve the ready alias for recovery and later explicit retirement.
+        """
+        binding, _ = self._assert_authority(self.plan["proposed_registry_fingerprint"])
+        require(self.plan.get("inventory_protocol") == "legacy_update_v1"
+                and self.plan.get("qualified_retry_targets"),
+                "Prepared reuse requires reviewed exact qualification retry")
+        mount, stage, active = (self.fds[k] for k in ("mount", "staged", "active"))
+        require(not present(mount) and not completion_present(mount, self.plan),
+                "Cannot stage while rotation is pending or completed")
+        require(set(self._observe("active")) == set(self.plan["before"])
+                and not self._observe("parked"), "Staging requires exact initial inventory")
+        rid = self.plan["incoming"]
+        snap = self.snapshots[rid]
+        name, ready = rid + ".tar", rid + ".ready"
+        require(set(os.listdir(stage)) <= {name}, "Unknown prepared staging files")
+        require(isinstance(independent_source, Path) and independent_source.is_absolute(),
+                "Absolute verified source required")
+        src = os.open(independent_source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            require(sha256_fd(src, max_bytes=MAX_BUNDLE_BYTES) ==
+                    (snap["bundle_size"], snap["bundle_sha256"]), "Independent archive digest mismatch")
+        finally:
+            os.close(src)
+        private = os.open(".managed-publication", DIR_FLAGS, dir_fd=active)
+        try:
+            info = checked_directory(private, owner=self.artifact_owner, private=True)
+            require(info.st_dev == os.fstat(stage).st_dev, "Prepared directory on different device")
+            require(set(os.listdir(private)) == {ready}, "Unexpected prepared inventory")
+            identity = _verify(private, ready, snap, owners={self.artifact_owner})
+            current = os.stat(".managed-publication", dir_fd=active, follow_symlinks=False)
+            require(inode(current) == inode(info), "Prepared directory replaced")
+            space = os.fstatvfs(stage)
+            require(space.f_bavail * space.f_frsize >= RESERVE, "Insufficient staging reserve")
+            already = name in os.listdir(stage)
+            self._assert_authority(binding)
+            _link(private, ready, stage, name, snap, owners={self.artifact_owner})
+            require(_verify(stage, name, snap, owners={self.artifact_owner}) == identity
+                    and inode(os.stat(".managed-publication", dir_fd=active, follow_symlinks=False)) == inode(info),
+                    "Prepared staging identity changed")
+            return "already_staged" if already else "prepared_alias_staged"
+        finally:
+            os.close(private)
+
     def recover(self, *, begin=False, checkpoint=lambda state: None):
         """Resume forward on the reviewed new binding; restore on old binding.
 
