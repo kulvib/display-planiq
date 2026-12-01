@@ -392,6 +392,10 @@ def _scenario_closed(scenario, version, seq):
         (repo / 'backend/service1/clientflow_managed_release_registry.json').write_bytes(pre_rotation_bytes())
         (repo / 'client/release/lib/clientflow_release/update_controller.py').write_bytes(historical_1254_controller_bytes())
     if seq == 1255:
+        # Use the complete canonical input, not the legacy minimal fixture.
+        inputs = json.loads((ROOT / 'client/release/release-input.json').read_bytes())
+        inputs['release_sequence'] = seq
+        _save(input_path, inputs)
         from clientflow_69f_candidate_contract import ORDINARY_PINS
         for name in ORDINARY_PINS:
             destination = repo / name
