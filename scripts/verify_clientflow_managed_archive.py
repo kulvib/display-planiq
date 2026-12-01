@@ -26,6 +26,9 @@ from service1.clientflow_managed_release_registry import (  # noqa: E402
 from service1.clientflow_successor_planning import propose_successor  # noqa: E402
 from copy import deepcopy
 
+ORDINARY_CANDIDATE_FILE = "backend/service1/clientflow_1255_successor_approval.json"
+ORDINARY_CANDIDATE_SHA256 = "18d8cf2183add881b11aadff55adff0db460f73514234cc3b78425cc5f702689"
+ORDINARY_CANDIDATE_ID = "clientflow-1.4.5-seq-1255"
 SUCCESSOR_FILE = "backend/service1/clientflow_1254_successor_approval.json"
 SUCCESSOR_SHA256 = "60bdbee5048af890443d3a26e20c436803bb9c5e2ed0f2cc8338ef44adddc055"
 CURRENT_REGISTRY_SHA256 = "607576b7fa1a10392e7f80886faf9509ead9862210092609b7dc9d52de58b6fa"
@@ -250,16 +253,64 @@ def review_successor(root=ROOT, *, get=api, fetch=download):
             "deletion_authorized": False, "deployment_authorized": False}
 
 
+def review_ordinary_candidate(root=ROOT, *, get=api, fetch=download):
+    """Independently verify the approved ordinary candidate before registration.
+
+    The additional record exists only in this temporary review inventory.
+    No compatibility edge, order, retention change or recovery authority is
+    created by archive verification.
+    """
+    actual = load_registry()
+    reviewed = pinned_json(root, ORDINARY_CANDIDATE_FILE, ORDINARY_CANDIDATE_SHA256)
+    require(reviewed["snapshot"]["target_release_id"] == ORDINARY_CANDIDATE_ID,
+            "Wrong ordinary candidate identity")
+    predecessor = pinned_json(root, SUCCESSOR_FILE, SUCCESSOR_SHA256)
+    require(release_record(actual, INCOMING) == predecessor
+            and reviewed["release"]["min_current_version"] ==
+                reviewed["release"]["max_current_version"] == predecessor["snapshot"]["target_version"],
+            "Ordinary candidate predecessor differs")
+    inventory_registry = deepcopy(actual)
+    registered = [r for r in actual["releases"]
+                  if r["snapshot"]["target_release_id"] == ORDINARY_CANDIDATE_ID]
+    if registered:
+        require(registered == [reviewed], "Registered ordinary approval differs")
+    else:
+        require(reviewed["snapshot"]["target_release_sequence"] >
+                max(r["snapshot"]["target_release_sequence"] for r in actual["releases"]),
+                "Ordinary candidate must advance registered sequence")
+        inventory_registry["releases"].append(deepcopy(reviewed))
+    validate_registry(inventory_registry)
+    report = audit(inventory_registry, release_ids=[ORDINARY_CANDIDATE_ID],
+                   get=get, fetch=fetch)
+    verified = report["verified"]
+    require(len(verified) == 1 and verified[0]["snapshot"] == reviewed["snapshot"]
+            and verified[0]["downloaded_bytes_verified"] is True,
+            "Incomplete ordinary archive observation")
+    return {**report, "mode": "read_only_ordinary_candidate_archive",
+            "candidate_registered": bool(registered),
+            "candidate_record_sha256": ORDINARY_CANDIDATE_SHA256,
+            "registry_write_authorized": False, "recovery_authorized": False,
+            "rotation_authorized": False}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release-id", action="append",
                         help="Registered release to verify; default: retained releases and pending qualification")
     parser.add_argument("--review-successor", action="store_true",
                         help="Verify actual 1254 and all predecessor archives; derive closed proposal only")
+    parser.add_argument("--review-ordinary-candidate", action="store_true",
+                        help="Independently verify approved 1255 archive without registering or deploying it")
     args = parser.parse_args()
     try:
-        require(not (args.review_successor and args.release_id), "Choose one audit mode")
-        result = review_successor() if args.review_successor else audit(load_registry(), release_ids=args.release_id)
+        require(sum(bool(v) for v in (args.review_successor, args.review_ordinary_candidate,
+                                      args.release_id)) <= 1, "Choose one audit mode")
+        if args.review_ordinary_candidate:
+            result = review_ordinary_candidate()
+        elif args.review_successor:
+            result = review_successor()
+        else:
+            result = audit(load_registry(), release_ids=args.release_id)
         if args.review_successor:
             from service1.clientflow_retention_archive_reference import require_fresh_ci_match
             require_fresh_ci_match(load_registry(), result["archive"])
