@@ -194,7 +194,8 @@ def test_cancellation_keeps_journal_until_authenticated_ack(tmp_path,monkeypatch
 
 
 @pytest.mark.parametrize("interrupt",[None,"receipt_durable","binding_verified","key_published","credential_published"])
-def test_shared_key_install_preserves_original_rollback_journal(tmp_path,monkeypatch,interrupt):
+@pytest.mark.parametrize("remote_receipt", [False, True])
+def test_shared_key_install_preserves_original_rollback_journal(tmp_path,monkeypatch,interrupt,remote_receipt):
     from clientflow_release import retention_credential_recovery as recovery
     from clientflow_release.filesystem import atomic_write_json
     from clientflow_release.update_auth import generate_update_key,UPDATE_TOKEN_AUDIENCE
@@ -210,13 +211,28 @@ def test_shared_key_install_preserves_original_rollback_journal(tmp_path,monkeyp
         "access_token_audience":"urn:planiq:clientflow-update:resource"}
     atomic_write_json(root/"credential.json",baseline)
     original=prep.journal_path(layout).read_bytes()
-    prepared=recovery.prepare(layout=layout,operation_kind="rollback")
+    remote_request={"action":"rollback_recovery_prepare","client_id":config.client_id,
+        "operation_id":central.body["request"]["operation_id"],"request_sha256":central.body["request_sha256"]}
+    for invalid in ({**remote_request,"request_sha256":"f"*64},
+                    {**remote_request,"operation_id":str(uuid4())},
+                    {**remote_request,"action":"retention_recovery_prepare"}):
+        with pytest.raises(txn.TransactionError):
+            recovery.remote(invalid,layout=layout,operation_kind="rollback")
+    prepared=recovery.remote(remote_request,layout=layout,operation_kind="rollback")
+    assert prepared["key_id"]!=old_kid
+    assert recovery.prepare(layout=layout,operation_kind="rollback")==prepared
     replacement=str(uuid4())
     code="cfup_"+"a"*43
     calls=[]
     class Transport:
         def __init__(self,value):
             self.config=value
+        def recover_rollback_credential_receipt(self,operation_id,public_key_pem):
+            from clientflow_release.updater_transport import UpdaterHTTPError
+            assert operation_id==remote_request["operation_id"]
+            if not remote_receipt:
+                raise UpdaterHTTPError(401,"no committed recovery")
+            return self.provision_retention_credential(code,public_key_pem)
         def provision_retention_credential(self,supplied_code,public_key_pem):
             assert supplied_code==code and "BEGIN PUBLIC KEY" in public_key_pem
             calls.append(self.config.key_id)
@@ -231,12 +247,17 @@ def test_shared_key_install_preserves_original_rollback_journal(tmp_path,monkeyp
     def checkpoint(stage):
         if stage==interrupt:
             raise InterruptedError(stage)
+    install_request={**remote_request,"action":"rollback_recovery_install","key_id":prepared["key_id"],
+                     **({"receipt_only":True} if remote_receipt else {"code":code})}
+    with pytest.raises(txn.TransactionError):
+        recovery.remote({**install_request,"key_id":"f"*32},layout=layout,operation_kind="rollback",transport_factory=Transport)
     if interrupt:
         with pytest.raises(InterruptedError):
             recovery.install(layout=layout,operation_kind="rollback",code_provider=lambda:code,
-                             transport_factory=Transport,checkpoint=checkpoint)
-    result=recovery.install(layout=layout,operation_kind="rollback",code_provider=lambda:code,transport_factory=Transport)
+                             transport_factory=Transport,checkpoint=checkpoint,recover_receipt=remote_receipt)
+    result=recovery.remote(install_request,layout=layout,operation_kind="rollback",transport_factory=Transport)
     assert result["credential_id"]==replacement and calls==[prepared["key_id"]]
+    assert result["rollback_completed"] is False and "retention_completed" not in result
     installed=UpdaterConfig.from_paths(credential_file=root/"credential.json",private_key=root/"private-key.pem",
         state_root=layout.path("/var/lib/clientflow/updater"))
     assert prep.journal_path(layout).read_bytes()==original and txn.load_state(layout)==state

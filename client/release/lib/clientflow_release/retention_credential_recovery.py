@@ -284,30 +284,44 @@ def install(*, layout=txn.Layout(), code_provider=_prompt, transport_factory=Upd
             fsync_directory(stage)
     return {"status": "recovery_credential_installed", "operation_id": state["operation_id"],
             "client_id": config.client_id, "credential_id": config.credential_id,
-            "key_id": config.key_id, "retention_completed": False}
+            "key_id": config.key_id,
+            ("rollback_completed" if operation_kind == "rollback" else "retention_completed"): False}
 
 
 
-def remote(request, *, layout=txn.Layout(), transport_factory=UpdaterTransport):
-    """Fixed-function root broker request, no human-entered key or code."""
-    require(isinstance(request, dict) and request.get("action") in {
-        "retention_recovery_prepare", "retention_recovery_install"}, "Invalid remote recovery action")
-    expected = {"action", "client_id", "operation_id", "reservation_sha256"}
-    if request["action"] == "retention_recovery_install":
+def remote(request, *, layout=txn.Layout(), transport_factory=UpdaterTransport,
+           operation_kind="retention"):
+    """Fixed-function root broker request, no human-entered key or code.
+
+    The caller selects the protocol; the request cannot switch operation kind.
+    Rollback recovery is bound to the exact original request digest.
+    """
+    require(operation_kind in {"retention", "rollback"}, "Invalid remote recovery kind")
+    preparing = operation_kind + "_recovery_prepare"
+    installing = operation_kind + "_recovery_install"
+    hash_field = "request_sha256" if operation_kind == "rollback" else "reservation_sha256"
+    require(isinstance(request, dict) and request.get("action") in {preparing, installing},
+            "Invalid remote recovery action")
+    expected = {"action", "client_id", "operation_id", hash_field}
+    if request["action"] == installing:
         expected |= {"key_id", "receipt_only"} if request.get("receipt_only") is True else {"key_id", "code"}
     require(set(request) == expected and type(request["client_id"]) is int and request["client_id"] > 0
-            and _uuid(request["operation_id"]) and isinstance(request["reservation_sha256"], str)
-            and re.fullmatch(r"[a-f0-9]{64}", request["reservation_sha256"]), "Invalid remote recovery identity")
-    data = _journal(layout, request["client_id"])
+            and _uuid(request["operation_id"]) and isinstance(request[hash_field], str)
+            and re.fullmatch(r"[a-f0-9]{64}", request[hash_field]), "Invalid remote recovery identity")
+    data = _journal(layout, request["client_id"], operation_kind=operation_kind)
+    reservation = data["reservation"]
     require(data["context"]["plan"]["operation_id"] == request["operation_id"] and
-            (data["reservation"] is None or data["reservation"]["reservation_sha256"] == request["reservation_sha256"]),
+            ((operation_kind == "retention" and reservation is None) or
+             (reservation is not None and reservation["reservation_sha256"] == request[hash_field])),
             "Remote recovery reservation differs")
-    if request["action"] == "retention_recovery_prepare":
-        return prepare(layout=layout)
-    _, _, stage, state, _ = _load_stage(layout, create=False)
+    if request["action"] == preparing:
+        return prepare(layout=layout, operation_kind=operation_kind)
+    require(isinstance(request["key_id"], str) and re.fullmatch(r"[a-f0-9]{32}", request["key_id"]),
+            "Invalid remote recovery key")
+    _, _, stage, state, _ = _load_stage(layout, create=False, operation_kind=operation_kind)
     require(state["key_id"] == request["key_id"], "Remote recovery key differs")
     def code_provider():
         require(request.get("receipt_only") is not True, "Committed recovery receipt required")
         return request["code"]
     return install(layout=layout, code_provider=code_provider,
-                   transport_factory=transport_factory, recover_receipt=True)
+                   transport_factory=transport_factory, recover_receipt=True, operation_kind=operation_kind)

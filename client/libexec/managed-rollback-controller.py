@@ -20,6 +20,7 @@ SHA = re.compile(r"[a-f0-9]{64}")
 JOURNAL = "var/lib/clientflow/release/managed-rollback-preparation.json"
 STATE = "var/lib/clientflow/release/state.json"
 ENTRY = "import sys; sys.path.insert(0, sys.argv[1]); from clientflow_release.update_controller_entrypoint import main; raise SystemExit(main())"
+RECOVERY_ENTRY = "import sys; sys.path.insert(0, sys.argv[1]); from clientflow_release.cli import transaction_main; raise SystemExit(transaction_main([\"rollback-credential-remote\"]))"
 
 
 class DispatchDenied(RuntimeError):
@@ -102,12 +103,14 @@ def snapshot_matches(record, snapshot):
                 ("bundle_sha256","bundle_size","release_approval_reference","release_candidate_sha256","source_commit")))
 
 
-def controller_command(root=Path("/"), *, owner=None):
+def controller_command(root=Path("/"), *, owner=None, rollback_recovery=False):
     """Select the original sealed controller, never an arbitrary path or command."""
     if owner is None:
         owner = os.geteuid()
+    require(type(rollback_recovery) is bool)
     journal = root / JOURNAL
     if not journal.exists() and not journal.is_symlink():
+        require(not rollback_recovery)
         return ["/bin/sh", str(root / "opt/clientflow/active/client-runtime/libexec/update-controller")]
     data = read_json(root,journal,owner=owner,limit=1024*1024,private=True)
     require(set(data) == {"operation","inventory","state_sha256","cancellation"})
@@ -129,6 +132,10 @@ def controller_command(root=Path("/"), *, owner=None):
     require(state.get("schema_version")==2 and state.get("active_release_id") in {src,dst}
             and state.get("highest_release_sequence")==source["target_release_sequence"])
     intent = state.get("activation_intent")
+    # The recovery adapter also rechecks the exact journal under ControllerLock.
+    # Never replace the identity while the original activation is unfinished.
+    if rollback_recovery:
+        require(intent is None)
     if intent is not None:
         require(isinstance(intent,dict) and intent.get("release_id")==dst
                 and intent.get("previous_release_id")==src and intent.get("manual_rollback_permit_id")==operation_id)
@@ -167,14 +174,19 @@ def controller_command(root=Path("/"), *, owner=None):
             for name in files:
                 trusted(Path(parent)/name,owner=owner,sealed=True)
     sealed_path(release,lib/"clientflow_release/update_controller_entrypoint.py",owner=owner)
-    return [str(python),"-I","-B","-c",ENTRY,str(lib)]
+    if rollback_recovery:
+        for name in ("cli.py", "retention_credential_recovery.py", "rollback_credential_recovery.py"):
+            sealed_path(release,lib/"clientflow_release"/name,owner=owner)
+    return [str(python),"-I","-B","-c",RECOVERY_ENTRY if rollback_recovery else ENTRY,str(lib)]
 
 
 def main():
     if os.geteuid()!=0:
         return 1
     try:
-        command=controller_command()
+        args=sys.argv[1:]
+        require(args in ([], ["--rollback-credential-remote"]))
+        command=controller_command(rollback_recovery=bool(args))
         os.execv(command[0],command)
     except Exception:
         print("clientflow-managed-rollback-dispatch: trusted controller unavailable",file=sys.stderr)

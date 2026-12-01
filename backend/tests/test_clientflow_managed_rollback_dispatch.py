@@ -45,6 +45,10 @@ def setup(root):
     entry=release/"release/lib/clientflow_release/update_controller_entrypoint.py"
     entry.write_bytes(b"synthetic code")
     entry.chmod(0o444)
+    for name in ("cli.py", "retention_credential_recovery.py", "rollback_credential_recovery.py"):
+        helper = entry.parent / name
+        helper.write_bytes(b"synthetic recovery code")
+        helper.chmod(0o444)
     for folder in sorted([release,*[p for p in release.rglob("*") if p.is_dir()]],reverse=True):
         folder.chmod(0o555)
     active=root/"opt/clientflow/active"
@@ -111,3 +115,34 @@ def test_dispatch_fails_closed(tmp_path,change):
         write(tmp_path/dispatch.STATE,state)
     with pytest.raises(dispatch.DispatchDenied):
         dispatch.controller_command(tmp_path)
+
+def test_rollback_recovery_dispatch_uses_original_sealed_release(tmp_path):
+    state,journal,release,active,python=setup(tmp_path)
+    before=dispatch.controller_command(tmp_path,rollback_recovery=True)
+    assert before == [str(python), "-I", "-B", "-c", dispatch.RECOVERY_ENTRY, str(release/"release/lib")]
+    active.unlink()
+    active.symlink_to("releases/"+DST)
+    state.update(active_release_id=DST,activation_intent=None)
+    write(tmp_path/dispatch.STATE,state)
+    assert dispatch.controller_command(tmp_path,rollback_recovery=True)==before
+
+
+@pytest.mark.parametrize("change", ["missing_journal", "activation", "missing_helper", "writable_helper"])
+def test_rollback_recovery_dispatch_denies_unsafe_source(tmp_path,change):
+    state,journal,release,active,python=setup(tmp_path)
+    if change == "missing_journal":
+        (tmp_path/dispatch.JOURNAL).unlink()
+    elif change == "activation":
+        state["activation_intent"]={"release_id":DST,"previous_release_id":SRC,
+            "manual_rollback_permit_id":journal["operation"]["request"]["operation_id"]}
+        write(tmp_path/dispatch.STATE,state)
+    else:
+        helper=release/"release/lib/clientflow_release/rollback_credential_recovery.py"
+        if change == "missing_helper":
+            helper.parent.chmod(0o755)
+            helper.unlink()
+            helper.parent.chmod(0o555)
+        else:
+            helper.chmod(0o666)
+    with pytest.raises((dispatch.DispatchDenied, FileNotFoundError)):
+        dispatch.controller_command(tmp_path,rollback_recovery=True)

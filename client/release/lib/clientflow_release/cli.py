@@ -1368,6 +1368,7 @@ def transaction_main(argv: list[str] | None = None) -> int:
     sub.add_parser("retention-credential-prepare")
     sub.add_parser("retention-credential-install")
     sub.add_parser("retention-credential-remote")
+    sub.add_parser("rollback-credential-remote")
     retention_preflight = sub.add_parser("retention-preflight")
     retention_preflight.add_argument("--legacy-bundle", action="append", default=[],
                                      metavar="RELEASE_ID=PATH")
@@ -1416,7 +1417,7 @@ def transaction_main(argv: list[str] | None = None) -> int:
         config = UpdaterConfig.from_environment()
         with ControllerLock(layout.path("/var/lib/clientflow/update-controller")):
             result = run_once(UpdaterTransport(config), config, layout=layout, start=True)
-    elif args.operation == "retention-credential-remote":
+    elif args.operation in {"retention-credential-remote", "rollback-credential-remote"}:
         layout = Layout()
         _require_root(layout)
         from . import retention_credential_recovery
@@ -1425,7 +1426,8 @@ def transaction_main(argv: list[str] | None = None) -> int:
         if len(raw) > 8192:
             raise RuntimeError("Remote retention recovery request too large")
         with ControllerLock(layout.path("/var/lib/clientflow/update-controller")):
-            result = retention_credential_recovery.remote(json.loads(raw), layout=layout)
+            operation_kind = "rollback" if args.operation == "rollback-credential-remote" else "retention"
+            result = retention_credential_recovery.remote(json.loads(raw), layout=layout, operation_kind=operation_kind)
     elif args.operation in {"retention-credential-prepare", "retention-credential-install"}:
         layout = Layout()
         _require_root(layout)
