@@ -87,3 +87,63 @@ def verify_successor_base(repo: Path):
         "revision": 4} not in registry["transitions"]:
         raise ValueError("historical_qualification_missing")
     return "exact_promoted_closed_1252_base_for_unsigned_1254"
+
+# Ordinary next release. The legacy selector remains closed and all existing
+# approved records stay immutable. The new trust bytes must equal the
+# separately prepared public trust, never an environment-supplied key.
+ORDINARY_VERSION = "1.4.5"
+ORDINARY_SEQUENCE = 1255
+ORDINARY_ID = "clientflow-1.4.5-seq-1255"
+ORDINARY_PINS = {
+    "backend/service1/clientflow_release_catalog.json":
+        "5637e0c5de50c0310da4a2b4a3af150156a3903c452acdd5da2883e26e968c9c",
+    "backend/service1/clientflow_managed_release_registry.json":
+        "096271a727fa6ca20753dc5ce2148b63ca7589a894a6f4aa17230ea6c687f8a5",
+    "backend/service1/clientflow_1254_successor_approval.json":
+        "60bdbee5048af890443d3a26e20c436803bb9c5e2ed0f2cc8338ef44adddc055",
+    "backend/service1/clientflow_release_security_policy.json":
+        "62a61611734242b6b81ccec25d6027c93545c5ffe95bb18ca6cf431e2d250d90",
+    "client/release/rollback-trust.next.json":
+        "7b3a3810344e33978b90427702c7fd7e367e062ca943c215679606791c5551cc",
+    "client/release/lib/clientflow_release/update_controller.py":
+        "25e51130267c9b5b7c0328c63cd1cbcaba2b8e19e7647b8cf589a7385f307f4b",
+    "client/release/lib/clientflow_release/transaction.py":
+        "d45e8f0a90e1cb4a46ed210db5a372cf015848520722bbb98aca9a06f2e8ee68",
+    "client/runtime/clientflow_runtime/stable_system_runtime.py":
+        "5acbca0173bdb389086ace3a36bb135be33363756a30ceed2a60d282ce2f189b",
+    "client/release/rollback-trust.json":
+        "7b3a3810344e33978b90427702c7fd7e367e062ca943c215679606791c5551cc",
+}
+
+
+def verify_ordinary_base(repo: Path):
+    for name, digest in ORDINARY_PINS.items():
+        path = repo / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
+            raise ValueError("ordinary_base_missing")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError("ordinary_base_changed")
+    version = (repo / "client/VERSION").read_text(encoding="ascii").strip()
+    inputs = json.loads((repo / "client/release/release-input.json").read_bytes())
+    if version != ORDINARY_VERSION or inputs != {
+        "schema_version": 1, "release_sequence": ORDINARY_SEQUENCE,
+        "minimum_ubuntu_lts": "26.04", "architecture": "amd64",
+        "runtime_python": "3.13.14",
+    } or type(inputs["release_sequence"]) is not int or type(inputs["schema_version"]) is not int:
+        raise ValueError("ordinary_source_identity_changed")
+    registry = json.loads((repo / "backend/service1/clientflow_managed_release_registry.json").read_bytes())
+    if registry["active"] != {
+        "source_release_id": "clientflow-1.4.2-seq-1252",
+        "target_release_id": "clientflow-1.4.4-seq-1254",
+        "revision": 4, "enabled": False,
+    } or registry["retained_release_ids"] != [
+        "clientflow-1.4.1-seq-1251", "clientflow-1.4.2-seq-1252", "clientflow-1.4.4-seq-1254",
+    ] or registry["archived_qualification_ids"] != ["clientflow-1.4.3-seq-1253"]:
+        raise ValueError("ordinary_registry_changed")
+    if max(row["snapshot"]["target_release_sequence"] for row in registry["releases"]) != 1254:
+        raise ValueError("ordinary_high_water_changed")
+    approval = json.loads((repo / "backend/service1/clientflow_1254_successor_approval.json").read_bytes())
+    if [row for row in registry["releases"] if row["snapshot"]["target_release_sequence"] == 1254] != [approval]:
+        raise ValueError("ordinary_predecessor_approval_changed")
+    return "exact_closed_1254_base_for_unapproved_1255"
+

@@ -391,6 +391,14 @@ def _scenario_closed(scenario, version, seq):
         from scripts.tests.qualification_registry_fixture import pre_rotation_bytes, historical_1254_controller_bytes
         (repo / 'backend/service1/clientflow_managed_release_registry.json').write_bytes(pre_rotation_bytes())
         (repo / 'client/release/lib/clientflow_release/update_controller.py').write_bytes(historical_1254_controller_bytes())
+    if seq == 1255:
+        from clientflow_69f_candidate_contract import ORDINARY_PINS
+        for name in ORDINARY_PINS:
+            destination = repo / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            source = ('client/release/rollback-trust.next.json'
+                      if name == 'client/release/rollback-trust.json' else name)
+            shutil.copy2(ROOT / source, destination)
     rid = f'clientflow-{version}-seq-{seq}'
     candidate = rid + '-candidate.tar'
     installer = f'clientflow-installer-{version}.pyz'
@@ -560,3 +568,39 @@ def test_closed_1252_only_allows_exact_new_1254(scenario_1254, rid, seq):
     repo, _, _, _ = scenario_1254
     with pytest.raises(handoff_gate.HandoffError, match='stable_catalog_changed'):
         handoff_gate._verify_original_catalog(repo, rid, seq)
+
+@pytest.fixture
+def scenario_1255(scenario):
+    return _scenario_closed(scenario, '1.4.5', 1255)
+
+
+def test_ordinary_1255_handoff_is_unapproved_and_preserves_closed_predecessor(scenario_1255):
+    repo, handoff, candidate, installer = scenario_1255
+    preflight = handoff_gate.source_preflight(repo)
+    assert preflight['release_id'] == 'clientflow-1.4.5-seq-1255'
+    assert preflight['deployment_authorized'] is False
+    report = handoff_gate.verify(repo, handoff, source_sha=SHA,
+        candidate_sha256=_hash((handoff / candidate).read_bytes()),
+        installer_sha256=_hash((handoff / installer).read_bytes()),
+        runtime_transport_sha256=TRANSPORT)
+    assert report['result'] == 'VERIFIED_UNSIGNED_HANDOFF_ONLY'
+    assert report['release_id'] == preflight['release_id']
+    assert not report['release_approved'] and not report['deployment_authorized']
+
+
+@pytest.mark.parametrize('name', [
+    'backend/service1/clientflow_managed_release_registry.json',
+    'backend/service1/clientflow_1254_successor_approval.json',
+    'backend/service1/clientflow_release_security_policy.json',
+    'client/release/rollback-trust.json',
+    'client/release/rollback-trust.next.json',
+])
+def test_ordinary_1255_handoff_denies_changed_pins(scenario_1255, name):
+    repo, handoff, _, _ = scenario_1255
+    path = repo / name
+    path.write_bytes(path.read_bytes() + b'\n')
+    with pytest.raises(handoff_gate.HandoffError, match='stable_catalog_changed'):
+        handoff_gate.source_preflight(repo)
+    with pytest.raises(handoff_gate.HandoffError, match='stable_catalog_changed'):
+        handoff_gate.verify(repo, handoff, source_sha=SHA)
+

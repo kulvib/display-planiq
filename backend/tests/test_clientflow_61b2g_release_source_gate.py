@@ -274,3 +274,50 @@ def test_historical_exact_1254_build_base_remains_valid_but_current_source_does_
     assert historical['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
     assert not historical['deployment_authorized']
     assert not gate.inspect(REPO)['candidate_identity_advanced']
+
+def _stage_ordinary_source(root):
+    (root / 'client/VERSION').write_text('1.4.5\n')
+    _rehash(root, 'client/VERSION')
+    name = 'client/release/release-input.json'
+    data = json.loads((root / name).read_bytes())
+    data['release_sequence'] = 1255
+    (root / name).write_text(json.dumps(data) + '\n')
+    _rehash(root, name)
+    name = 'client/release/rollback-trust.json'
+    (root / name).write_bytes((root / 'client/release/rollback-trust.next.json').read_bytes())
+    _rehash(root, name)
+
+
+def test_ordinary_1255_source_requires_exact_closed_predecessor_and_public_trust(tmp_path):
+    root = _copy_repository(tmp_path)
+    _stage_ordinary_source(root)
+    report = gate.inspect(root)
+    assert report['source_verified'], report['checks']
+    assert report['candidate_identity_advanced'] is True
+    assert report['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
+    assert report['release_approved'] is False
+    assert report['deployment_authorized'] is False
+    assert report['signature_verified'] is False
+
+
+@pytest.mark.parametrize('name', [
+    'backend/service1/clientflow_managed_release_registry.json',
+    'backend/service1/clientflow_1254_successor_approval.json',
+    'backend/service1/clientflow_release_security_policy.json',
+    'client/release/rollback-trust.next.json',
+    'client/release/rollback-trust.json',
+    'client/release/lib/clientflow_release/update_controller.py',
+    'client/release/lib/clientflow_release/transaction.py',
+    'client/runtime/clientflow_runtime/stable_system_runtime.py',
+])
+def test_ordinary_1255_rejects_rehashed_reviewed_source_changes(tmp_path, name):
+    root = _copy_repository(tmp_path)
+    _stage_ordinary_source(root)
+    path = root / name
+    path.write_bytes(path.read_bytes() + b'\n')
+    _rehash(root, name)
+    report = gate.inspect(root)
+    assert report['checks']['complete_sha256_manifest']['pass']
+    assert not report['candidate_identity_advanced']
+    assert not report['deployment_authorized']
+
