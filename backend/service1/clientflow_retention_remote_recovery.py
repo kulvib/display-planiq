@@ -30,16 +30,22 @@ PREPARE = "retention_recovery_prepare"
 INSTALL = "retention_recovery_install"
 LABEL = b"clientflow-retention-recovery-v1"
 ROLLBACK_LABEL = b"clientflow-rollback-recovery-v1"
+ROLLBACK_PREPARE = "rollback_recovery_prepare"
+ROLLBACK_INSTALL = "rollback_recovery_install"
 
 
-def _channel(session, client_id):
+def _channel(session, client_id, *, operation_kind="retention"):
+    retention.require(operation_kind in {"retention", "rollback"}, "Unknown recovery channel kind")
     status = latest_system_status(session, client_id)
     credential = session.exec(select(ClientDomainCredential).where(
         ClientDomainCredential.client_id == client_id, ClientDomainCredential.domain == "system",
         ClientDomainCredential.revoked_at.is_(None))).one_or_none()
     return bool(credential is not None and system_status_has_broker(status)
                 and status.credential_id == credential.id
-                and status.status_payload.get("retention_recovery_protocol") == 1
+                and (status.status_payload.get("retention_recovery_protocol") == 1 if operation_kind == "retention" else
+                     type(status.status_payload.get("rollback_recovery_protocol")) is int
+                     and status.status_payload["rollback_recovery_protocol"] == 1
+                     and status.status_payload.get("stable_rollback_recovery") is True)
                 and status.reported_at >= utcnow() - timedelta(minutes=10))
 
 
@@ -59,23 +65,24 @@ def _phase(row):
     return row.status
 
 
-def _prepared(row, document, reservation_sha256):
+def _prepared(row, document, reservation_sha256, *, operation_kind="retention"):
+    hash_field = "request_sha256" if operation_kind == "rollback" else "reservation_sha256"
     result = row.result if row is not None else None
     if (_phase(row) != "succeeded" or not isinstance(result, dict)
             or set(result) != {"status", "client_id", "operation_id", "key_id", "credential_installed"}
             or result["status"] != "recovery_key_prepared" or result["credential_installed"] is not False
             or result["client_id"] != document["client_id"] or result["operation_id"] != document["operation_id"]
-            or row.payload.get("reservation_sha256") != reservation_sha256
+            or not isinstance(row.payload, dict) or row.payload.get(hash_field) != reservation_sha256
             or not isinstance(result["key_id"], str) or not re.fullmatch(r"[a-f0-9]{32}", result["key_id"])):
         return None
     return result["key_id"]
 
 
-def _active_bound(session, client_id, operation_id, key_id):
+def _active_bound(session, client_id, operation_id, key_id, *, operation_kind="retention"):
     row = session.get(ClientFlowDeploymentEvent, operation_id)
     if row is None or key_id is None:
         return None
-    body = retention._view(row)
+    body = retention._recovery_view(row, operation_kind)
     if body["reservation"]["client_id"] != client_id:
         return None
     credential = session.exec(select(ClientFlowUpdateCredential).where(
@@ -194,7 +201,75 @@ def authorize(session, *, client_id, operation_id, reservation_sha256, actor_use
                  "key_id": key_id, "encrypted_payload": encrypted}, ttl=540)
 
 
+def _rollback_remote_context(session, *, client_id, operation_id, request_sha256, actor_user_id):
+    """No route calls this until the stable System channel is physically proven.
+
+    The capability is a transport prerequisite, never rollback or closure
+    authority. All identity and reservation checks stay in the shared ledger.
+    """
+    from . import clientflow_managed_rollback_preparation as rollback
+    lock_system_client(session, client_id)
+    rollback._actor(session, actor_user_id)
+    row, body = rollback._get(session, client_id, operation_id)
+    retention._require_client_scope(session, body["request"])
+    retention.require(body["request_sha256"] == request_sha256
+                      and rollback.pending(session, client_id=client_id) == operation_id
+                      and retention.pending_reservation(session, client_id=client_id) is None,
+                      "Exact pending rollback recovery required")
+    retention.require(_channel(session, client_id, operation_kind="rollback"),
+                      "Independent stable rollback recovery channel not verified")
+    retention.require(active_system_command(session, client_id, for_update=True) is None,
+                      "Another System command is pending")
+    return row, body
+
+
+def prepare_rollback(session, *, client_id, operation_id, request_sha256, actor_user_id):
+    _, body = _rollback_remote_context(session, client_id=client_id, operation_id=operation_id,
+                                       request_sha256=request_sha256, actor_user_id=actor_user_id)
+    retention.recovery_provision_context(session, client_id=client_id, operation_id=operation_id,
+        reservation_sha256=request_sha256, actor_user_id=actor_user_id, operation_kind="rollback")
+    prior = _latest(session, client_id, operation_id, ROLLBACK_PREPARE)
+    if _prepared(prior, body["request"], request_sha256, operation_kind="rollback"):
+        return prior
+    return _queue(session, client_id=client_id, operation_id=operation_id, actor_user_id=actor_user_id,
+        action=ROLLBACK_PREPARE, command_id=str(uuid.uuid4()),
+        payload={"operation_id": operation_id, "request_sha256": request_sha256})
+
+
+def authorize_rollback(session, *, client_id, operation_id, request_sha256, actor_user_id):
+    _, body = _rollback_remote_context(session, client_id=client_id, operation_id=operation_id,
+                                       request_sha256=request_sha256, actor_user_id=actor_user_id)
+    prior = _latest(session, client_id, operation_id, ROLLBACK_PREPARE)
+    key_id = _prepared(prior, body["request"], request_sha256, operation_kind="rollback")
+    retention.require(key_id is not None, "Verified local rollback key preparation required")
+    bound = _active_bound(session, client_id, operation_id, key_id, operation_kind="rollback")
+    command_id = str(uuid.uuid4())
+    payload = {"operation_id": operation_id, "request_sha256": request_sha256, "key_id": key_id}
+    if bound is not None:
+        previous = _latest(session, client_id, operation_id, ROLLBACK_INSTALL)
+        expected = {"status": "recovery_credential_installed", "client_id": client_id,
+                    "operation_id": operation_id, "key_id": key_id, "credential_id": bound.id,
+                    "rollback_completed": False}
+        if (_phase(previous) == "succeeded" and previous.result == expected
+                and all(previous.payload.get(k) == v for k, v in payload.items())):
+            return previous
+        # Receipt-only recovery: never create another credential or permit.
+        return _queue(session, client_id=client_id, operation_id=operation_id, actor_user_id=actor_user_id,
+            action=ROLLBACK_INSTALL, command_id=command_id, payload={**payload, "receipt_only": True})
+    retention.recovery_provision_context(session, client_id=client_id, operation_id=operation_id,
+        reservation_sha256=request_sha256, actor_user_id=actor_user_id, operation_kind="rollback")
+    _, code = create_provisioning_token(session, client=session.get(Client, client_id),
+        created_by_user_id=actor_user_id, rollback_operation_id=operation_id,
+        reservation_sha256=request_sha256, expected_key_id=key_id)
+    binding = {**payload, "client_id": client_id, "command_id": command_id, "action": ROLLBACK_INSTALL}
+    encrypted, encryption_key_id = _encrypt(session, client_id=client_id, binding=binding,
+                                              code=code, operation_kind="rollback")
+    return _queue(session, client_id=client_id, operation_id=operation_id, actor_user_id=actor_user_id,
+        action=ROLLBACK_INSTALL, command_id=command_id, key_id=encryption_key_id,
+        payload={**payload, "encrypted_payload": encrypted}, ttl=540)
+
+
 def wake_after_result(session, *, client_id, command_id):
     row = session.get(ClientCommand, command_id)
-    if row is not None and row.client_id == client_id and row.domain == "system" and row.command_type in {PREPARE, INSTALL}:
+    if row is not None and row.client_id == client_id and row.domain == "system" and row.command_type in {PREPARE, INSTALL, ROLLBACK_PREPARE, ROLLBACK_INSTALL}:
         queue_release_admin_wakeup(session)

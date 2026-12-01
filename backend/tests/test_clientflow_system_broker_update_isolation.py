@@ -384,3 +384,64 @@ def test_rollback_helper_receipt_cannot_claim_operation_completion(monkeypatch):
         monkeypatch.setattr(system_broker, "_run", lambda *a, **k: {"output":json.dumps(changed)})
         with pytest.raises(RuntimeError, match="rollback_recovery_helper_failed"):
             system_broker._execute(prepared)
+
+
+def test_rollback_remote_producer_is_capability_gated_and_receipt_only_after_binding(monkeypatch):
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from service1 import clientflow_retention_remote_recovery as central
+    from service1 import clientflow_managed_rollback_preparation as rollback
+    from service1 import clientflow_retention_reservation as retention
+    operation_id, credential_id = str(uuid4()), str(uuid4())
+    request_hash, key_id = "a"*64, "b"*32
+    client = SimpleNamespace(id=42)
+    session = SimpleNamespace(get=lambda *args: client)
+    document = {"operation_id":operation_id,"client_id":42}
+    row = SimpleNamespace(id=operation_id)
+    body = {"request":document,"request_sha256":request_hash}
+    calls = []
+    queued = []
+    history = {}
+    channel = {"available":False}
+    bound = {"credential":None}
+    monkeypatch.setattr(central, "lock_system_client", lambda *a: None)
+    monkeypatch.setattr(rollback, "_actor", lambda *a: None)
+    monkeypatch.setattr(rollback, "_get", lambda *a: (row, body))
+    monkeypatch.setattr(rollback, "pending", lambda *a, **k: operation_id)
+    monkeypatch.setattr(retention, "_require_client_scope", lambda *a: None)
+    monkeypatch.setattr(retention, "pending_reservation", lambda *a, **k: None)
+    monkeypatch.setattr(retention, "recovery_provision_context", lambda *a, **k: calls.append(k))
+    monkeypatch.setattr(central, "_channel", lambda *a, **k: channel["available"] and k["operation_kind"]=="rollback")
+    monkeypatch.setattr(central, "active_system_command", lambda *a, **k: None)
+    monkeypatch.setattr(central, "_latest", lambda s,c,o,a: history.get(a))
+    monkeypatch.setattr(central, "_active_bound", lambda *a, **k: bound["credential"])
+    monkeypatch.setattr(central, "_queue", lambda s, **k: queued.append(k) or k)
+    monkeypatch.setattr(central, "create_provisioning_token", lambda s, **k: (calls.append(k), "cfup_"+"c"*43))
+    monkeypatch.setattr(central, "_encrypt", lambda s, **k: ({"ciphertext_b64":"fixture"}, "encryption-key"))
+    args=dict(client_id=42, operation_id=operation_id, request_sha256=request_hash, actor_user_id=1)
+    with pytest.raises(retention.RetentionReservationDenied, match="channel"):
+        central.prepare_rollback(session, **args)
+    assert not queued and not calls
+    channel["available"]=True
+    assert central.prepare_rollback(session, **args)["action"] == central.ROLLBACK_PREPARE
+    with pytest.raises(retention.RetentionReservationDenied, match="key preparation"):
+        central.authorize_rollback(session, **args)
+    history[central.ROLLBACK_PREPARE]=SimpleNamespace(status="succeeded",
+        payload={"operation_id":operation_id,"request_sha256":request_hash},
+        result={"status":"recovery_key_prepared","client_id":42,"operation_id":operation_id,
+                "key_id":key_id,"credential_installed":False})
+    install=central.authorize_rollback(session, **args)
+    assert install["action"]==central.ROLLBACK_INSTALL
+    assert "encrypted_payload" in install["payload"] and "code" not in install["payload"]
+    assert calls[-1]["rollback_operation_id"]==operation_id and "retention_operation_id" not in calls[-1]
+    count=len(calls)
+    bound["credential"]=SimpleNamespace(id=credential_id)
+    resume=central.authorize_rollback(session, **args)
+    assert resume["payload"]=={"operation_id":operation_id,"request_sha256":request_hash,
+                               "key_id":key_id,"receipt_only":True}
+    assert len(calls)==count
+    history[central.ROLLBACK_INSTALL]=SimpleNamespace(status="succeeded",payload=resume["payload"],
+        result={"status":"recovery_credential_installed","client_id":42,"operation_id":operation_id,
+                "key_id":key_id,"credential_id":credential_id,"rollback_completed":False})
+    assert central.authorize_rollback(session, **args) is history[central.ROLLBACK_INSTALL]
+    assert len(calls)==count
