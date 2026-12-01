@@ -117,13 +117,14 @@ def test_retirement_requires_postrotation_approval_all_archives_and_exact_privat
 def test_new_registry_runtime_and_backup_contract_remain_closed(monkeypatch):
     from service1 import clientflow_managed_rollout as managed
     from service1.clientflow_managed_release_registry import require_closed_managed_binding, transition_record
-    from service1.clientflow_releases import load_catalog
+    import json
+    from scripts.tests.qualification_registry_fixture import closed_1252_catalog_bytes
     from service1.clientflow_backup_contract import profile
     from service1.clientflow_qualification_planning import qualification_pending
     data, plan, _, _ = startup.reviewed_transition()
     old, new = data["old_registry"], data["new_registry"]
     control = data["expected_control"]
-    catalog = load_catalog()
+    catalog = json.loads(closed_1252_catalog_bytes())
     monkeypatch.setattr(managed, "load_registry", lambda: deepcopy(new))
     policy = managed.current_policy()
     assert policy.enabled is False and policy.revision == 4

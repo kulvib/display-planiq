@@ -21,7 +21,7 @@ from clientflow_release_format.bundle import open_verified_bundle_structure  # n
 from clientflow_release_format.constants import INSTALL_MODE_UPDATE, MAX_BUNDLE_BYTES  # noqa: E402
 from scripts.verify_clientflow_github_archive_metadata import verify_release  # noqa: E402
 from service1.clientflow_managed_release_registry import (  # noqa: E402
-    load_registry, validate_registry, release_record,
+    load_registry, validate_registry, release_record, closed_managed_catalog,
 )
 from service1.clientflow_successor_planning import propose_successor  # noqa: E402
 from copy import deepcopy
@@ -33,6 +33,7 @@ SUCCESSOR_FILE = "backend/service1/clientflow_1254_successor_approval.json"
 SUCCESSOR_SHA256 = "60bdbee5048af890443d3a26e20c436803bb9c5e2ed0f2cc8338ef44adddc055"
 CURRENT_REGISTRY_SHA256 = "607576b7fa1a10392e7f80886faf9509ead9862210092609b7dc9d52de58b6fa"
 HISTORICAL_REGISTRY_FILE = "backend/service1/clientflow_managed_release_registry_1252_closed.stage.json"
+CLOSED_CATALOG_FILE = "backend/service1/clientflow_release_catalog_1252_closed.stage.json"
 CLOSED_CATALOG_SHA256 = "5637e0c5de50c0310da4a2b4a3af150156a3903c452acdd5da2883e26e968c9c"
 INCOMING = "clientflow-1.4.4-seq-1254"
 QUALIFICATION = "clientflow-1.4.3-seq-1253"
@@ -231,8 +232,17 @@ def review_successor(root=ROOT, *, get=api, fetch=download):
     validate_registry(current)
     candidate = pinned_json(root, SUCCESSOR_FILE, SUCCESSOR_SHA256)
     require(candidate["snapshot"]["target_release_id"] == INCOMING, "Wrong successor")
-    catalog = pinned_json(root, "backend/service1/clientflow_release_catalog.json",
-                          CLOSED_CATALOG_SHA256)
+    catalog = pinned_json(root, CLOSED_CATALOG_FILE, CLOSED_CATALOG_SHA256)
+    # This proposal reconstructs the historical 1252 -> 1254 review. The live
+    # selector may now be the exact closed 1254 standard, but never a widened
+    # selector. Its promotion is not certified by this historical byte audit.
+    live_catalog_path = root / "backend/service1/clientflow_release_catalog.json"
+    require(not live_catalog_path.is_symlink() and live_catalog_path.is_file()
+            and live_catalog_path.stat().st_size <= 2_000_000, "Missing live catalogue")
+    live_catalog = json.loads(live_catalog_path.read_bytes())
+    reviewed_registry = reviewed_1254_archive_registry(root)
+    require(live_catalog in (catalog, closed_managed_catalog(reviewed_registry, INCOMING)),
+            "Live catalogue differs from reviewed closed standards")
     # Catalog and compatibility remain closed; independently verify the
     # candidate plus every prior registration before using any snapshot.
     inventory_registry = deepcopy(current)
