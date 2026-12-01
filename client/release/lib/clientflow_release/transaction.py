@@ -1339,6 +1339,8 @@ _STABLE_ROLLBACK_UNITS = (
 
 _STABLE_SYSTEM_RUNTIME_LIMIT = 2
 _STABLE_SYSTEM_RUNTIME_RESERVE = 64 * 1024 * 1024
+_STABLE_SYSTEM_RUNTIME_AUTO_PREPARE = "CLIENTFLOW_STABLE_SYSTEM_RUNTIME_AUTO_PREPARE"
+_STABLE_SYSTEM_RUNTIME_RETRY_SECONDS = 3600
 _STABLE_SYSTEM_ENTRYPOINTS = {
     "clientflow-system-agent.service": "clientflow_runtime.system_agent",
     "clientflow-system-broker.service": "clientflow_runtime.system_broker",
@@ -1395,7 +1397,47 @@ def _stable_system_runtime_receipt(generation: Path) -> dict[str, Any]:
     return value
 
 
-def prepare_stable_system_runtime(*, layout: Layout = Layout()) -> dict[str, Any]:
+def _assert_stable_system_maintenance_idle(layout, state):
+    # A controller journal may be durable before its coordinator claim.
+    # Do not infer quiescence from an empty coordinator alone.
+    from . import managed_rollback_preparation, retention_controller
+    if (managed_rollback_preparation.has_pending(layout)
+            or retention_controller.has_pending(layout)
+            or state.get("rollback_reports", {}) != {}):
+        raise TransactionError("Pending release operation blocks stable System maintenance")
+
+
+def maybe_prepare_stable_system_runtime(*, layout: Layout = Layout()):
+    """Optional bounded preparation in the existing idle update controller.
+
+    No service changes, central calls or deletion. The default is off until
+    the independent runtime has passed physical acceptance. Avoid rehashing
+    a published copy or retrying failed staging on each updater tick.
+    """
+    if os.environ.get(_STABLE_SYSTEM_RUNTIME_AUTO_PREPARE, "false").strip().lower() != "true":
+        return None
+    state = load_state(layout)
+    rid = state.get("active_release_id")
+    if (not isinstance(rid, str) or state.get("staged_release_id") is not None
+            or state.get("activation_intent") is not None
+            or state.get("retention_intent") is not None
+            or state.get("rollback_reports", {}) != {}):
+        return None
+    _validate_release_id(rid)
+    record = state["installed"].get(rid)
+    if (not isinstance(record, dict)
+            or not isinstance(record.get("prepared_runtime_sha256"), str)
+            or not _SHA256_RE.fullmatch(record["prepared_runtime_sha256"])):
+        return None  # never manufacture a historical preparation seal
+    destination = layout.stable_support_root / "system-runtime" / rid
+    if destination.exists() or destination.is_symlink():
+        return None  # explicit review verifies existing bytes, not each tick
+    return prepare_stable_system_runtime(layout=layout, expected_active_release_id=rid,
+                                         automatic=True)
+
+
+def prepare_stable_system_runtime(*, layout: Layout = Layout(),
+                                  expected_active_release_id=None, automatic=False):
     """Stage an independent, byte-verified generation, never switch services.
 
     The root-owned prepared-runtime seal is established during verified bundle
@@ -1406,10 +1448,15 @@ def prepare_stable_system_runtime(*, layout: Layout = Layout()) -> dict[str, Any
     """
     if layout.root == Path("/") and os.geteuid() != 0:
         raise TransactionError("Stable System runtime preparation requires root")
-    with TransactionLock(layout):
+    coordinator = layout.path("/var/lib/clientflow/install-coordinator")
+    with TransactionLock(layout), install_coordinator._locked(coordinator):
+        if install_coordinator._load(coordinator) is not None:
+            raise TransactionError("Another installation is active or in doubt")
         state = load_state(layout)
+        _assert_stable_system_maintenance_idle(layout, state)
         release_id = _read_active_release_id(layout)
         if (release_id is None or state.get("active_release_id") != release_id
+                or (expected_active_release_id is not None and release_id != expected_active_release_id)
                 or state.get("activation_intent") is not None
                 or state.get("retention_intent") is not None
                 or state.get("staged_release_id") is not None):
@@ -1422,6 +1469,32 @@ def prepare_stable_system_runtime(*, layout: Layout = Layout()) -> dict[str, Any
                 or any(not isinstance(record.get(k), str) or not _SHA256_RE.fullmatch(record[k])
                        for k in ("manifest_sha256", "bundle_sha256", "prepared_runtime_sha256"))):
             raise TransactionError("Committed source identity or preparation seal differs")
+        # Keep failed automatic attempts bounded even before expensive source
+        # verification. Explicit root review/repair is not rate-limited.
+        if automatic:
+            if expected_active_release_id != release_id:
+                raise TransactionError("Automatic stable System source not bound")
+            destination = layout.stable_support_root / "system-runtime" / release_id
+            if destination.exists() or destination.is_symlink():
+                return None
+            stamp = layout.state_root / "system-runtime-prepare-attempt.json"
+            now = int(time.time())
+            if stamp.exists() or stamp.is_symlink():
+                meta = stamp.lstat()
+                if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
+                        or meta.st_nlink != 1 or stat.S_IMODE(meta.st_mode) != 0o600):
+                    raise TransactionError("Untrusted stable System retry marker")
+                previous = load_secure_json(stamp, max_bytes=4096)
+                if (set(previous) != {"release_id", "attempted_at"}
+                        or not isinstance(previous["release_id"], str)
+                        or type(previous["attempted_at"]) is not int
+                        or not 0 < previous["attempted_at"] <= now):
+                    raise TransactionError("Invalid stable System retry marker")
+                _validate_release_id(previous["release_id"])
+                if (previous["release_id"] == release_id
+                        and now - previous["attempted_at"] < _STABLE_SYSTEM_RUNTIME_RETRY_SECONDS):
+                    return None
+            atomic_write_json(stamp, {"release_id": release_id, "attempted_at": now}, mode=0o600)
         source = layout.releases / release_id
         for parent in (layout.install_root, layout.releases, source):
             _trusted_system_runtime_directory(parent, sealed=parent == source)
@@ -1597,9 +1670,7 @@ def configure_stable_system_runtime(*, release_id, expected_bundle_sha256, expec
                 or state.get("retention_intent") is not None
                 or state.get("staged_release_id") is not None):
             raise TransactionError("A committed quiescent release is required")
-        from .managed_rollback_preparation import has_pending
-        if has_pending(layout):
-            raise TransactionError("Managed rollback preparation blocks runtime switch")
+        _assert_stable_system_maintenance_idle(layout, state)
         _assert_system_services_stopped(layout)
         _assert_system_journal_terminal(layout)
         root = _system_runtime_root(layout, create=False)
@@ -1691,9 +1762,7 @@ def retire_redundant_stable_system_runtime(*, release_id, selected_release_id,
                        ("activation_intent", "retention_intent", "staged_release_id"))
                 or state.get("rollback_reports", {}) != {}):
             raise TransactionError("Current release not quiescent for runtime retirement")
-        from .managed_rollback_preparation import has_pending
-        if has_pending(layout):
-            raise TransactionError("Pending rollback blocks stable System retirement")
+        _assert_stable_system_maintenance_idle(layout, state)
         _assert_system_services_stopped(layout)
         _assert_system_journal_terminal(layout)
         root = _system_runtime_root(layout, create=False)

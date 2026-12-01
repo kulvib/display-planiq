@@ -558,3 +558,66 @@ def test_unrelated_verified_runtime_does_not_block_retirement(tmp_path, monkeypa
     assert (root / ACTIVE).is_dir()
     assert (layout.releases / ACTIVE).is_dir()
 
+@pytest.mark.parametrize("operation", ["prepare", "configure", "retire"])
+@pytest.mark.parametrize("journal", ["retention-operation.json", "managed-rollback-preparation.json"])
+def test_stable_runtime_operations_refuse_unclaimed_operation_journal(tmp_path, monkeypatch, operation, journal):
+    layout, state, plan = fixture(tmp_path, monkeypatch)
+    install_coordinator.release(owner="update_clientflow", operation_id=plan["operation_id"],
+                                root=layout.path("/var/lib/clientflow/install-coordinator"))
+    state["highest_release_sequence"] = int(ACTIVE.rsplit("-seq-", 1)[1])
+    write(layout.state_file, state)
+    write(layout.state_root / journal, {})
+    before = layout.state_file.read_bytes()
+    with pytest.raises(txn.TransactionError, match="Pending release operation"):
+        if operation == "prepare":
+            txn.prepare_stable_system_runtime(layout=layout)
+        elif operation == "configure":
+            txn.configure_stable_system_runtime(release_id=ACTIVE, expected_bundle_sha256="a"*64,
+                                                expected_previous="none", layout=layout)
+        else:
+            txn.retire_redundant_stable_system_runtime(release_id=OLDER, selected_release_id=ACTIVE,
+                expected_bundle_sha256="a"*64, selected_bundle_sha256="a"*64,
+                acceptance_reference="fixture-only", layout=layout)
+    assert layout.state_file.read_bytes() == before
+    assert not (layout.stable_support_root / "system-runtime").exists()
+
+
+def test_runtime_preparation_refuses_other_installation_claim(tmp_path, monkeypatch):
+    layout, _, _ = fixture(tmp_path, monkeypatch)
+    with pytest.raises(txn.TransactionError, match="Another installation"):
+        txn.prepare_stable_system_runtime(layout=layout)
+    assert not (layout.stable_support_root / "system-runtime").exists()
+
+
+def test_auto_runtime_prepare_is_disabled_and_never_uses_unsealed_source(tmp_path, monkeypatch):
+    layout, _, plan = fixture(tmp_path, monkeypatch)
+    install_coordinator.release(owner="update_clientflow", operation_id=plan["operation_id"],
+                                root=layout.path("/var/lib/clientflow/install-coordinator"))
+    monkeypatch.delenv(txn._STABLE_SYSTEM_RUNTIME_AUTO_PREPARE, raising=False)
+    assert txn.maybe_prepare_stable_system_runtime(layout=layout) is None
+    monkeypatch.setenv(txn._STABLE_SYSTEM_RUNTIME_AUTO_PREPARE, "true")
+    state = txn.load_state(layout)
+    state["installed"][ACTIVE].pop("prepared_runtime_sha256", None)
+    write(layout.state_file, state)
+    assert txn.maybe_prepare_stable_system_runtime(layout=layout) is None
+    assert not (layout.stable_support_root / "system-runtime").exists()
+
+
+def test_auto_runtime_prepare_is_release_bound_and_skips_existing_copy(tmp_path, monkeypatch):
+    layout, state, plan = fixture(tmp_path, monkeypatch)
+    install_coordinator.release(owner="update_clientflow", operation_id=plan["operation_id"],
+                                root=layout.path("/var/lib/clientflow/install-coordinator"))
+    state["installed"][ACTIVE]["prepared_runtime_sha256"] = "b"*64
+    write(layout.state_file, state)
+    monkeypatch.setenv(txn._STABLE_SYSTEM_RUNTIME_AUTO_PREPARE, "true")
+    calls = []
+    def prepare(**kwargs):
+        calls.append(kwargs)
+        return {"status": "stable_system_runtime_prepared"}
+    monkeypatch.setattr(txn, "prepare_stable_system_runtime", prepare)
+    assert txn.maybe_prepare_stable_system_runtime(layout=layout)["status"] == "stable_system_runtime_prepared"
+    assert calls == [{"layout": layout, "expected_active_release_id": ACTIVE, "automatic": True}]
+    (layout.stable_support_root / "system-runtime" / ACTIVE).mkdir(parents=True)
+    assert txn.maybe_prepare_stable_system_runtime(layout=layout) is None
+    assert len(calls) == 1
+

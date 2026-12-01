@@ -1454,6 +1454,16 @@ class UpdateController:
                 rollback_preparation = managed_rollback_preparation.maybe_start(self.transport, self.config, layout=self.layout)
                 if rollback_preparation is not None:
                     return rollback_preparation
+                # Prepare only: never stop System services or grant recovery.
+                # This shares the existing controller tick and transaction locks.
+                from .transaction import maybe_prepare_stable_system_runtime
+                try:
+                    runtime = maybe_prepare_stable_system_runtime(layout=self.layout)
+                except (TransactionError, OSError, install_coordinator.InstallCoordinationError) as exc:
+                    print(f"clientflow-update-controller: stable System preparation blocked ({type(exc).__name__})", file=sys.stderr)
+                else:
+                    if runtime is not None:
+                        return runtime
                 retention = retention_controller.maybe_start(self.transport, self.config, layout=self.layout)
                 if retention is not None:
                     return retention
