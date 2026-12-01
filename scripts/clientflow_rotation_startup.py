@@ -823,6 +823,11 @@ def execute_startup(fd):
         stage = Path(tmp)
         verified = verify_fresh_archives(data, stage)
         require(verified == expected, "Fresh independent archive bytes differ")
+        prior_review = legacy_1255_historical_review(data, plan)
+        historical_archives = None
+        if prior_review is not None and retirement is None and not present(fd) and not completion_present(fd, plan):
+            from scripts.clientflow_historical_storage_retirement import verify_historical_archives
+            historical_archives = verify_historical_archives()
         request = {"plan_sha256": fingerprint(plan), "verified_archive": verified}
         if retirement is not None:
             request["retirement_review_sha256"] = fingerprint(retirement)
@@ -844,7 +849,11 @@ def execute_startup(fd):
                 if not present(fd) and not completion_present(fd, plan):
                     # Fresh source-controlled activation only. A complete staged
                     # copy is reused, and an interrupted partial is safely resumed.
-                    if legacy_1255_historical_review(data, plan) is not None:
+                    if prior_review is not None:
+                        from scripts.clientflow_historical_storage_retirement import retire_historical_storage
+                        historical, prior_plan = prior_review
+                        verify_completion_receipt(fd, prior_plan, historical["expected_control"], NEW)
+                        retire_historical_storage(rotation, prior_plan, historical_archives)
                         rotation.stage_from_prepared(stage / (plan["incoming"] + ".tar"))
                     else:
                         rotation.stage_from(stage / (plan["incoming"] + ".tar"))
