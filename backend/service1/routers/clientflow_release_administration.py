@@ -1014,12 +1014,65 @@ def read_rollback_preparation(client_id: int, request: Request, response: Respon
     _require_actor(request,user)
     _no_store(response)
     try:
-        return {**operator_status(session,client_id=client_id,operation_id=operation_id),
-                "preparation_enabled":enabled(),"execution_enabled":delivery_enabled()}
+        result = operator_status(session,client_id=client_id,operation_id=operation_id)
+        from ..clientflow_retention_remote_recovery import rollback_status, rollback_recovery_release
+        if result["operation"] is not None and rollback_recovery_release() is not None:
+            result["remote_recovery"] = rollback_status(session, client_id=client_id, operation=result["operation"])
+        return {**result, "preparation_enabled":enabled(),"execution_enabled":delivery_enabled()}
     except (ValueError,RuntimeError) as exc:
         raise HTTPException(status_code=409,detail="Rollbackforberedelse kunne ikke verificeres") from exc
     finally:
         session.rollback()
+
+
+class RollbackRemotePrepareRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    request_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@managed_router.post("/rollback/clients/{client_id}/preparations/{operation_id}/remote-prepare")
+def prepare_remote_rollback_recovery(client_id: int, operation_id: str, payload: RollbackRemotePrepareRequest,
+                                     request: Request, response: Response, session: Session = Depends(get_session),
+                                     user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_retention_remote_recovery import prepare_rollback
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        row = prepare_rollback(session, client_id=client_id, operation_id=operation_id,
+                               request_sha256=payload.request_sha256, actor_user_id=int(user.id))
+        command_id = row.id
+        session.commit()
+        return {"operation_id":operation_id,"command_id":command_id,"rollback_authorized":False}
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Rollback-recovery kunne ikke klargøres") from exc
+
+
+@managed_router.post("/rollback/clients/{client_id}/preparations/{operation_id}/remote-authorize")
+def authorize_remote_rollback_recovery(client_id: int, operation_id: str, payload: RollbackPreparationCancel,
+                                       request: Request, response: Response, session: Session = Depends(get_session),
+                                       user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_retention_remote_recovery import authorize_rollback
+    _no_store(response)
+    _reauth(request, session, user, payload.password)
+    if payload.confirmed is not True:
+        raise HTTPException(status_code=409, detail="Credential-recovery skal bekræftes")
+    try:
+        row = authorize_rollback(session, client_id=client_id, operation_id=operation_id,
+                                 request_sha256=payload.request_sha256, actor_user_id=int(user.id))
+        command_id = row.id
+        client = session.get(Client, client_id)
+        add_audit_log(session, action="clientflow_rollback_remote_recovery_authorized",
+                      request=request, actor=user, target_organization_id=client.organization_id,
+                      entity_type="client", entity_id=client_id, entity_label=client.name,
+                      severity="critical", is_critical=True,
+                      details={"operation_id":operation_id,"command_id":command_id,
+                               "request_sha256":payload.request_sha256})
+        session.commit()
+        return {"operation_id":operation_id,"command_id":command_id,"rollback_authorized":False}
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Rollback-recovery kunne ikke autoriseres") from exc
 
 
 @managed_router.post("/rollback/clients/{client_id}/preparations")

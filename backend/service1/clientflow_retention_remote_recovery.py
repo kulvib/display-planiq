@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 import uuid
 from datetime import timedelta
@@ -32,10 +33,62 @@ LABEL = b"clientflow-retention-recovery-v1"
 ROLLBACK_LABEL = b"clientflow-rollback-recovery-v1"
 ROLLBACK_PREPARE = "rollback_recovery_prepare"
 ROLLBACK_INSTALL = "rollback_recovery_install"
+ROLLBACK_RECOVERY_ENABLED = "CLIENTFLOW_STABLE_ROLLBACK_RECOVERY_ENABLED"
+ROLLBACK_RECOVERY_RELEASE = "CLIENTFLOW_STABLE_ROLLBACK_RECOVERY_RELEASE_ID"
+ROLLBACK_RECOVERY_BUNDLE = "CLIENTFLOW_STABLE_ROLLBACK_RECOVERY_BUNDLE_SHA256"
+
+
+def rollback_recovery_release():
+    """Global, explicitly reviewed ordinary release pin. Default closed.
+
+    The registry authenticates bundle identity; the separate operator gate
+    must remain disabled until independent System runtime physical acceptance.
+    This is not a client allowlist, rollback-signing gate or deletion permit.
+    """
+    if os.environ.get(ROLLBACK_RECOVERY_ENABLED, "false").strip().lower() != "true":
+        return None
+    release_id = os.environ.get(ROLLBACK_RECOVERY_RELEASE, "")
+    bundle = os.environ.get(ROLLBACK_RECOVERY_BUNDLE, "")
+    if not re.fullmatch(r"clientflow-\d+\.\d+\.\d+-seq-[1-9]\d*", release_id) or not re.fullmatch(r"[a-f0-9]{64}", bundle):
+        return None
+    from .clientflow_managed_release_registry import load_registry, release_record
+    try:
+        registry = load_registry()
+        if release_id not in registry["retained_release_ids"]:
+            return None
+        snapshot = release_record(registry, release_id)["snapshot"]
+        return snapshot if snapshot["bundle_sha256"] == bundle else None
+    except (ValueError, RuntimeError, OSError, KeyError, TypeError):
+        return None
+
+
+def _rollback_generation_matches(payload, snapshot):
+    if not isinstance(payload, dict) or not isinstance(snapshot, dict):
+        return False
+    observed = payload.get("stable_system_runtime_observation")
+    if (not isinstance(observed, dict)
+            or set(observed) != {"generation", "broker_matches", "recovery_channel_authorized"}
+            or observed["broker_matches"] is not True
+            or observed["recovery_channel_authorized"] is not False):
+        return False
+    generation = observed["generation"]
+    return bool(isinstance(generation, dict)
+        and set(generation) == {"schema_version", "release_id", "release_sequence", "manifest_sha256",
+                                "bundle_sha256", "prepared_runtime_sha256"}
+        and type(generation["schema_version"]) is int and generation["schema_version"] == 1
+        and generation["release_id"] == snapshot["target_release_id"]
+        and type(generation["release_sequence"]) is int
+        and generation["release_sequence"] == snapshot["target_release_sequence"]
+        and generation["bundle_sha256"] == snapshot["bundle_sha256"]
+        and all(isinstance(generation[k], str) and re.fullmatch(r"[a-f0-9]{64}", generation[k])
+                for k in ("manifest_sha256", "prepared_runtime_sha256")))
 
 
 def _channel(session, client_id, *, operation_kind="retention"):
     retention.require(operation_kind in {"retention", "rollback"}, "Unknown recovery channel kind")
+    approved = rollback_recovery_release() if operation_kind == "rollback" else None
+    if operation_kind == "rollback" and approved is None:
+        return False
     status = latest_system_status(session, client_id)
     credential = session.exec(select(ClientDomainCredential).where(
         ClientDomainCredential.client_id == client_id, ClientDomainCredential.domain == "system",
@@ -43,9 +96,7 @@ def _channel(session, client_id, *, operation_kind="retention"):
     return bool(credential is not None and system_status_has_broker(status)
                 and status.credential_id == credential.id
                 and (status.status_payload.get("retention_recovery_protocol") == 1 if operation_kind == "retention" else
-                     type(status.status_payload.get("rollback_recovery_protocol")) is int
-                     and status.status_payload["rollback_recovery_protocol"] == 1
-                     and status.status_payload.get("stable_rollback_recovery") is True)
+                     _rollback_generation_matches(status.status_payload, approved))
                 and status.reported_at >= utcnow() - timedelta(minutes=10))
 
 
@@ -202,9 +253,9 @@ def authorize(session, *, client_id, operation_id, reservation_sha256, actor_use
 
 
 def _rollback_remote_context(session, *, client_id, operation_id, request_sha256, actor_user_id):
-    """No route calls this until the stable System channel is physically proven.
+    """Require the reviewed global release gate and exact pending operation.
 
-    The capability is a transport prerequisite, never rollback or closure
+    The observation is a transport prerequisite, never rollback or closure
     authority. All identity and reservation checks stay in the shared ledger.
     """
     from . import clientflow_managed_rollback_preparation as rollback
@@ -221,6 +272,46 @@ def _rollback_remote_context(session, *, client_id, operation_id, request_sha256
     retention.require(active_system_command(session, client_id, for_update=True) is None,
                       "Another System command is pending")
     return row, body
+
+
+def rollback_status(session, *, client_id, operation):
+    """Credential recovery projection only. Never infer rollback completion."""
+    from . import clientflow_managed_rollback_preparation as rollback
+    from .clientflow_operation_recovery_identity import require_revoked_predecessor
+    doc = operation["request"]
+    operation_id, request_hash = doc["operation_id"], operation["request_sha256"]
+    row, body = rollback._get(session, client_id, operation_id)
+    retention._require_client_scope(session, doc)
+    active = (rollback.pending(session, client_id=client_id) == operation_id
+              and retention.pending_reservation(session, client_id=client_id) is None)
+    channel = bool(active and _channel(session, client_id, operation_kind="rollback"))
+    idle = bool(channel and active_system_command(session, client_id) is None)
+    prior = _latest(session, client_id, operation_id, ROLLBACK_PREPARE)
+    install = _latest(session, client_id, operation_id, ROLLBACK_INSTALL)
+    prepared = _prepared(prior, doc, request_hash, operation_kind="rollback")
+    bound = _active_bound(session, client_id, operation_id, prepared, operation_kind="rollback")
+    can_recover = False
+    if idle and bound is None:
+        normalized = retention._recovery_view(row, "rollback")
+        try:
+            require_revoked_predecessor(session, client_id=client_id, original_id=row.credential_id,
+                bound_successor=lambda cid: retention.recovery_binding_matches(session,row,normalized,cid),
+                require=retention.require)
+            can_recover = True
+        except retention.RetentionReservationDenied:
+            pass
+    installed = bool(bound is not None and _phase(install) == "succeeded"
+        and isinstance(install.payload, dict) and install.payload.get("request_sha256") == request_hash
+        and install.payload.get("key_id") == bound.key_id
+        and install.result == {"status":"recovery_credential_installed","client_id":client_id,
+                               "operation_id":operation_id,"key_id":bound.key_id,
+                               "credential_id":bound.id,"rollback_completed":False})
+    return {"operation_id": operation_id, "request_sha256": request_hash, "channel_available": channel,
+            "prepare_state": _phase(prior), "install_state": _phase(install),
+            "can_prepare": bool(idle and can_recover and not prepared),
+            "can_authorize": bool(idle and can_recover and prepared),
+            "can_resume": bool(idle and bound is not None and not installed),
+            "credential_install_reported": installed, "rollback_authorized": False}
 
 
 def prepare_rollback(session, *, client_id, operation_id, request_sha256, actor_user_id):

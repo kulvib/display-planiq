@@ -651,6 +651,8 @@ def handle(request: dict[str, Any]) -> dict[str, Any]:
     if action not in ALLOWED_ACTIONS or not isinstance(payload, dict) or client_id <= 0 or schema_version != 1:
         raise ValueError("Systembroker afviste handlingen")
 
+    if action in ROLLBACK_RECOVERY_ACTIONS and stable_system_runtime.observe_generation() is None:
+        raise ValueError("Independent stable System runtime is not running")
     prepared = _prepare(action, payload, client_id=client_id, command_id=command_id)
     recovery_only = action == "reboot" and payload.get("recovery_only") is True
     if recovery_only and str(payload.get("recovery_boot_id") or "") != _current_boot_id():

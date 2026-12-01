@@ -254,7 +254,7 @@ test("retention cancellation is bound to the reviewed client and operation, neve
 
 
 
-import {validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,CHECK_LABELS,canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackHistory,validateRollbackRecovery} from "../src/pages/adminpages/clientflowRollbackPreview.mjs";
+import {validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,CHECK_LABELS,canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackHistory,validateRollbackRecovery,validateRollbackRemoteRecovery,verifyRollbackRemoteCommand} from "../src/pages/adminpages/clientflowRollbackPreview.mjs";
 test("rollback review never converts diagnostics into an authorization",()=>{
   const base={mode:"read_only_managed_rollback_review",client_id:3,source:null,target:null,
     checks:[{id:"approved_client",verified:false}],signing_enabled:false,rollback_authorized:false,
@@ -306,4 +306,21 @@ test("rollback review never converts diagnostics into an authorization",()=>{
   assert.throws(()=>validateRollbackRecovery({...recovery,automatic_recovery_available:true},prepared));
   assert.equal(canCancelRollback({operation:prepared,recovery}),false);
   assert.equal(canApproveRollback({operation:prepared,recovery,execution_enabled:true}),false);
+});
+
+
+test("rollback remote recovery projection is separately bound and never authorizes rollback",()=>{
+  const op={request:{operation_id:"11111111-1111-4111-8111-111111111111"},request_sha256:"a".repeat(64)};
+  const remote={operation_id:op.request.operation_id,request_sha256:op.request_sha256,channel_available:true,
+    prepare_state:"succeeded",install_state:"not_requested",can_prepare:false,can_authorize:true,can_resume:false,
+    credential_install_reported:false,rollback_authorized:false};
+  assert.equal(validateRollbackRemoteRecovery(remote,op),remote);
+  assert.throws(()=>validateRollbackRemoteRecovery({...remote,channel_available:false},op));
+  assert.throws(()=>validateRollbackRemoteRecovery({...remote,rollback_authorized:true},op));
+  assert.throws(()=>validateRollbackRemoteRecovery({...remote,can_resume:true},op));
+  assert.throws(()=>validateRollbackRemoteRecovery({...remote,request_sha256:"b".repeat(64)},op));
+  const command={operation_id:op.request.operation_id,command_id:"22222222-2222-4222-8222-222222222222",
+    rollback_authorized:false};
+  assert.equal(verifyRollbackRemoteCommand(command,op),command);
+  assert.throws(()=>verifyRollbackRemoteCommand({...command,code:"secret"},op));
 });

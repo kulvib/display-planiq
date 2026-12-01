@@ -491,3 +491,40 @@ def test_stable_system_runtime_observation_does_not_authorize_recovery(monkeypat
     assert stable.agent_observation("/fixture", rpc=lambda *a,**k:pytest.fail("Unexpected ordinary RPC")) is None
     with pytest.raises(ValueError):
         system_broker.handle({"action":stable.PROBE,"nonce":"invalid","payload":{}})
+
+
+def test_rollback_recovery_gate_requires_reviewed_registry_pin_and_matching_processes(monkeypatch):
+    from service1 import clientflow_retention_remote_recovery as central
+    from service1 import clientflow_managed_release_registry as registry
+    rid = "clientflow-1.4.5-seq-1255"
+    snapshot={"target_release_id":rid,"target_release_sequence":1255,"bundle_sha256":"a"*64}
+    monkeypatch.setattr(registry,"load_registry",lambda:{"retained_release_ids":[rid],"releases":[{"snapshot":snapshot}]})
+    monkeypatch.delenv(central.ROLLBACK_RECOVERY_ENABLED,raising=False)
+    assert central.rollback_recovery_release() is None
+    monkeypatch.setenv(central.ROLLBACK_RECOVERY_ENABLED,"true")
+    monkeypatch.setenv(central.ROLLBACK_RECOVERY_RELEASE,rid)
+    monkeypatch.setenv(central.ROLLBACK_RECOVERY_BUNDLE,"b"*64)
+    assert central.rollback_recovery_release() is None
+    monkeypatch.setenv(central.ROLLBACK_RECOVERY_BUNDLE,"a"*64)
+    assert central.rollback_recovery_release()==snapshot
+    generation={"schema_version":1,"release_id":rid,"release_sequence":1255,"bundle_sha256":"a"*64,
+                "manifest_sha256":"b"*64,"prepared_runtime_sha256":"c"*64}
+    obs={"generation":generation,"broker_matches":True,"recovery_channel_authorized":False}
+    assert central._rollback_generation_matches({"stable_system_runtime_observation":obs},snapshot)
+    for invalid in ({**obs,"broker_matches":False},{**obs,"recovery_channel_authorized":True},
+                    {**obs,"generation":{**generation,"bundle_sha256":"d"*64}},
+                    {**obs,"generation":{**generation,"release_sequence":1254}}):
+        assert not central._rollback_generation_matches({"stable_system_runtime_observation":invalid},snapshot)
+    assert not central._rollback_generation_matches({"rollback_recovery_protocol":1,"stable_rollback_recovery":True},snapshot)
+    monkeypatch.setattr(registry,"load_registry",lambda:{"retained_release_ids":[],"releases":[{"snapshot":snapshot}]})
+    assert central.rollback_recovery_release() is None
+
+
+def test_rollback_broker_refuses_command_from_active_release_runtime(monkeypatch):
+    from uuid import uuid4
+    from clientflow_runtime import stable_system_runtime
+    monkeypatch.setattr(stable_system_runtime,"observe_generation",lambda:None)
+    monkeypatch.setattr(system_broker,"_prepare",lambda *a,**k:pytest.fail("Unexpected privileged helper"))
+    with pytest.raises(ValueError,match="stable System runtime"):
+        system_broker.handle({"action":"rollback_recovery_prepare","payload":{},
+                              "command_id":str(uuid4()),"schema_version":1,"client_id":42})

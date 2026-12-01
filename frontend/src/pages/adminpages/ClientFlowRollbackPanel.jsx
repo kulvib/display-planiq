@@ -4,7 +4,7 @@ import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import client from "../../api/client";
 import {getAuthSessionSignal,assertActiveAuthSession} from "../../api";
 import {CHECK_LABELS,validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,
-  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackHistory,validateRollbackRecovery} from "./clientflowRollbackPreview.mjs";
+  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackHistory,validateRollbackRecovery,validateRollbackRemoteRecovery,verifyRollbackRemoteCommand} from "./clientflowRollbackPreview.mjs";
 const PATH="/api/clientflow/release-administration/rollback/clients/";
 
 export default function ClientFlowRollbackPanel({clients}) {
@@ -53,7 +53,8 @@ export default function ClientFlowRollbackPanel({clients}) {
     const result=await client.get(base+"/preview",{signal});
     const last_completed=validateRollbackHistory(data.last_completed);
     const recovery=validateRollbackRecovery(data.recovery,operation);
-    if(!signal.aborted){setPreparation({...data,operation,last_completed,recovery});setReview(validateRollbackPreview(result.data,selected.id));}
+    const remote_recovery=validateRollbackRemoteRecovery(data.remote_recovery,operation);
+    if(!signal.aborted){setPreparation({...data,operation,last_completed,recovery,remote_recovery});setReview(validateRollbackPreview(result.data,selected.id));}
   });
   const action=(event,kind)=>{
     event.preventDefault();
@@ -91,7 +92,34 @@ export default function ClientFlowRollbackPanel({clients}) {
       } finally {body.password="";}
     });
   };
+  const remoteAction=(event,kind)=>{
+    event.preventDefault();
+    const operation=preparation?.operation;
+    const remote=preparation?.remote_recovery;
+    if(!selected||busy||!operation||operation.request.client_id!==selected.id||
+       (kind==="remote-prepare"?remote?.can_prepare!==true:
+       (!(remote?.can_authorize||remote?.can_resume)||!confirmed||!password)))return;
+    const body={request_sha256:operation.request_sha256,
+      ...(kind==="remote-authorize"?{confirmed:true,password}:{})};
+    setPassword("");setConfirmed(false);
+    void run(async signal=>{
+      try {
+        const base=PATH+selected.id+"/preparations";
+        const {data}=await client.post(base+"/"+operation.request.operation_id+"/"+kind,body,{signal});
+        verifyRollbackRemoteCommand(data,operation);
+        const fresh=await client.get(base,{signal});
+        const verified=validateRollbackPreparation(fresh.data.operation,selected.id);
+        if(verified.request.operation_id!==operation.request.operation_id||verified.request_sha256!==operation.request_sha256)
+          throw new Error("Recovery operation differs");
+        const recovery=validateRollbackRecovery(fresh.data.recovery,verified);
+        const remote_recovery=validateRollbackRemoteRecovery(fresh.data.remote_recovery,verified);
+        if(!signal.aborted)setPreparation({...fresh.data,operation:verified,recovery,remote_recovery,
+          last_completed:validateRollbackHistory(fresh.data.last_completed)});
+      } finally {if("password" in body)body.password="";}
+    });
+  };
   const operation=preparation?.operation;
+  const remote=preparation?.remote_recovery;
   const active=operation&&operation.state!=="cancelled";
   const canPrepare=canPrepareRollback(review,preparation);
   const canApprove=canApproveRollback(preparation);
@@ -125,8 +153,31 @@ export default function ClientFlowRollbackPanel({clients}) {
         </Alert>}
         {preparation?.recovery?.requires_recovery&&<Alert severity="warning">
           Updateridentiteten er ikke længere verificeret for denne rollback. Reservationen bevares.
-          Automatisk credential-recovery er endnu ikke tilgængelig; ingen tvungen oplåsning.
+          {remote?.channel_available?" Verificeret recoverykanal tilgængelig.":" Recoverykanalen er ikke tilgængelig."}
+          {" "}Ingen tvungen oplåsning.
         </Alert>}
+        {remote&&preparation?.recovery?.requires_recovery&&<Stack spacing={1}>
+          {remote.credential_install_reported&&<Alert severity="info">
+            Erstatningscredential rapporteret installeret. Afventer rollbackafstemning.
+          </Alert>}
+          {(remote.prepare_state==="queued"||remote.prepare_state==="claimed"||
+            remote.install_state==="queued"||remote.install_state==="claimed")&&<Alert severity="info">
+            Recoverykommando bestilt. Afventer klientens verificerede kvittering.
+          </Alert>}
+          {remote.can_prepare&&<Button variant="outlined" disabled={busy}
+            onClick={event=>remoteAction(event,"remote-prepare")}>Klargør recovery</Button>}
+          {(remote.can_authorize||remote.can_resume)&&<Stack component="form" spacing={1}
+            onSubmit={event=>remoteAction(event,"remote-authorize")}>
+            <FormControlLabel control={<Checkbox checked={confirmed} disabled={busy}
+              onChange={event=>setConfirmed(event.target.checked)}/>}
+              label="Bekræft kun gendannelse af updateridentiteten. Ingen rollbacktilladelse udstedes."/>
+            <TextField type="password" autoComplete="current-password" label="Genbekræft adgangskode"
+              value={password} disabled={busy} onChange={event=>setPassword(event.target.value)}/>
+            <Button type="submit" variant="contained" disabled={busy||!confirmed||!password}>
+              {remote.can_resume?"Genoptag recovery":"Godkend recovery"}
+            </Button>
+          </Stack>}
+        </Stack>}
         {operation?.execution&&<Alert severity={operation.execution.state==="closed"?"info":"warning"}>
           {operation.execution.state==="closed"?"Central afstemning og rapporteret installationsfrigivelse gennemført.":
             operation.execution.state==="cleanup_granted"?"Afventer klientens holdbare afslutning.":

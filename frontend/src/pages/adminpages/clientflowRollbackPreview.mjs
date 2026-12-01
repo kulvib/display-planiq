@@ -114,3 +114,26 @@ export function validateRollbackRecovery(value,operation) {
     throw new Error("Rollbackidentitet kunne ikke verificeres.");
   return value;
 }
+
+
+export function validateRollbackRemoteRecovery(value,operation) {
+  if(value===undefined||value===null)return null;
+  const phases=["not_requested","queued","claimed","succeeded","failed","expired","cancelled"];
+  const flags=["channel_available","can_prepare","can_authorize","can_resume","credential_install_reported"];
+  if(!operation||value.operation_id!==operation.request.operation_id||value.request_sha256!==operation.request_sha256||
+     value.rollback_authorized!==false||Object.keys(value).length!==10||
+     !phases.includes(value.prepare_state)||!phases.includes(value.install_state)||
+     flags.some(key=>typeof value[key]!=="boolean")||
+     [value.can_prepare,value.can_authorize,value.can_resume].filter(Boolean).length>1||
+     (!value.channel_available&&(value.can_prepare||value.can_authorize||value.can_resume))||
+     (value.credential_install_reported&&(value.can_prepare||value.can_authorize||value.can_resume)))
+    throw new Error("Rollback-recovery kunne ikke verificeres.");
+  return value;
+}
+
+export function verifyRollbackRemoteCommand(value,operation) {
+  if(value?.rollback_authorized!==false||Object.keys(value).length!==3||
+     value.operation_id!==operation.request.operation_id||!UUID.test(value.command_id||""))
+    throw new Error("Recoverykommando kunne ikke verificeres.");
+  return value;
+}

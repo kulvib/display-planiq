@@ -585,6 +585,14 @@ def claim_shared_command(
         ).first()
         system_reported_boot = str(system_status.boot_id or "") if system_status else None
 
+    # Revalidate capability at delivery, not only when the operator queued it.
+    # No extra read for ordinary System polls or other command types.
+    rollback_channel = False
+    rollback_actions = {"rollback_recovery_prepare", "rollback_recovery_install"}
+    if domain == "system" and any(row.status == "queued" and row.command_type in rollback_actions for row in active_rows):
+        from .clientflow_retention_remote_recovery import _channel
+        rollback_channel = _channel(session, credential.client_id, operation_kind="rollback")
+
     def boot_matches_reboot_command(candidate: ClientCommand) -> bool:
         if domain != "system" or candidate.command_type != "reboot":
             return True
@@ -604,6 +612,7 @@ def claim_shared_command(
             and candidate.expires_at > now
             and candidate.attempt_count < candidate.max_attempts
             and boot_matches_reboot_command(candidate)
+            and (candidate.command_type not in rollback_actions or (domain == "system" and rollback_channel))
         ),
         None,
     )
