@@ -17,6 +17,7 @@ from .config import DomainCredential
 from .constants import Domain
 from .net import DomainTransport
 from .unix_rpc import RpcError, call
+from .stable_system_runtime import agent_observation
 
 SYSTEM_SOCKET = os.getenv("CLIENTFLOW_SYSTEM_SOCKET", "/run/clientflow/system.sock")
 FWUPDMGR = Path("/usr/bin/fwupdmgr")
@@ -284,8 +285,10 @@ def main() -> int:
                 atomic_write_json(UPDATE_STATUS_PATH, public, mode=0o644)
         except (OSError, ValueError):
             logging.getLogger(__name__).warning("public_update_status_unavailable")
+        stable = agent_observation(SYSTEM_SOCKET, rpc=call)
         return {
             "broker_socket": os.path.exists(SYSTEM_SOCKET),
+            **({"stable_system_runtime_observation": stable} if stable is not None else {}),
             "safe_reboot_recovery": True,
             "retention_recovery_protocol": 1,
             "firmware": firmware,

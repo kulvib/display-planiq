@@ -445,3 +445,49 @@ def test_rollback_remote_producer_is_capability_gated_and_receipt_only_after_bin
                 "key_id":key_id,"credential_id":credential_id,"rollback_completed":False})
     assert central.authorize_rollback(session, **args) is history[central.ROLLBACK_INSTALL]
     assert len(calls)==count
+
+
+def test_stable_system_runtime_probe_uses_running_interpreter_not_active_release(tmp_path):
+    import json
+    from clientflow_runtime import stable_system_runtime as stable
+    root = tmp_path/"system-runtime"
+    rid = "clientflow-1.4.5-seq-1255"
+    generation = root/rid
+    executable = generation/"runtime/bin/python"
+    module = generation/"runtime/lib/python3.13/site-packages/clientflow_runtime/stable_system_runtime.py"
+    executable.parent.mkdir(parents=True)
+    module.parent.mkdir(parents=True)
+    executable.write_bytes(b"fixture")
+    module.write_bytes(b"fixture")
+    executable.chmod(0o555)
+    module.chmod(0o444)
+    receipt={"schema_version":1,"release_id":rid,"release_sequence":1255,
+             "manifest_sha256":"a"*64,"bundle_sha256":"b"*64,"prepared_runtime_sha256":"c"*64}
+    (generation/"generation.json").write_text(json.dumps(receipt))
+    (generation/"generation.json").chmod(0o444)
+    for folder in (generation, *[p for p in generation.rglob("*") if p.is_dir()]):
+        folder.chmod(0o555)
+    kwargs=dict(root=root, owner=os.geteuid(), executable=executable, process_executable=executable,
+                module_file=module)
+    assert stable.observe_generation(**kwargs)==receipt
+    assert stable.observe_generation(**{**kwargs,"process_executable":Path("/opt/clientflow/active/runtime/bin/python")}) is None
+    assert stable.observe_generation(**{**kwargs,"module_file":Path(__file__)}) is None
+    module.chmod(0o666)
+    assert stable.observe_generation(**kwargs) is None
+
+
+def test_stable_system_runtime_observation_does_not_authorize_recovery(monkeypatch):
+    from clientflow_runtime import stable_system_runtime as stable
+    receipt = {"release_id":"fixture"}
+    monkeypatch.setattr(stable, "observe_generation", lambda:receipt)
+    monkeypatch.setattr(system_broker, "_rollback_dispatcher_trusted", lambda:True)
+    result = stable.agent_observation("/fixture", rpc=lambda path, request, **kw:system_broker.handle(request))
+    assert result == {"generation":receipt,"broker_matches":True,"recovery_channel_authorized":False}
+    for mutate in (lambda r:{**r,"nonce":"wrong"},lambda r:{**r,"generation":{"release_id":"other"}},
+                   lambda r:{**r,"dispatcher_trusted":False},lambda r:{**r,"recovery_channel_authorized":True}):
+        result = stable.agent_observation("/fixture", rpc=lambda p,q,**kw:mutate(system_broker.handle(q)))
+        assert result["broker_matches"] is False and result["recovery_channel_authorized"] is False
+    monkeypatch.setattr(stable, "observe_generation", lambda:None)
+    assert stable.agent_observation("/fixture", rpc=lambda *a,**k:pytest.fail("Unexpected ordinary RPC")) is None
+    with pytest.raises(ValueError):
+        system_broker.handle({"action":stable.PROBE,"nonce":"invalid","payload":{}})

@@ -23,6 +23,7 @@ from .socket_activation import activated_socket
 from .unix_rpc import call
 from .power_lifecycle import clear_system_intent, record_system_intent
 from . import update_maintenance, install_coordinator
+from . import stable_system_runtime
 
 _HOSTNAME_RE = re.compile(r"^(?=.{1,63}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _FIXED_BINARIES = {
@@ -538,16 +539,23 @@ def _retention_recovery_input(action, payload, *, client_id, command_id):
     return json.dumps(value, separators=(",", ":")).encode("ascii")
 
 
-def _prepare(action: str, payload: dict[str, Any], *, client_id: int, command_id: str) -> dict[str, Any]:
-    if action in ROLLBACK_RECOVERY_ACTIONS:
-        # No active-release fallback. Check each privileged path component.
+def _rollback_dispatcher_trusted() -> bool:
+    try:
         for path in reversed(ROLLBACK_DISPATCHER.parents):
             meta = path.lstat()
             if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or meta.st_mode & 0o022:
-                raise RuntimeError("Rollback recovery helper is not trusted")
+                return False
         meta = ROLLBACK_DISPATCHER.lstat()
-        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or meta.st_nlink != 1
-                or stat.S_IMODE(meta.st_mode) != 0o555):
+        return bool(stat.S_ISREG(meta.st_mode) and meta.st_uid == 0 and meta.st_nlink == 1
+                    and stat.S_IMODE(meta.st_mode) == 0o555)
+    except OSError:
+        return False
+
+
+def _prepare(action: str, payload: dict[str, Any], *, client_id: int, command_id: str) -> dict[str, Any]:
+    if action in ROLLBACK_RECOVERY_ACTIONS:
+        # No active-release fallback.
+        if not _rollback_dispatcher_trusted():
             raise RuntimeError("Rollback recovery helper is not trusted")
         return {"command": ["/usr/bin/python3", "-I", "-B", str(ROLLBACK_DISPATCHER), "--rollback-credential-remote"],
                 "timeout": 180, "input_bytes": _retention_recovery_input(action, payload, client_id=client_id, command_id=command_id),
@@ -629,6 +637,8 @@ def _execute(prepared: dict[str, Any]) -> dict[str, Any]:
 
 
 def handle(request: dict[str, Any]) -> dict[str, Any]:
+    if request.get("action") == stable_system_runtime.PROBE:
+        return stable_system_runtime.broker_observation(request, dispatcher_trusted=_rollback_dispatcher_trusted)
     action = str(request.get("action") or "")
     payload = request.get("payload") or {}
     client_id = int(request.get("client_id") or 0)
