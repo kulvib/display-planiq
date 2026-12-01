@@ -169,3 +169,76 @@ def test_successor_record_is_pinned_and_matches_closed_active_registry(tmp_path)
     target.write_bytes(target.read_bytes() + b"\n")
     with pytest.raises(audit.ArchiveDenied):
         audit.pinned_json(tmp_path, audit.SUCCESSOR_FILE, audit.SUCCESSOR_SHA256)
+
+def test_ordinary_candidate_archive_does_not_change_runtime_registry(monkeypatch):
+    actual = audit.load_registry()
+    original = deepcopy(actual)
+    candidate = audit.pinned_json(audit.ROOT, audit.ORDINARY_CANDIDATE_FILE,
+                                  audit.ORDINARY_CANDIDATE_SHA256)
+    monkeypatch.setattr(audit, "load_registry", lambda: actual)
+    def verify(registry, *, release_ids, **kwargs):
+        assert registry["active"] == original["active"]
+        assert registry["retained_release_ids"] == original["retained_release_ids"]
+        assert registry["transitions"] == original["transitions"]
+        assert release_ids == [audit.ORDINARY_CANDIDATE_ID]
+        assert audit.release_record(registry, release_ids[0]) == candidate
+        return {"verified": [{"snapshot": candidate["snapshot"],
+                              "downloaded_bytes_verified": True}],
+                "deletion_authorized": False, "publication_authorized": False,
+                "promotion_authorized": False, "deployment_authorized": False}
+    monkeypatch.setattr(audit, "audit", verify)
+    result = audit.review_ordinary_candidate()
+    assert result["candidate_registered"] is False
+    assert actual == original
+    assert not any(result[k] for k in ("registry_write_authorized", "recovery_authorized",
+                                      "rotation_authorized", "deployment_authorized",
+                                      "publication_authorized", "deletion_authorized",
+                                      "promotion_authorized"))
+
+
+def test_ordinary_candidate_rejects_unverified_archive(monkeypatch):
+    monkeypatch.setattr(audit, "audit", lambda *a, **k: {"verified": []})
+    with pytest.raises(audit.ArchiveDenied, match="Incomplete ordinary archive"):
+        audit.review_ordinary_candidate()
+
+
+def test_ordinary_candidate_record_is_exactly_pinned(tmp_path):
+    source = audit.ROOT / audit.ORDINARY_CANDIDATE_FILE
+    target = tmp_path / audit.ORDINARY_CANDIDATE_FILE
+    target.parent.mkdir(parents=True)
+    target.write_bytes(source.read_bytes() + b"\n")
+    with pytest.raises(audit.ArchiveDenied, match="Reviewed input digest changed"):
+        audit.review_ordinary_candidate(tmp_path)
+
+
+def test_ordinary_candidate_archive_denies_conflicting_registration(monkeypatch):
+    registry = audit.load_registry()
+    candidate = audit.pinned_json(audit.ROOT, audit.ORDINARY_CANDIDATE_FILE,
+                                  audit.ORDINARY_CANDIDATE_SHA256)
+    changed = deepcopy(candidate)
+    changed["snapshot"]["bundle_sha256"] = "0" * 64
+    registry["releases"].append(changed)
+    monkeypatch.setattr(audit, "load_registry", lambda: registry)
+    with pytest.raises(audit.ArchiveDenied, match="Registered ordinary approval differs"):
+        audit.review_ordinary_candidate()
+
+def test_historical_inventory_archive_requires_exact_manifest(monkeypatch):
+    from service1.clientflow_historical_inventory import load_historical_inventory
+    rows = load_historical_inventory()
+    seen = []
+    def verify(row, directory, **kwargs):
+        seen.append(row["snapshot"]["target_release_id"])
+        return {"downloaded_bytes_verified": True, "snapshot": row["snapshot"],
+                "manifest_sha256": row["manifest_sha256"]}
+    monkeypatch.setattr(audit, "verify_one", verify)
+    result = audit.review_historical_inventory()
+    assert seen == list(rows)
+    assert len(result["verified"]) == 4
+    assert not any(result[k] for k in ("registry_write_authorized", "publication_authorized",
+                         "deployment_authorized", "rotation_authorized", "deletion_authorized"))
+    def mismatch(row, directory, **kwargs):
+        return {**verify(row, directory, **kwargs), "manifest_sha256": "0"*64}
+    monkeypatch.setattr(audit, "verify_one", mismatch)
+    with pytest.raises(audit.ArchiveDenied, match="Historical local manifest differs"):
+        audit.review_historical_inventory()
+

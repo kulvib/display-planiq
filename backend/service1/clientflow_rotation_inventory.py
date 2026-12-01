@@ -220,6 +220,10 @@ def reconcile_rotation_surveys(registry, database, surveys, *, now):
             or now.tzinfo is None):
         raise ValueError("Incomplete external rotation survey")
     registered = {row["snapshot"]["target_release_id"]: row["snapshot"] for row in registry["releases"]}
+    from .clientflow_historical_inventory import load_historical_inventory
+    historical = load_historical_inventory()
+    if set(historical) & set(registered):
+        raise ValueError("Historical inventory overlaps managed registration")
     installed, high_water = {}, {}
     for cid, report in surveys.items():
         durable = database["clients"][cid]
@@ -247,6 +251,18 @@ def reconcile_rotation_surveys(registry, database, surveys, *, now):
                 raise ValueError("External survey record differs")
             rid = record.get("target_release_id")
             snapshot = registered.get(rid)
+            if snapshot is None and rid in historical:
+                # A legacy record can account for an old local directory only.
+                # It cannot substitute for either protected installed identity
+                # or become a source, target or high-water override.
+                legacy = historical[rid]
+                if (inventory["active_release_id"] not in registered
+                        or rid in {inventory["active_release_id"], inventory["previous_release_id"]}
+                        or legacy["snapshot"]["target_release_sequence"] >=
+                           registered[inventory["active_release_id"]]["target_release_sequence"]
+                        or record.get("manifest_sha256") != legacy["manifest_sha256"]):
+                    raise ValueError("Historical inventory is not an eligible protected release")
+                snapshot = legacy["snapshot"]
             if (snapshot is None or rid in records
                     or {k:v for k,v in record.items() if k!="manifest_sha256"} != snapshot
                     or not isinstance(record.get("manifest_sha256"),str)
@@ -254,7 +270,8 @@ def reconcile_rotation_surveys(registry, database, surveys, *, now):
                 raise ValueError("External survey registration differs")
             records[rid]=record
         active, previous, floor = (inventory[k] for k in ("active_release_id","previous_release_id","highest_release_sequence"))
-        if (active not in records or (previous is not None and (previous == active or previous not in records))
+        if (active not in registered or active not in records
+                or (previous is not None and (previous == active or previous not in records or previous not in registered))
                 or type(floor) is not int or not 0 < floor <= 2147483647
                 or floor != max(record["target_release_sequence"] for record in records.values())):
             raise ValueError("External survey high-water differs")

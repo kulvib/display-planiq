@@ -13,7 +13,8 @@ from .clientflow_managed_release_registry import validate_registry, require
 
 
 def plan_retention(document, *, installed, verified_render, verified_archive,
-                   required_artifacts, security_policy, inventory_complete, installed_high_water=None):
+                   required_artifacts, security_policy, inventory_complete, installed_high_water=None,
+                   qualified_retry_targets=None):
     """Plan a steady-state inventory and explain blockers; never mutate.
 
     The registry's current retained list is the actual runtime contract, not
@@ -67,6 +68,18 @@ def plan_retention(document, *, installed, verified_render, verified_archive,
     stable = document["active"]["source_release_id"]
     target = document["active"]["target_release_id"]
     required.update((stable, target))
+    # This is a review-only route for an exact, previously staged ordinary
+    # target after an authenticated outgoing qualification. The caller must
+    # re-prove recovery and the installed inventory under authority locks.
+    # No floor is lowered and no other edge can use equality.
+    retry = {} if qualified_retry_targets is None else qualified_retry_targets
+    require(isinstance(retry, Mapping) and set(retry) <= set(installed)
+            and (not retry or installed_high_water is not None)
+            and all(type(cid) is int and installed[cid] == stable
+                    and snapshot == rows[target]["snapshot"]
+                    and installed_high_water[cid] == sequence(target)
+                    and sequence(stable) < sequence(target)
+                    for cid, snapshot in retry.items()), "Invalid exact qualification retry")
     keep_render = set(sorted((rid for rid in rows if safe(rid)),
                              key=sequence, reverse=True)[:3])
     # Never choose a different target or silently remove a protected artifact.
@@ -121,14 +134,22 @@ def plan_retention(document, *, installed, verified_render, verified_archive,
             # Historical review callers have no explicit high-water evidence.
             # Their result remains read-only and cannot authorize deletion.
             floor=sequence(source) if source in rows else 0
-        direct = path(source, keep_render & available, floor)
-        route = direct if direct is not None else path(source, available, floor)
+        exact_retry = (cid in retry and safe(source) and safe(target)
+                       and target in keep_render & available
+                       and target in edges.get(source, ()))
+        if exact_retry:
+            route = [source, target]
+        else:
+            direct = path(source, keep_render & available, floor)
+            route = direct if direct is not None else path(source, available, floor)
         if route is None:
             blockers.append("client_without_verified_path:" + str(cid))
             routes[cid] = {"source": source, "path": None, "execution_authorized": False}
             continue
         keep_archive.update(route[1:])
         routes[cid] = {"source": source, "path": route, "execution_authorized": False}
+        if exact_retry:
+            routes[cid]["same_approved_target_retry"] = True
     if not keep_archive <= available:
         blockers.append("archive_retention_requires_verified_copy")
 

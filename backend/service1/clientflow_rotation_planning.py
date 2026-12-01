@@ -22,7 +22,8 @@ def fingerprint(value):
 def plan_rotation(current, proposed, *, stable_release_id, control_revision,
                   installed, verified_render, verified_archive, verified_staged,
                   required_artifacts, security_policy, database_blockers,
-                  unclassified_archive_tags, inventory_complete=True, installed_high_water=None):
+                  unclassified_archive_tags, inventory_complete=True, installed_high_water=None,
+                  qualification_recovery=None):
     validate_successor_registry(current, proposed)
     old = set(current["retained_release_ids"])
     new = set(proposed["retained_release_ids"])
@@ -60,10 +61,13 @@ def plan_rotation(current, proposed, *, stable_release_id, control_revision,
     final_observed = {rid: snap for rid, snap in verified_render.items() if rid in new}
     if incoming in stage_ids:
         final_observed[incoming] = verified_staged[incoming]
+    retry = qualified_retry_targets(current, proposed, installed, installed_high_water,
+                                    qualification_recovery)
     retention = plan_retention(proposed, installed=installed,
         verified_render=final_observed, verified_archive=verified_archive,
         required_artifacts=required, security_policy=security_policy,
-        inventory_complete=inventory_complete,installed_high_water=installed_high_water)
+        inventory_complete=inventory_complete, installed_high_water=installed_high_water,
+        qualified_retry_targets=retry)
     blockers = list(database_blockers) + retention["blockers"]
     if current["active"]["enabled"]:
         blockers.append("current_policy_not_closed")
@@ -102,7 +106,50 @@ def plan_rotation(current, proposed, *, stable_release_id, control_revision,
         ],
         "rotation_authorized": False, "deletion_authorized": False,
         "deployment_authorized": False,
+        **({"qualified_retry_targets": {str(cid): snap for cid, snap in retry.items()}} if retry else {}),
     }
+
+
+def qualified_retry_targets(current, proposed, installed, high_water, proof):
+    """Derive one exact equal-floor route from an outgoing recovery proof.
+
+    A caller-provided proof is a planning input only. Startup re-proves it
+    from the accepted recovery and latest authenticated deployment under lock.
+    An incoming rollback, another candidate, another client or a higher floor
+    never qualifies. Historical plans without a proof retain their exact shape.
+    """
+    if high_water is None or not isinstance(proof, dict) or proof.get("kind") != "outgoing_qualification_restore":
+        return {}
+    cid = proof.get("client_id")
+    if type(cid) is not int or cid not in installed or cid not in high_water:
+        return {}
+    source_id = proposed["active"]["source_release_id"]
+    target_id = proposed["active"]["target_release_id"]
+    source = release_record(proposed, source_id)["snapshot"]
+    target = release_record(proposed, target_id)["snapshot"]
+    if (installed[cid] != source_id or high_water[cid] != target["target_release_sequence"]
+            or source_id != current["active"]["target_release_id"]
+            or current["active"]["enabled"] is not False
+            or proof.get("restored_release_id") != source_id
+            or proof.get("restored_bundle_sha256") != source["bundle_sha256"]
+            or proof.get("failed_release_id") != target_id
+            or proof.get("failed_bundle_sha256") != target["bundle_sha256"]
+            or type(proof.get("policy_revision")) is not int
+            or proof["policy_revision"] != proposed["active"]["revision"]
+            or type(proof.get("deployment_id")) is not str
+            or not proof["deployment_id"]):
+        return {}
+    # Only the already registered private candidate and immutable edge can
+    # be promoted into an ordinary equal-floor retry.
+    from .clientflow_qualification_planning import registered_qualification
+    try:
+        old_source, old_target, revision = registered_qualification(current)
+    except ValueError:
+        return {}
+    if (old_source["snapshot"] != source or old_target["snapshot"] != target
+            or revision != proof["policy_revision"]):
+        return {}
+    return {cid: target}
 
 
 def reconcile_rotation(plan, *, active, staged, parked, registry_fingerprint):

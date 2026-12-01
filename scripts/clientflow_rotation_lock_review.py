@@ -62,7 +62,8 @@ def lock_authority(conn, *, schema="public", tables=AUTHORITY_TABLES):
 
 
 def validate_locked_dependencies(current, proposed, plan, database, verified_archive,
-                                 security, external_installations, *, external_high_water=None):
+                                 security, external_installations, *, external_high_water=None,
+                                 verified_recovery=None):
     """Compare live locked dependencies with the reviewed future inventory.
 
     The expected final snapshots below are a projection, not an observation of
@@ -106,9 +107,14 @@ def validate_locked_dependencies(current, proposed, plan, database, verified_arc
             or any(verified_archive[rid] != release_record(proposed, rid)["snapshot"]
                    for rid in required_archive)):
         raise RuntimeError("Independent archive evidence incomplete")
+    from service1.clientflow_rotation_planning import qualified_retry_targets
+    retry = qualified_retry_targets(current, proposed, installed, external_high_water, verified_recovery)
+    if {str(cid): snapshot for cid, snapshot in retry.items()} != plan.get("qualified_retry_targets", {}):
+        raise RuntimeError("Locked exact qualification retry evidence differs")
     report = plan_retention(proposed, installed=installed, verified_render=expected,
         verified_archive=verified_archive, required_artifacts=database["required_artifacts"],
-        security_policy=security, inventory_complete=True, installed_high_water=external_high_water)
+        security_policy=security, inventory_complete=True, installed_high_water=external_high_water,
+        qualified_retry_targets=retry)
     if report["blockers"] or set(report["proposed_render_ids"]) != set(plan["after"]):
         raise RuntimeError("Locked client dependencies block reviewed rotation")
     return report
@@ -163,6 +169,9 @@ def locked_rotation_authority(engine, current, proposed, plan, *, verified_archi
                     binding != plan["current_registry_fingerprint"]
                     or authenticated_survey_id is not None or require_authenticated_survey)):
                 raise RuntimeError("Restore-only requires original closed registry")
+            if ("inventory_protocol" in plan and not restore_only
+                    and require_authenticated_survey is not True):
+                raise RuntimeError("Legacy rotation requires a fresh authenticated observation")
             if type(retirement_only) is not bool or (retirement_only and (
                     restore_only or binding != plan["proposed_registry_fingerprint"]
                     or plan.get("mode") != "review_only_generalized_rotation"
@@ -178,28 +187,45 @@ def locked_rotation_authority(engine, current, proposed, plan, *, verified_archi
                     from service1.clientflow_rotation_inventory import collect_authenticated_surveys, latest_survey_id
                     survey_source = (plan["proposed_registry_fingerprint"] if retirement_only
                                      else plan["current_registry_fingerprint"])
-                    selected_survey = (authenticated_survey_id if authenticated_survey_id is not None else
-                        latest_survey_id(session, source_registry_fingerprint=survey_source))
-                    if retirement_only and selected_survey != latest_survey_id(
-                            session, source_registry_fingerprint=survey_source):
-                        raise RuntimeError("Retirement survey is not the latest successor survey")
-                    survey = collect_authenticated_surveys(session, registry, database,
-                        survey_id=selected_survey, source_registry_fingerprint=survey_source,
-                        now=datetime.now(timezone.utc))
+                    if "inventory_protocol" in plan:
+                        from service1.clientflow_rotation_legacy_inventory import PROTOCOL, collect
+                        if plan["inventory_protocol"] != PROTOCOL or not plan.get("qualified_retry_targets"):
+                            raise RuntimeError("Unknown legacy rotation inventory protocol")
+                        survey = collect(session, registry, database, survey_id=authenticated_survey_id,
+                            source_registry_fingerprint=survey_source, now=datetime.now(timezone.utc))
+                    else:
+                        selected_survey = (authenticated_survey_id if authenticated_survey_id is not None else
+                            latest_survey_id(session, source_registry_fingerprint=survey_source))
+                        if retirement_only and selected_survey != latest_survey_id(
+                                session, source_registry_fingerprint=survey_source):
+                            raise RuntimeError("Retirement survey is not the latest successor survey")
+                        survey = collect_authenticated_surveys(session, registry, database,
+                            survey_id=selected_survey, source_registry_fingerprint=survey_source,
+                            now=datetime.now(timezone.utc))
                     if (survey["installed"] != external_installations
                             or survey["installed_high_water"] != external_high_water):
                         raise RuntimeError("Authenticated survey differs from reviewed rotation")
+                verified_recovery = None
+                if verify_history is not None:
+                    if not callable(verify_history):
+                        raise RuntimeError("Invalid history verifier")
+                    verified_recovery = verify_history(session)
+                if plan.get("qualified_retry_targets") and not restore_only:
+                    # The prior rollback must still be the latest order, not
+                    # an older acceptance behind a newer failed deployment.
+                    from service1.clientflow_managed_rollout import latest_order
+                    if not isinstance(verified_recovery, dict):
+                        raise RuntimeError("Authenticated qualification retry missing")
+                    latest = latest_order(session, verified_recovery["client_id"])
+                    if latest is None or latest.id != verified_recovery["deployment_id"]:
+                        raise RuntimeError("Qualification retry is no longer the latest order")
                 if restore_only:
                     validate_restore_dependencies(current, proposed, plan, database,
                                                   read_release_security_policy())
                 else:
                     validate_locked_dependencies(current, proposed, plan, database,
                         verified_archive, read_release_security_policy(), external_installations,
-                        external_high_water=external_high_water)
-                if verify_history is not None:
-                    if not callable(verify_history):
-                        raise RuntimeError("Invalid history verifier")
-                    verify_history(session)
+                        external_high_water=external_high_water, verified_recovery=verified_recovery)
 
                 def observe():
                     if not transaction.is_active or not conn.in_transaction() or conn.invalidated:
