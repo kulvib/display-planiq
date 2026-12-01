@@ -314,13 +314,13 @@ def _retirement_review_fixture():
     data, plan, _, _ = startup.reviewed_generalized_transition(_general_review_fixture())
     backup = {**data["activation_backup_review"],
               "source_commit": "a"*40, "retained_release_ids": data["new_registry"]["retained_release_ids"]}
-    review = {"schema_version": 1, "rotation_plan_sha256": startup.fingerprint(plan),
+    review = {"schema_version": 1, "execution_enabled": True, "rotation_plan_sha256": startup.fingerprint(plan),
               "deployed_source": "a"*40, "survey_id": "00000000-0000-4000-8000-000000000003",
               "post_rotation": startup.expected_post_rotation(plan), "backup_review": backup}
     return data, plan, review
 
 
-@pytest.mark.parametrize("change", ["plan", "approval", "backup", "old_store", "survey", "disabled"])
+@pytest.mark.parametrize("change", ["plan", "approval", "backup", "old_store", "survey", "disabled", "execution_type"])
 def test_retirement_requires_separate_postrotation_evidence(change):
     data, plan, review = _retirement_review_fixture()
     if change == "plan":
@@ -333,6 +333,8 @@ def test_retirement_requires_separate_postrotation_evidence(change):
         review["backup_review"]["retained_release_ids"] = data["old_registry"]["retained_release_ids"]
     elif change == "survey":
         review["survey_id"] = "not-a-survey"
+    elif change == "execution_type":
+        review["execution_enabled"] = 1
     else:
         data["activation_enabled"] = False
     with pytest.raises(RuntimeError):
@@ -360,6 +362,7 @@ def test_retirement_review_must_be_source_pinned(tmp_path, monkeypatch):
 def test_retirement_startup_never_reenters_forward_rotation_or_opens_incomplete_successor(tmp_path, monkeypatch):
     data, plan, review = _retirement_review_fixture()
     monkeypatch.setattr(startup, "verify_inherited_mount", lambda *a, **k: None)
+    monkeypatch.setattr(startup, "verify_retirement_journals", lambda *a, **k: None)
     monkeypatch.setattr(startup, "present", lambda fd: False)
     monkeypatch.setattr(startup, "completion_present", lambda fd, plan: True)
     calls = []
@@ -377,4 +380,66 @@ def test_retirement_startup_never_reenters_forward_rotation_or_opens_incomplete_
     assert startup.startup_mode(tmp_path, 9, data, plan, new, artifact_owner=0, retirement=review) == "ordinary"
     assert startup.startup_mode(tmp_path, 9, data, plan, enabled, artifact_owner=0, retirement=review) == "ordinary"
     assert calls == ["active"]*4
+
+
+def test_source_pinned_pause_permits_only_closed_non_deleting_startup(tmp_path, monkeypatch):
+    data, plan, review = _retirement_review_fixture()
+    review["execution_enabled"] = False
+    monkeypatch.setattr(startup, "verify_inherited_mount", lambda *a, **k: None)
+    monkeypatch.setattr(startup, "present", lambda fd: False)
+    monkeypatch.setattr(startup, "completion_present", lambda fd, plan: True)
+    calls = []
+    monkeypatch.setattr(startup, "verify_completed_store", lambda *a, **k: calls.append("active"))
+    monkeypatch.setattr(startup, "verify_retirement_completion", lambda *a, **k: False)
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        old, new = plan["current_registry_fingerprint"], plan["proposed_registry_fingerprint"]
+        enabled = startup.enabled_successor_fingerprint(data)
+        assert startup.startup_mode(tmp_path, fd, data, plan, new, artifact_owner=0, retirement=review) == "ordinary"
+        with pytest.raises(RuntimeError, match="completed forward"):
+            startup.startup_mode(tmp_path, fd, data, plan, old, artifact_owner=0, retirement=review)
+        with pytest.raises(RuntimeError, match="completed retirement"):
+            startup.startup_mode(tmp_path, fd, data, plan, enabled, artifact_owner=0, retirement=review)
+        assert calls == ["active", "active"]
+        assert not list(tmp_path.iterdir())
+    finally:
+        os.close(fd)
+
+
+def test_retirement_scope_preserves_history_and_fences_unfinished_or_unpinned_journals(tmp_path):
+    _, plan, review = _retirement_review_fixture()
+    token = startup.fingerprint(plan)
+    prior = "0"*64
+    assert prior != token
+
+    def marker(kind, value):
+        path = tmp_path / (".clientflow-rotation-retirement-" + kind + "-" + value + ".json")
+        path.write_text("{}")
+        path.chmod(0o600)
+        return path
+
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        previous_intent = marker("intent", prior)
+        with pytest.raises(RuntimeError, match="Unresolved prior retirement"):
+            startup.verify_retirement_journals(fd, plan, review)
+        previous_done = marker("completed", prior)
+        startup.verify_retirement_journals(fd, plan, None)
+        current_intent = marker("intent", token)
+        with pytest.raises(RuntimeError, match="requires pinned review"):
+            startup.verify_retirement_journals(fd, plan, None)
+        startup.verify_retirement_journals(fd, plan, review)
+        assert current_intent.read_text() == previous_intent.read_text() == previous_done.read_text() == "{}"
+        current_intent.unlink()
+        current_done = marker("completed", token)
+        with pytest.raises(RuntimeError, match="completion without intent"):
+            startup.verify_retirement_journals(fd, plan, review)
+        current_done.unlink()
+        bad = tmp_path / ".clientflow-rotation-retirement-unknown"
+        bad.symlink_to(previous_intent)
+        with pytest.raises(RuntimeError, match="Unknown retirement journal"):
+            startup.verify_retirement_journals(fd, plan, review)
+        assert bad.is_symlink()
+    finally:
+        os.close(fd)
 

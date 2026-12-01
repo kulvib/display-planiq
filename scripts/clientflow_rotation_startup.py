@@ -34,7 +34,7 @@ from service1.clientflow_managed_release_registry import (  # noqa: E402
     load_registry, release_record, validate_successor_registry,
 )
 from service1.clientflow_rotation_journal import (  # noqa: E402
-    JournalDenied, _read_record, completion_present, intent_document, present,
+    JournalDenied, MAX_JOURNAL, _read_record, completion_present, intent_document, present,
     read_exact, receipt_name, terminal_receipt,
 )
 from service1.clientflow_rotation_filesystem import _verify  # noqa: E402
@@ -254,9 +254,10 @@ def validate_retirement_review(review, data, plan):
             and plan["mode"] == "review_only_generalized_rotation" and not plan["blockers"],
             "Retirement requires an enabled ordinary rotation review")
     require(isinstance(review, dict) and set(review) == {
-        "schema_version", "rotation_plan_sha256", "deployed_source", "survey_id",
+        "schema_version", "execution_enabled", "rotation_plan_sha256", "deployed_source", "survey_id",
         "post_rotation", "backup_review",
     } and type(review["schema_version"]) is int and review["schema_version"] == 1
+        and type(review["execution_enabled"]) is bool
         and review["rotation_plan_sha256"] == fingerprint(plan)
         and isinstance(review["deployed_source"], str)
         and re.fullmatch(r"[a-f0-9]{40}", review["deployed_source"]),
@@ -460,9 +461,35 @@ def enabled_successor_fingerprint(data):
     return fingerprint({**proposed, "active": {**proposed["active"], "enabled": True}})
 
 
+def verify_retirement_journals(fd, plan, retirement):
+    """Fence unfinished retirement across source redeploys and future rotations.
+
+    Names and metadata are only a scope check. The current review's exact
+    immutable records are validated by verify_retirement_completion.
+    Historical completed records are preserved, not reinterpreted.
+    """
+    intents, completions = set(), set()
+    for name in os.listdir(fd):
+        if not name.startswith(".clientflow-rotation-retirement-"):
+            continue
+        match = re.fullmatch(r"\.clientflow-rotation-retirement-(intent|completed)-([a-f0-9]{64})\.json", name)
+        require(match is not None, "Unknown retirement journal name")
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= MAX_JOURNAL,
+                "Unsafe retirement journal")
+        (intents if match.group(1) == "intent" else completions).add(match.group(2))
+    token = fingerprint(plan)
+    require(completions <= intents, "Retirement completion without intent")
+    require(not (intents - completions - {token}), "Unresolved prior retirement")
+    require(token not in intents or retirement is not None, "Current retirement journal requires pinned review")
+
+
 def startup_mode(mount, fd, data, plan, binding, *, artifact_owner=None, retirement=None):
     verify_inherited_mount(mount, fd, require_owner=data["activation_enabled"])
     old, new = plan["current_registry_fingerprint"], plan["proposed_registry_fingerprint"]
+    if data["schema_version"] == 2:
+        verify_retirement_journals(fd, plan, retirement)
     if retirement is not None:
         validate_retirement_review(retirement, data, plan)
         require(binding in (new, enabled_successor_fingerprint(data))
@@ -474,7 +501,11 @@ def startup_mode(mount, fd, data, plan, binding, *, artifact_owner=None, retirem
         complete = verify_retirement_completion(fd, data, plan, retirement,
                                                 artifact_owner=artifact_owner)
         require(binding == new or complete, "Enabled successor requires completed retirement")
-        return "ordinary" if complete else "rotation"
+        # A distinct source-pinned pause may reopen ONLY the closed, verified
+        # active store without deleting anything. This permits a fresh survey
+        # after an expired report or interruption; no freshness bypass is
+        # permitted for the retirement executor itself.
+        return "ordinary" if complete or not retirement["execution_enabled"] else "rotation"
     # A subsequent source-reviewed rollout may enable only this exact successor
     # after rotation has durably finished. The receipt always binds the original
     # closed registry; an enabled policy must never enter the rotation executor.
@@ -610,7 +641,7 @@ def worker():
     standard_request = {"plan_sha256": fingerprint(plan), "verified_archive": expected}
     retirement = reviewed_retirement(data, plan)
     binding = fingerprint(load_registry())
-    retiring = (retirement is not None
+    retiring = (retirement is not None and retirement["execution_enabled"] is True
                 and request == {**standard_request, "retirement_review_sha256": fingerprint(retirement)}
                 and binding == plan["proposed_registry_fingerprint"])
     restoring = (retirement is None and data["schema_version"] == 2 and
