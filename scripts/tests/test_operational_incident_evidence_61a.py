@@ -118,9 +118,17 @@ def test_superadmin_api_uses_no_raw_payload_or_new_client_request():
 
 
 def test_release_trust_remains_fail_closed_until_operator_provisioning():
+    import hashlib
     import json
-    trust = json.loads((ROOT / "client/release/rollback-trust.json").read_text(encoding="utf-8"))
+    from scripts.tests.qualification_registry_fixture import historical_1254_input
+
+    historical = json.loads(historical_1254_input("client/release/rollback-trust.json"))
+    assert historical == {"schema_version": 1, "enabled": False, "keys": []}
+    raw = (ROOT / "client/release/rollback-trust.json").read_bytes()
+    assert raw == (ROOT / "client/release/rollback-trust.next.json").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == "7b3a3810344e33978b90427702c7fd7e367e062ca943c215679606791c5551cc"
     release = json.loads((ROOT / "client/release/release-input.json").read_text(encoding="utf-8"))
-    assert trust == {"schema_version": 1, "enabled": False, "keys": []}
-    # 1254 is the current unsigned source candidate; rollback trust remains disabled.
-    assert release["release_sequence"] == 1254
+    assert release["release_sequence"] == 1255
+    # Public trust is not backend signing authority.
+    signer = (ROOT / "backend/service1/clientflow_rollback_signing.py").read_text(encoding="utf-8")
+    assert 'os.environ.get("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED", "false")' in signer

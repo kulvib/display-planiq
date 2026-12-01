@@ -67,9 +67,17 @@ def test_signed_rollback_migration_appends_without_rewriting_history():
     assert 'REVIEWED_BASELINE_ADOPTION_HEAD = "20260929_58a_maintenance"' in runner
 
 
-def test_signed_rollback_is_not_enabled_by_source_default():
-    trust = json.loads((ROOT / 'client/release/rollback-trust.json').read_text())
-    assert trust == {'schema_version': 1, 'enabled': False, 'keys': []}
+def test_signed_rollback_is_not_enabled_by_source_default(monkeypatch):
+    from scripts.tests.qualification_registry_fixture import historical_1254_input
+    from service1 import clientflow_rollback_signing
+
+    historical = json.loads(historical_1254_input('client/release/rollback-trust.json'))
+    assert historical == {'schema_version': 1, 'enabled': False, 'keys': []}
+    trust = (ROOT / 'client/release/rollback-trust.json').read_bytes()
+    assert trust == (ROOT / 'client/release/rollback-trust.next.json').read_bytes()
+    assert json.loads(trust)['enabled'] is True
+    monkeypatch.delenv('CLIENTFLOW_SIGNED_ROLLBACK_ENABLED', raising=False)
+    assert clientflow_rollback_signing.enabled() is False
     signer = (ROOT / 'backend/service1/clientflow_rollback_signing.py').read_text()
     assert 'CLIENTFLOW_SIGNED_ROLLBACK_ENABLED' in signer
     assert '"false"' in signer
