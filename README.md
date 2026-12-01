@@ -44,7 +44,7 @@ The active Display backend uses Render Docker (`backend/Dockerfile.single-node`)
 
 Neither checked-in Blueprint is a live export of the existing Render services. `render.yaml` is retained as historical external-database infrastructure evidence, not instructions to provision a new service. `render-single-node.yaml` is a backend topology reference; do not apply either file to the active workspace without a reviewed reconciliation. No additional paid service is implied.
 
-The operational baseline is ClientFlow 1.4.0 / 1250 on Viborg1 (client 3). The 1.4.1 / 1251 source is staged only: it is not published, authorized or physically accepted. See `CLIENTFLOW_1.4.1_1251_CANDIDATE_STAGE.md`. The old catalog and fleet/fresh-install holds remain in place. Backend restart can interrupt long-lived connections; recovery and physical acceptance remain explicit gates.
+Viborg1 (client 3) is a test client. This repository is not yet in customer production. Derive installed versions, central control revision, retained artifact inventory and deployment authority from the current authenticated runtime evidence and reviewed registry; historical stage documents are not live status or permission to deploy. Backend restart can interrupt long-lived connections. Existing transitional gates remain binding until replaced by reviewed, tested implementation.
 
 ## Database
 
@@ -57,6 +57,12 @@ python scripts/run_migrations.py
 ```
 
 The canonical shared-foundations base is `20260819_50a_canonical`. Determine the current repository head from Alembic rather than copying an old revision into operational instructions. The reviewed 61A migration defines `20261115_61a_cf_release_admin`. `/health/db` checks readiness against the running source. The Docker startup owns migrations; do not run an additional live migration or point Display at an external database as part of routine deployment.
+
+## Mandatory ClientFlow release compatibility policy
+
+**Every new ClientFlow release MUST be backward compatible with all supported installed source releases, including older clients whose source TAR is no longer retained on Render.** Direct version skips must be verified, not inferred from version ranges or local files. A release must not be approved for ordinary distribution if a supported source cannot update safely to it; resolve incompatibility before approval. Preserve authenticated installation evidence and verified local recovery/rollback dependencies independently of the three-package central store.
+
+The permanent operator workflow is organization and client selection, version selection, and confirmation of Update or Rollback, with truthful automatic progress and recovery. No routine pilot, separate physical acceptance/promotion screen, Render environment changes or shell commands. These are binding development requirements, not a claim that the current transitional implementation already satisfies them. See the [mandatory release compatibility and operations policy](docs/CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md) for the verification matrix and release gates.
 
 ## ClientFlow release model
 
@@ -73,7 +79,7 @@ ClientFlow uses a keyless runtime-release model with explicit fresh-install and 
 - backend deployment authority is derived from the exact approved bytes published in `CLIENTFLOW_RELEASE_ARTIFACT_DIR`
 - artifact download requires a deployment-bound, DPoP-bound updater authorization; legacy System-domain bearer tokens are not accepted
 - a separate explicit approval step binds approval to the exact candidate SHA-256, source commit, and fresh-installer SHA-256
-- installation/activation is manual; no automatic reboot or automatic activation is permitted
+- activation and reboot follow the currently authorized transaction and the release's verified requirements; historical manual activation rules must not be generalized to ordinary managed updates. The permanent automation policy above is the target, not a grant of additional runtime authority
 
 See:
 
