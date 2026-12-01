@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def registry_fixture():
-    registry = load_registry()
+    from scripts.tests.qualification_registry_fixture import pre_1255_registration_registry
+    registry = pre_1255_registration_registry()
     row = json.loads((ROOT / "backend/service1/clientflow_1255_successor_approval.json").read_bytes())
     registry["releases"].append(row)
     registry["transitions"].append({"source_release_id": legacy.SOURCE,

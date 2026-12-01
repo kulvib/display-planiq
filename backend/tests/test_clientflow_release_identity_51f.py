@@ -62,7 +62,7 @@ def test_51f_source_build_identity_is_monotonic_and_catalog_never_leads_it() -> 
         ]
         from service1.clientflow_qualification_planning import qualification_pending
         from service1.clientflow_managed_release_registry import transition_record
-        assert not qualification_pending(registry)
+        assert qualification_pending(registry)
         assert registry["archived_qualification_ids"] == ["clientflow-1.4.3-seq-1253"]
         source, target = transition_record(registry, source="clientflow-1.4.2-seq-1252",
             target="clientflow-1.4.3-seq-1253", revision=4)

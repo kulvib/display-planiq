@@ -241,11 +241,19 @@ def review_successor(root=ROOT, *, get=api, fetch=download):
         "clientflow-1.4.1-seq-1251", STABLE, INCOMING]
         and proposal["archived_qualification_ids"] == [QUALIFICATION],
         "Unexpected successor retention")
-    actual = pinned_json(root, "backend/service1/clientflow_managed_release_registry.json",
+    actual = pinned_json(root, "backend/service1/clientflow_managed_release_registry_1254_closed.stage.json",
                          "096271a727fa6ca20753dc5ce2148b63ca7589a894a6f4aa17230ea6c687f8a5")
     # The single test client has completed installation; new ordinary orders
     # are closed pending recovery acceptance. The immutable rotation is unchanged.
-    require(actual == proposal["registry"], "Active registry differs from independently reviewed successor")
+    require(actual == proposal["registry"], "Historical registry differs from independently reviewed successor")
+    # The active register adds only the separately approved ordinary candidate.
+    # Preserve the historical review as a byte-pinned historical observation.
+    live = load_registry()
+    expected = deepcopy(actual)
+    expected["releases"].append(pinned_json(root, ORDINARY_CANDIDATE_FILE, ORDINARY_CANDIDATE_SHA256))
+    expected["transitions"].append({"source_release_id": INCOMING,
+        "target_release_id": ORDINARY_CANDIDATE_ID, "revision": 5})
+    require(live == expected, "Ordinary registration changed historical successor")
     return {"mode": "read_only_verified_successor_proposal", "archive": result,
             "proposal": proposal, "expected_control": control,
             "live_control_verified": False, "live_store_verified": False,

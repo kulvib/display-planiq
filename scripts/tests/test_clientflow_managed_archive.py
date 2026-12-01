@@ -145,7 +145,10 @@ def test_actual_1254_successor_review_uses_all_five_verified_snapshots(monkeypat
     assert result["proposal"]["registry"]["active"]["enabled"] is False
     actual = audit.load_registry()
     assert actual["active"]["enabled"] is False
-    assert actual == result["proposal"]["registry"]
+    from scripts.tests.qualification_registry_fixture import pre_1255_registration_registry
+    assert pre_1255_registration_registry() == result["proposal"]["registry"]
+    assert actual["releases"][:-1] == result["proposal"]["registry"]["releases"]
+    assert actual["transitions"][:-1] == result["proposal"]["registry"]["transitions"]
     assert not any(result[k] for k in ("live_control_verified", "live_store_verified",
         "physical_successor_accepted", "rotation_authorized", "deletion_authorized", "deployment_authorized"))
     def missing(row, directory, **kwargs):
@@ -171,7 +174,8 @@ def test_successor_record_is_pinned_and_matches_closed_active_registry(tmp_path)
         audit.pinned_json(tmp_path, audit.SUCCESSOR_FILE, audit.SUCCESSOR_SHA256)
 
 def test_ordinary_candidate_archive_does_not_change_runtime_registry(monkeypatch):
-    actual = audit.load_registry()
+    from scripts.tests.qualification_registry_fixture import pre_1255_registration_registry
+    actual = pre_1255_registration_registry()
     original = deepcopy(actual)
     candidate = audit.pinned_json(audit.ROOT, audit.ORDINARY_CANDIDATE_FILE,
                                   audit.ORDINARY_CANDIDATE_SHA256)
@@ -212,7 +216,8 @@ def test_ordinary_candidate_record_is_exactly_pinned(tmp_path):
 
 
 def test_ordinary_candidate_archive_denies_conflicting_registration(monkeypatch):
-    registry = audit.load_registry()
+    from scripts.tests.qualification_registry_fixture import pre_1255_registration_registry
+    registry = pre_1255_registration_registry()
     candidate = audit.pinned_json(audit.ROOT, audit.ORDINARY_CANDIDATE_FILE,
                                   audit.ORDINARY_CANDIDATE_SHA256)
     changed = deepcopy(candidate)

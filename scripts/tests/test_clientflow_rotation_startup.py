@@ -16,8 +16,9 @@ def test_actual_review_has_closed_successor_and_separate_backup_gate(tmp_path):
     assert data["activation_enabled"] is True
     deployed = startup.load_registry()
     assert deployed["active"]["enabled"] is False
-    assert startup.fingerprint(deployed) == startup.NEW
-    assert deployed == data["new_registry"]
+    assert startup.fingerprint(deployed) == startup.ORDINARY_1255_REGISTRATION
+    assert deployed["releases"][:-1] == data["new_registry"]["releases"]
+    assert deployed["transitions"][:-1] == data["new_registry"]["transitions"]
     assert startup.require_activation_backup(data) == data["activation_backup_review"]
     with pytest.raises(RuntimeError, match="Fresh activation backup review missing"):
         startup.require_activation_backup({**data, "activation_backup_review": None})
@@ -461,3 +462,32 @@ def test_generalized_successor_without_retirement_review_stays_closed(tmp_path, 
     finally:
         os.close(fd)
 
+
+def test_ordinary_registration_cannot_reopen_historical_rotation(tmp_path, monkeypatch):
+    data, plan, _, _ = startup.reviewed_transition()
+    binding = startup.ORDINARY_1255_REGISTRATION
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(RuntimeError, match="requires completed historical rotation"):
+            startup.startup_mode(tmp_path, fd, data, plan, binding, artifact_owner=os.geteuid())
+        monkeypatch.setattr(startup, "completion_present", lambda *a: True)
+        create_intent(fd, intent_document(plan, plan["rotation_snapshots"]))
+        with pytest.raises(RuntimeError, match="requires completed historical rotation"):
+            startup.startup_mode(tmp_path, fd, data, plan, binding, artifact_owner=os.geteuid())
+        (tmp_path / ".clientflow-rotation-pending.json").unlink()
+        calls = []
+        def verify(fd_arg, plan_arg, control_arg, binding_arg, *, artifact_owner):
+            assert fd_arg == fd and plan_arg == plan and control_arg == data["expected_control"]
+            assert binding_arg == startup.NEW
+            calls.append(binding_arg)
+        monkeypatch.setattr(startup, "verify_completed_store", verify)
+        assert startup.startup_mode(tmp_path, fd, data, plan, binding, artifact_owner=os.geteuid()) == "ordinary"
+        assert calls == [startup.NEW]
+        wrong = startup.load_registry()
+        wrong["active"]["enabled"] = True
+        monkeypatch.setattr(startup, "load_registry", lambda: wrong)
+        with pytest.raises(RuntimeError, match="differs from append-only review"):
+            startup.startup_mode(tmp_path, fd, data, plan, binding, artifact_owner=os.geteuid())
+    finally:
+        os.close(fd)
