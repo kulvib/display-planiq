@@ -50,6 +50,9 @@ def _installation_lock_root() -> Path:
 
 
 RETENTION_RECOVERY_ACTIONS = frozenset({"retention_recovery_prepare", "retention_recovery_install"})
+ROLLBACK_RECOVERY_ACTIONS = frozenset({"rollback_recovery_prepare", "rollback_recovery_install"})
+RECOVERY_ACTIONS = RETENTION_RECOVERY_ACTIONS | ROLLBACK_RECOVERY_ACTIONS
+ROLLBACK_DISPATCHER = Path("/usr/lib/clientflow/updater/managed-rollback-controller.py")
 
 ALLOWED_ACTIONS = frozenset({
     "update_os",
@@ -58,7 +61,7 @@ ALLOWED_ACTIONS = frozenset({
     "shutdown",
     "change_hostname",
     "change_password",
-}) | RETENTION_RECOVERY_ACTIONS
+}) | RECOVERY_ACTIONS
 
 
 def _credential_path(name: str) -> Path:
@@ -232,7 +235,10 @@ def _current_boot_id() -> str:
         raise SystemCommandInDoubt("system_boot_id_unavailable") from exc
 
 
-def _journal_begin(client_id: int, command_id: str, action: str, *, recovery_only: bool = False) -> tuple[int, dict[str, Any] | None]:
+def _journal_begin(client_id: int, command_id: str, action: str, *, recovery_only: bool = False,
+                   request_sha256: str | None = None) -> tuple[int, dict[str, Any] | None]:
+    if action in ROLLBACK_RECOVERY_ACTIONS and (not isinstance(request_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", request_sha256)):
+        raise SystemCommandInDoubt("system_command_binding_missing")
     _ensure_state_dir()
     lock_fd = os.open(JOURNAL_LOCK_PATH, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     fcntl.flock(lock_fd, fcntl.LOCK_EX)
@@ -242,11 +248,12 @@ def _journal_begin(client_id: int, command_id: str, action: str, *, recovery_onl
         key = _journal_key(client_id, command_id)
         existing = journal.get(key)
         if existing is not None:
-            if existing.get("action") != action:
+            if (existing.get("action") != action or
+                    (action in ROLLBACK_RECOVERY_ACTIONS and existing.get("request_sha256") != request_sha256)):
                 raise SystemCommandInDoubt("system_command_binding_mismatch")
             if existing.get("state") == "completed" and isinstance(existing.get("result"), dict):
                 return lock_fd, dict(existing["result"])
-            if existing.get("state") in {"started", "in_doubt"} and action in RETENTION_RECOVERY_ACTIONS:
+            if existing.get("state") in {"started", "in_doubt"} and action in RECOVERY_ACTIONS:
                 # Dedicated helper is exact-operation bound and restartable.
                 return lock_fd, None
             if existing.get("state") == "reboot_requested" and action in UPDATE_ACTIONS:
@@ -298,6 +305,7 @@ def _journal_begin(client_id: int, command_id: str, action: str, *, recovery_onl
             "state": "started",
             "updated_at": now,
             **({"boot_id": _current_boot_id()} if action in BOOT_BOUNDARY_ACTIONS else {}),
+            **({"request_sha256": request_sha256} if action in ROLLBACK_RECOVERY_ACTIONS else {}),
         }
         atomic_write_json(JOURNAL_PATH, journal, mode=0o600)
         return lock_fd, None
@@ -484,14 +492,20 @@ def _cross_update_reboot_boundary() -> None:
 
 
 def _retention_recovery_input(action, payload, *, client_id, command_id):
-    expected = {"operation_id", "reservation_sha256"}
-    if action == "retention_recovery_install":
+    if action not in RECOVERY_ACTIONS:
+        raise ValueError("Invalid recovery action")
+    rollback = action in ROLLBACK_RECOVERY_ACTIONS
+    kind = "rollback" if rollback else "retention"
+    hash_field = "request_sha256" if rollback else "reservation_sha256"
+    installing = action == kind + "_recovery_install"
+    expected = {"operation_id", hash_field}
+    if installing:
         expected |= {"key_id", "receipt_only"} if payload.get("receipt_only") is True else {"key_id", "encrypted_payload"}
-    if set(payload) != expected or str(uuid.UUID(payload["operation_id"])) != payload["operation_id"] or not re.fullmatch(r"[a-f0-9]{64}", payload["reservation_sha256"]):
+    if set(payload) != expected or str(uuid.UUID(payload["operation_id"])) != payload["operation_id"] or not re.fullmatch(r"[a-f0-9]{64}", payload[hash_field]):
         raise ValueError("Invalid retention recovery binding")
     value = {"action": action, "client_id": client_id, "operation_id": payload["operation_id"],
-             "reservation_sha256": payload["reservation_sha256"]}
-    if action == "retention_recovery_install":
+             hash_field: payload[hash_field]}
+    if installing:
         key_id = payload["key_id"]
         if payload.get("receipt_only") is True:
             if not isinstance(key_id, str) or not re.fullmatch(r"[a-f0-9]{32}", key_id):
@@ -507,10 +521,12 @@ def _retention_recovery_input(action, payload, *, client_id, command_id):
         completed = subprocess.run([_fixed_binary("openssl"), "pkeyutl", "-decrypt", "-inkey",
             str(_credential_path("system-private-key.pem")), "-pkeyopt", "rsa_padding_mode:oaep",
             "-pkeyopt", "rsa_oaep_md:sha256", "-pkeyopt", "rsa_mgf1_md:sha256",
-            "-pkeyopt", "rsa_oaep_label:" + b"clientflow-retention-recovery-v1".hex()],
+            "-pkeyopt", "rsa_oaep_label:" + ("clientflow-" + kind + "-recovery-v1").encode("ascii").hex()],
             input=ciphertext, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=False)
         binding = {"client_id": client_id, "command_id": command_id, "operation_id": payload["operation_id"],
-                   "reservation_sha256": payload["reservation_sha256"], "key_id": key_id}
+                   hash_field: payload[hash_field], "key_id": key_id}
+        if rollback:
+            binding["action"] = action
         digest = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode("ascii")).digest()
         raw = completed.stdout
         if completed.returncode != 0 or len(raw) != 80 or not hmac.compare_digest(raw[:32], digest):
@@ -523,6 +539,20 @@ def _retention_recovery_input(action, payload, *, client_id, command_id):
 
 
 def _prepare(action: str, payload: dict[str, Any], *, client_id: int, command_id: str) -> dict[str, Any]:
+    if action in ROLLBACK_RECOVERY_ACTIONS:
+        # No active-release fallback. Check each privileged path component.
+        for path in reversed(ROLLBACK_DISPATCHER.parents):
+            meta = path.lstat()
+            if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or meta.st_mode & 0o022:
+                raise RuntimeError("Rollback recovery helper is not trusted")
+        meta = ROLLBACK_DISPATCHER.lstat()
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or meta.st_nlink != 1
+                or stat.S_IMODE(meta.st_mode) != 0o555):
+            raise RuntimeError("Rollback recovery helper is not trusted")
+        return {"command": ["/usr/bin/python3", "-I", "-B", str(ROLLBACK_DISPATCHER), "--rollback-credential-remote"],
+                "timeout": 180, "input_bytes": _retention_recovery_input(action, payload, client_id=client_id, command_id=command_id),
+                "rollback_recovery": True, "recovery_binding": {"client_id": client_id, "operation_id": payload["operation_id"],
+                    **({"key_id": payload["key_id"]} if action == "rollback_recovery_install" else {})}}
     if action in RETENTION_RECOVERY_ACTIONS:
         helper = Path("/opt/clientflow/active/release/bin/clientflow-release-transaction")
         meta = helper.lstat()
@@ -562,18 +592,31 @@ def _prepare(action: str, payload: dict[str, Any], *, client_id: int, command_id
 
 
 def _execute(prepared: dict[str, Any]) -> dict[str, Any]:
-    if prepared.get("retention_recovery"):
+    if prepared.get("retention_recovery") or prepared.get("rollback_recovery"):
         # Never pass helper output or exception text into the System command log.
         try:
             result = _run(list(prepared["command"]), timeout=float(prepared["timeout"]), input_bytes=prepared["input_bytes"])
             value = json.loads(result["output"])
+            rollback = prepared.get("rollback_recovery") is True
+            completed_field = "rollback_completed" if rollback else "retention_completed"
             if not isinstance(value, dict) or set(value) not in (
                 {"status", "client_id", "operation_id", "key_id", "credential_installed"},
-                {"status", "client_id", "operation_id", "key_id", "credential_id", "retention_completed"}):
+                {"status", "client_id", "operation_id", "key_id", "credential_id", completed_field}):
                 raise ValueError("Invalid helper receipt")
+            if rollback:
+                binding = prepared["recovery_binding"]
+                if (any(value.get(k) != v for k, v in binding.items())
+                        or not isinstance(value.get("key_id"), str) or not re.fullmatch(r"[a-f0-9]{32}", value["key_id"])):
+                    raise ValueError("Rollback helper receipt binding differs")
+                if "key_id" in binding:
+                    if (value.get("status") != "recovery_credential_installed" or value.get(completed_field) is not False
+                            or str(uuid.UUID(value["credential_id"])) != value["credential_id"]):
+                        raise ValueError("Invalid rollback install receipt")
+                elif (value.get("status"), value.get("credential_installed")) not in (("recovery_key_prepared", False), ("recovery_credential_already_installed", True)):
+                    raise ValueError("Invalid rollback prepare receipt")
             return value
         except Exception:
-            raise RuntimeError("retention_recovery_helper_failed") from None
+            raise RuntimeError("rollback_recovery_helper_failed" if prepared.get("rollback_recovery") else "retention_recovery_helper_failed") from None
     result = _run(
         list(prepared["command"]),
         timeout=float(prepared["timeout"]),
@@ -602,7 +645,9 @@ def handle(request: dict[str, Any]) -> dict[str, Any]:
     recovery_only = action == "reboot" and payload.get("recovery_only") is True
     if recovery_only and str(payload.get("recovery_boot_id") or "") != _current_boot_id():
         raise SystemCommandInDoubt("system_command_recovery_boot_mismatch")
-    lock_fd, completed = _journal_begin(client_id, command_id, action, recovery_only=recovery_only)
+    request_sha256 = (hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")).hexdigest()
+                      if action in ROLLBACK_RECOVERY_ACTIONS else None)
+    lock_fd, completed = _journal_begin(client_id, command_id, action, recovery_only=recovery_only, request_sha256=request_sha256)
     if completed is not None:
         try:
             if action in UPDATE_ACTIONS and completed.get("recovered_after_boot_change"):

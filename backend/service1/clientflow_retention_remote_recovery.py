@@ -29,6 +29,7 @@ from .realtime_wakeup import queue_wakeup_after_commit, queue_release_admin_wake
 PREPARE = "retention_recovery_prepare"
 INSTALL = "retention_recovery_install"
 LABEL = b"clientflow-retention-recovery-v1"
+ROLLBACK_LABEL = b"clientflow-rollback-recovery-v1"
 
 
 def _channel(session, client_id):
@@ -140,14 +141,22 @@ def prepare(session, *, client_id, operation_id, reservation_sha256, actor_user_
         payload={"operation_id": operation_id, "reservation_sha256": reservation_sha256})
 
 
-def _encrypt(session, *, client_id, binding, code):
+def _encrypt(session, *, client_id, binding, code, operation_kind="retention"):
+    retention.require(operation_kind in {"retention", "rollback"}, "Unknown recovery envelope kind")
+    if operation_kind == "rollback":
+        retention.require(set(binding) == {"client_id", "command_id", "operation_id", "request_sha256", "key_id", "action"}
+                          and binding["client_id"] == client_id and binding["action"] == "rollback_recovery_install",
+                          "Rollback recovery envelope binding differs")
+    else:
+        retention.require(set(binding) == {"client_id", "command_id", "operation_id", "reservation_sha256", "key_id"}
+                          and binding["client_id"] == client_id, "Retention recovery envelope binding differs")
     key = _active_system_encryption_key(session, client_id, for_update=True)
     public = serialization.load_pem_public_key(key.public_key_pem.encode("ascii"))
     retention.require(isinstance(public, rsa.RSAPublicKey) and public.key_size >= 2048,
                       "Independent encryption key invalid")
     digest = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode("ascii")).digest()
     ciphertext = public.encrypt(digest + code.encode("ascii"),
-        padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=LABEL))
+        padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=ROLLBACK_LABEL if operation_kind == "rollback" else LABEL))
     return {"algorithm": "RSA-OAEP-SHA256", "ciphertext_b64": base64.b64encode(ciphertext).decode("ascii")}, key.id
 
 

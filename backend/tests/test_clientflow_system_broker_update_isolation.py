@@ -29,6 +29,8 @@ def test_system_broker_has_no_parallel_clientflow_release_authority(monkeypatch)
         "change_password",
         "retention_recovery_prepare",
         "retention_recovery_install",
+        "rollback_recovery_prepare",
+        "rollback_recovery_install",
     }
 
     monkeypatch.setattr(system_broker, "_fixed_binary", lambda name: f"/usr/bin/{name}")
@@ -304,3 +306,81 @@ def test_recovery_envelope_is_bound_to_client_command_operation_and_key(tmp_path
     receipt["receipt_only"] = True
     assert "code" not in json.loads(system_broker._retention_recovery_input("retention_recovery_install",receipt,
                                     client_id=42,command_id=command_id))
+
+
+def test_rollback_recovery_envelope_matches_backend_and_denies_cross_protocol(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from service1 import clientflow_retention_remote_recovery as central
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    path = tmp_path / "system-private-key.pem"
+    path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                       serialization.NoEncryption()))
+    path.chmod(0o600)
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(tmp_path))
+    pem = key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    monkeypatch.setattr(central, "_active_system_encryption_key",
+                        lambda *a, **k: SimpleNamespace(id="fixture-key", public_key_pem=pem.decode("ascii")))
+    command_id, operation_id = str(uuid4()), str(uuid4())
+    binding = {"client_id":42,"command_id":command_id,"operation_id":operation_id,
+               "request_sha256":"a"*64,"key_id":"b"*32,"action":"rollback_recovery_install"}
+    code = "cfup_"+"c"*43
+    envelope, kid = central._encrypt(None, client_id=42, binding=binding, code=code, operation_kind="rollback")
+    assert kid == "fixture-key"
+    payload = {k:binding[k] for k in ("operation_id","request_sha256","key_id")}
+    payload["encrypted_payload"] = envelope
+    decoded = json.loads(system_broker._retention_recovery_input("rollback_recovery_install", payload,
+                         client_id=42, command_id=command_id))
+    assert decoded == {"action":"rollback_recovery_install","client_id":42,"operation_id":operation_id,
+                       "request_sha256":"a"*64,"key_id":"b"*32,"code":code}
+    for change in ({"operation_id":str(uuid4())},{"request_sha256":"d"*64},{"key_id":"e"*32}):
+        with pytest.raises(ValueError):
+            system_broker._retention_recovery_input("rollback_recovery_install",{**payload,**change},
+                                                  client_id=42, command_id=command_id)
+    with pytest.raises(ValueError):
+        system_broker._retention_recovery_input("retention_recovery_install",
+            {"operation_id":operation_id,"reservation_sha256":"a"*64,"key_id":"b"*32,"encrypted_payload":envelope},
+            client_id=42, command_id=command_id)
+    with pytest.raises(ValueError):
+        system_broker._retention_recovery_input("rollback_recovery_install", payload,
+                                               client_id=42, command_id=str(uuid4()))
+
+
+def test_rollback_recovery_journal_rejects_changed_payload_even_after_completion(tmp_path, monkeypatch):
+    from uuid import uuid4
+    _bind_temp_journal(monkeypatch, tmp_path, boot_id="fixture-boot")
+    command_id = str(uuid4())
+    action = "rollback_recovery_prepare"
+    kwargs = dict(client_id=42, command_id=command_id, action=action)
+    fd, result = system_broker._journal_begin(**kwargs, request_sha256="a"*64)
+    assert result is None
+    system_broker._journal_finish(fd, **kwargs, result={"status":"fixture"}, error=None)
+    with pytest.raises(system_broker.SystemCommandInDoubt, match="binding_mismatch"):
+        system_broker._journal_begin(**kwargs, request_sha256="b"*64)
+    fd, result = system_broker._journal_begin(**kwargs, request_sha256="a"*64)
+    try:
+        assert result == {"status":"fixture"}
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def test_rollback_helper_receipt_cannot_claim_operation_completion(monkeypatch):
+    import json
+    from uuid import uuid4
+    operation_id, credential_id = str(uuid4()), str(uuid4())
+    binding = {"client_id":42,"operation_id":operation_id,"key_id":"b"*32}
+    valid = {"status":"recovery_credential_installed", **binding,
+             "credential_id":credential_id,"rollback_completed":False}
+    prepared = {"rollback_recovery":True, "recovery_binding":binding,
+                "command":["fixture"],"timeout":180,"input_bytes":b"{}"}
+    monkeypatch.setattr(system_broker, "_run", lambda *a, **k: {"output":json.dumps(valid)})
+    assert system_broker._execute(prepared) == valid
+    for changed in ({**valid,"rollback_completed":True},{**valid,"operation_id":str(uuid4())},
+                    {**valid,"key_id":"a"*32},{**valid,"client_id":43}):
+        monkeypatch.setattr(system_broker, "_run", lambda *a, **k: {"output":json.dumps(changed)})
+        with pytest.raises(RuntimeError, match="rollback_recovery_helper_failed"):
+            system_broker._execute(prepared)

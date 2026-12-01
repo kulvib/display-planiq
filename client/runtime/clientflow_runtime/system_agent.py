@@ -253,7 +253,8 @@ def build_handler(transport: DomainTransport, *, invalidate_inventory=None):
         except RpcError as exc:
             message = str(exc)
             in_doubt = "system_command_in_doubt" in message or "system_command_journal" in message
-            retryable = (context.command_type in {"retention_recovery_prepare", "retention_recovery_install"}
+            retryable = (context.command_type in {"retention_recovery_prepare", "retention_recovery_install",
+                                                        "rollback_recovery_prepare", "rollback_recovery_install"}
                          or (not in_doubt and context.command_type in {"update_os", "update_firmware"}))
             code = "system_command_in_doubt" if in_doubt else "system_broker_error"
             raise CommandRejected(code, message, retryable=retryable) from exc
