@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from copy import deepcopy
 import hashlib
+import os
 
 import pytest
 
@@ -9,7 +10,7 @@ from scripts import clientflow_rotation_startup as startup
 from service1.clientflow_rotation_filesystem import RotationStop
 from service1.clientflow_rotation_planning import plan_rotation, review_generalized_rotation, fingerprint
 from service1.clientflow_rotation_transaction import PersistentRotation
-from service1.clientflow_rotation_retirement import retire_completed
+from service1.clientflow_rotation_retirement import retire_completed, retirement_completed
 
 
 def fixture(tmp_path, *, ordinary=False):
@@ -164,3 +165,40 @@ def test_ordinary_generalized_retirement_does_not_require_qualification(tmp_path
         assert not engine._observe("parked") and not engine._observe("staged")
     assert unrelated.read_bytes() == b"untouched"
     assert {p.stem for p in (mount / "store").glob("*.tar")} == set(plan["after"])
+
+@pytest.mark.parametrize("cut", [None, "retirement_intent_durable", "parked_release_retired",
+                                 "retirement_receipt_durable"])
+def test_retirement_completion_reader_never_infers_success_from_partial_state(tmp_path, cut):
+    open_engine, mount, plan, old, new, archive, evidence, _ = fixture(tmp_path, ordinary=True)
+
+    def verify(engine):
+        _, control = engine._assert_authority(plan["proposed_registry_fingerprint"])
+        return retirement_completed(engine.fds["mount"], plan, old, new,
+            reviewed_archive=archive, post_rotation=evidence, control=control,
+            artifact_owner=os.geteuid())
+
+    def interrupted(label):
+        if label == cut:
+            raise InterruptedError(label)
+
+    with open_engine() as engine:
+        assert verify(engine) is False
+        if cut is not None:
+            with pytest.raises(InterruptedError):
+                retire_completed(engine, old, new, verified_archive=archive,
+                                 post_rotation=evidence, checkpoint=interrupted)
+            assert verify(engine) is (cut == "retirement_receipt_durable")
+        retire_completed(engine, old, new, verified_archive=archive, post_rotation=evidence)
+        assert verify(engine) is True
+        parked = mount / ".clientflow-rotation-work" / fingerprint(plan) / "parked"
+        unexpected = parked / "unexpected.tar"
+        unexpected.write_bytes(b"untouched")
+        with pytest.raises(RotationStop, match="remaining copies"):
+            verify(engine)
+        assert unexpected.read_bytes() == b"untouched"
+        unexpected.unlink()
+        done = mount / (".clientflow-rotation-retirement-completed-" + fingerprint(plan) + ".json")
+        done.write_text("{}")
+        with pytest.raises(ValueError, match="differs"):
+            verify(engine)
+

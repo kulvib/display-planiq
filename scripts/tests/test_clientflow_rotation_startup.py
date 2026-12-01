@@ -309,3 +309,72 @@ def test_generalized_restore_only_rechecks_original_closed_authority_without_new
     with pytest.raises(RuntimeError,match="no longer safe"):
         validate_restore_dependencies(data["old_registry"],data["new_registry"],plan,db,
                                       {**security,"revoked_release_ids":[plan["stable_release_id"]]})
+
+def _retirement_review_fixture():
+    data, plan, _, _ = startup.reviewed_generalized_transition(_general_review_fixture())
+    backup = {**data["activation_backup_review"],
+              "source_commit": "a"*40, "retained_release_ids": data["new_registry"]["retained_release_ids"]}
+    review = {"schema_version": 1, "rotation_plan_sha256": startup.fingerprint(plan),
+              "deployed_source": "a"*40, "survey_id": "00000000-0000-4000-8000-000000000003",
+              "post_rotation": startup.expected_post_rotation(plan), "backup_review": backup}
+    return data, plan, review
+
+
+@pytest.mark.parametrize("change", ["plan", "approval", "backup", "old_store", "survey", "disabled"])
+def test_retirement_requires_separate_postrotation_evidence(change):
+    data, plan, review = _retirement_review_fixture()
+    if change == "plan":
+        review["rotation_plan_sha256"] = "0"*64
+    elif change == "approval":
+        review["post_rotation"]["operator_retirement_approved"] = False
+    elif change == "backup":
+        review["backup_review"]["isolated_database_restore_verified"] = False
+    elif change == "old_store":
+        review["backup_review"]["retained_release_ids"] = data["old_registry"]["retained_release_ids"]
+    elif change == "survey":
+        review["survey_id"] = "not-a-survey"
+    else:
+        data["activation_enabled"] = False
+    with pytest.raises(RuntimeError):
+        startup.validate_retirement_review(review, data, plan)
+
+
+def test_retirement_review_must_be_source_pinned(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    data, plan, review = _retirement_review_fixture()
+    path = tmp_path / "retirement.json"
+    monkeypatch.setattr(startup, "RETIREMENT_REVIEW", path)
+    monkeypatch.setattr(startup, "RETIREMENT_REVIEW_SHA256", None)
+    assert startup.reviewed_retirement(data, plan) is None
+    path.write_text(json.dumps(review))
+    with pytest.raises(RuntimeError, match="Unpinned"):
+        startup.reviewed_retirement(data, plan)
+    monkeypatch.setattr(startup, "RETIREMENT_REVIEW_SHA256", hashlib.sha256(path.read_bytes()).hexdigest())
+    assert startup.reviewed_retirement(data, plan) == review
+    path.write_text("{}")
+    with pytest.raises(RuntimeError, match="review changed"):
+        startup.reviewed_retirement(data, plan)
+
+
+def test_retirement_startup_never_reenters_forward_rotation_or_opens_incomplete_successor(tmp_path, monkeypatch):
+    data, plan, review = _retirement_review_fixture()
+    monkeypatch.setattr(startup, "verify_inherited_mount", lambda *a, **k: None)
+    monkeypatch.setattr(startup, "present", lambda fd: False)
+    monkeypatch.setattr(startup, "completion_present", lambda fd, plan: True)
+    calls = []
+    monkeypatch.setattr(startup, "verify_completed_store", lambda *a, **k: calls.append("active"))
+    monkeypatch.setattr(startup, "verify_retirement_completion", lambda *a, **k: False)
+    old = plan["current_registry_fingerprint"]
+    new = plan["proposed_registry_fingerprint"]
+    enabled = startup.enabled_successor_fingerprint(data)
+    with pytest.raises(RuntimeError, match="completed forward"):
+        startup.startup_mode(tmp_path, 9, data, plan, old, artifact_owner=0, retirement=review)
+    assert startup.startup_mode(tmp_path, 9, data, plan, new, artifact_owner=0, retirement=review) == "rotation"
+    with pytest.raises(RuntimeError, match="completed retirement"):
+        startup.startup_mode(tmp_path, 9, data, plan, enabled, artifact_owner=0, retirement=review)
+    monkeypatch.setattr(startup, "verify_retirement_completion", lambda *a, **k: True)
+    assert startup.startup_mode(tmp_path, 9, data, plan, new, artifact_owner=0, retirement=review) == "ordinary"
+    assert startup.startup_mode(tmp_path, 9, data, plan, enabled, artifact_owner=0, retirement=review) == "ordinary"
+    assert calls == ["active"]*4
+

@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -38,6 +39,9 @@ from service1.clientflow_rotation_journal import (  # noqa: E402
 )
 from service1.clientflow_rotation_filesystem import _verify  # noqa: E402
 from service1.clientflow_rotation_planning import fingerprint, plan_rotation, review_generalized_rotation  # noqa: E402
+from service1.clientflow_rotation_retirement import (  # noqa: E402
+    expected_post_rotation, retirement_completed, retire_completed,
+)
 from service1.clientflow_rotation_transaction import (  # noqa: E402
     DIR_FLAGS, RECEIPT_SCHEMA, PersistentRotation, checked_directory, verify_inherited_mount,
     verify_mount_lock,
@@ -50,6 +54,10 @@ REVIEW_SHA256 = "b9c3200d4307e4564264d41666b2963f53c975b05a746f288ec171b15bb1516
 # introduce both the exact review document and its SHA-256 pin. No env toggle.
 GENERAL_REVIEW = ROOT / "backend/service1/clientflow_general_rotation_review.json"
 GENERAL_REVIEW_SHA256 = None
+# A distinct source change must pin the post-rotation review. No environment
+# flag or previously successful rotation grants permission to retire bytes.
+RETIREMENT_REVIEW = ROOT / "backend/service1/clientflow_general_retirement_review.json"
+RETIREMENT_REVIEW_SHA256 = None
 OLD = "480bda3606b2670f8dab1e333de963fda917793da0ec0d6db9311f7d97c58fb6"
 NEW = "81d07459041120d1364b7cdaf1536165ed13e93e19dd5e366f4c5ce6c9796602"
 DB_URL = "postgresql:///display?host=/run/display-postgres"
@@ -241,6 +249,72 @@ def require_activation_backup(data):
     return backup
 
 
+def validate_retirement_review(review, data, plan):
+    require(data["schema_version"] == 2 and data["activation_enabled"] is True
+            and plan["mode"] == "review_only_generalized_rotation" and not plan["blockers"],
+            "Retirement requires an enabled ordinary rotation review")
+    require(isinstance(review, dict) and set(review) == {
+        "schema_version", "rotation_plan_sha256", "deployed_source", "survey_id",
+        "post_rotation", "backup_review",
+    } and type(review["schema_version"]) is int and review["schema_version"] == 1
+        and review["rotation_plan_sha256"] == fingerprint(plan)
+        and isinstance(review["deployed_source"], str)
+        and re.fullmatch(r"[a-f0-9]{40}", review["deployed_source"]),
+        "Retirement review binding differs")
+    try:
+        require(isinstance(review["survey_id"], str)
+                and str(uuid.UUID(review["survey_id"])) == review["survey_id"],
+                "Invalid retirement survey identity")
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise RuntimeError("Invalid retirement survey identity") from exc
+    post = review["post_rotation"]
+    require(post == expected_post_rotation(plan) and type(post["control_revision"]) is int
+            and all(post[key] is True for key in ("backend_verified", "backup_restore_verified",
+                "historical_recovery_verified", "operator_retirement_approved")),
+            "Separate post-rotation review required")
+    backup = review["backup_review"]
+    require(isinstance(backup, dict) and set(backup) == {
+        "source_commit", "zip_sha256", "stage_manifest_sha256", "isolated_database_restore_verified",
+        "retained_artifacts_verified", "stage_bytes_verified", "offsite_operator_confirmed",
+        "stable_release_id", "control_revision", "retained_release_ids",
+    } and backup["source_commit"] == review["deployed_source"]
+        and all(isinstance(backup[k], str) and re.fullmatch(r"[a-f0-9]{64}", backup[k])
+                for k in ("zip_sha256", "stage_manifest_sha256"))
+        and all(backup[k] is True for k in ("isolated_database_restore_verified",
+                "retained_artifacts_verified", "stage_bytes_verified", "offsite_operator_confirmed"))
+        and backup["stable_release_id"] == plan["stable_release_id"]
+        and type(backup["control_revision"]) is int
+        and backup["control_revision"] == plan["control_revision"]
+        and backup["retained_release_ids"] == data["new_registry"]["retained_release_ids"],
+        "Post-rotation independent backup review differs")
+    return review
+
+
+def reviewed_retirement(data, plan):
+    if RETIREMENT_REVIEW_SHA256 is None:
+        require(not RETIREMENT_REVIEW.exists() and not RETIREMENT_REVIEW.is_symlink(),
+                "Unpinned retirement review")
+        return None
+    require(isinstance(RETIREMENT_REVIEW_SHA256, str)
+            and re.fullmatch(r"[a-f0-9]{64}", RETIREMENT_REVIEW_SHA256)
+            and not RETIREMENT_REVIEW.is_symlink() and RETIREMENT_REVIEW.is_file()
+            and RETIREMENT_REVIEW.stat().st_size <= MAX_MESSAGE, "Invalid retirement review pin")
+    raw = RETIREMENT_REVIEW.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == RETIREMENT_REVIEW_SHA256, "Retirement review changed")
+    return validate_retirement_review(json.loads(raw), data, plan)
+
+
+def reviewed_archive_map(data):
+    return {item["snapshot"]["target_release_id"]: item["snapshot"]
+            for item in data["archive_evidence"]["verified"]}
+
+
+def verify_retirement_completion(fd, data, plan, review, *, artifact_owner):
+    return retirement_completed(fd, plan, data["old_registry"], data["new_registry"],
+        reviewed_archive=reviewed_archive_map(data), post_rotation=review["post_rotation"],
+        control=data["expected_control"], artifact_owner=artifact_owner)
+
+
 def prepare_render_mount(mount, fd, data):
     """Narrow normalization of the exact observed Render mount under fd 9.
 
@@ -386,9 +460,21 @@ def enabled_successor_fingerprint(data):
     return fingerprint({**proposed, "active": {**proposed["active"], "enabled": True}})
 
 
-def startup_mode(mount, fd, data, plan, binding, *, artifact_owner=None):
+def startup_mode(mount, fd, data, plan, binding, *, artifact_owner=None, retirement=None):
     verify_inherited_mount(mount, fd, require_owner=data["activation_enabled"])
     old, new = plan["current_registry_fingerprint"], plan["proposed_registry_fingerprint"]
+    if retirement is not None:
+        validate_retirement_review(retirement, data, plan)
+        require(binding in (new, enabled_successor_fingerprint(data))
+                and not present(fd) and completion_present(fd, plan),
+                "Retirement requires completed forward rotation")
+        require(artifact_owner is not None, "Artifact owner required")
+        verify_completed_store(fd, plan, data["expected_control"], new,
+                               artifact_owner=artifact_owner)
+        complete = verify_retirement_completion(fd, data, plan, retirement,
+                                                artifact_owner=artifact_owner)
+        require(binding == new or complete, "Enabled successor requires completed retirement")
+        return "ordinary" if complete else "rotation"
     # A subsequent source-reviewed rollout may enable only this exact successor
     # after rotation has durably finished. The receipt always binds the original
     # closed registry; an enabled policy must never enter the rotation executor.
@@ -522,16 +608,24 @@ def worker():
     outgoing = sys.stdout.buffer
     request = read_message(incoming)
     standard_request = {"plan_sha256": fingerprint(plan), "verified_archive": expected}
-    restoring = (data["schema_version"] == 2 and
+    retirement = reviewed_retirement(data, plan)
+    binding = fingerprint(load_registry())
+    retiring = (retirement is not None
+                and request == {**standard_request, "retirement_review_sha256": fingerprint(retirement)}
+                and binding == plan["proposed_registry_fingerprint"])
+    restoring = (retirement is None and data["schema_version"] == 2 and
                  request == {"plan_sha256": fingerprint(plan), "restore_only": True}
-                 and fingerprint(load_registry()) == plan["current_registry_fingerprint"])
-    require(restoring or request == standard_request, "Unexpected authority request")
+                 and binding == plan["current_registry_fingerprint"])
+    require(retiring if retirement is not None else restoring or request == standard_request,
+            "Unexpected authority request")
     extra = {"restore_only": True} if restoring else {}
     if data["schema_version"] == 2 and not restoring:
         # Fresh authenticated reports are selected under the live database lock,
         # not committed to GitHub or accepted from the root process pipe.
         extra = {"external_high_water": _survey_map(data["expected_high_water"]),
                  "require_authenticated_survey": True}
+        if retiring:
+            extra.update(retirement_only=True, authenticated_survey_id=retirement["survey_id"])
     serve_authority(locked_rotation_authority(engine, data["old_registry"], data["new_registry"], plan,
         verified_archive=expected if restoring else request["verified_archive"], external_installations=installations,
         verify_history=lambda session: verify_reviewed_recovery(session, data), **extra), incoming, outgoing)
@@ -590,7 +684,9 @@ def execute_startup(fd):
     data, plan, expected, _ = reviewed_transition()
     binding = fingerprint(load_registry())
     owner = pwd.getpwnam("display_app").pw_uid
-    require(startup_mode(MOUNT, fd, data, plan, binding, artifact_owner=owner) == "rotation",
+    retirement = reviewed_retirement(data, plan)
+    require(startup_mode(MOUNT, fd, data, plan, binding, artifact_owner=owner,
+                         retirement=retirement) == "rotation",
             "No reviewed rotation at startup")
     require_activation_backup(data)
     if data["schema_version"] == 2 and binding == plan["current_registry_fingerprint"]:
@@ -620,23 +716,41 @@ def execute_startup(fd):
         verified = verify_fresh_archives(data, stage)
         require(verified == expected, "Fresh independent archive bytes differ")
         request = {"plan_sha256": fingerprint(plan), "verified_archive": verified}
+        if retirement is not None:
+            request["retirement_review_sha256"] = fingerprint(retirement)
         command = ["gosu", "display_app", sys.executable, "-u", str(Path(__file__)), "--authority-worker"]
         with PersistentRotation(MOUNT, plan,
                 authority_scope=lambda: peer_scope(command, request),
                 artifact_owner=owner, inherited_mount_fd=fd) as rotation:
-            if not present(fd) and not completion_present(fd, plan):
-                # Fresh source-controlled activation only. A complete staged
-                # copy is reused, and an interrupted partial is safely resumed.
-                rotation.stage_from(stage / (plan["incoming"] + ".tar"))
-            result = rotation.recover(begin=True)
-            require(result["pending_intent_cleared"] is True
-                    and result["registry_sha256"] == binding,
-                    "Rotation completion not bound to deployed registry")
-            expected_ids = plan["after"] if binding == plan["proposed_registry_fingerprint"] else plan["before"]
-            require(set(rotation._observe("active")) == set(expected_ids),
-                    "Final startup inventory differs")
+            if retirement is not None:
+                # A retirement never stages, publishes or recovers a forward
+                # rotation. It requires the already completed exact receipt.
+                rotation._assert_authority(plan["proposed_registry_fingerprint"])
+                result = retire_completed(rotation, data["old_registry"], data["new_registry"],
+                    verified_archive=verified, post_rotation=retirement["post_rotation"])
+                require(result["github_archive_mutated"] is False
+                        and result["database_mutated"] is False
+                        and result["deployment_authorized"] is False,
+                        "Retirement exceeded reviewed scope")
+            else:
+                if not present(fd) and not completion_present(fd, plan):
+                    # Fresh source-controlled activation only. A complete staged
+                    # copy is reused, and an interrupted partial is safely resumed.
+                    rotation.stage_from(stage / (plan["incoming"] + ".tar"))
+                result = rotation.recover(begin=True)
+                require(result["pending_intent_cleared"] is True
+                        and result["registry_sha256"] == binding,
+                        "Rotation completion not bound to deployed registry")
+                expected_ids = plan["after"] if binding == plan["proposed_registry_fingerprint"] else plan["before"]
+                require(set(rotation._observe("active")) == set(expected_ids),
+                        "Final startup inventory differs")
     require(not present(fd), "Rotation journal still pending")
-    print("DISPLAY_ROTATION_STARTUP_FILESYSTEM=COMPLETE")
+    if retirement is not None:
+        require(verify_retirement_completion(fd, data, plan, retirement, artifact_owner=owner),
+                "Retirement completion not verified")
+        print("DISPLAY_ROTATION_STARTUP_RETIREMENT=COMPLETE")
+    else:
+        print("DISPLAY_ROTATION_STARTUP_FILESYSTEM=COMPLETE")
 
 
 def main():
@@ -650,6 +764,7 @@ def main():
         if sys.argv[1] == "--preflight":
             data, plan, _, _ = reviewed_transition()
             binding = fingerprint(load_registry())
+            retirement = reviewed_retirement(data, plan)
             if data["activation_enabled"] and binding in (plan["proposed_registry_fingerprint"], enabled_successor_fingerprint(data)):
                 # Reject an unreviewed deployment before changing mount permissions
                 # or creating PostgreSQL/store directories.
@@ -660,7 +775,8 @@ def main():
             if prepare_render_mount(MOUNT, fd, data):
                 print("DISPLAY_ROTATION_MOUNT_NORMALIZED=PASS", file=sys.stderr)
             print(startup_mode(MOUNT, fd, data, plan, binding,
-                               artifact_owner=pwd.getpwnam("display_app").pw_uid))
+                               artifact_owner=pwd.getpwnam("display_app").pw_uid,
+                               retirement=retirement))
         elif sys.argv[1] == "--execute":
             execute_startup(fd)
         else:

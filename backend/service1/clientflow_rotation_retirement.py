@@ -8,6 +8,7 @@ database records, history, active release names or unknown files.
 """
 from __future__ import annotations
 
+from contextlib import ExitStack
 import os
 import stat
 
@@ -17,20 +18,20 @@ from .clientflow_rotation_journal import (
     _entry_present, _publish_record, _read_record, present, receipt_name, terminal_receipt,
 )
 from .clientflow_rotation_planning import fingerprint
-from .clientflow_rotation_transaction import DIR_FLAGS, RECEIPT_SCHEMA, checked_directory, inode
+from .clientflow_rotation_transaction import DIR_FLAGS, RECEIPT_SCHEMA, WORKSPACE, checked_directory, inode
 
 
-def retire_completed(rotation, previous, proposed, *, verified_archive, post_rotation,
-                     checkpoint=lambda state: None):
-    """Retire only after a forward completion and distinct reviewed approval.
+def expected_post_rotation(plan):
+    return {"registry_fingerprint": plan["proposed_registry_fingerprint"],
+            "active_release_ids": sorted(plan["after"]),
+            "stable_release_id": plan["stable_release_id"], "control_revision": plan["control_revision"],
+            "backend_verified": True, "backup_restore_verified": True,
+            "historical_recovery_verified": True, "operator_retirement_approved": True}
 
-    The caller must establish the actual independent evidence: these input
-    values are not proof of network, backup or human verification by themselves.
-    Preserve the immutable rotation and retirement receipts for audit. After
-    interruption, only the exact prefix of already completed removals is valid.
-    """
-    plan = rotation.plan
-    snapshots = rotation.snapshots
+
+def retirement_records(plan, previous, proposed, *, verified_archive, post_rotation, control):
+    """Compile the exact immutable retirement contract; never authorize execution."""
+    snapshots = plan["rotation_snapshots"]
     validate_successor_registry(previous, proposed)
     require(fingerprint(previous) == plan["current_registry_fingerprint"]
             and fingerprint(proposed) == plan["proposed_registry_fingerprint"],
@@ -50,27 +51,106 @@ def retire_completed(rotation, previous, proposed, *, verified_archive, post_rot
                 "Reviewed complete generalized inventory required")
     qualifier = next(iter(archived), None)
     archived_snapshot = release_record(proposed, qualifier)["snapshot"] if qualifier else None
-    new = plan["proposed_registry_fingerprint"]
-    binding, control = rotation._assert_authority(new)
-    expected_review = {"registry_fingerprint": new, "active_release_ids": sorted(plan["after"]),
-        "stable_release_id": plan["stable_release_id"], "control_revision": plan["control_revision"],
-        "backend_verified": True, "backup_restore_verified": True,
-        "historical_recovery_verified": True, "operator_retirement_approved": True}
+    expected_review = expected_post_rotation(plan)
     require(post_rotation == expected_review and type(post_rotation["control_revision"]) is int
             and all(post_rotation[k] is True for k in ("backend_verified", "backup_restore_verified",
                 "historical_recovery_verified", "operator_retirement_approved")),
             "Separate post-rotation review required")
+    expected_control = {"stable_release_id": plan["stable_release_id"],
+        "stable_bundle_sha256": snapshots[plan["stable_release_id"]]["bundle_sha256"],
+        "revision": plan["control_revision"], "cutover_enabled": False,
+        "fleet_open": False, "fresh_install_open": False}
+    require(control == expected_control and type(control["revision"]) is int
+            and all(control[k] is False for k in ("cutover_enabled", "fleet_open", "fresh_install_open")),
+            "Retirement closed control differs")
     required_archive = set(plan["archive_preserve_ids"]) | archived
     require(isinstance(verified_archive, dict) and required_archive <= set(verified_archive)
             and all(release_record(proposed, rid)["snapshot"] == snap
                     for rid, snap in verified_archive.items()), "Fresh archive evidence differs")
-    mount, active, staged, parked = (rotation.fds[k] for k in ("mount", "active", "staged", "parked"))
-    require(not present(mount), "Rotation journal still pending")
     expected_active = {rid: snapshots[rid] for rid in plan["after"]}
     incoming, outgoing = plan["incoming"], plan["outgoing"]
     receipt = terminal_receipt(plan, snapshots, active=expected_active,
         staged={incoming: snapshots[incoming]}, parked={outgoing: snapshots[outgoing]},
-        registry_fingerprint=binding, control=control, disposition="forward", schema=RECEIPT_SCHEMA)
+        registry_fingerprint=plan["proposed_registry_fingerprint"], control=control,
+        disposition="forward", schema=RECEIPT_SCHEMA)
+    record = {"schema": "clientflow-rotation-retirement-intent-v1",
+        "plan_sha256": fingerprint(plan), "rotation_receipt_sha256": fingerprint(receipt),
+        "archive_snapshots_sha256": fingerprint(verified_archive),
+        "archived_qualification": archived_snapshot, "review": expected_review}
+    token = fingerprint(plan)
+    intent_name = ".clientflow-rotation-retirement-intent-" + token + ".json"
+    done_name = ".clientflow-rotation-retirement-completed-" + token + ".json"
+    done = {"schema": "clientflow-rotation-retirement-completion-v1",
+        "intent_sha256": fingerprint(record), "active_release_ids": sorted(plan["after"]),
+        "local_retired_release_ids": sorted({outgoing} | archived),
+        "staged_alias_removed": True, "github_archive_mutated": False,
+        "database_mutated": False, "deployment_authorized": False}
+    return qualifier, archived_snapshot, receipt, intent_name, record, done_name, done
+
+
+def retirement_completed(mount, plan, previous, proposed, *, reviewed_archive,
+                         post_rotation, control, artifact_owner):
+    """Read-only startup check, not a new archive verification or deletion grant.
+
+    A finished retirement must not need a fresh survey on every normal boot.
+    The caller holds the inherited runtime mount lock and separately verifies
+    the exact active store. Missing or changed evidence cannot imply success.
+    """
+    qualifier, _, receipt, intent_name, record, done_name, done = retirement_records(
+        plan, previous, proposed, verified_archive=reviewed_archive,
+        post_rotation=post_rotation, control=control)
+    require(not present(mount), "Rotation journal still pending")
+    _read_record(mount, receipt_name(plan), receipt)
+    if _entry_present(mount, intent_name):
+        _read_record(mount, intent_name, record)
+    if not _entry_present(mount, done_name):
+        return False
+    _read_record(mount, intent_name, record)
+    _read_record(mount, done_name, done)
+    with ExitStack() as stack:
+        device = os.fstat(mount).st_dev
+
+        def open_checked(parent, name, *, owner, private=True):
+            fd = os.open(name, DIR_FLAGS, dir_fd=parent)
+            stack.callback(os.close, fd)
+            info = checked_directory(fd, owner=owner, private=private)
+            require(info.st_dev == device, "Retirement directory on different device")
+            current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            require(inode(current) == inode(info), "Retirement directory replaced")
+            return fd
+
+        work = open_checked(mount, WORKSPACE, owner=os.geteuid())
+        operation = open_checked(work, fingerprint(plan), owner=os.geteuid())
+        for name in ("staged", "parked"):
+            fd = open_checked(operation, name, owner=os.geteuid())
+            require(not os.listdir(fd), "Completed retirement has remaining copies")
+        if qualifier is not None:
+            active = open_checked(mount, "store", owner=artifact_owner, private=False)
+            private = open_checked(active, ".managed-publication", owner=artifact_owner)
+            require(not os.listdir(private), "Completed qualification retirement has remaining copies")
+    return True
+
+
+def retire_completed(rotation, previous, proposed, *, verified_archive, post_rotation,
+                     checkpoint=lambda state: None):
+    """Retire only after a forward completion and distinct reviewed approval.
+
+    The caller must establish the actual independent evidence: these input
+    values are not proof of network, backup or human verification by themselves.
+    Preserve the immutable rotation and retirement receipts for audit. After
+    interruption, only the exact prefix of already completed removals is valid.
+    """
+    plan = rotation.plan
+    snapshots = rotation.snapshots
+    new = plan["proposed_registry_fingerprint"]
+    _, control = rotation._assert_authority(new)
+    qualifier, archived_snapshot, receipt, intent_name, record, done_name, done = retirement_records(
+        plan, previous, proposed, verified_archive=verified_archive,
+        post_rotation=post_rotation, control=control)
+    mount, active, staged, parked = (rotation.fds[k] for k in ("mount", "active", "staged", "parked"))
+    require(not present(mount), "Rotation journal still pending")
+    expected_active = {rid: snapshots[rid] for rid in plan["after"]}
+    incoming, outgoing = plan["incoming"], plan["outgoing"]
     _read_record(mount, receipt_name(plan), receipt)
     qualification = None
     private_info = None
@@ -82,19 +162,6 @@ def retire_completed(rotation, previous, proposed, *, verified_archive, post_rot
             private_info = checked_directory(qualification, owner=rotation.artifact_owner, private=True)
             require(private_info.st_dev == os.fstat(active).st_dev, "Qualification directory on different device")
             names.append((qualification, qualifier + ".ready", archived_snapshot))
-        record = {"schema": "clientflow-rotation-retirement-intent-v1",
-            "plan_sha256": fingerprint(plan), "rotation_receipt_sha256": fingerprint(receipt),
-            "archive_snapshots_sha256": fingerprint(verified_archive),
-            "archived_qualification": archived_snapshot, "review": expected_review}
-        token = fingerprint(plan)
-        intent_name = ".clientflow-rotation-retirement-intent-" + token + ".json"
-        done_name = ".clientflow-rotation-retirement-completed-" + token + ".json"
-        done = {"schema": "clientflow-rotation-retirement-completion-v1",
-            "intent_sha256": fingerprint(record), "active_release_ids": sorted(plan["after"]),
-            "local_retired_release_ids": sorted({outgoing} | archived),
-            "staged_alias_removed": True, "github_archive_mutated": False,
-            "database_mutated": False, "deployment_authorized": False}
-
         def observe():
             rotation._assert_authority(new)
             require(not present(mount), "Rotation journal reappeared")
