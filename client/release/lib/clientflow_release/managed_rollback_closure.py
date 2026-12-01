@@ -144,7 +144,8 @@ def _finish(layout,data,value,checkpoint):
 
 
 def run_once(transport,config,*,layout,data,execution=None,checkpoint=lambda _:None):
-    require(data["operation"]["request"]["credential_id"]==config.credential_id
+    from .rollback_credential_recovery import reconciliation_identity
+    require(reconciliation_identity(layout,data["operation"],config)
             and data.get("cancellation") is None,"Rollback cleanup identity differs")
     if has_pending(layout,data):
         value=_load(layout,data)

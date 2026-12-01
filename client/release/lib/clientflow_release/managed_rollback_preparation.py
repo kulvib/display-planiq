@@ -40,19 +40,22 @@ def _binding(operation):
     return {"schema_version": 1, "owner": "update_clientflow", "operation_id": expected}
 
 
-def _operation(value, config):
+def _operation(value, config, *, layout=None):
     require(isinstance(value, dict) and value.get("rollback_authorized") is False
             and value.get("state") in {"requested", "prepared", "cancelled"}
             and isinstance(value.get("request"), dict), "Invalid rollback preparation response")
     doc = value["request"]
     require(doc.get("schema_version") == 1 and doc.get("client_id") == config.client_id
-            and doc.get("credential_id") == config.credential_id
             and doc.get("rollback_authorized") is False
             and value.get("request_sha256") == _digest(doc)
             and str(uuid.UUID(doc["operation_id"])) == doc["operation_id"],
             "Rollback preparation identity differs")
     result = {"request": doc, "request_sha256": value["request_sha256"]}
     _binding(result)
+    if doc.get("credential_id")!=config.credential_id:
+        from .rollback_credential_recovery import reconciliation_identity
+        require(layout is not None and reconciliation_identity(layout,result,config),
+                "Rollback successor identity differs")
     return result
 
 
@@ -66,7 +69,7 @@ def _load(layout, config):
     data = load_secure_json(journal_path(layout), max_bytes=1024*1024)
     require(set(data) == {"operation", "inventory", "state_sha256", "cancellation"},
             "Invalid rollback preparation journal")
-    require(_operation({**data["operation"], "state":"requested", "rollback_authorized":False}, config)
+    require(_operation({**data["operation"], "state":"requested", "rollback_authorized":False}, config,layout=layout)
             == data["operation"], "Rollback preparation journal differs")
     return data
 
@@ -137,7 +140,7 @@ def _finish(layout, data, transport, config, checkpoint):
              "cancellation_sha256":_digest(closure),"state_sha256":data["state_sha256"],
              "coordination_id":doc["coordination_id"],"local_claim_released":True}
     status=_status(transport,transport.issue_access_token(),doc["operation_id"])
-    require(_operation(status,config)==op and status["state"]=="cancelled"
+    require(_operation(status,config,layout=layout)==op and status["state"]=="cancelled"
             and status["cancellation"]==closure,"Central cancellation differs")
     from . import managed_rollback_execution as execution
     with _exclusive_existing(layout) as owner, install_coordinator._locked(_root(layout)):
@@ -223,14 +226,17 @@ def run_once(transport, config, *, layout=txn.Layout(), start=False, checkpoint=
     op = data["operation"]
     operation_id = op["request"]["operation_id"]
     status = _status(transport,transport.issue_access_token(),operation_id)
-    require(_operation(status,config)==op, "Central rollback preparation differs")
+    require(_operation(status,config,layout=layout)==op, "Central rollback preparation differs")
+    successor=op["request"]["credential_id"]!=config.credential_id
+    if successor and status["state"]=="requested":
+        return {"status":"rollback_recovery_waiting_cancellation","operation_id":operation_id,"rollback_authorized":False}
     if status["state"] == "requested":
         report = {"operation_id":operation_id, "request_sha256":op["request_sha256"],
                   "coordination_id":_binding(op)["operation_id"],
                   "inventory":data["inventory"], "state_sha256":data["state_sha256"]}
         status = transport._json_request(method="POST",path=PATH+"/observe", access_token=transport.issue_access_token(),
                                          payload=report)
-        require(_operation(status,config)==op and status["state"] in {"prepared","cancelled"},
+        require(_operation(status,config,layout=layout)==op and status["state"] in {"prepared","cancelled"},
                 "Central rollback preparation not verified")
         checkpoint("observation_response")
     if status["state"]=="cancelled":

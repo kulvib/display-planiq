@@ -236,7 +236,7 @@ def _expire_unstarted(transport,config,layout,data,envelope_sha256,checkpoint):
         "coordination_id":prep._binding(op)["operation_id"],"envelope_sha256":envelope_sha256}
     status=transport._json_request(method="POST",path=PATH+"/expire",
         access_token=transport.issue_access_token(),payload=request)
-    require(prep._operation(status,config)==op and status["state"]=="cancelled"
+    require(prep._operation(status,config,layout=layout)==op and status["state"]=="cancelled"
             and status["cancellation"]=={**request,"reason":"expired_unstarted"},
             "Central rollback expiry not verified")
     data["cancellation"]=prep._validate_cancellation(op,status["cancellation"],data=data)
@@ -248,13 +248,20 @@ def _expire_unstarted(transport,config,layout,data,envelope_sha256,checkpoint):
 def run_once(transport,config,*,layout,data,status=None,checkpoint=lambda _:None):
     # Caller holds the privileged ControllerLock. Preparation is never removed.
     require(layout.root!=Path("/") or os.geteuid()==0,"Managed rollback requires root")
-    require(data["operation"]["request"]["credential_id"]==config.credential_id,"Rollback credential differs")
+    original=data["operation"]["request"]["credential_id"]
+    successor=original!=config.credential_id
+    if successor:
+        from .rollback_credential_recovery import reconciliation_identity
+        require(reconciliation_identity(layout,data["operation"],config),"Rollback successor identity differs")
     _claim(layout,data)
     require(data.get("cancellation") is None,"Cancelled rollback cannot execute")
     if not has_pending(layout):
         projected=(status or {}).get("execution")
         if isinstance(projected,dict) and projected.get("state")=="expired_unstarted_review":
             return _expire_unstarted(transport,config,layout,data,projected.get("envelope_sha256"),checkpoint)
+        if successor:
+            return {"status":"rollback_recovery_waiting_cancellation","operation_id":data["operation"]["request"]["operation_id"],
+                    "rollback_authorized":False}
         if (not isinstance(projected,dict) or projected.get("state") not in {"approved","fenced"}
                 or projected.get("delivery_enabled") is not True):
             return None
@@ -282,6 +289,7 @@ def run_once(transport,config,*,layout,data,status=None,checkpoint=lambda _:None
     with _exclusive_existing(layout):
         restore=_failed_recovery(txn.load_state(layout),opid)
     if restore:
+        require(not successor,"Replacement identity cannot resume an activation")
         doc=data["operation"]["request"]
         txn.recover_failed_update(expected_failed_release_id=doc["target"]["target_release_id"],
             expected_previous_release_id=doc["source"]["target_release_id"],
@@ -298,6 +306,20 @@ def run_once(transport,config,*,layout,data,status=None,checkpoint=lambda _:None
         if intent is not None:
             require(intent.get("manual_rollback_permit_id")==opid,"Unrelated rollback activation intent")
     if terminal is None:
+        if successor:
+            require(intent is None and not consumed,"Replacement identity cannot activate rollback")
+            projected=prep._status(transport,transport.issue_access_token(),opid)
+            require(prep._operation(projected,config,layout=layout)==data["operation"],
+                    "Rollback successor status differs")
+            if projected["state"]=="cancelled":
+                data["cancellation"]=prep._validate_cancellation(data["operation"],projected["cancellation"],data=data)
+                prep._save(layout,data)
+                return prep._finish(layout,data,transport,config,checkpoint)
+            review=projected.get("execution",{})
+            if review.get("state")=="expired_unstarted_review":
+                require(review["envelope_sha256"]==execution["grant"]["envelope_sha256"],"Rollback expiry envelope differs")
+                return _expire_unstarted(transport,config,layout,data,review["envelope_sha256"],checkpoint)
+            return {"status":"rollback_recovery_waiting_expiry","operation_id":opid,"rollback_authorized":False}
         if intent is None:
             payload,_=verify_envelope_structure(execution["grant"]["signed_envelope"].encode("ascii"))
             if not consumed and int(time.time())>payload["expires_at"]:

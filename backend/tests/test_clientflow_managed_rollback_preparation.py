@@ -190,3 +190,58 @@ def test_cancellation_keeps_journal_until_authenticated_ack(tmp_path,monkeypatch
     assert central.ack["local_claim_released"] is True
     assert not prep.has_pending(layout)
     assert txn.load_state(layout)==state
+
+
+
+@pytest.mark.parametrize("interrupt",[None,"receipt_durable","binding_verified","key_published","credential_published"])
+def test_shared_key_install_preserves_original_rollback_journal(tmp_path,monkeypatch,interrupt):
+    from clientflow_release import retention_credential_recovery as recovery
+    from clientflow_release.filesystem import atomic_write_json
+    from clientflow_release.update_auth import generate_update_key,UPDATE_TOKEN_AUDIENCE
+    from clientflow_release.updater_config import UpdaterConfig
+    layout,state,config,central=setup(tmp_path,monkeypatch)
+    prep.run_once(central,config,layout=layout,start=True)
+    root=layout.path("/etc/clientflow/update")
+    root.mkdir(parents=True,mode=0o700)
+    _,old_kid,_,_=generate_update_key(root/"private-key.pem")
+    baseline={"schema_version":1,"backend_url":"https://display.example.invalid","client_id":config.client_id,
+        "credential_id":config.credential_id,"key_id":old_kid,"algorithm":"Ed25519",
+        "token_audience":UPDATE_TOKEN_AUDIENCE,"access_token_issuer":"planiq-clientflow-update",
+        "access_token_audience":"urn:planiq:clientflow-update:resource"}
+    atomic_write_json(root/"credential.json",baseline)
+    original=prep.journal_path(layout).read_bytes()
+    prepared=recovery.prepare(layout=layout,operation_kind="rollback")
+    replacement=str(uuid4())
+    code="cfup_"+"a"*43
+    calls=[]
+    class Transport:
+        def __init__(self,value):
+            self.config=value
+        def provision_retention_credential(self,supplied_code,public_key_pem):
+            assert supplied_code==code and "BEGIN PUBLIC KEY" in public_key_pem
+            calls.append(self.config.key_id)
+            return {"id":replacement,"client_id":config.client_id,"key_id":prepared["key_id"],
+                "revoked_at":None,"rotated_from_credential_id":config.credential_id,
+                **{k:baseline[k] for k in ("algorithm","token_audience","access_token_issuer","access_token_audience")}}
+        def issue_access_token(self):
+            assert self.config.credential_id==replacement
+            return "fixture-token"
+        def _json_request(self,**kwargs):
+            return central._json_request(**kwargs)
+    def checkpoint(stage):
+        if stage==interrupt:
+            raise InterruptedError(stage)
+    if interrupt:
+        with pytest.raises(InterruptedError):
+            recovery.install(layout=layout,operation_kind="rollback",code_provider=lambda:code,
+                             transport_factory=Transport,checkpoint=checkpoint)
+    result=recovery.install(layout=layout,operation_kind="rollback",code_provider=lambda:code,transport_factory=Transport)
+    assert result["credential_id"]==replacement and calls==[prepared["key_id"]]
+    installed=UpdaterConfig.from_paths(credential_file=root/"credential.json",private_key=root/"private-key.pem",
+        state_root=layout.path("/var/lib/clientflow/updater"))
+    assert prep.journal_path(layout).read_bytes()==original and txn.load_state(layout)==state
+    assert install_coordinator.snapshot(root=prep._root(layout))==prep._binding(central.body)
+    assert prep.run_once(Transport(installed),installed,layout=layout)["status"]=="rollback_recovery_waiting_cancellation"
+    central.cancelled=True
+    assert prep.run_once(Transport(installed),installed,layout=layout)["status"]=="rollback_preparation_cancelled"
+    assert not prep.has_pending(layout) and txn.load_state(layout)==state

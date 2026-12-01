@@ -26,9 +26,10 @@ from .updater_config import UpdaterConfig
 from .updater_transport import UpdaterTransport
 
 
-def _paths(layout):
+def _paths(layout, *, operation_kind="retention"):
+    require(operation_kind in {"retention","rollback"},"Unknown credential recovery kind")
     root = layout.path("/etc/clientflow/update")
-    outer = root / "retention-recovery"
+    outer = root / (operation_kind+"-recovery")
     return root, outer, outer / "update"
 
 
@@ -57,7 +58,11 @@ def _baseline(value):
     return value
 
 
-def _journal(layout, client_id):
+def _journal(layout, client_id, *, operation_kind="retention"):
+    if operation_kind=="rollback":
+        from .rollback_credential_recovery import journal
+        return journal(layout,client_id)
+    require(operation_kind=="retention","Unknown credential recovery kind")
     data = rc._load(layout, SimpleNamespace(client_id=client_id))
     require(_uuid(data["credential_id"]), "Invalid original retention credential")
     plan = data["context"]["plan"]
@@ -71,9 +76,9 @@ def _save(stage, state):
     atomic_write_json(stage / "stage.json", state, mode=0o600)
 
 
-def _load_stage(layout, *, create):
+def _load_stage(layout, *, create, operation_kind="retention"):
     require(layout.root != Path("/") or os.geteuid() == 0, "Retention credential recovery requires root")
-    root, outer, stage = _paths(layout)
+    root, outer, stage = _paths(layout,operation_kind=operation_kind)
     _trusted(root, owner=os.geteuid(), directory=True, private=True)
     if not outer.exists() and not outer.is_symlink():
         require(create, "Prepare the recovery key first")
@@ -91,18 +96,20 @@ def _load_stage(layout, *, create):
     if not state_path.exists() and not state_path.is_symlink():
         require(create and not any(stage.iterdir()), "Unrecognized incomplete recovery stage")
         baseline = _baseline(_private_json(root / "credential.json"))
-        data = _journal(layout, baseline["client_id"])
+        data = _journal(layout, baseline["client_id"],operation_kind=operation_kind)
         state = {"schema_version": 1, "operation_id": data["context"]["plan"]["operation_id"],
                  "original_credential_id": data["credential_id"], "baseline": baseline,
                  "key_id": None, "receipt": None}
+        if operation_kind=="rollback":
+            state["request_sha256"]=data["reservation"]["reservation_sha256"]
         _save(stage, state)
     else:
         state = _private_json(state_path)
         require(set(state) == {"schema_version", "operation_id", "original_credential_id",
-                               "baseline", "key_id", "receipt"} and state["schema_version"] == 1,
+                               "baseline", "key_id", "receipt"} | ({"request_sha256"} if operation_kind=="rollback" else set()) and state["schema_version"] == 1,
                 "Invalid recovery stage")
         baseline = _baseline(state["baseline"])
-        data = _journal(layout, baseline["client_id"])
+        data = _journal(layout, baseline["client_id"],operation_kind=operation_kind)
         if state["operation_id"] != data["context"]["plan"]["operation_id"]:
             require(create and state["receipt"] is not None
                     and not (stage / "private-key.pem").exists() and not (stage / "private-key.pem").is_symlink()
@@ -115,9 +122,14 @@ def _load_stage(layout, *, create):
             state = {"schema_version": 1, "operation_id": data["context"]["plan"]["operation_id"],
                      "original_credential_id": data["credential_id"], "baseline": state["receipt"],
                      "key_id": None, "receipt": None}
+            if operation_kind=="rollback":
+                state["request_sha256"]=data["reservation"]["reservation_sha256"]
             _save(stage, state)
         require(state["original_credential_id"] == data["credential_id"],
                 "Recovery stage belongs to another operation")
+    if operation_kind=="rollback":
+        require(state["request_sha256"]==data["reservation"]["reservation_sha256"],
+                "Rollback recovery request hash differs")
     return root, outer, stage, state, data
 
 
@@ -138,10 +150,10 @@ def _staged_key(stage, state, *, create):
     return key, pem
 
 
-def prepare(*, layout=txn.Layout()):
-    _, _, stage, state, _ = _load_stage(layout, create=True)
+def prepare(*, layout=txn.Layout(),operation_kind="retention"):
+    _, _, stage, state, _ = _load_stage(layout, create=True,operation_kind=operation_kind)
     if state["receipt"] is not None and not (stage / "private-key.pem").exists():
-        require(_private_json(_paths(layout)[0] / "credential.json") == state["receipt"], "Recovery receipt differs")
+        require(_private_json(_paths(layout,operation_kind=operation_kind)[0] / "credential.json") == state["receipt"], "Recovery receipt differs")
         return {"status": "recovery_credential_already_installed", "client_id": state["baseline"]["client_id"],
                 "operation_id": state["operation_id"], "key_id": state["key_id"], "credential_installed": True}
     _staged_key(stage, state, create=True)
@@ -178,7 +190,11 @@ def _receipt(state, response):
     return {**baseline, "credential_id": response["id"], "key_id": response["key_id"]}
 
 
-def _verify_binding(transport, data):
+def _verify_binding(transport, data, *, operation_kind="retention"):
+    if operation_kind=="rollback":
+        from .rollback_credential_recovery import verify_binding
+        return verify_binding(transport,data)
+    require(operation_kind=="retention","Unknown credential recovery kind")
     operation_id = data["context"]["plan"]["operation_id"]
     token = transport.issue_access_token()
     reservation = data["reservation"]
@@ -202,8 +218,8 @@ def _prompt():
 
 
 def install(*, layout=txn.Layout(), code_provider=_prompt, transport_factory=UpdaterTransport,
-            checkpoint=lambda _: None, recover_receipt=False):
-    root, outer, stage, state, data = _load_stage(layout, create=False)
+            checkpoint=lambda _: None, recover_receipt=False,operation_kind="retention"):
+    root, outer, stage, state, data = _load_stage(layout, create=False,operation_kind=operation_kind)
     staged_key = stage / "private-key.pem"
     if not staged_key.exists() and not staged_key.is_symlink() and state["receipt"] is not None:
         # A previous invocation may have completed the pair and been killed
@@ -222,7 +238,9 @@ def install(*, layout=txn.Layout(), code_provider=_prompt, transport_factory=Upd
         if recover_receipt:
             from .updater_transport import UpdaterHTTPError
             try:
-                response = transport.recover_retention_credential_receipt(state["operation_id"], pem)
+                response = (transport.recover_rollback_credential_receipt(state["operation_id"],pem)
+                            if operation_kind=="rollback" else
+                            transport.recover_retention_credential_receipt(state["operation_id"],pem))
             except UpdaterHTTPError as exc:
                 if exc.status != 401:
                     raise
@@ -243,7 +261,7 @@ def install(*, layout=txn.Layout(), code_provider=_prompt, transport_factory=Upd
                 and saved == {**state["baseline"], "credential_id": saved["credential_id"],
                               "key_id": state["key_id"]}, "Invalid durable credential receipt")
     config = _config(layout, stage, state, key)
-    _verify_binding(transport_factory(config), data)
+    _verify_binding(transport_factory(config), data,operation_kind=operation_kind)
     checkpoint("binding_verified")
     # Both files are root-only atomic replacements. A crash between them may
     # briefly make the service fail closed; the durable staged key and receipt

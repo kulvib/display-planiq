@@ -186,6 +186,8 @@ def test_legacy_rollback_issuance_is_not_mounted_but_receipts_remain():
     assert DELIVERY_PROTOCOL_RELEASED is False
     cancellation="/api/clientflow-update/managed-rollback/preparation/cancellation-receipt"
     assert ("POST",cancellation) in live and "post" in paths[cancellation]
+    recovery="/api/clientflow-update/managed-rollback/recovery-credential-receipt"
+    assert ("POST",recovery) in live and "post" in paths[recovery]
     execution = "/api/clientflow-update/managed-rollback/execution"
     assert {(method,path) for method,path in live if path.startswith(execution+"/")} == {
         ("POST",execution+"/grant"),("POST",execution+"/reconcile"),

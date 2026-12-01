@@ -1168,3 +1168,24 @@ def client_managed_rollback_cancellation_receipt(body: ManagedRollbackCancellati
         return result
     except (ValueError,RuntimeError,OSError) as exc:
         _retention_denied(session,"Managed rollback cancellation receipt denied",exc)
+
+
+
+@router.post("/clientflow-update/managed-rollback/recovery-credential-receipt",response_model=UpdateCredentialRead)
+def read_rollback_recovery_credential_receipt(body: RetentionCredentialReceiptRequest,request: Request,
+                                              response: Response,session: Session=Depends(get_session)):
+    from ..clientflow_retention_reservation import recovery_key_receipt,RetentionReservationDenied
+    response.headers["Cache-Control"]="no-store"
+    enforce_request_rate_limit(request,bucket="clientflow-rollback-key-receipt",max_attempts=20,window_seconds=60,
+                               detail="For mange recoveryforsøg")
+    try:
+        credential=recovery_key_receipt(session,operation_id=body.operation_id,public_key_pem=body.public_key_pem,
+                                        operation_kind="rollback")
+        verify_dpop_proof(session,request=request,proof=request.headers.get("DPoP",""),
+                          credential=credential,access_token=None)
+        session.commit()
+        session.refresh(credential)
+        return _credential_read(credential)
+    except (ClientFlowUpdateAuthError,RetentionReservationDenied) as exc:
+        session.rollback()
+        raise HTTPException(status_code=401,detail="Rollback recoverykvittering ikke verificeret") from exc
