@@ -60,6 +60,9 @@ RETIREMENT_REVIEW = ROOT / "backend/service1/clientflow_general_retirement_revie
 RETIREMENT_REVIEW_SHA256 = None
 OLD = "480bda3606b2670f8dab1e333de963fda917793da0ec0d6db9311f7d97c58fb6"
 NEW = "81d07459041120d1364b7cdaf1536165ed13e93e19dd5e366f4c5ce6c9796602"
+# Exact non-authorizing append-only registration observed by the live
+# 69F-I32P proposal. The historical rotation receipt still binds NEW.
+ORDINARY_1255_REGISTRATION = "8a6430f5e4685e89476605ee5da3aeb6872d9c1d7587aeaa96c7a12da4f84c52"
 DB_URL = "postgresql:///display?host=/run/display-postgres"
 MAX_MESSAGE = 512 * 1024
 TIMEOUT = 45
@@ -517,6 +520,24 @@ def startup_mode(mount, fd, data, plan, binding, *, artifact_owner=None, retirem
         # after an expired report or interruption; no freshness bypass is
         # permitted for the retirement executor itself.
         return "ordinary" if complete or not retirement["execution_enabled"] else "rotation"
+    # The next private candidate registration is not a rotation. Admit only
+    # the exact reviewed append on top of the completed historical receipt;
+    # never call its executor with the new registry or accept a pending journal.
+    if binding == ORDINARY_1255_REGISTRATION:
+        require(data["schema_version"] == 1 and new == NEW
+                and data["activation_enabled"] and not present(fd)
+                and completion_present(fd, plan) and artifact_owner is not None,
+                "Ordinary registration requires completed historical rotation")
+        registered = load_registry()
+        baseline = data["new_registry"]
+        expected = {**baseline,
+            "releases": [*baseline["releases"], release_record(registered, "clientflow-1.4.5-seq-1255")],
+            "transitions": [*baseline["transitions"], {"source_release_id": "clientflow-1.4.4-seq-1254",
+                "target_release_id": "clientflow-1.4.5-seq-1255", "revision": 5}]}
+        require(registered == expected and fingerprint(registered) == binding,
+                "Ordinary registration differs from append-only review")
+        verify_completed_store(fd, plan, data["expected_control"], new, artifact_owner=artifact_owner)
+        return "ordinary"
     # A subsequent source-reviewed rollout may enable only this exact successor
     # after rotation has durably finished. The receipt always binds the original
     # closed registry; an enabled policy must never enter the rotation executor.
@@ -796,6 +817,21 @@ def execute_startup(fd):
         print("DISPLAY_ROTATION_STARTUP_FILESYSTEM=COMPLETE")
 
 
+def require_preflight_cluster(mount, fd, data, plan, binding):
+    """Reject missing cluster/receipt before mount normalization or DB startup."""
+    if data["activation_enabled"] and binding in (
+            plan["proposed_registry_fingerprint"], enabled_successor_fingerprint(data),
+            ORDINARY_1255_REGISTRATION):
+        require_activation_backup(data)
+        version = mount / "postgres/data/PG_VERSION"
+        require(version.is_file() and not version.is_symlink(),
+                "Activation requires existing PostgreSQL cluster")
+        if binding == ORDINARY_1255_REGISTRATION:
+            verify_mount_lock(mount, fd)
+            require(data["schema_version"] == 1 and not present(fd) and completion_present(fd, plan),
+                    "Ordinary registration requires completed historical rotation")
+
+
 def main():
     try:
         if sys.argv[1:] == ["--authority-worker"]:
@@ -808,13 +844,7 @@ def main():
             data, plan, _, _ = reviewed_transition()
             binding = fingerprint(load_registry())
             retirement = reviewed_retirement(data, plan)
-            if data["activation_enabled"] and binding in (plan["proposed_registry_fingerprint"], enabled_successor_fingerprint(data)):
-                # Reject an unreviewed deployment before changing mount permissions
-                # or creating PostgreSQL/store directories.
-                require_activation_backup(data)
-                require((MOUNT / "postgres/data/PG_VERSION").is_file()
-                        and not (MOUNT / "postgres/data/PG_VERSION").is_symlink(),
-                        "Activation requires existing PostgreSQL cluster")
+            require_preflight_cluster(MOUNT, fd, data, plan, binding)
             if prepare_render_mount(MOUNT, fd, data):
                 print("DISPLAY_ROTATION_MOUNT_NORMALIZED=PASS", file=sys.stderr)
             print(startup_mode(MOUNT, fd, data, plan, binding,

@@ -51,7 +51,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/verify_clientflow_managed_archive.py --review-successor
-      - name: Verify the exact approved ordinary 1255 archive before registration
+      - name: Verify the exact approved ordinary 1255 archive independently
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/verify_clientflow_managed_archive.py --review-ordinary-candidate
@@ -62,11 +62,11 @@ jobs:
       - name: Download exact approved runtime reconstruction inputs
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/verify_clientflow_runtime_reconstruction.py --directory "$RUNNER_TEMP/clientflow-runtime-proof" download
+        run: python3 scripts/verify_clientflow_runtime_reconstruction.py --historical-1254-review --directory "$RUNNER_TEMP/clientflow-runtime-proof" download
       - name: Measure runtime reconstruction in separate directories without GitHub credentials
-        run: python3 scripts/verify_clientflow_runtime_reconstruction.py --directory "$RUNNER_TEMP/clientflow-runtime-proof" compare
-      - name: Verify real approved bytes with server archive transport
+        run: python3 scripts/verify_clientflow_runtime_reconstruction.py --historical-1254-review --directory "$RUNNER_TEMP/clientflow-runtime-proof" compare
+      - name: Verify real approved historical bytes with server archive transport
         env:
           CLIENTFLOW_ARCHIVE_READ_TOKEN: ${{ github.token }}
           PYTHONPATH: backend
-        run: python3 scripts/verify_clientflow_live_archive.py
+        run: python3 scripts/verify_clientflow_live_archive.py --historical-1254-review

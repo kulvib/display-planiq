@@ -48,15 +48,20 @@ jobs:
           set -euo pipefail
           blocked="$RUNNER_TEMP/display-rotation-empty-denial"
           mkdir -m 0755 "$blocked"
+          before="$(stat -c '%d:%i:%u:%g:%a' "$blocked")"
           set +e
           timeout 30s docker run --rm --network none \
             -v "$blocked:/var/data/clientflow-release-artifacts" \
             display-single-node:ci > "$RUNNER_TEMP/rotation-empty-denial.log" 2>&1
           rc=$?
           set -e
+          printf 'DISPLAY_EMPTY_DISK_EXIT_CODE=%s\n' "$rc"
+          # Only the bounded exception-type marker is safe to expose.
+          grep -E '^DISPLAY_ROTATION_STARTUP=STOP:[A-Za-z_][A-Za-z0-9_]*$' "$RUNNER_TEMP/rotation-empty-denial.log" || true
           test "$rc" -eq 1
           grep -Fx 'DISPLAY_ROTATION_STARTUP=STOP:RuntimeError' "$RUNNER_TEMP/rotation-empty-denial.log"
           test -z "$(ls -A "$blocked")"
+          test "$(stat -c '%d:%i:%u:%g:%a' "$blocked")" = "$before"
           echo 'DISPLAY_ACTIVATION_EMPTY_DISK_FAIL_CLOSED=PASS'
       - name: Build exact historical pre-rotation smoke fixture
         shell: bash

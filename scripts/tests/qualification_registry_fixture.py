@@ -73,3 +73,16 @@ def freeze_1254_source_fixture(repo):
             lines = [digest + "  " + name if line.endswith("  " + name) else line for line in lines]
         manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
+# Exact source register before the ordinary 1255 approval was registered.
+# Historical build eligibility must not be inferred from the live register.
+PRE_1255_REGISTRATION = Path(__file__).resolve().parents[2] / "backend/service1/clientflow_managed_release_registry_1254_closed.stage.json"
+
+
+def pre_1255_registration_bytes():
+    raw = PRE_1255_REGISTRATION.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == "096271a727fa6ca20753dc5ce2148b63ca7589a894a6f4aa17230ea6c687f8a5"
+    return raw
+
+
+def pre_1255_registration_registry():
+    return json.loads(pre_1255_registration_bytes())

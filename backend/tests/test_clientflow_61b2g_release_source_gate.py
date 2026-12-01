@@ -40,6 +40,10 @@ def _copy_repository(tmp_path: Path) -> Path:
         shutil.copy2(REPO / relative, target)
     from scripts.tests.qualification_registry_fixture import freeze_1254_source_fixture
     freeze_1254_source_fixture(root)
+    from scripts.tests.qualification_registry_fixture import pre_1255_registration_bytes
+    name = 'backend/service1/clientflow_managed_release_registry.json'
+    (root / name).write_bytes(pre_1255_registration_bytes())
+    _rehash(root, name)
     return root
 
 
@@ -275,7 +279,7 @@ def test_historical_exact_1254_build_base_remains_valid_but_current_source_does_
     assert historical['source_verified'] and historical['candidate_identity_advanced']
     assert historical['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
     assert not historical['deployment_authorized']
-    assert gate.inspect(REPO)['candidate_identity_advanced']
+    assert not gate.inspect(REPO)['candidate_identity_advanced']
 
 def _stage_ordinary_source(root):
     (root / 'client/VERSION').write_text('1.4.5\n')
@@ -323,12 +327,12 @@ def test_ordinary_1255_rejects_rehashed_reviewed_source_changes(tmp_path, name):
     assert not report['candidate_identity_advanced']
     assert not report['deployment_authorized']
 
-def test_actual_ordinary_source_is_build_only_and_cannot_authorize_deployment():
+def test_actual_registered_ordinary_source_cannot_build_again_or_authorize_deployment():
     report = gate.inspect(REPO)
     assert report['source_verified'], report['checks']
     assert (report['version'], report['release_sequence']) == ('1.4.5', 1255)
-    assert report['candidate_identity_advanced'] is True
-    assert report['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
+    assert report['candidate_identity_advanced'] is False
+    assert report['result'] == 'STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE'
     for name in ('release_approved', 'deployment_authorized', 'signature_verified',
                  'pilot_accepted', 'fresh_install_concurrency_proven'):
         assert report[name] is False

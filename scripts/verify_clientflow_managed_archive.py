@@ -200,6 +200,24 @@ def pinned_json(root, relative, digest):
     return json.loads(raw)
 
 
+def reviewed_1254_archive_registry(root=ROOT):
+    """Select the immutable historical review, never a live retention permit.
+
+    Accept only the exact pinned 1254 baseline and exact approved 1255 append.
+    A later registry change requires a new review, not a projected subset.
+    """
+    historical = pinned_json(root, "backend/service1/clientflow_managed_release_registry_1254_closed.stage.json",
+                             "096271a727fa6ca20753dc5ce2148b63ca7589a894a6f4aa17230ea6c687f8a5")
+    validate_registry(historical)
+    expected = deepcopy(historical)
+    expected["releases"].append(pinned_json(root, ORDINARY_CANDIDATE_FILE, ORDINARY_CANDIDATE_SHA256))
+    expected["transitions"].append({"source_release_id": INCOMING,
+        "target_release_id": ORDINARY_CANDIDATE_ID, "revision": 5})
+    validate_registry(expected)
+    require(load_registry() == expected, "Ordinary registration changed historical successor")
+    return historical
+
+
 def review_successor(root=ROOT, *, get=api, fetch=download):
     """Audit real archived bytes first, then derive a NON-authorizing proposal.
 
@@ -241,11 +259,10 @@ def review_successor(root=ROOT, *, get=api, fetch=download):
         "clientflow-1.4.1-seq-1251", STABLE, INCOMING]
         and proposal["archived_qualification_ids"] == [QUALIFICATION],
         "Unexpected successor retention")
-    actual = pinned_json(root, "backend/service1/clientflow_managed_release_registry.json",
-                         "096271a727fa6ca20753dc5ce2148b63ca7589a894a6f4aa17230ea6c687f8a5")
-    # The single test client has completed installation; new ordinary orders
-    # are closed pending recovery acceptance. The immutable rotation is unchanged.
-    require(actual == proposal["registry"], "Active registry differs from independently reviewed successor")
+    # The immutable historical review and the new live append are separate
+    # scopes. A byte audit must not turn either into execution authority.
+    actual = reviewed_1254_archive_registry(root)
+    require(actual == proposal["registry"], "Historical registry differs from independently reviewed successor")
     return {"mode": "read_only_verified_successor_proposal", "archive": result,
             "proposal": proposal, "expected_control": control,
             "live_control_verified": False, "live_store_verified": False,
@@ -337,7 +354,7 @@ def main():
             result = audit(load_registry(), release_ids=args.release_id)
         if args.review_successor:
             from service1.clientflow_retention_archive_reference import require_fresh_ci_match
-            require_fresh_ci_match(load_registry(), result["archive"])
+            require_fresh_ci_match(reviewed_1254_archive_registry(), result["archive"])
         print(json.dumps(result, indent=2, sort_keys=True))
         print("PHASE_69_GITHUB_ARCHIVE_BYTES=PASS")
         if args.review_successor:

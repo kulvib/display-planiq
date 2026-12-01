@@ -9,7 +9,6 @@ import uuid
 import pytest
 
 from service1 import clientflow_rotation_legacy_inventory as legacy
-from service1.clientflow_managed_release_registry import load_registry
 from service1.clientflow_rotation_planning import fingerprint
 from service1.clientflow_update_models import ClientFlowDeploymentEvent
 
@@ -17,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def registry_fixture():
-    registry = load_registry()
+    from scripts.tests.qualification_registry_fixture import pre_1255_registration_registry
+    registry = pre_1255_registration_registry()
     row = json.loads((ROOT / "backend/service1/clientflow_1255_successor_approval.json").read_bytes())
     registry["releases"].append(row)
     registry["transitions"].append({"source_release_id": legacy.SOURCE,

@@ -65,6 +65,30 @@ def test_current_registry_archives_1253_without_rewriting_history():
     assert current["archived_qualification_ids"] == ["clientflow-1.4.3-seq-1253"]
     assert current["retained_release_ids"] == [
         "clientflow-1.4.1-seq-1251", "clientflow-1.4.2-seq-1252", "clientflow-1.4.4-seq-1254"]
-    assert not qualification_pending(current)
+    assert qualification_pending(current)
+    from scripts.tests.qualification_registry_fixture import pre_1255_registration_registry
+    baseline = pre_1255_registration_registry()
+    assert current["releases"][:-1] == baseline["releases"]
+    assert current["transitions"][:-1] == baseline["transitions"]
     assert release_record(current, current["archived_qualification_ids"][0]) == release_record(
         prior, current["archived_qualification_ids"][0])
+
+
+def test_actual_1255_registration_matches_live_review_and_preserves_every_historical_record():
+    from scripts.tests.qualification_registry_fixture import pre_1255_registration_registry
+    from service1.clientflow_rotation_planning import fingerprint
+    baseline = pre_1255_registration_registry()
+    actual = load_registry()
+    candidate = json.loads((ROOT / "backend/service1/clientflow_1255_successor_approval.json").read_bytes())
+    assert fingerprint(baseline) == "81d07459041120d1364b7cdaf1536165ed13e93e19dd5e366f4c5ce6c9796602"
+    assert fingerprint(actual) == "8a6430f5e4685e89476605ee5da3aeb6872d9c1d7587aeaa96c7a12da4f84c52"
+    assert actual["active"] == baseline["active"]
+    assert actual["retained_release_ids"] == baseline["retained_release_ids"]
+    assert actual["archived_qualification_ids"] == baseline["archived_qualification_ids"]
+    assert actual["releases"] == baseline["releases"] + [candidate]
+    assert actual["transitions"] == baseline["transitions"] + [{
+        "source_release_id": "clientflow-1.4.4-seq-1254",
+        "target_release_id": "clientflow-1.4.5-seq-1255", "revision": 5}]
+    source, target, revision = registered_qualification(actual)
+    assert revision == 5 and source == baseline["releases"][-1] and target == candidate
+    assert actual["active"]["enabled"] is False

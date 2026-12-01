@@ -1493,7 +1493,13 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     )
     from service1.clientflow_deployments import append_event, authorize_activation, report_updater_event
     from service1.clientflow_qualification_evidence import classify_recovery
+    from service1 import clientflow_managed_release_registry as registry_module
+    from scripts.tests.qualification_registry_fixture import pre_1255_registration_registry
 
+    # This scenario exercises the historical incoming edge, before a new
+    # outgoing candidate existed. Patch the underlying loader only for this
+    # test so all imported registry consumers see the same frozen source.
+    monkeypatch.setattr(registry_module, "_load", pre_1255_registration_registry)
     http, session = environment
     registry = load_registry()
     registry["active"]["enabled"] = False

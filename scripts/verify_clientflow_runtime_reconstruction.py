@@ -12,7 +12,9 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "backend"), str(ROOT / "client/release/lib")]
 
-from scripts.verify_clientflow_managed_archive import download, metadata, verify_download  # noqa: E402
+from scripts.verify_clientflow_managed_archive import (  # noqa: E402
+    download, metadata, verify_download, reviewed_1254_archive_registry,
+)
 from service1.clientflow_managed_release_registry import load_registry  # noqa: E402
 from service1.clientflow_retention_archive_reference import (  # noqa: E402
     load_reference, verified_rows, require_fresh_runtime_match,
@@ -25,11 +27,15 @@ from clientflow_release.local_retention import (  # noqa: E402
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True)
+    parser.add_argument("--historical-1254-review", action="store_true",
+                        help="Measure the exact pinned historical review, not live registry authority")
     parser.add_argument("mode", choices=["download", "compare"])
     args = parser.parse_args()
     require(os.geteuid() != 0, "Runtime proof must run unprivileged")
-    registry = load_registry()
+    registry = reviewed_1254_archive_registry() if args.historical_1254_review else load_registry()
     reference = load_reference(registry)
+    if args.historical_1254_review:
+        print("RUNTIME_REFERENCE_SCOPE=HISTORICAL_1254_NOT_LIVE_AUTHORITY")
     references = verified_rows(registry, reference["verified"])
     selected = sorted(registry["releases"], key=lambda row: row["snapshot"]["target_release_sequence"])
     require(1 <= len(selected) <= 12, "Invalid reconstruction selection")
