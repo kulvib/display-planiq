@@ -38,7 +38,18 @@ def main():
     assert data["activation_enabled"] is True
     assert json.loads(old) == data["old_registry"]
     deployed = json.loads(current)
-    assert deployed == data["new_registry"]
+    # The real source now has the exact next private candidate registration.
+    # The historical smoke fixture still exercises the immutable old edge.
+    baseline = (root / "backend/service1/clientflow_managed_release_registry_1254_closed.stage.json").read_bytes()
+    assert sha(baseline) == "096271a727fa6ca20753dc5ce2148b63ca7589a894a6f4aa17230ea6c687f8a5"
+    assert json.loads(baseline) == data["new_registry"]
+    candidate = (root / "backend/service1/clientflow_1255_successor_approval.json").read_bytes()
+    assert sha(candidate) == "18d8cf2183add881b11aadff55adff0db460f73514234cc3b78425cc5f702689"
+    expected = json.loads(baseline)
+    expected["releases"].append(json.loads(candidate))
+    expected["transitions"].append({"source_release_id": "clientflow-1.4.4-seq-1254",
+        "target_release_id": "clientflow-1.4.5-seq-1255", "revision": 5})
+    assert deployed == expected
     assert deployed["active"]["enabled"] is False
     def replace_once(raw, before, after):
         assert raw.count(before) == 1

@@ -247,3 +247,19 @@ def test_historical_inventory_archive_requires_exact_manifest(monkeypatch):
     with pytest.raises(audit.ArchiveDenied, match="Historical local manifest differs"):
         audit.review_historical_inventory()
 
+
+def test_registered_ordinary_candidate_archive_is_observation_only(monkeypatch):
+    actual = audit.load_registry()
+    before = deepcopy(actual)
+    candidate = audit.pinned_json(audit.ROOT, audit.ORDINARY_CANDIDATE_FILE,
+                                  audit.ORDINARY_CANDIDATE_SHA256)
+    monkeypatch.setattr(audit, "load_registry", lambda: actual)
+    def verify(registry, *, release_ids, **kwargs):
+        assert registry == before and release_ids == [audit.ORDINARY_CANDIDATE_ID]
+        return {"verified": [{"snapshot": candidate["snapshot"], "downloaded_bytes_verified": True}],
+                "deletion_authorized": False, "publication_authorized": False,
+                "promotion_authorized": False, "deployment_authorized": False}
+    monkeypatch.setattr(audit, "audit", verify)
+    result = audit.review_ordinary_candidate()
+    assert result["candidate_registered"] is True and actual == before
+    assert not any(v for k, v in result.items() if k.endswith("_authorized"))

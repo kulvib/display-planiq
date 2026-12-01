@@ -9,7 +9,6 @@ import uuid
 import pytest
 
 from service1 import clientflow_rotation_legacy_inventory as legacy
-from service1.clientflow_managed_release_registry import load_registry
 from service1.clientflow_rotation_planning import fingerprint
 from service1.clientflow_update_models import ClientFlowDeploymentEvent
 

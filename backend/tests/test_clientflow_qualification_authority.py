@@ -79,9 +79,10 @@ def test_qualification_visibility_requires_arm(monkeypatch):
 
 def test_incoming_mode_reuses_exact_retained_edge_and_restricts_client(monkeypatch):
     from copy import deepcopy
-    from service1.clientflow_managed_release_registry import load_registry, RegistryDenied
+    from service1.clientflow_managed_release_registry import RegistryDenied
     from service1.clientflow_qualification_planning import registered_incoming_qualification
-    registry = load_registry()
+    from scripts.tests.qualification_registry_fixture import pre_1255_registration_registry
+    registry = pre_1255_registration_registry()
     registry["active"]["enabled"] = False
     monkeypatch.setattr(managed, "load_registry", lambda: deepcopy(registry))
     monkeypatch.setenv(authority.MODE_FLAG, "incoming")
@@ -121,8 +122,8 @@ def test_incoming_rejects_pending_outgoing_qualification():
 def test_incoming_artifact_reuses_retained_path_not_private_publication(monkeypatch):
     from copy import deepcopy
     from service1 import clientflow_qualification_artifact as artifacts
-    from service1.clientflow_managed_release_registry import load_registry
-    registry = load_registry()
+    from scripts.tests.qualification_registry_fixture import pre_1255_registration_registry
+    registry = pre_1255_registration_registry()
     registry["active"]["enabled"] = False
     monkeypatch.setenv(authority.MODE_FLAG, "incoming")
     monkeypatch.setenv(authority.CLIENT_FLAG, "3")
@@ -137,3 +138,18 @@ def test_incoming_artifact_reuses_retained_path_not_private_publication(monkeypa
     with pytest.raises(artifacts.ClientFlowReleaseArtifactError):
         artifacts.open_qualification_artifact({**target["snapshot"], "bundle_sha256": "0"*64})
     assert calls == [target]
+
+
+def test_live_pending_1255_cannot_open_incoming_recovery_mode(monkeypatch):
+    from service1.clientflow_managed_release_registry import load_registry, RegistryDenied
+    from service1.clientflow_qualification_planning import registered_incoming_qualification, registered_qualification
+    registry = load_registry()
+    monkeypatch.delenv(authority.ENABLE_FLAG, raising=False)
+    monkeypatch.setenv(authority.MODE_FLAG, "incoming")
+    monkeypatch.setenv(authority.CLIENT_FLAG, "3")
+    with pytest.raises(RegistryDenied, match="Existing qualification"):
+        registered_incoming_qualification(registry)
+    src, dst, revision = registered_qualification(registry)
+    assert src["snapshot"]["target_release_sequence"] == 1254
+    assert dst["snapshot"]["target_release_sequence"] == 1255 and revision == 5
+    assert not registry["active"]["enabled"]
