@@ -144,7 +144,7 @@ def test_stale_and_invalid_release_statuses_are_not_false_success(isolated):
 
 def test_controller_display_failure_cannot_override_activation_outcome(tmp_path):
     controller = UpdateController.__new__(UpdateController)
-    controller.layout = SimpleNamespace(root=tmp_path)
+    controller.layout = SimpleNamespace(root=tmp_path, state_root=tmp_path / 'release-state')
     controller.controller_state_root = tmp_path / 'controller-state'
     controller.controller_state = SimpleNamespace(reload=lambda: None, phase='idle')
     controller._run_locked = lambda: {'status': 'succeeded', 'deployment_id': DEPLOYMENT, 'release_id': RELEASE}

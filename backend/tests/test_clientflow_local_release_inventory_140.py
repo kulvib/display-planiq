@@ -113,3 +113,62 @@ def test_baseline_boot_evidence_requires_same_release_and_real_boot_change(tmp_p
     with pytest.raises(TransactionError, match="Aktiv release"):
         txn.baseline_boot_evidence(expected_release_id=PREVIOUS, expected_bundle_sha256=sha, layout=layout)
     assert checked == [ACTIVE, ACTIVE]
+
+def test_inventory_reports_verified_runtime_source_and_allocated_bytes(tmp_path, monkeypatch):
+    from clientflow_release import transaction as txn
+    layout, state = setup(tmp_path)
+    root = layout.stable_support_root / "system-runtime" / OLDER
+    root.mkdir(parents=True)
+    (root / "runtime").mkdir()
+    file = root / "runtime" / "example"
+    file.write_bytes(b"fixture")
+    file.chmod(0o444)
+    (root / "runtime").chmod(0o555)
+    root.chmod(0o555)
+    state["installed"][OLDER].update(bundle_sha256="a"*64, prepared_runtime_sha256="b"*64)
+    write(layout.state_file, state)
+    receipt = {key: state["installed"][OLDER][key] for key in
+               ("release_sequence", "manifest_sha256", "bundle_sha256", "prepared_runtime_sha256")}
+    receipt["release_id"] = OLDER
+    monkeypatch.setattr(txn, "_stable_system_runtime_receipt", lambda path: receipt)
+    before = layout.state_file.read_bytes()
+    result = release_inventory(layout)
+    assert result["blockers"] == []
+    runtime = result["system_runtime"]
+    assert runtime["inventory_verified"] is True
+    assert runtime["selected_release_id"] is None
+    assert runtime["generations"] == [{"release_id": OLDER, "bundle_sha256": "a"*64,
+        "logical_file_bytes": 7, "allocated_bytes": sum(p.stat().st_blocks * 512 for p in
+                    (root, root / "runtime", file)), "file_count": 1, "seal_verified": True}]
+    older = next(row for row in result["releases"] if row["release_id"] == OLDER)
+    assert older["classification"] == "protected"
+    assert "independent_system_runtime_source" in older["protection_reasons"]
+    assert result["deletion_authorized"] is False
+    assert layout.state_file.read_bytes() == before
+
+
+@pytest.mark.parametrize("kind", ["pending", "unknown", "bad_receipt", "selected_missing"])
+def test_inventory_never_marks_release_as_candidate_when_runtime_unverified(tmp_path, kind):
+    from clientflow_release import transaction as txn
+    layout, _ = setup(tmp_path)
+    root = layout.stable_support_root / "system-runtime"
+    root.mkdir(parents=True)
+    if kind == "pending":
+        (root / (".pending-" + OLDER)).mkdir()
+    elif kind == "unknown":
+        (root / "unknown").mkdir()
+    elif kind == "bad_receipt":
+        (root / OLDER).mkdir(mode=0o555)
+    else:
+        dropin = txn._stable_system_dropin_path(layout)
+        dropin.parent.mkdir(parents=True)
+        dropin.write_bytes(txn._stable_system_dropin_bytes(OLDER))
+        dropin.chmod(0o644)
+    before = layout.state_file.read_bytes()
+    result = release_inventory(layout)
+    assert "system_runtime_inventory_unverified" in result["blockers"]
+    assert result["system_runtime"]["inventory_verified"] is False
+    assert all(row["classification"] == "protected" for row in result["releases"])
+    assert result["deletion_authorized"] is False
+    assert layout.state_file.read_bytes() == before
+

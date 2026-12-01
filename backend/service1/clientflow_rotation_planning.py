@@ -22,7 +22,7 @@ def fingerprint(value):
 def plan_rotation(current, proposed, *, stable_release_id, control_revision,
                   installed, verified_render, verified_archive, verified_staged,
                   required_artifacts, security_policy, database_blockers,
-                  unclassified_archive_tags):
+                  unclassified_archive_tags, inventory_complete=True, installed_high_water=None):
     validate_successor_registry(current, proposed)
     old = set(current["retained_release_ids"])
     new = set(proposed["retained_release_ids"])
@@ -63,7 +63,7 @@ def plan_rotation(current, proposed, *, stable_release_id, control_revision,
     retention = plan_retention(proposed, installed=installed,
         verified_render=final_observed, verified_archive=verified_archive,
         required_artifacts=required, security_policy=security_policy,
-        inventory_complete=True)
+        inventory_complete=inventory_complete,installed_high_water=installed_high_water)
     blockers = list(database_blockers) + retention["blockers"]
     if current["active"]["enabled"]:
         blockers.append("current_policy_not_closed")
@@ -142,3 +142,20 @@ def reconcile_rotation(plan, *, active, staged, parked, registry_fingerprint):
                               if old_binding else ("registry_switched", "review_final_acceptance"))
     return {"state": state, "next_review": next_review,
             "preserve_parked_bytes": True, "execution_authorized": False}
+
+
+
+def review_generalized_rotation(current,proposed,*,inventory_complete,installed_high_water,**observations):
+    """General future-release planning; no fixed sequence or live mutations.
+
+    Require explicit per-client high-water observations, including unknown
+    observations (None). The historical startup transaction remains pinned.
+    The returned plan is NOT authorization to rotate or delete files.
+    """
+    require(type(inventory_complete) is bool and installed_high_water is not None,
+            "Explicit installation and high-water evidence required")
+    plan=plan_rotation(current,proposed,inventory_complete=inventory_complete,
+                       installed_high_water=installed_high_water,**observations)
+    return {**plan,"mode":"review_only_generalized_rotation","inventory_complete":inventory_complete,
+            "high_water_inventory_sha256":fingerprint(installed_high_water),
+            "installation_inventory_sha256":fingerprint(observations["installed"])}

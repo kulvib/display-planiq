@@ -204,3 +204,145 @@ test("fleet shows managed target separately from approved stable and respects de
   assert.match(fleet, /deployment\.queue_status === "queued" && deployment\.state === "authorized"/);
   assert.match(fleet, /Afventer udrulningskø/);
 });
+
+
+test("daily administration separates open recovery work from immutable history and hides empty active panel", () => {
+  const ui = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
+  const repair = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowLocalRepairPanel.jsx", import.meta.url), "utf8");
+  assert.match(ui, /rows=\{status.pending_recoveries\}/);
+  assert.doesNotMatch(ui, /ClientFlowLocalRepairPanel rows=\{recentRows\}/);
+  assert.match(ui, /pending_recoveries_complete !== true/);
+  assert.match(ui, /!activeComplete \|\| activeRows.length > 0/);
+  assert.match(repair, /row.repair_stage === "awaiting_admin"/);
+  assert.match(repair, /if \(!pending.length\) return null/);
+  assert.match(ui, /Central rollback er endnu ikke tilgængelig/);
+});
+
+
+import { validateRetentionStatus, verifyRetentionAbandonment, verifyRetentionRecoveryCode, verifyRetentionRemoteCommand } from "../src/pages/adminpages/clientflowRetention.mjs";
+
+test("retention cancellation is bound to the reviewed client and operation, never a grant", () => {
+  const id = "00000000-0000-4000-8000-000000000003";
+  const row = {operation_id:id,client_id:3,reservation_sha256:"a".repeat(64),state:"reserved",
+    can_abandon:true,can_recover_credential:false,credential_revoked:false,retire_release_ids:["clientflow-1.4.2-seq-1252"],closure:null};
+  const data = {operation:row,deletion_authorized:false};
+  assert.equal(validateRetentionStatus(data,3),row);
+  assert.equal(validateRetentionStatus({operation:null,deletion_authorized:false},3),null);
+  for (const change of [{client_id:4},{state:"execution_fenced"},{can_abandon:false},{credential_revoked:null},{reservation_sha256:"bad"}])
+    assert.throws(()=>validateRetentionStatus({...data,operation:{...row,...change}},3));
+  assert.throws(()=>validateRetentionStatus({...data,deletion_authorized:true},3));
+  const result = {state:"abandoned",deletion_authorized:false,closure:{operation_id:id,
+    reservation_sha256:row.reservation_sha256,before_sha256:"b".repeat(64),actor_user_id:1}};
+  assert.equal(verifyRetentionAbandonment(result,row),result.closure);
+  assert.throws(()=>verifyRetentionAbandonment({...result,closure:{...result.closure,operation_id:"wrong"}},row));
+  const keyId="a".repeat(32);
+  const recover = {deletion_authorized:false,purpose:"recovery",operation_id:id,expected_key_id:keyId,
+    code:"cfup_"+"a".repeat(43),expires_at:"2026-11-30T20:00:00Z"};
+  assert.equal(verifyRetentionRecoveryCode(recover,row,keyId).code,recover.code);
+  assert.throws(()=>verifyRetentionRecoveryCode({...recover,expected_key_id:"b".repeat(32)},row,keyId));
+  assert.throws(()=>validateRetentionStatus({...data,operation:{...row,can_recover_credential:true}},3));
+  const panel=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRetentionPanel.jsx",import.meta.url),"utf8");
+  assert.doesNotMatch(panel,/setInterval|localStorage|sessionStorage/);
+  assert.match(panel,/getAuthSessionSignal/);
+  assert.doesNotMatch(panel,/Ny nøgles verificerede fingerprint|label="Recoverykode"|expected_key_id/);
+  assert.match(panel,/Godkend recovery/);
+  const order={operation_id:id,command_id:id,deletion_authorized:false};
+  assert.equal(verifyRetentionRemoteCommand(order,row),order);
+  assert.throws(()=>verifyRetentionRemoteCommand({...order,code:"secret"},row));
+  assert.match(panel,/Lokal journal og installationslås er ikke verificeret afsluttet/);
+});
+
+
+
+import {validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,CHECK_LABELS,canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackHistory,validateRollbackRecovery,validateRollbackRemoteRecovery,verifyRollbackRemoteCommand} from "../src/pages/adminpages/clientflowRollbackPreview.mjs";
+test("rollback review never converts diagnostics into an authorization",()=>{
+  const base={mode:"read_only_managed_rollback_review",client_id:3,source:null,target:null,
+    checks:[{id:"approved_client",verified:false}],signing_enabled:false,rollback_authorized:false,
+    local_predecessor_verified:false,execution_claim_verified:false};
+  assert.equal(validateRollbackPreview(base,3),base);
+  for(const key of ["rollback_authorized","local_predecessor_verified","execution_claim_verified"])
+    assert.throws(()=>validateRollbackPreview({...base,[key]:true},3));
+  assert.throws(()=>validateRollbackPreview(base,4));
+  assert.throws(()=>validateRollbackPreview({...base,checks:[{id:"unknown",verified:true}]},3));
+  const panel=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRollbackPanel.jsx",import.meta.url),"utf8");
+  assert.doesNotMatch(panel,/signed_permit|setInterval|\/execute|\/sign/);
+  assert.match(panel,/Annullér klargøring/);
+  const snap=(version,seq)=>({target_release_id:"clientflow-"+version+"-seq-"+seq,target_version:version,target_release_sequence:seq,bundle_sha256:"a".repeat(64)});
+  const source=snap("1.4.4",1254),target=snap("1.4.2",1252);
+  const review={...base,source,target,checks:Object.keys(CHECK_LABELS).map(id=>({id,verified:true}))};
+  assert.equal(canPrepareRollback(review,{preparation_enabled:true,operation:null}),true);
+  assert.equal(canPrepareRollback(review,{preparation_enabled:false,operation:null}),false);
+  const prep={request:{operation_id:"11111111-1111-4111-8111-111111111111",client_id:3,source,target,rollback_authorized:false},
+    request_sha256:"a".repeat(64),state:"requested",cancellation:null,proof_sha256:null,rollback_authorized:false};
+  assert.equal(validateRollbackPreparation(prep,3),prep);
+  assert.throws(()=>validateRollbackPreparation({...prep,rollback_authorized:true},3));
+  assert.throws(()=>validateRollbackPreparation({...prep,state:"prepared"},3));
+  const prepared={...prep,state:"prepared",proof_sha256:"b".repeat(64)};
+  assert.equal(canApproveRollback({execution_enabled:false,operation:prepared}),false);
+  assert.equal(canApproveRollback({execution_enabled:true,operation:prepared}),true);
+  const approval={operation_id:prep.request.operation_id,approval_sha256:"c".repeat(64),rollback_authorized:false};
+  assert.equal(validateRollbackApproval(approval,prepared),approval);
+  assert.throws(()=>validateRollbackApproval({...approval,signed_envelope:"never in browser"},prepared));
+  const fenced={...prepared,execution:{state:"fenced",approval_sha256:approval.approval_sha256,
+    expires_at:123456,delivery_enabled:false,closure_authorized:false}};
+  assert.equal(validateRollbackPreparation(fenced,3),fenced);
+  assert.equal(canCancelRollback({operation:fenced}),false);
+  assert.throws(()=>validateRollbackPreparation({...fenced,execution:{...fenced.execution,closure_authorized:true}},3));
+  const history={operation_id:prep.request.operation_id,outcome:"succeeded",closure_sha256:"d".repeat(64),
+    installation:{snapshot:target,highest_release_sequence:1254,previous_release_id:source.target_release_id}};
+  assert.equal(validateRollbackHistory(history),history);
+  assert.throws(()=>validateRollbackHistory({...history,installation:{...history.installation,highest_release_sequence:1250}}));
+  const closed={...prepared,execution:{state:"closed",result_sha256:"b".repeat(64),
+    closure_sha256:history.closure_sha256,closure_authorized:true}};
+  assert.equal(validateRollbackPreparation(closed,3),closed);
+  assert.equal(canCancelRollback({operation:closed}),false);
+  const expired={...prepared,execution:{state:"expired_unstarted_review",envelope_sha256:"d".repeat(64),
+    closure_authorized:false}};
+  assert.equal(validateRollbackPreparation(expired,3),expired);
+  assert.equal(canCancelRollback({operation:expired}),false);
+  const recovery={operation_id:prepared.request.operation_id,credential_state:"original_revoked",
+    requires_recovery:true,automatic_recovery_available:false,local_claim_verified:false};
+  assert.equal(validateRollbackRecovery(recovery,prepared),recovery);
+  assert.throws(()=>validateRollbackRecovery({...recovery,automatic_recovery_available:true},prepared));
+  assert.equal(canCancelRollback({operation:prepared,recovery}),false);
+  assert.equal(canApproveRollback({operation:prepared,recovery,execution_enabled:true}),false);
+});
+
+
+test("rollback remote recovery projection is separately bound and never authorizes rollback",()=>{
+  const op={request:{operation_id:"11111111-1111-4111-8111-111111111111"},request_sha256:"a".repeat(64)};
+  const remote={operation_id:op.request.operation_id,request_sha256:op.request_sha256,channel_available:true,
+    prepare_state:"succeeded",install_state:"not_requested",can_prepare:false,can_authorize:true,can_resume:false,
+    credential_install_reported:false,rollback_authorized:false};
+  assert.equal(validateRollbackRemoteRecovery(remote,op),remote);
+  assert.throws(()=>validateRollbackRemoteRecovery({...remote,channel_available:false},op));
+  assert.throws(()=>validateRollbackRemoteRecovery({...remote,rollback_authorized:true},op));
+  assert.throws(()=>validateRollbackRemoteRecovery({...remote,can_resume:true},op));
+  assert.throws(()=>validateRollbackRemoteRecovery({...remote,request_sha256:"b".repeat(64)},op));
+  const command={operation_id:op.request.operation_id,command_id:"22222222-2222-4222-8222-222222222222",
+    rollback_authorized:false};
+  assert.equal(verifyRollbackRemoteCommand(command,op),command);
+  assert.throws(()=>verifyRollbackRemoteCommand({...command,code:"secret"},op));
+});
+
+
+import {validateRotationBatch,validateRotationRegistry,rotationBatchPending} from "../src/pages/adminpages/clientflowRotationInventory.mjs";
+test("release inventory frontend validates receipts but never grants rotation",()=>{
+  const batch={survey_id:"11111111-1111-4111-8111-111111111111",client_count:2,
+    clients:[{client_id:3,state:"succeeded"},{client_id:4,state:"queued"}],
+    all_reported:false,rotation_authorized:false,deletion_authorized:false};
+  const registry={registry_fingerprint:"a".repeat(64),closed_registry:true,latest_batch:batch,
+    rotation_authorized:false,deletion_authorized:false};
+  assert.deepEqual(validateRotationRegistry(registry),registry);
+  assert.equal(rotationBatchPending(batch),true);
+  assert.throws(()=>validateRotationBatch({...batch,all_reported:true}));
+  assert.throws(()=>validateRotationBatch({...batch,deletion_authorized:true}));
+  assert.throws(()=>validateRotationBatch({...batch,clients:[batch.clients[0],batch.clients[0]]}));
+  assert.throws(()=>validateRotationBatch(batch,"22222222-2222-4222-8222-222222222222"));
+  assert.throws(()=>validateRotationRegistry({...registry,latest_batch:{...batch,rotation_authorized:true}}));
+  const panel=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRotationInventoryPanel.jsx",import.meta.url),"utf8");
+  assert.doesNotMatch(panel,/setInterval\(|setTimeout\(/);
+  assert.match(panel,/getAuthSessionSignal/);
+  assert.match(panel,/refreshSignal/);
+  assert.match(panel,/Ingen release- eller sletningstilladelse/);
+});

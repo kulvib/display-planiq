@@ -431,6 +431,9 @@ def _reconcile_command_state(
             row.error_message = "Kommandoens udløbstidspunkt er passeret"
             _clear_claim(row)
             session.add(row)
+            if row.command_type == "rotation_inventory":
+                from .realtime_wakeup import queue_release_admin_wakeup
+                queue_release_admin_wakeup(session)
             if domain == "display" and row.command_type in {"detect_resolution", "apply_resolution"}:
                 apply_display_command_failure(
                     session, client_id=client_id, command_id=row.id, error_message=row.error_message
@@ -585,6 +588,22 @@ def claim_shared_command(
         ).first()
         system_reported_boot = str(system_status.boot_id or "") if system_status else None
 
+    # Revalidate capability at delivery, not only when the operator queued it.
+    # No extra read for ordinary System polls or other command types.
+    rollback_channel = False
+    rollback_actions = {"rollback_recovery_prepare", "rollback_recovery_install"}
+    if domain == "system" and any(row.status == "queued" and row.command_type in rollback_actions for row in active_rows):
+        from .clientflow_retention_remote_recovery import _channel
+        rollback_channel = _channel(session, credential.client_id, operation_kind="rollback")
+
+    def survey_matches(candidate: ClientCommand) -> bool:
+        if candidate.command_type != "rotation_inventory":
+            return True
+        if domain != "system":
+            return False
+        from .clientflow_rotation_inventory import claim_allowed
+        return claim_allowed(session, candidate, credential)
+
     def boot_matches_reboot_command(candidate: ClientCommand) -> bool:
         if domain != "system" or candidate.command_type != "reboot":
             return True
@@ -604,6 +623,8 @@ def claim_shared_command(
             and candidate.expires_at > now
             and candidate.attempt_count < candidate.max_attempts
             and boot_matches_reboot_command(candidate)
+            and survey_matches(candidate)
+            and (candidate.command_type not in rollback_actions or (domain == "system" and rollback_channel))
         ),
         None,
     )
@@ -618,6 +639,9 @@ def claim_shared_command(
     row.lease_expires_at = now + timedelta(seconds=lease_seconds)
     row.attempt_count += 1
     session.add(row)
+    if row.command_type == "rotation_inventory":
+        from .realtime_wakeup import queue_release_admin_wakeup
+        queue_release_admin_wakeup(session)
     return {
         "claimed": {
             "command": {
@@ -707,6 +731,12 @@ def complete_shared_command(
         command_id=command_id,
         claim_token=claim_token,
     )
+    if row.command_type == "rotation_inventory":
+        from .clientflow_rotation_inventory import authenticated_completion
+        try:
+            result = authenticated_completion(session, row, credential, result)
+        except (ValueError, RuntimeError, OSError, KeyError, TypeError) as exc:
+            raise HTTPException(status_code=409, detail="Rotation inventory could not be authenticated") from exc
     row.status = "succeeded"
     row.result = result
     row.error_code = None
@@ -746,4 +776,7 @@ def fail_shared_command(
         row.completed_at = now
     _clear_claim(row)
     session.add(row)
+    if row.command_type == "rotation_inventory":
+        from .realtime_wakeup import queue_release_admin_wakeup
+        queue_release_admin_wakeup(session)
     return {"failed": True, "status": row.status}

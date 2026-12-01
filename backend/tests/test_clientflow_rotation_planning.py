@@ -3,7 +3,7 @@ from copy import deepcopy
 import pytest
 
 from service1.clientflow_managed_release_registry import load_registry, RegistryDenied
-from service1.clientflow_rotation_planning import plan_rotation, reconcile_rotation
+from service1.clientflow_rotation_planning import plan_rotation, reconcile_rotation, review_generalized_rotation
 
 
 def fixture():
@@ -97,3 +97,25 @@ def test_crash_reconciliation_never_authorizes_mutation():
     with pytest.raises(RegistryDenied):
         reconcile_rotation(plan, active=after, staged=staged, parked=parked,
                            registry_fingerprint="unknown")
+
+
+
+def test_generalized_rotation_requires_verified_high_water_for_every_client():
+    current,proposed,old,incoming,opts=fixture()
+    stable=opts["stable_release_id"]
+    seq=opts["verified_archive"][stable]["target_release_sequence"]
+    high_water={cid:seq for cid in opts["installed"]}
+    plan=review_generalized_rotation(current,proposed,inventory_complete=True,installed_high_water=high_water,**opts)
+    assert not plan["blockers"] and not plan["rotation_authorized"] and not plan["deletion_authorized"]
+    assert plan["outgoing"]==old and plan["incoming"]==incoming
+    high_water[120]=None
+    blocked=review_generalized_rotation(current,proposed,inventory_complete=True,installed_high_water=high_water,**opts)
+    assert "client_high_water_unverified:120" in blocked["blockers"]
+    assert not blocked["archive_review_only_ids"]
+    high_water[120]=opts["verified_archive"][incoming]["target_release_sequence"]
+    blocked=review_generalized_rotation(current,proposed,inventory_complete=False,installed_high_water=high_water,**opts)
+    assert {"client_without_verified_path:120","client_inventory_incomplete"}<=set(blocked["blockers"])
+    assert not blocked["archive_review_only_ids"]
+    del high_water[120]
+    with pytest.raises(RegistryDenied):
+        review_generalized_rotation(current,proposed,inventory_complete=True,installed_high_water=high_water,**opts)

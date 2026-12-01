@@ -238,6 +238,8 @@ def _complete(domain: str, client_id: int, command_id: str, body: CompleteBody, 
         )
         if domain == "system":
             apply_system_command_completion(session, client_id=client_id, command_id=command_id)
+            from ..clientflow_retention_remote_recovery import wake_after_result
+            wake_after_result(session, client_id=client_id, command_id=command_id)
         elif domain == "display":
             apply_display_command_completion(session, client_id=client_id, command_id=command_id)
         client = session.get(Client, client_id)
@@ -259,6 +261,9 @@ def _fail(domain: str, client_id: int, command_id: str, body: FailBody, authoriz
             error_message=body.error_message,
             retryable=body.retryable,
         )
+        if domain == "system":
+            from ..clientflow_retention_remote_recovery import wake_after_result
+            wake_after_result(session, client_id=client_id, command_id=command_id)
         if domain == "display" and payload.get("status") == "failed":
             apply_display_command_failure(
                 session, client_id=client_id, command_id=command_id, error_message=body.error_message

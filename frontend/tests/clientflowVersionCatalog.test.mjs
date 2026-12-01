@@ -133,3 +133,18 @@ test("managed update presentation never derives a denial from the closed public 
   assert.match(infoSource, /managedPreview\.requires_reboot === true/);
   assert.match(infoSource, /deployment\?\.requires_reboot === true/);
 });
+
+
+test("compact update summaries preserve real guards, unknown counts and explicit refresh", () => {
+  assert.match(infoSource, /target !== "—"/);
+  assert.match(infoSource, /hasTarget && <Box/);
+  assert.match(infoSource, /!disabled \|\| inProgress \|\| starting \|\| polling/);
+  assert.match(infoSource, /isSuperadmin && \(!disabled \|\| inProgress \|\| starting\)/);
+  assert.match(infoSource, /target=\{updateCount === null \? "Ukendt" : updateCount\}/);
+  assert.match(infoSource, /setRefreshRevision\(value => value \+ 1\)/);
+  assert.match(infoSource, /lastRefreshRevision.current !== refreshRevision/);
+  const base = {catalogReady:true, managedEligible:false, isSuperadmin:true, clientOnline:true, installedVersion:"1.4.4", inProgress:false};
+  assert.deepEqual(managedUpdateNotice({...base,previewState:{phase:"denied",code:"policy_closed"}}), {text:"Ingen tilgængelig opdatering",retry:false});
+  assert.deepEqual(managedUpdateNotice({...base,previewState:{phase:"denied",code:"incompatible_source"}}), {text:"Ingen kompatibel opdatering",retry:false});
+  assert.equal(managedUpdateNotice({...base,previewState:{phase:"denied",code:"release_control_unavailable"}}).retry,true);
+});

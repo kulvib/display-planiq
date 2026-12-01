@@ -174,18 +174,20 @@ function UpdateStepTimeline({ steps, currentIndex = -1, terminal = false, error 
 // Shared visual contract for all three update mechanisms. Data, permission
 // and actual command states remain owned by their respective controllers.
 function UpdateSummary({ title, installedLabel, installed, targetLabel, target, status, statusColor, action, helper }) {
+  const hasTarget = target !== null && target !== undefined && target !== "—";
+  const hasInstalled = installed !== null && installed !== undefined;
   return (
     <Stack spacing={1.2}>
       <Typography variant="subtitle2" sx={{ color: TEXT, fontWeight: 950 }}>{title}</Typography>
-      <Box sx={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: 1.25 }}>
-        <Box sx={{ minWidth: 0 }}>
+      <Box sx={{ display: "grid", gridTemplateColumns: hasInstalled && hasTarget ? "minmax(0,1fr) minmax(0,1fr)" : "minmax(0,1fr)", gap: 1 }}>
+        {hasInstalled && <Box sx={{ minWidth: 0 }}>
           <Typography variant="caption" sx={{ color: MUTED }}>{installedLabel}</Typography>
           <Typography variant="h6" component="div" sx={{ fontWeight: 850, color: TEXT, overflowWrap: "anywhere" }}>{installed}</Typography>
-        </Box>
-        <Box sx={{ minWidth: 0 }}>
+        </Box>}
+        {hasTarget && <Box sx={{ minWidth: 0 }}>
           <Typography variant="caption" sx={{ color: MUTED }}>{targetLabel}</Typography>
           <Box sx={{ minWidth: 0, color: statusColor, fontWeight: 850, fontSize: "1.25rem", overflowWrap: "anywhere" }}>{target}</Box>
-        </Box>
+        </Box>}
       </Box>
       <Stack direction="row" alignItems="center" spacing={0.75} role="status">
         <Box aria-hidden="true" sx={{ width: 8, height: 8, flexShrink: 0, borderRadius: "50%", bgcolor: statusColor }} />
@@ -197,7 +199,7 @@ function UpdateSummary({ title, installedLabel, installed, targetLabel, target, 
   );
 }
 
-function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendingOsUpdate, pendingFirmwareUpdate, showSnackbar, onFinished, deployment, onDeploymentChange }) {
+function ClientFlowUpdateControl({ refreshRevision, clientId, clientVersion, clientOnline, pendingOsUpdate, pendingFirmwareUpdate, showSnackbar, onFinished, deployment, onDeploymentChange }) {
   const { user } = useAuth();
   const isSuperadmin = user?.role === "superadmin";
   const [standardIntent, setStandardIntent] = React.useState(null);
@@ -218,6 +220,13 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
   const [catalogLoading, setCatalogLoading] = React.useState(false);
   const [catalogError, setCatalogError] = React.useState("");
   const [catalogRetryKey, setCatalogRetryKey] = React.useState(0);
+  const lastRefreshRevision = React.useRef(refreshRevision);
+  React.useEffect(() => {
+    if (lastRefreshRevision.current !== refreshRevision) {
+      lastRefreshRevision.current = refreshRevision;
+      setCatalogRetryKey(previous => previous + 1);
+    }
+  }, [refreshRevision]);
   const [recoveryGate, setRecoveryGate] = React.useState(null);
   const [recoveryGateLoading, setRecoveryGateLoading] = React.useState(true);
   const [recoveryGateError, setRecoveryGateError] = React.useState("");
@@ -234,7 +243,6 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
   const finished = CLIENTFLOW_DEPLOYMENT_TERMINAL_STATES.has(state);
   const otherUpdateInProgress = !inProgress && (pendingOsUpdate === true || pendingFirmwareUpdate === true);
   const installedVersion = clientVersion;
-  const latestVersion = releaseCatalog?.latest_stable || null;
   const catalogUpdateReleases = React.useMemo(
     () => selectableClientflowUpdateReleases(releaseCatalog),
     [releaseCatalog],
@@ -479,12 +487,11 @@ function ClientFlowUpdateControl({ clientId, clientVersion, clientOnline, pendin
         target={targetVersionLabel || "—"}
         status={statusText}
         statusColor={statusColor}
-        helper={latestVersion ? `Stabil standard: v${String(latestVersion).replace(/^v/i, "")}` : null}
-        action={<>
+        action={(canCancel || !disabled || inProgress || starting) && <>
           {canCancel && <Button fullWidth size="small" variant="outlined" color="warning" disabled={cancelling} onClick={cancelDeployment}>{cancelling ? "Annullerer…" : "Annuller deployment"}</Button>}
-          <Button fullWidth size="medium" variant="contained" color="primary" startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />} disabled={disabled} type="button" onClick={startClientFlowUpdate} sx={{ borderRadius: 2, fontWeight: 850 }}>
+          {(!disabled || inProgress || starting) && <Button fullWidth size="medium" variant="contained" color="primary" startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />} disabled={disabled} type="button" onClick={startClientFlowUpdate} sx={{ borderRadius: 2, fontWeight: 850 }}>
             {starting || inProgress ? "Opdaterer ClientFlow…" : "Opdater ClientFlow"}
-          </Button>
+          </Button>}
         </>}
       />
       {recoveryGateLoading && <Typography variant="caption" sx={{ color: MUTED, mt: 1 }}>Kontrollerer tidligere recovery-fejl…</Typography>}
@@ -1102,9 +1109,9 @@ function UbuntuUpdateControl({ client, clientOnline, showSnackbar, onStarted, cl
         targetLabel="Tilgængelige pakker"
         target={updateCount === null ? "Ukendt" : updateCount}
         status={inProgress || phase === "error" || otherUpdateInProgress ? statusText : inventoryView.label}
-        statusColor={inProgress || phase === "error" || otherUpdateInProgress ? statusColor : inventoryView.level === "ok" || inventoryView.level === "warn" ? "#22c55e" : MUTED}
+        statusColor={inProgress || phase === "error" || otherUpdateInProgress ? statusColor : inventoryView.level === "ok" ? "#22c55e" : inventoryView.level === "warn" ? "#fbbf24" : MUTED}
         helper={client?.ubuntu_update_inventory?.checked_at ? "Kontrolleret: " + formatUpdateDateTime(client.ubuntu_update_inventory.checked_at) : null}
-        action={<Button fullWidth size="medium" variant="contained" color="primary" startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />} disabled={disabled} type="button" onClick={startUbuntuUpdate} sx={{ borderRadius: 2, fontWeight: 850 }}>
+        action={(!disabled || inProgress || starting || polling) && <Button fullWidth size="medium" variant="contained" color="primary" startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />} disabled={disabled} type="button" onClick={startUbuntuUpdate} sx={{ borderRadius: 2, fontWeight: 850 }}>
           {starting || inProgress ? "Opdaterer Ubuntu…" : polling ? "Afventer opdateringsstatus…" : updateCount === 0 ? "Ingen Ubuntu-opdateringer" : "Installer Ubuntu-opdateringer"}
         </Button>}
       />
@@ -1888,17 +1895,18 @@ function FirmwareUpdateControl({ client, clientOnline, showSnackbar, onStarted, 
       <UpdateSummary
         title="Firmware-opdatering"
         installedLabel="Registrerede enheder"
-        installed={firmware?.stale === false && !firmware?.error && Array.isArray(firmware?.devices) ? firmware.devices.length : "Ukendt"}
+        installed={null}
         targetLabel="Tilgængelige opdateringer"
         target={updateCount === null ? "Ukendt" : updateCount}
         status={statusText}
         statusColor={updateAvailable && !disabled ? "#22c55e" : statusColor}
         helper={firmware?.checked_at ? "Kontrolleret: " + formatUpdateDateTime(firmware.checked_at) : null}
-        action={isSuperadmin && <Button fullWidth size="medium" variant="contained" color="primary" startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />} disabled={disabled} type="button" onClick={() => setConfirmation({clientId: client.id, checkedAt: firmware?.checked_at})} sx={{ borderRadius: 2, fontWeight: 850 }}>
+        action={isSuperadmin && (!disabled || inProgress || starting) && <Button fullWidth size="medium" variant="contained" color="primary" startIcon={starting || inProgress ? <CircularProgress size={16} color="inherit" /> : <SystemUpdateAltIcon />} disabled={disabled} type="button" onClick={() => setConfirmation({clientId: client.id, checkedAt: firmware?.checked_at})} sx={{ borderRadius: 2, fontWeight: 850 }}>
           {starting || inProgress ? "Opdaterer firmware…" : "Installer firmwareopdateringer"}
         </Button>}
       />
-      <Typography variant="caption" sx={{ color: MUTED, display: "block", mt: 0.75 }}>{helper}</Typography>
+      {(requiresShutdown || (updateAvailable && (firmware?.requires_reboot || !isSuperadmin))) && <Typography variant="caption" sx={{ color: MUTED, display: "block", mt: 0.75 }}>{helper}</Typography>}
+      {updateAvailable && (otherUpdateInProgress || client?.pending_os_update === true) && <Typography variant="caption" sx={{ color: MUTED, display: "block", mt: 0.75 }}>Afventer anden opdatering</Typography>}
       {firmware?.stale === false && !firmware?.error && Array.isArray(firmware?.devices) && firmware.devices.length > 0 && (
         <Box component="details" sx={{ mt: 0.75 }}>
           <Box component="summary" sx={{ cursor: "pointer", color: MUTED, fontSize: "0.8rem" }}>Enheder og firmwareversioner</Box>
@@ -1918,6 +1926,7 @@ function FirmwareUpdateControl({ client, clientOnline, showSnackbar, onStarted, 
 }
 
 function SystemPanel({ client, uptime, lastSeen, clientOnline, showSnackbar, onUbuntuUpdateStarted, onDiagnosticsRefresh, clientflowDeployment, onClientflowDeploymentChange }) {
+  const [refreshRevision, setRefreshRevision] = React.useState(0);
   return (
     <Grid container spacing={2}>
       <Grid
@@ -1946,7 +1955,7 @@ function SystemPanel({ client, uptime, lastSeen, clientOnline, showSnackbar, onU
           action={
             onDiagnosticsRefresh ? (
               <Tooltip title="Opdater data">
-                <IconButton size="small" aria-label="Opdater diagnostik" onClick={onDiagnosticsRefresh} sx={{ color: MUTED }}>
+                <IconButton size="small" aria-label="Opdater diagnostik" onClick={() => {setRefreshRevision(value => value + 1); onDiagnosticsRefresh();}} sx={{ color: MUTED }}>
                   <RefreshIcon sx={{ fontSize: 18 }} />
                 </IconButton>
               </Tooltip>
@@ -1979,6 +1988,7 @@ function SystemPanel({ client, uptime, lastSeen, clientOnline, showSnackbar, onU
               )}
             <ClientFlowUpdateControl
               key={client?.id}
+              refreshRevision={refreshRevision}
               clientId={client?.id}
               clientOnline={clientOnline}
               clientVersion={client?.client_version}

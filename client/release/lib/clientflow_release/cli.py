@@ -1363,7 +1363,28 @@ def transaction_main(argv: list[str] | None = None) -> int:
     recover.add_argument("--expected-previous-release-id", required=True)
     recover.add_argument("--expected-release-approval-reference", required=True)
     sub.add_parser("promote-rollback-host")
+    sub.add_parser("prepare-stable-system-runtime")
+    stable_wire = sub.add_parser("configure-stable-system-runtime")
+    stable_wire.add_argument("--release-id", required=True)
+    stable_wire.add_argument("--expected-bundle-sha256", required=True)
+    stable_wire.add_argument("--expected-previous", required=True)
+    stable_wire.add_argument("--restore-legacy", action="store_true")
+    stable_retire = sub.add_parser("retire-redundant-stable-system-runtime")
+    stable_retire.add_argument("--release-id", required=True)
+    stable_retire.add_argument("--selected-release-id", required=True)
+    stable_retire.add_argument("--expected-bundle-sha256", required=True)
+    stable_retire.add_argument("--selected-bundle-sha256", required=True)
+    stable_retire.add_argument("--acceptance-reference", required=True)
     sub.add_parser("release-inventory")
+    sub.add_parser("rotation-inventory")
+    sub.add_parser("retention-run")
+    sub.add_parser("retention-credential-prepare")
+    sub.add_parser("retention-credential-install")
+    sub.add_parser("retention-credential-remote")
+    sub.add_parser("rollback-credential-remote")
+    retention_preflight = sub.add_parser("retention-preflight")
+    retention_preflight.add_argument("--legacy-bundle", action="append", default=[],
+                                     metavar="RELEASE_ID=PATH")
     boot = sub.add_parser("baseline-boot-evidence")
     boot.add_argument("--expected-release-id", required=True)
     boot.add_argument("--expected-bundle-sha256", required=True)
@@ -1397,9 +1418,72 @@ def transaction_main(argv: list[str] | None = None) -> int:
         result = baseline_boot_evidence(expected_release_id=args.expected_release_id,
                                         expected_bundle_sha256=args.expected_bundle_sha256,
                                         previous_boot_id=args.previous_boot_id)
+    elif args.operation == "rotation-inventory":
+        _require_root(Layout())
+        from .local_retention import rotation_inventory
+        result = rotation_inventory()
     elif args.operation == "release-inventory":
         _require_root(Layout())
         result = release_inventory()
+    elif args.operation == "retention-run":
+        layout = Layout()
+        _require_root(layout)
+        from .retention_controller import run_once
+        from .update_controller import ControllerLock
+        from .updater_transport import UpdaterTransport
+        config = UpdaterConfig.from_environment()
+        with ControllerLock(layout.path("/var/lib/clientflow/update-controller")):
+            result = run_once(UpdaterTransport(config), config, layout=layout, start=True)
+    elif args.operation in {"retention-credential-remote", "rollback-credential-remote"}:
+        layout = Layout()
+        _require_root(layout)
+        from . import retention_credential_recovery
+        from .update_controller import ControllerLock
+        raw = sys.stdin.buffer.read(8193)
+        if len(raw) > 8192:
+            raise RuntimeError("Remote retention recovery request too large")
+        with ControllerLock(layout.path("/var/lib/clientflow/update-controller")):
+            operation_kind = "rollback" if args.operation == "rollback-credential-remote" else "retention"
+            result = retention_credential_recovery.remote(json.loads(raw), layout=layout, operation_kind=operation_kind)
+    elif args.operation in {"retention-credential-prepare", "retention-credential-install"}:
+        layout = Layout()
+        _require_root(layout)
+        from . import retention_credential_recovery
+        from .update_controller import ControllerLock
+        with ControllerLock(layout.path("/var/lib/clientflow/update-controller")):
+            result = (retention_credential_recovery.prepare(layout=layout)
+                      if args.operation == "retention-credential-prepare"
+                      else retention_credential_recovery.install(layout=layout))
+    elif args.operation == "retention-preflight":
+        _require_root(Layout())
+        from .local_retention import run_retention_preflight
+        from .updater_config import UpdaterConfig
+        from .updater_transport import UpdaterTransport
+        config = UpdaterConfig.from_environment()
+        legacy_bundles = {}
+        for entry in args.legacy_bundle:
+            release_id, separator, path = entry.partition("=")
+            if not separator or not release_id or not path or release_id in legacy_bundles:
+                parser.error("--legacy-bundle requires unique RELEASE_ID=PATH")
+            legacy_bundles[release_id] = Path(path)
+        result = run_retention_preflight(UpdaterTransport(config), client_id=config.client_id,
+                                         credential_id=config.credential_id, legacy_bundles=legacy_bundles)
+    elif args.operation == "retire-redundant-stable-system-runtime":
+        _require_root(Layout())
+        from .transaction import retire_redundant_stable_system_runtime
+        result = retire_redundant_stable_system_runtime(release_id=args.release_id,
+            selected_release_id=args.selected_release_id, expected_bundle_sha256=args.expected_bundle_sha256,
+            selected_bundle_sha256=args.selected_bundle_sha256, acceptance_reference=args.acceptance_reference)
+    elif args.operation == "configure-stable-system-runtime":
+        _require_root(Layout())
+        from .transaction import configure_stable_system_runtime
+        result = configure_stable_system_runtime(release_id=args.release_id,
+            expected_bundle_sha256=args.expected_bundle_sha256, expected_previous=args.expected_previous,
+            restore_legacy=args.restore_legacy)
+    elif args.operation == "prepare-stable-system-runtime":
+        _require_root(Layout())
+        from .transaction import prepare_stable_system_runtime
+        result = prepare_stable_system_runtime()
     elif args.operation == "promote-rollback-host":
         _require_root(Layout())
         from .transaction import promote_durable_rollback_host

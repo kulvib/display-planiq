@@ -1407,6 +1407,11 @@ class UpdateController:
         _require_root(self.layout)
         with ControllerLock(self.controller_state_root):
             self.controller_state.reload()
+            from . import retention_controller, managed_rollback_preparation
+            if managed_rollback_preparation.has_pending(self.layout):
+                return managed_rollback_preparation.run_once(self.transport, self.config, layout=self.layout)
+            if retention_controller.has_pending(self.layout):
+                return retention_controller.run_once(self.transport, self.config, layout=self.layout)
             previous_phase = self.controller_state.phase
             previous_state = dict(getattr(self.controller_state, "_state", {}))
             result = self._run_locked()
@@ -1445,6 +1450,23 @@ class UpdateController:
                     self._complete_advisory_release_status(result)
             except Exception as exc:  # never turn a green controller into a failure
                 print(f"clientflow-update-controller: advisory status check unavailable ({type(exc).__name__})", file=sys.stderr)
+            if result.get("status") == "idle":
+                rollback_preparation = managed_rollback_preparation.maybe_start(self.transport, self.config, layout=self.layout)
+                if rollback_preparation is not None:
+                    return rollback_preparation
+                # Prepare only: never stop System services or grant recovery.
+                # This shares the existing controller tick and transaction locks.
+                from .transaction import maybe_prepare_stable_system_runtime
+                try:
+                    runtime = maybe_prepare_stable_system_runtime(layout=self.layout)
+                except (TransactionError, OSError, install_coordinator.InstallCoordinationError) as exc:
+                    print(f"clientflow-update-controller: stable System preparation blocked ({type(exc).__name__})", file=sys.stderr)
+                else:
+                    if runtime is not None:
+                        return runtime
+                retention = retention_controller.maybe_start(self.transport, self.config, layout=self.layout)
+                if retention is not None:
+                    return retention
             return result
 
     def _access_token_and_active_deployment(self) -> tuple[str, dict[str, Any] | None]:

@@ -92,7 +92,7 @@ def test_binding_is_canonical_and_cannot_be_stolen(tmp_path):
 
 def test_release_controller_claim_precedes_transaction_and_terminal_proof_controls_release(monkeypatch, tmp_path):
     controller = update_controller.UpdateController.__new__(update_controller.UpdateController)
-    controller.layout = SimpleNamespace(root=tmp_path)
+    controller.layout = SimpleNamespace(root=tmp_path, state_root=tmp_path / 'release-state')
     controller.controller_state_root = tmp_path / 'controller'
     class State:
         phase = 'activation_succeeded'

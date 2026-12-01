@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any, Optional
 import uuid
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field as PydanticField
 from sqlmodel import Session
@@ -42,6 +42,7 @@ from ..clientflow_update_auth import (
     create_provisioning_token,
     http_auth_error,
     issue_update_access_token,
+    lock_update_identity_client,
     normalize_scopes,
     rotate_update_credential,
     utcnow,
@@ -50,6 +51,10 @@ from ..clientflow_update_auth import (
     verify_new_key_proof,
 )
 from ..clientflow_update_models import ClientFlowDeployment, ClientFlowUpdateCredential
+from ..clientflow_local_retention_review import LocalRetentionReviewRequest
+from .. import clientflow_retention_protocol as retention_protocol
+from ..clientflow_managed_rollback_preparation import LocalPreparation
+from ..clientflow_managed_rollback_delivery import GrantRequest as ManagedRollbackGrant, ResultRequest as ManagedRollbackResult
 from ..db import get_session
 from ..models import Client
 from ..rate_limit import enforce_request_rate_limit
@@ -84,6 +89,7 @@ class UpdateProvisioningTokenRead(BaseModel):
 class UpdateProvisionRequest(BaseModel):
     code: str = PydanticField(min_length=24, max_length=200)
     public_key_pem: str = PydanticField(min_length=80, max_length=4096)
+    recovery_proof: str | None = PydanticField(default=None, min_length=40, max_length=16384)
 
 
 class UpdateCredentialRead(BaseModel):
@@ -314,7 +320,14 @@ def revoke_clientflow_update_credential(
     session: Session = Depends(get_session),
     user=Depends(get_current_superadmin_user),
 ):
-    client = _client_or_404(session, client_id)
+    _client_or_404(session, client_id)
+    # Emergency revocation remains available during retention. Serialize it
+    # against reservation creation, but do NOT close the outstanding ledger.
+    try:
+        client = lock_update_identity_client(session, client_id)
+    except ClientFlowUpdateAuthError as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     credential = active_update_credential(session, client_id=client_id, for_update=True)
     if credential is None:
         raise HTTPException(status_code=404, detail="Aktiv ClientFlow update credential blev ikke fundet")
@@ -355,12 +368,27 @@ def provision_clientflow_update_credential(
         window_seconds=60,
         detail="For mange ClientFlow update-provisioning forsøg",
     )
+    from ..clientflow_update_auth import retention_provisioning_receipt
+    from ..clientflow_retention_reservation import recovery_token_marker, RetentionReservationDenied
     try:
-        credential, token, client = consume_provisioning_token(
-            session,
-            code=body.code,
-            public_key_pem=body.public_key_pem,
-        )
+        receipt = retention_provisioning_receipt(session, code=body.code, public_key_pem=body.public_key_pem) if body.recovery_proof else None
+        if receipt is not None:
+            credential, token, client = receipt
+        else:
+            credential, token, client = consume_provisioning_token(
+                session, code=body.code, public_key_pem=body.public_key_pem)
+        recovery = recovery_token_marker(session, token) is not None
+        if recovery:
+            if not body.recovery_proof:
+                raise ClientFlowUpdateAuthError("Retention recovery requires new-key proof")
+            verify_dpop_proof(session, request=request, proof=body.recovery_proof, credential=credential,
+                              access_token=None)
+        elif body.recovery_proof:
+            raise ClientFlowUpdateAuthError("Recovery proof requires retention-bound code")
+        if receipt is not None:
+            session.commit()
+            session.refresh(credential)
+            return _credential_read(credential)
         add_audit_log(
             session,
             action="clientflow_update_credential_provisioned",
@@ -381,7 +409,7 @@ def provision_clientflow_update_credential(
         session.commit()
         session.refresh(credential)
         return _credential_read(credential)
-    except ClientFlowUpdateAuthError as exc:
+    except (ClientFlowUpdateAuthError, RetentionReservationDenied) as exc:
         session.rollback()
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
 
@@ -854,3 +882,310 @@ def read_qualification_staging_close(deployment_id: str, request: Request,
     except (ValueError, RuntimeError, OSError) as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail="Qualification staging closure proof denied") from exc
+
+
+
+@router.post("/clientflow-update/local-retention/review")
+def review_clientflow_local_retention(body: LocalRetentionReviewRequest, request: Request,
+                                      response: Response, session: Session = Depends(get_session)):
+    """Authenticated observation review, explicitly not a deletion permit."""
+    from ..clientflow_local_retention_review import review_local_retention
+    principal = _principal(session, request, scope="deployment:read")
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        result = review_local_retention(session, client_id=int(principal.client.id),
+            credential_id=principal.credential.id, inventory=body)
+        session.rollback()  # release review locks, never authorize mutation
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Local retention review denied",
+                            headers={"Cache-Control": "no-store"}) from exc
+
+@router.post("/clientflow-update/local-retention/preflight")
+def preflight_clientflow_local_retention(body: LocalRetentionReviewRequest, request: Request,
+                                         response: Response, session: Session = Depends(get_session)):
+    """Read-only authenticated reference delivery; never create a reservation."""
+    from .. import clientflow_managed_rollout as managed
+    from ..clientflow_local_retention_review import review_local_retention
+    from ..clientflow_retention_archive_reference import preflight_reference
+    from ..clientflow_retention_reservation import select_retirement_candidate
+    principal = _principal(session, request, scope="deployment:read")
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        review = review_local_retention(session, client_id=int(principal.client.id),
+            credential_id=principal.credential.id, inventory=body)
+        candidate = select_retirement_candidate(review)
+        reference = preflight_reference(managed.load_registry(), body,
+            [body.active_release_id, body.previous_release_id, candidate])
+        if reference["registry_sha256"] != review["registry_sha256"]:
+            raise ValueError("Archive reference review changed")
+        session.rollback()
+        return {"mode": "read_only_local_retention_preflight", "review": review,
+                "retire_release_id": candidate, "archive_reference": reference,
+                "execution_enabled": retention_protocol.enabled(),
+                "reservation_created": False, "deletion_authorized": False}
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Local retention preflight denied",
+                            headers={"Cache-Control": "no-store"}) from exc
+
+def _retention_identity(session, request, response, *, scope):
+    principal = _principal(session, request, scope=scope)
+    response.headers["Cache-Control"] = "no-store"
+    identity = {"client_id": int(principal.client.id), "credential_id": principal.credential.id}
+    # Principal attributes may have refreshed expired ORM objects after auth.
+    # No read transaction should survive external network I/O.
+    session.rollback()
+    return identity
+
+
+def _retention_denied(session, detail, exc=None):
+    session.rollback()
+    error = HTTPException(status_code=409, detail=detail, headers={"Cache-Control": "no-store"})
+    raise error from exc
+
+
+@router.post("/clientflow-update/local-retention/reservations")
+def reserve_clientflow_local_retention(body: retention_protocol.ReservationRequest, request: Request,
+                                       response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_retention_reservation import reserve
+    identity = _retention_identity(session, request, response, scope="deployment:report")
+    try:
+        result = reserve(session, **identity, operation_id=body.operation_id, inventory=body.inventory,
+                         expected_inventory_sha256=body.expected_inventory_sha256,
+                         allow_new=retention_protocol.enabled() and not body.recover_only)
+        session.commit()
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        _retention_denied(session, "Local retention reservation denied", exc)
+
+
+@router.post("/clientflow-update/local-retention/reservations/{operation_id}/status")
+def status_clientflow_local_retention(operation_id: str, body: retention_protocol.StatusRequest,
+                                      request: Request, response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_retention_reservation import operation_status
+    identity = _retention_identity(session, request, response, scope="deployment:read")
+    try:
+        result = operation_status(session, **identity, operation_id=operation_id,
+                                  reservation_sha256=body.reservation_sha256)
+        session.rollback()
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        _retention_denied(session, "Local retention status denied", exc)
+
+
+@router.post("/clientflow-update/local-retention/reservations/{operation_id}/execute")
+def execute_clientflow_local_retention(operation_id: str, body: retention_protocol.ExecutionRequest,
+                                       request: Request, response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_retention_reservation import execution_context, fence_execution
+    from ..clientflow_retention_live_archive import verify_live_archive
+    from ..rate_limit import enforce_key_rate_limit
+    identity = _retention_identity(session, request, response, scope="deployment:report")
+    if not retention_protocol.enabled():
+        _retention_denied(session, "Local retention execution disabled")
+    args = {**identity, "operation_id": operation_id, "reservation_sha256": body.reservation_sha256,
+            "local_report": body.local_report.model_dump()}
+    try:
+        context = execution_context(session, **args)
+        session.rollback()
+        enforce_key_rate_limit(bucket="clientflow-retention-execution", key=str(identity["client_id"]),
+                               max_attempts=6, window_seconds=300)
+        # No DB transaction/locks held during the bounded server-only read.
+        observation = verify_live_archive(context["registry"], context["required_ids"])
+        if not retention_protocol.enabled():
+            _retention_denied(session, "Local retention execution disabled")
+        fence = fence_execution(session, **args, archive_observation=observation)
+        session.commit()  # Never return a grant before the durable fence.
+        return {"mode": "local_retention_execution_grant", "client_id": identity["client_id"],
+                "credential_id": context["reservation_credential_id"], "operation_id": operation_id,
+                "reservation_sha256": body.reservation_sha256, "fence": fence,
+                "live_archive_availability_verified": True, "deletion_authorized": True}
+    except (ValueError, RuntimeError, OSError) as exc:
+        _retention_denied(session, "Local retention execution denied", exc)
+
+
+@router.post("/clientflow-update/local-retention/reservations/{operation_id}/reconcile")
+def reconcile_clientflow_local_retention(operation_id: str, body: retention_protocol.ReconcileRequest,
+                                         request: Request, response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_retention_reservation import reconcile
+    identity = _retention_identity(session, request, response, scope="deployment:report")
+    # Disabling new handoffs must not prevent an already fenced operation
+    # from reporting its exact terminal receipt.
+    try:
+        result = reconcile(session, **identity, operation_id=operation_id,
+                           reservation_sha256=body.reservation_sha256,
+                           inventory=body.inventory, local_receipt=body.local_receipt)
+        session.commit()
+        return {"state": "reconciled", "closure": result, "deletion_authorized": False}
+    except (ValueError, RuntimeError, OSError) as exc:
+        _retention_denied(session, "Local retention reconciliation denied", exc)
+
+
+
+class RetentionCredentialReceiptRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    operation_id: retention_protocol.OperationID
+    public_key_pem: str = PydanticField(min_length=80, max_length=4096)
+
+
+@router.post("/clientflow-update/local-retention/recovery-credential-receipt", response_model=UpdateCredentialRead)
+def read_retention_recovery_credential_receipt(body: RetentionCredentialReceiptRequest, request: Request,
+                                               response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_retention_reservation import recovery_key_receipt, RetentionReservationDenied
+    response.headers["Cache-Control"] = "no-store"
+    enforce_request_rate_limit(request, bucket="clientflow-retention-key-receipt", max_attempts=20, window_seconds=60,
+                               detail="For mange recoveryforsøg")
+    try:
+        credential = recovery_key_receipt(session, operation_id=body.operation_id, public_key_pem=body.public_key_pem)
+        verify_dpop_proof(session, request=request, proof=request.headers.get("DPoP", ""),
+                          credential=credential, access_token=None)
+        session.commit()
+        session.refresh(credential)
+        return _credential_read(credential)
+    except (ClientFlowUpdateAuthError, RetentionReservationDenied) as exc:
+        session.rollback()
+        raise HTTPException(status_code=401, detail="Recoverykvittering ikke verificeret") from exc
+
+
+
+class RollbackPreparationStatusRequest(retention_protocol.Strict):
+    operation_id: retention_protocol.OperationID | None = None
+
+
+@router.post("/clientflow-update/managed-rollback/preparation/status")
+def client_rollback_preparation_status(body: RollbackPreparationStatusRequest, request: Request,
+                                        response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_managed_rollback_preparation import client_status
+    identity = _retention_identity(session,request,response,scope="deployment:read")
+    try:
+        result=client_status(session,**identity,operation_id=body.operation_id)
+        session.rollback()
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        _retention_denied(session,"Rollback preparation status denied",exc)
+
+
+@router.post("/clientflow-update/managed-rollback/preparation/observe")
+def client_rollback_preparation_observe(body: LocalPreparation, request: Request,response: Response,
+                                         session: Session = Depends(get_session)):
+    from ..clientflow_managed_rollback_preparation import observe
+    identity = _retention_identity(session,request,response,scope="deployment:report")
+    try:
+        result=observe(session,**identity,report=body)
+        session.commit()
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        _retention_denied(session,"Rollback preparation observation denied",exc)
+
+
+
+@router.post("/clientflow-update/managed-rollback/execution/grant")
+def client_managed_rollback_grant(body: ManagedRollbackGrant, request: Request,
+                                  response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_managed_rollback_delivery import grant
+    identity = _retention_identity(session,request,response,scope="deployment:report")
+    try:
+        result=grant(session,**identity,report=body)
+        session.commit()  # No envelope before durable fence and evidence.
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        _retention_denied(session,"Managed rollback grant denied",exc)
+
+
+@router.post("/clientflow-update/managed-rollback/execution/reconcile")
+def client_managed_rollback_reconcile(body: ManagedRollbackResult, request: Request,
+                                      response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_managed_rollback_delivery import reconcile
+    identity = _retention_identity(session,request,response,scope="deployment:report")
+    try:
+        result=reconcile(session,**identity,report=body)
+        session.commit()
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        _retention_denied(session,"Managed rollback result denied",exc)
+
+
+
+from ..clientflow_managed_rollback_closure import ClosureRequest as ManagedRollbackCleanup, ClosureReceipt as ManagedRollbackClosure
+
+
+@router.post("/clientflow-update/managed-rollback/execution/cleanup")
+def client_managed_rollback_cleanup(body: ManagedRollbackCleanup, request: Request,
+                                    response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_managed_rollback_closure import authorize_cleanup
+    identity = _retention_identity(session,request,response,scope="deployment:report")
+    try:
+        result=authorize_cleanup(session,**identity,report=body)
+        session.commit()
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        _retention_denied(session,"Managed rollback cleanup denied",exc)
+
+
+@router.post("/clientflow-update/managed-rollback/execution/close")
+def client_managed_rollback_close(body: ManagedRollbackClosure, request: Request,
+                                  response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_managed_rollback_closure import finish
+    identity = _retention_identity(session,request,response,scope="deployment:report")
+    try:
+        result=finish(session,**identity,report=body)
+        session.commit()
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        _retention_denied(session,"Managed rollback closure denied",exc)
+
+
+
+from ..clientflow_managed_rollback_expiry import ExpiryRequest as ManagedRollbackExpiry
+
+
+@router.post("/clientflow-update/managed-rollback/execution/expire")
+def client_managed_rollback_expiry(body: ManagedRollbackExpiry,request: Request,
+                                  response: Response,session: Session=Depends(get_session)):
+    from ..clientflow_managed_rollback_expiry import reconcile_expired
+    identity=_retention_identity(session,request,response,scope="deployment:report")
+    try:
+        result=reconcile_expired(session,**identity,report=body)
+        session.commit()
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        _retention_denied(session,"Managed rollback expiry denied",exc)
+
+
+
+from ..clientflow_managed_rollback_preparation import CancellationReceipt as ManagedRollbackCancellationReceipt
+
+
+@router.post("/clientflow-update/managed-rollback/preparation/cancellation-receipt")
+def client_managed_rollback_cancellation_receipt(body: ManagedRollbackCancellationReceipt,request: Request,
+                                                response: Response,session: Session=Depends(get_session)):
+    from ..clientflow_managed_rollback_preparation import acknowledge_cancellation
+    identity=_retention_identity(session,request,response,scope="deployment:report")
+    try:
+        result=acknowledge_cancellation(session,**identity,report=body)
+        session.commit()
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        _retention_denied(session,"Managed rollback cancellation receipt denied",exc)
+
+
+
+@router.post("/clientflow-update/managed-rollback/recovery-credential-receipt",response_model=UpdateCredentialRead)
+def read_rollback_recovery_credential_receipt(body: RetentionCredentialReceiptRequest,request: Request,
+                                              response: Response,session: Session=Depends(get_session)):
+    from ..clientflow_retention_reservation import recovery_key_receipt,RetentionReservationDenied
+    response.headers["Cache-Control"]="no-store"
+    enforce_request_rate_limit(request,bucket="clientflow-rollback-key-receipt",max_attempts=20,window_seconds=60,
+                               detail="For mange recoveryforsøg")
+    try:
+        credential=recovery_key_receipt(session,operation_id=body.operation_id,public_key_pem=body.public_key_pem,
+                                        operation_kind="rollback")
+        verify_dpop_proof(session,request=request,proof=request.headers.get("DPoP",""),
+                          credential=credential,access_token=None)
+        session.commit()
+        session.refresh(credential)
+        return _credential_read(credential)
+    except (ClientFlowUpdateAuthError,RetentionReservationDenied) as exc:
+        session.rollback()
+        raise HTTPException(status_code=401,detail="Rollback recoverykvittering ikke verificeret") from exc

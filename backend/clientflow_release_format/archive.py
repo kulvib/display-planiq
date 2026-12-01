@@ -253,6 +253,75 @@ def inspect_payload_region(
     return members
 
 
+def payload_source_tree_sha256(region: FileRegion, *, expected_root: str) -> str:
+    """Hash verified payload paths, executable bits and bytes without extraction.
+
+    Match the installed transaction source-tree format: explicit or implicit
+    directories, sorted relative names, no archive root. Generated runtime
+    paths must not occur in the immutable source archive. This is not a hash
+    of the prepared runtime or of the enclosing bundle.
+    """
+    entries = {}
+    seen = set()
+    with region.open() as source:
+        with tarfile.open(fileobj=source, mode="r:") as archive:
+            members = _inspect_payload_archive(archive, expected_root=expected_root)
+            for member in members:
+                path = validate_member_name(member.name, expected_root=expected_root)
+                if path in seen:
+                    raise ArchiveError("Ambiguous normalized payload path")
+                seen.add(path)
+                relative = path.relative_to(expected_root)
+                if relative == PurePosixPath("."):
+                    if not member.isdir():
+                        raise ArchiveError("Invalid payload root")
+                    continue
+                if relative.parts[0] in {"runtime", "runtime-python", ".python-extract",
+                                          "release-manifest.json", "release-ready.json"}:
+                    raise ArchiveError("Generated path in source payload")
+                name = relative.as_posix()
+                for parent in relative.parents:
+                    if parent == PurePosixPath("."):
+                        continue
+                    key = parent.as_posix()
+                    if entries.setdefault(key, b"D") != b"D":
+                        raise ArchiveError("Payload parent is not a directory")
+                    if len(entries) > MAX_PAYLOAD_FILES:
+                        raise ArchiveError("Payload tree exceeds entry limit")
+                if member.isdir():
+                    if entries.setdefault(name, b"D") != b"D":
+                        raise ArchiveError("Payload directory collides with file")
+                else:
+                    if name in entries:
+                        raise ArchiveError("Payload file collides with directory")
+                    handle = archive.extractfile(member)
+                    if handle is None:
+                        raise ArchiveError("Missing payload member bytes")
+                    digest = hashlib.sha256()
+                    size = 0
+                    with handle:
+                        while chunk := handle.read(1024 * 1024):
+                            size += len(chunk)
+                            if size > member.size:
+                                raise ArchiveError("Payload member exceeds declared size")
+                            digest.update(chunk)
+                    if size != member.size:
+                        raise ArchiveError("Truncated payload member")
+                    executable = b"1" if member.mode & stat.S_IXUSR else b"0"
+                    entries[name] = b"F\0" + executable + b"\0" + str(size).encode("ascii") + b"\0" + digest.digest()
+                if len(entries) > MAX_PAYLOAD_FILES:
+                    raise ArchiveError("Payload tree exceeds entry limit")
+    region.assert_unchanged()
+    tree = hashlib.sha256()
+    for name, value in sorted(entries.items()):
+        encoded = name.encode("utf-8")
+        if value == b"D":
+            tree.update(b"D\0" + encoded + b"\0")
+        else:
+            tree.update(b"F\0" + encoded + b"\0" + value[2:])
+    return tree.hexdigest()
+
+
 def _stat_signature(metadata: os.stat_result) -> tuple[int, int, int, int, int]:
     return (
         metadata.st_dev,

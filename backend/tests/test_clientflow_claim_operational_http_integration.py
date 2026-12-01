@@ -38,6 +38,7 @@ from service1.client_domain_models import (
 )
 from service1.clientflow_update_models import (
     ClientFlowDeployment,
+    ClientFlowDeploymentEvent,
     ClientFlowUpdateCredential,
     ClientFlowUpdateReplay,
 )
@@ -304,6 +305,7 @@ def claimed_operational_http(monkeypatch, tmp_path):
             ClientFlowUpdateCredential.__table__,
             ClientFlowUpdateReplay.__table__,
             ClientFlowDeployment.__table__,
+            ClientFlowDeploymentEvent.__table__,
             ClientDomainCredential.__table__,
             LivestreamV2Credential.__table__,
             TerminalClient.__table__,

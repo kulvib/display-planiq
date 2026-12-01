@@ -1,0 +1,206 @@
+import * as React from "react";
+import {Accordion,AccordionSummary,AccordionDetails,Alert,Button,Checkbox,FormControlLabel,MenuItem,Stack,TextField,Typography} from "@mui/material";
+import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+import client from "../../api/client";
+import {getAuthSessionSignal,assertActiveAuthSession} from "../../api";
+import {CHECK_LABELS,validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,
+  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackHistory,validateRollbackRecovery,validateRollbackRemoteRecovery,verifyRollbackRemoteCommand} from "./clientflowRollbackPreview.mjs";
+const PATH="/api/clientflow/release-administration/rollback/clients/";
+
+export default function ClientFlowRollbackPanel({clients}) {
+  const [id,setId]=React.useState("");
+  const [review,setReview]=React.useState(null);
+  const [preparation,setPreparation]=React.useState(null);
+  const [password,setPassword]=React.useState("");
+  const [reason,setReason]=React.useState("");
+  const [confirmed,setConfirmed]=React.useState(false);
+  const [busy,setBusy]=React.useState(false);
+  const [error,setError]=React.useState("");
+  const pending=React.useRef(null);
+  React.useEffect(()=>{
+    const auth=getAuthSessionSignal();
+    const stop=()=>{pending.current?.abort();setPassword("");};
+    auth?.addEventListener("abort",stop,{once:true});
+    return ()=>{auth?.removeEventListener("abort",stop);pending.current?.abort();};
+  },[]);
+  const selected=clients.find(row=>String(row.id)===id);
+  const run=async fn=>{
+    if(!selected||pending.current)return;
+    const controller=new AbortController();
+    const auth=getAuthSessionSignal();
+    if(auth?.aborted)return;
+    const stop=()=>controller.abort();
+    auth?.addEventListener("abort",stop,{once:true});
+    pending.current=controller;setBusy(true);setError("");
+    try {
+      assertActiveAuthSession(auth);
+      await fn(controller.signal);
+    } catch {
+      if(!controller.signal.aborted){setReview(null);setPreparation(null);setError("Rollbackstatus kunne ikke verificeres. Hent status igen.");}
+    } finally {
+      auth?.removeEventListener("abort",stop);
+      if(pending.current===controller)pending.current=null;
+      if(!controller.signal.aborted)setBusy(false);
+    }
+  };
+  const lookup=()=>void run(async signal=>{
+    setReview(null);setPreparation(null);setPassword("");setReason("");setConfirmed(false);
+    const base=PATH+selected.id;
+    const {data}=await client.get(base+"/preparations",{signal});
+    if(data?.rollback_authorized!==false||typeof data.preparation_enabled!=="boolean"||
+        typeof data.execution_enabled!=="boolean")throw new Error("Invalid preparation status");
+    const operation=data.operation===null?null:validateRollbackPreparation(data.operation,selected.id);
+    const result=await client.get(base+"/preview",{signal});
+    const last_completed=validateRollbackHistory(data.last_completed);
+    const recovery=validateRollbackRecovery(data.recovery,operation);
+    const remote_recovery=validateRollbackRemoteRecovery(data.remote_recovery,operation);
+    if(!signal.aborted){setPreparation({...data,operation,last_completed,recovery,remote_recovery});setReview(validateRollbackPreview(result.data,selected.id));}
+  });
+  const action=(event,kind)=>{
+    event.preventDefault();
+    if(!selected||busy||!confirmed||!password)return;
+    const operation=preparation?.operation;
+    if(kind==="approve"?(!canApproveRollback(preparation)||reason.trim().length<3):
+       kind==="cancel"?(!canCancelRollback(preparation)||operation.request.client_id!==selected.id):
+       (!review||review.client_id!==selected.id||!canPrepareRollback(review,preparation)))return;
+    const body=kind==="approve"?{request_sha256:operation.request_sha256,proof_sha256:operation.proof_sha256,
+      reason:reason.trim(),confirmed:true,password}:kind==="cancel"?{request_sha256:operation.request_sha256,confirmed:true,password}:
+      {source_id:review.source.target_release_id,target_id:review.target.target_release_id,confirmed:true,password};
+    setPassword("");setReason("");setConfirmed(false);
+    void run(async signal=>{
+      try {
+        const base=PATH+selected.id+"/preparations";
+        const path=base+(kind==="prepare"?"":"/"+operation.request.operation_id+"/"+kind);
+        const {data}=await client.post(path,body,{signal});
+        if(kind==="approve"){
+          validateRollbackApproval(data,operation);
+          const fresh=await client.get(base,{signal});
+          const verified=validateRollbackPreparation(fresh.data.operation,selected.id);
+          if(verified.request.operation_id!==operation.request.operation_id||
+            verified.request_sha256!==operation.request_sha256||
+            (verified.execution?.state!=="result_recorded"&&verified.execution?.approval_sha256!==data.approval_sha256))
+            throw new Error("Approval status differs");
+          if(!signal.aborted)setPreparation({...fresh.data,operation:verified});
+          return;
+        }
+        const verified=validateRollbackPreparation(data,selected.id);
+        if(kind==="cancel"&&(verified.state!=="cancelled"||verified.request.operation_id!==operation.request.operation_id||
+            verified.request_sha256!==operation.request_sha256))throw new Error("Cancellation differs");
+        if(kind==="prepare"&&(verified.request.source.target_release_id!==body.source_id||
+            verified.request.target.target_release_id!==body.target_id))throw new Error("Preparation differs");
+        if(!signal.aborted)setPreparation(previous=>({...previous,operation:verified}));
+      } finally {body.password="";}
+    });
+  };
+  const remoteAction=(event,kind)=>{
+    event.preventDefault();
+    const operation=preparation?.operation;
+    const remote=preparation?.remote_recovery;
+    if(!selected||busy||!operation||operation.request.client_id!==selected.id||
+       (kind==="remote-prepare"?remote?.can_prepare!==true:
+       (!(remote?.can_authorize||remote?.can_resume)||!confirmed||!password)))return;
+    const body={request_sha256:operation.request_sha256,
+      ...(kind==="remote-authorize"?{confirmed:true,password}:{})};
+    setPassword("");setConfirmed(false);
+    void run(async signal=>{
+      try {
+        const base=PATH+selected.id+"/preparations";
+        const {data}=await client.post(base+"/"+operation.request.operation_id+"/"+kind,body,{signal});
+        verifyRollbackRemoteCommand(data,operation);
+        const fresh=await client.get(base,{signal});
+        const verified=validateRollbackPreparation(fresh.data.operation,selected.id);
+        if(verified.request.operation_id!==operation.request.operation_id||verified.request_sha256!==operation.request_sha256)
+          throw new Error("Recovery operation differs");
+        const recovery=validateRollbackRecovery(fresh.data.recovery,verified);
+        const remote_recovery=validateRollbackRemoteRecovery(fresh.data.remote_recovery,verified);
+        if(!signal.aborted)setPreparation({...fresh.data,operation:verified,recovery,remote_recovery,
+          last_completed:validateRollbackHistory(fresh.data.last_completed)});
+      } finally {if("password" in body)body.password="";}
+    });
+  };
+  const operation=preparation?.operation;
+  const remote=preparation?.remote_recovery;
+  const active=operation&&operation.state!=="cancelled";
+  const canPrepare=canPrepareRollback(review,preparation);
+  const canApprove=canApproveRollback(preparation);
+  const canCancel=canCancelRollback(preparation);
+  return <Accordion disableGutters sx={{border:1,borderColor:"divider",borderRadius:2}}>
+    <AccordionSummary expandIcon={<ExpandMoreIcon/>}><Typography fontWeight={850}>Rollback</Typography></AccordionSummary>
+    <AccordionDetails><Stack spacing={1.5}>
+      <Stack direction={{xs:"column",sm:"row"}} gap={1}>
+        <TextField select size="small" fullWidth label="Klient" value={selected?id:""} disabled={busy}
+          onChange={event=>{setId(event.target.value);setReview(null);setPreparation(null);setError("");setPassword("");setReason("");setConfirmed(false);}}>
+          <MenuItem value="">Vælg klient</MenuItem>
+          {clients.map(row=><MenuItem key={row.id} value={String(row.id)}>{row.name}</MenuItem>)}
+        </TextField>
+        <Button variant="outlined" disabled={!selected||busy} onClick={lookup}>Kontrollér rollback</Button>
+      </Stack>
+      {error&&<Alert severity="error">{error}</Alert>}
+      {review&&selected?.id===review.client_id&&<>
+        {review.source&&<Typography>Registreret overgang: {review.source.target_version} → {review.target.target_version}</Typography>}
+        {review.checks.map(check=><Typography key={check.id} variant="body2" color={check.verified?"success.main":"warning.main"}>
+          {check.verified?"Verificeret":"Ikke verificeret"} · {CHECK_LABELS[check.id]}
+        </Typography>)}
+        {preparation?.execution_enabled!==true&&<Alert severity="info">Rollbackudførelse er ikke aktiveret. Ingen ny signeret tilladelse udleveres.</Alert>}
+        {operation&&<Alert severity={active?"warning":"info"}>
+          {operation.state==="requested"?"Klargøring bestilt. Afventer klientens lokale observation.":operation.state==="prepared"?
+          "Klienten har rapporteret lokal klargøring og installationsreservation.":
+          operation.cancellation_ack?"Annullering kvitteret af klienten.":"Annullering besluttet. Central reservation bevares indtil klientens kvittering."}
+        </Alert>}
+        {preparation?.last_completed&&!operation&&<Alert severity="info">
+          Seneste afsluttede rollback: {preparation.last_completed.outcome==="succeeded"?"Gennemført":"Kilden gendannet"} ·
+          {" "}{preparation.last_completed.installation.snapshot.target_version}. Lokal journaloprydning efter central kvittering er ikke særskilt verificeret.
+        </Alert>}
+        {preparation?.recovery?.requires_recovery&&<Alert severity="warning">
+          Updateridentiteten er ikke længere verificeret for denne rollback. Reservationen bevares.
+          {remote?.channel_available?" Verificeret recoverykanal tilgængelig.":" Recoverykanalen er ikke tilgængelig."}
+          {" "}Ingen tvungen oplåsning.
+        </Alert>}
+        {remote&&preparation?.recovery?.requires_recovery&&<Stack spacing={1}>
+          {remote.credential_install_reported&&<Alert severity="info">
+            Erstatningscredential rapporteret installeret. Afventer rollbackafstemning.
+          </Alert>}
+          {(remote.prepare_state==="queued"||remote.prepare_state==="claimed"||
+            remote.install_state==="queued"||remote.install_state==="claimed")&&<Alert severity="info">
+            Recoverykommando bestilt. Afventer klientens verificerede kvittering.
+          </Alert>}
+          {remote.can_prepare&&<Button variant="outlined" disabled={busy}
+            onClick={event=>remoteAction(event,"remote-prepare")}>Klargør recovery</Button>}
+          {(remote.can_authorize||remote.can_resume)&&<Stack component="form" spacing={1}
+            onSubmit={event=>remoteAction(event,"remote-authorize")}>
+            <FormControlLabel control={<Checkbox checked={confirmed} disabled={busy}
+              onChange={event=>setConfirmed(event.target.checked)}/>}
+              label="Bekræft kun gendannelse af updateridentiteten. Ingen rollbacktilladelse udstedes."/>
+            <TextField type="password" autoComplete="current-password" label="Genbekræft adgangskode"
+              value={password} disabled={busy} onChange={event=>setPassword(event.target.value)}/>
+            <Button type="submit" variant="contained" disabled={busy||!confirmed||!password}>
+              {remote.can_resume?"Genoptag recovery":"Godkend recovery"}
+            </Button>
+          </Stack>}
+        </Stack>}
+        {operation?.execution&&<Alert severity={operation.execution.state==="closed"?"info":"warning"}>
+          {operation.execution.state==="closed"?"Central afstemning og rapporteret installationsfrigivelse gennemført.":
+            operation.execution.state==="cleanup_granted"?"Afventer klientens holdbare afslutning.":
+            operation.execution.state==="expired_unstarted_review"?"Tilladelse udløbet. Afventer klientens bevis for ikke påbegyndt rollback.":
+            operation.execution.state==="result_recorded"?"Resultat registreret. Installation og releasehistorik er fortsat under afstemning.":
+            operation.execution.state==="fenced"?"Tilladelse journalført. Afventer verificeret resultat.":"Udførelse godkendt. Afventer klientens sikkerhedskontrol."}
+        </Alert>}
+        {(canPrepare||canCancel||canApprove)&&<Stack component="form" spacing={1.5}
+          onSubmit={event=>action(event,canApprove?"approve":canCancel?"cancel":"prepare")}>
+          {canApprove&&<TextField label="Begrundelse for rollback" value={reason} multiline minRows={2}
+            disabled={busy} onChange={event=>setReason(event.target.value.slice(0,500))}/>}
+          <FormControlLabel control={<Checkbox checked={confirmed} disabled={busy} onChange={event=>setConfirmed(event.target.checked)}/>}
+            label={canApprove?"Bekræft den viste rollbackbeslutning.":canCancel?
+              "Annullér kun klargøringen. Ingen tvungen lokal oplåsning.":"Klargør den viste rollback. Ingen release aktiveres."}/>
+          <TextField type="password" autoComplete="current-password" label="Genbekræft adgangskode" value={password}
+            disabled={busy} onChange={event=>setPassword(event.target.value)}/>
+          <Button type="submit" variant="contained" disabled={busy||!confirmed||!password||(canApprove&&reason.trim().length<3)}>
+            {canApprove?"Godkend rollback":canCancel?"Annullér klargøring":"Klargør rollback"}
+          </Button>
+          {canApprove&&canCancel&&<Button type="button" variant="outlined" disabled={busy||!confirmed||!password}
+            onClick={event=>action(event,"cancel")}>Annullér klargøring</Button>}
+        </Stack>}
+      </>}
+    </Stack></AccordionDetails>
+  </Accordion>;
+}

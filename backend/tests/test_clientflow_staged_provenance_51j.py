@@ -70,7 +70,14 @@ def _stage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Layout:
     monkeypatch.setattr(transaction, "open_verified_bundle", fake_open_verified_bundle)
     monkeypatch.setattr(transaction, "extract_verified_payload", fake_extract)
     monkeypatch.setattr(transaction, "_validate_release_tree", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(transaction, "prepare_runtime", lambda *_args, **_kwargs: None)
+    def fake_prepare(root, _manifest):
+        runtime = root / "runtime"
+        runtime.mkdir()
+        (runtime / "interpreter").write_bytes(b"synthetic prepared runtime")
+        (runtime / "interpreter").chmod(0o555)
+        runtime.chmod(0o555)
+
+    monkeypatch.setattr(transaction, "prepare_runtime", fake_prepare)
     monkeypatch.setattr(transaction, "_validate_prepared_release_tree", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(transaction, "_make_immutable", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(transaction, "_seal_published_release", lambda *_args, **_kwargs: None)
@@ -96,6 +103,7 @@ def test_51j_staging_persists_exact_artifact_provenance_and_uses_state_schema_2(
     assert record["release_approval_reference"] == APPROVAL
     assert record["release_candidate_sha256"] == CANDIDATE_SHA
     assert record["source_commit"] == SOURCE_COMMIT
+    assert record["prepared_runtime_sha256"] == transaction._prepared_runtime_digest(layout.releases / RELEASE_ID)
     assert state["history"][-1]["bundle_sha256"] == BUNDLE_SHA
     assert state["history"][-1]["release_approval_reference"] == APPROVAL
 
@@ -180,3 +188,15 @@ def test_51j_activation_and_rollback_cli_use_expected_artifact_approval_semantic
     assert "_canonical_activation_approval(" in rollback_source
     assert "expected_release_approval_reference" in rollback_source
     assert 'installed[release_id]["approval_reference"]' not in transaction_source
+
+def test_new_stage_runtime_tampering_blocks_activation(tmp_path, monkeypatch):
+    layout = _stage(tmp_path, monkeypatch)
+    executable = layout.releases / RELEASE_ID / "runtime/interpreter"
+    executable.chmod(0o755)
+    executable.write_bytes(b"changed")
+    executable.chmod(0o555)
+    monkeypatch.setattr(transaction, "_activate_release",
+                        lambda *args, **kwargs: pytest.fail("tampered runtime must never activate"))
+    with pytest.raises(TransactionError, match="differs from preparation seal"):
+        transaction.activate_release(RELEASE_ID, expected_release_approval_reference=APPROVAL,
+                                     layout=layout, first_activation_authorizer=lambda _: None)

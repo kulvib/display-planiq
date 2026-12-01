@@ -14,6 +14,9 @@ import ClientFlowStandardOrderPanel from "./ClientFlowStandardOrderPanel";
 import ClientFlowManagedAcceptancePanel from "./ClientFlowManagedAcceptancePanel";
 import ClientFlowQualificationPanel from "./ClientFlowQualificationPanel";
 import ClientFlowLocalRepairPanel from "./ClientFlowLocalRepairPanel";
+import ClientFlowRetentionPanel from "./ClientFlowRetentionPanel";
+import ClientFlowRollbackPanel from "./ClientFlowRollbackPanel";
+import ClientFlowRotationInventoryPanel from "./ClientFlowRotationInventoryPanel";
 import { validateStandardBaselineResponse } from "./clientflowStandardOrders.mjs";
 import { CANCELLABLE_STATES } from "./clientflowDeploymentHistory.mjs";
 
@@ -51,6 +54,7 @@ export default function ClientFlowReleaseAdministration() {
       if (controller.signal.aborted) return;
       if (data?.managed_catalog !== true) throw new Error("Managed standardkatalog kræves");
       const checked = validateStandardBaselineResponse(data);
+      if (checked.pending_recoveries_complete === true && (!Array.isArray(checked.pending_recoveries) || checked.pending_recoveries.length > 1000)) throw new Error("Ugyldig recoveryoversigt");
       setStatus(checked);
       setError("");
       return true;
@@ -209,17 +213,25 @@ export default function ClientFlowReleaseAdministration() {
         <>
           <ClientFlowFleetOverview clients={available} release={release} stableVersion={status.stable_version} activeRows={activeRows} activeComplete={activeComplete} managedPolicy={status.managed_rollout} />
           {status.managed_rollout && <ClientFlowStandardOrderPanel managed status={status} onAuthorized={refresh} />}
-          {status.managed_rollout && <ClientFlowLocalRepairPanel rows={recentRows} onChanged={refresh} />}
+          <Paper elevation={0} sx={panelSx}>
+            <Typography variant="h6" fontWeight={850}>Rollback</Typography>
+            <Typography color="text.secondary">Central rollback er endnu ikke tilgængelig. Automatisk recovery er en særskilt funktion.</Typography>
+          </Paper>
+          {status.pending_recoveries_complete !== true && <Alert severity="warning">Aktuelle recoveryopgaver kunne ikke verificeres. Hent status igen.</Alert>}
+          {status.pending_recoveries_complete === true && <ClientFlowLocalRepairPanel rows={status.pending_recoveries} onChanged={refresh} />}
+          <ClientFlowRollbackPanel clients={available} />
+          <ClientFlowRetentionPanel clients={available} onChanged={refresh} />
+          <ClientFlowRotationInventoryPanel clients={available} refreshSignal={status} />
           {status.qualification_review_available === true && <ClientFlowQualificationPanel status={status} onPrepared={refresh} />}
           {status.managed_rollout && !status.managed_rollout.review_available && !status.closed_standard_transition_pending && status.stable_release_id !== status.managed_rollout.target_release_id && <ClientFlowManagedAcceptancePanel status={status} onAccepted={refresh} />}
           {status.managed_catalog && status.closed_standard_transition_pending && <Alert severity="info">Standardpromovering afventer verificeret, lukket databasebinding. Ingen nye opdateringer kan bestilles.</Alert>}
-          <Paper elevation={0} sx={panelSx}>
+          {(!activeComplete || activeRows.length > 0) && <Paper elevation={0} sx={panelSx}>
             <Typography variant="h6" fontWeight={850} sx={{ mb: 1 }}>Aktive opdateringer {activeComplete ? `(${activeRows.length})` : ""}</Typography>
             {!activeComplete && <Alert severity="warning" sx={{ mb: 1 }}>Den fulde aktive status er ikke tilgængelig. Ingen annullering kan bestilles her.</Alert>}
             {activeComplete && activeRows.length === 0 ? <Typography color="text.secondary">Ingen aktive opdateringer.</Typography> :
               <ClientFlowDeploymentHistory rows={activeRows.slice(0, activeVisibleCount)} onCancel={activeComplete ? openCancelDeployment : undefined} busy={submitting || loading} />}
             {activeRows.length > activeVisibleCount && <Button onClick={() => setActiveVisibleCount((count) => count + 20)}>Vis flere aktive opdateringer</Button>}
-          </Paper>
+          </Paper>}
           <Accordion disableGutters defaultExpanded={false} sx={panelSx}>
             <AccordionSummary expandIcon={<ExpandMoreIcon />}><Typography fontWeight={850}>Afsluttede opdateringer · historik</Typography></AccordionSummary>
             <AccordionDetails sx={{ p: 0 }}>

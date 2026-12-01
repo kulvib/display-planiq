@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import ssl
+import uuid
 from typing import Any, BinaryIO
 import urllib.error
 import urllib.request
@@ -125,6 +126,21 @@ class UpdaterTransport:
             raise UpdaterTransportError("Updater JSON-respons skal være et objekt eller null")
         return value
 
+    def recover_retention_credential_receipt(self, operation_id, public_key_pem):
+        return self._json_request(method="POST", path="/api/clientflow-update/local-retention/recovery-credential-receipt",
+            payload={"operation_id": operation_id, "public_key_pem": public_key_pem})
+
+    def recover_rollback_credential_receipt(self, operation_id, public_key_pem):
+        return self._json_request(method="POST",path="/api/clientflow-update/managed-rollback/recovery-credential-receipt",
+            payload={"operation_id":operation_id,"public_key_pem":public_key_pem})
+
+    def provision_retention_credential(self, code, public_key_pem):
+        path = "/api/clientflow-update/provision"
+        proof = build_dpop_proof(self.config.private_key, method="POST", url=self._url(path),
+                                 forbidden_mode_bits=self.config.private_key_forbidden_mode_bits)
+        return self._json_request(method="POST", path=path,
+            payload={"code": code, "public_key_pem": public_key_pem, "recovery_proof": proof})
+
     def _issue_access_token_response(self, *, include_active_deployment: bool) -> dict[str, Any]:
         path = "/api/clientflow-update/token"
         url = self._url(path)
@@ -201,6 +217,85 @@ class UpdaterTransport:
         if deployment is not None and not isinstance(deployment, dict):
             raise UpdaterTransportError("Update token bootstrap deployment skal være et objekt eller null")
         return token, True, dict(deployment) if isinstance(deployment, dict) else None
+
+    def review_local_retention(self, access_token: str, inventory: dict[str, Any]) -> dict[str, Any]:
+        response = self._json_request(method="POST",
+            path="/api/clientflow-update/local-retention/preflight",
+            access_token=access_token, payload=inventory)
+        if (not isinstance(response, dict) or response.get("mode") != "read_only_local_retention_preflight"
+                or response.get("reservation_created") is not False
+                or response.get("deletion_authorized") is not False
+                or not isinstance(response.get("review"), dict)
+                or not isinstance(response.get("archive_reference"), dict)
+                or response["archive_reference"].get("mode") != "reviewed_archive_reference"
+                or response["archive_reference"].get("live_archive_availability_verified") is not False
+                or response["archive_reference"].get("deletion_authorized") is not False):
+            raise UpdaterTransportError("Invalid read-only retention preflight response")
+        return response
+
+    @staticmethod
+    def _retention_path(operation_id, action):
+        try:
+            if str(uuid.UUID(operation_id)) != operation_id or action not in {"status", "execute", "reconcile"}:
+                raise ValueError("Invalid retention path")
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise UpdaterTransportError("Invalid retention operation path") from exc
+        return "/api/clientflow-update/local-retention/reservations/" + operation_id + "/" + action
+
+    def reserve_local_retention(self, access_token, *, operation_id, inventory, expected_inventory_sha256, recover_only=False):
+        self._retention_path(operation_id, "status")
+        response = self._json_request(method="POST",
+            path="/api/clientflow-update/local-retention/reservations", access_token=access_token,
+            payload={"operation_id": operation_id, "inventory": inventory,
+                     "expected_inventory_sha256": expected_inventory_sha256, **({"recover_only": True} if recover_only else {})})
+        if (not isinstance(response, dict) or response.get("deletion_authorized") is not False
+                or response.get("state") not in {"reserved", "execution_fenced", "abandoned", "reconciled"}
+                or not isinstance(response.get("reservation"), dict)
+                or response["reservation"].get("operation_id") != operation_id
+                or not isinstance(response.get("reservation_sha256"), str)):
+            raise UpdaterTransportError("Invalid retention reservation")
+        return response
+
+    def local_retention_status(self, access_token, *, operation_id, reservation_sha256):
+        response = self._json_request(method="POST", path=self._retention_path(operation_id, "status"),
+            access_token=access_token, payload={"reservation_sha256": reservation_sha256})
+        if (not isinstance(response, dict) or response.get("deletion_authorized") is not False
+                or response.get("state") not in {"reserved", "execution_fenced", "abandoned", "reconciled"}
+                or response.get("reservation_sha256") != reservation_sha256
+                or not isinstance(response.get("reservation"), dict)
+                or response["reservation"].get("operation_id") != operation_id):
+            raise UpdaterTransportError("Invalid retention status")
+        return response
+
+    def authorize_local_retention(self, access_token, *, operation_id, reservation_sha256, local_report, reservation_credential_id=None):
+        response = self._json_request(method="POST", path=self._retention_path(operation_id, "execute"),
+            access_token=access_token, payload={"reservation_sha256": reservation_sha256,
+                                               "local_report": local_report}, timeout=270)
+        if (not isinstance(response, dict) or response.get("mode") != "local_retention_execution_grant"
+                or response.get("deletion_authorized") is not True
+                or response.get("live_archive_availability_verified") is not True
+                or response.get("client_id") != self.config.client_id
+                or response.get("credential_id") != (reservation_credential_id or self.config.credential_id)
+                or response.get("operation_id") != operation_id
+                or response.get("reservation_sha256") != reservation_sha256
+                or not isinstance(response.get("fence"), dict)
+                or response["fence"].get("operation_id") != operation_id
+                or response["fence"].get("reservation_sha256") != reservation_sha256
+                or response["fence"].get("deletion_authorized") is not False):
+            raise UpdaterTransportError("Invalid retention execution grant")
+        return response
+
+    def reconcile_local_retention(self, access_token, *, operation_id, reservation_sha256, inventory, local_receipt):
+        response = self._json_request(method="POST", path=self._retention_path(operation_id, "reconcile"),
+            access_token=access_token, payload={"reservation_sha256": reservation_sha256,
+                "inventory": inventory, "local_receipt": local_receipt})
+        if (not isinstance(response, dict) or response.get("state") != "reconciled"
+                or response.get("deletion_authorized") is not False
+                or not isinstance(response.get("closure"), dict)
+                or response["closure"].get("operation_id") != operation_id
+                or response["closure"].get("reservation_sha256") != reservation_sha256):
+            raise UpdaterTransportError("Invalid retention terminal acknowledgement")
+        return response
 
     def report_rollback_result(self, access_token: str, receipt: dict[str, Any]) -> dict[str, Any]:
         """Authenticated, bounded exact-path rollback report with DPoP auth."""

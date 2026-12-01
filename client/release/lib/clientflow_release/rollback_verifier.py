@@ -5,8 +5,6 @@ release, never from a command line, permit, network fetch or editable JSON.
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 from pathlib import Path
 import stat
@@ -19,13 +17,15 @@ from clientflow_release_format.rollback_permit import (
     SIGNED_ROLLBACK_MIN_SOURCE_SEQUENCE,
     RollbackPermitError,
     b64_decode,
+    parse_rollback_trust,
+    ED25519_SPKI_PREFIX,
     canonical_bytes,
     reason_hash,
     verify_envelope_structure,
 )
 from .filesystem import load_secure_json
 
-_SPKI_ED25519 = bytes.fromhex("302a300506032b6570032100")
+_SPKI_ED25519 = ED25519_SPKI_PREFIX
 
 
 def _regular_file(path: Path, *, max_bytes: int, forbidden: int) -> bytes:
@@ -58,32 +58,9 @@ def _trust(layout, source: str) -> dict:
             raise RollbackPermitError("Ny ClientFlow-release mangler obligatorisk rollback-trust")
         return {"schema_version": 1, "enabled": False, "keys": []}
     raw = _regular_file(path, max_bytes=4096, forbidden=0o022)
-    try:
-        data = json.loads(raw)
-    except (ValueError, UnicodeError) as exc:
-        raise RollbackPermitError("Release mangler et gyldigt rollback-trust root") from exc
-    if not isinstance(data, dict) or set(data) != {"schema_version", "enabled", "keys"} or type(data["schema_version"]) is not int or data["schema_version"] != 1 or type(data["enabled"]) is not bool or not isinstance(data["keys"], list):
-        raise RollbackPermitError("Rollback-trust har ugyldigt schema")
-    if not data["enabled"]:
-        if data["keys"]:
-            raise RollbackPermitError("Deaktiveret trust må ikke indeholde aktive nøgler")
-        if requires_signed_trust:
-            raise RollbackPermitError("Ny ClientFlow-release kræver aktiveret rollback-trust")
-        return data
-    if not 1 <= len(data["keys"]) <= 3:
-        raise RollbackPermitError("Rollback-trust kræver en pinning-nøgle")
-    seen = set()
-    for key in data["keys"]:
-        if not isinstance(key, dict) or set(key) != {"key_id", "public_key_b64", "min_policy_revision", "minimum_safe_release_sequence"}:
-            raise RollbackPermitError("Rollback trust-nøgle er ugyldig")
-        raw_key = b64_decode(key["public_key_b64"], 32)
-        key_id = hashlib.sha256(_SPKI_ED25519 + raw_key).hexdigest()[:32]
-        if key["key_id"] != key_id or key_id in seen:
-            raise RollbackPermitError("Rollback trust-nøglens ID er ugyldigt")
-        seen.add(key_id)
-        for field in ("min_policy_revision", "minimum_safe_release_sequence"):
-            if type(key[field]) is not int or key[field] < 1:
-                raise RollbackPermitError("Rollback trust-sikkerhedsgulv er ugyldigt")
+    data = parse_rollback_trust(raw)
+    if not data["enabled"] and requires_signed_trust:
+        raise RollbackPermitError("Ny ClientFlow-release kræver aktiveret rollback-trust")
     return data
 
 

@@ -13,7 +13,7 @@ from .clientflow_managed_release_registry import validate_registry, require
 
 
 def plan_retention(document, *, installed, verified_render, verified_archive,
-                   required_artifacts, security_policy, inventory_complete):
+                   required_artifacts, security_policy, inventory_complete, installed_high_water=None):
     """Plan a steady-state inventory and explain blockers; never mutate.
 
     The registry's current retained list is the actual runtime contract, not
@@ -28,6 +28,11 @@ def plan_retention(document, *, installed, verified_render, verified_archive,
             and all(type(cid) is int and cid > 0 and
                     (rid is None or isinstance(rid, str)) for cid, rid in installed.items()),
             "Ugyldigt klientinventar")
+    if installed_high_water is not None:
+        require(isinstance(installed_high_water, Mapping)
+                and set(installed_high_water)==set(installed)
+                and all(value is None or (type(value) is int and 0<value<=2147483647)
+                        for value in installed_high_water.values()),"Ugyldigt high-water inventar")
     require(isinstance(security_policy, dict)
             and type(security_policy.get("minimum_safe_release_sequence")) is int
             and security_policy["minimum_safe_release_sequence"] > 0
@@ -83,7 +88,7 @@ def plan_retention(document, *, installed, verified_render, verified_archive,
     for edge in document["transitions"]:
         edges.setdefault(edge["source_release_id"], set()).add(edge["target_release_id"])
 
-    def path(source, destinations):
+    def path(source, destinations, floor):
         if not safe(source) or not safe(target):
             return None
         queue = deque([(source,)])
@@ -93,7 +98,7 @@ def plan_retention(document, *, installed, verified_render, verified_archive,
             if route[-1] == target:
                 return list(route)
             for nxt in sorted(edges.get(route[-1], ()), key=sequence, reverse=True):
-                if nxt not in visited and nxt in destinations and safe(nxt):
+                if nxt not in visited and nxt in destinations and safe(nxt) and sequence(nxt)>max(floor,sequence(route[-1])):
                     visited.add(nxt)
                     queue.append((*route, nxt))
         return None
@@ -106,8 +111,18 @@ def plan_retention(document, *, installed, verified_render, verified_archive,
     available = render | archive
     routes = {}
     for cid, source in sorted(installed.items()):
-        direct = path(source, keep_render & available)
-        route = direct if direct is not None else path(source, available)
+        if installed_high_water is not None:
+            floor=installed_high_water[cid]
+            if floor is None or source not in rows or floor<sequence(source):
+                blockers.append("client_high_water_unverified:"+str(cid))
+                routes[cid]={"source":source,"path":None,"execution_authorized":False}
+                continue
+        else:
+            # Historical review callers have no explicit high-water evidence.
+            # Their result remains read-only and cannot authorize deletion.
+            floor=sequence(source) if source in rows else 0
+        direct = path(source, keep_render & available, floor)
+        route = direct if direct is not None else path(source, available, floor)
         if route is None:
             blockers.append("client_without_verified_path:" + str(cid))
             routes[cid] = {"source": source, "path": None, "execution_authorized": False}

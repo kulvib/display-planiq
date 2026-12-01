@@ -507,6 +507,18 @@ def _current_update_detail(client: Client) -> str:
     return "Klienten er allerede ved at opdatere"
 
 
+def _lock_client_lifecycle_change(session, client: Client) -> None:
+    """Hold canonical client lock through the lifecycle writer's commit."""
+    from ..clientflow_retention_reservation import require_no_pending
+    try:
+        lock_system_client(session, client.id)
+        session.refresh(client)
+        require_no_pending(session, client_id=client.id)
+    except ValueError as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 def _require_no_active_clientflow_deployment(session, client_id: int) -> None:
     deployment = active_deployment(session, client_id=client_id)
     if deployment is not None:
@@ -2744,6 +2756,12 @@ async def update_client(
         raise HTTPException(status_code=410, detail="Brug atomar Control Room-klientsortering")
     _authorize_client_update_fields(user, client, client_update, fields)
     _validate_client_update_privileges(user, client, fields)
+    if "organization_id" in fields:
+        _lock_client_lifecycle_change(session, client)
+        if client.deleted_reason == TOMBSTONE_REASON:
+            raise HTTPException(status_code=409, detail="Nedlagt ClientFlow-identitet er skrivebeskyttet")
+        _authorize_client_update_fields(user, client, client_update, fields)
+        _validate_client_update_privileges(user, client, fields)
     _validate_client_update_command_availability(session, user, client, client_update, fields)
 
     _validate_display_resolution_update(client, client_update, fields)
@@ -3003,6 +3021,7 @@ async def change_client_organization(
     if "organization_id" not in data.model_fields_set:
         raise HTTPException(status_code=400, detail="organization_id mangler")
 
+    _lock_client_lifecycle_change(session, client)
     old_organization_id = client.organization_id
     new_organization_id = data.organization_id
 
@@ -3109,6 +3128,7 @@ async def approve_client(
     client = session.get(Client, id)
     if not client:
         raise HTTPException(status_code=404, detail="Client not found")
+    _lock_client_lifecycle_change(session, client)
     if _client_is_deleted(client):
         raise HTTPException(status_code=400, detail="Klienten ligger i papirkurven og skal gendannes før godkendelse")
     # Fresh V2 enrollments are not approval-eligible until the installed host
@@ -3377,6 +3397,7 @@ async def remove_client(
     client = session.get(Client, id)
     if not client:
         raise HTTPException(status_code=404, detail="Client not found")
+    _lock_client_lifecycle_change(session, client)
     if _client_is_deleted(client):
         return {"ok": True, "removed_client_id": id, "already_deleted": True}
 
@@ -3431,6 +3452,7 @@ async def restore_client(
     client = session.get(Client, id)
     if not client:
         raise HTTPException(status_code=404, detail="Client not found")
+    _lock_client_lifecycle_change(session, client)
     if client.deleted_reason == TOMBSTONE_REASON:
         raise HTTPException(status_code=409, detail="Nedlagt ClientFlow-identitet kan ikke gendannes; installer som ny klient")
     if not _client_is_deleted(client):

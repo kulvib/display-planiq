@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "backend"))
 
-from clientflow_release_format.bundle import verify_bundle_structure  # noqa: E402
+from clientflow_release_format.archive import payload_source_tree_sha256  # noqa: E402
+from clientflow_release_format.bundle import open_verified_bundle_structure  # noqa: E402
 from clientflow_release_format.constants import INSTALL_MODE_UPDATE, MAX_BUNDLE_BYTES  # noqa: E402
 from scripts.verify_clientflow_github_archive_metadata import verify_release  # noqa: E402
 from service1.clientflow_managed_release_registry import (  # noqa: E402
@@ -103,18 +104,23 @@ def download(asset_id, destination, expected_size):
 
 def verify_download(path, row):
     snap, approval = row["snapshot"], row["approval"]
-    manifest, size, digest = verify_bundle_structure(
+    manifest, payload, size, digest, handle = open_verified_bundle_structure(
         path, require_deployable=True, required_install_mode=INSTALL_MODE_UPDATE)
-    require((size, digest) == (snap["bundle_size"], snap["bundle_sha256"])
-            and manifest.get("release_id") == snap["target_release_id"]
-            and manifest.get("version") == snap["target_version"]
-            and manifest.get("release_sequence") == snap["target_release_sequence"]
-            and manifest.get("source") == {"commit": snap["source_commit"], "dirty": False}
-            and manifest.get("release_approval") == {
-                "reference": snap["release_approval_reference"],
-                "candidate_sha256": snap["release_candidate_sha256"]}
-            and manifest.get("fresh_installer", {}).get("sha256") == approval["installer_sha256"],
-            "Downloaded TAR differs from approved registration")
+    with handle:
+        require((size, digest) == (snap["bundle_size"], snap["bundle_sha256"])
+                and manifest.get("release_id") == snap["target_release_id"]
+                and manifest.get("version") == snap["target_version"]
+                and manifest.get("release_sequence") == snap["target_release_sequence"]
+                and manifest.get("source") == {"commit": snap["source_commit"], "dirty": False}
+                and manifest.get("release_approval") == {
+                    "reference": snap["release_approval_reference"],
+                    "candidate_sha256": snap["release_candidate_sha256"]}
+                and manifest.get("fresh_installer", {}).get("sha256") == approval["installer_sha256"],
+                "Downloaded TAR differs from approved registration")
+        source_digest = payload_source_tree_sha256(payload, expected_root=manifest["payload"]["root"])
+        manifest_digest = hashlib.sha256(json.dumps(manifest, sort_keys=True,
+            separators=(",", ":")).encode()).hexdigest()
+        return {"source_tree_sha256": source_digest, "manifest_sha256": manifest_digest}
 
 
 def verify_one(row, directory, *, get=api, fetch=download):
@@ -123,9 +129,9 @@ def verify_one(row, directory, *, get=api, fetch=download):
     path = directory / (snap["target_release_id"] + ".tar")
     try:
         fetch(before["asset_id"], path, snap["bundle_size"])
-        verify_download(path, row)
+        evidence = verify_download(path, row)
         require(metadata(row, get) == before, "Archive identity changed during verification")
-        return {**before, "snapshot": dict(snap), "downloaded_bytes_verified": True}
+        return {**before, **evidence, "snapshot": dict(snap), "downloaded_bytes_verified": True}
     finally:
         path.unlink(missing_ok=True)
 
@@ -254,6 +260,9 @@ def main():
     try:
         require(not (args.review_successor and args.release_id), "Choose one audit mode")
         result = review_successor() if args.review_successor else audit(load_registry(), release_ids=args.release_id)
+        if args.review_successor:
+            from service1.clientflow_retention_archive_reference import require_fresh_ci_match
+            require_fresh_ci_match(load_registry(), result["archive"])
         print(json.dumps(result, indent=2, sort_keys=True))
         print("PHASE_69_GITHUB_ARCHIVE_BYTES=PASS")
         if args.review_successor:

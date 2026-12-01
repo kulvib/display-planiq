@@ -48,6 +48,7 @@ def test_offline_durable_evidence_and_live_conflicts(monkeypatch):
                         lambda *a, **k: SimpleNamespace(status=presence))
     monkeypatch.setattr(audit.managed, "registered_runtime_record", lambda *a, **k: None)
     verified = []
+    monkeypatch.setattr(audit,"installation_after",lambda *a:None)
     monkeypatch.setattr(audit.managed, "require_installed_evidence",
                         lambda s, c, snap: verified.append(snap))
     session = SimpleNamespace(exec=lambda q: SimpleNamespace(
@@ -126,3 +127,51 @@ def test_audit_recognizes_closed_promoted_control_without_granting_orders(monkey
     registry["active"]["enabled"] = True
     with pytest.raises(audit.managed.ManagedRolloutDenied):
         audit.review_stable_control(session, registry)
+
+
+def test_audit_uses_verified_rollback_installation_not_latest_forward_target(monkeypatch):
+    registry = audit.load_registry()
+    rows = {r["snapshot"]["target_release_id"]:r["snapshot"] for r in registry["releases"]}
+    source,target=(rows[registry["active"][k]] for k in ("source_release_id","target_release_id"))
+    client=SimpleNamespace(id=900,deleted_at=None,status="approved")
+    presence=SimpleNamespace(is_online=True,agent_version=source["target_version"])
+    monkeypatch.setattr(audit,"load_client_presence",lambda *a,**k:SimpleNamespace(status=presence))
+    monkeypatch.setattr(audit,"installation_after",lambda *a:{"snapshot":source,"highest_release_sequence":target["target_release_sequence"]})
+    monkeypatch.setattr(audit.managed,"registered_runtime_record",lambda *a,**k:None)
+    verified=[]
+    monkeypatch.setattr(audit.managed,"require_installed_evidence",lambda s,c,snap:verified.append(snap))
+    session=SimpleNamespace(exec=lambda q:SimpleNamespace(first=lambda:SimpleNamespace(target_release_id=target["target_release_id"])))
+    now=datetime.now(timezone.utc)
+    assert audit.installed_observation(session,client,registry,now=now)["release_id"]==source["target_release_id"]
+    assert verified==[source]
+    def deny(*a):
+        raise audit.PreparationDenied("Unresolved rollback")
+    monkeypatch.setattr(audit,"installation_after",deny)
+    assert audit.installed_observation(session,client,registry,now=now)["release_id"] is None
+
+
+def test_reconcile_surveys_preserves_high_water_above_active_and_denies_incomplete():
+    import hashlib,json
+    registry=audit.load_registry()
+    rows={r["snapshot"]["target_release_id"]:r["snapshot"] for r in registry["releases"]}
+    source,target=(rows[registry["active"][k]] for k in ("source_release_id","target_release_id"))
+    now=datetime.now(timezone.utc)
+    database={"database_snapshot_complete":True,"blockers":[],
+              "clients":{3:{"release_id":source["target_release_id"],"evidence":"durable_installation"}}}
+    inv={"active_release_id":source["target_release_id"],"previous_release_id":target["target_release_id"],
+         "highest_release_sequence":target["target_release_sequence"],
+         "records":[{**snap,"manifest_sha256":"a"*64} for snap in (source,target)]}
+    def report(value):
+        return {"schema_version":1,"client_id":3,"observed_at":now.isoformat(),"inventory":value,
+                "inventory_sha256":hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":")).encode()).hexdigest(),
+                "deletion_authorized":False}
+    from service1.clientflow_rotation_inventory import reconcile_rotation_surveys
+    result=reconcile_rotation_surveys(registry,database,{3:report(inv)},now=now)
+    assert result["installed"]=={3:source["target_release_id"]}
+    assert result["installed_high_water"]=={3:target["target_release_sequence"]}
+    assert not result["rotation_authorized"] and result["trusted_collection_required"]
+    for bad in ({}, {3:report({**inv,"highest_release_sequence":source["target_release_sequence"]})},
+                {3:{**report(inv),"observed_at":"2000-01-01T00:00:00+00:00"}},
+                {3:{**report(inv),"client_id":4}}, {3:{**report(inv),"inventory_sha256":"b"*64}}):
+        with pytest.raises(ValueError):
+            reconcile_rotation_surveys(registry,database,bad,now=now)

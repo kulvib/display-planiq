@@ -634,3 +634,51 @@ def test_51d_bootstrap_missing_ack_falls_back_to_historical_active_deployment_ge
         assert result == {"status": "idle", "deployment_id": None, "artifact": None}
         assert len(opener.requests) == 2
         assert opener.requests[1][0].full_url.endswith("/api/clientflow-update/deployments/active")
+
+def test_retention_transport_never_accepts_execution_grant(monkeypatch):
+    transport = UpdaterTransport.__new__(UpdaterTransport)
+    payload = {"records": []}
+    answer = {"mode": "read_only_local_retention_preflight", "reservation_created": False,
+              "deletion_authorized": False, "review": {},
+              "archive_reference": {"mode": "reviewed_archive_reference",
+                  "live_archive_availability_verified": False, "deletion_authorized": False}}
+    def request(**kwargs):
+        assert kwargs == {"method": "POST", "path": "/api/clientflow-update/local-retention/preflight",
+                          "access_token": "fixture-token", "payload": payload}
+        return answer
+    monkeypatch.setattr(transport, "_json_request", request)
+    assert transport.review_local_retention("fixture-token", payload) == answer
+    answer["deletion_authorized"] = True
+    with pytest.raises(UpdaterTransportError):
+        transport.review_local_retention("fixture-token", payload)
+
+def test_retention_transport_grant_is_not_status_and_is_exactly_bound(monkeypatch):
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from clientflow_release.updater_transport import UpdaterTransportError
+    transport = UpdaterTransport.__new__(UpdaterTransport)
+    transport.config = SimpleNamespace(client_id=3, credential_id="credential")
+    operation = str(uuid4())
+    digest = "a"*64
+    grant = {"mode": "local_retention_execution_grant", "client_id": 3, "credential_id": "credential",
+        "operation_id": operation, "reservation_sha256": digest,
+        "live_archive_availability_verified": True, "deletion_authorized": True,
+        "fence": {"operation_id": operation, "reservation_sha256": digest, "deletion_authorized": False}}
+    calls = []
+    def request(**kwargs):
+        calls.append(kwargs)
+        return grant
+    monkeypatch.setattr(transport, "_json_request", request)
+    args = {"operation_id": operation, "reservation_sha256": digest, "local_report": {}}
+    assert transport.authorize_local_retention("token", **args) == grant
+    assert calls[-1]["path"].endswith("/" + operation + "/execute")
+    assert calls[-1]["timeout"] == 270
+    grant["credential_id"] = "other"
+    with pytest.raises(UpdaterTransportError):
+        transport.authorize_local_retention("token", **args)
+    grant["credential_id"] = "credential"
+    grant["deletion_authorized"] = False
+    with pytest.raises(UpdaterTransportError):
+        transport.authorize_local_retention("token", **args)
+    with pytest.raises(UpdaterTransportError):
+        transport.authorize_local_retention("token", **{**args, "operation_id": "../other"})

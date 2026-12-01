@@ -238,7 +238,7 @@ def test_completed_startup_fast_path_verifies_receipt_and_store_without_authorit
     with open_engine(mount, plan, state) as engine:
         engine.stage_from(source)
         engine.recover(begin=True)
-    data = {"activation_enabled": True, "expected_control": state["control"]}
+    data = {"schema_version": 1, "activation_enabled": True, "expected_control": state["control"]}
     fd = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -269,7 +269,7 @@ def test_restored_completion_refuses_new_registry_startup(tmp_path):
     state["registry_fingerprint"] = plan["current_registry_fingerprint"]
     with open_engine(mount, plan, state) as engine:
         assert engine.recover()["disposition"] == "restore"
-    data = {"activation_enabled": True, "expected_control": state["control"]}
+    data = {"schema_version": 1, "activation_enabled": True, "expected_control": state["control"]}
     fd = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -285,7 +285,7 @@ def test_restored_completion_refuses_new_registry_startup(tmp_path):
 def test_enabled_successor_fast_path_uses_real_original_receipt_and_store(tmp_path):
     from scripts import clientflow_rotation_startup as startup
     plan, mount, source, state, proposed = setup(tmp_path, include_proposed=True)
-    data = {"activation_enabled": True, "expected_control": state["control"],
+    data = {"schema_version": 1, "activation_enabled": True, "expected_control": state["control"],
             "new_registry": proposed}
     assert startup.fingerprint(proposed) == plan["proposed_registry_fingerprint"]
     enabled = startup.enabled_successor_fingerprint(data)

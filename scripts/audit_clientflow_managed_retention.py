@@ -31,11 +31,13 @@ from service1.clientflow_release_security_policy import (  # noqa: E402
 from service1.clientflow_releases import load_catalog  # noqa: E402
 from service1.clientflow_retention_planning import plan_retention  # noqa: E402
 from service1.clientflow_update_models import ClientFlowDeployment  # noqa: E402
+from service1.clientflow_managed_rollback_preparation import PreparationDenied  # noqa: E402
+from service1.clientflow_managed_rollback_closure import installation_after  # noqa: E402
 from service1.clientflow_release_admin_models import ClientFlowReleaseControl  # noqa: E402
 from service1.models import Client, EnrollmentToken  # noqa: E402
 
 MAX_CLIENTS = 10000
-EVIDENCE_DENIED = (managed.ManagedRolloutDenied, RegistryDenied, ClientFlowReleaseSecurityDenied)
+EVIDENCE_DENIED = (managed.ManagedRolloutDenied, RegistryDenied, ClientFlowReleaseSecurityDenied, PreparationDenied)
 
 
 def registered_store_observations(store, registry):
@@ -82,8 +84,14 @@ def installed_observation(session, client, registry, *, now):
         ClientFlowDeployment.state == "succeeded",
     ).order_by(ClientFlowDeployment.requested_at.desc(),
                ClientFlowDeployment.id.desc()).limit(1)).first()
+    rollback_snapshot = None
     if latest_success is not None:
-        candidate = latest_success.target_release_id
+        try:
+            closed = installation_after(session, latest_success)
+        except EVIDENCE_DENIED:
+            return unresolved
+        rollback_snapshot = closed["snapshot"] if closed is not None else None
+        candidate = rollback_snapshot["target_release_id"] if rollback_snapshot is not None else latest_success.target_release_id
     else:
         token = (session.get(EnrollmentToken, client.enrollment_token_id)
                  if client.enrollment_token_id is not None else None)
@@ -93,6 +101,8 @@ def installed_observation(session, client, registry, *, now):
     if record is None:
         return unresolved
     snapshot = record["snapshot"]
+    if rollback_snapshot is not None and rollback_snapshot != snapshot:
+        return unresolved
     try:
         # Reuse the production authenticated history and recovery gate. It
         # walks the actual tail, so an active/failed recovery cannot be skipped.

@@ -29,9 +29,9 @@ from service1.client_domain_models import ClientDomainCredential, ClientDomainSt
 from service1.clientflow_update_models import ClientFlowDeployment, ClientFlowDeploymentEvent, ClientFlowUpdateCredential
 from service1.auth import get_current_superadmin_user
 from service1.models import User, Client, Organization, AuditLog, EnrollmentToken
-from service1.enrollment_models import ClientEnrollmentReceipt
+from service1.enrollment_models import ClientEnrollmentReceipt, ClientSystemEncryptionKey
 from service1.clientflow_update_models import ClientFlowUpdateProvisioningToken
-from service1.clientflow_rollback_models import ClientFlowRollbackPermit
+from service1.clientflow_rollback_models import ClientFlowRollbackPermit, ClientFlowRollbackEvent
 from service1.routers import clientflow_release_administration as route
 from service1.routers import clientflow_standard_deployments as standard_route
 from service1.clientflow_standard_release import BASELINE_ID, BASELINE_VERSION
@@ -97,15 +97,16 @@ class _ASGITestClient:
             async def send(message: dict[str, Any]) -> None:
                 messages.append(message)
 
+            request_path, _, query = path.partition("?")
             scope = {
                 "type": "http",
                 "asgi": {"version": "3.0", "spec_version": "2.3"},
                 "http_version": "1.1",
                 "method": method.upper(),
                 "scheme": "http",
-                "path": path,
-                "raw_path": path.encode("ascii"),
-                "query_string": b"",
+                "path": request_path,
+                "raw_path": request_path.encode("ascii"),
+                "query_string": query.encode("ascii"),
                 "root_path": "",
                 "headers": header_items,
                 "client": ("127.0.0.1", 50000),
@@ -179,8 +180,8 @@ def environment(monkeypatch, request):
         # production table. This isolated SQLite fixture must model it too.
         ClientFlowDeployment.__table__, ClientFlowUpdateCredential.__table__, ClientFlowDeploymentEvent.__table__,
         ClientDomainCredential.__table__, ClientDomainStatus.__table__, ClientCommand.__table__,
-        EnrollmentToken.__table__, ClientEnrollmentReceipt.__table__,
-        ClientFlowUpdateProvisioningToken.__table__, ClientFlowRollbackPermit.__table__,
+        EnrollmentToken.__table__, ClientEnrollmentReceipt.__table__, ClientSystemEncryptionKey.__table__,
+        ClientFlowUpdateProvisioningToken.__table__, ClientFlowRollbackPermit.__table__, ClientFlowRollbackEvent.__table__,
         ClientFlowUpdateReplay.__table__, RemoteDesktopClient.__table__, RemoteDesktopCredential.__table__,
     ]
     if postgres:
@@ -1363,6 +1364,10 @@ def test_forward_qualification_order_arm_rollback_and_acceptance(environment, mo
                 "failure_message":"physical fixture"})
         session.commit()
         ident = row.id
+        inventory = repair.pending_repair_inventory(session)
+        assert inventory == {"pending_recoveries": [{"id":ident,"client_id":3,"client_name":"Viborg1",
+            "target_version":row.target_version,"state":"recovery_failed","repair_stage":"awaiting_client"}],
+            "pending_recoveries_complete":True}
         assert admission.release_eligibility(session,client_id=3) == "installation_in_progress_or_failed"
         http.app.include_router(update_route.router,prefix="/api")
         token, _ = issue_update_access_token(credential=session.get(ClientFlowUpdateCredential,credential),
@@ -1397,6 +1402,8 @@ def test_forward_qualification_order_arm_rollback_and_acceptance(environment, mo
         report = http.post(endpoint,headers=signed,json=body_report)
         assert report.status_code == 200, report.text
         assert report.json()["stage"] == "awaiting_admin"
+        session.expire_all()
+        assert repair.pending_repair_inventory(session)["pending_recoveries"][0]["repair_stage"] == "awaiting_admin"
         assert http.post(endpoint,headers=signed,json=body_report).status_code == 401
         assert http.post(endpoint,headers=headers("POST",endpoint),json=body_report).status_code == 200
         assert http.post(admin_path+"/acknowledge",json={**ack_body,"confirmed":False}).status_code == 409
@@ -1404,6 +1411,8 @@ def test_forward_qualification_order_arm_rollback_and_acceptance(environment, mo
         ack = http.post(admin_path+"/acknowledge",json=ack_body)
         assert ack.status_code == 200, ack.text
         assert ack.json()["stage"] == "awaiting_local_finalize"
+        session.expire_all()
+        assert repair.pending_repair_inventory(session)["pending_recoveries"][0]["repair_stage"] == "awaiting_local_finalize"
         assert unacknowledged_recovery_failure(session,client_id=3).id == ident
         assert admission.release_eligibility(session,client_id=3) == "installation_in_progress_or_failed"
         final_path=endpoint+"-finalize"
@@ -1414,6 +1423,7 @@ def test_forward_qualification_order_arm_rollback_and_acceptance(environment, mo
         session.expire_all()
         assert session.get(ClientFlowDeployment,ident).state == "recovery_failed"
         assert unacknowledged_recovery_failure(session,client_id=3) is None
+        assert repair.pending_repair_inventory(session) == {"pending_recoveries": [], "pending_recoveries_complete":True}
         managed.require_installed_evidence(session,session.get(Client,3),primary.target)
         assert admission.release_eligibility(session,client_id=3) == "eligible"
         assert all(len(managed._events(session,ident,kind)) == 1 for kind in (repair.REPORT,repair.ACK,repair.FINAL))
@@ -1518,9 +1528,11 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     status_row.agent_version = policy.source["target_version"]
     status_row.reported_at = now
     session.add(status_row)
+    from tests.test_clientflow_update_auth_crypto import _key_material, _dpop
+    private, public_pem, key_id, jwk, thumbprint = _key_material()
     credential = str(uuid4())
     session.add(ClientFlowUpdateCredential(id=credential, client_id=3,
-        key_id="incoming-ci-key", public_key_pem="fixture-only", created_at=now))
+        key_id=key_id, public_key_pem=public_pem, created_at=now))
     # Durable historical source installation, linked to the exact earlier edge.
     edges = [edge for edge in registry["transitions"]
         if edge["target_release_id"] == policy.source["target_release_id"]]
@@ -1637,3 +1649,974 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     assert session.get(ClientFlowReleaseControl, 1).revision == policy.revision
     assert session.get(ClientFlowDeployment, ident).state == "rolled_back"
     assert session.get(ClientFlowDeployment, final.id).state == "succeeded"
+
+    # The same real updater identity may review local retention only after
+    # closed standard promotion. No deletion permit is ever returned.
+    from service1.routers import clientflow_update as update_route
+    from service1.clientflow_update_auth import issue_update_access_token, normalize_scopes
+    http.app.include_router(update_route.router, prefix="/api")
+    token, _ = issue_update_access_token(credential=session.get(ClientFlowUpdateCredential, credential),
+        client=session.get(Client, 3), scopes=normalize_scopes("deployment:read"), dpop_thumbprint=thumbprint)
+    retention_path = "/api/clientflow-update/local-retention/review"
+    def retention_headers():
+        return {"Authorization": "DPoP " + token,
+                "DPoP": _dpop(private, jwk, method="POST",
+                    htu="http://testserver" + retention_path, access_token=token)}
+    records = [{**entry["snapshot"], "manifest_sha256": "a"*64} for entry in registry["releases"]]
+    report = {"active_release_id": policy.target["target_release_id"],
+              "previous_release_id": policy.source["target_release_id"],
+              "highest_release_sequence": policy.target["target_release_sequence"], "records": records}
+    assert http.post(retention_path, json=report).status_code == 401
+    assert http.post(retention_path, headers=retention_headers(), json=report).status_code == 409
+    stamp = datetime.now(timezone.utc)
+    proposal = managed.review_promotion(session, now=stamp)
+    monkeypatch.setattr(managed, "load_catalog", lambda: proposal["catalog"])
+    managed.apply_closed_promotion(session, now=stamp,
+        expected_acceptance_id=saved.id, expected_revision=policy.revision+1)
+    session.commit()
+    signed = retention_headers()
+    reviewed = http.post(retention_path, headers=signed, json=report)
+    assert reviewed.status_code == 200, reviewed.text
+    result = reviewed.json()
+    assert result["client_id"] == 3 and result["credential_id"] == credential
+    assert result["deployment_id"] == final.id
+    assert set(result["protected_release_ids"]) == {
+        policy.source["target_release_id"], policy.target["target_release_id"]}
+    assert {row["release_id"] for row in result["review_candidates"]} == {
+        row["target_release_id"] for row in records} - set(result["protected_release_ids"])
+    assert result["central_dependencies_reviewed"] is True
+    assert result["durable_reservation_required"] is True
+    assert result["deletion_authorized"] is False
+    assert result["automatic_cleanup_enabled"] is False
+    assert http.post(retention_path, headers=signed, json=report).status_code == 401
+    bad = deepcopy(report)
+    bad["previous_release_id"] = report["active_release_id"]
+    assert http.post(retention_path, headers=retention_headers(), json=bad).status_code == 409
+    bad = deepcopy(report)
+    bad["records"][0]["bundle_sha256"] = "f"*64
+    assert http.post(retention_path, headers=retention_headers(), json=bad).status_code == 409
+    bad = deepcopy(report)
+    bad["records"].append(bad["records"][0])
+    assert http.post(retention_path, headers=retention_headers(), json=bad).status_code == 409
+    bad = deepcopy(report)
+    unknown = {**records[0], "target_release_id": "clientflow-1.0.0-seq-1",
+               "target_version": "1.0.0", "target_release_sequence": 1}
+    bad["records"].append(unknown)
+    held = http.post(retention_path, headers=retention_headers(), json=bad)
+    assert held.status_code == 200, held.text
+    assert held.json()["held_releases"] == [{"release_id": unknown["target_release_id"],
+        "reason": "unregistered_historical_release"}]
+    assert held.json()["deletion_authorized"] is False
+    assert session.get(ClientFlowReleaseControl, 1).revision == policy.revision+1
+
+    # Read-only rollback review on the actual managed installation history.
+    # Artifact IO is separately verified by the bounded trust-reader tests.
+    from service1 import clientflow_rollback_readiness as rollback_readiness
+    from service1 import clientflow_rollback_signing as rollback_signing
+    http.app.include_router(route.managed_router, prefix="/api")
+    def historical_trust(record):
+        assert record["snapshot"] == policy.target
+        return {"schema_version": 1, "enabled": False, "keys": []}
+    monkeypatch.setattr(rollback_readiness, "approved_source_trust", historical_trust)
+    monkeypatch.setattr(rollback_signing, "configured_public_identity", lambda: {
+        "key_id": "a"*32, "public_key_b64": "synthetic-public-identity"})
+    preview = http.get("/api/clientflow/release-administration/rollback/clients/3/preview")
+    assert preview.status_code == 200, preview.text
+    rollback = preview.json()
+    assert rollback["source"] == policy.target and rollback["target"] == policy.source
+    checks = {row["id"]: row["verified"] for row in rollback["checks"]}
+    assert checks["approved_client"] and checks["operation_quiescence"] and checks["registered_predecessor"]
+    assert checks["immutable_source_trust"] and not checks["source_accepts_signed_rollback"]
+    assert not checks["pinned_signer_and_policy"]
+    assert rollback["rollback_authorized"] is False
+    assert rollback["execution_claim_verified"] is False
+    assert rollback["local_predecessor_verified"] is False
+    assert rollback["signing_enabled"] is False
+    assert session.exec(select(ClientFlowRollbackPermit)).all() == []
+    session.rollback()
+
+    # Explicit default-closed preparation. Use synthetic signed trust only
+    # for the future-release protocol test; never change historical bytes.
+    from service1 import clientflow_managed_rollback_preparation as rbprep
+    from service1.clientflow_retention_reservation import require_no_pending as shared_interlock
+    from service1.clientflow_retention_reservation import RetentionReservationDenied as InterlockDenied
+    prep_path="/api/clientflow/release-administration/rollback/clients/3/preparations"
+    prep_body={"source_id":policy.target["target_release_id"],"target_id":policy.source["target_release_id"],
+               "confirmed":True,"password":"correct-password"}
+    monkeypatch.setenv(rbprep.FLAG,"false")
+    assert http.post(prep_path,json=prep_body).status_code==409
+    monkeypatch.setenv(rbprep.FLAG,"true")
+    assert http.post(prep_path,json=prep_body).status_code==409  # historical trust disabled
+    identity={"key_id":"a"*32,"public_key_b64":"synthetic-public-identity"}
+    monkeypatch.setattr(rollback_readiness,"approved_source_trust",lambda record:{
+        "schema_version":1,"enabled":True,"keys":[{**identity,"min_policy_revision":1,"minimum_safe_release_sequence":1239}]})
+    created=http.post(prep_path,json=prep_body)
+    assert created.status_code==200,created.text
+    operation=created.json()
+    operation_id=operation["request"]["operation_id"]
+    assert operation["state"]=="requested" and operation["rollback_authorized"] is False
+    assert http.post(prep_path,json=prep_body).json()==operation
+    assert http.get(prep_path).json()["operation"]==operation
+    assert http.get(prep_path).json()["recovery"]["credential_state"]=="original_active"
+    from service1.clientflow_retention_remote_recovery import ROLLBACK_RECOVERY_ENABLED
+    monkeypatch.setenv(ROLLBACK_RECOVERY_ENABLED,"false")
+    remote_path=prep_path+"/"+operation_id
+    remote_body={"request_sha256":operation["request_sha256"]}
+    commands_before={row.id for row in session.exec(select(ClientCommand)).all()}
+    tokens_before={row.id for row in session.exec(select(ClientFlowUpdateProvisioningToken)).all()}
+    assert http.post(remote_path+"/remote-prepare",json=remote_body).status_code==409
+    assert http.post(remote_path+"/remote-authorize",json={**remote_body,"confirmed":True,"password":"correct-password"}).status_code==409
+    assert {row.id for row in session.exec(select(ClientCommand)).all()}==commands_before
+    assert {row.id for row in session.exec(select(ClientFlowUpdateProvisioningToken)).all()}==tokens_before
+    assert "remote_recovery" not in http.get(prep_path).json()
+    nested_revocation=session.begin_nested()
+    try:
+        revoked=session.get(ClientFlowUpdateCredential,credential)
+        revoked.revoked_at=datetime.now(timezone.utc).replace(tzinfo=None)
+        session.add(revoked)
+        session.flush()
+        blocked=rbprep.operator_status(session,client_id=3)
+        assert blocked["recovery"]=={"operation_id":operation_id,"credential_state":"original_revoked",
+            "requires_recovery":True,"automatic_recovery_available":False,"local_claim_verified":False}
+        with pytest.raises(rbprep.PreparationDenied,match="identity differs"):
+            rbprep.cancel(session,client_id=3,operation_id=operation_id,
+                actor_user_id=operation["request"]["actor_user_id"],request_sha256=operation["request_sha256"])
+        # Exercise the shared provisioning engine without exposing an issuance
+        # endpoint before the root broker supports rollback recovery.
+        from service1.clientflow_update_auth import create_provisioning_token, consume_provisioning_token
+        from service1.clientflow_update_auth import ClientFlowUpdateAuthError
+        from service1 import clientflow_retention_reservation as recovery
+        _,replacement_pem,replacement_kid,_,_=_key_material()
+        arguments={"client":session.get(Client,3),"created_by_user_id":operation["request"]["actor_user_id"],
+                   "reservation_sha256":operation["request_sha256"],"expected_key_id":replacement_kid}
+        with pytest.raises(ClientFlowUpdateAuthError):
+            create_provisioning_token(session,**arguments,retention_operation_id=operation_id)
+        token_row,code=create_provisioning_token(session,**arguments,rollback_operation_id=operation_id)
+        assert recovery.recovery_token_marker(session,token_row).payload["operation_kind"]=="rollback"
+        _,wrong_pem,_,_,_=_key_material()
+        with pytest.raises(ClientFlowUpdateAuthError):
+            consume_provisioning_token(session,code=code,public_key_pem=wrong_pem)
+        successor,_,_=consume_provisioning_token(session,code=code,public_key_pem=replacement_pem)
+        assert successor.rotated_from_credential_id==credential
+        assert recovery.recovery_key_receipt(session,operation_id=operation_id,public_key_pem=replacement_pem,
+            operation_kind="rollback").id==successor.id
+        with pytest.raises(InterlockDenied):
+            recovery.recovery_key_receipt(session,operation_id=operation_id,public_key_pem=replacement_pem)
+        assert rbprep.client_status(session,client_id=3,credential_id=successor.id,
+            operation_id=operation_id)["operation"]==operation
+        with pytest.raises(rbprep.PreparationDenied):
+            rbprep.client_status(session,client_id=3,credential_id=credential,operation_id=operation_id)
+        cancelled=rbprep.cancel(session,client_id=3,operation_id=operation_id,
+            actor_user_id=arguments["created_by_user_id"],request_sha256=operation["request_sha256"])
+        assert cancelled["state"]=="cancelled"
+        with pytest.raises(InterlockDenied):
+            shared_interlock(session,client_id=3)
+        receipt=rbprep.CancellationReceipt(operation_id=operation_id,
+            request_sha256=operation["request_sha256"],cancellation_sha256=rbprep.digest(cancelled["cancellation"]),
+            state_sha256="a"*64,coordination_id=operation["request"]["coordination_id"],local_claim_released=True)
+        ack=rbprep.acknowledge_cancellation(session,client_id=3,credential_id=successor.id,report=receipt)
+        assert ack["ack"]["local_claim_released"] is True
+        shared_interlock(session,client_id=3)
+    finally:
+        nested_revocation.rollback()
+    session.rollback()
+    with pytest.raises(InterlockDenied,match="rollbackforberedelse"):
+        shared_interlock(session,client_id=3)
+    session.rollback()
+    prep_token,_=issue_update_access_token(credential=session.get(ClientFlowUpdateCredential,credential),
+        client=session.get(Client,3),scopes=normalize_scopes("deployment:read deployment:report"),dpop_thumbprint=thumbprint)
+    session.rollback()
+    prep_status="/api/clientflow-update/managed-rollback/preparation/status"
+    prep_observe="/api/clientflow-update/managed-rollback/preparation/observe"
+    def prep_headers(path):
+        return {"Authorization":"DPoP "+prep_token,"DPoP":_dpop(private,jwk,method="POST",
+                htu="http://testserver"+path,access_token=prep_token)}
+    assert http.post(prep_status,json={}).status_code==401
+    assert http.post(prep_status,json={},headers=prep_headers(prep_status)).json()["operation"]==operation
+    proof={"operation_id":operation_id,"request_sha256":operation["request_sha256"],
+           "coordination_id":operation["request"]["coordination_id"],"inventory":report,"state_sha256":"a"*64}
+    assert proof["coordination_id"]==rbprep.coordination_id(operation_id)
+    assert http.post(prep_observe,json={**proof,"coordination_id":str(uuid4())},headers=prep_headers(prep_observe)).status_code==409
+    changed=deepcopy(proof)
+    changed["inventory"]["previous_release_id"]=policy.target["target_release_id"]
+    assert http.post(prep_observe,json=changed,headers=prep_headers(prep_observe)).status_code==409
+    observed=http.post(prep_observe,json=proof,headers=prep_headers(prep_observe))
+    assert observed.status_code==200,observed.text
+    prepared=observed.json()
+    assert prepared["state"]=="prepared" and prepared["rollback_authorized"] is False
+    assert http.post(prep_observe,json=proof,headers=prep_headers(prep_observe)).json()==prepared
+    assert http.post(prep_observe,json={**proof,"state_sha256":"f"*64},headers=prep_headers(prep_observe)).status_code==409
+    assert session.exec(select(ClientFlowRollbackPermit)).all()==[]
+    session.rollback()
+    # Exercise the new signing core in an uncommitted transaction, using an
+    # actual Ed25519 key. No HTTP delivery is mounted and the real preparation
+    # remains unchanged for the subsequent cancellation tests.
+    from service1 import clientflow_managed_rollback_authority as rbexec
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption
+    import base64
+    key=Ed25519PrivateKey.generate()
+    monkeypatch.setenv(rollback_signing.MANAGED_SIGNING_FLAG,"false")
+    monkeypatch.setenv("CLIENTFLOW_ROLLBACK_SIGNING_KEY_PEM_B64",base64.b64encode(
+        key.private_bytes(Encoding.PEM,PrivateFormat.PKCS8,NoEncryption())).decode("ascii"))
+    # Undo the synthetic public identity function only for this test.
+    from clientflow_release_format.rollback_permit import b64_encode, verify_envelope_structure, canonical_bytes
+    import hashlib
+    from cryptography.hazmat.primitives.serialization import PublicFormat
+    real_identity={"key_id":hashlib.sha256(key.public_key().public_bytes(Encoding.DER,PublicFormat.SubjectPublicKeyInfo)).hexdigest()[:32],
+                   "public_key_b64":b64_encode(key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw))}
+    monkeypatch.setattr(rollback_signing,"configured_public_identity",lambda:real_identity)
+    monkeypatch.setattr(rollback_readiness,"approved_source_trust",lambda record:{
+        "schema_version":1,"enabled":True,"keys":[{**real_identity,"min_policy_revision":1,"minimum_safe_release_sequence":1239}]})
+    monkeypatch.setattr(rbexec,"_verified_artifact",lambda record, manifest_sha256: None)
+    prepared_row=session.get(ClientFlowDeploymentEvent,operation_id)
+    signing_args={"client_id":3,"operation_id":operation_id,"request_sha256":operation["request_sha256"],
+                  "proof_sha256":prepared["proof_sha256"]}
+    actor_id=prepared_row.payload["request"]["actor_user_id"]
+    with pytest.raises(rbprep.PreparationDenied):
+        rbexec.approve(session,**signing_args,actor_user_id=actor_id,reason="Test rollback")
+    session.rollback()
+    monkeypatch.setenv(rollback_signing.MANAGED_SIGNING_FLAG,"true")
+    with pytest.raises(rbprep.PreparationDenied):
+        rbexec.approve(session,**{**signing_args,"proof_sha256":"f"*64},actor_user_id=actor_id,reason="Test rollback")
+    session.rollback()
+    approval=rbexec.approve(session,**signing_args,actor_user_id=actor_id,reason="Test rollback")
+    assert approval["rollback_authorized"] is False
+    assert rbexec.approve(session,**signing_args,actor_user_id=actor_id,reason="Test rollback")==approval
+    with pytest.raises(rbprep.PreparationDenied):
+        rbexec.fence_and_sign(session,**signing_args,credential_id=str(uuid4()),approval_sha256=approval["approval_sha256"])
+    with pytest.raises(rbprep.PreparationDenied):
+        rbexec.fence_and_sign(session,**signing_args,credential_id=credential,approval_sha256="f"*64)
+    signed_args={**signing_args,"credential_id":credential,"approval_sha256":approval["approval_sha256"]}
+    issued=rbexec.fence_and_sign(session,**signed_args)
+    assert issued["rollback_authorized"] is False and issued["delivery_enabled"] is False
+    assert "signed_envelope" not in issued
+    permit=session.get(ClientFlowRollbackPermit,operation_id)
+    envelope=permit.signed_envelope
+    parsed,signature=verify_envelope_structure(envelope.encode("ascii"))
+    key.public_key().verify(signature,canonical_bytes(parsed))
+    assert parsed["permit_id"]==operation_id and parsed["update_credential_id"]==credential
+    assert parsed["from_release_id"]==policy.target["target_release_id"]
+    assert parsed["to_release_id"]==policy.source["target_release_id"]
+    assert rbexec.fence_and_sign(session,**signed_args)==issued
+    assert session.get(ClientFlowRollbackPermit,operation_id).signed_envelope==envelope
+    events=session.exec(select(ClientFlowRollbackEvent).where(ClientFlowRollbackEvent.permit_id==operation_id)).all()
+    assert len(events)==1 and events[0].details["approval_sha256"]==approval["approval_sha256"]
+    with pytest.raises(rbprep.PreparationDenied,match="signed permit"):
+        rbprep.cancel(session,client_id=3,operation_id=operation_id,actor_user_id=actor_id,
+                      request_sha256=operation["request_sha256"])
+    # Delivery is hard-closed until the whole protocol is released, even if
+    # environment flags are set. Synthetic evidence tests below run only in
+    # this uncommitted integration transaction.
+    from service1 import clientflow_managed_rollback_delivery as rbdelivery
+    from types import SimpleNamespace
+    import uuid as rollback_uuid
+    before=prepared_row.payload["request"]
+    pairs=[{"release_id":r["target_release_id"],"manifest_sha256":r["manifest_sha256"],
+            "source_tree_sha256":"a"*64,"prepared_runtime_sha256":"b"*64}
+           for r in report["records"] if r["target_release_id"] in
+           (policy.source["target_release_id"],policy.target["target_release_id"])]
+    refs=[{"snapshot":snap,"manifest_sha256":next(r["manifest_sha256"] for r in pairs
+           if r["release_id"]==snap["target_release_id"]),"source_tree_sha256":"a"*64,
+           "downloaded_bytes_verified":True} for snap in (policy.source,policy.target)]
+    monkeypatch.setattr(rbdelivery,"load_reference",lambda registry:{"verified":refs})
+    grant_request=rbdelivery.GrantRequest.model_validate({**{k:v for k,v in signed_args.items()
+        if k not in {"client_id","credential_id"}},"verified_pair":pairs,"stable_dispatcher_verified":True})
+    monkeypatch.setenv(rbdelivery.DELIVERY_FLAG,"true")
+    assert rbdelivery.delivery_enabled() is False
+    with pytest.raises(rbprep.PreparationDenied,match="delivery disabled"):
+        rbdelivery.grant(session,client_id=3,credential_id=credential,report=grant_request)
+    monkeypatch.setattr(rbdelivery,"DELIVERY_PROTOCOL_RELEASED",True)
+    with pytest.raises(rbprep.PreparationDenied,match="archive"):
+        rbdelivery.grant(session,client_id=3,credential_id=credential,
+            report=grant_request.model_copy(update={"verified_pair":[grant_request.verified_pair[0].model_copy(
+                update={"source_tree_sha256":"f"*64}),grant_request.verified_pair[1]]}))
+    grant=rbdelivery.grant(session,client_id=3,credential_id=credential,report=grant_request)
+    assert grant["rollback_authorized"] is True and grant["signed_envelope"]==envelope
+    assert rbdelivery.grant(session,client_id=3,credential_id=credential,report=grant_request)==grant
+    # The expiry branch is isolated by a savepoint. Never implicitly clear a
+    # signed reservation from a clock observation without root state evidence.
+    from service1 import clientflow_managed_rollback_expiry as rbexpiry
+    expiry=rbexpiry.ExpiryRequest(operation_id=operation_id,request_sha256=operation["request_sha256"],
+        proof_sha256=prepared["proof_sha256"],state_sha256=proof["state_sha256"],
+        coordination_id=proof["coordination_id"],envelope_sha256=grant["envelope_sha256"])
+    with pytest.raises(rbprep.PreparationDenied,match="not expired"):
+        rbexpiry.reconcile_expired(session,client_id=3,credential_id=credential,report=expiry)
+    nested=session.begin_nested()
+    try:
+        with monkeypatch.context() as expired:
+            expired.setattr(rbexec,"_now",lambda:int(permit.expires_at.replace(tzinfo=timezone.utc).timestamp())+1)
+            expired.setattr(rbexpiry,"load_client_presence",lambda *args:SimpleNamespace(status=SimpleNamespace(
+                is_online=True,agent_version=before["source"]["target_version"])))
+            assert rbprep.operator_status(session,client_id=3)["operation"]["execution"]["state"]=="expired_unstarted_review"
+            with pytest.raises(rbprep.PreparationDenied,match="proof differs"):
+                rbexpiry.reconcile_expired(session,client_id=3,credential_id=credential,
+                    report=expiry.model_copy(update={"state_sha256":"f"*64}))
+            with pytest.raises(InterlockDenied):
+                shared_interlock(session,client_id=3)
+            cancellation=rbexpiry.reconcile_expired(session,client_id=3,credential_id=credential,report=expiry)
+            assert cancellation["state"]=="cancelled" and cancellation["cancellation"]["reason"]=="expired_unstarted"
+            assert rbexpiry.reconcile_expired(session,client_id=3,credential_id=credential,report=expiry)==cancellation
+            with pytest.raises(InterlockDenied):
+                shared_interlock(session,client_id=3)
+            receipt=rbprep.CancellationReceipt(operation_id=operation_id,request_sha256=operation["request_sha256"],
+                cancellation_sha256=rbprep.digest(cancellation["cancellation"]),state_sha256=proof["state_sha256"],
+                coordination_id=proof["coordination_id"],local_claim_released=True)
+            ack=rbprep.acknowledge_cancellation(session,client_id=3,credential_id=credential,report=receipt)
+            assert rbprep.acknowledge_cancellation(session,client_id=3,credential_id=credential,report=receipt)==ack
+            shared_interlock(session,client_id=3)
+            assert session.get(ClientFlowRollbackPermit,operation_id).state=="revoked"
+    finally:
+        nested.rollback()
+    result_request=rbdelivery.ResultRequest.model_validate({
+        **{k:v for k,v in signed_args.items() if k not in {"client_id","credential_id"}},
+        "envelope_sha256":grant["envelope_sha256"],"receipt":{"permit_id":operation_id,
+        "event_id":str(rollback_uuid.uuid5(rollback_uuid.NAMESPACE_URL,"planiq-clientflow-rollback-succeeded:"+operation_id)),
+        "outcome":"succeeded","occurred_at":permit.issued_at.replace(tzinfo=timezone.utc).isoformat(),
+        "to_release_id":before["target"]["target_release_id"]},
+        "active_release_id":before["target"]["target_release_id"],"previous_release_id":before["source"]["target_release_id"],
+        "highest_release_sequence":before["source"]["target_release_sequence"],"state_sha256":"d"*64})
+    monkeypatch.setattr(rbdelivery,"load_client_presence",lambda *args:SimpleNamespace(status=SimpleNamespace(
+        is_online=True,agent_version=before["source"]["target_version"])))
+    with pytest.raises(rbprep.PreparationDenied,match="Canonical Status"):
+        rbdelivery.reconcile(session,client_id=3,credential_id=credential,report=result_request)
+    monkeypatch.setattr(rbdelivery,"load_client_presence",lambda *args:SimpleNamespace(status=SimpleNamespace(
+        is_online=True,agent_version=before["target"]["target_version"])))
+    monkeypatch.setattr(rbdelivery,"DELIVERY_PROTOCOL_RELEASED",False)
+    ack=rbdelivery.reconcile(session,client_id=3,credential_id=credential,report=result_request)
+    assert ack["state"]=="result_recorded" and ack["closure_authorized"] is False
+    assert rbdelivery.reconcile(session,client_id=3,credential_id=credential,report=result_request)==ack
+    with pytest.raises(rbprep.PreparationDenied,match="retry differs"):
+        rbdelivery.reconcile(session,client_id=3,credential_id=credential,
+            report=result_request.model_copy(update={"state_sha256":"f"*64}))
+    # The result alone cannot clear the reservation.
+    with pytest.raises(InterlockDenied):
+        shared_interlock(session,client_id=3)
+    from service1 import clientflow_managed_rollback_closure as rbclose
+    monkeypatch.setattr(rbclose,"load_client_presence",lambda *args:SimpleNamespace(status=SimpleNamespace(
+        is_online=True,agent_version=before["target"]["target_version"])))
+    cleanup=rbclose.ClosureRequest(operation_id=operation_id,request_sha256=operation["request_sha256"],
+        result_sha256=ack["result_sha256"],cleanup_state_sha256="e"*64)
+    with pytest.raises(rbprep.PreparationDenied):
+        rbclose.authorize_cleanup(session,client_id=3,credential_id=credential,
+            report=cleanup.model_copy(update={"result_sha256":"f"*64}))
+    cleanup_grant=rbclose.authorize_cleanup(session,client_id=3,credential_id=credential,report=cleanup)
+    assert rbclose.authorize_cleanup(session,client_id=3,credential_id=credential,report=cleanup)==cleanup_grant
+    with pytest.raises(InterlockDenied):
+        shared_interlock(session,client_id=3)
+    closed_report=rbclose.ClosureReceipt(**cleanup.model_dump(),grant_sha256=cleanup_grant["grant_sha256"],
+                                       local_claim_released=True)
+    with pytest.raises(rbprep.PreparationDenied):
+        rbclose.finish(session,client_id=3,credential_id=credential,
+            report=closed_report.model_copy(update={"local_claim_released":False}))
+    closure=rbclose.finish(session,client_id=3,credential_id=credential,report=closed_report)
+    assert closure["closure"]["installation"]["snapshot"]==policy.source
+    assert closure["closure"]["installation"]["highest_release_sequence"]==policy.target["target_release_sequence"]
+    assert rbclose.finish(session,client_id=3,credential_id=credential,report=closed_report)==closure
+    shared_interlock(session,client_id=3)
+    original=session.get(ClientFlowDeployment,before["deployment_id"])
+    assert original.state=="succeeded"
+    assert rbclose.installation_after(session,original)==closure["closure"]["installation"]
+    from dataclasses import replace
+    rb_client=session.get(Client,3)
+    assert rbprep.operator_status(session,client_id=3)["last_completed"]["closure_sha256"]==closure["closure_sha256"]
+    assert rbprep.operator_status(session,client_id=3,operation_id=operation_id)["operation"]["execution"]["state"]=="closed"
+    # Runtime proof accepts the exact rolled-back predecessor, but not the
+    # historical target; a new forward order must exceed the durable high-water.
+    managed.require_source_evidence(session,rb_client,policy,check_forward_highwater=False)
+    with pytest.raises(ValueError,match="high-water"):
+        managed.require_source_evidence(session,rb_client,policy)
+    with pytest.raises(ValueError,match="afsluttet rollback"):
+        managed.require_source_evidence(session,rb_client,replace(policy,source=policy.target),
+                                       check_forward_highwater=False)
+    newer=replace(policy,target={**policy.target,"target_release_sequence":policy.target["target_release_sequence"]+1})
+    managed.require_source_evidence(session,rb_client,newer)
+    session.rollback()
+    assert session.get(ClientFlowRollbackPermit,operation_id) is None
+    monkeypatch.setenv(rollback_signing.MANAGED_SIGNING_FLAG,"false")
+    monkeypatch.setattr(rollback_signing,"configured_public_identity",lambda:identity)
+    session.rollback()
+    cancel_path=prep_path+"/"+operation_id+"/cancel"
+    cancel_body={"request_sha256":operation["request_sha256"],"confirmed":True,"password":"correct-password"}
+    monkeypatch.setenv(rbprep.FLAG,"false")
+    assert http.post(cancel_path,json={**cancel_body,"request_sha256":"f"*64}).status_code==409
+    cancelled_prep=http.post(cancel_path,json=cancel_body)
+    assert cancelled_prep.status_code==200,cancelled_prep.text
+    assert cancelled_prep.json()["state"]=="cancelled" and cancelled_prep.json()["rollback_authorized"] is False
+    assert http.post(cancel_path,json=cancel_body).json()==cancelled_prep.json()
+    assert http.post(prep_status,json={"operation_id":operation_id},headers=prep_headers(prep_status)).json()["operation"]==cancelled_prep.json()
+    assert http.post(prep_observe,json=proof,headers=prep_headers(prep_observe)).json()==cancelled_prep.json()
+    assert http.get(prep_path).json()["operation"]==cancelled_prep.json()
+    with pytest.raises(InterlockDenied):
+        shared_interlock(session,client_id=3)
+    session.rollback()
+    receipt_path="/api/clientflow-update/managed-rollback/preparation/cancellation-receipt"
+    receipt={"operation_id":operation_id,"request_sha256":operation["request_sha256"],
+        "cancellation_sha256":rbprep.digest(cancelled_prep.json()["cancellation"]),
+        "state_sha256":proof["state_sha256"],"coordination_id":proof["coordination_id"],"local_claim_released":True}
+    assert http.post(receipt_path,json=receipt).status_code==401
+    assert http.post(receipt_path,json={**receipt,"local_claim_released":False},headers=prep_headers(receipt_path)).status_code==409
+    assert http.post(receipt_path,json={**receipt,"state_sha256":"f"*64},headers=prep_headers(receipt_path)).status_code==409
+    acknowledged=http.post(receipt_path,json=receipt,headers=prep_headers(receipt_path))
+    assert acknowledged.status_code==200,acknowledged.text
+    assert http.post(receipt_path,json=receipt,headers=prep_headers(receipt_path)).json()==acknowledged.json()
+    assert http.get(prep_path).json()["operation"] is None
+    session.rollback()
+    shared_interlock(session,client_id=3)
+    session.rollback()
+    monkeypatch.setattr(rollback_readiness,"approved_source_trust",historical_trust)
+
+    # Actual checked-in archive reference, delivered only through DPoP.
+    from service1.clientflow_retention_archive_reference import load_reference
+    reference = load_reference(managed.load_registry())
+    actual_manifests = {row["snapshot"]["target_release_id"]: row["manifest_sha256"]
+                        for row in reference["verified"]}
+    preflight_report = deepcopy(report)
+    for record in preflight_report["records"]:
+        record["manifest_sha256"] = actual_manifests[record["target_release_id"]]
+    preflight_path = "/api/clientflow-update/local-retention/preflight"
+    def preflight_headers():
+        return {"Authorization": "DPoP " + token,
+                "DPoP": _dpop(private, jwk, method="POST",
+                    htu="http://testserver" + preflight_path, access_token=token)}
+    assert http.post(preflight_path, json=preflight_report).status_code == 401
+    assert http.post(preflight_path, headers=retention_headers(), json=preflight_report).status_code == 401
+    signed_preflight = preflight_headers()
+    preflight = http.post(preflight_path, headers=signed_preflight, json=preflight_report)
+    assert preflight.status_code == 200, preflight.text
+    data = preflight.json()
+    assert data["reservation_created"] is False and data["deletion_authorized"] is False
+    assert data["archive_reference"]["live_archive_availability_verified"] is False
+    assert len(data["archive_reference"]["verified"]) == 3
+    from service1.clientflow_retention_archive_reference import load_runtime_reference
+    runtime = load_runtime_reference(managed.load_registry())
+    by_release = {row["release_id"]: row for row in runtime["verified"]}
+    delivered = data["archive_reference"]["runtime_reference"]
+    assert delivered["historical_client_runtime_verified"] is False
+    assert delivered["deletion_authorized"] is False
+    assert len(delivered["verified"]) == 3
+    assert all(row == by_release[row["release_id"]] for row in delivered["verified"])
+    assert http.post(preflight_path, headers=signed_preflight, json=preflight_report).status_code == 401
+    assert http.post(preflight_path, headers=preflight_headers(), json=report).status_code == 409
+    from service1.clientflow_retention_reservation import pending_reservation as preflight_pending
+    assert preflight_pending(session) is None
+
+    # Mounted protocol with real committed DB state in SQLite and disposable
+    # PostgreSQL. Network bytes are exercised separately in archive CI.
+    from service1.clientflow_local_retention_review import LocalRetentionReviewRequest
+    from service1.clientflow_retention_reservation import (
+        reserve, reconcile, pending_reservation, require_no_pending,
+        RetentionReservationDenied, RESERVED, CLOSED, FENCED, ABANDONED,
+        fence_execution, abandon_unissued,
+    )
+    from service1.clientflow_deployments import create_authorized_deployment, ClientFlowDeploymentConflict
+    from service1.system_control import queue_system_command
+    from fastapi import HTTPException
+    operation_id = str(uuid4())
+    inventory = LocalRetentionReviewRequest.model_validate(preflight_report)
+    args = dict(client_id=3, credential_id=credential, operation_id=operation_id,
+                inventory=inventory, expected_inventory_sha256=data["review"]["inventory_sha256"])
+    from service1 import clientflow_retention_protocol
+    protocol_base = "/api/clientflow-update/local-retention/reservations"
+    # Keep the read-only token for explicit privilege separation tests.
+    read_token = token
+    report_token, _ = issue_update_access_token(
+        credential=session.get(ClientFlowUpdateCredential, credential),
+        client=session.get(Client, 3),
+        scopes=normalize_scopes("deployment:read deployment:report"),
+        dpop_thumbprint=thumbprint)
+    session.rollback()
+
+    def protocol_headers(path, access_token=report_token):
+        return {"Authorization": "DPoP " + access_token,
+                "DPoP": _dpop(private, jwk, method="POST",
+                    htu="http://testserver" + path, access_token=access_token)}
+    reserve_body = {"operation_id": operation_id, "inventory": preflight_report,
+                    "expected_inventory_sha256": args["expected_inventory_sha256"]}
+    monkeypatch.delenv(clientflow_retention_protocol.ENABLE_FLAG, raising=False)
+    assert http.post(protocol_base, json=reserve_body).status_code == 401
+    assert http.post(protocol_base, headers=protocol_headers(protocol_base), json=reserve_body).status_code == 409
+    assert pending_reservation(session) is None
+    monkeypatch.setenv(clientflow_retention_protocol.ENABLE_FLAG, "true")
+    assert http.post(protocol_base, headers=protocol_headers(protocol_base, read_token),
+                     json=reserve_body).status_code == 401
+    assert pending_reservation(session) is None
+    signed = protocol_headers(protocol_base)
+    reply = http.post(protocol_base, headers=signed, json=reserve_body)
+    assert reply.status_code == 200, reply.text
+    reserved = reply.json()
+    assert reserved["state"] == "reserved" and reserved["deletion_authorized"] is False
+    assert http.post(protocol_base, headers=signed, json=reserve_body).status_code == 401
+    monkeypatch.delenv(clientflow_retention_protocol.ENABLE_FLAG)
+    retry = http.post(protocol_base, headers=protocol_headers(protocol_base), json=reserve_body)
+    assert retry.status_code == 200 and retry.json() == reserved
+    monkeypatch.setenv(clientflow_retention_protocol.ENABLE_FLAG, "true")
+    status_path = protocol_base + "/" + operation_id + "/status"
+    status_body = {"reservation_sha256": reserved["reservation_sha256"]}
+    reply = http.post(status_path, headers=protocol_headers(status_path, read_token), json=status_body)
+    assert reply.status_code == 200 and reply.json()["state"] == "reserved"
+    assert reply.json()["fence"] is None and reply.json()["deletion_authorized"] is False
+    session.rollback()
+    with Session(session.get_bind()) as fresh:
+        assert pending_reservation(fresh, client_id=3) == operation_id
+        assert pending_reservation(fresh, client_id=4) is None
+        assert pending_reservation(fresh) == operation_id
+        assert reserve(fresh, **args) == reserved
+        fresh.commit()
+    with pytest.raises(RetentionReservationDenied):
+        reserve(session, **{**args, "operation_id":str(uuid4())})
+    session.rollback()
+    with pytest.raises(RetentionReservationDenied):
+        managed.require_quiescent_release_authority(session, now=stamp)
+    session.rollback()
+    with pytest.raises(HTTPException) as blocked:
+        queue_system_command(session, client_id=3, command_type="reboot", payload={},
+            requested_by_user_id=1, ttl_seconds=60, idempotency_prefix="retention-fixture")
+    assert blocked.value.status_code == 409
+    session.rollback()
+    with pytest.raises(ClientFlowDeploymentConflict, match="retention"):
+        create_authorized_deployment(session, client_id=3, requested_by_user_id=1,
+            **policy.target, allow_downgrade=False, reason=None)
+    session.rollback()
+    from service1.clientflow_update_auth import (
+        ClientFlowUpdateAuthError, create_provisioning_token, rotate_update_credential,
+    )
+    from service1.lifecycle import ClientPurgeBlocked, prepare_client_for_permanent_delete
+    with pytest.raises(ClientFlowUpdateAuthError, match="retention"):
+        create_provisioning_token(session, client=session.get(Client, 3), created_by_user_id=1)
+    session.rollback()
+    with pytest.raises(ClientFlowUpdateAuthError, match="retention"):
+        rotate_update_credential(session, current=session.get(ClientFlowUpdateCredential, credential),
+                                 new_public_key_pem="not-reached")
+    session.rollback()
+    with pytest.raises(ClientPurgeBlocked, match="retention"):
+        prepare_client_for_permanent_delete(session, client_id=3)
+    session.rollback()
+    assert session.get(Client, 3).status == "approved"
+    assert session.get(ClientFlowUpdateCredential, credential).revoked_at is None
+    assert pending_reservation(session, client_id=3) == operation_id
+    # Real mounted lifecycle endpoints must reject scope/status changes
+    # before any mutation, including the compatibility update path.
+    from service1.routers import clients as client_route
+    http.app.include_router(client_route.router, prefix="/api")
+    http.app.dependency_overrides[client_route.get_current_user_or_client] = lambda: session.get(User, 1)
+    for method, path, body in (
+        ("PUT", "/api/clients/3/update", {"organization_id": None}),
+        ("POST", "/api/clients/3/change-organization", {"organization_id": None}),
+        ("POST", "/api/clients/3/approve", {}),
+        ("DELETE", "/api/clients/3/remove", None),
+        ("POST", "/api/clients/3/restore", None),
+    ):
+        denied = http.request(method, path, json_body=body)
+        assert denied.status_code == 409 and "retention" in denied.text, denied.text
+        session.rollback()
+    assert session.get(Client, 3).status == "approved"
+    assert session.get(Client, 3).deleted_at is None
+    document = reserved["reservation"]
+    assert document["organization_id"] == session.get(Client, 3).organization_id
+    final_inventory = LocalRetentionReviewRequest.model_validate(document["expected_after"])
+    assert len(document["retire_release_ids"]) == 1
+    rid = document["retire_release_ids"][0]
+    assert rid == min((row["release_id"] for row in result["review_candidates"]),
+                      key=lambda value: int(value.rsplit("-seq-", 1)[1]))
+    from service1.clientflow_local_retention_review import digest as retention_digest
+    selected = {document["before"]["active_release_id"], document["before"]["previous_release_id"], rid}
+    observations = {row["target_release_id"]: row for row in document["before"]["records"]}
+    current_registry = managed.load_registry()
+    archive_rows = [row for row in reference["verified"] if row["snapshot"]["target_release_id"] in selected]
+    local_rows = []
+    candidate = observations[rid]
+    record = {key: candidate[key] for key in ("bundle_sha256", "bundle_size", "release_approval_reference",
+        "release_candidate_sha256", "source_commit", "manifest_sha256")}
+    record.update(version=candidate["target_version"], release_sequence=candidate["target_release_sequence"])
+    # The candidate is historical and has no original preparation seal.
+    for release_id in sorted(selected):
+        expected = by_release[release_id]
+        local_rows.append({key: expected[key] for key in ("release_id", "manifest_sha256", "source_tree_sha256",
+            "bundle_sha256", "record_path", "relocated_runtime_sha256", "normalized_script_rows")})
+        local_rows[-1].update(observed_runtime_sha256="c"*64, observed_record_sha256="d"*64,
+            original_preparation_seal_verified=release_id != rid, historical_pre_relocation_hashes_verified=False,
+            journal_record_sha256=retention_digest(record) if release_id == rid else "e"*64)
+    archive_report = {"mode": "read_only_github_archive_verification", "repository": "kulvib/display-planiq",
+        "registry_fingerprint": retention_digest(current_registry), "independent_github_bytes_observed": True,
+        "deletion_authorized": False, "verified": archive_rows}
+    local_report = {"schema_version": 2, "operation_id": operation_id,
+        "reservation_sha256": reserved["reservation_sha256"], "inventory_sha256": document["before_sha256"],
+        "archive_reference_sha256": document["archive_reference_sha256"],
+        "runtime_reference_sha256": document["runtime_reference_sha256"],
+        "comparison_schema": delivered["comparison_schema"], "source_payload_matches_archive": True,
+        "relocated_runtime_matches_independent_reference": True,
+        "historical_pre_relocation_hashes_verified": False, "deletion_authorized": False, "verified": local_rows}
+    local_receipt = {"schema_version": 1, "status": "retired", "plan": {
+        "schema_version": 1, "operation_id": operation_id, "release_id": rid, "record": record,
+        **{key: document["before"][key] for key in ("active_release_id", "previous_release_id", "highest_release_sequence")}}}
+    closure_args = dict(client_id=3, credential_id=credential, operation_id=operation_id,
+        reservation_sha256=reserved["reservation_sha256"],
+        inventory=final_inventory, local_receipt=local_receipt)
+    with pytest.raises(RetentionReservationDenied):
+        reconcile(session, **{**closure_args, "inventory":inventory})
+    session.rollback()
+    with pytest.raises(RetentionReservationDenied):
+        reconcile(session, **{**closure_args, "reservation_sha256":"f"*64})
+    session.rollback()
+    assert pending_reservation(session, client_id=3) == operation_id
+    # A bypassing writer or unexpected status change must not let an old
+    # authenticated reservation close against a different client scope.
+    organization = Organization(name="retention-scope-test")
+    session.add(organization)
+    session.flush()
+    scope_client = session.get(Client, 3)
+    scope_client.organization_id = organization.id
+    session.add(scope_client)
+    session.commit()
+    with pytest.raises(RetentionReservationDenied, match="scope"):
+        reserve(session, **args)
+    session.rollback()
+    with pytest.raises(RetentionReservationDenied, match="scope"):
+        reconcile(session, **closure_args)
+    session.rollback()
+    scope_client = session.get(Client, 3)
+    scope_client.organization_id = document["organization_id"]
+    session.add(scope_client)
+    session.commit()
+    assert pending_reservation(session, client_id=3) == operation_id
+    with pytest.raises(RetentionReservationDenied, match="fence missing"):
+        reconcile(session, **closure_args)
+    session.rollback()
+    fence_args = {key: closure_args[key] for key in
+                  ("client_id", "credential_id", "operation_id", "reservation_sha256")}
+    fence_args.update(archive_report=archive_report, local_report=local_report)
+    for field in ("archive_report", "local_report"):
+        invalid = deepcopy(fence_args)
+        invalid[field]["verified"].pop()
+        with pytest.raises(RetentionReservationDenied):
+            fence_execution(session, **invalid)
+        session.rollback()
+    invalid = deepcopy(fence_args)
+    invalid["local_report"]["verified"][0]["source_tree_sha256"] = "f"*64
+    with pytest.raises(RetentionReservationDenied, match="Local integrity proof differs"):
+        fence_execution(session, **invalid)
+    session.rollback()
+    for key in ("relocated_runtime_sha256", "record_path", "journal_record_sha256"):
+        invalid = deepcopy(fence_args)
+        invalid["local_report"]["verified"][0][key] = "not-valid"
+        with pytest.raises(RetentionReservationDenied):
+            fence_execution(session, **invalid)
+        session.rollback()
+    invalid = deepcopy(fence_args)
+    invalid["archive_report"]["verified"][0]["asset_id"] += 1
+    with pytest.raises(RetentionReservationDenied, match="reviewed reference"):
+        fence_execution(session, **invalid)
+    session.rollback()
+    from service1 import clientflow_retention_live_archive as live_archive
+    import time
+    live_calls = []
+    def observe(registry, ids):
+        assert not session.in_transaction()
+        live_calls.append(ids)
+        return live_archive.LiveArchiveObservation(json.dumps({**archive_report,
+            "reference_sha256": document["archive_reference_sha256"]}), time.monotonic())
+    monkeypatch.setattr(live_archive, "verify_live_archive", observe)
+    execute_path = protocol_base + "/" + operation_id + "/execute"
+    execute_body = {**status_body, "local_report": local_report}
+    assert http.post(execute_path, headers=protocol_headers(execute_path, read_token),
+                     json=execute_body).status_code == 401
+    assert http.post(execute_path, headers=protocol_headers(execute_path),
+                     json={**execute_body, "archive_report": archive_report}).status_code == 422
+    invalid_body = deepcopy(execute_body)
+    invalid_body["local_report"]["verified"][0]["relocated_runtime_sha256"] = "f"*64
+    assert http.post(execute_path, headers=protocol_headers(execute_path), json=invalid_body).status_code == 409
+    assert not live_calls
+    reply = http.post(execute_path, headers=protocol_headers(execute_path), json=execute_body)
+    assert reply.status_code == 200, reply.text
+    grant = reply.json()
+    assert grant["deletion_authorized"] is True and grant["live_archive_availability_verified"] is True
+    fence = grant["fence"]
+    assert fence["integrity"]["schema_version"] == 2
+    assert fence["deletion_authorized"] is False
+    assert fence["integrity_sha256"] == retention_digest(fence["integrity"])
+    assert live_calls == [sorted(selected)]
+    reply = http.post(status_path, headers=protocol_headers(status_path), json=status_body)
+    assert reply.status_code == 200 and reply.json()["state"] == "execution_fenced"
+    assert reply.json()["fence"] == fence and reply.json()["deletion_authorized"] is False
+    session.rollback()
+    abandon_args = {key: fence_args[key] for key in ("client_id", "operation_id", "reservation_sha256")}
+    with Session(session.get_bind()) as fresh:
+        assert fence_execution(fresh, **fence_args) == fence
+        assert reserve(fresh, **args)["state"] == "execution_fenced"
+        with pytest.raises(RetentionReservationDenied, match="recovery required"):
+            abandon_unissued(fresh, **abandon_args, actor_user_id=1)
+        fresh.rollback()
+    wrong_receipt = deepcopy(local_receipt)
+    wrong_receipt["plan"]["record"]["prepared_runtime_sha256"] = "f"*64
+    with pytest.raises(RetentionReservationDenied, match="receipt record differs"):
+        reconcile(session, **{**closure_args, "local_receipt": wrong_receipt})
+    session.rollback()
+    monkeypatch.delenv(clientflow_retention_protocol.ENABLE_FLAG)
+    reconcile_path = protocol_base + "/" + operation_id + "/reconcile"
+    terminal_body = {**status_body, "inventory": document["expected_after"], "local_receipt": local_receipt}
+    assert http.post(reconcile_path, headers=protocol_headers(reconcile_path, read_token),
+                     json=terminal_body).status_code == 401
+    reply = http.post(reconcile_path, headers=protocol_headers(reconcile_path), json=terminal_body)
+    assert reply.status_code == 200, reply.text
+    receipt = reply.json()["closure"]
+    assert receipt["local_receipt_sha256"] == retention_digest(local_receipt)
+    assert reply.json()["deletion_authorized"] is False
+    session.rollback()
+    with Session(session.get_bind()) as fresh:
+        require_no_pending(fresh, client_id=3)
+        assert reconcile(fresh, **closure_args) == receipt
+        assert reserve(fresh, **args)["state"] == "reconciled"
+        assert len(fresh.exec(select(ClientFlowDeploymentEvent).where(
+            ClientFlowDeploymentEvent.deployment_id == final.id,
+            ClientFlowDeploymentEvent.event_type.in_([RESERVED, FENCED, CLOSED]))).all()) == 3
+        fresh.commit()
+    with pytest.raises(RetentionReservationDenied):
+        reconcile(session, **{**closure_args, "local_receipt": wrong_receipt})
+    session.rollback()
+    assert session.get(ClientFlowDeployment, final.id).state == "succeeded"
+
+    # Separate operation, never fenced. Cancellation remains possible after
+    # emergency revocation, with immutable audit identity.
+    unused_id = str(uuid4())
+    unused = reserve(session, **{**args, "operation_id": unused_id})
+    session.commit()
+    unused_abandon = dict(client_id=3, operation_id=unused_id,
+                          reservation_sha256=unused["reservation_sha256"])
+    admin_status = "/api/clientflow/release-administration/retention/clients/3"
+    admin_abandon = admin_status + "/" + unused_id + "/abandon"
+    admin_body = {"reservation_sha256": unused["reservation_sha256"],
+                  "password": "correct-password", "confirmed": True}
+    reply = http.get(admin_status)
+    assert reply.status_code == 200 and reply.json()["operation"]["operation_id"] == unused_id
+    assert reply.json()["operation"]["can_abandon"] is True
+    assert http.get(admin_status + "?operation_id=" + operation_id).json()["operation"]["can_abandon"] is False
+    assert http.post(admin_status + "/" + operation_id + "/abandon",
+        json={**admin_body, "reservation_sha256": reserved["reservation_sha256"]}).status_code == 409
+    assert http.post(admin_abandon, json={**admin_body, "confirmed": False}).status_code == 409
+    assert http.post(admin_abandon, json={**admin_body, "reservation_sha256": "f"*64}).status_code == 409
+    assert http.post(admin_abandon, json={**admin_body, "password": "incorrect"}).status_code == 403
+    with pytest.raises(RetentionReservationDenied, match="superadministrator"):
+        abandon_unissued(session, **unused_abandon, actor_user_id=999999)
+    session.rollback()
+    revoked = session.get(ClientFlowUpdateCredential, credential)
+    revoked.revoked_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    session.add(revoked)
+    session.commit()
+    assert pending_reservation(session, client_id=3) == unused_id
+    reply = http.get(admin_status)
+    assert reply.status_code == 200 and reply.json()["operation"]["credential_revoked"] is True
+    reply = http.post(admin_abandon, json=admin_body)
+    assert reply.status_code == 200, reply.text
+    cancelled = reply.json()["closure"]
+    assert reply.json()["deletion_authorized"] is False
+    assert http.post(admin_abandon, json=admin_body).json() == reply.json()
+    assert http.get(admin_status).json()["operation"] is None
+    assert http.get(admin_status + "?operation_id=" + unused_id).json()["operation"]["state"] == "abandoned"
+    session.rollback()
+    with Session(session.get_bind()) as fresh:
+        require_no_pending(fresh, client_id=3)
+        assert abandon_unissued(fresh, **unused_abandon, actor_user_id=1) == cancelled
+        assert fresh.get(ClientFlowUpdateCredential, credential).revoked_at is not None
+        assert len(fresh.exec(select(ClientFlowDeploymentEvent).where(
+            ClientFlowDeploymentEvent.deployment_id == final.id,
+            ClientFlowDeploymentEvent.event_type == ABANDONED)).all()) == 1
+        fresh.commit()
+    with pytest.raises(RetentionReservationDenied, match="credential changed"):
+        fence_execution(session, **unused_abandon, credential_id=credential,
+                        archive_report=archive_report, local_report=local_report)
+    session.rollback()
+    recovery_path = admin_status + "/" + unused_id + "/recover-credential"
+    replacement, pem, replacement_key_id, replacement_jwk, replacement_thumbprint = _key_material()
+    recovery_body = {**admin_body, "expected_key_id": replacement_key_id}
+    assert http.post(recovery_path, json={**recovery_body, "confirmed": False}).status_code == 409
+    assert http.post(recovery_path, json={**recovery_body, "reservation_sha256": "f"*64}).status_code == 409
+    reply = http.post(recovery_path, json=recovery_body)
+    assert reply.status_code == 200, reply.text
+    assert reply.json()["expected_key_id"] == replacement_key_id
+    # The normal administrative path prepares the key remotely and delivers
+    # only an RSA-OAEP envelope to the independent root broker.
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    import base64, hashlib
+    manual_code = reply.json()["code"]
+    system_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    system_pem = system_key.public_key().public_bytes(serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo).decode("ascii")
+    session.add(ClientSystemEncryptionKey(id="retention-system-key", client_id=3,
+        public_key_pem=system_pem, created_at=datetime.now(timezone.utc).replace(tzinfo=None)))
+    system_credential = session.exec(select(ClientDomainCredential).where(
+        ClientDomainCredential.client_id == 3, ClientDomainCredential.domain == "system")).one_or_none()
+    if system_credential is None:
+        system_credential = ClientDomainCredential(id=str(uuid4()),client_id=3,domain="system",
+            secret_hash="synthetic",created_at=datetime.now(timezone.utc).replace(tzinfo=None))
+        session.add(system_credential)
+        session.flush()
+    system_status = session.exec(select(ClientDomainStatus).where(
+        ClientDomainStatus.client_id == 3, ClientDomainStatus.domain == "system")).one_or_none()
+    if system_status is None:
+        system_status = ClientDomainStatus(id=str(uuid4()),client_id=3,domain="system",
+            credential_id=system_credential.id,reported_at=datetime.now(timezone.utc).replace(tzinfo=None))
+    system_status.credential_id=system_credential.id
+    system_status.observed_state="online"
+    system_status.status_payload={"broker_socket":True,"retention_recovery_protocol":1}
+    system_status.reported_at=datetime.now(timezone.utc).replace(tzinfo=None)
+    session.add(system_status)
+    session.commit()
+    remote_prepare = admin_status + "/" + unused_id + "/remote-prepare"
+    remote_authorize = admin_status + "/" + unused_id + "/remote-authorize"
+    assert http.post(remote_authorize,json=admin_body).status_code == 409
+    prepared = http.post(remote_prepare,json={"reservation_sha256":unused["reservation_sha256"]})
+    assert prepared.status_code == 200, prepared.text
+    prepare_row = session.get(ClientCommand,prepared.json()["command_id"])
+    assert prepare_row.command_type == "retention_recovery_prepare" and prepare_row.status == "queued"
+    prepare_row.status="succeeded"
+    prepare_row.completed_at=datetime.now(timezone.utc).replace(tzinfo=None)
+    prepare_row.result={"status":"recovery_key_prepared","client_id":3,"operation_id":unused_id,
+                        "key_id":replacement_key_id,"credential_installed":False}
+    session.add(prepare_row)
+    session.commit()
+    ready=http.get(admin_status+"?operation_id="+unused_id).json()["operation"]["remote_recovery"]
+    assert ready["can_authorize"] is True
+    assert http.post(remote_authorize,json={**admin_body,"confirmed":False}).status_code==409
+    authorized=http.post(remote_authorize,json=admin_body)
+    assert authorized.status_code==200,authorized.text
+    assert "code" not in authorized.json() and "expected_key_id" not in authorized.json()
+    install_row=session.get(ClientCommand,authorized.json()["command_id"])
+    assert install_row.command_type=="retention_recovery_install" and install_row.status=="queued"
+    assert install_row.payload_encryption_key_id=="retention-system-key"
+    encrypted=install_row.payload["encrypted_payload"]
+    plaintext=system_key.decrypt(base64.b64decode(encrypted["ciphertext_b64"]),
+        padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=b"clientflow-retention-recovery-v1"))
+    binding={"client_id":3,"command_id":install_row.id,"operation_id":unused_id,
+             "reservation_sha256":unused["reservation_sha256"],"key_id":replacement_key_id}
+    assert plaintext[:32]==hashlib.sha256(json.dumps(binding,sort_keys=True,separators=(",",":")).encode("ascii")).digest()
+    remote_code=plaintext[32:].decode("ascii")
+    assert remote_code != manual_code and remote_code not in json.dumps(install_row.payload)
+    assert http.post(remote_authorize,json=admin_body).status_code==409
+    provision_path = "/api/clientflow-update/provision"
+    def proof_for(key, jwk):
+        return _dpop(key, jwk, method="POST", htu="http://testserver" + provision_path)
+    assert http.post(provision_path,json={"code":manual_code,"public_key_pem":pem,
+        "recovery_proof":proof_for(replacement,replacement_jwk)}).status_code==401
+    provision_body = {"code": remote_code, "public_key_pem": pem}
+    wrong_key, wrong_pem, _, wrong_jwk, _ = _key_material()
+    assert http.post(provision_path, json={**provision_body, "public_key_pem": wrong_pem,
+        "recovery_proof": proof_for(wrong_key, wrong_jwk)}).status_code == 401
+    assert http.post(provision_path, json=provision_body).status_code == 401
+    provision_body["recovery_proof"] = proof_for(replacement, replacement_jwk)
+    provision = http.post(provision_path, json=provision_body)
+    assert provision.status_code == 200, provision.text
+    new_id = provision.json()["id"]
+    assert provision.json()["rotated_from_credential_id"] == credential
+    assert http.post(provision_path, json=provision_body).status_code == 401
+    retry = http.post(provision_path, json={**provision_body, "recovery_proof": proof_for(replacement, replacement_jwk)})
+    assert retry.status_code == 200 and retry.json() == provision.json()
+    assert http.post(recovery_path, json=recovery_body).status_code == 409
+    receipt_path="/api/clientflow-update/local-retention/recovery-credential-receipt"
+    receipt_body={"operation_id":unused_id,"public_key_pem":pem}
+    assert http.post(receipt_path,json=receipt_body).status_code==401
+    signed_receipt={"DPoP":_dpop(replacement,replacement_jwk,method="POST",htu="http://testserver"+receipt_path)}
+    read_receipt=http.post(receipt_path,headers=signed_receipt,json=receipt_body)
+    assert read_receipt.status_code==200 and read_receipt.json()["id"]==new_id
+    assert http.post(receipt_path,headers=signed_receipt,json=receipt_body).status_code==401
+    assert http.post(receipt_path,headers={"DPoP":_dpop(replacement,replacement_jwk,method="POST",
+        htu="http://testserver"+receipt_path)},json={**receipt_body,"operation_id":operation_id}).status_code==401
+    # Simulate the command expiring after central provisioning committed.
+    install_row=session.get(ClientCommand,authorized.json()["command_id"])
+    install_row.status="expired"
+    install_row.completed_at=datetime.now(timezone.utc).replace(tzinfo=None)
+    session.add(install_row)
+    session.commit()
+    assert http.get(admin_status+"?operation_id="+unused_id).json()["operation"]["remote_recovery"]["can_resume"] is True
+    resumed=http.post(remote_authorize,json=admin_body)
+    assert resumed.status_code==200,resumed.text
+    resume_row=session.get(ClientCommand,resumed.json()["command_id"])
+    assert resume_row.payload["receipt_only"] is True and "encrypted_payload" not in resume_row.payload
+    new_token, _ = issue_update_access_token(credential=session.get(ClientFlowUpdateCredential, new_id),
+        client=session.get(Client, 3), scopes=normalize_scopes("deployment:read deployment:report"),
+        dpop_thumbprint=replacement_thumbprint)
+    session.rollback()
+    def recovery_headers(path):
+        return {"Authorization": "DPoP " + new_token, "DPoP": _dpop(replacement, replacement_jwk,
+                method="POST", htu="http://testserver" + path, access_token=new_token)}
+    recovered_path = protocol_base + "/" + unused_id + "/status"
+    reply = http.post(recovered_path, headers=recovery_headers(recovered_path),
+                     json={"reservation_sha256": unused["reservation_sha256"]})
+    assert reply.status_code == 200 and reply.json()["state"] == "abandoned", reply.text
+    assert reply.json()["reservation"]["credential_id"] == credential
+    assert http.post(status_path, headers=recovery_headers(status_path), json=status_body).status_code == 409
+    reply = http.post(protocol_base, headers=recovery_headers(protocol_base), json={**reserve_body,
+        "operation_id": unused_id, "recover_only": True})
+    assert reply.status_code == 200 and reply.json()["state"] == "abandoned"
+    assert http.post(protocol_base, headers=recovery_headers(protocol_base), json={**reserve_body,
+        "operation_id": str(uuid4()), "recover_only": True}).status_code == 409
+    assert session.get(ClientFlowUpdateCredential, credential).revoked_at is not None
+    session.rollback()
+
+
+
+
+
+def test_authenticated_rotation_inventory_full_fleet_and_revocation(environment):
+    from datetime import timezone
+    from uuid import uuid4
+    from service1 import clientflow_rotation_inventory as survey
+    from service1.shared_domain import claim_shared_command, complete_shared_command
+    http,session=environment
+    now=survey.utcnow()
+    boot,credential_id,batch=[str(uuid4()) for _ in range(3)]
+    client=session.get(Client,3)
+    client.last_boot_id=boot
+    session.add(client)
+    credential=ClientDomainCredential(id=credential_id,client_id=3,domain="system",
+        secret_hash="fixture-not-a-credential",token_version=0,created_at=now)
+    session.add(credential)
+    session.flush()
+    status=ClientDomainStatus(id=str(uuid4()),client_id=3,domain="system",
+        credential_id=credential_id,observed_state="online",boot_id=boot,reported_at=now,
+        status_payload={"broker_socket":True,"rotation_inventory_protocol":1})
+    session.add(status)
+    session.commit()
+    registry=survey.load_registry()
+    pin=survey.fingerprint(registry)
+    # Use the actual durable queue and claims, not a mock of the collector.
+    body=dict(survey_id=batch,expected_registry_fingerprint=pin,actor_user_id=1)
+    queued=survey.queue_surveys(session,**body)
+    session.commit()
+    assert queued["client_count"]==1 and not queued["rotation_authorized"]
+    assert survey.queue_surveys(session,**body)==queued
+    row=session.get(ClientCommand,survey.command_id(batch,3))
+    claimed=claim_shared_command(session,credential=credential,lease_seconds=300)["claimed"]
+    assert claimed["command"]["id"]==row.id
+    snapshot=next(r["snapshot"] for r in registry["releases"]
+                  if r["snapshot"]["target_release_id"]==registry["active"]["source_release_id"])
+    inv={"active_release_id":snapshot["target_release_id"],"previous_release_id":None,
+         "highest_release_sequence":snapshot["target_release_sequence"],
+         "records":[{**snapshot,"manifest_sha256":"a"*64}]}
+    import hashlib
+    report={"schema_version":1,"client_id":3,"observed_at":datetime.now(timezone.utc).isoformat(),
+            "inventory":inv,"inventory_sha256":hashlib.sha256(json.dumps(inv,sort_keys=True,separators=(",",":")).encode()).hexdigest(),
+            "deletion_authorized":False}
+    result={"survey_id":batch,"command_id":row.id,"registry_fingerprint":pin,"boot_id":boot,"report":report}
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException):
+        complete_shared_command(session,credential=credential,command_id=row.id,
+                                claim_token=claimed["claim_token"],result={**result,"boot_id":str(uuid4())})
+    complete_shared_command(session,credential=credential,command_id=row.id,
+                            claim_token=claimed["claim_token"],result=result)
+    session.commit()
+    assert survey.batch_status(session,batch)["all_reported"]
+    from datetime import timedelta
+    assert survey._public_batch(batch,{3:row},now=survey.utcnow()+timedelta(minutes=11))["clients"]==[{"client_id":3,"state":"expired"}]
+    db={"database_snapshot_complete":True,"blockers":[],
+        "clients":{3:{"release_id":snapshot["target_release_id"],"evidence":"durable_installation"}}}
+    args=dict(survey_id=batch,source_registry_fingerprint=pin,now=datetime.now(timezone.utc))
+    checked=survey.collect_authenticated_surveys(session,registry,db,**args)
+    assert checked["installed_high_water"]=={3:snapshot["target_release_sequence"]}
+    assert not checked["deletion_authorized"]
+    credential.token_version+=1
+    session.add(credential)
+    session.flush()
+    with pytest.raises(ValueError,match="no longer authenticated"):
+        survey.collect_authenticated_surveys(session,registry,db,**args)

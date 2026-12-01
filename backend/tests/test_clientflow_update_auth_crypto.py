@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi import Request
 from sqlalchemy import event
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine, select
 
 from service1.clientflow_update_auth import (
     ClientFlowUpdateAuthError,
@@ -28,14 +28,16 @@ from service1.clientflow_update_auth import (
     create_update_credential,
     issue_update_access_token,
     normalize_scopes,
+    rotate_update_credential,
     utcnow,
     verify_client_assertion,
 )
-from service1.clientflow_update_models import ClientFlowUpdateCredential
+from service1.clientflow_update_models import ClientFlowDeployment, ClientFlowDeploymentEvent, ClientFlowUpdateCredential
 from service1.routers.clientflow_update import (
     CLIENT_ASSERTION_TYPE,
     UpdateTokenRequest,
     issue_clientflow_update_token,
+    revoke_clientflow_update_credential,
 )
 from service1.models import Client, User
 
@@ -221,6 +223,51 @@ def test_recovery_after_explicit_revocation_keeps_credential_lineage(auth_sessio
     assert credential2.key_id == key2
 
 
+
+
+def test_pending_retention_denies_old_provisioning_token_and_rotation_but_allows_emergency_revocation(auth_session):
+    from service1.clientflow_retention_reservation import RESERVED, pending_reservation
+    session, client, user = auth_session
+    _, public1, _, _, _ = _key_material()
+    _, public2, _, _, _ = _key_material()
+    credential = create_update_credential(session, client_id=client.id, public_key_pem=public1)
+    token, code = create_provisioning_token(session, client=client, created_by_user_id=user.id)
+    now = utcnow()
+    deployment = ClientFlowDeployment(
+        id=str(uuid.uuid4()), client_id=client.id, target_release_id="synthetic-release",
+        target_version="1.0.0", target_release_sequence=1, bundle_sha256="a"*64,
+        bundle_size=1, release_approval_reference="synthetic", requested_at=now,
+        state="succeeded", state_updated_at=now, completed_at=now,
+    )
+    session.add(deployment)
+    session.flush()
+    operation_id = str(uuid.uuid4())
+    # Synthetic pending journal marker: the guard must fail closed even if
+    # an unfinished reservation needs later repair.
+    session.add(ClientFlowDeploymentEvent(id=operation_id, deployment_id=deployment.id,
+        credential_id=credential.id, event_type=RESERVED, received_at=now,
+        payload={"reservation_sha256": "b"*64}))
+    session.commit()
+    with pytest.raises(ClientFlowUpdateAuthError, match="retention"):
+        consume_provisioning_token(session, code=code, public_key_pem=public2)
+    session.rollback()
+    with pytest.raises(ClientFlowUpdateAuthError, match="retention"):
+        rotate_update_credential(session, current=credential, new_public_key_pem=public2)
+    session.rollback()
+    session.refresh(token)
+    assert token.used_at is None and token.revoked_at is None
+    assert credential.revoked_at is None
+    assert pending_reservation(session, client_id=client.id) == operation_id
+    response = revoke_clientflow_update_credential(client.id,
+        _request("POST", f"/api/clients/{client.id}/clientflow-update-credential/revoke"),
+        session=session, user=user)
+    assert response.revoked_at is not None
+    assert pending_reservation(session, client_id=client.id) == operation_id
+    assert len(session.exec(select(ClientFlowUpdateCredential).where(
+        ClientFlowUpdateCredential.client_id == client.id)).all()) == 1
+    with pytest.raises(ClientFlowUpdateAuthError, match="retention"):
+        create_provisioning_token(session, client=client, created_by_user_id=user.id)
+    session.rollback()
 
 
 def test_update_token_idle_bootstrap_has_bounded_database_cost_and_single_replay_cleanup(auth_session):

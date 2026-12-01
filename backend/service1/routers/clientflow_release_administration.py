@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import and_
 from sqlmodel import Session, select
 
@@ -481,6 +481,7 @@ def _closed_1251_status(session: Session, catalog: dict) -> dict:
 
 def _managed_standard_status(session, catalog):
     from .. import clientflow_managed_rollout as managed
+    from ..clientflow_local_repair import pending_repair_inventory
     control = session.get(ClientFlowReleaseControl, 1)
     if control is None:
         raise HTTPException(status_code=503, detail="Releasebinding mangler")
@@ -500,7 +501,8 @@ def _managed_standard_status(session, catalog):
         available = True
     except (ValueError, RuntimeError, OSError):
         pass
-    return {**_release_inventory(session), "phase": "standard_baseline", "managed_catalog": True,
+    return {**_release_inventory(session), **pending_repair_inventory(session),
+        "phase": "standard_baseline", "managed_catalog": True,
         "closed_standard_transition_pending": pending,
         "stable_release_id": stable["target_release_id"], "stable_version": stable["target_version"],
         "revision": control.revision, "cutover_enabled": False, "fleet_open": False,
@@ -821,3 +823,391 @@ def read_managed_release_administration(
     if catalog.get("managed_closed_standard") is not True:
         raise HTTPException(status_code=503, detail="Managed standardkatalog kræves")
     return _managed_standard_status(session, catalog)
+
+
+
+class RetentionAbandonRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    reservation_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    password: str = Field(min_length=1, max_length=1024)
+    confirmed: bool
+
+
+class RotationInventoryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    survey_id: str = Field(pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
+    expected_registry_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@managed_router.get("/rotation-inventory")
+def rotation_inventory_registry(request: Request, response: Response,
+                                session: Session = Depends(get_session),
+                                user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_managed_release_registry import load_registry
+    from ..clientflow_rotation_planning import fingerprint
+    from ..clientflow_rotation_inventory import latest_batch_status
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        registry = load_registry()
+        pin = fingerprint(registry)
+        return {"registry_fingerprint": pin,
+                "closed_registry": registry["active"]["enabled"] is False,
+                "latest_batch": latest_batch_status(session, source_registry_fingerprint=pin),
+                "rotation_authorized": False, "deletion_authorized": False}
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=409, detail="Releaseinventar kunne ikke verificeres") from exc
+    finally:
+        session.rollback()
+
+
+@managed_router.post("/rotation-inventory")
+def request_rotation_inventory(payload: RotationInventoryRequest, request: Request,
+                               response: Response, session: Session = Depends(get_session),
+                               user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_rotation_inventory import queue_surveys
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        result = queue_surveys(session, survey_id=payload.survey_id,
+            expected_registry_fingerprint=payload.expected_registry_fingerprint, actor_user_id=int(user.id))
+        session.commit()
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Samlet releaseinventar kunne ikke bestilles") from exc
+
+
+@managed_router.get("/rotation-inventory/{survey_id}")
+def read_rotation_inventory(survey_id: str, request: Request, response: Response,
+                            session: Session = Depends(get_session),
+                            user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_rotation_inventory import batch_status
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        return batch_status(session, survey_id)
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=409, detail="Releaseinventar kunne ikke verificeres") from exc
+    finally:
+        session.rollback()
+
+
+@managed_router.get("/retention/clients/{client_id}")
+def read_pending_retention(client_id: int, request: Request, response: Response,
+                           operation_id: str | None = None,
+                           session: Session = Depends(get_session),
+                           user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_retention_reservation import operator_status
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        result = operator_status(session, client_id=client_id, operation_id=operation_id)
+        if result["operation"] is not None:
+            from ..clientflow_retention_remote_recovery import status as remote_status
+            result["operation"]["remote_recovery"] = remote_status(session, result["operation"])
+        session.rollback()
+        return result
+    except (ValueError, RuntimeError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Retentionstatus kunne ikke verificeres") from exc
+
+
+@managed_router.post("/retention/clients/{client_id}/{operation_id}/abandon")
+def abandon_pending_retention(client_id: int, operation_id: str, payload: RetentionAbandonRequest,
+                              request: Request, response: Response,
+                              session: Session = Depends(get_session),
+                              user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_retention_reservation import operator_status, abandon_unissued
+    _no_store(response)
+    _reauth(request, session, user, payload.password)
+    if payload.confirmed is not True:
+        raise HTTPException(status_code=409, detail="Annullering skal bekræftes")
+    try:
+        prior = operator_status(session, client_id=client_id, operation_id=operation_id)["operation"]
+        closure = abandon_unissued(session, client_id=client_id, operation_id=operation_id,
+                                   reservation_sha256=payload.reservation_sha256, actor_user_id=int(user.id))
+        if prior["state"] != "abandoned":
+            client = session.get(Client, client_id)
+            add_audit_log(session, action="clientflow_retention_abandoned", request=request,
+                          actor=user, target_organization_id=client.organization_id,
+                          entity_type="client", entity_id=client_id, entity_label=client.name,
+                          severity="critical", is_critical=True,
+                          details={"operation_id": operation_id,
+                                   "reservation_sha256": payload.reservation_sha256})
+            queue_release_admin_wakeup(session)
+        session.commit()
+        return {"state": "abandoned", "closure": closure, "deletion_authorized": False}
+    except (ValueError, RuntimeError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Retention kan ikke annulleres sikkert") from exc
+
+
+
+class RetentionRecoveryCredentialRequest(RetentionAbandonRequest):
+    expected_key_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+@managed_router.post("/retention/clients/{client_id}/{operation_id}/recover-credential")
+def authorize_retention_credential_recovery(client_id: int, operation_id: str,
+                                             payload: RetentionRecoveryCredentialRequest, request: Request,
+                                             response: Response, session: Session = Depends(get_session),
+                                             user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_update_auth import create_provisioning_token, ClientFlowUpdateAuthError
+    _no_store(response)
+    _reauth(request, session, user, payload.password)
+    if payload.confirmed is not True:
+        raise HTTPException(status_code=409, detail="Credential-recovery skal bekræftes")
+    client = session.get(Client, client_id)
+    if client is None:
+        raise HTTPException(status_code=404, detail="Klient findes ikke")
+    try:
+        token, code = create_provisioning_token(session, client=client, created_by_user_id=int(user.id),
+            retention_operation_id=operation_id, reservation_sha256=payload.reservation_sha256,
+            expected_key_id=payload.expected_key_id)
+        add_audit_log(session, action="clientflow_retention_credential_recovery_authorized",
+                      request=request, actor=user, target_organization_id=client.organization_id,
+                      entity_type="client", entity_id=client_id, entity_label=client.name,
+                      severity="critical", is_critical=True,
+                      details={"operation_id": operation_id, "reservation_sha256": payload.reservation_sha256,
+                               "token_id": token.id, "expected_key_id": payload.expected_key_id})
+        expires_at = token.expires_at
+        session.commit()
+        return {"code": code, "expires_at": expires_at, "purpose": "recovery",
+                "operation_id": operation_id, "expected_key_id": payload.expected_key_id,
+                "deletion_authorized": False}
+    except (ClientFlowUpdateAuthError, ValueError, RuntimeError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Credential-recovery kunne ikke autoriseres") from exc
+
+
+
+class RetentionRemotePrepareRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    reservation_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@managed_router.post("/retention/clients/{client_id}/{operation_id}/remote-prepare")
+def prepare_remote_retention_recovery(client_id: int, operation_id: str,
+                                     payload: RetentionRemotePrepareRequest, request: Request,
+                                     response: Response, session: Session = Depends(get_session),
+                                     user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_retention_remote_recovery import prepare
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        row = prepare(session, client_id=client_id, operation_id=operation_id,
+                      reservation_sha256=payload.reservation_sha256, actor_user_id=int(user.id))
+        command_id = row.id
+        session.commit()
+        return {"operation_id": operation_id, "command_id": command_id, "deletion_authorized": False}
+    except (ValueError, RuntimeError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Remote recovery kunne ikke klargøres") from exc
+
+
+@managed_router.post("/retention/clients/{client_id}/{operation_id}/remote-authorize")
+def authorize_remote_retention_recovery(client_id: int, operation_id: str,
+                                       payload: RetentionAbandonRequest, request: Request,
+                                       response: Response, session: Session = Depends(get_session),
+                                       user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_retention_remote_recovery import authorize
+    _no_store(response)
+    _reauth(request, session, user, payload.password)
+    if payload.confirmed is not True:
+        raise HTTPException(status_code=409, detail="Credential-recovery skal bekræftes")
+    try:
+        row = authorize(session, client_id=client_id, operation_id=operation_id,
+            reservation_sha256=payload.reservation_sha256, actor_user_id=int(user.id))
+        command_id = row.id
+        client = session.get(Client, client_id)
+        add_audit_log(session, action="clientflow_retention_remote_recovery_authorized",
+                      request=request, actor=user, target_organization_id=client.organization_id,
+                      entity_type="client", entity_id=client_id, entity_label=client.name,
+                      severity="critical", is_critical=True,
+                      details={"operation_id": operation_id, "command_id": command_id,
+                               "reservation_sha256": payload.reservation_sha256})
+        session.commit()
+        return {"operation_id": operation_id, "command_id": command_id, "deletion_authorized": False}
+    except (ValueError, RuntimeError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Remote recovery kunne ikke autoriseres") from exc
+
+
+
+@managed_router.get("/rollback/clients/{client_id}/preview")
+def preview_managed_rollback(client_id: int, request: Request, response: Response,
+                             session: Session = Depends(get_session),
+                             user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_rollback_readiness import review_managed_rollback
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        result = review_managed_rollback(session, client_id=client_id)
+        return result
+    finally:
+        session.rollback()
+
+
+
+class RollbackPreparationCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    source_id: str = Field(pattern=r"^clientflow-[0-9]+\.[0-9]+\.[0-9]+-seq-[1-9][0-9]*$", max_length=160)
+    target_id: str = Field(pattern=r"^clientflow-[0-9]+\.[0-9]+\.[0-9]+-seq-[1-9][0-9]*$", max_length=160)
+    password: str = Field(min_length=1, max_length=1024)
+    confirmed: bool
+
+
+class RollbackPreparationCancel(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    request_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    password: str = Field(min_length=1, max_length=1024)
+    confirmed: bool
+
+
+@managed_router.get("/rollback/clients/{client_id}/preparations")
+def read_rollback_preparation(client_id: int, request: Request, response: Response,
+                              operation_id: str | None = None, session: Session = Depends(get_session),
+                              user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_managed_rollback_preparation import operator_status, enabled
+    from ..clientflow_managed_rollback_delivery import delivery_enabled
+    _require_actor(request,user)
+    _no_store(response)
+    try:
+        result = operator_status(session,client_id=client_id,operation_id=operation_id)
+        from ..clientflow_retention_remote_recovery import rollback_status, rollback_recovery_release
+        if result["operation"] is not None and rollback_recovery_release() is not None:
+            result["remote_recovery"] = rollback_status(session, client_id=client_id, operation=result["operation"])
+        return {**result, "preparation_enabled":enabled(),"execution_enabled":delivery_enabled()}
+    except (ValueError,RuntimeError) as exc:
+        raise HTTPException(status_code=409,detail="Rollbackforberedelse kunne ikke verificeres") from exc
+    finally:
+        session.rollback()
+
+
+class RollbackRemotePrepareRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    request_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@managed_router.post("/rollback/clients/{client_id}/preparations/{operation_id}/remote-prepare")
+def prepare_remote_rollback_recovery(client_id: int, operation_id: str, payload: RollbackRemotePrepareRequest,
+                                     request: Request, response: Response, session: Session = Depends(get_session),
+                                     user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_retention_remote_recovery import prepare_rollback
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        row = prepare_rollback(session, client_id=client_id, operation_id=operation_id,
+                               request_sha256=payload.request_sha256, actor_user_id=int(user.id))
+        command_id = row.id
+        session.commit()
+        return {"operation_id":operation_id,"command_id":command_id,"rollback_authorized":False}
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Rollback-recovery kunne ikke klargøres") from exc
+
+
+@managed_router.post("/rollback/clients/{client_id}/preparations/{operation_id}/remote-authorize")
+def authorize_remote_rollback_recovery(client_id: int, operation_id: str, payload: RollbackPreparationCancel,
+                                       request: Request, response: Response, session: Session = Depends(get_session),
+                                       user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_retention_remote_recovery import authorize_rollback
+    _no_store(response)
+    _reauth(request, session, user, payload.password)
+    if payload.confirmed is not True:
+        raise HTTPException(status_code=409, detail="Credential-recovery skal bekræftes")
+    try:
+        row = authorize_rollback(session, client_id=client_id, operation_id=operation_id,
+                                 request_sha256=payload.request_sha256, actor_user_id=int(user.id))
+        command_id = row.id
+        client = session.get(Client, client_id)
+        add_audit_log(session, action="clientflow_rollback_remote_recovery_authorized",
+                      request=request, actor=user, target_organization_id=client.organization_id,
+                      entity_type="client", entity_id=client_id, entity_label=client.name,
+                      severity="critical", is_critical=True,
+                      details={"operation_id":operation_id,"command_id":command_id,
+                               "request_sha256":payload.request_sha256})
+        session.commit()
+        return {"operation_id":operation_id,"command_id":command_id,"rollback_authorized":False}
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Rollback-recovery kunne ikke autoriseres") from exc
+
+
+@managed_router.post("/rollback/clients/{client_id}/preparations")
+def create_rollback_preparation(client_id: int, payload: RollbackPreparationCreate, request: Request,
+                                response: Response, session: Session = Depends(get_session),
+                                user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_managed_rollback_preparation import create
+    _no_store(response)
+    _reauth(request,session,user,payload.password)
+    if payload.confirmed is not True:
+        raise HTTPException(status_code=409,detail="Rollbackforberedelse skal bekræftes")
+    try:
+        result=create(session,client_id=client_id,actor_user_id=int(user.id),
+                      source_id=payload.source_id,target_id=payload.target_id)
+        add_audit_log(session,action="clientflow_rollback_preparation_requested",request=request,actor=user,
+                      entity_type="client",entity_id=client_id,severity="critical",is_critical=True,
+                      details={"operation_id":result["request"]["operation_id"],"request_sha256":result["request_sha256"]})
+        session.commit()
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409,detail="Rollbackforberedelse kunne ikke oprettes") from exc
+
+
+@managed_router.post("/rollback/clients/{client_id}/preparations/{operation_id}/cancel")
+def cancel_rollback_preparation(client_id: int, operation_id: str, payload: RollbackPreparationCancel,
+                                request: Request,response: Response,session: Session = Depends(get_session),
+                                user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_managed_rollback_preparation import cancel
+    _no_store(response)
+    _reauth(request,session,user,payload.password)
+    if payload.confirmed is not True:
+        raise HTTPException(status_code=409,detail="Annullering skal bekræftes")
+    try:
+        result=cancel(session,client_id=client_id,operation_id=operation_id,actor_user_id=int(user.id),
+                      request_sha256=payload.request_sha256)
+        add_audit_log(session,action="clientflow_rollback_preparation_cancelled",request=request,actor=user,
+                      entity_type="client",entity_id=client_id,severity="critical",is_critical=True,
+                      details={"operation_id":operation_id,"request_sha256":payload.request_sha256})
+        session.commit()
+        return result
+    except (ValueError,RuntimeError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409,detail="Rollbackforberedelse kunne ikke annulleres") from exc
+
+
+
+class RollbackExecutionApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    request_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    proof_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    reason: str = Field(min_length=3,max_length=500)
+    password: str = Field(min_length=1,max_length=1024)
+    confirmed: bool
+
+
+@managed_router.post("/rollback/clients/{client_id}/preparations/{operation_id}/approve")
+def approve_managed_rollback_execution(client_id: int, operation_id: str, payload: RollbackExecutionApproval,
+                                        request: Request,response: Response,session: Session = Depends(get_session),
+                                        user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_managed_rollback_delivery import delivery_enabled
+    from ..clientflow_managed_rollback_authority import approve
+    _no_store(response)
+    _reauth(request,session,user,payload.password)
+    if payload.confirmed is not True or not delivery_enabled():
+        raise HTTPException(status_code=409,detail="Rollbackudførelse er ikke aktiveret eller bekræftet")
+    try:
+        result=approve(session,client_id=client_id,operation_id=operation_id,
+                       request_sha256=payload.request_sha256,proof_sha256=payload.proof_sha256,
+                       actor_user_id=int(user.id),reason=payload.reason)
+        add_audit_log(session,action="clientflow_managed_rollback_execution_approved",request=request,actor=user,
+                      entity_type="client",entity_id=client_id,severity="critical",is_critical=True,
+                      details={"operation_id":operation_id,"approval_sha256":result["approval_sha256"]})
+        session.commit()
+        return result
+    except (ValueError,RuntimeError,OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409,detail="Rollbackudførelse kunne ikke godkendes") from exc

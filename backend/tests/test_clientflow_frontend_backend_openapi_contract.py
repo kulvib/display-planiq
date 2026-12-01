@@ -139,6 +139,21 @@ def test_running_app_exposes_only_managed_release_administration():
     standard = "/api/clientflow/standard-deployments"
     assert {(method, path) for method, path in live if path == admin or path.startswith(admin + "/")} == {
         ("GET", admin),
+        ("GET", admin + "/rotation-inventory"),
+        ("POST", admin + "/rotation-inventory"),
+        ("GET", admin + "/rotation-inventory/{survey_id}"),
+        ("GET", admin + "/retention/clients/{client_id}"),
+        ("GET", admin + "/rollback/clients/{client_id}/preview"),
+        ("GET", admin + "/rollback/clients/{client_id}/preparations"),
+        ("POST", admin + "/rollback/clients/{client_id}/preparations"),
+        ("POST", admin + "/rollback/clients/{client_id}/preparations/{operation_id}/cancel"),
+        ("POST", admin + "/rollback/clients/{client_id}/preparations/{operation_id}/approve"),
+        ("POST", admin + "/rollback/clients/{client_id}/preparations/{operation_id}/remote-prepare"),
+        ("POST", admin + "/rollback/clients/{client_id}/preparations/{operation_id}/remote-authorize"),
+        ("POST", admin + "/retention/clients/{client_id}/{operation_id}/abandon"),
+        ("POST", admin + "/retention/clients/{client_id}/{operation_id}/recover-credential"),
+        ("POST", admin + "/retention/clients/{client_id}/{operation_id}/remote-prepare"),
+        ("POST", admin + "/retention/clients/{client_id}/{operation_id}/remote-authorize"),
     }
     assert {(method, path) for method, path in live if path == standard or path.startswith(standard + "/")} == {
         ("GET", standard + "/managed/clients/{client_id}/preview"),
@@ -163,3 +178,41 @@ def test_running_app_exposes_only_managed_release_administration():
     assert ("POST", direct) not in live and "post" not in paths[direct]
     assert ("POST", "/api/clientflow-deployments/{deployment_id}/cancel") in live
     assert ("POST", "/api/clientflow-deployments/{deployment_id}/acknowledge-recovery") in live
+
+
+def test_legacy_rollback_issuance_is_not_mounted_but_receipts_remain():
+    live = set(_live_http_operations(app.routes))
+    paths = app.openapi()["paths"]
+    old = "/api/clients/{client_id}/clientflow-rollback-permits"
+    assert ("POST", old) not in live
+    assert old not in paths
+    # Only the explicit authenticated managed execution routes are mounted.
+    from service1.clientflow_managed_rollback_delivery import DELIVERY_PROTOCOL_RELEASED
+    assert DELIVERY_PROTOCOL_RELEASED is False
+    cancellation="/api/clientflow-update/managed-rollback/preparation/cancellation-receipt"
+    assert ("POST",cancellation) in live and "post" in paths[cancellation]
+    recovery="/api/clientflow-update/managed-rollback/recovery-credential-receipt"
+    assert ("POST",recovery) in live and "post" in paths[recovery]
+    execution = "/api/clientflow-update/managed-rollback/execution"
+    assert {(method,path) for method,path in live if path.startswith(execution+"/")} == {
+        ("POST",execution+"/grant"),("POST",execution+"/reconcile"),
+        ("POST",execution+"/cleanup"),("POST",execution+"/close"),("POST",execution+"/expire")}
+    assert all(path in paths for path in (execution+"/grant",execution+"/reconcile",execution+"/cleanup",execution+"/close",execution+"/expire"))
+    assert not any(path.startswith("/api/clientflow/release-administration/rollback/")
+                   and path.endswith(("/authorize", "/sign", "/execute")) for _, path in live)
+    for path in ("/api/clientflow-rollback-permits/{permit_id}/revoke",
+                 "/api/clientflow-update/rollback-permits/{permit_id}/events"):
+        assert ("POST", path) in live and "post" in paths[path]
+
+
+def test_rollback_remote_recovery_request_contract_is_exact():
+    openapi = app.openapi()
+    base = "/api/clientflow/release-administration/rollback/clients/{client_id}/preparations/{operation_id}"
+    for suffix, expected in (("/remote-prepare", {"request_sha256"}),
+                             ("/remote-authorize", {"request_sha256", "password", "confirmed"})):
+        operation = openapi["paths"][base + suffix]["post"]
+        schema = _resolve_ref(openapi, _json_schema(operation["requestBody"]["content"]))
+        assert set(schema["properties"]) == expected
+        assert set(schema["required"]) == expected
+        assert schema["additionalProperties"] is False
+        assert "200" in operation["responses"]

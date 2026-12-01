@@ -17,6 +17,7 @@ from .config import DomainCredential
 from .constants import Domain
 from .net import DomainTransport
 from .unix_rpc import RpcError, call
+from .stable_system_runtime import agent_observation
 
 SYSTEM_SOCKET = os.getenv("CLIENTFLOW_SYSTEM_SOCKET", "/run/clientflow/system.sock")
 FWUPDMGR = Path("/usr/bin/fwupdmgr")
@@ -248,12 +249,14 @@ def build_handler(transport: DomainTransport, *, invalidate_inventory=None):
                     "schema_version": context.schema_version,
                     "payload": payload,
                 },
-                timeout=7250 if context.command_type in {"update_os", "update_firmware"} else 1850,
+                timeout=7250 if context.command_type in {"update_os", "update_firmware"} else (100 if context.command_type == "rotation_inventory" else 1850),
             )
         except RpcError as exc:
             message = str(exc)
             in_doubt = "system_command_in_doubt" in message or "system_command_journal" in message
-            retryable = not in_doubt and context.command_type in {"update_os", "update_firmware"}
+            retryable = (context.command_type in {"retention_recovery_prepare", "retention_recovery_install",
+                                                        "rollback_recovery_prepare", "rollback_recovery_install"}
+                         or (not in_doubt and context.command_type in {"update_os", "update_firmware", "rotation_inventory"}))
             code = "system_command_in_doubt" if in_doubt else "system_broker_error"
             raise CommandRejected(code, message, retryable=retryable) from exc
         finally:
@@ -282,9 +285,13 @@ def main() -> int:
                 atomic_write_json(UPDATE_STATUS_PATH, public, mode=0o644)
         except (OSError, ValueError):
             logging.getLogger(__name__).warning("public_update_status_unavailable")
+        stable = agent_observation(SYSTEM_SOCKET, rpc=call)
         return {
             "broker_socket": os.path.exists(SYSTEM_SOCKET),
+            **({"stable_system_runtime_observation": stable} if stable is not None else {}),
             "safe_reboot_recovery": True,
+            "retention_recovery_protocol": 1,
+            "rotation_inventory_protocol": 1,
             "firmware": firmware,
             "ubuntu_update_inventory": ubuntu,
         }

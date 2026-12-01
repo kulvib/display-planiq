@@ -224,6 +224,9 @@ def revoke_rollback_permit(
 ):
     if getattr(request.state, "impersonation_active", False):
         raise HTTPException(status_code=409, detail="Afslut bruger-skift før rollback-revokation")
+    from ..clientflow_managed_rollback_authority import is_managed_permit
+    if is_managed_permit(session, permit_id):
+        raise HTTPException(status_code=409, detail="Managed rollback kræver særskilt afstemning; legacy revokation er spærret")
     row = session.exec(select(ClientFlowRollbackPermit).where(ClientFlowRollbackPermit.id == permit_id).with_for_update()).one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Tilladelsen findes ikke")
@@ -251,6 +254,22 @@ def report_rollback_result(
     except ClientFlowUpdateAuthError as exc:
         session.rollback()
         raise http_auth_error(exc) from exc
+    from ..clientflow_managed_rollback_authority import is_managed_permit
+    if is_managed_permit(session, permit_id):
+        # The stable unprivileged exporter may retry a receipt emitted before
+        # managed cleanup. Acknowledge ONLY the already committed exact event,
+        # without modifying the permit, releasing a fence or trusting it anew.
+        permit=session.get(ClientFlowRollbackPermit,permit_id)
+        event=session.get(ClientFlowRollbackEvent,body.event_id)
+        occurred=body.occurred_at
+        if occurred is not None and occurred.tzinfo is not None:
+            occurred=occurred.astimezone(timezone.utc).replace(tzinfo=None)
+        if (permit is not None and event is not None and permit.client_id==principal.client.id
+                and event.client_id==permit.client_id and event.permit_id==permit.id
+                and event.credential_id==permit.credential_id and event.event_type==permit.state==body.outcome
+                and event.details.get("managed") is True and event.occurred_at==occurred):
+            return {"status":permit.state,"replayed":True}
+        raise HTTPException(status_code=409, detail="Managed rollback kræver særskilt afstemning")
     if body.outcome not in {"succeeded", "failed"}:
         raise HTTPException(status_code=400, detail="Ukendt rollback-resultat")
     try:
@@ -286,3 +305,20 @@ def report_rollback_result(
            details={"was_revoked": was_revoked})
     session.commit()
     return {"status": row.state, "replayed": False, "was_revoked": was_revoked}
+
+
+# The legacy issuer returns a bearer-like signed file to the browser and
+# does not establish a managed local predecessor or a durable execution claim.
+# Retain its historical source for regression, but never mount new issuance.
+# Existing authenticated outcome reports and revocation remain available.
+managed_router = APIRouter()
+_managed_paths = {
+    ("POST", "/clientflow-rollback-permits/{permit_id}/revoke"),
+    ("POST", "/clientflow-update/rollback-permits/{permit_id}/events"),
+}
+for _route in router.routes:
+    if len(_route.methods) == 1 and (next(iter(_route.methods)), _route.path) in _managed_paths:
+        managed_router.routes.append(_route)
+if ({(next(iter(route.methods)), route.path) for route in managed_router.routes} != _managed_paths
+        or len(managed_router.routes) != len(_managed_paths)):
+    raise RuntimeError("Managed rollback report route inventory differs")

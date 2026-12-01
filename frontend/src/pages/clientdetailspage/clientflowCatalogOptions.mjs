@@ -66,12 +66,12 @@ export function managedUpdateNotice({ catalogReady, managedEligible,
   if (previewState?.phase === "error") return { text: "Opdateringskontrollen kunne ikke indlæses", retry: true };
   if (previewState?.phase === "denied") {
     const reasons = {
-      policy_closed: "Udrulningspolitikken er lukket",
+      policy_closed: "Ingen tilgængelig opdatering",
       release_control_unavailable: "Releasekontrollen kunne ikke verificeres",
-      incompatible_source: "Ingen certificeret opdateringsvej fra den rapporterede version",
+      incompatible_source: "Ingen kompatibel opdatering",
       client_not_ready: "Klienten opfylder endnu ikke opdateringskravene",
     };
-    return { text: reasons[previewState.code] || "Ingen verificeret opdateringsmulighed lige nu", retry: true };
+    return { text: reasons[previewState.code] || "Ingen verificeret opdateringsmulighed lige nu", retry: !["policy_closed","incompatible_source"].includes(previewState.code) };
   }
   return { text: "Kontrollerer opdateringsmulighed…", retry: false };
 }
