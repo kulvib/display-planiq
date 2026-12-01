@@ -46,6 +46,9 @@ def fixture(tmp_path: Path) -> Path:
     source_input = json.loads((target / "client/release/release-input.json").read_text())
     source_input["release_sequence"] = 1243
     (target / "client/release/release-input.json").write_text(json.dumps(source_input))
+    from scripts.tests.qualification_registry_fixture import historical_1254_input
+    (target / 'client/release/rollback-trust.json').write_bytes(
+        historical_1254_input('client/release/rollback-trust.json'))
     return target
 
 
@@ -74,7 +77,7 @@ def test_approved_catalog_pilot_is_not_live_authority(tmp_path: Path) -> None:
         "clientflow-1.3.41-seq-1242", "clientflow-1.3.42-seq-1243",
     ))
     assert catalog["latest_stable"] == catalog["default_install_version"] == "1.3.38"
-    assert json_at(ROOT, "client/release/rollback-trust.json") == {"schema_version": 1, "enabled": False, "keys": []}
+    assert json_at(fixture(tmp_path), "client/release/rollback-trust.json") == {"schema_version": 1, "enabled": False, "keys": []}
 
 
 def test_exact_bad_source_version_or_sequence_deny_stage(tmp_path: Path) -> None:

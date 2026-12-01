@@ -38,6 +38,8 @@ def _copy_repository(tmp_path: Path) -> Path:
         target = root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / relative, target)
+    from scripts.tests.qualification_registry_fixture import freeze_1254_source_fixture
+    freeze_1254_source_fixture(root)
     return root
 
 
@@ -48,8 +50,8 @@ def _rehash(root: Path, name: str):
     (root / 'SHA256SUMS.txt').write_text('\n'.join(lines) + '\n')
 
 
-def test_current_source_verified_but_approved_1254_is_not_build_eligible():
-    report = gate.inspect(REPO)
+def test_closed_historical_1254_is_not_build_eligible(tmp_path):
+    report = gate.inspect(_copy_repository(tmp_path))
     assert report['source_verified'] is True
     assert report['version'] == '1.4.4' and report['release_sequence'] == 1254
     assert report['result'] == 'STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE'
@@ -273,4 +275,61 @@ def test_historical_exact_1254_build_base_remains_valid_but_current_source_does_
     assert historical['source_verified'] and historical['candidate_identity_advanced']
     assert historical['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
     assert not historical['deployment_authorized']
-    assert not gate.inspect(REPO)['candidate_identity_advanced']
+    assert gate.inspect(REPO)['candidate_identity_advanced']
+
+def _stage_ordinary_source(root):
+    (root / 'client/VERSION').write_text('1.4.5\n')
+    _rehash(root, 'client/VERSION')
+    name = 'client/release/release-input.json'
+    data = json.loads((root / name).read_bytes())
+    data['release_sequence'] = 1255
+    (root / name).write_text(json.dumps(data) + '\n')
+    _rehash(root, name)
+    name = 'client/release/rollback-trust.json'
+    (root / name).write_bytes((root / 'client/release/rollback-trust.next.json').read_bytes())
+    _rehash(root, name)
+
+
+def test_ordinary_1255_source_requires_exact_closed_predecessor_and_public_trust(tmp_path):
+    root = _copy_repository(tmp_path)
+    _stage_ordinary_source(root)
+    report = gate.inspect(root)
+    assert report['source_verified'], report['checks']
+    assert report['candidate_identity_advanced'] is True
+    assert report['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
+    assert report['release_approved'] is False
+    assert report['deployment_authorized'] is False
+    assert report['signature_verified'] is False
+
+
+@pytest.mark.parametrize('name', [
+    'backend/service1/clientflow_managed_release_registry.json',
+    'backend/service1/clientflow_1254_successor_approval.json',
+    'backend/service1/clientflow_release_security_policy.json',
+    'client/release/rollback-trust.next.json',
+    'client/release/rollback-trust.json',
+    'client/release/lib/clientflow_release/update_controller.py',
+    'client/release/lib/clientflow_release/transaction.py',
+    'client/runtime/clientflow_runtime/stable_system_runtime.py',
+])
+def test_ordinary_1255_rejects_rehashed_reviewed_source_changes(tmp_path, name):
+    root = _copy_repository(tmp_path)
+    _stage_ordinary_source(root)
+    path = root / name
+    path.write_bytes(path.read_bytes() + b'\n')
+    _rehash(root, name)
+    report = gate.inspect(root)
+    assert report['checks']['complete_sha256_manifest']['pass']
+    assert not report['candidate_identity_advanced']
+    assert not report['deployment_authorized']
+
+def test_actual_ordinary_source_is_build_only_and_cannot_authorize_deployment():
+    report = gate.inspect(REPO)
+    assert report['source_verified'], report['checks']
+    assert (report['version'], report['release_sequence']) == ('1.4.5', 1255)
+    assert report['candidate_identity_advanced'] is True
+    assert report['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
+    for name in ('release_approved', 'deployment_authorized', 'signature_verified',
+                 'pilot_accepted', 'fresh_install_concurrency_proven'):
+        assert report[name] is False
+

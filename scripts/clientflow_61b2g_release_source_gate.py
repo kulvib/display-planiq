@@ -17,7 +17,7 @@ from clientflow_63d6_active_catalog_contract import projected_stable_1245, verif
 
 BASELINE_VERSION = (1, 3, 44)
 BASELINE_SEQUENCE = 1245
-from clientflow_69f_candidate_contract import verify_candidate_base, verify_successor_base
+from clientflow_69f_candidate_contract import verify_candidate_base, verify_ordinary_base, verify_successor_base
 
 EXPECTED_CANDIDATE_VERSION = (1, 4, 3)
 EXPECTED_CANDIDATE_SEQUENCE = 1253
@@ -275,7 +275,10 @@ def inspect(root: Path) -> dict:
     source_ok = all(row['pass'] for row in checks.values())
     candidate_base_ok = False
     try:
-        if identity == ('1.4.4', 1254):
+        if identity == ('1.4.5', 1255):
+            verify_ordinary_base(root)
+            candidate_base_ok = True
+        elif identity == ('1.4.4', 1254):
             verify_successor_base(root)
             candidate_base_ok = True
         elif identity == ('1.4.3', EXPECTED_CANDIDATE_SEQUENCE):
@@ -283,8 +286,8 @@ def inspect(root: Path) -> dict:
             candidate_base_ok = True
     except (OSError, ValueError, TypeError, KeyError):
         pass
-    # Two explicitly pinned historical/current build identities only. 1253
-    # cannot be rebuilt from the current registered base.
+    # Only explicitly pinned build identities. Historical builds cannot
+    # be reconstructed from today's registered base.
     candidate_identity = bool(source_ok and candidate_base_ok)
     return {
         'schema_version': 1,

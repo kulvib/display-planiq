@@ -31,6 +31,8 @@ def _copy(root: Path) -> Path:
         out = target / name
         out.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / name, out)
+    from scripts.tests.qualification_registry_fixture import freeze_1254_source_fixture
+    freeze_1254_source_fixture(target)
     return target
 
 
@@ -43,10 +45,11 @@ def _rehash(root: Path, name: str) -> None:
                                   for line in lines) + '\n')
 
 
-def test_approved_source_identity_is_preserved_and_no_new_build_authorized():
-    assert (ROOT / 'client/VERSION').read_text().strip() == '1.4.4'
-    assert json.loads((ROOT / 'client/release/release-input.json').read_text())['release_sequence'] == 1254
-    result = gate.inspect(ROOT)
+def test_historical_source_identity_is_preserved_and_no_new_build_authorized(tmp_path):
+    repo = _copy(tmp_path)
+    assert (repo / 'client/VERSION').read_text().strip() == '1.4.4'
+    assert json.loads((repo / 'client/release/release-input.json').read_text())['release_sequence'] == 1254
+    result = gate.inspect(repo)
     assert result['source_verified'] is True, result['checks']
     assert result['candidate_identity_advanced'] is False
     assert result['result'] == 'STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE'

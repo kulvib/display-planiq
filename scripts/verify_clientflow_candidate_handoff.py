@@ -87,6 +87,15 @@ def _verify_original_catalog(repo: Path, release_id: str, sequence: int) -> None
         mode = verified_mode(repo)
     except ActiveCatalogDenied as exc:
         raise HandoffError("stable_catalog_changed") from exc
+    if sequence == 1255 or release_id.startswith("clientflow-1.4.5-"):
+        _require(mode == "closed_1252_standard" and sequence == 1255
+                 and release_id == "clientflow-1.4.5-seq-1255", "stable_catalog_changed")
+        try:
+            from clientflow_69f_candidate_contract import verify_ordinary_base
+            verify_ordinary_base(repo)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise HandoffError("stable_catalog_changed") from exc
+        return
     if sequence == 1254 or release_id.startswith("clientflow-1.4.4-"):
         _require(mode == "closed_1252_standard" and sequence == 1254
                  and release_id == "clientflow-1.4.4-seq-1254", "stable_catalog_changed")

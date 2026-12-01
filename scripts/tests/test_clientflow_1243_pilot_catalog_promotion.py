@@ -115,10 +115,13 @@ def test_enabled_flag_never_authorizes_another_client_or_release(monkeypatch) ->
     ) is None
 
 
-def test_runtime_source_and_manual_rollback_are_unchanged() -> None:
-    assert (ROOT / "client/VERSION").read_text().strip() == "1.4.4"
+def test_runtime_source_and_historical_rollback_authority_are_separate() -> None:
+    assert (ROOT / "client/VERSION").read_text().strip() == "1.4.5"
     inp = json.loads((ROOT / "client/release/release-input.json").read_text())
-    assert inp["release_sequence"] == 1254
-    assert json.loads((ROOT / "client/release/rollback-trust.json").read_text()) == {
+    assert inp["release_sequence"] == 1255
+    from scripts.tests.qualification_registry_fixture import historical_1254_input
+    assert json.loads(historical_1254_input("client/release/rollback-trust.json")) == {
         "schema_version": 1, "enabled": False, "keys": [],
     }
+    assert (ROOT / "client/release/rollback-trust.json").read_bytes() == (
+        ROOT / "client/release/rollback-trust.next.json").read_bytes()

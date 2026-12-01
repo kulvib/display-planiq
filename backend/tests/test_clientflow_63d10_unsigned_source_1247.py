@@ -34,6 +34,8 @@ def _fixture(tmp_path: Path) -> Path:
         out = target / extra
         out.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / extra, out)
+    from scripts.tests.qualification_registry_fixture import freeze_1254_source_fixture
+    freeze_1254_source_fixture(target)
     return target
 
 
@@ -47,9 +49,10 @@ def _update_manifest(repo: Path, name: str) -> None:
     manifest.write_text("\n".join(lines) + "\n")
 
 
-def test_approved_current_identity_is_not_build_eligible_or_authorized():
-    assert (ROOT / "client/VERSION").read_text().strip() == "1.4.4"
-    source = json.loads((ROOT / "client/release/release-input.json").read_text())
+def test_approved_historical_identity_is_not_build_eligible_or_authorized(tmp_path):
+    repo = _fixture(tmp_path)
+    assert (repo / "client/VERSION").read_text().strip() == "1.4.4"
+    source = json.loads((repo / "client/release/release-input.json").read_text())
     assert source == {
         "schema_version": 1,
         "release_sequence": 1254,
@@ -57,7 +60,7 @@ def test_approved_current_identity_is_not_build_eligible_or_authorized():
         "architecture": "amd64",
         "runtime_python": "3.13.14",
     }
-    report = gate.inspect(ROOT)
+    report = gate.inspect(repo)
     assert report["source_verified"], report["checks"]
     assert report["candidate_identity_advanced"] is False
     assert report["result"] == "STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE"
