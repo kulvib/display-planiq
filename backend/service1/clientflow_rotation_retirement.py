@@ -37,10 +37,19 @@ def retire_completed(rotation, previous, proposed, *, verified_archive, post_rot
             "Retirement registry differs from reviewed rotation")
     archived = set(proposed.get("archived_qualification_ids", [])) - set(
         previous.get("archived_qualification_ids", []))
-    require(len(archived) == 1 and not archived & set(plan["after"]),
-            "Exactly one archived qualification required")
-    qualifier = next(iter(archived))
-    archived_snapshot = release_record(proposed, qualifier)["snapshot"]
+    generalized = plan.get("mode") == "review_only_generalized_rotation"
+    require(plan.get("mode") in {"review_only_rotation", "review_only_generalized_rotation"},
+            "Unknown retirement plan")
+    require((len(archived) <= 1 if generalized else len(archived) == 1)
+            and not archived & set(plan["after"]), "Unexpected archived qualification disposition")
+    if generalized:
+        require(plan.get("inventory_complete") is True
+                and all(isinstance(plan.get(key), str) and len(plan[key]) == 64
+                        and all(c in "0123456789abcdef" for c in plan[key])
+                        for key in ("installation_inventory_sha256", "high_water_inventory_sha256")),
+                "Reviewed complete generalized inventory required")
+    qualifier = next(iter(archived), None)
+    archived_snapshot = release_record(proposed, qualifier)["snapshot"] if qualifier else None
     new = plan["proposed_registry_fingerprint"]
     binding, control = rotation._assert_authority(new)
     expected_review = {"registry_fingerprint": new, "active_release_ids": sorted(plan["after"]),
@@ -51,7 +60,7 @@ def retire_completed(rotation, previous, proposed, *, verified_archive, post_rot
             and all(post_rotation[k] is True for k in ("backend_verified", "backup_restore_verified",
                 "historical_recovery_verified", "operator_retirement_approved")),
             "Separate post-rotation review required")
-    required_archive = set(plan["archive_preserve_ids"]) | {qualifier}
+    required_archive = set(plan["archive_preserve_ids"]) | archived
     require(isinstance(verified_archive, dict) and required_archive <= set(verified_archive)
             and all(release_record(proposed, rid)["snapshot"] == snap
                     for rid, snap in verified_archive.items()), "Fresh archive evidence differs")
@@ -63,13 +72,16 @@ def retire_completed(rotation, previous, proposed, *, verified_archive, post_rot
         staged={incoming: snapshots[incoming]}, parked={outgoing: snapshots[outgoing]},
         registry_fingerprint=binding, control=control, disposition="forward", schema=RECEIPT_SCHEMA)
     _read_record(mount, receipt_name(plan), receipt)
-    qualification = os.open(".managed-publication", DIR_FLAGS, dir_fd=active)
+    qualification = None
+    private_info = None
     try:
-        private_info = checked_directory(qualification, owner=rotation.artifact_owner, private=True)
-        require(private_info.st_dev == os.fstat(active).st_dev, "Qualification directory on different device")
-        names = ((staged, incoming + ".tar", snapshots[incoming]),
-                 (parked, outgoing + ".tar", snapshots[outgoing]),
-                 (qualification, qualifier + ".ready", archived_snapshot))
+        names = [(staged, incoming + ".tar", snapshots[incoming]),
+                 (parked, outgoing + ".tar", snapshots[outgoing])]
+        if qualifier is not None:
+            qualification = os.open(".managed-publication", DIR_FLAGS, dir_fd=active)
+            private_info = checked_directory(qualification, owner=rotation.artifact_owner, private=True)
+            require(private_info.st_dev == os.fstat(active).st_dev, "Qualification directory on different device")
+            names.append((qualification, qualifier + ".ready", archived_snapshot))
         record = {"schema": "clientflow-rotation-retirement-intent-v1",
             "plan_sha256": fingerprint(plan), "rotation_receipt_sha256": fingerprint(receipt),
             "archive_snapshots_sha256": fingerprint(verified_archive),
@@ -79,7 +91,7 @@ def retire_completed(rotation, previous, proposed, *, verified_archive, post_rot
         done_name = ".clientflow-rotation-retirement-completed-" + token + ".json"
         done = {"schema": "clientflow-rotation-retirement-completion-v1",
             "intent_sha256": fingerprint(record), "active_release_ids": sorted(plan["after"]),
-            "local_retired_release_ids": sorted([outgoing, qualifier]),
+            "local_retired_release_ids": sorted({outgoing} | archived),
             "staged_alias_removed": True, "github_archive_mutated": False,
             "database_mutated": False, "deployment_authorized": False}
 
@@ -88,9 +100,12 @@ def retire_completed(rotation, previous, proposed, *, verified_archive, post_rot
             require(not present(mount), "Rotation journal reappeared")
             _read_record(mount, receipt_name(plan), receipt)
             require(rotation._observe("active") == expected_active, "Active inventory differs")
-            current = os.stat(".managed-publication", dir_fd=active, follow_symlinks=False)
-            require(stat.S_ISDIR(current.st_mode) and inode(current) == inode(private_info),
-                    "Qualification directory replaced")
+            if qualification is not None:
+                current = os.stat(".managed-publication", dir_fd=active, follow_symlinks=False)
+                require(stat.S_ISDIR(current.st_mode) and inode(current) == inode(private_info),
+                        "Qualification directory replaced")
+            # An ordinary successor has no archived qualification to retire.
+            # Do not open, modify or infer authority over unrelated private artifacts.
             result = []
             for fd, name, snap in names:
                 entries = set(os.listdir(fd))
@@ -107,9 +122,7 @@ def retire_completed(rotation, previous, proposed, *, verified_archive, post_rot
                     result.append(True)
                 else:
                     result.append(False)
-            require(tuple(result) in ((True, True, True), (False, True, True),
-                    (False, False, True), (False, False, False)),
-                    "Unrecognized partial retirement state")
+            require(result == sorted(result), "Unrecognized partial retirement state")
             return result
 
         remaining = observe()
@@ -147,4 +160,5 @@ def retire_completed(rotation, previous, proposed, *, verified_archive, post_rot
         checkpoint("retirement_receipt_durable")
         return done
     finally:
-        os.close(qualification)
+        if qualification is not None:
+            os.close(qualification)

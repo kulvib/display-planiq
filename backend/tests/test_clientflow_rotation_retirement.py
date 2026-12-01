@@ -7,14 +7,24 @@ import pytest
 
 from scripts import clientflow_rotation_startup as startup
 from service1.clientflow_rotation_filesystem import RotationStop
-from service1.clientflow_rotation_planning import plan_rotation, fingerprint
+from service1.clientflow_rotation_planning import plan_rotation, review_generalized_rotation, fingerprint
 from service1.clientflow_rotation_transaction import PersistentRotation
 from service1.clientflow_rotation_retirement import retire_completed
 
 
-def fixture(tmp_path):
+def fixture(tmp_path, *, ordinary=False):
     data, _, _, installed = startup.reviewed_transition()
     old, new = deepcopy(data["old_registry"]), deepcopy(data["new_registry"])
+    if ordinary:
+        # Construct the equivalent ordinary successor without a qualification
+        # edge in either registry; these are synthetic test documents only.
+        qualifier = new["archived_qualification_ids"][0]
+        for registry in (old, new):
+            registry["releases"] = [row for row in registry["releases"]
+                                    if row["snapshot"]["target_release_id"] != qualifier]
+            registry["transitions"] = [edge for edge in registry["transitions"]
+                if qualifier not in (edge["source_release_id"], edge["target_release_id"])]
+            registry.pop("archived_qualification_ids", None)
     payloads, archive = {}, {}
     for registry in (old, new):
         for row in registry["releases"]:
@@ -25,12 +35,15 @@ def fixture(tmp_path):
             payloads[rid], archive[rid] = raw, snap
     stable = new["active"]["source_release_id"]
     incoming = new["active"]["target_release_id"]
-    qualifier = new["archived_qualification_ids"][0]
-    plan = plan_rotation(old, new, stable_release_id=stable, control_revision=4,
+    qualifier = None if ordinary else new["archived_qualification_ids"][0]
+    planner = review_generalized_rotation if ordinary else plan_rotation
+    extra = {"inventory_complete": True, "installed_high_water": {
+        cid: archive[rid]["target_release_sequence"] for cid, rid in installed.items()}} if ordinary else {}
+    plan = planner(old, new, stable_release_id=stable, control_revision=4,
         installed=installed, verified_render={rid: archive[rid] for rid in old["retained_release_ids"]},
         verified_archive=archive, verified_staged={incoming: archive[incoming]},
         required_artifacts=[stable], security_policy={"minimum_safe_release_sequence":1239,
-            "revoked_release_ids":[]}, database_blockers=[], unclassified_archive_tags=[])
+            "revoked_release_ids":[]}, database_blockers=[], unclassified_archive_tags=[], **extra)
     control = {**data["expected_control"], "stable_bundle_sha256": archive[stable]["bundle_sha256"]}
     @contextmanager
     def scope():
@@ -42,8 +55,9 @@ def fixture(tmp_path):
     for rid in plan["before"]:
         (store / (rid+".tar")).write_bytes(payloads[rid])
     private = store / ".managed-publication"
-    private.mkdir(mode=0o700)
-    (private / (qualifier+".ready")).write_bytes(payloads[qualifier])
+    if qualifier is not None:
+        private.mkdir(mode=0o700)
+        (private / (qualifier+".ready")).write_bytes(payloads[qualifier])
     source = tmp_path / "incoming.tar"
     source.write_bytes(payloads[incoming])
     def open_engine():
@@ -124,3 +138,29 @@ def test_new_registry_runtime_and_backup_contract_remain_closed(monkeypatch):
                            include_private_qualification=True)
     assert "qualification_artifact" not in result
     assert set(rows) == {rid+".tar" for rid in plan["after"]}
+
+
+@pytest.mark.parametrize("cut", [None, "retirement_intent_durable", "staged_alias_retired",
+    "parked_release_retired", "retirement_receipt_durable"])
+def test_ordinary_generalized_retirement_does_not_require_qualification(tmp_path, cut):
+    open_engine, mount, plan, old, new, archive, evidence, qualifier = fixture(tmp_path, ordinary=True)
+    assert qualifier is None
+    # Existing unrelated private data is not part of ordinary retirement.
+    private = mount / "store/.managed-publication"
+    private.mkdir(mode=0o700)
+    unrelated = private / "unrelated.ready"
+    unrelated.write_bytes(b"untouched")
+    def interrupted(label):
+        if label == cut:
+            raise InterruptedError(label)
+    with open_engine() as engine:
+        if cut is not None:
+            with pytest.raises(InterruptedError):
+                retire_completed(engine, old, new, verified_archive=archive,
+                                 post_rotation=evidence, checkpoint=interrupted)
+        result = retire_completed(engine, old, new, verified_archive=archive, post_rotation=evidence)
+        assert result == retire_completed(engine, old, new, verified_archive=archive, post_rotation=evidence)
+        assert result["local_retired_release_ids"] == [plan["outgoing"]]
+        assert not engine._observe("parked") and not engine._observe("staged")
+    assert unrelated.read_bytes() == b"untouched"
+    assert {p.stem for p in (mount / "store").glob("*.tar")} == set(plan["after"])
