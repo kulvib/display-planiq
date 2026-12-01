@@ -39,8 +39,8 @@ def _context(session, client_id, credential_id, operation_id, request_sha256, re
     lock_system_client(session, client_id)
     client, credential = prep._identity(session, client_id, credential_id)
     row, body = prep._get(session, client_id, operation_id)
-    prep.require(row.credential_id == credential.id
-                 and body["request"]["organization_id"] == client.organization_id
+    prep.require_reconciliation_identity(session,row,body,credential.id)
+    prep.require(body["request"]["organization_id"] == client.organization_id
                  and body["request_sha256"] == request_sha256
                  and prep._marker(session,row,body,prep.CANCELLED) is None,
                  "Rollback closure identity differs")
@@ -51,8 +51,8 @@ def _context(session, client_id, credential_id, operation_id, request_sha256, re
     permit = session.get(ClientFlowRollbackPermit,row.id)
     event = session.get(ClientFlowRollbackEvent,report["receipt"]["event_id"])
     prep.require(permit is not None and permit.client_id == client_id
-                 and permit.credential_id == credential_id and permit.state == report["receipt"]["outcome"]
-                 and event is not None and event.permit_id == row.id and event.credential_id == credential_id
+                 and permit.credential_id == row.credential_id and permit.state == report["receipt"]["outcome"]
+                 and event is not None and event.permit_id == row.id and event.credential_id == row.credential_id
                  and event.event_type == permit.state and event.details.get("result_sha256") == result_sha256,
                  "Rollback terminal audit differs")
     return client,row,body,report
@@ -117,7 +117,7 @@ def authorize_cleanup(session, *, client_id, credential_id, report):
     expected=body["request"]["target"] if result["receipt"]["outcome"]=="succeeded" else body["request"]["source"]
     prep.require(status.is_online and status.agent_version==expected["target_version"],
                  "Fresh rollback installation Status required")
-    append_event(session,deployment_id=row.deployment_id,credential_id=credential_id,
+    append_event(session,deployment_id=row.deployment_id,credential_id=row.credential_id,
                  event_type=CLOSE_GRANT,event_id=prep.event_id(CLOSE_GRANT,row.id),payload=data)
     session.flush()
     return {"grant":data,"grant_sha256":digest(data)}
@@ -145,7 +145,7 @@ def finish(session, *, client_id, credential_id, report):
         status=load_client_presence(session,client).status
         prep.require(status.is_online and status.agent_version==expected["target_version"],
                      "Fresh rollback closure Status required")
-        append_event(session,deployment_id=row.deployment_id,credential_id=credential_id,
+        append_event(session,deployment_id=row.deployment_id,credential_id=row.credential_id,
                      event_type=CLOSED,event_id=prep.event_id(CLOSED,row.id),payload=data)
         session.flush()
     return {"closure":data,"closure_sha256":digest(data)}

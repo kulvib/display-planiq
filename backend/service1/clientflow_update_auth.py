@@ -583,15 +583,19 @@ def create_provisioning_token(
     retention_operation_id: str | None = None,
     reservation_sha256: str | None = None,
     expected_key_id: str | None = None,
+    rollback_operation_id: str | None = None,
 ) -> tuple[ClientFlowUpdateProvisioningToken, str]:
     from . import clientflow_retention_reservation as retention
     recovery = None
-    if retention_operation_id is not None or reservation_sha256 is not None or expected_key_id is not None:
+    if retention_operation_id is not None or rollback_operation_id is not None or reservation_sha256 is not None or expected_key_id is not None:
+        if retention_operation_id is not None and rollback_operation_id is not None:
+            raise ClientFlowUpdateAuthError("Exactly one recovery operation required")
         try:
             client = lock_update_identity_client(session, int(client.id))
             recovery = retention.recovery_provision_context(session, client_id=int(client.id),
-                operation_id=retention_operation_id, reservation_sha256=reservation_sha256,
-                actor_user_id=created_by_user_id)
+                operation_id=rollback_operation_id if rollback_operation_id is not None else retention_operation_id,
+                reservation_sha256=reservation_sha256,actor_user_id=created_by_user_id,
+                operation_kind="rollback" if rollback_operation_id is not None else "retention")
         except retention.RetentionReservationDenied as exc:
             raise ClientFlowUpdateAuthError(str(exc)) from exc
     else:

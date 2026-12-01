@@ -256,6 +256,12 @@ def create(session, *, client_id, actor_user_id, source_id, target_id):
     return _status(session, row, body)
 
 
+def require_reconciliation_identity(session,row,body,credential_id):
+    from .clientflow_retention_reservation import rollback_recovery_binding_matches
+    require(row.credential_id==credential_id or rollback_recovery_binding_matches(session,row,body,credential_id),
+            "Rollback reconciliation identity differs")
+
+
 def client_status(session, *, client_id, credential_id, operation_id=None):
     lock_system_client(session, client_id)
     client, _ = _identity(session, client_id, credential_id)
@@ -268,7 +274,8 @@ def client_status(session, *, client_id, credential_id, operation_id=None):
         if operation_id is None:
             return {"operation": None, "rollback_authorized": False}
     row, body = _get(session, client_id, operation_id)
-    require(row.credential_id == credential_id and body["request"]["organization_id"] == client.organization_id,
+    require_reconciliation_identity(session,row,body,credential_id)
+    require(body["request"]["organization_id"] == client.organization_id,
             "Rollback credential or organization differs")
     return {"operation": _status(session, row, body), "rollback_authorized": False}
 
@@ -381,7 +388,8 @@ def cancel(session, *, client_id, operation_id, actor_user_id, request_sha256):
         # cancellation, stranding the root journal while clearing its central
         # fence. Recovery must preserve the operation until a bound successor
         # is implemented; no forced unlock.
-        _identity(session,client_id,row.credential_id)
+        _,active=_identity(session,client_id)
+        require_reconciliation_identity(session,row,body,active.id)
         append_event(session, deployment_id=row.deployment_id, credential_id=row.credential_id,
             event_type=CANCELLED, event_id=event_id(CANCELLED, row.id),
             payload={"operation_id": row.id, "request_sha256": request_sha256, "actor_user_id": actor_user_id})
@@ -421,7 +429,8 @@ def acknowledge_cancellation(session,*,client_id,credential_id,report):
     client,credential=_identity(session,client_id,credential_id)
     row,body=_get(session,client_id,report.operation_id)
     doc=body["request"]
-    require(row.credential_id==credential.id and doc["organization_id"]==client.organization_id
+    require_reconciliation_identity(session,row,body,credential.id)
+    require(doc["organization_id"]==client.organization_id
             and report.request_sha256==body["request_sha256"] and report.coordination_id==doc["coordination_id"]
             and report.local_claim_released is True,"Rollback cancellation receipt identity differs")
     cancellation=_marker(session,row,body,CANCELLED)

@@ -75,12 +75,15 @@ def delivery_enabled():
             and prep.enabled() and signing.managed_signing_enabled())
 
 
-def _binding(session, client_id, operation_id, credential_id=None):
+def _binding(session, client_id, operation_id, credential_id=None, *, reconcile_only=False):
     lock_system_client(session, client_id)
     client, credential = prep._identity(session, client_id, credential_id)
     row, body = prep._get(session, client_id, operation_id)
-    prep.require(row.credential_id == credential.id
-                 and body["request"]["organization_id"] == client.organization_id
+    if reconcile_only:
+        prep.require_reconciliation_identity(session,row,body,credential.id)
+    else:
+        prep.require(row.credential_id==credential.id,"Original rollback delivery identity required")
+    prep.require(body["request"]["organization_id"] == client.organization_id
                  and prep.pending(session, client_id=client_id) == row.id
                  and prep._marker(session,row,body,prep.CANCELLED) is None,
                  "Rollback delivery identity differs")
@@ -189,8 +192,8 @@ def grant(session, *, client_id, credential_id, report):
 
 def reconcile(session, *, client_id, credential_id, report):
     # Reconciliation of a delivered permit never requires the signing key or
-    # delivery flag. Only the exact original authenticated identity may report.
-    client,row,body,proof,approval,fence=_binding(session,client_id,report.operation_id,credential_id)
+    # delivery flag. Only the exact original or operation-bound successor may report.
+    client,row,body,proof,approval,fence=_binding(session,client_id,report.operation_id,credential_id,reconcile_only=True)
     doc=body["request"]
     prep.require(proof is not None and approval is not None and fence is not None
                  and report.request_sha256==body["request_sha256"]
@@ -199,13 +202,13 @@ def reconcile(session, *, client_id, credential_id, report):
                  and report.envelope_sha256==fence.payload["envelope_sha256"],
                  "Rollback result binding differs")
     permit=session.get(ClientFlowRollbackPermit,row.id)
-    prep.require(permit is not None and permit.client_id==client_id and permit.credential_id==credential_id
+    prep.require(permit is not None and permit.client_id==client_id and permit.credential_id==row.credential_id
                  and hashlib.sha256(permit.signed_envelope.encode("ascii")).hexdigest()==report.envelope_sha256,
                  "Rollback result permit differs")
     payload,_=verify_envelope_structure(permit.signed_envelope.encode("ascii"))
     src,dst=doc["source"]["target_release_id"],doc["target"]["target_release_id"]
     receipt=report.receipt
-    prep.require(payload["permit_id"]==row.id and payload["update_credential_id"]==credential_id
+    prep.require(payload["permit_id"]==row.id and payload["update_credential_id"]==row.credential_id
                  and payload["from_release_id"]==src and payload["to_release_id"]==dst
                  and receipt.permit_id==row.id and receipt.to_release_id==dst
                  and receipt.event_id==str(uuid.uuid5(uuid.NAMESPACE_URL,
@@ -242,11 +245,12 @@ def reconcile(session, *, client_id, credential_id, report):
     permit.reported_at=now
     session.add(permit)
     session.add(ClientFlowRollbackEvent(id=receipt.event_id,permit_id=row.id,client_id=client_id,
-        credential_id=credential_id,event_type=receipt.outcome,occurred_at=occurred,received_at=now,
-        details={"managed":True,"result_sha256":digest(result),"closure_authorized":False}))
+        credential_id=row.credential_id,event_type=receipt.outcome,occurred_at=occurred,received_at=now,
+        details={"managed":True,"result_sha256":digest(result),"closure_authorized":False,
+                 **({"reporting_credential_id":credential_id} if credential_id!=row.credential_id else {})}))
     marker_data={"operation_id":row.id,"request_sha256":report.request_sha256,
                  "result":result,"result_sha256":digest(result),"closure_authorized":False}
-    append_event(session,deployment_id=row.deployment_id,credential_id=credential_id,
+    append_event(session,deployment_id=row.deployment_id,credential_id=row.credential_id,
                  event_type=RESULT,event_id=prep.event_id(RESULT,row.id),payload=marker_data)
     session.flush()
     # Do NOT clear pending preparation or re-label the historical forward

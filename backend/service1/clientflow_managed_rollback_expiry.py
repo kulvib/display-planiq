@@ -59,7 +59,8 @@ def reconcile_expired(session,*,client_id,credential_id,report):
     client,credential=prep._identity(session,client_id,credential_id)
     row,body=prep._get(session,client_id,report.operation_id)
     doc=body["request"]
-    prep.require(row.credential_id==credential.id and doc["organization_id"]==client.organization_id
+    prep.require_reconciliation_identity(session,row,body,credential.id)
+    prep.require(doc["organization_id"]==client.organization_id
                  and report.request_sha256==body["request_sha256"],"Rollback expiry identity differs")
     data={**report.model_dump(),"reason":"expired_unstarted"}
     cancelled=prep._marker(session,row,body,prep.CANCELLED)
@@ -79,7 +80,7 @@ def reconcile_expired(session,*,client_id,credential_id,report):
                  and report.envelope_sha256==fence.payload["envelope_sha256"]
                  and report.envelope_sha256==hashlib.sha256(permit.signed_envelope.encode("ascii")).hexdigest()
                  and permit.state=="issued" and permit.revoked_at is None and permit.reported_at is None
-                 and permit.client_id==client_id and permit.credential_id==credential_id
+                 and permit.client_id==client_id and permit.credential_id==row.credential_id
                  and permit.from_release_id==doc["source"]["target_release_id"]
                  and permit.to_release_id==doc["target"]["target_release_id"]
                  and delivery._result(session,row,body) is None,"Rollback expiry proof differs")
@@ -94,7 +95,7 @@ def reconcile_expired(session,*,client_id,credential_id,report):
     permit.revoked_at=now
     session.add(permit)
     session.add(ClientFlowRollbackEvent(id=event_id,permit_id=row.id,client_id=client_id,
-        credential_id=credential_id,event_type="revoked",received_at=now,
+        credential_id=row.credential_id,event_type="revoked",received_at=now,
         details={"managed":True,"reason":"expired_unstarted","cancellation_sha256":digest(data)}))
     append_event(session,deployment_id=row.deployment_id,credential_id=row.credential_id,
         event_type=prep.CANCELLED,event_id=prep.event_id(prep.CANCELLED,row.id),payload=data)

@@ -1770,6 +1770,42 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
         with pytest.raises(rbprep.PreparationDenied,match="identity differs"):
             rbprep.cancel(session,client_id=3,operation_id=operation_id,
                 actor_user_id=operation["request"]["actor_user_id"],request_sha256=operation["request_sha256"])
+        # Exercise the shared provisioning engine without exposing an issuance
+        # endpoint before the root broker supports rollback recovery.
+        from service1.clientflow_update_auth import create_provisioning_token, consume_provisioning_token
+        from service1.clientflow_update_auth import ClientFlowUpdateAuthError
+        from service1 import clientflow_retention_reservation as recovery
+        _,replacement_pem,replacement_kid,_,_=_key_material()
+        arguments={"client":session.get(Client,3),"created_by_user_id":operation["request"]["actor_user_id"],
+                   "reservation_sha256":operation["request_sha256"],"expected_key_id":replacement_kid}
+        with pytest.raises(ClientFlowUpdateAuthError):
+            create_provisioning_token(session,**arguments,retention_operation_id=operation_id)
+        token_row,code=create_provisioning_token(session,**arguments,rollback_operation_id=operation_id)
+        assert recovery.recovery_token_marker(session,token_row).payload["operation_kind"]=="rollback"
+        _,wrong_pem,_,_,_=_key_material()
+        with pytest.raises(ClientFlowUpdateAuthError):
+            consume_provisioning_token(session,code=code,public_key_pem=wrong_pem)
+        successor,_,_=consume_provisioning_token(session,code=code,public_key_pem=replacement_pem)
+        assert successor.rotated_from_credential_id==credential
+        assert recovery.recovery_key_receipt(session,operation_id=operation_id,public_key_pem=replacement_pem,
+            operation_kind="rollback").id==successor.id
+        with pytest.raises(InterlockDenied):
+            recovery.recovery_key_receipt(session,operation_id=operation_id,public_key_pem=replacement_pem)
+        assert rbprep.client_status(session,client_id=3,credential_id=successor.id,
+            operation_id=operation_id)["operation"]==operation
+        with pytest.raises(rbprep.PreparationDenied):
+            rbprep.client_status(session,client_id=3,credential_id=credential,operation_id=operation_id)
+        cancelled=rbprep.cancel(session,client_id=3,operation_id=operation_id,
+            actor_user_id=arguments["created_by_user_id"],request_sha256=operation["request_sha256"])
+        assert cancelled["state"]=="cancelled"
+        with pytest.raises(InterlockDenied):
+            shared_interlock(session,client_id=3)
+        receipt=rbprep.CancellationReceipt(operation_id=operation_id,
+            request_sha256=operation["request_sha256"],cancellation_sha256=rbprep.digest(cancelled["cancellation"]),
+            state_sha256="a"*64,coordination_id=operation["request"]["coordination_id"],local_claim_released=True)
+        ack=rbprep.acknowledge_cancellation(session,client_id=3,credential_id=successor.id,report=receipt)
+        assert ack["ack"]["local_claim_released"] is True
+        shared_interlock(session,client_id=3)
     finally:
         nested_revocation.rollback()
     session.rollback()

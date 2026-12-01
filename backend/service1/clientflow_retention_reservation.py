@@ -674,6 +674,24 @@ def recovery_event_id(kind, identifier):
     return str(uuid.uuid5(NAMESPACE, kind + ":" + operation_uuid(identifier)))
 
 
+def _recovery_view(row, kind):
+    """Normalize only the credential binding, never the operation authority."""
+    if kind == "retention":
+        return _view(row)
+    require(kind == "rollback", "Unknown operation recovery kind")
+    from . import clientflow_managed_rollback_preparation as rollback
+    try:
+        body=rollback._view(row)
+    except rollback.PreparationDenied as exc:
+        raise RetentionReservationDenied(str(exc)) from exc
+    return {"reservation":body["request"],"reservation_sha256":body["request_sha256"],
+            "operation_kind":"rollback"}
+
+
+def _recovery_kind(body):
+    return body.get("operation_kind","retention")
+
+
 def recovery_binding_matches(session, row, body, credential_id):
     """Only a durably bound successor of this exact reservation may resume it."""
     original = session.get(ClientFlowUpdateCredential, row.credential_id)
@@ -690,10 +708,12 @@ def recovery_binding_matches(session, row, body, credential_id):
                 and marker.payload.get("operation_id") == row.id
                 and marker.payload.get("reservation_sha256") == body["reservation_sha256"]
                 and marker.payload.get("original_credential_id") == row.credential_id
-                and marker.payload.get("client_id") == body["reservation"]["client_id"])
+                and marker.payload.get("client_id") == body["reservation"]["client_id"]
+                and marker.payload.get("operation_kind","retention")==_recovery_kind(body))
 
 
-def recovery_provision_context(session, *, client_id, operation_id, reservation_sha256, actor_user_id):
+def recovery_provision_context(session, *, client_id, operation_id, reservation_sha256, actor_user_id,
+                               operation_kind="retention"):
     """Exact operation only; require emergency revocation before replacement.
 
     Called under the same client lock as all credential writers. Never reopen
@@ -709,11 +729,20 @@ def recovery_provision_context(session, *, client_id, operation_id, reservation_
             "Active superadministrator required")
     row = session.get(ClientFlowDeploymentEvent, operation_id)
     require(row is not None, "Retention reservation missing")
-    body = _view(row)
+    body = _recovery_view(row,operation_kind)
     doc = body["reservation"]
     require(doc["client_id"] == client_id and body["reservation_sha256"] == reservation_sha256,
-            "Retention recovery reservation differs")
+            "Operation recovery reservation differs")
     _require_client_scope(session, doc)
+    if operation_kind=="rollback":
+        from . import clientflow_managed_rollback_preparation as rollback
+        from .clientflow_operation_recovery_identity import require_revoked_predecessor
+        require(rollback.pending(session,client_id=client_id)==row.id
+                and pending_reservation(session,client_id=client_id) is None,
+                "Exact pending rollback recovery required")
+        predecessor=require_revoked_predecessor(session,client_id=client_id,original_id=row.credential_id,
+            bound_successor=lambda cid: recovery_binding_matches(session,row,body,cid),require=require)
+        return row,body,predecessor
     return row, body, _recovery_predecessor(session, row, body)
 
 
@@ -744,7 +773,8 @@ def record_recovery_provision(session, *, row, body, predecessor, token, expecte
                  payload={"operation_id": row.id, "client_id": token.client_id,
                           "reservation_sha256": body["reservation_sha256"],
                           "predecessor_id": predecessor.id, "token_id": token.id,
-                          "expected_key_id": expected_key_id, "actor_user_id": token.created_by_user_id})
+                          "expected_key_id": expected_key_id, "actor_user_id": token.created_by_user_id,
+                          **({"operation_kind":"rollback"} if _recovery_kind(body)=="rollback" else {})})
     session.flush()
 
 
@@ -755,7 +785,8 @@ def recovery_token_marker(session, token):
     payload = marker.payload
     require(marker.event_type == RECOVERY_PROVISION and isinstance(payload, dict)
             and payload.get("token_id") == token.id and payload.get("client_id") == token.client_id
-            and payload.get("actor_user_id") == token.created_by_user_id and token.purpose == "recovery",
+            and payload.get("actor_user_id") == token.created_by_user_id and token.purpose == "recovery"
+            and payload.get("operation_kind","retention") in {"retention","rollback"},
             "Retention recovery provisioning binding differs")
     require(isinstance(payload.get("expected_key_id"), str) and re.fullmatch(r"[a-f0-9]{32}", payload["expected_key_id"]),
             "Retention recovery key fingerprint missing")
@@ -770,7 +801,7 @@ def recovery_token_context(session, token, *, key_id):
     require(payload["expected_key_id"] == key_id, "Retention recovery key fingerprint differs")
     row, body, predecessor = recovery_provision_context(session, client_id=token.client_id,
         operation_id=payload["operation_id"], reservation_sha256=payload["reservation_sha256"],
-        actor_user_id=token.created_by_user_id)
+        actor_user_id=token.created_by_user_id,operation_kind=payload.get("operation_kind","retention"))
     require(marker.deployment_id == row.deployment_id and marker.credential_id == row.credential_id
             and payload.get("predecessor_id") == predecessor.id, "Retention recovery predecessor changed")
     return row, body, predecessor
@@ -785,7 +816,8 @@ def record_recovery_binding(session, *, row, body, predecessor, credential, toke
                  payload={"operation_id": row.id, "client_id": token.client_id,
                           "reservation_sha256": body["reservation_sha256"],
                           "original_credential_id": row.credential_id, "predecessor_id": predecessor.id,
-                          "token_id": token.id, "actor_user_id": token.created_by_user_id})
+                          "token_id": token.id, "actor_user_id": token.created_by_user_id,
+                          **({"operation_kind":"rollback"} if _recovery_kind(body)=="rollback" else {})})
     session.flush()
 
 
@@ -797,7 +829,7 @@ def recovery_receipt_binding(session, *, token, credential):
             "Retention recovery key differs")
     row = session.get(ClientFlowDeploymentEvent, marker.payload["operation_id"])
     require(row is not None, "Retention recovery reservation missing")
-    body = _view(row)
+    body = _recovery_view(row,marker.payload.get("operation_kind","retention"))
     _require_client_scope(session, body["reservation"])
     binding = session.get(ClientFlowDeploymentEvent, recovery_event_id(RECOVERY_BOUND, credential.id))
     require(recovery_binding_matches(session, row, body, credential.id) and binding is not None
@@ -809,7 +841,7 @@ def recovery_receipt_binding(session, *, token, credential):
 
 
 
-def recovery_key_receipt(session, *, operation_id, public_key_pem):
+def recovery_key_receipt(session, *, operation_id, public_key_pem, operation_kind="retention"):
     """Possession of the already bound replacement key permits receipt recovery
     even after the provisioning code expires. Never create or reactivate keys."""
     from .clientflow_update_auth import canonical_update_public_key
@@ -817,7 +849,7 @@ def recovery_key_receipt(session, *, operation_id, public_key_pem):
     operation_uuid(operation_id)
     row = session.get(ClientFlowDeploymentEvent, operation_id)
     require(row is not None, "Retention reservation missing")
-    body = _view(row)
+    body = _recovery_view(row,operation_kind)
     client_id = body["reservation"]["client_id"]
     lock_system_client(session, client_id)
     _require_client_scope(session, body["reservation"])
@@ -829,3 +861,14 @@ def recovery_key_receipt(session, *, operation_id, public_key_pem):
             and recovery_binding_matches(session, row, body, credential.id),
             "Recovery receipt not bound to active key")
     return credential
+
+
+
+def rollback_recovery_binding_matches(session,row,body,credential_id):
+    """A successor can reconcile the old operation, but cannot sign or deliver."""
+    if credential_id==row.credential_id:
+        return False
+    normalized=_recovery_view(row,"rollback")
+    return (normalized["reservation"]==body["request"]
+            and normalized["reservation_sha256"]==body["request_sha256"]
+            and recovery_binding_matches(session,row,normalized,credential_id))
