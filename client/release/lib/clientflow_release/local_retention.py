@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from copy import deepcopy
+from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
@@ -286,10 +287,10 @@ def _verify_locked(plan, archive_rows, *, layout, owner, state, require_runtime)
             "deletion_authorized": False}
 
 
-def _inventory(state, layout, *, owner):
+def _inventory(state, layout, *, owner, minimum_records=2):
     require(state.get("retention_intent") is None, "Pending retention requires recovery")
     installed = state["installed"]
-    require(2 <= len(installed) <= 128 and set(os.listdir(layout.releases)) == set(installed),
+    require(minimum_records in (1,2) and minimum_records <= len(installed) <= 128 and set(os.listdir(layout.releases)) == set(installed),
             "Unrecognized release inventory")
     records = []
     sequences = set()
@@ -313,6 +314,63 @@ def _inventory(state, layout, *, owner):
     return {"active_release_id": state["active_release_id"],
             "previous_release_id": state["previous_release_id"],
             "highest_release_sequence": state["highest_release_sequence"], "records": records}
+
+
+@contextmanager
+def _survey_lock(path, owner):
+    _trusted(path.parent,owner=owner,directory=True,private=True)
+    fd=os.open(path,os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        meta=os.fstat(fd)
+        require(stat.S_ISREG(meta.st_mode) and meta.st_uid==owner and not meta.st_mode&0o077,
+                "Untrusted survey lock")
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        current=path.lstat()
+        require((meta.st_dev,meta.st_ino)==(current.st_dev,current.st_ino),"Survey lock replaced")
+        yield
+    finally:
+        os.close(fd)
+
+
+def rotation_inventory(*,layout=txn.Layout()):
+    """Bounded local evidence, without creating locks, rewriting or deleting.
+
+    A root report must still be collected by a trusted operator and reconciled
+    with server history. It proves neither archive integrity nor deletion authority.
+    """
+    owner=os.geteuid()
+    require(layout.root!=Path("/") or owner==0,"Rotation inventory requires root")
+    controller_root=layout.path("/var/lib/clientflow/update-controller")
+    coord=layout.path("/var/lib/clientflow/install-coordinator")
+    with _survey_lock(controller_root/"controller.lock",owner), _survey_lock(coord/"coordinate.lock",owner), _exclusive_existing(layout):
+        require(install_coordinator._load(coord) is None,"Installation coordination is not idle")
+        from .managed_rollback_preparation import has_pending
+        require(not has_pending(layout),"Rollback preparation blocks rotation survey")
+        state=txn.load_state(layout)
+        active,previous=state.get("active_release_id"),state.get("previous_release_id")
+        require(isinstance(active,str) and active==txn._read_active_release_id(layout)
+                and active in state["installed"]
+                and (previous is None or (isinstance(previous,str) and previous!=active and previous in state["installed"]))
+                and state.get("staged_release_id") is None and state.get("activation_intent") is None
+                and state.get("retention_intent") is None and state.get("rollback_reports",{})=={},
+                "Release state is not quiescent")
+        controller_path=controller_root/"state.json"
+        _trusted(controller_path,owner=owner,private=True)
+        controller=load_secure_json(controller_path,max_bytes=1024*1024)
+        require(controller.get("schema_version")==1 and controller.get("phase")=="idle"
+                and controller.get("deployment") is None and controller.get("previous_release_id") is None
+                and controller.get("reboot_boundary") is None,"Update controller is not idle")
+        identity_path=layout.path("/etc/clientflow/identity.json")
+        _trusted(identity_path,owner=owner,private=True)
+        client_id=txn._definition_client_id(layout,None)
+        for rid in (active,previous):
+            if rid is not None:
+                root=layout.releases/rid
+                manifest=_manifest(root,state["installed"][rid],rid,owner=owner)
+                txn._validate_prepared_release_tree(root,manifest)
+        inventory=_inventory(state,layout,owner=owner,minimum_records=1)
+        return {"schema_version":1,"client_id":client_id,"observed_at":datetime.now(timezone.utc).isoformat(),
+                "inventory":inventory,"inventory_sha256":_digest(inventory),"deletion_authorized":False}
 
 
 def _digest(value):

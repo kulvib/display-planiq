@@ -469,3 +469,27 @@ def test_reserved_retention_evidence_binds_exact_claim_and_legacy_record(tmp_pat
                    for row in result["verified"])
     assert layout.state_file.read_bytes() == original
     assert set(p.name for p in layout.releases.iterdir()) == {ACTIVE, PREVIOUS, OLDER}
+
+
+def test_rotation_inventory_requires_existing_locks_and_idle_controller(tmp_path,monkeypatch):
+    from clientflow_release.local_retention import rotation_inventory,_digest
+    layout,state,plan=fixture(tmp_path,monkeypatch)
+    coord=layout.path("/var/lib/clientflow/install-coordinator")
+    controller=layout.path("/var/lib/clientflow/update-controller")
+    controller.chmod(0o700)
+    write(layout.path("/etc/clientflow/identity.json"),{"client_id":3})
+    (controller/"controller.lock").touch(mode=0o600)
+    with pytest.raises(txn.TransactionError,match="coordination"):
+        rotation_inventory(layout=layout)
+    install_coordinator.release(owner="update_clientflow",operation_id=plan["operation_id"],root=coord)
+    before=layout.state_file.read_bytes()
+    report=rotation_inventory(layout=layout)
+    assert report["client_id"]==3 and report["inventory"]["active_release_id"]==ACTIVE
+    assert report["inventory"]["highest_release_sequence"]==state["highest_release_sequence"]
+    assert report["inventory_sha256"]==_digest(report["inventory"])
+    assert report["deletion_authorized"] is False
+    assert layout.state_file.read_bytes()==before
+    (controller/"controller.lock").unlink()
+    with pytest.raises(OSError):
+        rotation_inventory(layout=layout)
+    assert not (controller/"controller.lock").exists()

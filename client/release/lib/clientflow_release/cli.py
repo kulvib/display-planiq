@@ -1370,6 +1370,7 @@ def transaction_main(argv: list[str] | None = None) -> int:
     stable_wire.add_argument("--expected-previous", required=True)
     stable_wire.add_argument("--restore-legacy", action="store_true")
     sub.add_parser("release-inventory")
+    sub.add_parser("rotation-inventory")
     sub.add_parser("retention-run")
     sub.add_parser("retention-credential-prepare")
     sub.add_parser("retention-credential-install")
@@ -1411,6 +1412,10 @@ def transaction_main(argv: list[str] | None = None) -> int:
         result = baseline_boot_evidence(expected_release_id=args.expected_release_id,
                                         expected_bundle_sha256=args.expected_bundle_sha256,
                                         previous_boot_id=args.previous_boot_id)
+    elif args.operation == "rotation-inventory":
+        _require_root(Layout())
+        from .local_retention import rotation_inventory
+        result = rotation_inventory()
     elif args.operation == "release-inventory":
         _require_root(Layout())
         result = release_inventory()

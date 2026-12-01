@@ -7,8 +7,10 @@ directory is evidence of local bytes only, not proof of an independent archive.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+import hashlib
 import json
+import re
 from pathlib import Path
 import sys
 
@@ -31,11 +33,13 @@ from service1.clientflow_release_security_policy import (  # noqa: E402
 from service1.clientflow_releases import load_catalog  # noqa: E402
 from service1.clientflow_retention_planning import plan_retention  # noqa: E402
 from service1.clientflow_update_models import ClientFlowDeployment  # noqa: E402
+from service1.clientflow_managed_rollback_preparation import PreparationDenied  # noqa: E402
+from service1.clientflow_managed_rollback_closure import installation_after  # noqa: E402
 from service1.clientflow_release_admin_models import ClientFlowReleaseControl  # noqa: E402
 from service1.models import Client, EnrollmentToken  # noqa: E402
 
 MAX_CLIENTS = 10000
-EVIDENCE_DENIED = (managed.ManagedRolloutDenied, RegistryDenied, ClientFlowReleaseSecurityDenied)
+EVIDENCE_DENIED = (managed.ManagedRolloutDenied, RegistryDenied, ClientFlowReleaseSecurityDenied, PreparationDenied)
 
 
 def registered_store_observations(store, registry):
@@ -82,8 +86,14 @@ def installed_observation(session, client, registry, *, now):
         ClientFlowDeployment.state == "succeeded",
     ).order_by(ClientFlowDeployment.requested_at.desc(),
                ClientFlowDeployment.id.desc()).limit(1)).first()
+    rollback_snapshot = None
     if latest_success is not None:
-        candidate = latest_success.target_release_id
+        try:
+            closed = installation_after(session, latest_success)
+        except EVIDENCE_DENIED:
+            return unresolved
+        rollback_snapshot = closed["snapshot"] if closed is not None else None
+        candidate = rollback_snapshot["target_release_id"] if rollback_snapshot is not None else latest_success.target_release_id
     else:
         token = (session.get(EnrollmentToken, client.enrollment_token_id)
                  if client.enrollment_token_id is not None else None)
@@ -93,6 +103,8 @@ def installed_observation(session, client, registry, *, now):
     if record is None:
         return unresolved
     snapshot = record["snapshot"]
+    if rollback_snapshot is not None and rollback_snapshot != snapshot:
+        return unresolved
     try:
         # Reuse the production authenticated history and recovery gate. It
         # walks the actual tail, so an active/failed recovery cannot be skipped.
@@ -104,6 +116,61 @@ def installed_observation(session, client, registry, *, now):
         return {**unresolved, "evidence": "live_version_conflict"}
     return {"release_id": candidate, "evidence": "durable_installation",
             "online": presence.is_online}
+
+
+def reconcile_rotation_surveys(registry, database, surveys, *, now):
+    """Match independently collected root reports to locked durable history.
+
+    The digest detects inconsistent evidence, not authenticity. The caller
+    still owns trusted collection, freshness at execution, and all independent
+    archive/restore and maintenance gates. No mutation or authorization here.
+    """
+    if (database.get("database_snapshot_complete") is not True or database.get("blockers")
+            or not isinstance(surveys, dict) or set(surveys) != set(database["clients"])
+            or now.tzinfo is None):
+        raise ValueError("Incomplete external rotation survey")
+    registered = {row["snapshot"]["target_release_id"]: row["snapshot"] for row in registry["releases"]}
+    installed, high_water = {}, {}
+    for cid, report in surveys.items():
+        durable = database["clients"][cid]
+        if (type(cid) is not int or cid <= 0 or durable["evidence"] != "durable_installation"
+                or not isinstance(report, dict)
+                or set(report) != {"schema_version","client_id","observed_at","inventory","inventory_sha256","deletion_authorized"}
+                or type(report["schema_version"]) is not int or report["schema_version"] != 1
+                or type(report["client_id"]) is not int or report["client_id"] != cid
+                or report["deletion_authorized"] is not False):
+            raise ValueError("External survey client binding differs")
+        observed = datetime.fromisoformat(report["observed_at"])
+        if observed.tzinfo is None or not now-timedelta(minutes=10) <= observed <= now+timedelta(seconds=30):
+            raise ValueError("External survey is stale or future dated")
+        inventory = report["inventory"]
+        if (not isinstance(inventory, dict)
+                or set(inventory) != {"active_release_id","previous_release_id","highest_release_sequence","records"}
+                or hashlib.sha256(json.dumps(inventory, sort_keys=True, separators=(",",":"),
+                                             ensure_ascii=True, allow_nan=False).encode()).hexdigest() != report["inventory_sha256"]
+                or inventory["active_release_id"] != durable["release_id"]
+                or not isinstance(inventory["records"], list) or not 1 <= len(inventory["records"]) <= 128):
+            raise ValueError("External survey installation differs")
+        records = {}
+        for record in inventory["records"]:
+            if not isinstance(record,dict):
+                raise ValueError("External survey record differs")
+            rid = record.get("target_release_id")
+            snapshot = registered.get(rid)
+            if (snapshot is None or rid in records
+                    or {k:v for k,v in record.items() if k!="manifest_sha256"} != snapshot
+                    or not isinstance(record.get("manifest_sha256"),str)
+                    or not re.fullmatch(r"[a-f0-9]{64}",record["manifest_sha256"])):
+                raise ValueError("External survey registration differs")
+            records[rid]=record
+        active, previous, floor = (inventory[k] for k in ("active_release_id","previous_release_id","highest_release_sequence"))
+        if (active not in records or (previous is not None and (previous == active or previous not in records))
+                or type(floor) is not int or not 0 < floor <= 2147483647
+                or floor != max(record["target_release_sequence"] for record in records.values())):
+            raise ValueError("External survey high-water differs")
+        installed[cid], high_water[cid] = active, floor
+    return {"installed": installed, "installed_high_water":high_water,
+            "trusted_collection_required":True,"rotation_authorized":False,"deletion_authorized":False}
 
 
 def review_stable_control(session, registry):
