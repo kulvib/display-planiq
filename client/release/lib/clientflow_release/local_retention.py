@@ -233,7 +233,42 @@ def _verify_local_evidence(plan, archive_rows, *, layout, require_runtime):
                               require_runtime=require_runtime)
 
 
+def _assert_runtime_source_unpinned(layout, release_id):
+    """Preserve the original release of every independent System generation.
+
+    Caller owns the existing release transaction lock. Unknown or unfinished
+    runtime state blocks retirement; it cannot establish deletion authority.
+    Legacy hosts with no independent runtime remain eligible.
+    """
+    selected, _ = txn._read_stable_system_dropin(layout)
+    root = layout.stable_support_root / "system-runtime"
+    parent = layout.root
+    for component in root.relative_to(layout.root).parts:
+        parent = parent / component
+        try:
+            txn._trusted_system_runtime_directory(parent)
+        except FileNotFoundError:
+            require(selected is None, "Selected System runtime is missing")
+            return
+    entries = list(root.iterdir())
+    require(len(entries) <= txn._STABLE_SYSTEM_RUNTIME_LIMIT,
+            "Unresolved System runtime inventory")
+    names = {entry.name for entry in entries}
+    require(selected is None or selected in names, "Selected System runtime is missing")
+    for entry in entries:
+        require(not entry.name.startswith("."), "Unresolved System runtime operation")
+        txn._validate_release_id(entry.name)
+        txn._trusted_system_runtime_directory(entry, sealed=True)
+    require(release_id not in names, "Release is an independent System runtime source")
+    # Validate other generations as well; malformed receipts cannot silently
+    # hide a dependency. This is bounded by the existing two-generation limit.
+    for entry in entries:
+        receipt = txn._stable_system_runtime_receipt(entry)
+        require(receipt["release_id"] == entry.name, "System runtime identity differs")
+
+
 def _verify_locked(plan, archive_rows, *, layout, owner, state, require_runtime):
+    _assert_runtime_source_unpinned(layout, plan["release_id"])
     required = {plan["active_release_id"], plan["previous_release_id"], plan["release_id"]}
     require(isinstance(archive_rows, list) and len(archive_rows) == len(required),
             "Exact archive evidence required")
@@ -672,6 +707,7 @@ def verify_reserved_retention_evidence(plan, archive, reservation, *, layout=txn
 
 
 def _reserved_evidence_locked(plan, archive, reservation, *, layout, owner, state):
+    _assert_runtime_source_unpinned(layout, plan["release_id"])
     require(isinstance(reservation, dict) and set(reservation) ==
             {"reservation", "reservation_sha256", "state", "deletion_authorized"}
             and reservation["state"] == "reserved" and reservation["deletion_authorized"] is False
@@ -797,6 +833,7 @@ def retire_local_release(plan, *, layout=txn.Layout(), verify_authority, checkpo
                     "Completed retirement differs from disk")
             inventory(set(state["installed"]))
             return receipt
+        _assert_runtime_source_unpinned(layout, rid)
         authorize()
         if intent is None:
             require(state["installed"].get(rid) == plan["record"], "Retirement record changed")

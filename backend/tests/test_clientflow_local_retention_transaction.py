@@ -493,3 +493,68 @@ def test_rotation_inventory_requires_existing_locks_and_idle_controller(tmp_path
     with pytest.raises(OSError):
         rotation_inventory(layout=layout)
     assert not (controller/"controller.lock").exists()
+
+@pytest.mark.parametrize("condition", ["source", "selected", "pending", "quarantine",
+                                       "unknown", "symlink", "selected_missing", "bad_receipt"])
+def test_system_runtime_dependencies_block_release_retirement(tmp_path, monkeypatch, condition):
+    layout, _, plan = fixture(tmp_path, monkeypatch)
+    root = layout.stable_support_root / "system-runtime"
+    root.mkdir(parents=True)
+    generation = root / OLDER
+    if condition in {"source", "selected"}:
+        generation.mkdir(mode=0o555)
+    elif condition in {"pending", "quarantine"}:
+        prefix = ".pending-" if condition == "pending" else ".retire-"
+        (root / (prefix + OLDER)).mkdir()
+    elif condition == "unknown":
+        (root / "unexpected").mkdir()
+    elif condition == "symlink":
+        generation.symlink_to(layout.releases / OLDER)
+    elif condition == "bad_receipt":
+        (root / ACTIVE).mkdir(mode=0o555)
+    if condition in {"selected", "selected_missing"}:
+        dropin = txn._stable_system_dropin_path(layout)
+        dropin.parent.mkdir(parents=True, exist_ok=True)
+        dropin.write_bytes(txn._stable_system_dropin_bytes(OLDER))
+        dropin.chmod(0o644)
+    before = layout.state_file.read_bytes()
+    with pytest.raises((txn.TransactionError, FileNotFoundError)):
+        verify_local_source_evidence(plan, [], layout=layout)
+    with pytest.raises((txn.TransactionError, FileNotFoundError)):
+        retire_local_release(plan, layout=layout, verify_authority=lambda p: True)
+    assert layout.state_file.read_bytes() == before
+    assert (layout.releases / OLDER).is_dir()
+
+
+def test_runtime_dependency_rechecked_when_retirement_resumes(tmp_path, monkeypatch):
+    layout, _, plan = fixture(tmp_path, monkeypatch)
+    def crash(stage):
+        if stage == "intent_durable":
+            raise InterruptedError(stage)
+    with pytest.raises(InterruptedError):
+        retire_local_release(plan, layout=layout, verify_authority=lambda p: True,
+                             checkpoint=crash)
+    root = layout.stable_support_root / "system-runtime"
+    root.mkdir(parents=True)
+    (root / OLDER).mkdir(mode=0o555)
+    before = layout.state_file.read_bytes()
+    with pytest.raises(txn.TransactionError, match="System runtime source"):
+        retire_local_release(plan, layout=layout, verify_authority=lambda p: True)
+    assert layout.state_file.read_bytes() == before
+    assert (layout.releases / OLDER).is_dir()
+
+
+def test_unrelated_verified_runtime_does_not_block_retirement(tmp_path, monkeypatch):
+    layout, _, plan = fixture(tmp_path, monkeypatch)
+    root = layout.stable_support_root / "system-runtime"
+    root.mkdir(parents=True)
+    (root / ACTIVE).mkdir(mode=0o555)
+    # Runtime-byte verification has its own tests; here exercise the dependency
+    # guard and real filesystem retirement, not an Ubuntu runtime build.
+    monkeypatch.setattr(txn, "_stable_system_runtime_receipt",
+                        lambda entry: {"release_id": entry.name})
+    result = retire_local_release(plan, layout=layout, verify_authority=lambda p: True)
+    assert result["status"] == "retired"
+    assert (root / ACTIVE).is_dir()
+    assert (layout.releases / ACTIVE).is_dir()
+
