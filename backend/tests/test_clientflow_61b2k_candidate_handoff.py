@@ -390,7 +390,8 @@ def _scenario_closed(scenario, version, seq):
         for name in SUCCESSOR_PINS:
             destination = repo / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / name, destination)
+            source = 'backend/service1/clientflow_release_catalog_1252_closed.stage.json' if name == 'backend/service1/clientflow_release_catalog.json' else name
+            shutil.copy2(ROOT / source, destination)
         from scripts.tests.qualification_registry_fixture import pre_rotation_bytes, historical_1254_controller_bytes
         (repo / 'backend/service1/clientflow_managed_release_registry.json').write_bytes(pre_rotation_bytes())
         (repo / 'client/release/lib/clientflow_release/update_controller.py').write_bytes(historical_1254_controller_bytes())
@@ -408,7 +409,8 @@ def _scenario_closed(scenario, version, seq):
             destination = repo / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             source = ('client/release/rollback-trust.next.json'
-                      if name == 'client/release/rollback-trust.json' else name)
+                      if name == 'client/release/rollback-trust.json' else
+                      'backend/service1/clientflow_release_catalog_1252_closed.stage.json' if name == 'backend/service1/clientflow_release_catalog.json' else name)
             shutil.copy2(ROOT / source, destination)
         from scripts.tests.qualification_registry_fixture import pre_1255_registration_bytes
         (repo / 'backend/service1/clientflow_managed_release_registry.json').write_bytes(pre_1255_registration_bytes())

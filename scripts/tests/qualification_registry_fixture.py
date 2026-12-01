@@ -57,18 +57,27 @@ def historical_1254_input(name):
     return raw
 
 
+def closed_1252_catalog_bytes():
+    raw = (Path(__file__).resolve().parents[2] / "backend/service1/clientflow_release_catalog_1252_closed.stage.json").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == "5637e0c5de50c0310da4a2b4a3af150156a3903c452acdd5da2883e26e968c9c"
+    return raw
+
+
 def freeze_1254_source_fixture(repo):
     """Only for an isolated test checkout; preserve its manifest if present."""
     if repo.resolve() == Path(__file__).resolve().parents[2]:
         raise ValueError("Never rewrite the actual source checkout")
-    for name in HISTORICAL_1254_INPUTS:
+    inputs = {name: historical_1254_input(name) for name in HISTORICAL_1254_INPUTS}
+    inputs["backend/service1/clientflow_release_catalog.json"] = closed_1252_catalog_bytes()
+    for name, raw in inputs.items():
         path = repo / name
         assert path.is_file() and not path.is_symlink()
-        path.write_bytes(historical_1254_input(name))
+        path.write_bytes(raw)
     manifest = repo / "SHA256SUMS.txt"
     if manifest.is_file():
         lines = manifest.read_text(encoding="utf-8").splitlines()
-        for name, digest in HISTORICAL_1254_INPUT_HASHES.items():
+        for name, raw in inputs.items():
+            digest = hashlib.sha256(raw).hexdigest()
             assert sum(line.endswith("  " + name) for line in lines) == 1
             lines = [digest + "  " + name if line.endswith("  " + name) else line for line in lines]
         manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")

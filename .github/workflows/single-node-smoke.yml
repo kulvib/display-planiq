@@ -74,7 +74,8 @@ jobs:
           fixture="$RUNNER_TEMP/display-rotation-historical-fixture"
           git worktree add --detach "$fixture" HEAD
           python3 scripts/tests/prepare_rotation_smoke_fixture.py "$fixture"
-          git -C "$fixture" add backend/service1/clientflow_managed_release_registry.json \
+          git -C "$fixture" add backend/service1/clientflow_release_catalog.json \
+            backend/service1/clientflow_managed_release_registry.json \
             backend/service1/clientflow_managed_release_registry.py \
             backend/service1/clientflow_1254_rotation_review.json \
             scripts/clientflow_rotation_startup.py SHA256SUMS.txt
