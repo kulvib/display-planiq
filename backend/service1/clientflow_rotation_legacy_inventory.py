@@ -8,7 +8,7 @@ All observations are revalidated under the ordinary rotation authority locks.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import os
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -17,7 +17,7 @@ from sqlmodel import select
 from . import clientflow_managed_rollout as managed
 from .clientflow_deployments import append_event
 from .clientflow_local_retention_review import LocalReleaseObservation, ID
-from .clientflow_managed_release_registry import release_record, transition_record
+from .clientflow_managed_release_registry import transition_record
 from .clientflow_qualification_evidence import require_acceptance_recovery
 from .clientflow_release_admin_models import ClientFlowPhysicalAcceptance, ClientFlowReleaseControl
 from .clientflow_rotation_inventory import _aware, _uuid, reconcile_rotation_surveys
@@ -142,13 +142,15 @@ def record(session, *, client_id, credential_id, deployment_id, body, now):
     managed.require(type(client_id) is int and client_id == CLIENT_ID, "Wrong legacy survey client")
     registry = managed.load_registry()
     managed.require(body.registry_fingerprint == fingerprint(registry), "Legacy survey registry changed")
-    client, credential, latest, acceptance, proof = _live(session, registry,
-        deployment_id=deployment_id, credential_id=credential_id, now=now, lock=True)
-    managed.require(_uuid(body.boot_id) == client.last_boot_id, "Legacy survey boot changed")
+    # Reject malformed or stale reports before taking database authority locks.
+    # The same report is checked again by the locked collector before rotation.
     report = {"schema_version": 1, "client_id": CLIENT_ID, "observed_at": body.observed_at,
               "inventory": body.inventory.model_dump(), "inventory_sha256": body.inventory_sha256,
               "deletion_authorized": False}
     validate_report(registry, report, now=now)
+    client, credential, latest, acceptance, proof = _live(session, registry,
+        deployment_id=deployment_id, credential_id=credential_id, now=now, lock=True)
+    managed.require(_uuid(body.boot_id) == client.last_boot_id, "Legacy survey boot changed")
     observed = datetime.fromisoformat(body.observed_at)
     managed.require(_aware(acceptance.created_at) <= observed
                     and _aware(latest.completed_at) <= observed,

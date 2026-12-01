@@ -166,3 +166,66 @@ def test_legacy_request_preserves_null_predecessor_after_automatic_rollback():
     with pytest.raises(ValidationError):
         legacy.LegacyInventoryRequest.model_validate(raw)
 
+def test_record_rejects_bad_report_before_authority_lock(monkeypatch):
+    registry = registry_fixture()
+    monkeypatch.setattr(legacy.managed, "load_registry", lambda: registry)
+    def unexpected(*args, **kwargs):
+        pytest.fail("Malformed report must not reach authority locks")
+    monkeypatch.setattr(legacy, "_live", unexpected)
+    now = datetime.now(timezone.utc)
+    report = report_fixture(registry, now)
+    raw = {"registry_fingerprint": fingerprint(registry), "boot_id": str(uuid.uuid4()),
+           "observed_at": report["observed_at"], "inventory_sha256": "0"*64,
+           "inventory": report["inventory"]}
+    request = legacy.LegacyInventoryRequest.model_validate(raw)
+    with pytest.raises(ValueError, match="survey installation differs"):
+        legacy.record(None, client_id=3, credential_id="not-used", deployment_id="not-used",
+                      body=request, now=now)
+
+
+def test_record_binds_observation_to_authenticated_identity(monkeypatch):
+    registry = registry_fixture()
+    now = datetime.now(timezone.utc)
+    report = report_fixture(registry, now)
+    boot, cred, deployment, eventid = [str(uuid.uuid4()) for _ in range(4)]
+    raw = {"registry_fingerprint": fingerprint(registry), "boot_id": boot,
+           "observed_at": report["observed_at"], "inventory_sha256": report["inventory_sha256"],
+           "inventory": report["inventory"]}
+    request = legacy.LegacyInventoryRequest.model_validate(raw)
+    client = SimpleNamespace(last_boot_id=boot, organization_id=7)
+    credential = SimpleNamespace(id=cred)
+    latest = SimpleNamespace(id=deployment, completed_at=now-timedelta(minutes=2))
+    acceptance = SimpleNamespace(created_at=now-timedelta(minutes=1))
+    proof = {"kind": "outgoing_qualification_restore", "deployment_id": deployment}
+    calls = []
+    session = SimpleNamespace(flush=lambda: calls.append("flush"))
+    monkeypatch.setattr(legacy.managed, "load_registry", lambda: registry)
+    def live(s, r, **kwargs):
+        assert s is session and r == registry
+        assert kwargs == {"deployment_id": deployment, "credential_id": cred,
+                          "now": now, "lock": True}
+        calls.append("live")
+        return client, credential, latest, acceptance, proof
+    monkeypatch.setattr(legacy, "_live", live)
+    def append(s, **kwargs):
+        assert s is session
+        assert kwargs == {"deployment_id": deployment, "event_type": legacy.EVENT,
+                          "credential_id": cred, "occurred_at": now,
+                          "payload": {"registry_fingerprint": fingerprint(registry),
+                                      "boot_id": boot, "organization_id": 7,
+                                      "recovery": proof, "report": report}}
+        calls.append("append")
+        return SimpleNamespace(id=eventid)
+    monkeypatch.setattr(legacy, "append_event", append)
+    result = legacy.record(session, client_id=3, credential_id=cred, deployment_id=deployment,
+                           body=request, now=now)
+    assert calls == ["live", "append", "flush"]
+    assert result == {"survey_id": eventid, "registry_fingerprint": fingerprint(registry),
+                      "inventory_sha256": report["inventory_sha256"], "protocol": legacy.PROTOCOL,
+                      "rotation_authorized": False, "deletion_authorized": False}
+    request.boot_id = str(uuid.uuid4())
+    with pytest.raises(ValueError, match="boot changed"):
+        legacy.record(session, client_id=3, credential_id=cred, deployment_id=deployment,
+                      body=request, now=now)
+    assert calls == ["live", "append", "flush", "live"]
+
