@@ -63,12 +63,18 @@ def closed_1252_catalog_bytes():
     return raw
 
 
-def freeze_1254_source_fixture(repo):
-    """Only for an isolated test checkout; preserve its manifest if present."""
+def freeze_1254_source_fixture(repo, *, restore_closed_catalog=False):
+    """Freeze source identity; restore the 1252 selector only when requested.
+
+    Older preflight fixtures intentionally supply their own historical catalog.
+    Only full historical source checkouts need the closed 1252 selector.
+    Never rewrite the real source checkout.
+    """
     if repo.resolve() == Path(__file__).resolve().parents[2]:
         raise ValueError("Never rewrite the actual source checkout")
     inputs = {name: historical_1254_input(name) for name in HISTORICAL_1254_INPUTS}
-    inputs["backend/service1/clientflow_release_catalog.json"] = closed_1252_catalog_bytes()
+    if restore_closed_catalog:
+        inputs["backend/service1/clientflow_release_catalog.json"] = closed_1252_catalog_bytes()
     for name, raw in inputs.items():
         path = repo / name
         assert path.is_file() and not path.is_symlink()

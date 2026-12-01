@@ -32,7 +32,7 @@ def _copy(root: Path) -> Path:
         out.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / name, out)
     from scripts.tests.qualification_registry_fixture import freeze_1254_source_fixture
-    freeze_1254_source_fixture(target)
+    freeze_1254_source_fixture(target, restore_closed_catalog=True)
     return target
 
 

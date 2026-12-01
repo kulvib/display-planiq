@@ -39,7 +39,7 @@ def _copy_repository(tmp_path: Path) -> Path:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / relative, target)
     from scripts.tests.qualification_registry_fixture import freeze_1254_source_fixture
-    freeze_1254_source_fixture(root)
+    freeze_1254_source_fixture(root, restore_closed_catalog=True)
     from scripts.tests.qualification_registry_fixture import pre_1255_registration_bytes
     name = 'backend/service1/clientflow_managed_release_registry.json'
     (root / name).write_bytes(pre_1255_registration_bytes())
