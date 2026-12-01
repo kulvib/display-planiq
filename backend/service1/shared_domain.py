@@ -593,6 +593,14 @@ def claim_shared_command(
         from .clientflow_retention_remote_recovery import _channel
         rollback_channel = _channel(session, credential.client_id, operation_kind="rollback")
 
+    def survey_matches(candidate: ClientCommand) -> bool:
+        if candidate.command_type != "rotation_inventory":
+            return True
+        if domain != "system":
+            return False
+        from .clientflow_rotation_inventory import claim_allowed
+        return claim_allowed(session, candidate, credential)
+
     def boot_matches_reboot_command(candidate: ClientCommand) -> bool:
         if domain != "system" or candidate.command_type != "reboot":
             return True
@@ -612,6 +620,7 @@ def claim_shared_command(
             and candidate.expires_at > now
             and candidate.attempt_count < candidate.max_attempts
             and boot_matches_reboot_command(candidate)
+            and survey_matches(candidate)
             and (candidate.command_type not in rollback_actions or (domain == "system" and rollback_channel))
         ),
         None,
@@ -716,6 +725,12 @@ def complete_shared_command(
         command_id=command_id,
         claim_token=claim_token,
     )
+    if row.command_type == "rotation_inventory":
+        from .clientflow_rotation_inventory import authenticated_completion
+        try:
+            result = authenticated_completion(session, row, credential, result)
+        except (ValueError, RuntimeError, OSError, KeyError, TypeError) as exc:
+            raise HTTPException(status_code=409, detail="Rotation inventory could not be authenticated") from exc
     row.status = "succeeded"
     row.result = result
     row.error_code = None

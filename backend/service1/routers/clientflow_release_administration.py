@@ -833,6 +833,57 @@ class RetentionAbandonRequest(BaseModel):
     confirmed: bool
 
 
+class RotationInventoryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    survey_id: str = Field(pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
+    expected_registry_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@managed_router.get("/rotation-inventory")
+def rotation_inventory_registry(request: Request, response: Response,
+                                user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_managed_release_registry import load_registry
+    from ..clientflow_rotation_planning import fingerprint
+    _require_actor(request, user)
+    _no_store(response)
+    registry = load_registry()
+    return {"registry_fingerprint": fingerprint(registry),
+            "closed_registry": registry["active"]["enabled"] is False,
+            "rotation_authorized": False, "deletion_authorized": False}
+
+
+@managed_router.post("/rotation-inventory")
+def request_rotation_inventory(payload: RotationInventoryRequest, request: Request,
+                               response: Response, session: Session = Depends(get_session),
+                               user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_rotation_inventory import queue_surveys
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        result = queue_surveys(session, survey_id=payload.survey_id,
+            expected_registry_fingerprint=payload.expected_registry_fingerprint, actor_user_id=int(user.id))
+        session.commit()
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Samlet releaseinventar kunne ikke bestilles") from exc
+
+
+@managed_router.get("/rotation-inventory/{survey_id}")
+def read_rotation_inventory(survey_id: str, request: Request, response: Response,
+                            session: Session = Depends(get_session),
+                            user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_rotation_inventory import batch_status
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        return batch_status(session, survey_id)
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=409, detail="Releaseinventar kunne ikke verificeres") from exc
+    finally:
+        session.rollback()
+
+
 @managed_router.get("/retention/clients/{client_id}")
 def read_pending_retention(client_id: int, request: Request, response: Response,
                            operation_id: str | None = None,

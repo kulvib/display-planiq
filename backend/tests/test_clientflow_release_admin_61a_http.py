@@ -2556,3 +2556,65 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
 
 
 
+
+
+def test_authenticated_rotation_inventory_full_fleet_and_revocation(environment):
+    from datetime import timezone
+    from uuid import uuid4
+    from service1 import clientflow_rotation_inventory as survey
+    from service1.shared_domain import claim_shared_command, complete_shared_command
+    http,session=environment
+    now=survey.utcnow()
+    boot,credential_id,batch=[str(uuid4()) for _ in range(3)]
+    client=session.get(Client,3)
+    client.last_boot_id=boot
+    session.add(client)
+    credential=ClientDomainCredential(id=credential_id,client_id=3,domain="system",
+        secret_hash="fixture-not-a-credential",token_version=0,created_at=now)
+    session.add(credential)
+    session.flush()
+    status=ClientDomainStatus(id=str(uuid4()),client_id=3,domain="system",
+        credential_id=credential_id,observed_state="online",boot_id=boot,reported_at=now,
+        status_payload={"broker_socket":True,"rotation_inventory_protocol":1})
+    session.add(status)
+    session.commit()
+    registry=survey.load_registry()
+    pin=survey.fingerprint(registry)
+    # Use the actual durable queue and claims, not a mock of the collector.
+    body=dict(survey_id=batch,expected_registry_fingerprint=pin,actor_user_id=1)
+    queued=survey.queue_surveys(session,**body)
+    session.commit()
+    assert queued["client_count"]==1 and not queued["rotation_authorized"]
+    assert survey.queue_surveys(session,**body)==queued
+    row=session.get(ClientCommand,survey.command_id(batch,3))
+    claimed=claim_shared_command(session,credential=credential,lease_seconds=300)["claimed"]
+    assert claimed["command"]["id"]==row.id
+    snapshot=next(r["snapshot"] for r in registry["releases"]
+                  if r["snapshot"]["target_release_id"]==registry["active"]["source_release_id"])
+    inv={"active_release_id":snapshot["target_release_id"],"previous_release_id":None,
+         "highest_release_sequence":snapshot["target_release_sequence"],
+         "records":[{**snapshot,"manifest_sha256":"a"*64}]}
+    import hashlib
+    report={"schema_version":1,"client_id":3,"observed_at":datetime.now(timezone.utc).isoformat(),
+            "inventory":inv,"inventory_sha256":hashlib.sha256(json.dumps(inv,sort_keys=True,separators=(",",":")).encode()).hexdigest(),
+            "deletion_authorized":False}
+    result={"survey_id":batch,"command_id":row.id,"registry_fingerprint":pin,"boot_id":boot,"report":report}
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException):
+        complete_shared_command(session,credential=credential,command_id=row.id,
+                                claim_token=claimed["claim_token"],result={**result,"boot_id":str(uuid4())})
+    complete_shared_command(session,credential=credential,command_id=row.id,
+                            claim_token=claimed["claim_token"],result=result)
+    session.commit()
+    assert survey.batch_status(session,batch)["all_reported"]
+    db={"database_snapshot_complete":True,"blockers":[],
+        "clients":{3:{"release_id":snapshot["target_release_id"],"evidence":"durable_installation"}}}
+    args=dict(survey_id=batch,source_registry_fingerprint=pin,now=datetime.now(timezone.utc))
+    checked=survey.collect_authenticated_surveys(session,registry,db,**args)
+    assert checked["installed_high_water"]=={3:snapshot["target_release_sequence"]}
+    assert not checked["deletion_authorized"]
+    credential.token_version+=1
+    session.add(credential)
+    session.flush()
+    with pytest.raises(ValueError,match="no longer authenticated"):
+        survey.collect_authenticated_surveys(session,registry,db,**args)

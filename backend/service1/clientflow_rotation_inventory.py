@@ -1,0 +1,326 @@
+"""One-shot authenticated fleet inventory. This is observation, never rotation authority.
+
+Reuse the shared System command claim and completion protocol. A report can
+support a reviewed rotation only if the exact fleet, source registry, boot,
+credential version and durable installation evidence still match under lock.
+No periodic poll, new credential domain, migration or deletion endpoint.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import re
+import uuid
+
+from sqlmodel import select
+
+from .client_domain_models import ClientCommand, ClientDomainCredential, ClientDomainStatus
+from .clientflow_managed_release_registry import load_registry
+from .clientflow_rotation_planning import fingerprint
+from .models import Client
+from .system_control import system_status_has_broker, utcnow
+from .realtime_wakeup import queue_wakeup_after_commit, queue_release_admin_wakeup
+
+ACTION = "rotation_inventory"
+NAMESPACE = uuid.UUID("c8de9804-9ac7-448b-ac46-ef685c410f93")
+MAX_CLIENTS = 1000
+TTL_SECONDS = 300
+PAYLOAD_FIELDS = {"survey_id", "registry_fingerprint", "credential_id",
+                  "credential_token_version", "organization_id", "boot_id"}
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def _uuid(value):
+    try:
+        require(isinstance(value, str) and str(uuid.UUID(value)) == value, "Invalid survey UUID")
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError("Invalid survey UUID") from exc
+    return value
+
+
+def _hash(value):
+    require(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value),
+            "Invalid survey registry fingerprint")
+    return value
+
+
+def command_id(survey_id, client_id):
+    return str(uuid.uuid5(NAMESPACE, _uuid(survey_id) + ":" + str(client_id)))
+
+
+def _aware(value):
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def _fleet(session, *, lock=False):
+    query = select(Client).order_by(Client.id).limit(MAX_CLIENTS + 1)
+    if lock:
+        query = query.with_for_update()
+    rows = session.exec(query).all()
+    require(0 < len(rows) <= MAX_CLIENTS
+            and all(row.status == "approved" and row.deleted_at is None for row in rows),
+            "Complete approved fleet required")
+    return {row.id: row for row in rows}
+
+
+def _credential_map(session, ids):
+    rows = session.exec(select(ClientDomainCredential).where(
+        ClientDomainCredential.client_id.in_(list(ids)),
+        ClientDomainCredential.domain == "system",
+        ClientDomainCredential.revoked_at.is_(None))).all()
+    result = {row.client_id: row for row in rows}
+    require(len(result) == len(rows) and set(result) == set(ids),
+            "Complete active System credential inventory required")
+    return result
+
+
+def _statuses(session, ids):
+    rows = session.exec(select(ClientDomainStatus).where(
+        ClientDomainStatus.client_id.in_(list(ids)), ClientDomainStatus.domain == "system")).all()
+    return {row.client_id: row for row in rows}
+
+
+def _binding(client, credential, status, *, survey_id, registry_fingerprint, now):
+    require(credential.client_id == client.id and credential.domain == "system"
+            and credential.revoked_at is None and type(credential.token_version) is int
+            and system_status_has_broker(status)
+            and status.credential_id == credential.id
+            and type(status.status_payload.get("rotation_inventory_protocol")) is int
+            and status.status_payload["rotation_inventory_protocol"] == 1
+            and now - timedelta(seconds=120) <= status.reported_at <= now + timedelta(seconds=30)
+            and status.boot_id == client.last_boot_id,
+            "Current authenticated rotation survey channel required")
+    return {"survey_id": _uuid(survey_id), "registry_fingerprint": _hash(registry_fingerprint),
+            "credential_id": _uuid(credential.id), "credential_token_version": credential.token_version,
+            "organization_id": client.organization_id, "boot_id": _uuid(status.boot_id)}
+
+
+def _rows(session, survey_id):
+    _uuid(survey_id)
+    rows = session.exec(select(ClientCommand).where(ClientCommand.domain == "system",
+        ClientCommand.command_type == ACTION, ClientCommand.payload["survey_id"].as_string() == survey_id)
+        .order_by(ClientCommand.client_id).limit(MAX_CLIENTS + 1)).all()
+    require(len(rows) <= MAX_CLIENTS and len({row.client_id for row in rows}) == len(rows),
+            "Ambiguous rotation survey batch")
+    return {row.client_id: row for row in rows}
+
+
+def _public_batch(survey_id, rows, *, now):
+    states = {}
+    for cid, row in rows.items():
+        state = row.status
+        if state in {"queued", "claimed"} and row.expires_at <= now:
+            state = "expired"
+        states[cid] = state
+    return {"survey_id": survey_id, "client_count": len(rows),
+            "clients": [{"client_id": cid, "state": state} for cid, state in states.items()],
+            "all_reported": bool(rows and all(state == "succeeded" for state in states.values())),
+            "rotation_authorized": False, "deletion_authorized": False}
+
+
+def queue_surveys(session, *, survey_id, expected_registry_fingerprint, actor_user_id):
+    from .clientflow_managed_rollback_preparation import _actor
+    from .clientflow_managed_rollout import require_quiescent_release_authority
+    _actor(session, actor_user_id)
+    registry = load_registry()
+    require(fingerprint(registry) == _hash(expected_registry_fingerprint)
+            and registry["active"]["enabled"] is False, "Closed reviewed registry required")
+    clients = _fleet(session, lock=True)
+    credentials = _credential_map(session, clients)
+    now = utcnow()
+    existing = _rows(session, survey_id)
+    if existing:
+        require(set(existing) == set(clients)
+                and all(row.id == command_id(survey_id, cid)
+                        and row.payload.get("registry_fingerprint") == expected_registry_fingerprint
+                        and row.payload.get("organization_id") == clients[cid].organization_id
+                        and row.payload.get("credential_id") == credentials[cid].id
+                        and row.payload.get("credential_token_version") == credentials[cid].token_version
+                        for cid, row in existing.items()), "Existing rotation survey binding differs")
+        return _public_batch(survey_id, existing, now=now)
+    require_quiescent_release_authority(session, now=now)
+    statuses = _statuses(session, clients)
+    # Validate the WHOLE fleet before adding even one command.
+    payloads = {cid: _binding(client, credentials[cid], statuses.get(cid),
+                survey_id=survey_id, registry_fingerprint=expected_registry_fingerprint, now=now)
+                for cid, client in clients.items()}
+    for cid, payload in payloads.items():
+        identifier = command_id(survey_id, cid)
+        row = ClientCommand(id=identifier, client_id=cid, domain="system", command_type=ACTION,
+            schema_version=1, payload=payload, idempotency_key="rotation-inventory:" + identifier,
+            requested_by_user_id=actor_user_id, requested_at=now, available_at=now,
+            expires_at=now + timedelta(seconds=TTL_SECONDS), status="queued", max_attempts=3)
+        session.add(row)
+        existing[cid] = row
+        queue_wakeup_after_commit(session, domain="system", client_id=cid)
+    session.flush()
+    queue_release_admin_wakeup(session)
+    return _public_batch(survey_id, existing, now=now)
+
+
+def batch_status(session, survey_id):
+    rows = _rows(session, survey_id)
+    require(bool(rows), "Unknown rotation survey")
+    return _public_batch(survey_id, rows, now=utcnow())
+
+
+def _request_matches(row, credential, client, *, registry_fingerprint):
+    payload = row.payload
+    return bool(isinstance(payload, dict) and set(payload) == PAYLOAD_FIELDS
+        and row.domain == "system" and row.command_type == ACTION and row.schema_version == 1
+        and row.client_id == credential.client_id == client.id
+        and credential.domain == "system" and credential.revoked_at is None
+        and client.status == "approved" and client.deleted_at is None
+        and payload["credential_id"] == credential.id
+        and type(payload["credential_token_version"]) is int
+        and payload["credential_token_version"] == credential.token_version
+        and payload["organization_id"] == client.organization_id
+        and payload["boot_id"] == client.last_boot_id
+        and payload["registry_fingerprint"] == registry_fingerprint
+        and row.id == command_id(payload["survey_id"], client.id))
+
+
+def claim_allowed(session, row, credential):
+    try:
+        client = session.get(Client, credential.client_id)
+        registry = load_registry()
+        if client is None or registry["active"]["enabled"] or not _request_matches(
+                row, credential, client, registry_fingerprint=fingerprint(registry)):
+            return False
+        status = _statuses(session, [client.id]).get(client.id)
+        return row.payload == _binding(client, credential, status, survey_id=row.payload["survey_id"],
+            registry_fingerprint=row.payload["registry_fingerprint"], now=utcnow())
+    except (ValueError, RuntimeError, OSError, TypeError, KeyError):
+        return False
+
+
+def reconcile_rotation_surveys(registry, database, surveys, *, now):
+    """Match independently collected root reports to locked durable history.
+
+    The digest detects inconsistent evidence, not authenticity. The caller
+    still owns trusted collection, freshness at execution, and all independent
+    archive/restore and maintenance gates. No mutation or authorization here.
+    """
+    if (database.get("database_snapshot_complete") is not True or database.get("blockers")
+            or not isinstance(surveys, dict) or set(surveys) != set(database["clients"])
+            or now.tzinfo is None):
+        raise ValueError("Incomplete external rotation survey")
+    registered = {row["snapshot"]["target_release_id"]: row["snapshot"] for row in registry["releases"]}
+    installed, high_water = {}, {}
+    for cid, report in surveys.items():
+        durable = database["clients"][cid]
+        if (type(cid) is not int or cid <= 0 or durable["evidence"] != "durable_installation"
+                or not isinstance(report, dict)
+                or set(report) != {"schema_version","client_id","observed_at","inventory","inventory_sha256","deletion_authorized"}
+                or type(report["schema_version"]) is not int or report["schema_version"] != 1
+                or type(report["client_id"]) is not int or report["client_id"] != cid
+                or report["deletion_authorized"] is not False):
+            raise ValueError("External survey client binding differs")
+        observed = datetime.fromisoformat(report["observed_at"])
+        if observed.tzinfo is None or not now-timedelta(minutes=10) <= observed <= now+timedelta(seconds=30):
+            raise ValueError("External survey is stale or future dated")
+        inventory = report["inventory"]
+        if (not isinstance(inventory, dict)
+                or set(inventory) != {"active_release_id","previous_release_id","highest_release_sequence","records"}
+                or hashlib.sha256(json.dumps(inventory, sort_keys=True, separators=(",",":"),
+                                             ensure_ascii=True, allow_nan=False).encode()).hexdigest() != report["inventory_sha256"]
+                or inventory["active_release_id"] != durable["release_id"]
+                or not isinstance(inventory["records"], list) or not 1 <= len(inventory["records"]) <= 128):
+            raise ValueError("External survey installation differs")
+        records = {}
+        for record in inventory["records"]:
+            if not isinstance(record,dict):
+                raise ValueError("External survey record differs")
+            rid = record.get("target_release_id")
+            snapshot = registered.get(rid)
+            if (snapshot is None or rid in records
+                    or {k:v for k,v in record.items() if k!="manifest_sha256"} != snapshot
+                    or not isinstance(record.get("manifest_sha256"),str)
+                    or not re.fullmatch(r"[a-f0-9]{64}",record["manifest_sha256"])):
+                raise ValueError("External survey registration differs")
+            records[rid]=record
+        active, previous, floor = (inventory[k] for k in ("active_release_id","previous_release_id","highest_release_sequence"))
+        if (active not in records or (previous is not None and (previous == active or previous not in records))
+                or type(floor) is not int or not 0 < floor <= 2147483647
+                or floor != max(record["target_release_sequence"] for record in records.values())):
+            raise ValueError("External survey high-water differs")
+        installed[cid], high_water[cid] = active, floor
+    return {"installed": installed, "installed_high_water":high_water,
+            "trusted_collection_required":True,"rotation_authorized":False,"deletion_authorized":False}
+
+
+def _validated_report(registry, row, result, *, now):
+    payload = row.payload
+    require(isinstance(result, dict)
+            and set(result) == {"survey_id", "command_id", "registry_fingerprint", "boot_id", "report"}
+            and result["survey_id"] == payload["survey_id"] and result["command_id"] == row.id
+            and result["registry_fingerprint"] == payload["registry_fingerprint"]
+            and result["boot_id"] == payload["boot_id"], "Rotation survey response binding differs")
+    report = result["report"]
+    require(isinstance(report, dict) and isinstance(report.get("inventory"), dict),
+            "Invalid rotation survey response")
+    db = {"database_snapshot_complete": True, "blockers": [],
+          "clients": {row.client_id: {"release_id": report["inventory"].get("active_release_id"),
+                                     "evidence": "durable_installation"}}}
+    # This validates structure and registry identity only; the real locked
+    # installation observation is separately required at collection time.
+    reconcile_rotation_surveys(registry, db, {row.client_id: report}, now=_aware(now))
+    observed = datetime.fromisoformat(report["observed_at"])
+    require(_aware(row.requested_at) - timedelta(seconds=30) <= observed,
+            "Survey observation predates request")
+    return report
+
+
+def authenticated_completion(session, row, credential, result):
+    registry = load_registry()
+    client = session.get(Client, row.client_id)
+    require(client is not None and not registry["active"]["enabled"] and
+            _request_matches(row, credential, client, registry_fingerprint=fingerprint(registry)),
+            "Rotation survey completion scope changed")
+    report = _validated_report(registry, row, result, now=utcnow())
+    queue_release_admin_wakeup(session)
+    # These are server-owned fields; never accept an agent-provided identity
+    # wrapper. The normal shared command completion clears the claim token.
+    return {"authenticated_credential_id": credential.id,
+            "authenticated_token_version": credential.token_version,
+            "survey": {**result, "report": report}}
+
+
+def collect_authenticated_surveys(session, registry, database, *, survey_id,
+                                  source_registry_fingerprint, now):
+    """Call under the existing database authority lock, not from a browser."""
+    from .clientflow_update_models import ClientFlowDeployment
+    _hash(source_registry_fingerprint)
+    clients = _fleet(session)
+    rows = _rows(session, survey_id)
+    require(set(rows) == set(clients) == set(database["clients"]),
+            "Rotation survey does not cover the complete fleet")
+    credentials = _credential_map(session, clients)
+    surveys = {}
+    for cid, row in rows.items():
+        credential = credentials[cid]
+        result = row.result
+        require(row.status == "succeeded" and row.completed_at is not None
+                and _aware(now) - timedelta(minutes=10) <= _aware(row.completed_at) <= _aware(now) + timedelta(seconds=30)
+                and row.requested_at <= row.completed_at <= row.expires_at
+                and _request_matches(row, credential, clients[cid],
+                                     registry_fingerprint=source_registry_fingerprint)
+                and isinstance(result, dict) and set(result) == {
+                    "authenticated_credential_id", "authenticated_token_version", "survey"}
+                and result["authenticated_credential_id"] == credential.id
+                and type(result["authenticated_token_version"]) is int
+                and result["authenticated_token_version"] == credential.token_version,
+                "Rotation survey receipt is missing, stale or no longer authenticated")
+        # A newer deployment may have raised the monotonic floor even when
+        # it failed and the active version is unchanged. Never reuse that survey.
+        require(session.exec(select(ClientFlowDeployment.id).where(
+            ClientFlowDeployment.client_id == cid,
+            ClientFlowDeployment.requested_at >= row.requested_at).limit(1)).first() is None,
+            "Deployment history changed after rotation survey request")
+        surveys[cid] = _validated_report(registry, row, result["survey"], now=now)
+    return reconcile_rotation_surveys(registry, database, surveys, now=_aware(now))

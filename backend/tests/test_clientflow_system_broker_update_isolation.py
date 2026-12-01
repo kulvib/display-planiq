@@ -528,3 +528,35 @@ def test_rollback_broker_refuses_command_from_active_release_runtime(monkeypatch
     with pytest.raises(ValueError,match="stable System runtime"):
         system_broker.handle({"action":"rollback_recovery_prepare","payload":{},
                               "command_id":str(uuid4()),"schema_version":1,"client_id":42})
+
+
+def test_rotation_inventory_fixed_helper_is_read_only_and_bound(monkeypatch, tmp_path):
+    import json
+    from types import SimpleNamespace
+    from uuid import uuid4
+    survey, command, credential, boot = [str(uuid4()) for _ in range(4)]
+    payload={"survey_id":survey,"registry_fingerprint":"a"*64,"credential_id":credential,
+             "credential_token_version":0,"organization_id":None,"boot_id":boot}
+    request={"action":"rotation_inventory","client_id":42,"command_id":command,"schema_version":1,"payload":payload}
+    helper=tmp_path/"fixture-helper"
+    report={"schema_version":1,"client_id":42,"observed_at":"2026-12-01T10:00:00+00:00",
+            "inventory":{},"inventory_sha256":"b"*64,"deletion_authorized":False}
+    monkeypatch.setattr(system_broker,"_rotation_inventory_helper",lambda:helper)
+    monkeypatch.setattr(system_broker,"_current_boot_id",lambda:boot)
+    monkeypatch.setattr(system_broker,"_journal_begin",lambda *a,**k:pytest.fail("Survey must not create mutating journal"))
+    calls=[]
+    def execute(args,**kw):
+        calls.append(args)
+        return SimpleNamespace(stdout=json.dumps(report).encode())
+    monkeypatch.setattr(system_broker.subprocess,"run",execute)
+    result=system_broker.handle(request)
+    assert result=={"survey_id":survey,"command_id":command,"registry_fingerprint":"a"*64,"boot_id":boot,"report":report}
+    assert system_broker.handle(request)==result
+    assert calls==[[str(helper),"rotation-inventory"]]*2
+    for altered in ({**payload,"path":"/tmp/evil"}, {**payload,"boot_id":str(uuid4())},
+                    {**payload,"credential_token_version":True}):
+        with pytest.raises(ValueError):
+            system_broker.handle({**request,"payload":altered})
+    report["client_id"]=43
+    with pytest.raises(RuntimeError,match="rotation_inventory_helper_failed"):
+        system_broker.handle(request)

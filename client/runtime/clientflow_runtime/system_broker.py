@@ -636,7 +636,78 @@ def _execute(prepared: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+ROTATION_INVENTORY_ACTION = "rotation_inventory"
+
+
+def _rotation_inventory_helper():
+    active = Path("/opt/clientflow/active")
+    releases = Path("/opt/clientflow/releases")
+    meta = active.lstat()
+    if not stat.S_ISLNK(meta.st_mode) or meta.st_uid != 0:
+        raise RuntimeError("Untrusted active release link")
+    root = active.resolve(strict=True)
+    if root.parent != releases or not re.fullmatch(r"clientflow-\d+\.\d+\.\d+-seq-[1-9]\d*", root.name):
+        raise RuntimeError("Unexpected active release path")
+    helper = root / "release/bin/clientflow-release-transaction"
+    for parent in reversed(helper.parents):
+        meta = parent.lstat()
+        if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or meta.st_mode & 0o022:
+            raise RuntimeError("Untrusted rotation inventory helper directory")
+    meta = helper.lstat()
+    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or meta.st_nlink != 1
+            or stat.S_IMODE(meta.st_mode) != 0o555):
+        raise RuntimeError("Untrusted rotation inventory helper")
+    return helper
+
+
+def _rotation_inventory(request):
+    """Read-only action outside the mutating System journal.
+
+    Exact fixed helper, no operator path, command text, input or environment.
+    Repeating a read is safe; an interrupted survey must never create a
+    permanent unresolved mutating System journal entry.
+    """
+    if (set(request) != {"action", "client_id", "command_id", "schema_version", "payload"}
+            or type(request["schema_version"]) is not int or request["schema_version"] != 1
+            or type(request["client_id"]) is not int or request["client_id"] <= 0):
+        raise ValueError("Invalid rotation inventory request")
+    payload = request["payload"]
+    if (not isinstance(payload, dict) or set(payload) != {"survey_id", "registry_fingerprint",
+            "credential_id", "credential_token_version", "organization_id", "boot_id"}
+            or type(payload["credential_token_version"]) is not int
+            or payload["credential_token_version"] < 0
+            or (payload["organization_id"] is not None and type(payload["organization_id"]) is not int)
+            or not isinstance(payload["registry_fingerprint"], str)
+            or not re.fullmatch(r"[a-f0-9]{64}", payload["registry_fingerprint"])):
+        raise ValueError("Invalid rotation inventory binding")
+    for value in (request["command_id"], payload["survey_id"], payload["credential_id"], payload["boot_id"]):
+        if not isinstance(value, str) or str(uuid.UUID(value)) != value:
+            raise ValueError("Invalid rotation inventory identity")
+    boot = _current_boot_id()
+    if boot != payload["boot_id"]:
+        raise ValueError("Rotation inventory boot changed")
+    try:
+        helper = _rotation_inventory_helper()
+        completed = subprocess.run([str(helper), "rotation-inventory"], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=90,
+            env={"PATH":"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG":"C.UTF-8"})
+        if len(completed.stdout) > 256 * 1024:
+            raise ValueError("Oversized inventory")
+        report = json.loads(completed.stdout)
+        if (not isinstance(report, dict)
+                or set(report) != {"schema_version","client_id","observed_at","inventory","inventory_sha256","deletion_authorized"}
+                or report["client_id"] != request["client_id"] or report["deletion_authorized"] is not False
+                or _current_boot_id() != boot):
+            raise ValueError("Inventory receipt differs")
+    except Exception:
+        raise RuntimeError("rotation_inventory_helper_failed") from None
+    return {"survey_id":payload["survey_id"], "command_id":request["command_id"],
+            "registry_fingerprint":payload["registry_fingerprint"], "boot_id":boot, "report":report}
+
+
 def handle(request: dict[str, Any]) -> dict[str, Any]:
+    if request.get("action") == ROTATION_INVENTORY_ACTION:
+        return _rotation_inventory(request)
     if request.get("action") == stable_system_runtime.PROBE:
         return stable_system_runtime.broker_observation(request, dispatcher_trusted=_rollback_dispatcher_trusted)
     action = str(request.get("action") or "")

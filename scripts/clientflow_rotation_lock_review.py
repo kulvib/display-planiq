@@ -116,7 +116,8 @@ def validate_locked_dependencies(current, proposed, plan, database, verified_arc
 
 @contextmanager
 def locked_rotation_authority(engine, current, proposed, plan, *, verified_archive,
-                              external_installations, verify_history=None, external_high_water=None):
+                              external_installations, verify_history=None, external_high_water=None,
+                              authenticated_survey_id=None):
     """Read-only-in-effect authority context, nested inside filesystem locks.
 
     No DML or commit; hold NOWAIT table locks until rollback. The running
@@ -133,6 +134,17 @@ def locked_rotation_authority(engine, current, proposed, plan, *, verified_archi
                 raise RuntimeError("Unknown runtime registry")
             with Session(bind=conn, autoflush=False) as session:
                 database = collect_database(session, registry, now=datetime.now(timezone.utc))
+                if authenticated_survey_id is not None:
+                    if plan.get("mode") != "review_only_generalized_rotation":
+                        raise RuntimeError("Authenticated survey requires generalized review")
+                    from service1.clientflow_rotation_inventory import collect_authenticated_surveys
+                    survey = collect_authenticated_surveys(session, registry, database,
+                        survey_id=authenticated_survey_id,
+                        source_registry_fingerprint=plan["current_registry_fingerprint"],
+                        now=datetime.now(timezone.utc))
+                    if (survey["installed"] != external_installations
+                            or survey["installed_high_water"] != external_high_water):
+                        raise RuntimeError("Authenticated survey differs from reviewed rotation")
                 validate_locked_dependencies(current, proposed, plan, database,
                     verified_archive, read_release_security_policy(), external_installations,
                     external_high_water=external_high_water)

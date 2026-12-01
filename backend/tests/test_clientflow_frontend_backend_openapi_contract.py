@@ -139,6 +139,9 @@ def test_running_app_exposes_only_managed_release_administration():
     standard = "/api/clientflow/standard-deployments"
     assert {(method, path) for method, path in live if path == admin or path.startswith(admin + "/")} == {
         ("GET", admin),
+        ("GET", admin + "/rotation-inventory"),
+        ("POST", admin + "/rotation-inventory"),
+        ("GET", admin + "/rotation-inventory/{survey_id}"),
         ("GET", admin + "/retention/clients/{client_id}"),
         ("GET", admin + "/rollback/clients/{client_id}/preview"),
         ("GET", admin + "/rollback/clients/{client_id}/preparations"),
