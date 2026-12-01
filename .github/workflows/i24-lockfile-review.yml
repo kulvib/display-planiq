@@ -1,0 +1,57 @@
+name: I24 temporary dependency lockfile review
+
+"on":
+  push:
+    branches:
+      - feature/69f-i12-compact-release-operations
+    paths:
+      - ".github/workflows/i24-lockfile-review.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  regenerate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "24.21.0"
+          package-manager-cache: false
+      - name: Generate exact dependency lock
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = "v24.21.0"
+          test "$(npm --version)" = "11.19.0"
+          cp package-lock.json /tmp/i24-lock-before.json
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund --save-exact react-router-dom@7.18.5
+          npm update cross-spawn --package-lock-only --ignore-scripts --no-audit --no-fund
+          node --input-type=module <<'JS'
+          import fs from "node:fs";
+          import crypto from "node:crypto";
+          const before=JSON.parse(fs.readFileSync("/tmp/i24-lock-before.json","utf8"));
+          const raw=fs.readFileSync("package-lock.json","utf8");
+          const after=JSON.parse(raw);
+          const pkg=fs.readFileSync("package.json","utf8");
+          const keys=[...new Set([...Object.keys(before.packages),...Object.keys(after.packages)])].sort();
+          const delta=Object.fromEntries(keys.filter(k=>JSON.stringify(before.packages[k])!==JSON.stringify(after.packages[k])).map(k=>[k,after.packages[k]??null]));
+          const changes={delta,order:Object.keys(after.packages),top:Object.fromEntries(Object.entries(after).filter(([k])=>k!=="packages")),package:JSON.parse(pkg),lock_sha256:crypto.createHash("sha256").update(raw).digest("hex"),package_sha256:crypto.createHash("sha256").update(pkg).digest("hex")};
+          console.log("I24_LOCK_DELTA="+JSON.stringify(changes));
+          JS
+          git diff --stat -- package.json package-lock.json
+          npm audit --json > /tmp/i24-audit.json || status=$?
+          node --input-type=module <<'JS'
+          import fs from "node:fs";
+          const report=JSON.parse(fs.readFileSync("/tmp/i24-audit.json","utf8"));
+          if(!report.metadata || !report.vulnerabilities) throw Error("Incomplete npm audit");
+          console.log("I24_NPM_AUDIT="+JSON.stringify({metadata:report.metadata,vulnerabilities:report.vulnerabilities}));
+          if(report.metadata.vulnerabilities.total!==0) process.exitCode=1;
+          JS

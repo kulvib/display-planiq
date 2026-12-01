@@ -1,6 +1,7 @@
 223633827d7e525ba53e770e303b3240993748883ef28e7981a4fc9b075e1e09  .dockerignore
 48b4348778b6a9484b743c387f99366cc9e0d5bd67ccb03ec3b2a376fc69e096  .github/workflows/ci.yml
 410c1012390a9f5868f59c9ee31400179ce5595fad5ac35c82ba0edfb685530f  .github/workflows/freerdp-wasm-pilot.yml
+5689aff5894c863b1691049f97245280da7ee24c4c767589266717d6d2c67591  .github/workflows/i24-lockfile-review.yml
 9010c4edfb61abe76beda9ce28b2828d7f31e1cc943d8bfb3f4b7b73cc7a626c  .github/workflows/livestream-mse-chromium.yml
 d780695dab777e340203ad2b26f3ab71873e76586690d0aad371d4937acc412c  .github/workflows/python-runtime-input-build.yml
 ec9a4694b1d9361ad673ca96f140f86a2dee41e20434b1f7f9b6fa8a82e19bd9  .github/workflows/release-approve.yml
