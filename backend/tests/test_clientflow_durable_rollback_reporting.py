@@ -548,3 +548,40 @@ def test_stable_system_configuration_denies_unsafe_switch(tmp_path, blocker):
         assert path.read_bytes()==b"[Service]\n# foreign\n"
     else:
         assert not path.exists()
+
+
+@pytest.mark.parametrize("cut", [None, "runtime_retirement_intent_durable", "runtime_quarantine_durable",
+    "runtime_retirement_detached", "runtime_quarantine_removed", "runtime_retirement_receipt_durable"])
+def test_stable_system_retirement_preserves_original_and_selected_generation(tmp_path,cut):
+    import shutil
+    old_layout,old_id,old_release,old_state=_stable_system_fixture(tmp_path/"older",seq=1254)
+    transaction.prepare_stable_system_runtime(layout=old_layout)
+    layout,rid,release,state=_stable_system_fixture(tmp_path/"current",seq=1255)
+    transaction.prepare_stable_system_runtime(layout=layout)
+    transaction.configure_stable_system_runtime(release_id=rid,expected_bundle_sha256="a"*64,
+                                                expected_previous="none",layout=layout)
+    root=layout.stable_support_root/"system-runtime"
+    shutil.copytree(old_layout.stable_support_root/"system-runtime"/old_id,root/old_id)
+    shutil.copytree(old_release,layout.releases/old_id)
+    state["installed"][old_id]=old_state["installed"][old_id]
+    state["previous_release_id"]=old_id
+    transaction.save_state(layout,state)
+    before=layout.state_file.read_bytes()
+    args=dict(release_id=old_id,selected_release_id=rid,expected_bundle_sha256="a"*64,
+              selected_bundle_sha256="a"*64,acceptance_reference="fixture-acceptance",layout=layout)
+    with pytest.raises(transaction.TransactionError,match="Selected System"):
+        transaction.retire_redundant_stable_system_runtime(**{**args,"selected_bundle_sha256":"b"*64})
+    def interrupted(label):
+        if label==cut:
+            raise InterruptedError(label)
+    if cut is not None:
+        with pytest.raises(InterruptedError):
+            transaction.retire_redundant_stable_system_runtime(**args,checkpoint=interrupted)
+    result=transaction.retire_redundant_stable_system_runtime(**args)
+    assert result==transaction.retire_redundant_stable_system_runtime(**args)
+    assert result["original_release_preserved"] is True
+    assert result["physical_acceptance_independently_verified"] is False
+    assert set(os.listdir(root))=={rid}
+    assert (layout.releases/old_id/"runtime/bin/python").is_file()
+    assert layout.state_file.read_bytes()==before
+    assert transaction._read_stable_system_dropin(layout)[0]==rid

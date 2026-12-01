@@ -1656,6 +1656,168 @@ def configure_stable_system_runtime(*, release_id, expected_bundle_sha256, expec
                 "deletion_authorized": False}
 
 
+def retire_redundant_stable_system_runtime(*, release_id, selected_release_id,
+        expected_bundle_sha256, selected_bundle_sha256, acceptance_reference,
+        layout: Layout = Layout(), checkpoint=lambda _: None):
+    """Retire only a redundant copy; preserve its original sealed release.
+
+    Explicit root maintenance operation, not a remote deletion endpoint.
+    The acceptance reference is an operator attestation, NOT independently
+    verified physical acceptance. Never switch services or delete releases.
+    A detached quarantine is resumable using its exact inode and receipt.
+    """
+    from .local_retention import _identity, _tree, _no_mounts_below
+    if layout.root == Path("/") and os.geteuid() != 0:
+        raise TransactionError("Stable System retirement requires root")
+    for rid in (release_id, selected_release_id):
+        _validate_release_id(rid)
+    if (int(release_id.rsplit("-seq-", 1)[1]) >= int(selected_release_id.rsplit("-seq-", 1)[1])
+            or any(not isinstance(value, str) or not _SHA256_RE.fullmatch(value)
+                   for value in (expected_bundle_sha256, selected_bundle_sha256))
+            or not isinstance(acceptance_reference, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{2,127}", acceptance_reference)
+            or not shutil.rmtree.avoids_symlink_attacks):
+        raise TransactionError("Invalid reviewed stable System retirement")
+    coordinator = layout.path("/var/lib/clientflow/install-coordinator")
+    owner = os.geteuid()
+    with TransactionLock(layout), install_coordinator._locked(coordinator):
+        if install_coordinator._load(coordinator) is not None:
+            raise TransactionError("Another installation is active or in doubt")
+        state = load_state(layout)
+        if (_read_active_release_id(layout) != selected_release_id
+                or state.get("active_release_id") != selected_release_id
+                or state.get("highest_release_sequence") != int(selected_release_id.rsplit("-seq-", 1)[1])
+                or any(state.get(key) is not None for key in
+                       ("activation_intent", "retention_intent", "staged_release_id"))
+                or state.get("rollback_reports", {}) != {}):
+            raise TransactionError("Current release not quiescent for runtime retirement")
+        from .managed_rollback_preparation import has_pending
+        if has_pending(layout):
+            raise TransactionError("Pending rollback blocks stable System retirement")
+        _assert_system_services_stopped(layout)
+        _assert_system_journal_terminal(layout)
+        root = _system_runtime_root(layout, create=False)
+        if _read_stable_system_dropin(layout)[0] != selected_release_id:
+            raise TransactionError("Selected System generation differs")
+        selected = _stable_system_runtime_receipt(root / selected_release_id)
+        if selected["bundle_sha256"] != selected_bundle_sha256:
+            raise TransactionError("Selected System bundle differs")
+        for key in ("manifest_sha256","bundle_sha256","prepared_runtime_sha256","release_sequence"):
+            if state["installed"].get(selected_release_id, {}).get(key) != selected[key]:
+                raise TransactionError("Selected System generation differs from committed release")
+        _reload_stable_system_dropin(layout, selected_release_id)
+        old = root / release_id
+        quarantine = root / (".retire-" + release_id)
+        journal = layout.state_root / ("system-runtime-retirement-" + release_id + ".json")
+        binding = {"schema_version": 1, "retired_release_id": release_id,
+                   "selected_release_id": selected_release_id,
+                   "retired_bundle_sha256": expected_bundle_sha256,
+                   "selected_bundle_sha256": selected_bundle_sha256,
+                   "acceptance_reference": acceptance_reference}
+        def present(path):
+            return path.exists() or path.is_symlink()
+        def verify_inventory(expected):
+            if set(os.listdir(root)) != expected:
+                raise TransactionError("Unexpected stable System generation inventory")
+        def read_journal():
+            if not present(journal):
+                return None
+            meta = journal.lstat()
+            if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != owner or meta.st_nlink != 1
+                    or stat.S_IMODE(meta.st_mode) != 0o600):
+                raise TransactionError("Stable System retirement journal is untrusted")
+            value = load_secure_json(journal, max_bytes=4096)
+            if (set(value) != {"binding", "phase", "inode"} or value["binding"] != binding
+                    or value["phase"] not in {"prepared","detached","completed"}):
+                raise TransactionError("Stable System retirement journal differs")
+            return value
+        def verify_original():
+            record = state["installed"].get(release_id)
+            source = layout.releases / release_id
+            if (not isinstance(record,dict) or record.get("bundle_sha256") != expected_bundle_sha256
+                    or not record.get("activated_at")):
+                raise TransactionError("Independent original release missing")
+            for folder in (layout.install_root,layout.releases,source):
+                _trusted_system_runtime_directory(folder,sealed=folder==source)
+            _no_mounts_below(source)
+            manifest = load_secure_json(source/"release-manifest.json", forbidden_mode_bits=0o022)
+            if (manifest.get("release_id") != release_id
+                    or _manifest_digest(manifest) != record.get("manifest_sha256")):
+                raise TransactionError("Original release manifest differs")
+            _validate_prepared_release_tree(source,manifest)
+            _verify_prepared_runtime_seal(source,record)
+            return record
+        def assert_still_safe():
+            _assert_system_services_stopped(layout)
+            if _read_stable_system_dropin(layout)[0] != selected_release_id:
+                raise TransactionError("Selected System generation changed")
+        intent = read_journal()
+        result = {**binding, "status":"redundant_system_runtime_retired",
+                  "original_release_preserved":True, "services_started":False,
+                  "physical_acceptance_independently_verified":False,
+                  "recovery_channel_authorized":False}
+        if intent is not None and intent["phase"] == "completed":
+            verify_inventory({selected_release_id})
+            return result
+        record = verify_original()
+        if intent is None:
+            verify_inventory({selected_release_id, release_id})
+            receipt = _stable_system_runtime_receipt(old)
+            if any(receipt[key] != record.get(key) for key in
+                   ("manifest_sha256","bundle_sha256","prepared_runtime_sha256","release_sequence")):
+                raise TransactionError("Retired copy differs from original release")
+            meta = _tree(old, owner=owner, device=root.lstat().st_dev)
+            intent = {"binding":binding, "phase":"prepared", "inode":_identity(meta)}
+            atomic_write_json(journal,intent)
+            checkpoint("runtime_retirement_intent_durable")
+        if intent["phase"] == "prepared":
+            if present(old) == present(quarantine):
+                raise TransactionError("Ambiguous stable System quarantine")
+            location = old if present(old) else quarantine
+            verify_inventory({selected_release_id,location.name})
+            # Verify the full seal again even if a crash happened after rename.
+            # The receipt path accepts only the original name or .pending-name,
+            # so use the existing sealed runtime verifier for the exact quarantine.
+            if _identity(_tree(location,owner=owner,device=root.lstat().st_dev)) != intent["inode"]:
+                raise TransactionError("Stable System retirement inode differs")
+            _verify_prepared_runtime_seal(location,record)
+            assert_still_safe()
+            if location == old:
+                os.rename(old,quarantine)
+            fsync_directory(root)
+            checkpoint("runtime_quarantine_durable")
+            intent["phase"]="detached"
+            atomic_write_json(journal,intent)
+            checkpoint("runtime_retirement_detached")
+        if present(old):
+            raise TransactionError("Retired System generation reappeared")
+        verify_inventory({selected_release_id} | ({quarantine.name} if present(quarantine) else set()))
+        assert_still_safe()
+        if present(quarantine):
+            if _identity(_tree(quarantine,owner=owner,device=root.lstat().st_dev,allow_partial=True)) != intent["inode"]:
+                raise TransactionError("Stable System quarantine replaced")
+            # Only the detached private tree is writable during removal;
+            # never chmod the selected generation or the original release.
+            # This also permits the same descriptor-safe operation in tests.
+            for parent, directories, _ in os.walk(quarantine,followlinks=False):
+                os.chmod(parent,0o700)
+            fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:
+                shutil.rmtree(quarantine.name,dir_fd=fd)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        fsync_directory(root)
+        checkpoint("runtime_quarantine_removed")
+        verify_inventory({selected_release_id})
+        verify_original()
+        _stable_system_runtime_receipt(root/selected_release_id)
+        intent["phase"]="completed"
+        atomic_write_json(journal,intent)
+        checkpoint("runtime_retirement_receipt_durable")
+        return result
+
+
 def promote_durable_rollback_host(*, layout: Layout = Layout()) -> dict[str, Any]:
     """Root-only, lock-free handoff invoked from the NEW active release unit.
 

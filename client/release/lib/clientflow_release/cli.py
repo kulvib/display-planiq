@@ -1369,6 +1369,12 @@ def transaction_main(argv: list[str] | None = None) -> int:
     stable_wire.add_argument("--expected-bundle-sha256", required=True)
     stable_wire.add_argument("--expected-previous", required=True)
     stable_wire.add_argument("--restore-legacy", action="store_true")
+    stable_retire = sub.add_parser("retire-redundant-stable-system-runtime")
+    stable_retire.add_argument("--release-id", required=True)
+    stable_retire.add_argument("--selected-release-id", required=True)
+    stable_retire.add_argument("--expected-bundle-sha256", required=True)
+    stable_retire.add_argument("--selected-bundle-sha256", required=True)
+    stable_retire.add_argument("--acceptance-reference", required=True)
     sub.add_parser("release-inventory")
     sub.add_parser("rotation-inventory")
     sub.add_parser("retention-run")
@@ -1462,6 +1468,12 @@ def transaction_main(argv: list[str] | None = None) -> int:
             legacy_bundles[release_id] = Path(path)
         result = run_retention_preflight(UpdaterTransport(config), client_id=config.client_id,
                                          credential_id=config.credential_id, legacy_bundles=legacy_bundles)
+    elif args.operation == "retire-redundant-stable-system-runtime":
+        _require_root(Layout())
+        from .transaction import retire_redundant_stable_system_runtime
+        result = retire_redundant_stable_system_runtime(release_id=args.release_id,
+            selected_release_id=args.selected_release_id, expected_bundle_sha256=args.expected_bundle_sha256,
+            selected_bundle_sha256=args.selected_bundle_sha256, acceptance_reference=args.acceptance_reference)
     elif args.operation == "configure-stable-system-runtime":
         _require_root(Layout())
         from .transaction import configure_stable_system_runtime
