@@ -139,13 +139,27 @@ def test_pending_registration_does_not_inherit_historical_archive_or_runtime_aut
     )
     from service1.clientflow_managed_release_registry import RegistryDenied
 
-    registry = load_registry()
+    from scripts.tests.qualification_registry_fixture import reviewed_1255_transition
+    registry, rotated = reviewed_1255_transition()
+    assert load_registry() == rotated
     source, target, revision = registered_qualification(registry)
     assert source["snapshot"]["target_release_sequence"] == 1254
     assert target["snapshot"]["target_release_sequence"] == 1255
     assert revision == 5
     with pytest.raises(RegistryDenied, match="Existing qualification"):
         registered_incoming_qualification(registry)
+    with pytest.raises(ArchiveReferenceDenied, match="Archive reference registry differs"):
+        load_reference(registry)
+    with pytest.raises(ArchiveReferenceDenied, match="Archive reference registry differs"):
+        load_runtime_reference(registry)
+    with pytest.raises(ArchiveReferenceDenied, match="Archive reference registry differs"):
+        live.verify_live_archive(registry, registry["retained_release_ids"], opener=Opener())
+
+
+
+def test_rotated_1255_does_not_inherit_historical_archive_or_runtime_authority():
+    registry = load_registry()
+    assert registry["active"]["revision"] == 5 and not registry["active"]["enabled"]
     with pytest.raises(ArchiveReferenceDenied, match="Archive reference registry differs"):
         load_reference(registry)
     with pytest.raises(ArchiveReferenceDenied, match="Archive reference registry differs"):

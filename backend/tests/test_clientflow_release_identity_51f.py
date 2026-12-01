@@ -52,17 +52,28 @@ def test_51f_source_build_identity_is_monotonic_and_catalog_never_leads_it() -> 
         assert sequence_gap in {0, 1}
     if (catalog_sequence, source_sequence, version) in {(1252, 1254, "1.4.4"), (1252, 1255, "1.4.5"), (1254, 1255, "1.4.5")}:
         registry = json.loads((ROOT / "backend/service1/clientflow_managed_release_registry.json").read_text())
-        assert registry["active"] == {
+        from scripts.tests.qualification_registry_fixture import reviewed_1255_transition
+        before, after = reviewed_1255_transition()
+        assert registry == after
+        assert before["active"] == {
             "source_release_id": "clientflow-1.4.2-seq-1252",
             "target_release_id": "clientflow-1.4.4-seq-1254",
             "revision": 4, "enabled": False,
         }
-        assert registry["retained_release_ids"] == [
+        assert before["retained_release_ids"] == [
             "clientflow-1.4.1-seq-1251", "clientflow-1.4.2-seq-1252", "clientflow-1.4.4-seq-1254",
+        ]
+        assert registry["active"] == {
+            "source_release_id": "clientflow-1.4.4-seq-1254",
+            "target_release_id": "clientflow-1.4.5-seq-1255",
+            "revision": 5, "enabled": False,
+        }
+        assert registry["retained_release_ids"] == [
+            "clientflow-1.4.2-seq-1252", "clientflow-1.4.4-seq-1254", "clientflow-1.4.5-seq-1255",
         ]
         from service1.clientflow_qualification_planning import qualification_pending
         from service1.clientflow_managed_release_registry import transition_record
-        assert qualification_pending(registry)
+        assert qualification_pending(before) and not qualification_pending(registry)
         assert registry["archived_qualification_ids"] == ["clientflow-1.4.3-seq-1253"]
         source, target = transition_record(registry, source="clientflow-1.4.2-seq-1252",
             target="clientflow-1.4.3-seq-1253", revision=4)
