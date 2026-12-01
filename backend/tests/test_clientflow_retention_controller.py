@@ -318,3 +318,27 @@ def test_recovery_key_install_resumes_without_replacing_retention_journal(tmp_pa
     assert install_coordinator.snapshot(root=rc._coord_root(layout)) == rc._binding(central.context["plan"])
     assert not (root / "retention-recovery/update/private-key.pem").exists()
     assert recovery.prepare(layout=layout)["credential_installed"] is True
+
+@pytest.mark.parametrize("condition", ["source", "pending", "quarantine"])
+def test_runtime_dependency_blocks_admission_before_reservation(tmp_path, monkeypatch, condition):
+    layout, _, config, central = setup(tmp_path, monkeypatch)
+    original_preflight = rc.run_retention_preflight
+
+    def changed_after_preflight(*args, **kwargs):
+        result = original_preflight(*args, **kwargs)
+        root = layout.stable_support_root / "system-runtime"
+        root.mkdir(parents=True)
+        name = OLDER if condition == "source" else (
+            ".pending-" if condition == "pending" else ".retire-") + OLDER
+        (root / name).mkdir(mode=0o555)
+        return result
+
+    monkeypatch.setattr(rc, "run_retention_preflight", changed_after_preflight)
+    before = layout.state_file.read_bytes()
+    with pytest.raises(txn.TransactionError, match="System runtime"):
+        rc.run_once(central, config, layout=layout, start=True)
+    assert layout.state_file.read_bytes() == before
+    assert (layout.releases / OLDER).is_dir()
+    assert not rc.has_pending(layout)
+    assert install_coordinator.snapshot(root=rc._coord_root(layout)) is None
+    assert central.reserves == central.executes == central.reconciles == 0

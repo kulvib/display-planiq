@@ -17,7 +17,7 @@ from . import install_coordinator, transaction as txn
 from .filesystem import atomic_write_json, fsync_directory, load_secure_json
 from .local_retention import (
     require, validate_plan, _digest, _trusted, _exclusive_existing, _state,
-    _idle_preflight, _inventory, _reserved_evidence_locked,
+    _idle_preflight, _inventory, _reserved_evidence_locked, _assert_runtime_source_unpinned,
     run_retention_preflight, retire_local_release,
 )
 from .updater_transport import UpdaterHTTPError
@@ -353,6 +353,9 @@ def run_once(transport, config, *, layout=txn.Layout(), start=False, checkpoint=
         require(_digest(state) == context["journal_sha256"]
                 and _inventory(state, layout, owner=owner) == context["inventory"]
                 and not has_pending(layout), "Local release state changed before durable retention start")
+        # Runtime state is separate from the release journal and inventory.
+        # Recheck under the same lock before creating any durable reservation intent.
+        _assert_runtime_source_unpinned(layout, context["plan"]["release_id"])
         _save(layout, data)
         checkpoint("operation_durable")
         # _idle_preflight already owns the short coordinator flock.
