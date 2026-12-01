@@ -137,8 +137,9 @@ def reviewed_generalized_transition(data):
                         | set(proposed.get("archived_qualification_ids", [])))
     require(required_archive <= set(observed), "Incomplete reviewed archive inventory")
     proof = data["production_preflight"]
-    require(isinstance(proof, dict) and set(proof) == {"deployed_source","acceptance_id","machine_recovery",
-                "exact_active_store_verified","quiescent_authority_verified","client_inventory_verified"}
+    proof_keys = {"deployed_source","acceptance_id","machine_recovery",
+                  "exact_active_store_verified","quiescent_authority_verified","client_inventory_verified"}
+    require(isinstance(proof, dict) and set(proof) in (proof_keys, proof_keys | {"inventory_protocol"})
             and isinstance(proof["deployed_source"], str) and re.fullmatch(r"[a-f0-9]{40}", proof["deployed_source"])
             and isinstance(proof["acceptance_id"], str) and re.fullmatch(r"[a-f0-9-]{36}", proof["acceptance_id"])
             and all(proof[k] is True for k in ("exact_active_store_verified","quiescent_authority_verified","client_inventory_verified"))
@@ -160,6 +161,15 @@ def reviewed_generalized_transition(data):
         unclassified_archive_tags=archive["unclassified_tags"],
         qualification_recovery=proof["machine_recovery"])
     require(not plan["blockers"], "Reviewed generalized rotation has blockers")
+    if "inventory_protocol" in proof:
+        from service1.clientflow_rotation_legacy_inventory import CLIENT_ID, PROTOCOL, require_scope
+        require(proof["inventory_protocol"] == PROTOCOL
+                and set(installed) == {CLIENT_ID}
+                and set(plan.get("qualified_retry_targets", {})) == {str(CLIENT_ID)},
+                "Legacy inventory protocol requires exact reviewed retry")
+        require_scope(current)
+        require_scope(proposed)
+        plan = {**plan, "inventory_protocol": PROTOCOL}
     if data["activation_enabled"]:
         require_activation_backup(data)
     return data, plan, observed, installed

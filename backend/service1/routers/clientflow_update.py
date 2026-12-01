@@ -52,6 +52,7 @@ from ..clientflow_update_auth import (
 )
 from ..clientflow_update_models import ClientFlowDeployment, ClientFlowUpdateCredential
 from ..clientflow_local_retention_review import LocalRetentionReviewRequest
+from ..clientflow_rotation_legacy_inventory import LegacyInventoryRequest
 from .. import clientflow_retention_protocol as retention_protocol
 from ..clientflow_managed_rollback_preparation import LocalPreparation
 from ..clientflow_managed_rollback_delivery import GrantRequest as ManagedRollbackGrant, ResultRequest as ManagedRollbackResult
@@ -883,6 +884,26 @@ def read_qualification_staging_close(deployment_id: str, request: Request,
         session.rollback()
         raise HTTPException(status_code=409, detail="Qualification staging closure proof denied") from exc
 
+
+
+@router.post("/clientflow-update/deployments/{deployment_id}/legacy-rotation-inventory")
+def report_legacy_rotation_inventory(deployment_id: str, body: LegacyInventoryRequest, request: Request,
+                                     response: Response, session: Session = Depends(get_session)):
+    """One bounded compatibility observation using the existing Update DPoP identity."""
+    from ..clientflow_rotation_legacy_inventory import record
+    enforce_request_rate_limit(request, bucket="clientflow-legacy-rotation-inventory",
+        max_attempts=20, window_seconds=60, detail="For many legacy rotation inventory requests")
+    principal = _principal(session, request, scope="deployment:report")
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        result = record(session, client_id=int(principal.client.id), credential_id=principal.credential.id,
+                        deployment_id=deployment_id, body=body, now=utcnow())
+        session.commit()
+        return result
+    except (ValueError, RuntimeError, OSError, TypeError, KeyError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Legacy rotation inventory denied",
+                            headers={"Cache-Control": "no-store"}) from exc
 
 
 @router.post("/clientflow-update/local-retention/review")
