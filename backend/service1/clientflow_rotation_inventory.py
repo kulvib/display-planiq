@@ -300,6 +300,14 @@ def authenticated_completion(session, row, credential, result):
             "survey": {**result, "report": report}}
 
 
+def latest_batch_status(session, *, source_registry_fingerprint):
+    try:
+        survey_id = latest_survey_id(session, source_registry_fingerprint=source_registry_fingerprint)
+    except ValueError:
+        return None
+    return batch_status(session, survey_id)
+
+
 def latest_survey_id(session, *, source_registry_fingerprint):
     """Never select an older convenient success behind a newer failed batch."""
     row = session.exec(select(ClientCommand).where(ClientCommand.domain == "system",

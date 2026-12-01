@@ -841,15 +841,24 @@ class RotationInventoryRequest(BaseModel):
 
 @managed_router.get("/rotation-inventory")
 def rotation_inventory_registry(request: Request, response: Response,
+                                session: Session = Depends(get_session),
                                 user: User = Depends(get_current_superadmin_user)):
     from ..clientflow_managed_release_registry import load_registry
     from ..clientflow_rotation_planning import fingerprint
+    from ..clientflow_rotation_inventory import latest_batch_status
     _require_actor(request, user)
     _no_store(response)
-    registry = load_registry()
-    return {"registry_fingerprint": fingerprint(registry),
-            "closed_registry": registry["active"]["enabled"] is False,
-            "rotation_authorized": False, "deletion_authorized": False}
+    try:
+        registry = load_registry()
+        pin = fingerprint(registry)
+        return {"registry_fingerprint": pin,
+                "closed_registry": registry["active"]["enabled"] is False,
+                "latest_batch": latest_batch_status(session, source_registry_fingerprint=pin),
+                "rotation_authorized": False, "deletion_authorized": False}
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=409, detail="Releaseinventar kunne ikke verificeres") from exc
+    finally:
+        session.rollback()
 
 
 @managed_router.post("/rotation-inventory")

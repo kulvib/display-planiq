@@ -16,6 +16,7 @@ import ClientFlowQualificationPanel from "./ClientFlowQualificationPanel";
 import ClientFlowLocalRepairPanel from "./ClientFlowLocalRepairPanel";
 import ClientFlowRetentionPanel from "./ClientFlowRetentionPanel";
 import ClientFlowRollbackPanel from "./ClientFlowRollbackPanel";
+import ClientFlowRotationInventoryPanel from "./ClientFlowRotationInventoryPanel";
 import { validateStandardBaselineResponse } from "./clientflowStandardOrders.mjs";
 import { CANCELLABLE_STATES } from "./clientflowDeploymentHistory.mjs";
 
@@ -220,6 +221,7 @@ export default function ClientFlowReleaseAdministration() {
           {status.pending_recoveries_complete === true && <ClientFlowLocalRepairPanel rows={status.pending_recoveries} onChanged={refresh} />}
           <ClientFlowRollbackPanel clients={available} />
           <ClientFlowRetentionPanel clients={available} onChanged={refresh} />
+          <ClientFlowRotationInventoryPanel clients={available} refreshSignal={status} />
           {status.qualification_review_available === true && <ClientFlowQualificationPanel status={status} onPrepared={refresh} />}
           {status.managed_rollout && !status.managed_rollout.review_available && !status.closed_standard_transition_pending && status.stable_release_id !== status.managed_rollout.target_release_id && <ClientFlowManagedAcceptancePanel status={status} onAccepted={refresh} />}
           {status.managed_catalog && status.closed_standard_transition_pending && <Alert severity="info">Standardpromovering afventer verificeret, lukket databasebinding. Ingen nye opdateringer kan bestilles.</Alert>}

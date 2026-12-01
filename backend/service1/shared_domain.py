@@ -431,6 +431,9 @@ def _reconcile_command_state(
             row.error_message = "Kommandoens udløbstidspunkt er passeret"
             _clear_claim(row)
             session.add(row)
+            if row.command_type == "rotation_inventory":
+                from .realtime_wakeup import queue_release_admin_wakeup
+                queue_release_admin_wakeup(session)
             if domain == "display" and row.command_type in {"detect_resolution", "apply_resolution"}:
                 apply_display_command_failure(
                     session, client_id=client_id, command_id=row.id, error_message=row.error_message
@@ -636,6 +639,9 @@ def claim_shared_command(
     row.lease_expires_at = now + timedelta(seconds=lease_seconds)
     row.attempt_count += 1
     session.add(row)
+    if row.command_type == "rotation_inventory":
+        from .realtime_wakeup import queue_release_admin_wakeup
+        queue_release_admin_wakeup(session)
     return {
         "claimed": {
             "command": {
@@ -770,4 +776,7 @@ def fail_shared_command(
         row.completed_at = now
     _clear_claim(row)
     session.add(row)
+    if row.command_type == "rotation_inventory":
+        from .realtime_wakeup import queue_release_admin_wakeup
+        queue_release_admin_wakeup(session)
     return {"failed": True, "status": row.status}

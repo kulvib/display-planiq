@@ -324,3 +324,25 @@ test("rollback remote recovery projection is separately bound and never authoriz
   assert.equal(verifyRollbackRemoteCommand(command,op),command);
   assert.throws(()=>verifyRollbackRemoteCommand({...command,code:"secret"},op));
 });
+
+
+import {validateRotationBatch,validateRotationRegistry,rotationBatchPending} from "../src/pages/adminpages/clientflowRotationInventory.mjs";
+test("release inventory frontend validates receipts but never grants rotation",()=>{
+  const batch={survey_id:"11111111-1111-4111-8111-111111111111",client_count:2,
+    clients:[{client_id:3,state:"succeeded"},{client_id:4,state:"queued"}],
+    all_reported:false,rotation_authorized:false,deletion_authorized:false};
+  const registry={registry_fingerprint:"a".repeat(64),closed_registry:true,latest_batch:batch,
+    rotation_authorized:false,deletion_authorized:false};
+  assert.deepEqual(validateRotationRegistry(registry),registry);
+  assert.equal(rotationBatchPending(batch),true);
+  assert.throws(()=>validateRotationBatch({...batch,all_reported:true}));
+  assert.throws(()=>validateRotationBatch({...batch,deletion_authorized:true}));
+  assert.throws(()=>validateRotationBatch({...batch,clients:[batch.clients[0],batch.clients[0]]}));
+  assert.throws(()=>validateRotationBatch(batch,"22222222-2222-4222-8222-222222222222"));
+  assert.throws(()=>validateRotationRegistry({...registry,latest_batch:{...batch,rotation_authorized:true}}));
+  const panel=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRotationInventoryPanel.jsx",import.meta.url),"utf8");
+  assert.doesNotMatch(panel,/setInterval\(|setTimeout\(/);
+  assert.match(panel,/getAuthSessionSignal/);
+  assert.match(panel,/refreshSignal/);
+  assert.match(panel,/Ingen release- eller sletningstilladelse/);
+});
