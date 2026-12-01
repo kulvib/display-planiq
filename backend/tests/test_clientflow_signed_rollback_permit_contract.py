@@ -466,7 +466,7 @@ def test_managed_cleanup_restart_keeps_consumed_permit(tmp_path,monkeypatch,inte
     execution={"result":result,"ack":{"state":"result_recorded","result_sha256":_digest(result),"closure_authorized":False}}
     executor.journal_path(layout).write_text("{}")
     executor.journal_path(layout).chmod(0o600)
-    config=SimpleNamespace(credential_id=doc["credential_id"])
+    config=SimpleNamespace(client_id=doc["client_id"],credential_id=doc["credential_id"])
     class Central:
         grant=None
         ack=None
