@@ -175,7 +175,7 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
   return <Accordion disableGutters defaultExpanded sx={{border:1,borderColor:"divider",borderRadius:2}}>
     <AccordionSummary expandIcon={<ExpandMoreIcon/>}><Typography fontWeight={850}>Rollback</Typography></AccordionSummary>
     <AccordionDetails><Stack spacing={1.5}>
-      <Typography variant="body2" color="text.secondary">Vælg organisation og klient for at kontrollere den dokumenterede lokale tilbagefaldsmulighed. Automatisk recovery og bestilt rollback er forskellige funktioner.</Typography>
+      {queue && !queue.delivery_enabled && <Alert severity="info">Rollbackudførelse er ikke frigivet.</Alert>}
       <Stack direction={{xs:"column",sm:"row"}} gap={1}>
         <TextField select size="small" fullWidth label="Organisation" value={organization} disabled={busy}
           onChange={event=>{setOrganization(event.target.value);resetSelection("");}}>
@@ -191,22 +191,21 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
       </Stack>
       {(!statusAvailable || pendingInventory===null) ?
         <Alert severity="warning">Samlet rollbackoversigt er ikke verificeret.</Alert> :
-        <Stack spacing={0.75}>
-          <Typography fontWeight={750}>Uafsluttede rollbackreservationer · {pendingInventory.length}</Typography>
+        (pendingInventory.length > 0 || !executionCapacity || !queue || executionCapacity.occupied > 0) && <Stack spacing={0.75}>
+          <Typography fontWeight={750}>Uafsluttede rollbacks ({pendingInventory.length})</Typography>
           {executionCapacity ? <Typography variant="caption" color="text.secondary">
             Uafsluttede udførelsesreservationer: {executionCapacity.occupied} / {executionCapacity.limit}.
             {executionCapacity.occupied>=executionCapacity.limit?" Ingen ny tilladelse kan udstedes, før en reservation er afsluttet.":""}
-            {" "}Kapacitet er ikke udførelsesautoritet.
           </Typography> : <Alert severity="warning">Rollbackkapacitet kunne ikke verificeres.</Alert>}
-          <Typography variant="caption" color="text.secondary">Alle organisationer. Viser holdbare reservationer, også ved afbrudt klientforbindelse. Vælg klient for verificeret detaljestatus.</Typography>
+          <Typography variant="caption" color="text.secondary">Alle organisationer</Typography>
           {queue ? <Stack direction="row" gap={1.5} flexWrap="wrap">
             {Object.entries(ROLLBACK_QUEUE_LABELS).map(([state,label])=>{
               const count=queue.entries.filter(row=>row.state===state).length;
               return count>0?<Typography key={state} variant="caption" color="text.secondary">{label}: {count}</Typography>:null;
             })}
-            {!queue.delivery_enabled&&<Typography variant="caption" color="warning.main">Udførelse er ikke frigivet.</Typography>}
+
           </Stack>:<Alert severity="warning">Køstatus kunne ikke verificeres. Se den enkelte klients journal.</Alert>}
-          {pendingInventory.length===0 && <Typography variant="body2" color="text.secondary">Ingen uafsluttede rollbackreservationer registreret.</Typography>}
+
           {pendingInventory.slice(0,100).map(row=>{
             const actual=clients.find(c=>c.id===row.client_id);
             const selectable=actual && actual.organization_id===row.organization_id;
@@ -226,15 +225,25 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
         reservations={pendingInventory} queue={queue} onChanged={onChanged} />
       {!statusAvailable&&<Alert severity="warning">Live status er ikke verificeret. Rollbackhandlinger er midlertidigt spærret.</Alert>}
       {selected&&statusAvailable&&!review&&reading&&<Typography variant="caption" aria-live="polite">Kontrollerer rollbackstatus …</Typography>}
-      {!review&&<Typography variant="caption" color="text.secondary">Rollbackmuligheden er ikke verificeret endnu. Ingen tilbageførsel kan bestilles ud fra klientlisten alene.</Typography>}
+      {selected&&!review&&!reading&&<Typography variant="caption" color="text.secondary">Ingen tilbageførsel kan bestilles ud fra klientlisten alene.</Typography>}
       {review&&<Typography variant="caption" color="text.secondary" aria-live="polite">Automatisk status aktiv. Ny status kræver ny bekræftelse.</Typography>}
       {error&&<Alert severity="error">{error}</Alert>}
       {review&&selected?.id===review.client_id&&<>
         {review.source&&<Typography>Registreret overgang: {review.source.target_version} → {review.target.target_version}</Typography>}
-        {review.checks.map(check=><Typography key={check.id} variant="body2" color={check.verified?"success.main":"warning.main"}>
-          {check.verified?"Verificeret":"Ikke verificeret"} · {CHECK_LABELS[check.id]}
-        </Typography>)}
-        {preparation?.execution_enabled!==true&&<Alert severity="info">Rollbackudførelse er ikke aktiveret. Ingen ny signeret tilladelse udleveres.</Alert>}
+        {review.checks.some(check=>!check.verified)&&<Stack spacing={0.5}>
+          {review.checks.filter(check=>!check.verified).map(check=><Typography key={check.id} variant="body2" color="warning.main">
+            Ikke verificeret · {CHECK_LABELS[check.id]}
+          </Typography>)}
+        </Stack>}
+        <Accordion disableGutters defaultExpanded={false} variant="outlined">
+          <AccordionSummary expandIcon={<ExpandMoreIcon/>}><Typography variant="body2">Sikkerhedskontroller ({review.checks.filter(check=>check.verified).length}/{review.checks.length})</Typography></AccordionSummary>
+          <AccordionDetails><Stack spacing={0.5}>
+            {review.checks.map(check=><Typography key={check.id} variant="body2" color={check.verified?"success.main":"warning.main"}>
+              {check.verified?"Verificeret":"Ikke verificeret"} · {CHECK_LABELS[check.id]}
+            </Typography>)}
+          </Stack></AccordionDetails>
+        </Accordion>
+        {preparation?.execution_enabled!==true&&queue?.delivery_enabled!==false&&<Alert severity="info">Rollbackudførelse er ikke aktiveret. Ingen ny signeret tilladelse udleveres.</Alert>}
         {operation&&<Alert severity={active?"warning":"info"}>
           {operation.state==="requested"?"Klargøring bestilt. Afventer klientens lokale observation.":operation.state==="prepared"?
           "Klienten har rapporteret lokal klargøring og installationsreservation.":
