@@ -199,7 +199,7 @@ export default function ClientFlowReleaseAdministration() {
   };
 
   return (
-    <Stack spacing={2.2}>
+    <Stack spacing={1.5}>
       <Paper elevation={0} sx={panelSx}>
         <Box sx={{ display: "flex", width: "100%", alignItems: "center", justifyContent: "space-between", gap: 2, flexWrap: "wrap" }}>
           <Box sx={{ flex: "1 1 320px", minWidth: 0 }}>
@@ -220,10 +220,8 @@ export default function ClientFlowReleaseAdministration() {
         <>
           <Paper elevation={0} sx={panelSx}>
             <Stack direction="row" gap={1.5} flexWrap="wrap" alignItems="center">
-              <Chip label={"Standard · " + status.stable_version} variant="outlined" />
-              {status.managed_rollout && <Chip label={"Registreret mål · " + status.managed_rollout.target_version} variant="outlined" />}
-              <Chip label={status.managed_rollout?.review_available === true ? "Opdatering kan gennemgås" : "Opdatering lukket"} color={status.managed_rollout?.review_available === true ? "info" : "default"} />
-              <Typography variant="caption" color="text.secondary" sx={{ml:"auto"}}>Kontrolrevision {status.revision}</Typography>
+              <Typography variant="body2" fontWeight={750}>Standardversion: {status.stable_version}</Typography>
+              <Typography variant="body2" color="text.secondary">{available.length} klienter</Typography>
             </Stack>
           </Paper>
           {status.pending_recoveries_complete !== true && <Alert severity="warning">Aktuelle recoveryopgaver kunne ikke verificeres. Hent status igen.</Alert>}
@@ -231,12 +229,17 @@ export default function ClientFlowReleaseAdministration() {
           {status.managed_catalog && status.closed_standard_transition_pending && <Alert severity="info">Standardpromovering afventer verificeret, lukket databasebinding. Ingen nye opdateringer kan bestilles.</Alert>}
           {status.managed_rollout && <ClientFlowStandardOrderPanel managed key={status.receipt_actor_id ?? "unverified"} status={status} statusAvailable={liveStatus === "active" && !loading} onAuthorized={refresh} />}
           <ClientFlowRollbackPanel clients={available} key={status.receipt_actor_id ?? "unverified"} refreshSignal={status} statusAvailable={liveStatus === "active" && !loading} pendingRows={status.pending_rollbacks} pendingComplete={status.pending_rollbacks_complete} onChanged={refresh} />
-          <ClientFlowFleetOverview clients={available} release={release} stableVersion={status.stable_version} activeRows={activeRows} activeComplete={activeComplete} managedPolicy={status.managed_rollout} />
+          <Accordion disableGutters defaultExpanded={false} sx={panelSx}>
+            <AccordionSummary expandIcon={<ExpandMoreIcon />}><Typography fontWeight={850}>Klientoversigt ({available.length})</Typography></AccordionSummary>
+            <AccordionDetails sx={{p:0}}>
+              <ClientFlowFleetOverview clients={available} release={release} stableVersion={status.stable_version} activeRows={activeRows} activeComplete={activeComplete} managedPolicy={status.managed_rollout} />
+            </AccordionDetails>
+          </Accordion>
           <Accordion disableGutters defaultExpanded={false} sx={panelSx}>
             <AccordionSummary expandIcon={<ExpandMoreIcon />}><Typography fontWeight={850}>Tekniske releasekontroller og recovery</Typography></AccordionSummary>
             <AccordionDetails sx={{p:0}}>
               <Stack spacing={1.5}>
-                <Alert severity="info">De eksisterende overgangskontroller bevares, indtil automatisk releaseautoritet er implementeret og verificeret.</Alert>
+                <Typography variant="caption" color="text.secondary">Kontrolrevision {status.revision}</Typography>
                 {status.managed_rollout && (
                   <Box sx={{p:1.5,border:"1px solid rgba(148,163,184,0.30)",borderRadius:2}}>
                     <Typography fontWeight={750}>Registrerede direkte opdateringsveje</Typography>

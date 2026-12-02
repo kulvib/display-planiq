@@ -533,3 +533,17 @@ test("rollback expiry refresh uses the existing realtime boundary and server obs
   assert.match(rollback,/ack===receipt.locator.request_id/);
   assert.match(forward,/acknowledgeUnknown===receiptState.locator.request_id/);
 });
+
+
+test("compact release view keeps actionable warnings outside collapsed secondary information",()=>{
+  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  const order=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
+  const rollback=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRollbackPanel.jsx",import.meta.url),"utf8");
+  assert.match(ui, /Standardversion: \{status.stable_version\}/);
+  assert.match(ui, /defaultExpanded=\{false\}[^\n]*>\s*<AccordionSummary[^\n]*>.*Klientoversigt/);
+  assert.ok(order.indexOf("receiptState.locator && <Alert")<order.indexOf("<Accordion disableGutters"));
+  assert.match(order, /defaultExpanded=\{!managed \|\| allowed\}/);
+  assert.match(rollback,/pendingInventory.length > 0 \|\| !executionCapacity \|\| !queue \|\| executionCapacity.occupied > 0/);
+  assert.match(rollback,/review.checks.filter\(check=>!check.verified\)/);
+  assert.match(rollback,/preparation\?\.recovery\?\.requires_recovery&&<Alert/);
+});

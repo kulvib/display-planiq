@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Paper, Stack, TextField, Typography } from "@mui/material";
+import { Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Paper, Stack, TextField, Typography } from "@mui/material";
 import client from "../../api/client";
 import { getAuthSessionSignal } from "../../api";
 import { BASELINE_ID, BASELINE_VERSION, MAX_ORDER_CLIENTS, eligibleOrderClients, prepareOrderTargets, validateOrderAvailability, verifyOrderResult, orderClientReadiness, requireUnchangedOrderDestination, receiptStorageKey, pendingOrderLocator, readPendingOrder, rememberPendingOrder, clearPendingOrder } from "./clientflowStandardOrders.mjs";
@@ -204,7 +204,10 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
   };
   return <Paper elevation={0} sx={{p:{xs:2,md:2.5},borderRadius:2,bgcolor:"rgba(15,23,42,0.74)",border:"1px solid rgba(148,163,184,0.30)"}}>
     <Stack spacing={2}>
-      <Typography variant="h6" fontWeight={850}>{managed ? "Opdatering" : "Installer standardrelease"}</Typography>
+      <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap" justifyContent="space-between">
+        <Typography variant="h6" fontWeight={850}>{managed ? "Opdatering" : "Installer standardrelease"}</Typography>
+        <Typography variant="body2" color="text.secondary">Målversion: {targetVersion}</Typography>
+      </Stack>
       {managed && !receiptState.ready && <Alert severity="warning">Bestillingsreferencen kan ikke verificeres i browseren. Nye bestillinger er spærret.</Alert>}
       {managed && receiptState.locator && <Alert severity="warning">
         <Stack spacing={1}>
@@ -228,8 +231,10 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
           }}>Afslut kun lokal afstemning</Button>
         </Stack>
       </Alert>}
-      {!allowed && !receiptState.locator && <Alert severity="info">{status.active_deployments_complete === true ? "Opdateringsautoriteten er lukket. Du kan se målversionen og klienternes rapporterede kompatibilitet, men ingen opdatering kan bestilles." : "Opdateringsstatus er ufuldstændig. Ingen bestilling kan oprettes."}</Alert>}
-      <Typography color="text.secondary">Vælg organisation og klienter. Kun backendens registrerede målversion vises; yderligere kompatible versioner kræver dokumenteret autoritet.</Typography>
+      {!allowed && !receiptState.locator && <Alert severity="info">{status.active_deployments_complete === true ? "Opdateringsautoriteten er lukket. Ingen opdatering kan bestilles." : "Opdateringsstatus er ufuldstændig. Ingen bestilling kan oprettes."}</Alert>}
+      <Accordion disableGutters defaultExpanded={!managed || allowed} variant="outlined" sx={{borderRadius:1}}>
+        <AccordionSummary expandIcon={<span aria-hidden="true">⌄</span>}><Typography fontWeight={750}>Vælg klienter{visible.length ? " (" + visible.length + ")" : ""}</Typography></AccordionSummary>
+        <AccordionDetails><Stack spacing={1.5}>
       <TextField select size="small" label="Målversion" value={targetId} sx={{maxWidth:360}}
         helperText={allowed ? "Registreret mål for den aktuelle overgang" : "Registreret mål – bestilling er lukket"}
         disabled={busy || Boolean(intent)}>
@@ -258,9 +263,10 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
         </Box>)}
         {!shown.length && <Typography sx={{p:2}} color="text.secondary">Ingen klienter matcher organisationen og søgningen.</Typography>}
       </Box>
-      <Typography variant="caption" color="text.secondary">{filtered.length} klienter kan gennemgås af {shown.length} viste · Maks. {max} pr. bestilling. Backend verificerer den faktiske installationsautoritet.</Typography>
-      {managed && <Typography variant="caption" color="text.secondary">{policy.max_concurrent} samtidige opdateringer; øvrige afventer i køen.</Typography>}
+      <Typography variant="caption" color="text.secondary">{filtered.length} af {shown.length} viste kan gennemgås. Maks. {max} pr. bestilling.</Typography>
       <Button variant="contained" disabled={!allowed || busy || Boolean(intent) || !visible.length} onClick={review}>Gennemgå opdatering til ClientFlow {targetVersion}</Button>
+        </Stack></AccordionDetails>
+      </Accordion>
       {error && <Alert severity="error">{error}</Alert>}
       {message && <Alert severity="success">{message}</Alert>}
     </Stack>
