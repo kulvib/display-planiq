@@ -371,6 +371,65 @@ class UpdaterTransport:
             raise UpdaterTransportError("Artifact authorization matcher ikke deployment snapshot")
         return response
 
+    def download_rollback_artifact(self, operation, destination: BinaryIO) -> tuple[int, str]:
+        """Only the exact Server order endpoint; never a supplied URL or local fallback."""
+        import os
+        import re
+        import time
+        from clientflow_release_format.constants import MAX_BUNDLE_BYTES
+        from .local_retention import _digest
+        doc = operation["request"]
+        rid = doc["operation_id"]
+        target = doc["target"]
+        request_sha = operation["request_sha256"]
+        if (doc.get("schema_version") != 2 or doc.get("installation_source") != "server"
+                or doc.get("rollback_authorized") is not False
+                or doc.get("client_id") != self.config.client_id
+                or doc.get("credential_id") != self.config.credential_id
+                or str(uuid.UUID(rid)) != rid
+                or not re.fullmatch(r"[a-f0-9]{64}", request_sha)
+                or _digest(doc) != request_sha
+                or type(target["bundle_size"]) is not int
+                or not 1 <= target["bundle_size"] <= MAX_BUNDLE_BYTES
+                or not re.fullmatch(r"[a-f0-9]{64}", target["bundle_sha256"])):
+            raise UpdaterTransportError("Invalid selected Server rollback download binding")
+        path = f"/api/clientflow-update/managed-rollback/artifacts/{rid}/{request_sha}"
+        url = self._url(path)
+        token = self.issue_access_token()
+        request = urllib.request.Request(url, method="GET", headers={
+            "Accept": "application/octet-stream", "Accept-Encoding": "identity",
+            "Authorization": f"DPoP {token}",
+            "DPoP": build_dpop_proof(self.config.private_key, method="GET", url=url,
+                access_token=token, forbidden_mode_bits=self.config.private_key_forbidden_mode_bits),
+            "User-Agent": "ClientFlow-Stable-Updater/SelectedRollback",
+        })
+        digest = hashlib.sha256()
+        size = 0
+        deadline = time.monotonic() + 300
+        with self._open(request, timeout=30) as response:
+            if (response.getcode() != 200
+                    or response.headers.get("Content-Encoding", "identity").lower() != "identity"
+                    or response.headers.get("Content-Length") != str(target["bundle_size"])
+                    or response.headers.get("ETag") != '"sha256-' + target["bundle_sha256"] + '"'):
+                raise UpdaterTransportError("Server rollback artifact headers differ")
+            while True:
+                if time.monotonic() >= deadline:
+                    raise UpdaterTransportError("Server rollback download timed out")
+                chunk = response.read(DOWNLOAD_CHUNK_BYTES)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > target["bundle_size"]:
+                    raise UpdaterTransportError("Server rollback artifact exceeds bound")
+                destination.write(chunk)
+                digest.update(chunk)
+        actual = digest.hexdigest()
+        if size != target["bundle_size"] or actual != target["bundle_sha256"]:
+            raise UpdaterTransportError("Server rollback artifact bytes differ")
+        destination.flush()
+        os.fsync(destination.fileno())
+        return size, actual
+
     def download_artifact(
         self,
         authorization: dict[str, Any],

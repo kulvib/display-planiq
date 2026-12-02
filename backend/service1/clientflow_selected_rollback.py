@@ -180,3 +180,41 @@ def approve_observation(session, row, body, proof_sha256):
     authority.approve(session, client_id=doc["client_id"], operation_id=row.id,
         request_sha256=body["request_sha256"], proof_sha256=proof_sha256,
         actor_user_id=doc["actor_user_id"], reason=doc["reason"])
+
+
+
+def expire_unissued_order(session, row, body):
+    """Called under the client lock, including on an authenticated retry.
+
+    Expiry may request cancellation, never clear a reservation. The original
+    client must still return its durable cleanup acknowledgement. A signed
+    permit or fence is handled exclusively by the existing signed expiry path.
+    """
+    from . import clientflow_managed_rollback_authority as authority
+    from .clientflow_rollback_models import ClientFlowRollbackPermit
+    doc = body["request"]
+    if doc.get("schema_version") != 2 or doc.get("installation_source") != "local":
+        return False
+    if authority._now() < doc["authorization_expires_at"]:
+        return False
+    if (prep._marker(session, row, body, prep.CANCELLED) is not None
+            or session.get(ClientFlowRollbackPermit, row.id) is not None
+            or authority._marker(session, row, body, authority.ISSUED) is not None):
+        return False
+    prep.require(prep.pending(session, client_id=doc["client_id"]) == row.id,
+                 "Expired selected rollback operation is not pending")
+    append_event(session, deployment_id=row.deployment_id, credential_id=row.credential_id,
+        event_type=prep.CANCELLED, event_id=prep.event_id(prep.CANCELLED, row.id),
+        payload={"operation_id":row.id, "request_sha256":body["request_sha256"],
+                 "reason":"selected_authorization_expired",
+                 "authorization_expires_at":doc["authorization_expires_at"]})
+    session.flush()
+    return True
+
+
+def valid_expiry_cancellation(doc, data):
+    return (doc.get("schema_version") == 2 and doc.get("installation_source") == "local"
+            and set(data) == {"operation_id", "request_sha256", "reason", "authorization_expires_at"}
+            and data["reason"] == "selected_authorization_expired"
+            and type(data["authorization_expires_at"]) is int
+            and data["authorization_expires_at"] == doc["authorization_expires_at"])

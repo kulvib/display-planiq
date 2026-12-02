@@ -1080,8 +1080,8 @@ def client_rollback_preparation_status(body: RollbackPreparationStatusRequest, r
     from ..clientflow_managed_rollback_preparation import client_status
     identity = _retention_identity(session,request,response,scope="deployment:read")
     try:
-        result=client_status(session,**identity,operation_id=body.operation_id)
-        session.rollback()
+        result=client_status(session,**identity,operation_id=body.operation_id,expire_selected=True)
+        session.commit()  # May persist an unissued order's expiry cancellation, never clear its claim.
         return result
     except (ValueError,RuntimeError,OSError) as exc:
         _retention_denied(session,"Rollback preparation status denied",exc)
@@ -1099,6 +1099,36 @@ def client_rollback_preparation_observe(body: LocalPreparation, request: Request
     except (ValueError,RuntimeError,OSError) as exc:
         _retention_denied(session,"Rollback preparation observation denied",exc)
 
+
+
+@router.get("/clientflow-update/managed-rollback/artifacts/{operation_id}/{request_sha256}")
+def download_selected_rollback_artifact(operation_id: str, request_sha256: str, request: Request,
+                                        response: Response, session: Session = Depends(get_session)):
+    from ..clientflow_server_rollback_artifact import open_download
+    identity = _retention_identity(session, request, response, scope="artifact:authorize")
+    handle = None
+    try:
+        artifact, handle = open_download(session, **identity, operation_id=operation_id,
+                                         request_sha256=request_sha256)
+        session.rollback()
+    except (ValueError, RuntimeError, OSError, KeyError) as exc:
+        if handle is not None:
+            handle.close()
+        _retention_denied(session, "Server rollback artifact denied", exc)
+
+    def stream():
+        try:
+            while chunk := handle.read(1024 * 1024):
+                yield chunk
+        finally:
+            handle.close()
+
+    return StreamingResponse(stream(), media_type="application/octet-stream", headers={
+        "Cache-Control": "no-store, max-age=0",
+        "Content-Length": str(artifact.bundle_size),
+        "ETag": f'"sha256-{artifact.bundle_sha256}"',
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 @router.post("/clientflow-update/managed-rollback/execution/grant")
