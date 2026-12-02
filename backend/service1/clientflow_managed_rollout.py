@@ -205,6 +205,11 @@ def review_activation(session):
     policy = current_policy()
     require(policy.enabled is False, "Aktiveringsreview kræver lukket politik")
     control = require_control_binding(session, policy)
+    from .clientflow_rollback_reentry import require_reentry, reviewed_pairs
+    from .clientflow_release_security_policy import read_release_security_policy
+    pairs = reviewed_pairs()
+    if pairs:
+        require_reentry(load_registry(), security_policy=read_release_security_policy(), pairs=pairs)
     require(session.exec(select(ClientFlowDeployment.id).where(
         ClientFlowDeployment.completed_at.is_(None)).limit(1)).first() is None,
         "Aktive deployments forhindrer aktivering")

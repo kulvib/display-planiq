@@ -197,3 +197,70 @@ def test_archived_qualification_registry_denies_reactivation_and_history_rewrite
     del bad["archived_qualification_ids"]
     with pytest.raises(RegistryDenied, match="Pending qualification disposition required"):
         validate_successor_registry(current, bad)
+
+
+def test_general_successor_preserves_forward_reentry_from_reviewed_rollback_targets(monkeypatch):
+    from service1 import clientflow_rollback_reentry as reentry
+    from service1.clientflow_managed_release_registry import validate_registry
+    current = load_registry()
+    current["active"]["enabled"] = False
+    stable = current["active"]["target_release_id"]
+    source = release_record(current, stable)
+    older = next(row for row in current["releases"] if row["snapshot"]["target_release_sequence"] == 1250)
+    older_id = older["snapshot"]["target_release_id"]
+    pair = (source["snapshot"]["bundle_sha256"], older["snapshot"]["bundle_sha256"])
+    monkeypatch.setattr(reentry, "reviewed_pairs", lambda: frozenset({pair}))
+    candidate = deepcopy(source)
+    incoming = "clientflow-1.4.6-seq-1256"
+    candidate["snapshot"].update(target_release_id=incoming, target_version="1.4.6",
+        target_release_sequence=1256, bundle_sha256="f"*64)
+    candidate["release"].update(release_id=incoming, revision=incoming, version="1.4.6",
+        release_sequence=1256, min_current_version="1.4.0", max_current_version="1.4.5")
+    candidate["approval"]["github_release_tag"] = "synthetic-1256"
+    archive = {row["snapshot"]["target_release_id"]: row["snapshot"] for row in current["releases"]}
+    archive[incoming] = candidate["snapshot"]
+    control = dict(stable_release_id=stable, stable_bundle_sha256=source["snapshot"]["bundle_sha256"],
+        revision=current["active"]["revision"]+1, cutover_enabled=False, fleet_open=False,
+        fresh_install_open=False)
+    policy = dict(minimum_safe_release_sequence=1239, revoked_release_ids=[])
+    opts = dict(catalog=closed_managed_catalog(current, stable), control=control, candidate=candidate,
+        certified_sources=[stable], security_policy=policy, verified_archive=archive)
+    before = reentry.review_reentry(current, security_policy=policy)
+    assert before["requires_later_successor"] == [older_id]
+    assert not before["equal_sequence_retry_authorized"]
+    with pytest.raises(RegistryDenied, match="explicit forward compatibility"):
+        propose_successor(current, **opts)
+    result = propose_successor(current, **{**opts, "certified_sources":[stable, older_id]})
+    assert result["rollback_reentry"]["required_sources"] == [older_id]
+    assert result["rollback_reentry"]["missing_sources"] == []
+    assert not result["rollback_reentry"]["deployment_authorized"]
+    assert older_id not in result["registry"]["retained_release_ids"]
+    assert not result["registry"]["active"]["enabled"]
+    wrong_revision = deepcopy(result["registry"])
+    wrong_revision["transitions"] = [dict(edge, revision=edge["revision"]+1)
+        if edge["source_release_id"]==older_id and edge["target_release_id"]==incoming else edge
+        for edge in wrong_revision["transitions"]]
+    validate_registry(wrong_revision)
+    with pytest.raises(RegistryDenied, match="explicit forward compatibility"):
+        reentry.require_reentry(wrong_revision, security_policy=policy)
+
+
+def test_reentry_uses_exact_reviewed_bytes_and_never_admits_same_sequence():
+    from service1.clientflow_rollback_reentry import review_reentry
+    current = load_registry()
+    src = release_record(current, current["active"]["target_release_id"])["snapshot"]
+    dst = release_record(current, current["active"]["source_release_id"])["snapshot"]
+    policy = dict(minimum_safe_release_sequence=1239, revoked_release_ids=[])
+    pair = (src["bundle_sha256"], dst["bundle_sha256"])
+    result = review_reentry(current, security_policy=policy, pairs={pair})
+    assert result["requires_later_successor"] == [dst["target_release_id"]]
+    assert not result["equal_sequence_retry_authorized"]
+    assert not result["deployment_authorized"]
+    with pytest.raises(RegistryDenied, match="identity not registered"):
+        review_reentry(current, security_policy=policy, pairs={(src["bundle_sha256"], "0"*64)})
+    with pytest.raises(RegistryDenied, match="does not downgrade"):
+        review_reentry(current, security_policy=policy, pairs={pair[::-1]})
+    denied = review_reentry(current, security_policy={**policy,"revoked_release_ids":[dst["target_release_id"]]},
+                           pairs={pair})
+    assert denied["policy_excluded_targets"] == [dst["target_release_id"]]
+    assert denied["required_sources"] == []
