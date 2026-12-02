@@ -2691,7 +2691,9 @@ def test_selected_rollback_inventory_is_not_rotation_authority(environment, monk
     local = {"active_release_id": source["target_release_id"],
         "previous_release_id": predecessor["target_release_id"],
         "highest_release_sequence": source["target_release_sequence"],
-        "records": [{**r, "manifest_sha256": "a"*64} for r in (source, predecessor)]}
+        "records": [{**r, "manifest_sha256": next(e["manifest_sha256"]
+            for e in inventory.load_reference(registry)["verified"] if e["snapshot"] == r)}
+            for r in (source, predecessor)]}
     report = {"schema_version": 1, "client_id": 3,
         "observed_at": datetime.now(timezone.utc).isoformat(), "inventory": local,
         "inventory_sha256": hashlib.sha256(json.dumps(local, sort_keys=True,

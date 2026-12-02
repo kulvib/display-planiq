@@ -20,7 +20,7 @@ from . import clientflow_managed_rollout as managed
 from . import clientflow_rollback_signing as signing
 from .clientflow_deployments import append_event
 from .clientflow_local_retention_review import digest
-from .clientflow_retention_archive_reference import load_reference
+from .clientflow_rollback_archive_reference import load_reference
 from .clientflow_retention_protocol import Strict, Hash, OperationID
 from .clientflow_rollback_models import ClientFlowRollbackPermit, ClientFlowRollbackEvent
 from .client_presence import load_client_presence

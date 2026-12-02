@@ -19,6 +19,7 @@ from .clientflow_release_artifacts import (
     _artifact_root, inspect_published_release_artifact,
 )
 from .clientflow_release_security_policy import require_centrally_eligible_release
+from .clientflow_rollback_archive_reference import load_reference
 from .clientflow_retention_reservation import require_no_pending
 from .clientflow_rollback_models import ClientFlowRollbackPermit
 from .clientflow_update_models import ClientFlowDeployment, ClientFlowDeploymentEvent
@@ -124,6 +125,8 @@ def project_versions(registry, *, source, records, ubuntu_version):
     source_id = source["target_release_id"]
     survey.require(source_id in registered and registered[source_id]["snapshot"] == source,
                    "Installed source differs from registry")
+    reference = {row["snapshot"]["target_release_id"]: row
+                 for row in load_reference(registry)["verified"]}
     local = {record["target_release_id"]: record for record in records}
     survey.require(len(local) == len(records), "Ambiguous observed releases")
     retained = set(registry["retained_release_ids"])
@@ -140,8 +143,9 @@ def project_versions(registry, *, source, records, ubuntu_version):
         except (ValueError, RuntimeError):
             continue
         observed = local.get(rid)
-        local_reported = observed is not None and {
+        local_reported = (observed is not None and {
             k: v for k, v in observed.items() if k != "manifest_sha256"} == snap
+            and observed.get("manifest_sha256") == reference[rid]["manifest_sha256"])
         server = _server_status(row) if rid in retained else "not_retained"
         if server not in {"verified", "unverified", "absent", "not_retained"}:
             raise ValueError("Invalid server observation")
