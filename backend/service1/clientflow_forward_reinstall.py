@@ -94,7 +94,7 @@ def sign_reinstall_envelope(payload, *, trust):
 def require_released():
     from . import clientflow_rollback_signing as signing
     managed.require(REINSTALL_PROTOCOL_RELEASED is True and signing.managed_signing_enabled(),
-                    "Exact reinstallation protocol not released")
+                    "Exact high-water reinstallation protocol not released")
 
 
 def _uuid(value):
