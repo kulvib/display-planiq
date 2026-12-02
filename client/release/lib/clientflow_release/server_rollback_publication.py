@@ -102,8 +102,12 @@ def verify_published(state, operation):
     doc = operation["request"]
     rid = doc["target"]["target_release_id"]
     record = state["installed"].get(rid)
-    require(record is not None and _snapshot(rid, record) == doc["target"]
-            and record["manifest_sha256"] == doc["target_manifest_sha256"]
+    require(isinstance(record, dict)
+            and all(key in record for key in ("version", "release_sequence", "manifest_sha256", "bundle_sha256",
+                "bundle_size", "release_approval_reference", "release_candidate_sha256", "source_commit",
+                "prepared_runtime_sha256"))
+            and _snapshot(rid, record) == doc["target"]
+            and record["manifest_sha256"] == doc.get("target_manifest_sha256")
             and any(event.get("event") == "server_rollback_prepared"
                 and event.get("operation_id") == doc["operation_id"]
                 and event.get("request_sha256") == operation["request_sha256"]
@@ -264,7 +268,12 @@ def prepare(transport, config, *, layout, operation=None, checkpoint=lambda _:No
         if status["state"] == "cancelled":
             prepared["cancellation"] = prep._validate_cancellation(operation, status["cancellation"], data=prepared)
         if prep.journal_path(layout).exists() or prep.journal_path(layout).is_symlink():
-            require(prep._load(layout, config) == prepared, "Server rollback preparation handoff differs")
+            previous = prep._load(layout, config)
+            require({**previous, "cancellation": None} == {**prepared, "cancellation": None}
+                    and (previous["cancellation"] is None or previous["cancellation"] == prepared["cancellation"]),
+                    "Server rollback preparation handoff differs")
+            if previous != prepared:
+                prep._save(layout, prepared)
         else:
             prep._save(layout, prepared)
         checkpoint("server_preparation_durable")
