@@ -182,3 +182,28 @@ export function validatePendingRollbackInventory(rows, complete) {
   }
   return rows;
 }
+
+
+export const MAX_ROLLBACK_BATCH = 4;
+
+export function verifyRollbackBatchReceipt(value, requestId, revision, targets) {
+  if (!UUID.test(requestId || "") || value?.request_id!==requestId ||
+      value.revision!==revision || value.rollback_authorized!==false ||
+      !Array.isArray(targets) || !targets.length || targets.length>MAX_ROLLBACK_BATCH ||
+      !Array.isArray(value.preparations) || value.preparations.length!==targets.length)
+    throw new Error("Samlet rollbackkvittering kunne ikke verificeres");
+  const expected=new Map(targets.map(row=>[row.client_id,row]));
+  const operations=new Set();
+  for (const row of value.preparations) {
+    const target=expected.get(row?.client_id);
+    if (!target || row.organization_id!==target.expected_organization_id ||
+        row.source_id!==target.source_id || row.target_id!==target.target_id ||
+        !UUID.test(row.operation_id || "") || operations.has(row.operation_id) ||
+        !SHA.test(row.request_sha256 || ""))
+      throw new Error("Rollbackkvitteringens klientbinding afviger");
+    expected.delete(row.client_id);
+    operations.add(row.operation_id);
+  }
+  if (expected.size) throw new Error("Rollbackkvitteringen mangler klienter");
+  return value;
+}

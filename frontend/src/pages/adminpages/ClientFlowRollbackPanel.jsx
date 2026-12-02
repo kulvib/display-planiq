@@ -4,11 +4,11 @@ import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import client from "../../api/client";
 import {getAuthSessionSignal,assertActiveAuthSession} from "../../api";
 import {CHECK_LABELS,validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,
-  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackOperatorStatus,rollbackSnapshotCurrent,verifyRollbackRemoteCommand,validatePendingRollbackInventory} from "./clientflowRollbackPreview.mjs";
-import {organizationOptions,filterRolloutClients} from "./clientflowRolloutSelection.mjs";
+  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackOperatorStatus,rollbackSnapshotCurrent,verifyRollbackRemoteCommand,validatePendingRollbackInventory,MAX_ROLLBACK_BATCH,verifyRollbackBatchReceipt} from "./clientflowRollbackPreview.mjs";
+import {organizationOptions,filterRolloutClients,organizationScope} from "./clientflowRolloutSelection.mjs";
 const PATH="/api/clientflow/release-administration/rollback/clients/";
 
-export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAvailable,pendingRows,pendingComplete}) {
+export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAvailable,pendingRows,pendingComplete,onChanged}) {
   const [id,setId]=React.useState("");
   const [organization,setOrganization]=React.useState("all");
   const [snapshot,setSnapshot]=React.useState(null);
@@ -197,6 +197,9 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
           })}
           {pendingInventory.length>100&&<Typography variant="caption">Viser de første 100 reservationer. Vælg øvrige klienter i klientlisten.</Typography>}
         </Stack>}
+      <RollbackBatchPreparation key={organization} scoped={scoped} organization={organization}
+        refreshSignal={refreshSignal} available={statusAvailable && pendingInventory!==null && !busy && !reading}
+        reservations={pendingInventory} onChanged={onChanged} />
       {!statusAvailable&&<Alert severity="warning">Live status er ikke verificeret. Rollbackhandlinger er midlertidigt spærret.</Alert>}
       {selected&&statusAvailable&&!review&&reading&&<Typography variant="caption" aria-live="polite">Kontrollerer rollbackstatus …</Typography>}
       {!review&&<Typography variant="caption" color="text.secondary">Rollbackmuligheden er ikke verificeret endnu. Ingen tilbageførsel kan bestilles ud fra klientlisten alene.</Typography>}
@@ -267,6 +270,107 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
             onClick={event=>action(event,"cancel")}>Annullér klargøring</Button>}
         </Stack>}
       </>}
+    </Stack></AccordionDetails>
+  </Accordion>;
+}
+
+
+/** Explicit review and preparation only. Execution remains per-client. */
+function RollbackBatchPreparation({scoped,organization,refreshSignal,available,reservations,onChanged}) {
+  const [selected,setSelected]=React.useState([]);
+  const [review,setReview]=React.useState(null);
+  const [password,setPassword]=React.useState("");
+  const [busy,setBusy]=React.useState(false);
+  const [error,setError]=React.useState("");
+  const [message,setMessage]=React.useState("");
+  const controllerRef=React.useRef(null);
+  const candidates=scoped.filter(row=>!reservations?.some(r=>r.client_id===row.id));
+  const current=available && review?.refreshSignal===refreshSignal &&
+    review.targets.every(t=>candidates.some(c=>c.id===t.client_id &&
+      c.organization_id===t.expected_organization_id && t.source_id.startsWith("clientflow-"+c.reported_version+"-seq-")));
+  React.useEffect(()=>{
+    const auth=getAuthSessionSignal();
+    const stop=()=>controllerRef.current?.abort();
+    auth?.addEventListener("abort",stop,{once:true});
+    return ()=>{auth?.removeEventListener("abort",stop);stop();};
+  },[]);
+  const run=async action=>{
+    if(controllerRef.current||!available)return;
+    const controller=new AbortController();
+    controllerRef.current=controller;setBusy(true);setError("");setMessage("");
+    try {assertActiveAuthSession(getAuthSessionSignal());await action(controller.signal);}
+    catch(err){if(!controller.signal.aborted)setError(err?.message||"Rollbackforberedelsen kunne ikke verificeres");}
+    finally {if(controllerRef.current===controller)controllerRef.current=null;if(!controller.signal.aborted)setBusy(false);}
+  };
+  const inspect=()=>void run(async signal=>{
+    setReview(null);setPassword("");
+    const targets=[];
+    for(const id of selected){
+      const row=candidates.find(c=>c.id===id);
+      if(!row)throw new Error("Klientvalget er ændret");
+      const {data}=await client.get(PATH+id+"/preparations",{signal});
+      const status=validateRollbackOperatorStatus(data,id,row.organization_id);
+      const response=await client.get(PATH+id+"/preview",{signal});
+      const preview=validateRollbackPreview(response.data,id);
+      if(!canPrepareRollback(preview,status)||preview.source.target_version!==row.reported_version)
+        throw new Error("Rollbackforberedelse er ikke verificeret for "+row.name);
+      targets.push({client_id:id,expected_organization_id:row.organization_id,
+        source_id:preview.source.target_release_id,target_id:preview.target.target_release_id});
+    }
+    if(!signal.aborted)setReview({refreshSignal,targets,revision:refreshSignal.revision});
+  });
+  const submit=event=>{
+    event.preventDefault();
+    if(!current||!password||busy)return;
+    void run(async signal=>{
+      const requestId=globalThis.crypto.randomUUID();
+      const body={request_id:requestId,expected_revision:review.revision,
+        organization_scope:organizationScope(organization),targets:review.targets,confirmed:true,password};
+      setPassword("");setReview(null);
+      const path="/api/clientflow/release-administration/rollback/batches";
+      try {
+        try {
+          const {data}=await client.post(path,body,{signal});
+          verifyRollbackBatchReceipt(data,requestId,body.expected_revision,body.targets);
+        } catch {
+          if(signal.aborted)return;
+          try {
+            const {data}=await client.get(path+"/"+requestId,{signal});
+            verifyRollbackBatchReceipt(data,requestId,body.expected_revision,body.targets);
+          } catch {
+            if(!signal.aborted)throw new Error("Resultatet er uafklaret. Kontrollér reservationerne før nyt forsøg. Reference: "+requestId);
+            return;
+          }
+        }
+        if(!signal.aborted)setMessage(body.targets.length+" rollbackforberedelser gemt. Ingen udførelse godkendt.");
+      } finally {
+        body.password="";
+        if(!signal.aborted){setSelected([]);void onChanged?.();}
+      }
+    });
+  };
+  return <Accordion disableGutters sx={{border:1,borderColor:"divider"}}>
+    <AccordionSummary expandIcon={<ExpandMoreIcon/>}><Typography fontWeight={750}>Forbered rollback for flere klienter</Typography></AccordionSummary>
+    <AccordionDetails><Stack spacing={1}>
+      <Typography variant="caption" color="text.secondary">Maks. {MAX_ROLLBACK_BATCH} klienter pr. samlet klargøring. Alle kontroller skal bestå; ingen signering eller udførelse i denne handling.</Typography>
+      <Stack sx={{maxHeight:220,overflowY:"auto"}}>
+        {candidates.map(row=><FormControlLabel key={row.id} label={row.name+" · "+(row.reported_version||"Ukendt version")}
+          control={<Checkbox checked={selected.includes(row.id)} disabled={!available||busy||
+            (!selected.includes(row.id)&&selected.length>=MAX_ROLLBACK_BATCH)} onChange={event=>{
+              setReview(null);setPassword("");
+              setSelected(prev=>event.target.checked?[...prev,row.id]:prev.filter(id=>id!==row.id));
+            }}/>} />)}
+      </Stack>
+      <Button disabled={!available||busy||!selected.length||selected.length>MAX_ROLLBACK_BATCH} onClick={inspect}>Gennemgå {selected.length} klienter</Button>
+      {review&&!current&&<Alert severity="warning">Status er ændret. Gennemgå klienterne igen.</Alert>}
+      {current&&<Stack component="form" spacing={1} onSubmit={submit}>
+        {review.targets.map(t=><Typography key={t.client_id} variant="body2">{scoped.find(c=>c.id===t.client_id)?.name} · {t.source_id} → {t.target_id}</Typography>)}
+        <TextField type="password" autoComplete="current-password" label="Genbekræft adgangskode" value={password}
+          onChange={event=>setPassword(event.target.value)} disabled={busy}/>
+        <Button type="submit" variant="contained" disabled={busy||!password}>Bekræft samlet rollbackforberedelse</Button>
+      </Stack>}
+      {error&&<Alert severity="error">{error}</Alert>}
+      {message&&<Alert severity="success">{message}</Alert>}
     </Stack></AccordionDetails>
   </Accordion>;
 }

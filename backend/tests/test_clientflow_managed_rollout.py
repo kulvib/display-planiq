@@ -451,3 +451,50 @@ def test_pending_rollback_inventory_uses_durable_request_and_fails_closed(creati
     creation_session.commit()
     assert prep.pending_rollback_inventory(creation_session) == {
         "pending_rollbacks_complete": False, "pending_rollbacks": []}
+
+
+def test_rollback_batch_identity_is_order_independent_and_exact(creation_session):
+    from uuid import uuid4
+    from fastapi import HTTPException
+    from pydantic import ValidationError
+    from service1.clientflow_deployments import append_event, utcnow
+    from service1.routers.clientflow_release_administration import (
+        RollbackBatchCreate, ROLLBACK_BATCH_RECEIPT, _rollback_batch_digest, _rollback_batch_receipt,
+    )
+    policy = managed.current_policy()
+    request_id = uuid4()
+    target = {"client_id": 7, "expected_organization_id": None,
+              "source_id": policy.target["target_release_id"], "target_id": policy.source["target_release_id"]}
+    body = RollbackBatchCreate(request_id=request_id, expected_revision=policy.revision,
+        organization_scope={"kind": "all"}, targets=[target, {**target, "client_id": 8}],
+        password="fixture-secret", confirmed=True)
+    identity = _rollback_batch_digest(body)
+    assert identity == _rollback_batch_digest(body.model_copy(update={"targets": list(reversed(body.targets)),
+                                                                     "password": "other"}))
+    assert identity != _rollback_batch_digest(body.model_copy(update={"expected_revision": 999}))
+    with pytest.raises(ValueError):
+        _rollback_batch_digest(body.model_copy(update={"targets": [body.targets[0], body.targets[0]]}))
+    with pytest.raises(ValidationError):
+        RollbackBatchCreate.model_validate({**body.model_dump(), "targets": [target]*5})
+    with pytest.raises(ValidationError):
+        RollbackBatchCreate.model_validate({**body.model_dump(), "targets": [
+            {k:v for k,v in target.items() if k != "expected_organization_id"}]})
+    now = utcnow()
+    deployment_id = str(uuid4())
+    creation_session.add(ClientFlowDeployment(id=deployment_id, client_id=7, **policy.target,
+        state="succeeded", requested_at=now, state_updated_at=now, completed_at=now))
+    creation_session.flush()
+    result = {"request_id": str(request_id), "revision": policy.revision,
+              "rollback_authorized": False, "preparations": []}
+    append_event(creation_session, deployment_id=deployment_id, event_id=str(request_id),
+                 event_type=ROLLBACK_BATCH_RECEIPT,
+                 payload={"actor_user_id": 1, "request_sha256": identity, "result": result})
+    creation_session.commit()
+    assert _rollback_batch_receipt(creation_session, request_id, 1, expected_digest=identity) == result
+    with pytest.raises(HTTPException) as wrong_actor:
+        _rollback_batch_receipt(creation_session, request_id, 2)
+    assert wrong_actor.value.status_code == 404
+    with pytest.raises(HTTPException) as wrong_digest:
+        _rollback_batch_receipt(creation_session, request_id, 1, expected_digest="0"*64)
+    assert wrong_digest.value.status_code == 409
+    assert "fixture-secret" not in str(creation_session.get(ClientFlowDeploymentEvent, str(request_id)).payload)

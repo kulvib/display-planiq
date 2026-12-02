@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import uuid4, UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import and_
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from ..audit import add_audit_log, commit_audit_log
@@ -43,7 +44,8 @@ from ..clientflow_pilot_1250 import Pilot1250Denied
 from ..clientflow_standard_release import BASELINE_ID, BASELINE_VERSION, BASELINE_SEQUENCE, StandardReleaseDenied, validate_baseline_catalog
 from ..db import get_session
 from ..client_domain_models import ClientDomainCredential, ClientDomainStatus
-from ..clientflow_update_models import ClientFlowDeployment
+from ..clientflow_update_models import ClientFlowDeployment, ClientFlowDeploymentEvent
+from ..clientflow_rollout_scope import RolloutScope, require_organization_binding
 from ..models import Client, Organization, User
 from ..rate_limit import assert_key_not_limited, clear_key_rate_limit, record_key_attempt
 from ..realtime_wakeup import queue_release_admin_wakeup
@@ -1060,6 +1062,127 @@ class RollbackPreparationCreate(BaseModel):
     target_id: str = Field(pattern=r"^clientflow-[0-9]+\.[0-9]+\.[0-9]+-seq-[1-9][0-9]*$", max_length=160)
     password: str = Field(min_length=1, max_length=1024)
     confirmed: bool
+
+
+# Bounded synchronous preparation, not a fleet execution queue. Each client
+# independently verifies immutable package trust and installed history.
+MAX_ROLLBACK_BATCH = 4
+ROLLBACK_BATCH_RECEIPT = "managed_rollback_batch_receipt_v1"
+
+
+class RollbackBatchTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    client_id: int = Field(gt=0)
+    expected_organization_id: int | None = Field(gt=0)
+    source_id: str = Field(pattern=r"^clientflow-[0-9]+\.[0-9]+\.[0-9]+-seq-[1-9][0-9]*$", max_length=160)
+    target_id: str = Field(pattern=r"^clientflow-[0-9]+\.[0-9]+\.[0-9]+-seq-[1-9][0-9]*$", max_length=160)
+
+
+class RollbackBatchCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID
+    expected_revision: int = Field(strict=True, ge=1)
+    organization_scope: RolloutScope
+    targets: list[RollbackBatchTarget] = Field(min_length=1, max_length=MAX_ROLLBACK_BATCH)
+    password: str = Field(min_length=1, max_length=1024)
+    confirmed: bool = Field(strict=True)
+
+
+def _rollback_batch_digest(payload):
+    from ..clientflow_local_retention_review import digest
+    value = payload.model_dump(mode="json", exclude={"password", "request_id"})
+    value["targets"].sort(key=lambda target: target["client_id"])
+    if payload.confirmed is not True or len({t.client_id for t in payload.targets}) != len(payload.targets):
+        raise ValueError("Invalid rollback batch")
+    return digest(value)
+
+
+def _rollback_batch_receipt(session, request_id, actor_id, *, expected_digest=None):
+    row = session.get(ClientFlowDeploymentEvent, str(request_id))
+    if row is None:
+        return None
+    if (row.event_type != ROLLBACK_BATCH_RECEIPT or row.credential_id is not None
+            or row.payload.get("actor_user_id") != actor_id):
+        raise HTTPException(status_code=404, detail="Rollbackkvittering ikke fundet")
+    if expected_digest is not None and row.payload.get("request_sha256") != expected_digest:
+        raise HTTPException(status_code=409, detail="Rollbackbestillingsidentiteten er allerede brugt")
+    return row.payload["result"]
+
+
+@managed_router.get("/rollback/batches/{request_id}")
+def read_rollback_batch_receipt(request_id: UUID, request: Request, response: Response,
+    session: Session = Depends(get_session), user: User = Depends(get_current_superadmin_user)):
+    _require_actor(request, user)
+    _no_store(response)
+    result = _rollback_batch_receipt(session, request_id, int(user.id))
+    if result is None:
+        raise HTTPException(status_code=404, detail="Rollbackkvittering ikke fundet")
+    return result
+
+
+@managed_router.post("/rollback/batches", status_code=201)
+def create_rollback_batch(payload: RollbackBatchCreate, request: Request, response: Response,
+    session: Session = Depends(get_session), user: User = Depends(get_current_superadmin_user)):
+    from .. import clientflow_managed_rollback_preparation as prep
+    from ..clientflow_deployments import append_event
+    from ..system_control import lock_system_client
+    _no_store(response)
+    _reauth(request, session, user, payload.password)
+    try:
+        actor_id = int(user.id)
+        identity = _rollback_batch_digest(payload)
+        receipt = _rollback_batch_receipt(session, payload.request_id, actor_id, expected_digest=identity)
+        if receipt is not None:
+            return receipt
+        targets = sorted(payload.targets, key=lambda target: target.client_id)
+        # Match the existing client -> actor -> release control lock order.
+        for target in targets:
+            lock_system_client(session, target.client_id)
+        receipt = _rollback_batch_receipt(session, payload.request_id, actor_id, expected_digest=identity)
+        if receipt is not None:
+            return receipt
+        prep._actor(session, actor_id)
+        control, _ = prep._control(session)
+        prep.require(control.revision == payload.expected_revision, "Release control changed")
+        for target in targets:
+            client = session.get(Client, target.client_id)
+            session.refresh(client)
+            require_organization_binding(payload.organization_scope, target, client)
+            # Never silently adopt an independent existing rollback operation.
+            prep.require(prep.pending(session, client_id=target.client_id) is None,
+                         "Client already has a rollback reservation")
+        rows = []
+        anchor = None
+        for target in targets:
+            value = prep.create(session, client_id=target.client_id, actor_user_id=actor_id,
+                                source_id=target.source_id, target_id=target.target_id)
+            doc = value["request"]
+            prep.require(value["state"] == "requested" and value["rollback_authorized"] is False
+                         and doc["control_revision"] == payload.expected_revision
+                         and doc["organization_id"] == target.expected_organization_id,
+                         "Rollback preparation binding differs")
+            anchor = anchor or doc["deployment_id"]
+            rows.append({"client_id": target.client_id, "organization_id": doc["organization_id"],
+                         "operation_id": doc["operation_id"], "request_sha256": value["request_sha256"],
+                         "source_id": target.source_id, "target_id": target.target_id})
+            add_audit_log(session, action="clientflow_rollback_preparation_requested", request=request,
+                          actor=user, target_organization_id=doc["organization_id"],
+                          entity_type="client", entity_id=target.client_id, severity="critical",
+                          is_critical=True, details={"batch_id": str(payload.request_id),
+                          "operation_id": doc["operation_id"], "request_sha256": value["request_sha256"]})
+        result = {"request_id": str(payload.request_id), "revision": payload.expected_revision,
+                  "rollback_authorized": False, "preparations": rows}
+        append_event(session, deployment_id=anchor, event_id=str(payload.request_id),
+                     event_type=ROLLBACK_BATCH_RECEIPT,
+                     payload={"actor_user_id": actor_id, "request_sha256": identity, "result": result})
+        session.commit()
+        return result
+    except HTTPException:
+        session.rollback()
+        raise
+    except (ValueError, RuntimeError, OSError, IntegrityError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Samlet rollbackforberedelse kunne ikke oprettes") from exc
 
 
 class RollbackPreparationCancel(BaseModel):

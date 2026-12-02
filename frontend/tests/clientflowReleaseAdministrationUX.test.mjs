@@ -412,3 +412,21 @@ test("fleet rollback inventory is bounded and cannot imply execution authority",
   assert.match(ui,/ClientFlowStandardOrderPanel managed key=/);
   assert.match(ui,/pendingRows=\{status.pending_rollbacks\}/);
 });
+
+
+test("rollback batch receipt binds every client, organization and release without execution authority",async()=>{
+  const {verifyRollbackBatchReceipt,MAX_ROLLBACK_BATCH}=await import("../src/pages/adminpages/clientflowRollbackPreview.mjs");
+  const requestId="00000000-0000-4000-8000-000000000001";
+  const targets=Array.from({length:MAX_ROLLBACK_BATCH},(_,i)=>({client_id:i+1,
+    expected_organization_id:null,source_id:"clientflow-1.4.4-seq-1254",target_id:"clientflow-1.4.2-seq-1252"}));
+  const value={request_id:requestId,revision:5,rollback_authorized:false,preparations:targets.map((t,i)=>({
+    client_id:t.client_id,organization_id:null,source_id:t.source_id,target_id:t.target_id,
+    request_sha256:"a".repeat(64),operation_id:"00000000-0000-4000-8000-"+String(i+10).padStart(12,"0")}))};
+  assert.equal(verifyRollbackBatchReceipt(value,requestId,5,targets),value);
+  for(const delta of [{rollback_authorized:true},{revision:4},{request_id:"other"},
+    {preparations:value.preparations.slice(1)},
+    {preparations:[{...value.preparations[0],organization_id:1},...value.preparations.slice(1)]},
+    {preparations:[{...value.preparations[0],target_id:targets[0].source_id},...value.preparations.slice(1)]},
+    {preparations:[value.preparations[1],...value.preparations.slice(1)]}])
+    assert.throws(()=>verifyRollbackBatchReceipt({...value,...delta},requestId,5,targets));
+});
