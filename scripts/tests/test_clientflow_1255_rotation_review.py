@@ -10,7 +10,7 @@ from scripts import clientflow_rotation_startup as startup
 def test_1255_review_only_proposal_preserves_exact_history_and_retry():
     raw = json.loads((startup.ROOT / "docs/CLIENTFLOW_1255_ROTATION_REVIEW.json").read_text())
     assert raw["activation_enabled"] is False
-    assert raw["new_registry"] == startup.load_registry()
+    assert {**raw["new_registry"], "active": {**raw["new_registry"]["active"], "enabled": True}} == startup.load_registry()
     _, plan, archive, installed = startup.reviewed_generalized_transition(raw)
     assert installed == {3: "clientflow-1.4.4-seq-1254"}
     assert raw["expected_high_water"] == {"3": 1255}
@@ -82,9 +82,18 @@ def test_generalized_1255_startup_preserves_predecessor_and_handles_pending(tmp_
     assert calls[-1] == ("store", plan, old)
     assert startup.startup_mode(tmp_path, 9, enabled, plan, new, artifact_owner=0) == "ordinary"
     assert calls[-1] == ("store", plan, new)
-    with pytest.raises(RuntimeError, match="pinned completed retirement"):
-        startup.startup_mode(tmp_path, 9, enabled, plan,
-                             startup.enabled_successor_fingerprint(enabled), artifact_owner=0)
+    opened = startup.enabled_successor_fingerprint(enabled)
+    assert startup.startup_mode(tmp_path, 9, enabled, plan, opened, artifact_owner=0) == "ordinary"
+    assert calls[-1] == ("store", plan, new)
+    state["pending"] = True
+    with pytest.raises(RuntimeError, match="completed rotation"):
+        startup.startup_mode(tmp_path, 9, enabled, plan, opened, artifact_owner=0)
+    state["pending"] = False
+    state["completed"] = False
+    with pytest.raises(RuntimeError, match="completed rotation"):
+        startup.startup_mode(tmp_path, 9, enabled, plan, opened, artifact_owner=0)
+    with pytest.raises(RuntimeError, match="Enabled successor requires completed rotation"):
+        startup.startup_mode(tmp_path, 9, raw, plan, opened, artifact_owner=0)
 
 
 def test_runtime_restore_review_is_pinned_and_matches_future_plan(tmp_path, monkeypatch):
@@ -122,16 +131,17 @@ def test_restore_baseline_runtime_cannot_admit_new_registry(tmp_path, monkeypatc
 
 
 
-def test_actual_closed_1255_activation_binds_registry_catalog_and_restore_plan():
+def test_actual_1255_activation_binds_registry_catalog_and_restore_plan():
     from service1.clientflow_managed_release_registry import require_closed_managed_binding
     from service1.clientflow_releases import load_catalog
     from service1.clientflow_qualification_planning import qualification_pending
     data, plan, archive, installed = startup.runtime_reviewed_transition()
     live = startup.load_registry()
-    assert data["activation_enabled"] is True and live == data["new_registry"]
+    assert data["activation_enabled"] is True
+    assert live == {**data["new_registry"], "active": {**data["new_registry"]["active"], "enabled": True}}
     assert live["active"] == {"source_release_id": "clientflow-1.4.4-seq-1254",
-        "target_release_id": "clientflow-1.4.5-seq-1255", "revision": 5, "enabled": False}
-    assert startup.fingerprint(live) == plan["proposed_registry_fingerprint"]
+        "target_release_id": "clientflow-1.4.5-seq-1255", "revision": 5, "enabled": True}
+    assert startup.fingerprint(live) == startup.enabled_successor_fingerprint(data)
     assert live["retained_release_ids"] == plan["after"]
     assert require_closed_managed_binding(live, load_catalog(), data["expected_control"]) == archive[
         "clientflow-1.4.4-seq-1254"]

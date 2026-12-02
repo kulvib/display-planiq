@@ -144,7 +144,7 @@ def test_actual_1254_successor_review_uses_all_five_verified_snapshots(monkeypat
     assert result["proposal"]["archived_qualification_ids"] == [audit.QUALIFICATION]
     assert result["proposal"]["registry"]["active"]["enabled"] is False
     actual = audit.load_registry()
-    assert actual["active"]["enabled"] is False
+    assert actual["active"]["enabled"] is True
     from scripts.tests.qualification_registry_fixture import pre_1255_registration_registry
     assert pre_1255_registration_registry() == result["proposal"]["registry"]
     assert actual["releases"][:-1] == result["proposal"]["registry"]["releases"]
@@ -168,7 +168,7 @@ def test_successor_record_is_pinned_and_matches_closed_active_registry(tmp_path)
     row = audit.pinned_json(tmp_path, audit.SUCCESSOR_FILE, audit.SUCCESSOR_SHA256)
     assert row["snapshot"]["target_release_id"] == audit.INCOMING
     assert audit.release_record(audit.load_registry(), audit.INCOMING) == row
-    assert audit.load_registry()["active"]["enabled"] is False
+    assert audit.load_registry()["active"]["enabled"] is True
     target.write_bytes(target.read_bytes() + b"\n")
     with pytest.raises(audit.ArchiveDenied):
         audit.pinned_json(tmp_path, audit.SUCCESSOR_FILE, audit.SUCCESSOR_SHA256)

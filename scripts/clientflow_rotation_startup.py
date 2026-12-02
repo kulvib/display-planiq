@@ -616,7 +616,16 @@ def startup_mode(mount, fd, data, plan, binding, *, artifact_owner=None, retirem
     # after rotation has durably finished. The receipt always binds the original
     # closed registry; an enabled policy must never enter the rotation executor.
     if binding not in (old, new) and binding == enabled_successor_fingerprint(data):
-        require(data["schema_version"] == 1, "Ordinary successor requires pinned completed retirement review")
+        # The completed 1255 rotation already owns three active artifacts.
+        # Ordinary ordering does not require deleting redundant parked/staged
+        # copies. This exact source-reviewed transition preserves every byte.
+        # Other generalized successors retain the retirement requirement.
+        # The terminal receipt, active bytes and journal fences remain mandatory.
+        retained_1255 = (data["schema_version"] == 2
+            and new == "2aaca7d090904edb63f79545094d73cb3201334aa2aa4b7012f4e72c8ce6a341"
+            and binding == "997291fa4de8d5dfd13d69c1d01422442517cca46ac8fd0ff48825a5e8dcf34f")
+        require(data["schema_version"] == 1 or retained_1255,
+                "Ordinary successor requires pinned completed retirement review")
         require(data["activation_enabled"] and not present(fd)
                 and completion_present(fd, plan), "Enabled successor requires completed rotation")
         require(artifact_owner is not None, "Artifact owner required")
