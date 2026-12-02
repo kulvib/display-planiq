@@ -83,3 +83,18 @@ def test_read_only_command_purpose_never_widens_rotation_authority():
     row.idempotency_key = survey.ROLLBACK_PREFIX+"other"
     assert not survey._survey_scope_allowed(row, registry)
     assert not survey._survey_scope_allowed(row, closed)
+
+
+def test_inventory_order_availability_is_advisory_and_default_closed(monkeypatch):
+    from service1 import clientflow_selected_rollback as selected
+    registry = load_registry()
+    source = release_record(registry, registry["active"]["target_release_id"])["snapshot"]
+    target = release_record(registry, registry["active"]["source_release_id"])["snapshot"]
+    monkeypatch.setattr(inventory, "_server_status", lambda row: "verified")
+    rows = inventory.project_versions(registry, source=source,
+        records=[{**target, "manifest_sha256": approved_manifest(registry, target)}], ubuntu_version="26.04")
+    assert rows and all(not row["order_available"] and not row["rollback_authorized"] for row in rows)
+    monkeypatch.setattr(selected, "source_enabled", lambda kind: kind == "server")
+    monkeypatch.setattr(selected, "select_pair", lambda *a, **kw: None)
+    rows = inventory.project_versions(registry, source=source, records=[], ubuntu_version="26.04")
+    assert rows and all(row["order_available"] and not row["rollback_authorized"] for row in rows)

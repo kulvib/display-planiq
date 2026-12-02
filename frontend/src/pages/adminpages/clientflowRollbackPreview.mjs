@@ -74,6 +74,7 @@ function validExecution(execution,state) {
 export function canApproveRollback(status) {
   const operation=status?.operation;
   return status?.execution_enabled===true && status?.recovery?.requires_recovery!==true && operation?.state==="prepared" &&
+    operation.request.schema_version!==2 &&
     operation.execution===undefined && SHA.test(operation.proof_sha256||"");
 }
 export function canCancelRollback(status) {

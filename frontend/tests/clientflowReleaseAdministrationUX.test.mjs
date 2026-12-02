@@ -547,3 +547,39 @@ test("compact release view keeps actionable warnings outside collapsed secondary
   assert.match(rollback,/review.checks.filter\(check=>!check.verified\)/);
   assert.match(rollback,/preparation\?\.recovery\?\.requires_recovery&&<Alert/);
 });
+
+
+import {validateSelectedInventory,sourceLabel,saveSelectedLocator,readSelectedLocator,verifySelectedReceipt} from "../src/pages/adminpages/clientflowSelectedRollback.mjs";
+test("selected rollback inventory preserves mandatory Server preference and refuses unverified availability",()=>{
+  const survey="00000000-0000-4000-8000-000000000001";
+  const source={target_release_id:"clientflow-1.4.5-seq-1255",target_version:"1.4.5",target_release_sequence:1255,bundle_sha256:"a".repeat(64)};
+  const row={release_id:"clientflow-1.4.4-seq-1254",version:"1.4.4",release_sequence:1254,server_status:"verified",local_reported:true,
+    preferred_source:"server",local_payload_verified:false,rollback_authorized:false,order_available:false};
+  const value={client_id:3,survey_id:survey,state:"succeeded",source,highest_release_sequence:1255,
+    observed_at:"2026-12-02T12:00:00Z",inventory_sha256:"b".repeat(64),rollback_authorized:false,versions:[row]};
+  assert.equal(validateSelectedInventory(value,3,survey,"1.4.5"),value);
+  assert.equal(sourceLabel(row),"Server + Lokal");
+  assert.throws(()=>validateSelectedInventory({...value,versions:[{...row,preferred_source:"local"}]},3,survey,"1.4.5"));
+  assert.throws(()=>validateSelectedInventory({...value,versions:[{...row,server_status:"unverified",preferred_source:null,order_available:true}]},3,survey,"1.4.5"));
+  assert.throws(()=>validateSelectedInventory(value,3,survey,"1.4.4"));
+  assert.equal(sourceLabel({...row,server_status:"not_retained"}),"Lokal");
+  assert.equal(sourceLabel({...row,local_reported:false}),"Server");
+});
+test("selected rollback order locator is actor scoped, secret free and rejects duplicate submissions",()=>{
+  const map=new Map(),storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)};
+  const locator={request_id:"00000000-0000-4000-8000-000000000001",survey_id:"00000000-0000-4000-8000-000000000002",
+    client_id:3,expected_revision:5,expected_organization_id:null,source_id:"clientflow-1.4.5-seq-1255",
+    target_id:"clientflow-1.4.4-seq-1254",installation_source:"server"};
+  assert.deepEqual(saveSelectedLocator(storage,1,{...locator,password:"secret",reason:"not stored"}),locator);
+  assert.deepEqual(readSelectedLocator(storage,1),locator);
+  assert.equal(readSelectedLocator(storage,2),null);
+  assert.throws(()=>saveSelectedLocator(storage,1,locator));
+  assert.doesNotMatch([...map.values()][0],/secret|password|reason/);
+  const snap=id=>({target_release_id:id,target_version:id.split("-")[1],target_release_sequence:Number(id.split("-")[3]),bundle_sha256:"a".repeat(64)});
+  const status={request:{schema_version:2,actor_user_id:1,operation_id:locator.request_id,survey_id:locator.survey_id,client_id:3,
+    control_revision:5,organization_id:null,source:snap(locator.source_id),target:snap(locator.target_id),installation_source:"server",rollback_authorized:false},
+    state:"requested",cancellation:null,request_sha256:"c".repeat(64),rollback_authorized:false};
+  assert.equal(verifySelectedReceipt(status,locator,1),status);
+  assert.throws(()=>verifySelectedReceipt(status,locator,2));
+  assert.throws(()=>verifySelectedReceipt(status,{...locator,installation_source:"local"},1));
+});
