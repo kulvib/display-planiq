@@ -26,6 +26,8 @@ ACTION = "rotation_inventory"
 NAMESPACE = uuid.UUID("c8de9804-9ac7-448b-ac46-ef685c410f93")
 MAX_CLIENTS = 1000
 TTL_SECONDS = 300
+ROTATION_PREFIX = "rotation-inventory:"
+ROLLBACK_PREFIX = "rollback-inventory:"
 PAYLOAD_FIELDS = {"survey_id", "registry_fingerprint", "credential_id",
                   "credential_token_version", "organization_id", "boot_id"}
 
@@ -100,10 +102,22 @@ def _binding(client, credential, status, *, survey_id, registry_fingerprint, now
             "organization_id": client.organization_id, "boot_id": _uuid(status.boot_id)}
 
 
+def _survey_scope_allowed(row, registry):
+    # The existing root helper is a read-only observation. Its server-owned
+    # command purpose is deliberately not part of the v1 client payload.
+    # A rollback observation may run while ordinary ordering is open; it
+    # must never be accepted as evidence for a storage rotation.
+    if row.idempotency_key == ROLLBACK_PREFIX + row.id:
+        return True
+    return (row.idempotency_key == ROTATION_PREFIX + row.id
+            and registry["active"]["enabled"] is False)
+
+
 def _rows(session, survey_id):
     _uuid(survey_id)
     rows = session.exec(select(ClientCommand).where(ClientCommand.domain == "system",
-        ClientCommand.command_type == ACTION, ClientCommand.payload["survey_id"].as_string() == survey_id)
+        ClientCommand.command_type == ACTION, ClientCommand.idempotency_key.like(ROTATION_PREFIX + "%"),
+        ClientCommand.payload["survey_id"].as_string() == survey_id)
         .order_by(ClientCommand.client_id).limit(MAX_CLIENTS + 1)).all()
     require(len(rows) <= MAX_CLIENTS and len({row.client_id for row in rows}) == len(rows),
             "Ambiguous rotation survey batch")
@@ -161,7 +175,7 @@ def queue_surveys(session, *, survey_id, expected_registry_fingerprint, actor_us
     for cid, payload in payloads.items():
         identifier = command_id(survey_id, cid)
         row = ClientCommand(id=identifier, client_id=cid, domain="system", command_type=ACTION,
-            schema_version=1, payload=payload, idempotency_key="rotation-inventory:" + identifier,
+            schema_version=1, payload=payload, idempotency_key=ROTATION_PREFIX + identifier,
             requested_by_user_id=actor_user_id, requested_at=now, available_at=now,
             expires_at=now + timedelta(seconds=TTL_SECONDS), status="queued", max_attempts=3)
         session.add(row)
@@ -198,7 +212,7 @@ def claim_allowed(session, row, credential):
     try:
         client = session.get(Client, credential.client_id)
         registry = load_registry()
-        if client is None or registry["active"]["enabled"] or not _request_matches(
+        if client is None or not _survey_scope_allowed(row, registry) or not _request_matches(
                 row, credential, client, registry_fingerprint=fingerprint(registry)):
             return False
         status = _statuses(session, [client.id]).get(client.id)
@@ -305,7 +319,7 @@ def _validated_report(registry, row, result, *, now):
 def authenticated_completion(session, row, credential, result):
     registry = load_registry()
     client = session.get(Client, row.client_id)
-    require(client is not None and not registry["active"]["enabled"] and
+    require(client is not None and _survey_scope_allowed(row, registry) and
             _request_matches(row, credential, client, registry_fingerprint=fingerprint(registry)),
             "Rotation survey completion scope changed")
     report = _validated_report(registry, row, result, now=utcnow())
@@ -328,7 +342,7 @@ def latest_batch_status(session, *, source_registry_fingerprint):
 def latest_survey_id(session, *, source_registry_fingerprint):
     """Never select an older convenient success behind a newer failed batch."""
     row = session.exec(select(ClientCommand).where(ClientCommand.domain == "system",
-        ClientCommand.command_type == ACTION,
+        ClientCommand.command_type == ACTION, ClientCommand.idempotency_key.like(ROTATION_PREFIX + "%"),
         ClientCommand.payload["registry_fingerprint"].as_string() == _hash(source_registry_fingerprint))
         .order_by(ClientCommand.requested_at.desc(), ClientCommand.id.desc()).limit(1)).first()
     require(row is not None and isinstance(row.payload, dict), "Fresh authenticated rotation survey missing")
@@ -349,7 +363,8 @@ def collect_authenticated_surveys(session, registry, database, *, survey_id,
     for cid, row in rows.items():
         credential = credentials[cid]
         result = row.result
-        require(row.status == "succeeded" and row.completed_at is not None
+        require(row.idempotency_key == ROTATION_PREFIX + row.id
+                and row.status == "succeeded" and row.completed_at is not None
                 and _aware(now) - timedelta(minutes=10) <= _aware(row.completed_at) <= _aware(now) + timedelta(seconds=30)
                 and row.requested_at <= row.completed_at <= row.expires_at
                 and _request_matches(row, credential, clients[cid],

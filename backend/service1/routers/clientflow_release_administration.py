@@ -1077,6 +1077,45 @@ def preview_managed_rollback(client_id: int, request: Request, response: Respons
 
 
 
+class RollbackInventoryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    survey_id: str = Field(pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
+
+
+@managed_router.post("/rollback/clients/{client_id}/inventory")
+def request_rollback_inventory(client_id: int, payload: RollbackInventoryRequest,
+                               request: Request, response: Response,
+                               session: Session = Depends(get_session),
+                               user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_rollback_inventory import queue_inventory
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        result = queue_inventory(session, client_id=client_id, survey_id=payload.survey_id,
+                                 actor_user_id=int(user.id))
+        session.commit()
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Klientens releaseinventar kunne ikke bestilles") from exc
+
+
+@managed_router.get("/rollback/clients/{client_id}/inventory/{survey_id}")
+def read_rollback_inventory(client_id: int, survey_id: str, request: Request,
+                            response: Response, session: Session = Depends(get_session),
+                            user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_rollback_inventory import read_inventory
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        return read_inventory(session, client_id=client_id, survey_id=survey_id,
+                              actor_user_id=int(user.id))
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=409, detail="Klientens releaseinventar kunne ikke verificeres") from exc
+    finally:
+        session.rollback()
+
+
 class RollbackPreparationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     source_id: str = Field(pattern=r"^clientflow-[0-9]+\.[0-9]+\.[0-9]+-seq-[1-9][0-9]*$", max_length=160)
