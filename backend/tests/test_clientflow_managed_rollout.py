@@ -520,6 +520,7 @@ def test_rollback_batch_route_atomic_commit_and_retry(creation_session, monkeypa
             state="succeeded", requested_at=now, state_updated_at=now, completed_at=now))
     session.commit()
     monkeypatch.setattr(api, "_reauth", lambda *args: None)
+    monkeypatch.setattr(api, "_require_locked_reauth", lambda *args: None)
     monkeypatch.setattr(api, "add_audit_log", lambda *args, **kwargs: None)
     monkeypatch.setattr(prep, "_actor", lambda *args: None)
     monkeypatch.setattr(prep, "_control", lambda session: (SimpleNamespace(revision=policy.revision), policy.target))
@@ -670,6 +671,7 @@ def test_batch_approval_is_gated_atomic_and_receipted(creation_session, monkeypa
             "operation_id": op, "request_sha256": sha, "proof_sha256": "a"*64})
     session.commit()
     monkeypatch.setattr(api, "_reauth", lambda *args: None)
+    monkeypatch.setattr(api, "_require_locked_reauth", lambda *args: None)
     monkeypatch.setattr(api, "add_audit_log", lambda *args, **kwargs: None)
     monkeypatch.setattr(prep, "_actor", lambda *args: None)
     monkeypatch.setattr(prep, "_control", lambda session: (SimpleNamespace(revision=policy.revision), policy.target))
@@ -796,3 +798,27 @@ def test_rollback_control_refreshes_cached_identity_when_locking(creation_sessio
     monkeypatch.setattr(managed, "require_managed_binding", lambda catalog, row: {"revision":row.revision})
     locked, stable = prep._control(session)
     assert locked is cached and locked.revision == 6 and stable == {"revision":6}
+
+
+@pytest.mark.parametrize("change", ["none", "password", "session", "inactive", "demoted"])
+def test_locked_reauthentication_rejects_changed_actor(creation_session, change):
+    from sqlalchemy import text
+    from fastapi import HTTPException
+    from service1.clientflow_managed_rollback_preparation import PreparationDenied
+    from service1.routers.clientflow_release_administration import _require_locked_reauth
+    session = creation_session
+    session.add(User(id=51, username="batch-admin", email="batch@example.invalid",
+        hashed_password="synthetic-hash", role="superadmin", token_version=3, is_active=True))
+    session.commit()
+    cached = session.get(User, 51)
+    authenticated = (cached.id, cached.hashed_password, cached.token_version)
+    updates = {"password":"hashed_password='other-hash'", "session":"token_version=4",
+               "inactive":"is_active=false", "demoted":"role='admin'"}
+    if change != "none":
+        session.execute(text("UPDATE user SET "+updates[change]+" WHERE id=51"))
+        assert cached.is_superadmin is True and cached.is_active is True
+        assert cached.hashed_password == "synthetic-hash" and cached.token_version == 3
+        with pytest.raises((PreparationDenied, HTTPException)):
+            _require_locked_reauth(session, 51, authenticated)
+    else:
+        assert _require_locked_reauth(session, 51, authenticated) is cached

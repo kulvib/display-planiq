@@ -192,3 +192,12 @@ test("browser recovery locator is actor scoped, restart readable and contains no
   assert.throws(()=>readPendingOrder(storage,1));
   assert.throws(()=>rememberPendingOrder({getItem:()=>null,setItem:()=>{}},1,locator));
 });
+
+
+test("receipt rejects malformed deployment identity even with matching request",()=>{
+  const requestId="c8fbb93e-d387-4f90-b2d7-36cb668d961e";
+  const targets=prepareOrderTargets(base,[3]);
+  const result={request_id:requestId,target_release_id:BASELINE_ID,
+    deployments:[{client_id:3,deployment_id:"-".repeat(36),state:"authorized"}]};
+  assert.throws(()=>verifyOrderResult(result,targets,BASELINE_ID,requestId));
+});

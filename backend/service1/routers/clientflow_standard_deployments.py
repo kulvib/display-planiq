@@ -46,7 +46,7 @@ from ..db import get_session
 from ..models import Client
 from ..system_control import lock_system_client
 from .clientflow_deployments import _canonical_runtime_version, _require_deployable_client
-from .clientflow_release_administration import _reauth, _require_actor, _no_store, _bound_control
+from .clientflow_release_administration import _reauth, _require_actor, _no_store, _bound_control, _require_locked_reauth
 
 router = APIRouter(prefix="/clientflow/standard-deployments", tags=["clientflow-standard-deployments"])
 
@@ -636,8 +636,9 @@ def authorize_managed_deployments(
         # A supplied identity is bound to the exact reviewed order, excluding
         # its password. A repeat can only return the already committed receipt.
         request_digest = _managed_order_digest(body) if body.request_id is not None else None
+        authenticated = None
         if body.request_id is not None:
-            _reauth(request, session, user, body.password)
+            authenticated = _reauth(request, session, user, body.password)
             receipt = _managed_order_receipt(session, body.request_id, int(user.id),
                                              expected_digest=request_digest)
             if receipt is not None:
@@ -649,7 +650,7 @@ def authorize_managed_deployments(
         selected = managed.select_targets(policy, body.targets)
         managed.require_control(session, policy)
         if body.request_id is None:
-            _reauth(request, session, user, body.password)
+            authenticated = _reauth(request, session, user, body.password)
         artifact = managed.require_store(policy)
         for target in selected:
             lock_system_client(session, target.client_id)
@@ -661,6 +662,12 @@ def authorize_managed_deployments(
             if receipt is not None:
                 return receipt
         control = managed.require_control(session, policy, lock=True)
+        _require_locked_reauth(session, int(user.id), authenticated)
+        if body.request_id is not None:
+            receipt = _managed_order_receipt(session, body.request_id, int(user.id),
+                                             expected_digest=request_digest)
+            if receipt is not None:
+                return receipt
         verified = []
         for target in selected:
             client_policy = managed.policy_for_source(target.expected_source_version, policy)

@@ -193,7 +193,7 @@ export function verifyOrderResult(result, targets, releaseId = BASELINE_ID, requ
   const deployments = new Set();
   for (const row of result.deployments) {
     if (!row || row.state !== "authorized" || !expected.delete(row.client_id) ||
-        !/^[0-9a-f-]{36}$/i.test(row.deployment_id || "") || deployments.has(row.deployment_id)) {
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(row.deployment_id || "") || deployments.has(row.deployment_id)) {
       throw new Error("Bestillingens resultat er ukendt – hent status før nyt forsøg");
     }
     deployments.add(row.deployment_id);

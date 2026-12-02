@@ -39,7 +39,10 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
   const mounted = React.useRef(false);
   React.useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; request.current?.abort(); };
+    const auth = getAuthSessionSignal();
+    const stop = () => { request.current?.abort(); setPassword(""); setIntent(null); };
+    auth?.addEventListener("abort", stop, {once:true});
+    return () => { mounted.current = false; auth?.removeEventListener("abort",stop); request.current?.abort(); };
   }, []);
   React.useEffect(() => {
     if (!managed) return undefined;
@@ -107,7 +110,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
     previous.length < max && ids.has(id) ? [...previous,id] : previous);
   const close = () => { if (!busy) {setIntent(null);setPassword("");} };
   const review = async () => {
-    if (busy || request.current || !allowed) return;
+    if (busy || request.current || !allowed || getAuthSessionSignal()?.aborted) return;
     let targets;
     try { targets = bindOrganizationTargets(prepareOrderTargets(status, visible, managed), filtered, organization); }
     catch (err) {setError(err.message);return;}
@@ -133,7 +136,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
   };
   const confirm = async (event) => {
     event.preventDefault();
-    if (busy || request.current || !intent || !password || !allowed) return;
+    if (busy || request.current || !intent || !password || !allowed || getAuthSessionSignal()?.aborted) return;
     let targets;
     try {
       targets = bindOrganizationTargets(prepareOrderTargets(status, intent.targets.map(row=>row.client_id), managed), filtered, organization);

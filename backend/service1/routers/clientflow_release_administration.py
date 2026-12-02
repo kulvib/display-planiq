@@ -146,7 +146,7 @@ def _require_actor(request: Request, user: User) -> None:
         raise HTTPException(status_code=403, detail="Kun superadministrator")
 
 
-def _reauth(request: Request, session: Session, user: User, password: str) -> None:
+def _reauth(request: Request, session: Session, user: User, password: str) -> tuple[int, str, int]:
     _require_actor(request, user)
     key = f"user:{int(user.id)}"
     assert_key_not_limited(
@@ -154,7 +154,10 @@ def _reauth(request: Request, session: Session, user: User, password: str) -> No
         max_attempts=5, window_seconds=300,
         detail="For mange mislykkede godkendelser; prøv senere",
     )
-    if not verify_password(password, user.hashed_password):
+    # Snapshot only in memory. Never persist password/hash/session version
+    # in an order receipt, journal or audit row.
+    authenticated = (int(user.id), user.hashed_password, user.token_version)
+    if not verify_password(password, authenticated[1]):
         record_key_attempt(bucket="clientflow-release-admin-password", key=key, window_seconds=300)
         commit_audit_log(
             session, action="clientflow_release_admin_reauthentication_failed",
@@ -164,6 +167,21 @@ def _reauth(request: Request, session: Session, user: User, password: str) -> No
         )
         raise HTTPException(status_code=403, detail="Adgangskoden er forkert")
     clear_key_rate_limit(bucket="clientflow-release-admin-password", key=key)
+    return authenticated
+
+
+def _require_locked_reauth(session: Session, actor_id: int, authenticated) -> User:
+    """Revalidate the actor after client and release-control locks.
+
+    No second password hash computation or rate-limit reset. A password
+    change, session-version change or disabled/demoted actor denies new
+    work; a previously committed receipt is still historical evidence.
+    """
+    from ..clientflow_managed_rollback_preparation import _actor
+    actor = _actor(session, actor_id)
+    if authenticated != (int(actor.id), actor.hashed_password, actor.token_version):
+        raise HTTPException(status_code=409, detail="Administratorens sikkerhedstilstand er ændret; log ind igen")
+    return actor
 
 
 class RolloutDraftCreate(BaseModel):
@@ -1131,7 +1149,7 @@ def create_rollback_batch(payload: RollbackBatchCreate, request: Request, respon
     from ..clientflow_deployments import append_event
     from ..system_control import lock_system_client
     _no_store(response)
-    _reauth(request, session, user, payload.password)
+    authenticated = _reauth(request, session, user, payload.password)
     try:
         actor_id = int(user.id)
         identity = _rollback_batch_digest(payload)
@@ -1146,7 +1164,10 @@ def create_rollback_batch(payload: RollbackBatchCreate, request: Request, respon
         if receipt is not None:
             return receipt
         control, _ = prep._control(session)
-        prep._actor(session, actor_id)
+        _require_locked_reauth(session, actor_id, authenticated)
+        receipt = _rollback_batch_receipt(session, payload.request_id, actor_id, expected_digest=identity)
+        if receipt is not None:
+            return receipt
         prep.require(control.revision == payload.expected_revision, "Release control changed")
         for target in targets:
             client = session.get(Client, target.client_id)
@@ -1388,7 +1409,7 @@ def approve_rollback_batch(payload: RollbackBatchApproval, request: Request, res
     from ..clientflow_deployments import append_event
     from ..system_control import lock_system_client
     _no_store(response)
-    _reauth(request, session, user, payload.password)
+    authenticated = _reauth(request, session, user, payload.password)
     try:
         actor_id = int(user.id)
         identity = _rollback_batch_digest(payload)
@@ -1407,7 +1428,11 @@ def approve_rollback_batch(payload: RollbackBatchApproval, request: Request, res
         if receipt is not None:
             return receipt
         control, _ = prep._control(session)
-        prep._actor(session, actor_id)
+        _require_locked_reauth(session, actor_id, authenticated)
+        receipt = _rollback_batch_receipt(session, payload.request_id, actor_id, expected_digest=identity,
+                                        event_type=ROLLBACK_BATCH_APPROVAL_RECEIPT)
+        if receipt is not None:
+            return receipt
         prep.require(control.revision == payload.expected_revision, "Release control changed")
         approved = []
         anchor = None
