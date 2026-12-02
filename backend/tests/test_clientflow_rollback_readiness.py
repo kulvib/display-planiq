@@ -143,11 +143,17 @@ def test_source_trust_checks_reported_manifest_on_same_verified_handle(monkeypat
     registry = load_registry()
     record = release_record(registry, registry["active"]["target_release_id"])
     snap = record["snapshot"]
+    # The real path guard runs before our synthetic archive verifier.
+    # Supply a regular, nonempty, non-writable-to-group/others fixture.
+    artifact_path = tmp_path / (snap["target_release_id"] + ".tar")
+    artifact_path.write_bytes(b"fixture")
+    artifact_path.chmod(0o600)
     manifest = {"payload": {"root": "payload"}}
     payload = object()
     handle = io.BytesIO(b"fixture")
     calls = []
-    def open_once(*args, **kwargs):
+    def open_once(path, **kwargs):
+        assert path == artifact_path and path.read_bytes() == b"fixture"
         calls.append("open")
         return manifest, payload, snap["bundle_size"], snap["bundle_sha256"], handle
     monkeypatch.setattr(readiness, "open_verified_bundle_structure", open_once)
