@@ -9,7 +9,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from .clientflow_release_security_policy import (
-    ClientFlowReleaseSecurityDenied,
     require_centrally_eligible_release,
 )
 from .realtime_wakeup import queue_release_admin_wakeup
@@ -296,9 +295,10 @@ def authorize_activation(
 ) -> ClientFlowDeployment:
     """Atomic STAGED -> ACTIVATING gate used immediately before local mutation.
 
-    This function intentionally performs no network or filesystem work.  The
-    updater must receive a successful transaction result before it mutates the
-    active runtime.  Once ACTIVATING is committed, cancellation is forbidden.
+    No network work or local client mutation is performed here. Exact forward
+    reinstallation additionally verifies the server's approved signer artifact.
+    The updater must receive a successful transaction result before it mutates
+    the active runtime. Once ACTIVATING is committed, cancellation is forbidden.
     """
     from .clientflow_managed_rollout import require_access, require_credential, is_managed
     from .system_control import lock_system_client
