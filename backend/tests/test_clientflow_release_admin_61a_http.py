@@ -2568,7 +2568,7 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
 
 
 
-def test_authenticated_rotation_inventory_full_fleet_and_revocation(environment):
+def test_authenticated_rotation_inventory_full_fleet_and_revocation(environment, monkeypatch):
     from datetime import timezone
     from uuid import uuid4
     from service1 import clientflow_rotation_inventory as survey
@@ -2591,6 +2591,16 @@ def test_authenticated_rotation_inventory_full_fleet_and_revocation(environment)
     registry=survey.load_registry()
     pin=survey.fingerprint(registry)
     # Use the actual durable queue and claims, not a mock of the collector.
+    body=dict(survey_id=batch,expected_registry_fingerprint=pin,actor_user_id=1)
+    # Live ordinary ordering must deny a rotation survey. Exercise the
+    # durable queue under the exact frozen closed review instead.
+    assert registry["active"]["enabled"] is True
+    with pytest.raises(ValueError, match="Closed reviewed registry required"):
+        survey.queue_surveys(session,**body)
+    from scripts.tests.qualification_registry_fixture import reviewed_1255_transition
+    _, registry = reviewed_1255_transition()
+    monkeypatch.setattr(survey, "load_registry", lambda: registry)
+    pin=survey.fingerprint(registry)
     body=dict(survey_id=batch,expected_registry_fingerprint=pin,actor_user_id=1)
     queued=survey.queue_surveys(session,**body)
     session.commit()

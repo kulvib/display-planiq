@@ -223,7 +223,9 @@ def reviewed_1254_archive_registry(root=ROOT):
     closed["retained_release_ids"] = expected["retained_release_ids"][1:] + [ORDINARY_CANDIDATE_ID]
     from service1.clientflow_managed_release_registry import validate_successor_registry
     validate_successor_registry(expected, closed)
-    require(load_registry() in (expected, closed), "Ordinary registration changed historical successor")
+    opened = {**closed, "active": {**closed["active"], "enabled": True}}
+    require(load_registry() in (expected, closed, opened),
+            "Ordinary registration changed historical successor")
     return historical
 
 

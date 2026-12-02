@@ -54,9 +54,10 @@ def main():
     assert sha(general_raw) == "b55a3529a9397f79c7250780983a1e76f24eb4f8967c8fc52c9ada0801d095f5"
     general_data = json.loads(general_raw)
     assert general_data["old_registry"] == expected
-    assert general_data["new_registry"] == deployed
+    closed = general_data["new_registry"]
+    assert deployed == {**closed, "active": {**closed["active"], "enabled": True}}
     assert general_data["activation_enabled"] is True
-    assert deployed["active"]["enabled"] is False
+    assert deployed["active"]["enabled"] is True
     def replace_once(raw, before, after):
         assert raw.count(before) == 1
         return raw.replace(before, after)

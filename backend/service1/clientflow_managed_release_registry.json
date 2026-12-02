@@ -3,7 +3,7 @@
     "source_release_id": "clientflow-1.4.4-seq-1254",
     "target_release_id": "clientflow-1.4.5-seq-1255",
     "revision": 5,
-    "enabled": false
+    "enabled": true
   },
   "archived_qualification_ids": [
     "clientflow-1.4.3-seq-1253"
