@@ -147,6 +147,13 @@ export function validateRollbackOperatorStatus(value, clientId, organizationId) 
   const operation=value.operation===null ? null : validateRollbackPreparation(value.operation,clientId);
   if(operation && operation.request.organization_id!==organizationId)
     throw new Error("Rollbackorganisation er ændret.");
+  if (value.approval_expired!==undefined || value.observed_at!==undefined) {
+    const execution=operation?.execution;
+    if (!Number.isSafeInteger(value.observed_at) || value.observed_at<=0 ||
+        typeof value.approval_expired!=="boolean" ||
+        value.approval_expired !== (execution?.state==="approved" && execution.expires_at<=value.observed_at))
+      throw new Error("Rollbackgodkendelsens udløbsstatus kunne ikke verificeres.");
+  }
   const recovery=validateRollbackRecovery(value.recovery,operation);
   if(operation && !recovery) throw new Error("Rollbackidentitet mangler.");
   return {...value,operation,recovery,

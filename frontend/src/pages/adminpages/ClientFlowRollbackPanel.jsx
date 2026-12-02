@@ -261,7 +261,9 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
             operation.execution.state==="cleanup_granted"?"Afventer klientens holdbare afslutning.":
             operation.execution.state==="expired_unstarted_review"?"Tilladelse udløbet. Afventer klientens bevis for ikke påbegyndt rollback.":
             operation.execution.state==="result_recorded"?"Resultat registreret. Installation og releasehistorik er fortsat under afstemning.":
-            operation.execution.state==="fenced"?"Tilladelse journalført. Afventer verificeret resultat.":"Udførelse godkendt. Afventer klientens sikkerhedskontrol."}
+            operation.execution.state==="fenced"?"Tilladelse journalført. Afventer verificeret resultat.":
+            preparation?.approval_expired===true?"Godkendelse udløbet uden udstedt tilladelse. Annullér klargøringen; ny rollback kræver ny kontrol og godkendelse.":
+            "Udførelse godkendt. Afventer klientens sikkerhedskontrol og ledig kapacitet."}
         </Alert>}
         {(canPrepare||canCancel||canApprove)&&<Stack component="form" spacing={1.5}
           onSubmit={event=>action(event,canApprove?"approve":canCancel?"cancel":"prepare")}>

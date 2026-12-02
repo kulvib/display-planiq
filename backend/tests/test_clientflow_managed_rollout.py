@@ -633,3 +633,90 @@ def test_rollback_execution_capacity_100_reservations_survives_expiry_and_closur
     assert prep.rollback_execution_capacity(session)["occupied"] == 3
     assert prep.rollback_execution_has_capacity(session)
     assert len(prep.pending_rollback_inventory(session)["pending_rollbacks"]) == 98
+
+
+@pytest.mark.parametrize("outcome", ["closed", "success", "second_failure", "expired"])
+def test_batch_approval_is_gated_atomic_and_receipted(creation_session, monkeypatch, outcome):
+    from uuid import uuid4
+    from fastapi import HTTPException, Response
+    from service1.clientflow_deployments import append_event, utcnow
+    from service1 import clientflow_managed_rollback_preparation as prep
+    from service1 import clientflow_managed_rollback_authority as authority
+    from service1 import clientflow_managed_rollback_delivery as delivery
+    from service1.clientflow_local_retention_review import digest
+    from service1.routers import clientflow_release_administration as api
+    session = creation_session
+    policy = managed.current_policy()
+    session.add(Client(id=8, name="second-approval", status="approved", ubuntu_version="26.04"))
+    now = utcnow()
+    targets = []
+    for cid in (7, 8):
+        did, op = str(uuid4()), str(uuid4())
+        session.add(ClientFlowDeployment(id=did, client_id=cid, **policy.target,
+            state="succeeded", requested_at=now, state_updated_at=now, completed_at=now))
+        doc = {"operation_id": op, "client_id": cid, "organization_id": None,
+               "deployment_id": did, "credential_id": None,
+               "source": policy.target, "target": policy.source, "rollback_authorized": False,
+               "control_revision": policy.revision, "coordination_id": prep.coordination_id(op),
+               "preparation_event_id": prep.event_id(prep.PREPARED, op),
+               "cancellation_event_id": prep.event_id(prep.CANCELLED, op),
+               "cancellation_ack_event_id": prep.event_id(prep.CANCEL_ACK, op),
+               "closure_event_id": prep.event_id(prep.CLOSED, op)}
+        sha = digest(doc)
+        append_event(session, deployment_id=did, event_type=prep.REQUESTED, event_id=op,
+                     payload={"request": doc, "request_sha256": sha})
+        targets.append({"client_id": cid, "expected_organization_id": None,
+            "source_id": policy.target["target_release_id"], "target_id": policy.source["target_release_id"],
+            "operation_id": op, "request_sha256": sha, "proof_sha256": "a"*64})
+    session.commit()
+    monkeypatch.setattr(api, "_reauth", lambda *args: None)
+    monkeypatch.setattr(api, "add_audit_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr(prep, "_actor", lambda *args: None)
+    monkeypatch.setattr(prep, "_control", lambda session: (SimpleNamespace(revision=policy.revision), policy.target))
+    monkeypatch.setattr(delivery, "delivery_enabled", lambda: outcome != "closed")
+    monkeypatch.setattr(authority, "_now", lambda: 1000)
+    calls = []
+    # Exercise actual approve/marker and durable writes, substitute expensive
+    # artifact, credential and physical evidence verification only.
+    def context(session, *, client_id, operation_id, request_sha256, proof_sha256, **kwargs):
+        calls.append(client_id)
+        if outcome == "second_failure" and client_id == 8:
+            raise prep.PreparationDenied("synthetic proof failure")
+        row, body = prep._get(session, client_id, operation_id)
+        assert request_sha256 == body["request_sha256"] and proof_sha256 == "a"*64
+        return row, body, None, None
+    monkeypatch.setattr(authority, "_context", context)
+    from service1.clientflow_rollback_models import ClientFlowRollbackPermit
+    ClientFlowRollbackPermit.__table__.create(session.connection(), checkfirst=True)
+    if outcome == "expired":
+        original = authority.approve
+        def approve_then_expire(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if kwargs["client_id"] == 8:
+                monkeypatch.setattr(authority, "_now", lambda: 1600)
+            return result
+        monkeypatch.setattr(authority, "approve", approve_then_expire)
+    payload = api.RollbackBatchApproval(request_id=uuid4(), expected_revision=policy.revision,
+        organization_scope={"kind": "all"}, targets=list(reversed(targets)), reason="synthetic rollback",
+        password="test-only", confirmed=True)
+    user = SimpleNamespace(id=1)
+    if outcome != "success":
+        with pytest.raises(HTTPException) as exc:
+            api.approve_rollback_batch(payload, None, Response(), session, user)
+        assert exc.value.status_code == 409
+        assert len(session.exec(select(ClientFlowDeploymentEvent)).all()) == 2
+        assert calls == ([] if outcome == "closed" else [7, 8])
+    else:
+        result = api.approve_rollback_batch(payload, None, Response(), session, user)
+        assert result["rollback_authorized"] is False
+        assert [x["client_id"] for x in result["approvals"]] == [7, 8]
+        assert all(x["expires_at"] == 1600 for x in result["approvals"])
+        assert len(session.exec(select(ClientFlowDeploymentEvent)).all()) == 5
+        assert session.exec(select(ClientFlowRollbackPermit)).all() == []
+        # Read/retry original historical receipt after expiry and gate closure.
+        monkeypatch.setattr(authority, "_now", lambda: 2000)
+        monkeypatch.setattr(delivery, "delivery_enabled", lambda: False)
+        session.expire_all()
+        assert api.approve_rollback_batch(payload, None, Response(), session, user) == result
+        assert calls == [7, 8]
+        assert len(session.exec(select(ClientFlowDeploymentEvent)).all()) == 5

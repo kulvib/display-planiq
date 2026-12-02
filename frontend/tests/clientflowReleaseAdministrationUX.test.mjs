@@ -458,3 +458,14 @@ test("rollback capacity remains advisory even when slots are available",async()=
   for(const delta of [{complete:false},{rollback_authorized:true},{occupied:-1},{limit:0},{occupied:1001}])
     assert.throws(()=>validateRollbackExecutionCapacity({...valid,...delta}));
 });
+
+
+test("rollback approval expiry is an admin observation, not new authority",async()=>{
+  const {validateRollbackOperatorStatus,canApproveRollback}=await import("../src/pages/adminpages/clientflowRollbackPreview.mjs");
+  const empty={operation:null,rollback_authorized:false,preparation_enabled:true,execution_enabled:false,
+    observed_at:1000,approval_expired:false};
+  assert.equal(validateRollbackOperatorStatus(empty,3,null).approval_expired,false);
+  assert.throws(()=>validateRollbackOperatorStatus({...empty,approval_expired:true},3,null));
+  assert.throws(()=>validateRollbackOperatorStatus({...empty,observed_at:"1000"},3,null));
+  assert.equal(canApproveRollback(empty),false);
+});
