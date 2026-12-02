@@ -143,6 +143,10 @@ def test_running_app_exposes_only_managed_release_administration():
         ("POST", admin + "/rotation-inventory"),
         ("GET", admin + "/rotation-inventory/{survey_id}"),
         ("GET", admin + "/retention/clients/{client_id}"),
+        ("GET", admin + "/rollback/batches/{request_id}"),
+        ("POST", admin + "/rollback/batches"),
+        ("POST", admin + "/rollback/approval-batches"),
+        ("GET", admin + "/rollback/approval-batches/{request_id}"),
         ("GET", admin + "/rollback/clients/{client_id}/preview"),
         ("GET", admin + "/rollback/clients/{client_id}/preparations"),
         ("POST", admin + "/rollback/clients/{client_id}/preparations"),
@@ -159,6 +163,7 @@ def test_running_app_exposes_only_managed_release_administration():
         ("GET", standard + "/managed/clients/{client_id}/preview"),
         ("GET", standard + "/managed/availability"),
         ("POST", standard + "/managed"),
+        ("GET", standard + "/managed/receipts/{request_id}"),
         ("GET", standard + "/managed/physical-acceptance/clients/{client_id}/preview"),
         ("POST", standard + "/managed/physical-acceptance"),
         ("POST", standard + "/qualification"),
@@ -216,3 +221,36 @@ def test_rollback_remote_recovery_request_contract_is_exact():
         assert set(schema["required"]) == expected
         assert schema["additionalProperties"] is False
         assert "200" in operation["responses"]
+
+
+def test_managed_batch_routes_are_exact_and_receipts_are_read_only():
+    openapi = app.openapi()
+    admin = "/api/clientflow/release-administration/rollback/batches"
+    forward = "/api/clientflow/standard-deployments/managed/receipts/{request_id}"
+    schema = _resolve_ref(openapi, _json_schema(openapi["paths"][admin]["post"]["requestBody"]["content"]))
+    fields = {"request_id", "expected_revision", "organization_scope", "targets", "password", "confirmed"}
+    assert set(schema["properties"]) == set(schema["required"]) == fields
+    assert schema["additionalProperties"] is False
+    assert schema["properties"]["targets"]["maxItems"] == 4
+    for path in (admin + "/{request_id}", forward):
+        assert set(openapi["paths"][path]) == {"get"}
+        assert "requestBody" not in openapi["paths"][path]["get"]
+    from service1.clientflow_managed_rollback_delivery import DELIVERY_PROTOCOL_RELEASED
+    assert DELIVERY_PROTOCOL_RELEASED is False
+
+
+def test_batch_approval_requires_exact_proof_and_scope_contract():
+    openapi = app.openapi()
+    path = "/api/clientflow/release-administration/rollback/approval-batches"
+    schema = _resolve_ref(openapi, _json_schema(openapi["paths"][path]["post"]["requestBody"]["content"]))
+    fields = {"request_id", "expected_revision", "organization_scope", "targets", "password", "confirmed", "reason"}
+    assert set(schema["properties"]) == set(schema["required"]) == fields
+    assert schema["additionalProperties"] is False
+    targets = schema["properties"]["targets"]
+    assert targets["maxItems"] == 4
+    target = _resolve_ref(openapi, targets["items"])
+    expected = {"client_id", "expected_organization_id", "source_id", "target_id",
+                "operation_id", "request_sha256", "proof_sha256"}
+    assert set(target["properties"]) == set(target["required"]) == expected
+    assert target["additionalProperties"] is False
+    assert set(openapi["paths"][path + "/{request_id}"]) == {"get"}

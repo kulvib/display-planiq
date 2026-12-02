@@ -1872,8 +1872,12 @@ def test_incoming_same_artifact_qualification_then_normal_retry_and_acceptance(e
     real_identity={"key_id":hashlib.sha256(key.public_key().public_bytes(Encoding.DER,PublicFormat.SubjectPublicKeyInfo)).hexdigest()[:32],
                    "public_key_b64":b64_encode(key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw))}
     monkeypatch.setattr(rollback_signing,"configured_public_identity",lambda:real_identity)
-    monkeypatch.setattr(rollback_readiness,"approved_source_trust",lambda record:{
-        "schema_version":1,"enabled":True,"keys":[{**real_identity,"min_policy_revision":1,"minimum_safe_release_sequence":1239}]})
+    def verified_signing_trust(record, *, expected_manifest_sha256=None):
+        assert record["snapshot"] == policy.target
+        assert expected_manifest_sha256 in (None, "a"*64)
+        return {"schema_version":1,"enabled":True,"keys":[{**real_identity,
+            "min_policy_revision":1,"minimum_safe_release_sequence":1239}]}
+    monkeypatch.setattr(rollback_readiness,"approved_source_trust",verified_signing_trust)
     monkeypatch.setattr(rbexec,"_verified_artifact",lambda record, manifest_sha256: None)
     prepared_row=session.get(ClientFlowDeploymentEvent,operation_id)
     signing_args={"client_id":3,"operation_id":operation_id,"request_sha256":operation["request_sha256"],

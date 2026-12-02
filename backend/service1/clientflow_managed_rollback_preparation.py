@@ -11,7 +11,7 @@ import os
 import uuid
 from copy import deepcopy
 
-from sqlalchemy import exists
+from sqlalchemy import exists, or_
 from sqlalchemy.orm import aliased
 from sqlmodel import select
 
@@ -72,7 +72,7 @@ class LocalPreparation(Strict):
     state_sha256: Hash
 
 
-def pending(session, *, client_id=None):
+def _pending_query(*, client_id=None, inventory=False, fenced_only=False):
     row = aliased(ClientFlowDeploymentEvent)
     closure = aliased(ClientFlowDeploymentEvent)
     ack = aliased(ClientFlowDeploymentEvent)
@@ -105,11 +105,151 @@ def pending(session, *, client_id=None):
         completed.payload["closure_authorized"].as_boolean().is_(True),
         completed.payload["local_claim_released"].as_boolean().is_(True),
     )).correlate(row)
-    query = select(row.id).join(ClientFlowDeployment, ClientFlowDeployment.id == row.deployment_id).where(
+    query = (select(row, ClientFlowDeployment.client_id) if inventory else select(row.id))
+    query = query.join(ClientFlowDeployment, ClientFlowDeployment.id == row.deployment_id).where(
         row.event_type == REQUESTED, ~closed, ~finished)
+    if fenced_only:
+        from .clientflow_rollback_models import ClientFlowRollbackPermit
+        # A permit or its durable fence is sufficient to occupy capacity.
+        # Neither expiry, reported result, nor revocation releases a slot.
+        fence = aliased(ClientFlowDeploymentEvent)
+        issued = exists(select(fence.id).where(
+            fence.deployment_id == row.deployment_id,
+            fence.event_type == "managed_rollback_execution_fenced",
+            fence.payload["operation_id"].as_string() == row.id,
+        )).correlate(row)
+        permit = exists(select(ClientFlowRollbackPermit.id).where(
+            ClientFlowRollbackPermit.id == row.id,
+        )).correlate(row)
+        query = query.where(or_(issued, permit))
     if client_id is not None:
         query = query.where(ClientFlowDeployment.client_id == client_id)
-    return session.exec(query.limit(1)).first()
+    if inventory:
+        query = query.order_by(row.received_at, row.id)
+    return query
+
+
+def pending(session, *, client_id=None):
+    return session.exec(_pending_query(client_id=client_id).limit(1)).first()
+
+
+# Intentionally conservative initial capacity. Not a measured throughput limit.
+MAX_CONCURRENT_ROLLBACKS = 4
+
+
+def rollback_execution_has_capacity(session):
+    """Call under the singleton release-control lock before issuing a permit."""
+    occupied = session.exec(_pending_query(fenced_only=True).limit(MAX_CONCURRENT_ROLLBACKS)).all()
+    return len(occupied) < MAX_CONCURRENT_ROLLBACKS
+
+
+def rollback_execution_capacity(session):
+    """Read-only advisory capacity; never a grant or an execution queue."""
+    occupied = session.exec(_pending_query(fenced_only=True).limit(1001)).all()
+    return {"limit": MAX_CONCURRENT_ROLLBACKS, "occupied": min(len(occupied), 1000),
+            "complete": len(occupied) <= 1000, "rollback_authorized": False}
+
+
+def pending_rollback_inventory(session, *, include_queue=False):
+    """Bounded, non-authorizing view of the same durable reservation predicate.
+
+    No per-client locks, signing, or inferred release state. A pending row
+    includes cancellation or cleanup awaiting authenticated closure.
+    """
+    rows = session.exec(_pending_query(inventory=True).limit(1001)).all()
+    result = []
+    clients = set()
+    try:
+        for row, client_id in rows[:1000]:
+            body = _view(row)
+            doc = body["request"]
+            require(type(client_id) is int and client_id > 0 and doc["client_id"] == client_id
+                    and client_id not in clients, "Ambiguous pending rollback inventory")
+            source, target = doc["source"], doc["target"]
+            require(type(source["target_release_sequence"]) is int
+                    and type(target["target_release_sequence"]) is int
+                    and source["target_release_sequence"] > target["target_release_sequence"],
+                    "Invalid pending rollback transition")
+            clients.add(client_id)
+            result.append({"client_id": client_id, "operation_id": row.id,
+                "organization_id": doc["organization_id"],
+                "source_release_id": source["target_release_id"],
+                "target_release_id": target["target_release_id"]})
+    except (ValueError, KeyError, TypeError, AttributeError):
+        result = []
+        complete = False
+    else:
+        complete = len(rows) <= 1000
+    response = {"pending_rollbacks_complete": complete, "pending_rollbacks": result}
+    if include_queue:
+        response["rollback_queue"] = _queue_projection(session, rows, complete=complete)
+    return response
+
+
+def _queue_projection(session, rows, *, complete):
+    """Bounded advisory view of the existing demand-driven operation journal.
+
+    Not an admission decision. No strict FIFO ordering: offline clients must
+    not block other clients. Every actual grant still rechecks the full proof,
+    actor, client, expiry, artifact and locked capacity.
+    """
+    from . import clientflow_managed_rollback_authority as authority
+    from .clientflow_rollback_models import ClientFlowRollbackPermit
+    from .clientflow_managed_rollback_delivery import delivery_enabled
+    now = authority._now()
+    response = {"complete": False, "observed_at": now, "delivery_enabled": delivery_enabled(),
+                "rollback_authorized": False, "entries": []}
+    if not complete:
+        return response
+    entries = []
+    kinds = (PREPARED, CANCELLED, authority.APPROVED, authority.ISSUED)
+    try:
+        # Primary-key batch lookups, no per-client polling. Keep bound
+        # parameters below conservative SQLite as well as PostgreSQL limits.
+        for start in range(0, len(rows), 100):
+            chunk = rows[start:start+100]
+            ids = [event_id(kind, row.id) for row, _ in chunk for kind in kinds]
+            markers = {event.id: event for event in session.exec(select(ClientFlowDeploymentEvent)
+                        .where(ClientFlowDeploymentEvent.id.in_(ids))).all()}
+            permits = set(session.exec(select(ClientFlowRollbackPermit.id).where(
+                ClientFlowRollbackPermit.id.in_([row.id for row, _ in chunk]))).all())
+            for row, client_id in chunk:
+                body = _view(row)
+                found = {}
+                for kind in kinds:
+                    marker = markers.get(event_id(kind, row.id))
+                    if marker is not None:
+                        _validate_marker(session, row, body, kind, marker)
+                        if kind in (authority.APPROVED, authority.ISSUED):
+                            authority._validate_authority_marker(marker, kind)
+                    found[kind] = marker
+                proof, approval = found[PREPARED], found[authority.APPROVED]
+                fence, cancellation = found[authority.ISSUED], found[CANCELLED]
+                require(approval is None or (proof is not None
+                    and approval.payload["proof_sha256"] == proof.payload["proof_sha256"]),
+                    "Rollback queue approval differs")
+                if fence is not None:
+                    require(approval is not None and row.id in permits
+                        and fence.payload["proof_sha256"] == proof.payload["proof_sha256"]
+                        and fence.payload["approval_sha256"] == digest(approval.payload),
+                        "Rollback queue fence differs")
+                if row.id in permits:
+                    # Do not present an unbound permit as an available slot.
+                    require(fence is not None, "Rollback queue permit lacks fence")
+                expires = approval.payload["expires_at"] if approval is not None else None
+                if cancellation is not None:
+                    state = "cancellation_pending"
+                elif fence is not None:
+                    state = "fenced"
+                elif approval is not None:
+                    state = "approval_expired" if expires <= now else "approved_waiting"
+                else:
+                    state = "awaiting_approval" if proof is not None else "awaiting_client"
+                entries.append({"client_id": client_id, "operation_id": row.id,
+                                "state": state, "approval_expires_at": expires})
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return response
+    return {**response, "complete": True, "entries": entries}
 
 
 def _actor(session, actor_user_id):
@@ -153,6 +293,12 @@ def _view(row):
 
 def _marker(session, row, body, kind):
     marker = session.get(ClientFlowDeploymentEvent, event_id(kind, row.id))
+    if marker is not None:
+        _validate_marker(session, row, body, kind, marker)
+    return marker
+
+
+def _validate_marker(session, row, body, kind, marker):
     if marker is not None:
         require(marker.event_type == kind and marker.deployment_id == row.deployment_id
                 and marker.credential_id == row.credential_id and marker.received_at >= row.received_at
@@ -204,7 +350,7 @@ def _get(session, client_id, operation_id):
 def _control(session):
     from . import clientflow_managed_rollout as managed
     row = session.exec(select(ClientFlowReleaseControl).where(
-        ClientFlowReleaseControl.id == 1).with_for_update()).one_or_none()
+        ClientFlowReleaseControl.id == 1).execution_options(populate_existing=True).with_for_update()).one_or_none()
     require(row is not None, "Release control missing")
     stable = managed.require_managed_binding(managed.load_catalog(), row)
     return row, stable
@@ -217,10 +363,10 @@ def create(session, *, client_id, actor_user_id, source_id, target_id):
     from .clientflow_release_security_policy import read_release_security_policy
     require(enabled(), "Rollback preparation is disabled")
     lock_system_client(session, client_id)
-    _actor(session, actor_user_id)
     client, credential = _identity(session, client_id)
     prior = pending(session, client_id=client_id)
     if prior is not None:
+        _actor(session, actor_user_id)
         row, body = _get(session, client_id, prior)
         doc = body["request"]
         require(row.credential_id == credential.id and doc["organization_id"] == client.organization_id
@@ -229,6 +375,8 @@ def create(session, *, client_id, actor_user_id, source_id, target_id):
         return _status(session, row, body)
     require_no_pending(session, client_id=client_id)
     control, stable = _control(session)
+    # Same lock order as approve/fence: client, release control, actor.
+    _actor(session, actor_user_id)
     review = review_managed_rollback(session, client_id=client_id)
     require({item["id"] for item in review["checks"] if item["verified"] is True} == CHECKS
             and all(item["verified"] is True for item in review["checks"]), "Rollback readiness not verified")

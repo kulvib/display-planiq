@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import uuid4, UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import and_
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from ..audit import add_audit_log, commit_audit_log
@@ -43,7 +44,8 @@ from ..clientflow_pilot_1250 import Pilot1250Denied
 from ..clientflow_standard_release import BASELINE_ID, BASELINE_VERSION, BASELINE_SEQUENCE, StandardReleaseDenied, validate_baseline_catalog
 from ..db import get_session
 from ..client_domain_models import ClientDomainCredential, ClientDomainStatus
-from ..clientflow_update_models import ClientFlowDeployment
+from ..clientflow_update_models import ClientFlowDeployment, ClientFlowDeploymentEvent
+from ..clientflow_rollout_scope import RolloutScope, require_organization_binding
 from ..models import Client, Organization, User
 from ..rate_limit import assert_key_not_limited, clear_key_rate_limit, record_key_attempt
 from ..realtime_wakeup import queue_release_admin_wakeup
@@ -144,7 +146,7 @@ def _require_actor(request: Request, user: User) -> None:
         raise HTTPException(status_code=403, detail="Kun superadministrator")
 
 
-def _reauth(request: Request, session: Session, user: User, password: str) -> None:
+def _reauth(request: Request, session: Session, user: User, password: str) -> tuple[int, str, int]:
     _require_actor(request, user)
     key = f"user:{int(user.id)}"
     assert_key_not_limited(
@@ -152,7 +154,10 @@ def _reauth(request: Request, session: Session, user: User, password: str) -> No
         max_attempts=5, window_seconds=300,
         detail="For mange mislykkede godkendelser; prøv senere",
     )
-    if not verify_password(password, user.hashed_password):
+    # Snapshot only in memory. Never persist password/hash/session version
+    # in an order receipt, journal or audit row.
+    authenticated = (int(user.id), user.hashed_password, user.token_version)
+    if not verify_password(password, authenticated[1]):
         record_key_attempt(bucket="clientflow-release-admin-password", key=key, window_seconds=300)
         commit_audit_log(
             session, action="clientflow_release_admin_reauthentication_failed",
@@ -162,6 +167,21 @@ def _reauth(request: Request, session: Session, user: User, password: str) -> No
         )
         raise HTTPException(status_code=403, detail="Adgangskoden er forkert")
     clear_key_rate_limit(bucket="clientflow-release-admin-password", key=key)
+    return authenticated
+
+
+def _require_locked_reauth(session: Session, actor_id: int, authenticated) -> User:
+    """Revalidate the actor after client and release-control locks.
+
+    No second password hash computation or rate-limit reset. A password
+    change, session-version change or disabled/demoted actor denies new
+    work; a previously committed receipt is still historical evidence.
+    """
+    from ..clientflow_managed_rollback_preparation import _actor
+    actor = _actor(session, actor_id)
+    if authenticated != (int(actor.id), actor.hashed_password, actor.token_version):
+        raise HTTPException(status_code=409, detail="Administratorens sikkerhedstilstand er ændret; log ind igen")
+    return actor
 
 
 class RolloutDraftCreate(BaseModel):
@@ -464,6 +484,7 @@ def _closed_1251_status(session: Session, catalog: dict) -> dict:
             "target_version": policy.target["target_version"],
             "source_version": policy.source["target_version"],
             "source_versions": managed.source_versions(policy),
+            "compatibility": managed.compatibility_projection(policy),
             "revision": policy.revision, "max_clients": managed.MAX_ORDER_CLIENTS,
             "max_concurrent": managed.MAX_CONCURRENT_DEPLOYMENTS},
         "phase": "standard_baseline",
@@ -482,6 +503,8 @@ def _closed_1251_status(session: Session, catalog: dict) -> dict:
 def _managed_standard_status(session, catalog):
     from .. import clientflow_managed_rollout as managed
     from ..clientflow_local_repair import pending_repair_inventory
+    from ..clientflow_managed_rollback_preparation import pending_rollback_inventory, rollback_execution_capacity
+    from ..clientflow_managed_rollback_delivery import delivery_enabled
     control = session.get(ClientFlowReleaseControl, 1)
     if control is None:
         raise HTTPException(status_code=503, detail="Releasebinding mangler")
@@ -502,6 +525,9 @@ def _managed_standard_status(session, catalog):
     except (ValueError, RuntimeError, OSError):
         pass
     return {**_release_inventory(session), **pending_repair_inventory(session),
+        **pending_rollback_inventory(session, include_queue=True),
+        "rollback_execution_capacity": rollback_execution_capacity(session),
+        "rollback_execution_enabled": delivery_enabled(),
         "phase": "standard_baseline", "managed_catalog": True,
         "closed_standard_transition_pending": pending,
         "stable_release_id": stable["target_release_id"], "stable_version": stable["target_version"],
@@ -513,7 +539,8 @@ def _managed_standard_status(session, catalog):
         **_qualification_review_fields(session),
         "managed_rollout": {"review_available": available, "target_release_id": policy.target["target_release_id"],
             "target_version": policy.target["target_version"], "source_version": policy.source["target_version"],
-            "source_versions": managed.source_versions(policy), "revision": policy.revision,
+            "source_versions": managed.source_versions(policy),
+            "compatibility": managed.compatibility_projection(policy), "revision": policy.revision,
             "max_clients": managed.MAX_ORDER_CLIENTS, "max_concurrent": managed.MAX_CONCURRENT_DEPLOYMENTS},
         "waves": []}
 
@@ -532,7 +559,7 @@ def read_release_administration(
     except ClientFlowCatalogError as exc:
         raise HTTPException(status_code=503, detail="Releasekatalogets kryptografiske autoritet er utilgængelig") from exc
     if catalog.get("managed_closed_standard") is True:
-        return _managed_standard_status(session, catalog)
+        return {**_managed_standard_status(session, catalog), "receipt_actor_id": int(user.id)}
     if catalog.get("catalog_sequence") == SUCCESSOR_SEQUENCE:
         return _closed_1251_status(session, catalog)
     if catalog.get("catalog_sequence") == BASELINE_SEQUENCE:
@@ -822,7 +849,7 @@ def read_managed_release_administration(
         raise HTTPException(status_code=503, detail="Releasekatalogets kryptografiske autoritet er utilgængelig") from exc
     if catalog.get("managed_closed_standard") is not True:
         raise HTTPException(status_code=503, detail="Managed standardkatalog kræves")
-    return _managed_standard_status(session, catalog)
+    return {**_managed_standard_status(session, catalog), "receipt_actor_id": int(user.id)}
 
 
 
@@ -1058,6 +1085,131 @@ class RollbackPreparationCreate(BaseModel):
     confirmed: bool
 
 
+# Bounded synchronous preparation, not a fleet execution queue. Each client
+# independently verifies immutable package trust and installed history.
+MAX_ROLLBACK_BATCH = 4
+ROLLBACK_BATCH_RECEIPT = "managed_rollback_batch_receipt_v1"
+
+
+class RollbackBatchTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    client_id: int = Field(gt=0)
+    expected_organization_id: int | None = Field(gt=0)
+    source_id: str = Field(pattern=r"^clientflow-[0-9]+\.[0-9]+\.[0-9]+-seq-[1-9][0-9]*$", max_length=160)
+    target_id: str = Field(pattern=r"^clientflow-[0-9]+\.[0-9]+\.[0-9]+-seq-[1-9][0-9]*$", max_length=160)
+
+
+class RollbackBatchCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID
+    expected_revision: int = Field(strict=True, ge=1)
+    organization_scope: RolloutScope
+    targets: list[RollbackBatchTarget] = Field(min_length=1, max_length=MAX_ROLLBACK_BATCH)
+    password: str = Field(min_length=1, max_length=1024)
+    confirmed: bool = Field(strict=True)
+
+
+def _rollback_batch_digest(payload):
+    from ..clientflow_local_retention_review import digest
+    value = payload.model_dump(mode="json", exclude={"password", "request_id"})
+    value["targets"].sort(key=lambda target: target["client_id"])
+    if payload.confirmed is not True or len({t.client_id for t in payload.targets}) != len(payload.targets):
+        raise ValueError("Invalid rollback batch")
+    return digest(value)
+
+
+def _rollback_batch_receipt(session, request_id, actor_id, *, expected_digest=None,
+                            event_type=ROLLBACK_BATCH_RECEIPT):
+    row = session.get(ClientFlowDeploymentEvent, str(request_id))
+    if row is None:
+        return None
+    if (row.event_type != event_type or row.credential_id is not None
+            or row.payload.get("actor_user_id") != actor_id):
+        raise HTTPException(status_code=404, detail="Rollbackkvittering ikke fundet")
+    if expected_digest is not None and row.payload.get("request_sha256") != expected_digest:
+        raise HTTPException(status_code=409, detail="Rollbackbestillingsidentiteten er allerede brugt")
+    return row.payload["result"]
+
+
+@managed_router.get("/rollback/batches/{request_id}")
+def read_rollback_batch_receipt(request_id: UUID, request: Request, response: Response,
+    session: Session = Depends(get_session), user: User = Depends(get_current_superadmin_user)):
+    _require_actor(request, user)
+    _no_store(response)
+    result = _rollback_batch_receipt(session, request_id, int(user.id))
+    if result is None:
+        raise HTTPException(status_code=404, detail="Rollbackkvittering ikke fundet")
+    return result
+
+
+@managed_router.post("/rollback/batches", status_code=201)
+def create_rollback_batch(payload: RollbackBatchCreate, request: Request, response: Response,
+    session: Session = Depends(get_session), user: User = Depends(get_current_superadmin_user)):
+    from .. import clientflow_managed_rollback_preparation as prep
+    from ..clientflow_deployments import append_event
+    from ..system_control import lock_system_client
+    _no_store(response)
+    authenticated = _reauth(request, session, user, payload.password)
+    try:
+        actor_id = int(user.id)
+        identity = _rollback_batch_digest(payload)
+        receipt = _rollback_batch_receipt(session, payload.request_id, actor_id, expected_digest=identity)
+        if receipt is not None:
+            return receipt
+        targets = sorted(payload.targets, key=lambda target: target.client_id)
+        # Match signing: sorted client locks -> release control -> actor.
+        for target in targets:
+            lock_system_client(session, target.client_id)
+        receipt = _rollback_batch_receipt(session, payload.request_id, actor_id, expected_digest=identity)
+        if receipt is not None:
+            return receipt
+        control, _ = prep._control(session)
+        _require_locked_reauth(session, actor_id, authenticated)
+        receipt = _rollback_batch_receipt(session, payload.request_id, actor_id, expected_digest=identity)
+        if receipt is not None:
+            return receipt
+        prep.require(control.revision == payload.expected_revision, "Release control changed")
+        for target in targets:
+            client = session.get(Client, target.client_id)
+            session.refresh(client)
+            require_organization_binding(payload.organization_scope, target, client)
+            # Never silently adopt an independent existing rollback operation.
+            prep.require(prep.pending(session, client_id=target.client_id) is None,
+                         "Client already has a rollback reservation")
+        rows = []
+        anchor = None
+        for target in targets:
+            value = prep.create(session, client_id=target.client_id, actor_user_id=actor_id,
+                                source_id=target.source_id, target_id=target.target_id)
+            doc = value["request"]
+            prep.require(value["state"] == "requested" and value["rollback_authorized"] is False
+                         and doc["control_revision"] == payload.expected_revision
+                         and doc["organization_id"] == target.expected_organization_id,
+                         "Rollback preparation binding differs")
+            anchor = anchor or doc["deployment_id"]
+            rows.append({"client_id": target.client_id, "organization_id": doc["organization_id"],
+                         "operation_id": doc["operation_id"], "request_sha256": value["request_sha256"],
+                         "source_id": target.source_id, "target_id": target.target_id})
+            add_audit_log(session, action="clientflow_rollback_preparation_requested", request=request,
+                          actor=user, target_organization_id=doc["organization_id"],
+                          entity_type="client", entity_id=target.client_id, severity="critical",
+                          is_critical=True, details={"batch_id": str(payload.request_id),
+                          "operation_id": doc["operation_id"], "request_sha256": value["request_sha256"]})
+        result = {"request_id": str(payload.request_id), "revision": payload.expected_revision,
+                  "rollback_authorized": False, "preparations": rows}
+        append_event(session, deployment_id=anchor, event_id=str(payload.request_id),
+                     event_type=ROLLBACK_BATCH_RECEIPT,
+                     payload={"actor_user_id": actor_id, "request_sha256": identity, "result": result})
+        session.commit()
+        return result
+    except HTTPException:
+        session.rollback()
+        raise
+    except (ValueError, RuntimeError, OSError, IntegrityError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Samlet rollbackforberedelse kunne ikke oprettes") from exc
+
+
 class RollbackPreparationCancel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     request_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -1078,7 +1230,14 @@ def read_rollback_preparation(client_id: int, request: Request, response: Respon
         from ..clientflow_retention_remote_recovery import rollback_status, rollback_recovery_release
         if result["operation"] is not None and rollback_recovery_release() is not None:
             result["remote_recovery"] = rollback_status(session, client_id=client_id, operation=result["operation"])
-        return {**result, "preparation_enabled":enabled(),"execution_enabled":delivery_enabled()}
+        from ..clientflow_managed_rollback_authority import _now
+        observed_at = _now()
+        execution = (result.get("operation") or {}).get("execution") or {}
+        approval_expired = (execution.get("state") == "approved"
+                            and execution["expires_at"] <= observed_at)
+        # Admin-only projection. Keep the sealed updater protocol unchanged.
+        return {**result, "preparation_enabled":enabled(),"execution_enabled":delivery_enabled(),
+                "observed_at": observed_at, "approval_expired": approval_expired}
     except (ValueError,RuntimeError) as exc:
         raise HTTPException(status_code=409,detail="Rollbackforberedelse kunne ikke verificeres") from exc
     finally:
@@ -1211,3 +1370,113 @@ def approve_managed_rollback_execution(client_id: int, operation_id: str, payloa
     except (ValueError,RuntimeError,OSError) as exc:
         session.rollback()
         raise HTTPException(status_code=409,detail="Rollbackudførelse kunne ikke godkendes") from exc
+
+
+# Explicit proof-bound batch approval. This does not sign, deliver or renew
+# a permit; the existing source-reviewed delivery gate remains mandatory.
+ROLLBACK_BATCH_APPROVAL_RECEIPT = "managed_rollback_approval_batch_receipt_v1"
+
+
+class RollbackBatchApprovalTarget(RollbackBatchTarget):
+    operation_id: str = Field(pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
+    request_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    proof_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class RollbackBatchApproval(RollbackBatchCreate):
+    targets: list[RollbackBatchApprovalTarget] = Field(min_length=1, max_length=MAX_ROLLBACK_BATCH)
+    reason: str = Field(min_length=3, max_length=500)
+
+
+@managed_router.get("/rollback/approval-batches/{request_id}")
+def read_rollback_batch_approval_receipt(request_id: UUID, request: Request, response: Response,
+    session: Session = Depends(get_session), user: User = Depends(get_current_superadmin_user)):
+    _require_actor(request, user)
+    _no_store(response)
+    result = _rollback_batch_receipt(session, request_id, int(user.id),
+                                    event_type=ROLLBACK_BATCH_APPROVAL_RECEIPT)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Rollbackgodkendelseskvittering ikke fundet")
+    return result
+
+
+@managed_router.post("/rollback/approval-batches", status_code=201)
+def approve_rollback_batch(payload: RollbackBatchApproval, request: Request, response: Response,
+    session: Session = Depends(get_session), user: User = Depends(get_current_superadmin_user)):
+    from .. import clientflow_managed_rollback_preparation as prep
+    from .. import clientflow_managed_rollback_authority as authority
+    from ..clientflow_managed_rollback_delivery import delivery_enabled
+    from ..clientflow_deployments import append_event
+    from ..system_control import lock_system_client
+    _no_store(response)
+    authenticated = _reauth(request, session, user, payload.password)
+    try:
+        actor_id = int(user.id)
+        identity = _rollback_batch_digest(payload)
+        prep.require(len({t.operation_id for t in payload.targets}) == len(payload.targets),
+                     "Duplicate rollback operations")
+        receipt = _rollback_batch_receipt(session, payload.request_id, actor_id, expected_digest=identity,
+                                        event_type=ROLLBACK_BATCH_APPROVAL_RECEIPT)
+        if receipt is not None:
+            return receipt
+        prep.require(delivery_enabled(), "Rollback delivery is disabled")
+        targets = sorted(payload.targets, key=lambda target: target.client_id)
+        for target in targets:
+            lock_system_client(session, target.client_id)
+        receipt = _rollback_batch_receipt(session, payload.request_id, actor_id, expected_digest=identity,
+                                        event_type=ROLLBACK_BATCH_APPROVAL_RECEIPT)
+        if receipt is not None:
+            return receipt
+        control, _ = prep._control(session)
+        _require_locked_reauth(session, actor_id, authenticated)
+        receipt = _rollback_batch_receipt(session, payload.request_id, actor_id, expected_digest=identity,
+                                        event_type=ROLLBACK_BATCH_APPROVAL_RECEIPT)
+        if receipt is not None:
+            return receipt
+        prep.require(control.revision == payload.expected_revision, "Release control changed")
+        approved = []
+        anchor = None
+        for target in targets:
+            client = session.get(Client, target.client_id)
+            session.refresh(client)
+            require_organization_binding(payload.organization_scope, target, client)
+            row, body = prep._get(session, target.client_id, target.operation_id)
+            doc = body["request"]
+            prep.require(doc["organization_id"] == target.expected_organization_id
+                         and doc["control_revision"] == payload.expected_revision
+                         and doc["source"]["target_release_id"] == target.source_id
+                         and doc["target"]["target_release_id"] == target.target_id
+                         and body["request_sha256"] == target.request_sha256
+                         and authority._marker(session, row, body, authority.APPROVED) is None,
+                         "Rollback approval target changed or already approved")
+            value = authority.approve(session, client_id=target.client_id, operation_id=target.operation_id,
+                request_sha256=target.request_sha256, proof_sha256=target.proof_sha256,
+                actor_user_id=actor_id, reason=payload.reason)
+            marker = authority._marker(session, row, body, authority.APPROVED)
+            prep.require(value["rollback_authorized"] is False
+                         and value["operation_id"] == target.operation_id and marker is not None,
+                         "Rollback approval result differs")
+            anchor = anchor or row.deployment_id
+            approved.append({**target.model_dump(), "approval_sha256": value["approval_sha256"],
+                             "expires_at": marker.payload["expires_at"]})
+            add_audit_log(session, action="clientflow_managed_rollback_execution_approved", request=request,
+                actor=user, target_organization_id=doc["organization_id"], entity_type="client",
+                entity_id=target.client_id, severity="critical", is_critical=True,
+                details={"batch_id": str(payload.request_id), "operation_id": target.operation_id,
+                         "approval_sha256": value["approval_sha256"]})
+        # Slow artifact checks must not commit an already expired approval.
+        prep.require(all(item["expires_at"] > authority._now() for item in approved),
+                     "Rollback approval expired before batch commit")
+        result = {"request_id": str(payload.request_id), "revision": payload.expected_revision,
+                  "rollback_authorized": False, "approvals": approved}
+        append_event(session, deployment_id=anchor, event_id=str(payload.request_id),
+            event_type=ROLLBACK_BATCH_APPROVAL_RECEIPT,
+            payload={"actor_user_id": actor_id, "request_sha256": identity, "result": result})
+        session.commit()
+        return result
+    except HTTPException:
+        session.rollback()
+        raise
+    except (ValueError, RuntimeError, OSError, IntegrityError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Samlet rollbackgodkendelse kunne ikke oprettes") from exc

@@ -8,11 +8,33 @@ export const CLOSED_STANDARD_VERSION = "1.4.1";
 
 function sourceVersions(policy) {
   const versions = policy.source_versions ?? [policy.source_version];
-  if (!Array.isArray(versions) || !versions.length || versions.length > 3 ||
+  if (!Array.isArray(versions) || !versions.length || versions.length > 499 ||
       new Set(versions).size !== versions.length || !versions.includes(policy.source_version) ||
       versions.some(v => !/^\d+\.\d+\.\d+$/.test(v || "") || v === policy.target_version))
     throw new Error("Ugyldige kompatible kildeversioner");
   return versions;
+}
+
+/** Validate a display-only registration projection against the existing policy. */
+export function validateCompatibilityProjection(value, policy) {
+  const versions = sourceVersions(policy);
+  if (!value || value.deployment_authorized !== false ||
+      value.target_release_id !== policy.target_release_id ||
+      value.revision !== policy.revision || typeof value.requires_reboot !== "boolean" ||
+      !Array.isArray(value.sources) || value.sources.length !== versions.length)
+    throw new Error("Kompatibilitetsmatricen kunne ikke verificeres");
+  const remaining = new Set(versions);
+  const identities = new Set();
+  for (const row of value.sources) {
+    if (!row || !remaining.delete(row.version) ||
+        typeof row.release_id !== "string" ||
+        !row.release_id.startsWith("clientflow-" + row.version + "-seq-") ||
+        !/^clientflow-\d+\.\d+\.\d+-seq-[1-9]\d*$/.test(row.release_id) ||
+        identities.has(row.release_id) || typeof row.retained_in_registry !== "boolean")
+      throw new Error("Ugyldig registreret kildeversion");
+    identities.add(row.release_id);
+  }
+  return value;
 }
 
 export function validateStandardBaselineResponse(data) {
@@ -52,7 +74,11 @@ export function validateStandardBaselineResponse(data) {
       !Number.isSafeInteger(p.max_concurrent) || p.max_concurrent < 1 || p.max_concurrent > p.max_clients)) {
     throw new Error("Ugyldig managed releasepolitik");
   }
-  if (p != null) sourceVersions(p);
+  if (p != null) {
+    sourceVersions(p);
+    // Previous backend snapshots remain readable during coordinated deployment.
+    if (p.compatibility !== undefined) validateCompatibilityProjection(p.compatibility, p);
+  }
   validateActiveDeployments(data.active_deployments, data.active_deployments_complete);
   validateDeploymentHistory(data.recent_deployments);
   const ids = new Set();
@@ -117,6 +143,35 @@ export function validateOrderAvailability(data, policy = null) {
   return data;
 }
 
+/** Selection hints only: neither matching telemetry nor a UI status grants authority. */
+export function orderClientReadiness(status, managed = false) {
+  const policy = managed ? status?.managed_rollout : null;
+  const target = managed ? policy?.target_version : BASELINE_VERSION;
+  const sources = managed ? (policy ? sourceVersions(policy) : []) : ["1.3.47"];
+  const complete = status?.client_inventory_complete === true &&
+    status?.active_deployments_complete === true;
+  const eligible = new Set(eligibleOrderClients(status, managed).map(row => row.id));
+  const active = new Set((status?.active_deployments ?? []).map(row => row.client_id));
+  return (status?.available_clients ?? []).map(row => {
+    let code;
+    if (!complete) code = "inventory_unverified";
+    else if (active.has(row.id)) code = "active_operation";
+    else if (!row.reported_version) code = "unknown_source";
+    else if (row.reported_version === target) code = "target_reported";
+    else if (!sources.includes(row.reported_version)) code = "source_not_certified";
+    else if (!eligible.has(row.id)) code = "authority_closed";
+    else code = "reviewable";
+    return { ...row, readiness: code };
+  });
+}
+
+/** Check the exact reviewed destination again before submitting an order. */
+export function requireUnchangedOrderDestination(authority, targetId, targetVersion, revision) {
+  if (!authority || authority.target_release_id !== targetId ||
+      authority.target_version !== targetVersion || authority.revision !== revision)
+    throw new Error("Målversion eller releasekontrol er ændret – gennemgå bestillingen igen");
+}
+
 export function prepareOrderTargets(status, ids, managed = false) {
   const max = managed ? status.managed_rollout.max_clients : MAX_ORDER_CLIENTS;
   const available = new Map(eligibleOrderClients(status, managed).map((row) => [row.id, row]));
@@ -129,17 +184,61 @@ export function prepareOrderTargets(status, ids, managed = false) {
   }));
 }
 
-export function verifyOrderResult(result, targets, releaseId = BASELINE_ID) {
+export function verifyOrderResult(result, targets, releaseId = BASELINE_ID, requestId = null) {
+  if (requestId !== null && result?.request_id !== requestId)
+    throw new Error("Bestillingskvitteringen matcher ikke den gennemgåede bestilling");
   if (result?.target_release_id !== releaseId || !Array.isArray(result.deployments) ||
       result.deployments.length !== targets.length) throw new Error("Bestillingens resultat er ukendt – hent status før nyt forsøg");
   const expected = new Set(targets.map((row) => row.client_id));
   const deployments = new Set();
   for (const row of result.deployments) {
     if (!row || row.state !== "authorized" || !expected.delete(row.client_id) ||
-        !/^[0-9a-f-]{36}$/i.test(row.deployment_id || "") || deployments.has(row.deployment_id)) {
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(row.deployment_id || "") || deployments.has(row.deployment_id)) {
       throw new Error("Bestillingens resultat er ukendt – hent status før nyt forsøg");
     }
     deployments.add(row.deployment_id);
   }
   return result;
+}
+
+
+// Browser recovery metadata is a locator, never an authorization or proof.
+// Only IDs are stored; credentials, passwords and full order bodies are excluded.
+export function receiptStorageKey(actorId) {
+  if (!Number.isSafeInteger(actorId) || actorId <= 0) throw new Error("Bestillingskonto kunne ikke verificeres");
+  return "clientflow.pending-order.v1." + actorId;
+}
+
+export function pendingOrderLocator(requestId, targetReleaseId, targets) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(requestId || "") ||
+      !/^clientflow-\d+\.\d+\.\d+-seq-[1-9]\d*$/.test(targetReleaseId || "") ||
+      !Array.isArray(targets) || !targets.length || targets.length > 200 ||
+      targets.some(row => !Number.isSafeInteger(row?.client_id) || row.client_id <= 0) ||
+      new Set(targets.map(row=>row.client_id)).size !== targets.length)
+    throw new Error("Bestillingsreferencen kunne ikke verificeres");
+  return {request_id:requestId,target_release_id:targetReleaseId,
+    targets:targets.map(row=>({client_id:row.client_id}))};
+}
+
+export function readPendingOrder(storage, actorId) {
+  const raw = storage.getItem(receiptStorageKey(actorId));
+  if (raw === null) return null;
+  if (raw.length > 12000) throw new Error("Ugyldig lokal bestillingsreference");
+  const parsed = JSON.parse(raw);
+  return pendingOrderLocator(parsed.request_id, parsed.target_release_id, parsed.targets);
+}
+
+export function rememberPendingOrder(storage, actorId, locator) {
+  const clean = pendingOrderLocator(locator.request_id, locator.target_release_id, locator.targets);
+  if (readPendingOrder(storage, actorId)) throw new Error("En tidligere bestilling afventer afstemning");
+  storage.setItem(receiptStorageKey(actorId), JSON.stringify(clean));
+  if (JSON.stringify(readPendingOrder(storage, actorId)) !== JSON.stringify(clean))
+    throw new Error("Bestillingsreferencen kunne ikke gemmes");
+  return clean;
+}
+
+export function clearPendingOrder(storage, actorId, requestId) {
+  if (readPendingOrder(storage, actorId)?.request_id !== requestId) return false;
+  storage.removeItem(receiptStorageKey(actorId));
+  return true;
 }

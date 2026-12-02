@@ -7,6 +7,7 @@ pre-cutover pilot endpoints can authorize exactly one approved Viborg1 update.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -16,7 +17,7 @@ from sqlmodel import Session, select
 from ..audit import add_audit_log
 from ..auth import get_current_superadmin_user
 from ..clientflow_deployments import (
-    ClientFlowDeploymentConflict, active_deployment, create_authorized_deployment,
+    ClientFlowDeploymentConflict, active_deployment, create_authorized_deployment, append_event,
     unacknowledged_recovery_failure,
 )
 from ..clientflow_release_admin_models import ClientFlowPhysicalAcceptance, ClientFlowReleaseControl
@@ -39,13 +40,13 @@ from ..clientflow_standard_release import (
     BASELINE_ID, BASELINE_VERSION, BASELINE_SEQUENCE, MAX_REQUEST_CLIENTS,
     StandardReleaseDenied, require_cutover_authority, validate_baseline_catalog, validate_selection,
 )
-from ..clientflow_update_models import ClientFlowDeployment, ClientFlowUpdateCredential
+from ..clientflow_update_models import ClientFlowDeployment, ClientFlowUpdateCredential, ClientFlowDeploymentEvent
 from ..clientflow_rollout_scope import RolloutScope, require_organization_binding
 from ..db import get_session
 from ..models import Client
 from ..system_control import lock_system_client
 from .clientflow_deployments import _canonical_runtime_version, _require_deployable_client
-from .clientflow_release_administration import _reauth, _require_actor, _no_store, _bound_control
+from .clientflow_release_administration import _reauth, _require_actor, _no_store, _bound_control, _require_locked_reauth
 
 router = APIRouter(prefix="/clientflow/standard-deployments", tags=["clientflow-standard-deployments"])
 
@@ -74,6 +75,48 @@ class StandardOrder(BaseModel):
 class ManagedOrder(StandardOrder):
     targets: list[Target] = Field(min_length=1, max_length=MANAGED_MAX_CLIENTS)
     organization_scope: RolloutScope
+    request_id: UUID | None = None
+
+
+MANAGED_ORDER_RECEIPT = "managed_order_receipt_v1"
+
+
+def _managed_order_digest(body: ManagedOrder):
+    from ..clientflow_local_retention_review import digest
+    value = body.model_dump(mode="json", exclude={"password", "request_id"})
+    value["targets"].sort(key=lambda target: target["client_id"])
+    # Preserve the distinction between an absent and explicitly null organization.
+    if any("expected_organization_id" not in target.model_fields_set for target in body.targets):
+        raise ValueError("Klientens organisation mangler")
+    if len({target.client_id for target in body.targets}) != len(body.targets):
+        raise ValueError("Dubleret klient-ID")
+    return digest(value)
+
+
+def _managed_order_receipt(session, request_id, actor_id, *, expected_digest=None):
+    """Return original commit receipt, not the current deployment state."""
+    event = session.get(ClientFlowDeploymentEvent, str(request_id))
+    if event is None:
+        return None
+    payload = event.payload
+    if (event.event_type != MANAGED_ORDER_RECEIPT or event.credential_id is not None
+            or payload.get("actor_user_id") != actor_id):
+        raise HTTPException(status_code=404, detail="Bestillingskvittering ikke fundet")
+    if expected_digest is not None and payload.get("request_sha256") != expected_digest:
+        raise HTTPException(status_code=409, detail="Bestillingsidentiteten er allerede brugt")
+    result = payload["result"]
+    return {**result, "request_id": str(request_id)}
+
+
+@router.get("/managed/receipts/{request_id}")
+def managed_order_receipt(request_id: UUID, request: Request, response: Response,
+    session: Session = Depends(get_session), user=Depends(get_current_superadmin_user)):
+    _require_actor(request, user)
+    _no_store(response)
+    result = _managed_order_receipt(session, request_id, int(user.id))
+    if result is None:
+        raise HTTPException(status_code=404, detail="Bestillingskvittering ikke fundet")
+    return result
 
 
 def _control(session: Session, *, lock: bool) -> ClientFlowReleaseControl:
@@ -590,17 +633,41 @@ def authorize_managed_deployments(
     _require_actor(request, user)
     _no_store(response)
     try:
+        # A supplied identity is bound to the exact reviewed order, excluding
+        # its password. A repeat can only return the already committed receipt.
+        request_digest = _managed_order_digest(body) if body.request_id is not None else None
+        authenticated = None
+        if body.request_id is not None:
+            authenticated = _reauth(request, session, user, body.password)
+            receipt = _managed_order_receipt(session, body.request_id, int(user.id),
+                                             expected_digest=request_digest)
+            if receipt is not None:
+                return receipt
         policy = managed.current_policy()
         managed.require(body.confirmed is True and body.target_release_id == policy.target["target_release_id"]
                         and body.expected_bundle_sha256 == policy.target["bundle_sha256"]
                         and body.expected_revision == policy.revision, "Releasebestilling matcher ikke politik")
         selected = managed.select_targets(policy, body.targets)
         managed.require_control(session, policy)
-        _reauth(request, session, user, body.password)
+        if body.request_id is None:
+            authenticated = _reauth(request, session, user, body.password)
         artifact = managed.require_store(policy)
         for target in selected:
             lock_system_client(session, target.client_id)
+        # Recheck after canonical client locks: another identical request may
+        # have committed while this one waited. No second operation is created.
+        if body.request_id is not None:
+            receipt = _managed_order_receipt(session, body.request_id, int(user.id),
+                                             expected_digest=request_digest)
+            if receipt is not None:
+                return receipt
         control = managed.require_control(session, policy, lock=True)
+        _require_locked_reauth(session, int(user.id), authenticated)
+        if body.request_id is not None:
+            receipt = _managed_order_receipt(session, body.request_id, int(user.id),
+                                             expected_digest=request_digest)
+            if receipt is not None:
+                return receipt
         verified = []
         for target in selected:
             client_policy = managed.policy_for_source(target.expected_source_version, policy)
@@ -623,8 +690,18 @@ def authorize_managed_deployments(
                     "organization_scope": body.organization_scope.model_dump() if body.organization_scope else None,
                     "organization_id": client.organization_id, "allow_downgrade": False})
             rows.append({"deployment_id": deployment.id, "client_id": client.id, "state": "authorized"})
+        result = {"target_release_id": artifact["target_release_id"], "deployments": rows}
+        if body.request_id is not None:
+            # One immutable receipt per batch, in the same DB transaction as
+            # every deployment and audit row. The event PK also fences races
+            # between different batches reusing an identity.
+            append_event(session, deployment_id=rows[0]["deployment_id"],
+                         event_type=MANAGED_ORDER_RECEIPT, event_id=str(body.request_id),
+                         payload={"actor_user_id": int(user.id), "request_sha256": request_digest,
+                                  "result": result})
+            result = {**result, "request_id": str(body.request_id)}
         session.commit()
-        return {"target_release_id": artifact["target_release_id"], "deployments": rows}
+        return result
     except HTTPException:
         session.rollback()
         raise
@@ -860,6 +937,7 @@ _managed_paths = {
     ("GET", "/clientflow/standard-deployments/managed/clients/{client_id}/preview"),
     ("GET", "/clientflow/standard-deployments/managed/availability"),
     ("POST", "/clientflow/standard-deployments/managed"),
+    ("GET", "/clientflow/standard-deployments/managed/receipts/{request_id}"),
     ("GET", "/clientflow/standard-deployments/managed/physical-acceptance/clients/{client_id}/preview"),
     ("POST", "/clientflow/standard-deployments/managed/physical-acceptance"),
     ("POST", "/clientflow/standard-deployments/qualification"),

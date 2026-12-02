@@ -251,3 +251,103 @@ def test_managed_queue_100_clients_real_postgresql(postgres, monkeypatch):
             ClientFlowDeploymentEvent.event_type == managed.SLOT_EVENT)).all()
         assert len(events) == 5
         assert len({event.deployment_id for event in events}) == 5
+
+
+@pytest.mark.parametrize("same_client,same_request,expected", [
+    (True, True, 1),
+    (True, False, 1),
+    (False, True, 1),
+    (False, False, 2),
+])
+def test_managed_rollback_batch_concurrent_receipts(postgres, monkeypatch, same_client, same_request, expected):
+    """Real PostgreSQL client/control/actor locks and committed journal receipts.
+
+    Only physical archive and local client proof generation are simulated.
+    Exercise the actual batch route in two independent DB transactions.
+    """
+    from fastapi import HTTPException, Response
+    from service1 import clientflow_managed_rollout as managed
+    from service1 import clientflow_managed_rollback_preparation as prep
+    from service1.clientflow_deployments import append_event, utcnow
+    from service1.clientflow_local_retention_review import digest
+    from service1.routers import clientflow_release_administration as api
+
+    policy = managed.current_policy()
+    anchors = {}
+    now = utcnow()
+    with Session(postgres) as session:
+        control = session.get(ClientFlowReleaseControl, 1)
+        control.revision = policy.revision
+        control.stable_release_id = policy.source["target_release_id"]
+        control.stable_bundle_sha256 = policy.source["bundle_sha256"]
+        control.cutover_enabled = control.fleet_open = False
+        session.add(control)
+        session.add(Client(id=4, name="rollback-ci-client4", status="approved", ubuntu_version="26.04"))
+        session.flush()
+        for cid in (3, 4):
+            did = str(uuid4())
+            anchors[cid] = did
+            session.add(ClientFlowDeployment(id=did, client_id=cid, **policy.target,
+                state="succeeded", requested_at=now, state_updated_at=now, completed_at=now))
+        session.commit()
+
+    monkeypatch.setattr(managed, "load_catalog", lambda: {})
+    monkeypatch.setattr(managed, "require_managed_binding", lambda catalog, control: policy.source)
+    monkeypatch.setattr(api, "_reauth", lambda request, session, user, password:
+        (int(user.id), user.hashed_password, user.token_version))
+    monkeypatch.setattr(api, "add_audit_log", lambda *args, **kwargs: None)
+
+    def prepare(session, *, client_id, actor_user_id, source_id, target_id):
+        op = str(uuid4())
+        doc = {"operation_id":op, "client_id":client_id, "organization_id":None,
+               "deployment_id":anchors[client_id], "credential_id":None,
+               "source":policy.target, "target":policy.source, "rollback_authorized":False,
+               "control_revision":policy.revision, "coordination_id":prep.coordination_id(op),
+               "preparation_event_id":prep.event_id(prep.PREPARED,op),
+               "cancellation_event_id":prep.event_id(prep.CANCELLED,op),
+               "cancellation_ack_event_id":prep.event_id(prep.CANCEL_ACK,op),
+               "closure_event_id":prep.event_id(prep.CLOSED,op)}
+        sha = digest(doc)
+        append_event(session, deployment_id=anchors[client_id], event_id=op,
+                     event_type=prep.REQUESTED, payload={"request":doc, "request_sha256":sha})
+        session.flush()
+        return {"request":doc, "request_sha256":sha, "state":"requested", "rollback_authorized":False}
+
+    monkeypatch.setattr(prep, "create", prepare)
+    first_id = uuid4()
+    second_id = first_id if same_request else uuid4()
+    ready = Barrier(2, timeout=15)
+
+    def attempt(cid, rid):
+        with Session(postgres) as session:
+            session.execute(text("SET LOCAL lock_timeout = '10s'"))
+            user = session.get(User, 1)
+            body = api.RollbackBatchCreate(request_id=rid, expected_revision=policy.revision,
+                organization_scope={"kind":"all"}, password="test-only", confirmed=True,
+                targets=[{"client_id":cid, "expected_organization_id":None,
+                          "source_id":policy.target["target_release_id"],
+                          "target_id":policy.source["target_release_id"]}])
+            ready.wait()
+            try:
+                return ("ok", api.create_rollback_batch(body, None, Response(), session, user))
+            except HTTPException as exc:
+                assert exc.status_code == 409
+                return ("denied", None)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(attempt, 3, first_id)
+        b = pool.submit(attempt, 3 if same_client else 4, second_id)
+        outcomes = [a.result(timeout=30), b.result(timeout=30)]
+    successes = [value for state, value in outcomes if state == "ok"]
+    if same_client and same_request:
+        assert len(successes) == 2 and successes[0] == successes[1]
+    else:
+        assert len(successes) == expected
+    with Session(postgres) as session:
+        rows = session.exec(select(ClientFlowDeploymentEvent).where(
+            ClientFlowDeploymentEvent.event_type.in_([prep.REQUESTED, api.ROLLBACK_BATCH_RECEIPT]))).all()
+        assert len(rows) == expected * 2
+        assert sum(row.event_type == prep.REQUESTED for row in rows) == expected
+        for result in successes:
+            assert api._rollback_batch_receipt(session, result["request_id"], 1) == result
+        assert session.get(ClientFlowReleaseControl, 1).revision == policy.revision

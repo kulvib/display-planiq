@@ -215,7 +215,9 @@ test("daily administration separates open recovery work from immutable history a
   assert.match(ui, /!activeComplete \|\| activeRows.length > 0/);
   assert.match(repair, /row.repair_stage === "awaiting_admin"/);
   assert.match(repair, /if \(!pending.length\) return null/);
-  assert.match(ui, /Central rollback er endnu ikke tilgængelig/);
+  assert.match(ui, /Tekniske releasekontroller og recovery/);
+  assert.equal((ui.match(/<ClientFlowRollbackPanel /g)||[]).length,1);
+  assert.doesNotMatch(ui, /Central rollback er endnu ikke tilgængelig/);
 });
 
 
@@ -254,7 +256,7 @@ test("retention cancellation is bound to the reviewed client and operation, neve
 
 
 
-import {validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,CHECK_LABELS,canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackHistory,validateRollbackRecovery,validateRollbackRemoteRecovery,verifyRollbackRemoteCommand} from "../src/pages/adminpages/clientflowRollbackPreview.mjs";
+import {validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,CHECK_LABELS,canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackHistory,validateRollbackRecovery,validateRollbackRemoteRecovery,verifyRollbackRemoteCommand,validateRollbackOperatorStatus,rollbackSnapshotCurrent} from "../src/pages/adminpages/clientflowRollbackPreview.mjs";
 test("rollback review never converts diagnostics into an authorization",()=>{
   const base={mode:"read_only_managed_rollback_review",client_id:3,source:null,target:null,
     checks:[{id:"approved_client",verified:false}],signing_enabled:false,rollback_authorized:false,
@@ -345,4 +347,189 @@ test("release inventory frontend validates receipts but never grants rotation",(
   assert.match(panel,/getAuthSessionSignal/);
   assert.match(panel,/refreshSignal/);
   assert.match(panel,/Ingen release- eller sletningstilladelse/);
+});
+
+
+test("operation workspace shows explicit target and blocked clients without expanding release authority",()=>{
+  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  const order=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
+  const rollback=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRollbackPanel.jsx",import.meta.url),"utf8");
+  assert.ok(ui.indexOf("<ClientFlowStandardOrderPanel managed")<ui.indexOf("<ClientFlowFleetOverview clients"));
+  assert.match(order,/label="Målversion"/);
+  assert.match(order,/shown\.map\(\(row\)/);
+  assert.match(order,/!ids\.has\(row\.id\)/);
+  assert.match(order,/requireUnchangedOrderDestination\(intent\.authority/);
+  assert.match(order,/Opdateringsautoriteten er lukket/);
+  assert.match(rollback,/filterRolloutClients\(clients,organization\)/);
+  assert.match(rollback,/setOrganization\(event\.target\.value\);resetSelection\(""/);
+  assert.match(rollback,/Ingen tilbageførsel kan bestilles ud fra klientlisten alene/);
+});
+
+
+test("rollback operator status binds organization and recovery identity",()=>{
+  const snap=(version,seq)=>({target_release_id:"clientflow-"+version+"-seq-"+seq,target_version:version,target_release_sequence:seq,bundle_sha256:"a".repeat(64)});
+  const request={operation_id:"11111111-1111-4111-8111-111111111111",client_id:3,organization_id:20,
+    source:snap("1.4.4",1254),target:snap("1.4.2",1252),rollback_authorized:false};
+  const operation={request,request_sha256:"b".repeat(64),state:"prepared",cancellation:null,proof_sha256:"c".repeat(64),rollback_authorized:false};
+  const recovery={operation_id:request.operation_id,credential_state:"original_active",requires_recovery:false,
+    automatic_recovery_available:false,local_claim_verified:false};
+  const value={operation,recovery,rollback_authorized:false,preparation_enabled:true,execution_enabled:false};
+  assert.equal(validateRollbackOperatorStatus(value,3,20).operation,operation);
+  for(const delta of [{recovery:null},{rollback_authorized:true},{execution_enabled:null},{operation:{...operation,request:{...request,organization_id:21}}}])
+    assert.throws(()=>validateRollbackOperatorStatus({...value,...delta},3,20));
+  assert.throws(()=>validateRollbackOperatorStatus(value,4,20));
+  assert.throws(()=>validateRollbackOperatorStatus(value,3,null));
+  const empty={operation:null,rollback_authorized:false,preparation_enabled:false,execution_enabled:false};
+  assert.equal(validateRollbackOperatorStatus(empty,3,20).operation,null);
+});
+
+test("rollback action status is invalidated on refresh, scope change, manual read or unavailable live status",()=>{
+  const refreshSignal={revision:5};
+  const binding={clientId:3,organizationId:20,version:"1.4.4",refreshSignal,readRevision:0};
+  assert.equal(rollbackSnapshotCurrent(binding,{...binding,available:true}),true);
+  for(const delta of [{clientId:4},{organizationId:null},{version:"1.4.5"},{refreshSignal:{revision:5}},{readRevision:1},{available:false}])
+    assert.equal(rollbackSnapshotCurrent(binding,{...binding,available:true,...delta}),false);
+  assert.equal(rollbackSnapshotCurrent(null,{...binding,available:true}),false);
+  const panel=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRollbackPanel.jsx",import.meta.url),"utf8");
+  assert.match(panel,/refreshSignal,readRevision,statusAvailable,busy/);
+  assert.match(panel,/readRef\.current\?\.abort\(\)/);
+  assert.match(panel,/validateRollbackOperatorStatus\(data,clientId,organizationId\)/);
+  assert.doesNotMatch(panel,/setInterval\(|setTimeout\(/);
+});
+
+
+test("fleet rollback inventory is bounded and cannot imply execution authority", async()=>{
+  const {validatePendingRollbackInventory}=await import("../src/pages/adminpages/clientflowRollbackPreview.mjs");
+  const rows=Array.from({length:120},(_,i)=>({client_id:i+1,organization_id:null,
+    operation_id:"00000000-0000-4000-8000-"+String(i).padStart(12,"0"),
+    source_release_id:"clientflow-1.4.4-seq-1254",target_release_id:"clientflow-1.4.2-seq-1252"}));
+  assert.equal(validatePendingRollbackInventory(rows,true),rows);
+  assert.throws(()=>validatePendingRollbackInventory(rows,false));
+  assert.throws(()=>validatePendingRollbackInventory([...rows,rows[0]],true));
+  assert.throws(()=>validatePendingRollbackInventory([{...rows[0],target_release_id:rows[0].source_release_id}],true));
+  assert.throws(()=>validatePendingRollbackInventory([{...rows[0],organization_id:"3"}],true));
+  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  assert.match(ui,/ClientFlowStandardOrderPanel managed key=/);
+  assert.match(ui,/pendingRows=\{status.pending_rollbacks\}/);
+});
+
+
+test("rollback batch receipt binds every client, organization and release without execution authority",async()=>{
+  const {verifyRollbackBatchReceipt,MAX_ROLLBACK_BATCH}=await import("../src/pages/adminpages/clientflowRollbackPreview.mjs");
+  const requestId="00000000-0000-4000-8000-000000000001";
+  const targets=Array.from({length:MAX_ROLLBACK_BATCH},(_,i)=>({client_id:i+1,
+    expected_organization_id:null,source_id:"clientflow-1.4.4-seq-1254",target_id:"clientflow-1.4.2-seq-1252"}));
+  const value={request_id:requestId,revision:5,rollback_authorized:false,preparations:targets.map((t,i)=>({
+    client_id:t.client_id,organization_id:null,source_id:t.source_id,target_id:t.target_id,
+    request_sha256:"a".repeat(64),operation_id:"00000000-0000-4000-8000-"+String(i+10).padStart(12,"0")}))};
+  assert.equal(verifyRollbackBatchReceipt(value,requestId,5,targets),value);
+  for(const delta of [{rollback_authorized:true},{revision:4},{request_id:"other"},
+    {preparations:value.preparations.slice(1)},
+    {preparations:[{...value.preparations[0],organization_id:1},...value.preparations.slice(1)]},
+    {preparations:[{...value.preparations[0],target_id:targets[0].source_id},...value.preparations.slice(1)]},
+    {preparations:[value.preparations[1],...value.preparations.slice(1)]}])
+    assert.throws(()=>verifyRollbackBatchReceipt({...value,...delta},requestId,5,targets));
+});
+
+
+test("rollback locator survives reload without persisting credentials or crossing actors",async()=>{
+  const {rollbackBatchLocator,rememberRollbackBatchLocator,readRollbackBatchLocator,clearRollbackBatchLocator}=await import("../src/pages/adminpages/clientflowRollbackPreview.mjs");
+  const values=new Map();
+  const storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};
+  const id="00000000-0000-4000-8000-000000000001";
+  const locator=rollbackBatchLocator(id,5,[{client_id:3,expected_organization_id:null,
+    source_id:"clientflow-1.4.4-seq-1254",target_id:"clientflow-1.4.2-seq-1252",password:"secret"}]);
+  rememberRollbackBatchLocator(storage,1,locator);
+  assert.deepEqual(readRollbackBatchLocator(storage,1),locator);
+  assert.equal(readRollbackBatchLocator(storage,2),null);
+  assert.doesNotMatch([...values.values()][0],/secret|password/);
+  assert.throws(()=>rememberRollbackBatchLocator(storage,1,locator));
+  assert.equal(clearRollbackBatchLocator(storage,1,"other"),false);
+  assert.equal(clearRollbackBatchLocator(storage,1,id),true);
+  assert.equal(readRollbackBatchLocator(storage,1),null);
+});
+
+
+test("rollback capacity remains advisory even when slots are available",async()=>{
+  const {validateRollbackExecutionCapacity}=await import("../src/pages/adminpages/clientflowRollbackPreview.mjs");
+  const valid={limit:4,occupied:3,complete:true,rollback_authorized:false};
+  assert.equal(validateRollbackExecutionCapacity(valid),valid);
+  assert.equal(validateRollbackExecutionCapacity({...valid,occupied:5}).occupied,5);
+  for(const delta of [{complete:false},{rollback_authorized:true},{occupied:-1},{limit:0},{occupied:1001}])
+    assert.throws(()=>validateRollbackExecutionCapacity({...valid,...delta}));
+});
+
+
+test("rollback approval expiry is an admin observation, not new authority",async()=>{
+  const {validateRollbackOperatorStatus,canApproveRollback}=await import("../src/pages/adminpages/clientflowRollbackPreview.mjs");
+  const empty={operation:null,rollback_authorized:false,preparation_enabled:true,execution_enabled:false,
+    observed_at:1000,approval_expired:false};
+  assert.equal(validateRollbackOperatorStatus(empty,3,null).approval_expired,false);
+  assert.throws(()=>validateRollbackOperatorStatus({...empty,approval_expired:true},3,null));
+  assert.throws(()=>validateRollbackOperatorStatus({...empty,observed_at:"1000"},3,null));
+  assert.equal(canApproveRollback(empty),false);
+});
+
+
+test("rollback approval locators bind exact local proof and use the approval receipt route",async()=>{
+  const {rollbackBatchLocator,rememberRollbackBatchLocator,readRollbackBatchLocator,rollbackBatchPath,
+    verifyRollbackOperationReceipt}=await import("../src/pages/adminpages/clientflowRollbackPreview.mjs");
+  const requestId="00000000-0000-4000-8000-000000000001";
+  const target={client_id:3,expected_organization_id:null,source_id:"clientflow-1.4.4-seq-1254",
+    target_id:"clientflow-1.4.2-seq-1252",operation_id:"00000000-0000-4000-8000-000000000002",
+    request_sha256:"a".repeat(64),proof_sha256:"b".repeat(64)};
+  const locator=rollbackBatchLocator(requestId,5,[{...target,password:"secret",reason:"private reason"}],"approval");
+  assert.equal(rollbackBatchPath(locator.kind),"/api/clientflow/release-administration/rollback/approval-batches");
+  assert.doesNotMatch(JSON.stringify(locator),/secret|password|private reason/);
+  const value={request_id:requestId,revision:5,rollback_authorized:false,
+    approvals:[{...target,approval_sha256:"c".repeat(64),expires_at:1600}]};
+  assert.equal(verifyRollbackOperationReceipt(value,locator),value);
+  for(const delta of [{rollback_authorized:true},{revision:4},
+    {approvals:[{...value.approvals[0],proof_sha256:"d".repeat(64)}]},
+    {approvals:[{...value.approvals[0],expires_at:0}]},{approvals:[]}])
+    assert.throws(()=>verifyRollbackOperationReceipt({...value,...delta},locator));
+  assert.throws(()=>verifyRollbackOperationReceipt({request_id:requestId,revision:5,rollback_authorized:false,preparations:[]},locator));
+  assert.throws(()=>rollbackBatchLocator(requestId,5,[target,{...target,client_id:4}],"approval"));
+  const values=new Map();
+  const storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};
+  rememberRollbackBatchLocator(storage,1,locator);
+  assert.deepEqual(readRollbackBatchLocator(storage,1),locator);
+  assert.throws(()=>rememberRollbackBatchLocator(storage,1,rollbackBatchLocator(requestId,5,[target])));
+  assert.equal(rollbackBatchPath(undefined),"/api/clientflow/release-administration/rollback/batches");
+});
+
+
+test("rollback queue is advisory and binds every durable reservation and expiry",async()=>{
+  const {validateRollbackQueue}=await import("../src/pages/adminpages/clientflowRollbackPreview.mjs");
+  const op="00000000-0000-4000-8000-000000000001";
+  const reservations=[{client_id:3,operation_id:op}];
+  const row={client_id:3,operation_id:op,state:"approved_waiting",approval_expires_at:1600};
+  const value={complete:true,observed_at:1000,delivery_enabled:false,rollback_authorized:false,entries:[row]};
+  assert.equal(validateRollbackQueue(value,reservations),value);
+  assert.throws(()=>validateRollbackQueue({...value,rollback_authorized:true},reservations));
+  assert.throws(()=>validateRollbackQueue({...value,observed_at:1600},reservations));
+  assert.equal(validateRollbackQueue({...value,observed_at:1600,entries:[{...row,state:"approval_expired"}]},reservations).entries[0].state,"approval_expired");
+  assert.throws(()=>validateRollbackQueue({...value,entries:[{...row,client_id:4}]},reservations));
+  assert.throws(()=>validateRollbackQueue({...value,entries:[]},reservations));
+});
+
+
+test("rollback expiry refresh uses the existing realtime boundary and server observation",async()=>{
+  const {rollbackQueueRefreshDelay}=await import("../src/pages/adminpages/clientflowRollbackPreview.mjs");
+  const op="00000000-0000-4000-8000-000000000001";
+  const reservation={client_id:3,organization_id:null,operation_id:op,
+    source_release_id:"clientflow-1.4.4-seq-1254",target_release_id:"clientflow-1.4.2-seq-1252"};
+  const row={client_id:3,operation_id:op,state:"approved_waiting",approval_expires_at:1600};
+  const queue={complete:true,observed_at:1000,delivery_enabled:false,rollback_authorized:false,entries:[row]};
+  const status={pending_rollbacks_complete:true,pending_rollbacks:[reservation],rollback_queue:queue};
+  assert.equal(rollbackQueueRefreshDelay(status),600000);
+  assert.equal(rollbackQueueRefreshDelay({...status,rollback_queue:{...queue,observed_at:1600,
+    entries:[{...row,state:"approval_expired"}]}}),Infinity);
+  assert.equal(rollbackQueueRefreshDelay({...status,pending_rollbacks_complete:false}),Infinity);
+  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  assert.match(ui,/performance.now\(\) >= rollbackExpiryDeadline.current/);
+  const rollback=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRollbackPanel.jsx",import.meta.url),"utf8");
+  const forward=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
+  assert.match(rollback,/ack===receipt.locator.request_id/);
+  assert.match(forward,/acknowledgeUnknown===receiptState.locator.request_id/);
 });

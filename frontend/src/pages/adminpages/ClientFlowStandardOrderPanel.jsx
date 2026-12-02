@@ -1,13 +1,23 @@
 import * as React from "react";
 import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Paper, Stack, TextField, Typography } from "@mui/material";
 import client from "../../api/client";
-import { BASELINE_ID, BASELINE_VERSION, MAX_ORDER_CLIENTS, eligibleOrderClients, prepareOrderTargets, validateOrderAvailability, verifyOrderResult } from "./clientflowStandardOrders.mjs";
+import { getAuthSessionSignal } from "../../api";
+import { BASELINE_ID, BASELINE_VERSION, MAX_ORDER_CLIENTS, eligibleOrderClients, prepareOrderTargets, validateOrderAvailability, verifyOrderResult, orderClientReadiness, requireUnchangedOrderDestination, receiptStorageKey, pendingOrderLocator, readPendingOrder, rememberPendingOrder, clearPendingOrder } from "./clientflowStandardOrders.mjs";
 
 import { organizationOptions, organizationScope, filterRolloutClients, visibleSelection, bindOrganizationTargets } from "./clientflowRolloutSelection.mjs";
 
 const ORDER_PATH = "/api/clientflow/standard-deployments";
+const READINESS = {
+  inventory_unverified: ["Status ufuldstændig", "warning"],
+  active_operation: ["Aktiv opdatering", "info"],
+  unknown_source: ["Kildeversion ukendt", "warning"],
+  target_reported: ["Rapporterer målversion", "default"],
+  source_not_certified: ["Ingen dokumenteret direkte overgang", "warning"],
+  authority_closed: ["Opdateringsautoritet lukket", "default"],
+  reviewable: ["Kan gennemgås", "info"],
+};
 
-export default function ClientFlowStandardOrderPanel({status, onAuthorized, managed = false}) {
+export default function ClientFlowStandardOrderPanel({status, onAuthorized, managed = false, statusAvailable = true}) {
   const policy = managed ? status.managed_rollout : null;
   const max = policy?.max_clients ?? MAX_ORDER_CLIENTS;
   const targetVersion = policy?.target_version ?? BASELINE_VERSION;
@@ -21,15 +31,71 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
   const [message, setMessage] = React.useState("");
+  const actorId = status.receipt_actor_id;
+  const [receiptState,setReceiptState] = React.useState({ready:false,locator:null});
+  const [receiptRetry,setReceiptRetry] = React.useState(0);
+  const [acknowledgeUnknown,setAcknowledgeUnknown] = React.useState(null);
   const request = React.useRef(null);
   const mounted = React.useRef(false);
   React.useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; request.current?.abort(); };
+    const auth = getAuthSessionSignal();
+    const stop = () => { request.current?.abort(); setPassword(""); setIntent(null); };
+    auth?.addEventListener("abort", stop, {once:true});
+    return () => { mounted.current = false; auth?.removeEventListener("abort",stop); request.current?.abort(); };
   }, []);
+  React.useEffect(() => {
+    if (!managed) return undefined;
+    const controller = new AbortController();
+    const auth = getAuthSessionSignal();
+    if (auth?.aborted) return undefined;
+    const stop = () => controller.abort();
+    auth?.addEventListener("abort",stop,{once:true});
+    const sync = async () => {
+      if (request.current || controller.signal.aborted) return;
+      let locator;
+      try {
+        locator = readPendingOrder(window.localStorage,actorId);
+        setReceiptState({ready:true,locator});
+      } catch {
+        setReceiptState({ready:false,locator:null});
+        return;
+      }
+      if (!locator || !statusAvailable) return;
+      try {
+        const {data} = await client.get(orderPath+"/receipts/"+locator.request_id,{signal:controller.signal});
+        verifyOrderResult(data,locator.targets,locator.target_release_id,locator.request_id);
+        if (controller.signal.aborted || request.current) return;
+        clearPendingOrder(window.localStorage,actorId,locator.request_id);
+        setReceiptState({ready:true,locator:readPendingOrder(window.localStorage,actorId)});
+        setAcknowledgeUnknown(null);
+        setError("");
+        setMessage(locator.targets.length+" opdatering(er) bestilt. Tidligere kvittering genfundet.");
+      } catch {
+        // Absence or a failed lookup is not evidence that the order failed.
+      }
+    };
+    const retry = event => {
+      if (event.type==="storage" && event.key!==null) {
+        try { if (event.key!==receiptStorageKey(actorId)) return; } catch { return; }
+      }
+      setReceiptRetry(n=>n+1);
+    };
+    void sync();
+    window.addEventListener("online",retry);
+    window.addEventListener("storage",retry);
+    return () => {
+      controller.abort();
+      auth?.removeEventListener("abort",stop);
+      window.removeEventListener("online",retry);
+      window.removeEventListener("storage",retry);
+    };
+  },[managed,actorId,status,statusAvailable,orderPath,receiptRetry,busy]);
   const eligible = React.useMemo(() => eligibleOrderClients(status, managed), [status, managed]);
   const organizations = React.useMemo(() => organizationOptions(status.available_clients || []), [status.available_clients]);
   const filtered = React.useMemo(() => filterRolloutClients(eligible, organization, query), [eligible, organization, query]);
+  const readiness = React.useMemo(() => orderClientReadiness(status, managed), [status, managed]);
+  const shown = React.useMemo(() => filterRolloutClients(readiness, organization, query), [readiness, organization, query]);
   const ids = React.useMemo(() => new Set(filtered.map(row=>row.id)), [filtered]);
   const visible = visibleSelection(selected, filtered, max);
   React.useEffect(() => {
@@ -37,12 +103,14 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
   }, [filtered, max]);
   const selectOrganization = value => {setOrganization(value);setSelected([]);setError("");};
   const selectQuery = value => {setQuery(value);setSelected([]);setError("");};
-  const allowed = (managed ? policy?.review_available === true : status.standard_order_review_available === true) && status.active_deployments_complete === true;
+  const allowed = (managed ? policy?.review_available === true && statusAvailable &&
+    receiptState.ready && !receiptState.locator : status.standard_order_review_available === true) &&
+    status.active_deployments_complete === true;
   const toggle = (id) => setSelected((previous) => previous.includes(id) ? previous.filter((value) => value !== id) :
     previous.length < max && ids.has(id) ? [...previous,id] : previous);
   const close = () => { if (!busy) {setIntent(null);setPassword("");} };
   const review = async () => {
-    if (busy || request.current || !allowed) return;
+    if (busy || request.current || !allowed || getAuthSessionSignal()?.aborted) return;
     let targets;
     try { targets = bindOrganizationTargets(prepareOrderTargets(status, visible, managed), filtered, organization); }
     catch (err) {setError(err.message);return;}
@@ -68,25 +136,62 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
   };
   const confirm = async (event) => {
     event.preventDefault();
-    if (busy || request.current || !intent || !password || !allowed) return;
+    if (busy || request.current || !intent || !password || !allowed || getAuthSessionSignal()?.aborted) return;
     let targets;
     try {
       targets = bindOrganizationTargets(prepareOrderTargets(status, intent.targets.map(row=>row.client_id), managed), filtered, organization);
+      requireUnchangedOrderDestination(intent.authority, targetId, targetVersion, status.revision);
       if (intent.scopeKey !== organization || intent.authority.revision !== status.revision ||
           JSON.stringify(targets)!==JSON.stringify(intent.targets)) throw new Error("Klientvalget, organisationen eller releasekontrollen er ændret");
     } catch (err) {setError(err.message);setIntent(null);setPassword("");return;}
+    let requestId = null;
+    if (managed) {
+      try {
+        requestId = globalThis.crypto.randomUUID();
+        const locator = rememberPendingOrder(window.localStorage,actorId,pendingOrderLocator(requestId,targetId,targets));
+        setReceiptState({ready:true,locator});
+        setAcknowledgeUnknown(null);
+      } catch {
+        setError("Sikker bestillingsreference kunne ikke gemmes. Ingen bestilling sendt.");
+        setPassword("");setIntent(null);setReceiptRetry(n=>n+1);return;
+      }
+    }
     const controller = new AbortController();
     request.current = controller;
     const body = {target_release_id:targetId, expected_bundle_sha256:intent.authority.bundle_sha256,
-      expected_revision:intent.authority.revision, organization_scope:intent.scope, targets, confirmed:true, password};
+      expected_revision:intent.authority.revision, organization_scope:intent.scope, targets, confirmed:true, password,
+      ...(requestId ? {request_id:requestId} : {})};
     setPassword("");setBusy(true);setError("");
     try {
       const {data} = await client.post(orderPath, body, {signal:controller.signal});
-      verifyOrderResult(data, targets, targetId);
+      verifyOrderResult(data, targets, targetId, requestId);
       if (!mounted.current || controller.signal.aborted) return;
+      if (requestId) {
+        clearPendingOrder(window.localStorage,actorId,requestId);
+        setReceiptState({ready:true,locator:readPendingOrder(window.localStorage,actorId)});
+      }
       setSelected([]);setMessage(targets.length + " opdatering(er) bestilt. Følg den faktiske status nedenfor.");
     } catch (err) {
-      if (mounted.current && !controller.signal.aborted) setError((err?.message || "Bestillingens resultat er ukendt") + " Hent status før et nyt forsøg.");
+      // A transport failure can occur after commit. Reconcile by a read-only
+      // receipt lookup; never issue a second POST automatically.
+      if (requestId && mounted.current && !controller.signal.aborted) {
+        try {
+          const {data} = await client.get(orderPath + "/receipts/" + requestId, {signal:controller.signal});
+          verifyOrderResult(data, targets, targetId, requestId);
+          if (!mounted.current || controller.signal.aborted) return;
+          clearPendingOrder(window.localStorage,actorId,requestId);
+          setReceiptState({ready:true,locator:readPendingOrder(window.localStorage,actorId)});
+          setSelected([]);
+          setMessage(targets.length + " opdatering(er) bestilt. Kvittering genfundet; følg aktuel status nedenfor.");
+        } catch {
+          if (mounted.current && !controller.signal.aborted) {
+            setSelected([]);
+            setError("Bestillingen kunne ikke bekræftes. Gentag ikke bestillingen uden at kontrollere status. Reference: " + requestId);
+          }
+        }
+      } else if (mounted.current && !controller.signal.aborted) {
+        setError((err?.message || "Bestillingens resultat er ukendt") + " Hent status før et nyt forsøg.");
+      }
     } finally {
       body.password = "";
       if (request.current === controller) request.current = null;
@@ -100,9 +205,36 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
   return <Paper elevation={0} sx={{p:{xs:2,md:2.5},borderRadius:2,bgcolor:"rgba(15,23,42,0.74)",border:"1px solid rgba(148,163,184,0.30)"}}>
     <Stack spacing={2}>
       <Typography variant="h6" fontWeight={850}>{managed ? "Opdatering" : "Installer standardrelease"}</Typography>
-      {!allowed && <Typography color="text.secondary">{status.active_deployments_complete === true ? "Ingen opdatering kan bestilles lige nu." : "Opdateringsstatus er ufuldstændig."}</Typography>}
-      {allowed && <>
-      <Typography color="text.secondary">ClientFlow {targetVersion} · Vælg klienter</Typography>
+      {managed && !receiptState.ready && <Alert severity="warning">Bestillingsreferencen kan ikke verificeres i browseren. Nye bestillinger er spærret.</Alert>}
+      {managed && receiptState.locator && <Alert severity="warning">
+        <Stack spacing={1}>
+          <Typography variant="body2">En tidligere bestilling afventer kvittering. Der sendes ingen ny bestilling automatisk. Reference: {receiptState.locator.request_id}</Typography>
+          <Button size="small" disabled={busy || !statusAvailable} onClick={()=>setReceiptRetry(n=>n+1)}>Kontrollér kvittering igen</Button>
+          <Box component="label" sx={{display:"flex",alignItems:"center",gap:1}}>
+            <Checkbox checked={acknowledgeUnknown===receiptState.locator.request_id} disabled={busy || !statusAvailable}
+              onChange={event=>setAcknowledgeUnknown(event.target.checked?receiptState.locator.request_id:null)} />
+            <Typography variant="caption">Jeg har kontrolleret aktive opdateringer og historik og forstår, at en manglende kvittering ikke beviser, at bestillingen mislykkedes.</Typography>
+          </Box>
+          <Button size="small" disabled={busy || !statusAvailable || acknowledgeUnknown!==receiptState.locator.request_id} onClick={()=>{
+            try {
+              if(acknowledgeUnknown!==receiptState.locator.request_id ||
+                !clearPendingOrder(window.localStorage,actorId,receiptState.locator.request_id))
+                  throw new Error("Bestillingsreference ændret");
+              setReceiptState({ready:true,locator:readPendingOrder(window.localStorage,actorId)});
+              setAcknowledgeUnknown(null);setSelected([]);
+              setError("Lokal afstemning afsluttet manuelt. Ingen serveroperation er annulleret eller gentaget.");
+              void onAuthorized?.();
+            } catch {setError("Lokal afstemning kunne ikke afsluttes");}
+          }}>Afslut kun lokal afstemning</Button>
+        </Stack>
+      </Alert>}
+      {!allowed && !receiptState.locator && <Alert severity="info">{status.active_deployments_complete === true ? "Opdateringsautoriteten er lukket. Du kan se målversionen og klienternes rapporterede kompatibilitet, men ingen opdatering kan bestilles." : "Opdateringsstatus er ufuldstændig. Ingen bestilling kan oprettes."}</Alert>}
+      <Typography color="text.secondary">Vælg organisation og klienter. Kun backendens registrerede målversion vises; yderligere kompatible versioner kræver dokumenteret autoritet.</Typography>
+      <TextField select size="small" label="Målversion" value={targetId} sx={{maxWidth:360}}
+        helperText={allowed ? "Registreret mål for den aktuelle overgang" : "Registreret mål – bestilling er lukket"}
+        disabled={busy || Boolean(intent)}>
+        <MenuItem value={targetId}>ClientFlow {targetVersion}</MenuItem>
+      </TextField>
       <Stack direction={{xs:"column",sm:"row"}} gap={1.5}>
         <TextField fullWidth size="small" label="Søg klient" value={query} disabled={busy || Boolean(intent)} onChange={(event)=>selectQuery(event.target.value)} />
         <TextField select size="small" label="Organisation" value={organization} disabled={busy || Boolean(intent)} onChange={(event)=>selectOrganization(event.target.value)} sx={{minWidth:200}}>
@@ -112,23 +244,23 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
       </Stack>
       <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
         <Chip label={visible.length + " / " + max + " valgt"} />
-        <Button size="small" disabled={!allowed || busy || visible.length>=max || !filtered.length}
+        <Button size="small" disabled={!allowed || busy || Boolean(intent) || visible.length>=max || !filtered.length}
           onClick={()=>setSelected([...new Set([...visible,...filtered.map(row=>row.id)])].slice(0,max))}>{filtered.length > max ? "Vælg op til "+max : "Vælg alle viste klienter"}</Button>
-        <Button size="small" disabled={busy || !visible.length} onClick={()=>setSelected([])}>Ryd valg</Button>
+        <Button size="small" disabled={busy || Boolean(intent) || !visible.length} onClick={()=>setSelected([])}>Ryd valg</Button>
       </Stack>
       <Box sx={{maxHeight:340,overflowY:"auto",border:1,borderColor:"divider",borderRadius:2}}>
-        {filtered.map((row)=><Box key={row.id} component="label" sx={{display:"flex",alignItems:"center",gap:1,p:1,borderBottom:1,borderColor:"divider"}}>
-          <Checkbox checked={visible.includes(row.id)} disabled={!allowed || busy || (!visible.includes(row.id) && visible.length>=max)}
+        {shown.map((row)=><Box key={row.id} component="label" sx={{display:"flex",alignItems:"center",gap:1,p:1,borderBottom:1,borderColor:"divider",flexWrap:"wrap"}}>
+          <Checkbox checked={visible.includes(row.id)} disabled={!allowed || busy || Boolean(intent) || !ids.has(row.id) || (!visible.includes(row.id) && visible.length>=max)}
             onChange={()=>toggle(row.id)} inputProps={{"aria-label":"Vælg " + row.name}}/>
-          <Box sx={{minWidth:0}}><Typography fontWeight={750}>{row.name}</Typography>
-            <Typography variant="caption" color="text.secondary">{[row.organization_name,row.locality,"v"+row.reported_version].filter(Boolean).join(" · ")}</Typography></Box>
+          <Box sx={{minWidth:0,flex:"1 1 180px"}}><Typography fontWeight={750}>{row.name}</Typography>
+            <Typography variant="caption" color="text.secondary">{[row.organization_name,row.locality,row.reported_version ? "v"+row.reported_version : "Ukendt version"].filter(Boolean).join(" · ")}</Typography></Box>
+          <Chip size="small" variant="outlined" label={READINESS[row.readiness][0]} color={READINESS[row.readiness][1]} />
         </Box>)}
-        {!filtered.length && <Typography sx={{p:2}} color="text.secondary">{allowed ? "Ingen klienter med en kompatibel rapporteret version i visningen." : "Klientvalg afventer verificeret udrulningsstatus."}</Typography>}
+        {!shown.length && <Typography sx={{p:2}} color="text.secondary">Ingen klienter matcher organisationen og søgningen.</Typography>}
       </Box>
-      <Typography variant="caption" color="text.secondary">{filtered.length} kompatible klienter i visningen · Maks. {max} pr. bestilling</Typography>
+      <Typography variant="caption" color="text.secondary">{filtered.length} klienter kan gennemgås af {shown.length} viste · Maks. {max} pr. bestilling. Backend verificerer den faktiske installationsautoritet.</Typography>
       {managed && <Typography variant="caption" color="text.secondary">{policy.max_concurrent} samtidige opdateringer; øvrige afventer i køen.</Typography>}
-      <Button variant="contained" disabled={!allowed || busy || !visible.length} onClick={review}>Gennemgå installation af ClientFlow {targetVersion}</Button>
-      </>}
+      <Button variant="contained" disabled={!allowed || busy || Boolean(intent) || !visible.length} onClick={review}>Gennemgå opdatering til ClientFlow {targetVersion}</Button>
       {error && <Alert severity="error">{error}</Alert>}
       {message && <Alert severity="success">{message}</Alert>}
     </Stack>

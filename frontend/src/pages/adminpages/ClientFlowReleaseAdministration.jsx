@@ -19,6 +19,7 @@ import ClientFlowRollbackPanel from "./ClientFlowRollbackPanel";
 import ClientFlowRotationInventoryPanel from "./ClientFlowRotationInventoryPanel";
 import { validateStandardBaselineResponse } from "./clientflowStandardOrders.mjs";
 import { CANCELLABLE_STATES } from "./clientflowDeploymentHistory.mjs";
+import { rollbackQueueRefreshDelay } from "./clientflowRollbackPreview.mjs";
 
 const RELEASE_PATH = "/api/clientflow/release-administration";
 const EMPTY_CLIENTS = Object.freeze([]);
@@ -38,6 +39,7 @@ export default function ClientFlowReleaseAdministration() {
   const [activeVisibleCount, setActiveVisibleCount] = React.useState(20);
   const [historyVisibleCount, setHistoryVisibleCount] = React.useState(3);
   const controllerRef = React.useRef(null);
+  const rollbackExpiryDeadline = React.useRef(Infinity);
   const [liveStatus, setLiveStatus] = React.useState("connecting");
 
   const refresh = React.useCallback(async () => {
@@ -55,11 +57,15 @@ export default function ClientFlowReleaseAdministration() {
       if (data?.managed_catalog !== true) throw new Error("Managed standardkatalog kræves");
       const checked = validateStandardBaselineResponse(data);
       if (checked.pending_recoveries_complete === true && (!Array.isArray(checked.pending_recoveries) || checked.pending_recoveries.length > 1000)) throw new Error("Ugyldig recoveryoversigt");
+      // Server-observed TTL converted to a monotonic browser deadline.
+      // Refresh only on the already-existing realtime wait boundary.
+      rollbackExpiryDeadline.current = performance.now() + rollbackQueueRefreshDelay(checked);
       setStatus(checked);
       setError("");
       return true;
     } catch (err) {
       if (controller.signal.aborted || err?.name === "AbortError") return false;
+      rollbackExpiryDeadline.current = Infinity;
       setStatus(null); // Any unavailable or unexpected policy is a HARD STOP.
       setError(err?.message || "Releaseadministrationen kunne ikke hentes");
       return false;
@@ -123,7 +129,8 @@ export default function ClientFlowReleaseAdministration() {
               continue;
             }
             failures = 0;
-            if (result?.changed === true || next > generation) {
+            if (result?.changed === true || next > generation ||
+                performance.now() >= rollbackExpiryDeadline.current) {
               generation = next;
               if (!await waitForRealtimeRetry(750, signal)) break;
               if (!await refresh()) throw new Error("Release-status kunne ikke verificeres");
@@ -211,20 +218,53 @@ export default function ClientFlowReleaseAdministration() {
       {!status ? (loading ? <Box sx={{ p: 3 }}><CircularProgress aria-label="Henter releaseadministration" /></Box>
         : <Alert severity="error">Release- og klientdata er ikke verificeret. Alle handlinger er spærret.</Alert>) : (
         <>
-          <ClientFlowFleetOverview clients={available} release={release} stableVersion={status.stable_version} activeRows={activeRows} activeComplete={activeComplete} managedPolicy={status.managed_rollout} />
-          {status.managed_rollout && <ClientFlowStandardOrderPanel managed status={status} onAuthorized={refresh} />}
           <Paper elevation={0} sx={panelSx}>
-            <Typography variant="h6" fontWeight={850}>Rollback</Typography>
-            <Typography color="text.secondary">Central rollback er endnu ikke tilgængelig. Automatisk recovery er en særskilt funktion.</Typography>
+            <Stack direction="row" gap={1.5} flexWrap="wrap" alignItems="center">
+              <Chip label={"Standard · " + status.stable_version} variant="outlined" />
+              {status.managed_rollout && <Chip label={"Registreret mål · " + status.managed_rollout.target_version} variant="outlined" />}
+              <Chip label={status.managed_rollout?.review_available === true ? "Opdatering kan gennemgås" : "Opdatering lukket"} color={status.managed_rollout?.review_available === true ? "info" : "default"} />
+              <Typography variant="caption" color="text.secondary" sx={{ml:"auto"}}>Kontrolrevision {status.revision}</Typography>
+            </Stack>
           </Paper>
           {status.pending_recoveries_complete !== true && <Alert severity="warning">Aktuelle recoveryopgaver kunne ikke verificeres. Hent status igen.</Alert>}
           {status.pending_recoveries_complete === true && <ClientFlowLocalRepairPanel rows={status.pending_recoveries} onChanged={refresh} />}
-          <ClientFlowRollbackPanel clients={available} />
-          <ClientFlowRetentionPanel clients={available} onChanged={refresh} />
-          <ClientFlowRotationInventoryPanel clients={available} refreshSignal={status} />
-          {status.qualification_review_available === true && <ClientFlowQualificationPanel status={status} onPrepared={refresh} />}
-          {status.managed_rollout && !status.managed_rollout.review_available && !status.closed_standard_transition_pending && status.stable_release_id !== status.managed_rollout.target_release_id && <ClientFlowManagedAcceptancePanel status={status} onAccepted={refresh} />}
           {status.managed_catalog && status.closed_standard_transition_pending && <Alert severity="info">Standardpromovering afventer verificeret, lukket databasebinding. Ingen nye opdateringer kan bestilles.</Alert>}
+          {status.managed_rollout && <ClientFlowStandardOrderPanel managed key={status.receipt_actor_id ?? "unverified"} status={status} statusAvailable={liveStatus === "active" && !loading} onAuthorized={refresh} />}
+          <ClientFlowRollbackPanel clients={available} key={status.receipt_actor_id ?? "unverified"} refreshSignal={status} statusAvailable={liveStatus === "active" && !loading} pendingRows={status.pending_rollbacks} pendingComplete={status.pending_rollbacks_complete} onChanged={refresh} />
+          <ClientFlowFleetOverview clients={available} release={release} stableVersion={status.stable_version} activeRows={activeRows} activeComplete={activeComplete} managedPolicy={status.managed_rollout} />
+          <Accordion disableGutters defaultExpanded={false} sx={panelSx}>
+            <AccordionSummary expandIcon={<ExpandMoreIcon />}><Typography fontWeight={850}>Tekniske releasekontroller og recovery</Typography></AccordionSummary>
+            <AccordionDetails sx={{p:0}}>
+              <Stack spacing={1.5}>
+                <Alert severity="info">De eksisterende overgangskontroller bevares, indtil automatisk releaseautoritet er implementeret og verificeret.</Alert>
+                {status.managed_rollout && (
+                  <Box sx={{p:1.5,border:"1px solid rgba(148,163,184,0.30)",borderRadius:2}}>
+                    <Typography fontWeight={750}>Registrerede direkte opdateringsveje</Typography>
+                    {status.managed_rollout.compatibility ? (
+                      <Stack spacing={1} sx={{mt:1}}>
+                        <Typography variant="body2" color="text.secondary">
+                          Mål {status.managed_rollout.target_version} · {status.managed_rollout.compatibility.requires_reboot ? "Genstart kræves" : "Genstart ikke krævet"}.
+                          Registrering er ikke en installationsgodkendelse. Registerretention er ikke bevis for fysisk lagerstatus.
+                        </Typography>
+                        <Box sx={{maxHeight:240,overflowY:"auto"}}>
+                          {status.managed_rollout.compatibility.sources.map(source => (
+                            <Stack key={source.release_id} direction="row" gap={1} flexWrap="wrap" alignItems="center" sx={{py:0.5}}>
+                              <Typography variant="body2">{source.version} → {status.managed_rollout.target_version}</Typography>
+                              <Chip size="small" variant="outlined" label={source.retained_in_registry ? "Omfattet af lagerretention" : "Ikke omfattet af lagerretention"} />
+                            </Stack>
+                          ))}
+                        </Box>
+                      </Stack>
+                    ) : <Alert severity="info" sx={{mt:1}}>Kompatibilitetsmatricen er endnu ikke tilgængelig fra backend.</Alert>}
+                  </Box>
+                )}
+                <ClientFlowRetentionPanel clients={available} onChanged={refresh} />
+                <ClientFlowRotationInventoryPanel clients={available} refreshSignal={status} />
+                {status.qualification_review_available === true && <ClientFlowQualificationPanel status={status} onPrepared={refresh} />}
+                {status.managed_rollout && !status.managed_rollout.review_available && !status.closed_standard_transition_pending && status.stable_release_id !== status.managed_rollout.target_release_id && <ClientFlowManagedAcceptancePanel status={status} onAccepted={refresh} />}
+              </Stack>
+            </AccordionDetails>
+          </Accordion>
           {(!activeComplete || activeRows.length > 0) && <Paper elevation={0} sx={panelSx}>
             <Typography variant="h6" fontWeight={850} sx={{ mb: 1 }}>Aktive opdateringer {activeComplete ? `(${activeRows.length})` : ""}</Typography>
             {!activeComplete && <Alert severity="warning" sx={{ mb: 1 }}>Den fulde aktive status er ikke tilgængelig. Ingen annullering kan bestilles her.</Alert>}

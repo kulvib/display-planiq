@@ -58,6 +58,61 @@ class ClientPurgeBlocked(RuntimeError):
     """Permanent purge cannot destroy authority state for an active deployment."""
 
 
+def _require_batch_receipt_purge_safe(session: Session, *, client_id: int) -> None:
+    """Do not delete the only receipt while another batch member is unresolved.
+
+    This is a conservative lifecycle interlock, not independent receipt
+    storage. No journal copying or new retention of deleted client data.
+    The client lock held by the caller excludes new orders for this anchor.
+    Other members are only read; their terminal completion is irreversible.
+    """
+    from .clientflow_managed_rollback_preparation import pending
+    from .routers.clientflow_standard_deployments import MANAGED_ORDER_RECEIPT
+    from .routers.clientflow_release_administration import (
+        ROLLBACK_BATCH_RECEIPT, ROLLBACK_BATCH_APPROVAL_RECEIPT,
+    )
+    fields = {
+        MANAGED_ORDER_RECEIPT: "deployments",
+        ROLLBACK_BATCH_RECEIPT: "preparations",
+        ROLLBACK_BATCH_APPROVAL_RECEIPT: "approvals",
+    }
+    receipts = session.exec(select(ClientFlowDeploymentEvent).join(
+        ClientFlowDeployment, ClientFlowDeployment.id == ClientFlowDeploymentEvent.deployment_id
+    ).where(ClientFlowDeployment.client_id == client_id,
+            ClientFlowDeploymentEvent.event_type.in_(tuple(fields)))).all()
+    for receipt in receipts:
+        payload = receipt.payload
+        try:
+            result = payload["result"]
+            members = result[fields[receipt.event_type]]
+            if (receipt.credential_id is not None or not isinstance(members, list)
+                    or not 1 <= len(members) <= 200
+                    or any(type(member["client_id"]) is not int or member["client_id"] <= 0
+                           for member in members)
+                    or len({member["client_id"] for member in members}) != len(members)
+                    or client_id not in {member["client_id"] for member in members}):
+                raise ValueError("Invalid receipt members")
+            for member in members:
+                if member["client_id"] == client_id:
+                    continue
+                if receipt.event_type == MANAGED_ORDER_RECEIPT:
+                    identity = str(uuid.UUID(member["deployment_id"]))
+                    row = session.get(ClientFlowDeployment, identity)
+                    if row is not None and row.client_id != member["client_id"]:
+                        raise ValueError("Receipt deployment binding differs")
+                    unresolved = row is not None and row.completed_at is None
+                else:
+                    identity = str(uuid.UUID(member["operation_id"]))
+                    unresolved = pending(session, client_id=member["client_id"]) == identity
+                if unresolved:
+                    raise ClientPurgeBlocked(
+                        "Klienten forankrer en fælles bestillingskvittering med en anden "
+                        "uafsluttet klientoperation. Afvent sikker afslutning før permanent sletning."
+                    )
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise ClientPurgeBlocked("Fælles bestillingskvittering kunne ikke verificeres") from exc
+
+
 def require_client_purge_safe(session: Session, *, client_id: int) -> None:
     """Hold the client lock until the caller commits or rolls back."""
     from .system_control import lock_system_client
@@ -77,6 +132,7 @@ def require_client_purge_safe(session: Session, *, client_id: int) -> None:
         raise ClientPurgeBlocked(
             f"Klienten har en aktiv ClientFlow-deployment ({active.id}, state={active.state})"
         )
+    _require_batch_receipt_purge_safe(session, client_id=client_id)
 
 
 def decommission_isolated_client_domains(

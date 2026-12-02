@@ -340,3 +340,557 @@ def test_active_secondary_source_need_not_be_retained(monkeypatch):
     monkeypatch.setattr(managed, "require_centrally_eligible_release", lambda **kw: checked.append(kw))
     managed.require_transition_security(policy)
     assert [row["release_id"] for row in checked] == [old["snapshot"]["target_release_id"], rid]
+
+
+def test_compatibility_projection_is_direct_and_never_grants_authority(monkeypatch):
+    policy = managed.current_policy()
+    registry = managed.load_registry()
+    retained = set(registry["retained_release_ids"])
+    projection = managed.compatibility_projection(policy)
+    assert projection == {
+        "target_release_id": policy.target["target_release_id"],
+        "revision": policy.revision,
+        "deployment_authorized": False,
+        "requires_reboot": True,
+        "sources": [{"release_id": policy.source["target_release_id"],
+                     "version": policy.source["target_version"],
+                     "retained_in_registry": True}],
+    }
+    assert managed.compatibility_projection(replace(policy, enabled=True)) == projection
+    # Synthetic extra sources exercise the projection, not release certification.
+    older = [row["snapshot"] for row in registry["releases"]
+             if row["snapshot"]["target_release_sequence"] < policy.source["target_release_sequence"]
+             and row["snapshot"]["target_release_id"] not in retained]
+    assert older
+    monkeypatch.setattr(managed, "active_policies",
+                        lambda primary: [primary, *(replace(primary, source=s) for s in older)])
+    rows = managed.compatibility_projection(policy)["sources"]
+    assert len(rows) == len(older) + 1
+    assert {row["release_id"] for row in rows if not row["retained_in_registry"]} == {
+        s["target_release_id"] for s in older
+    }
+    assert managed.compatibility_projection(policy)["deployment_authorized"] is False
+
+
+def test_managed_order_receipt_binding_and_durable_read(creation_session):
+    from uuid import uuid4
+    from fastapi import HTTPException
+    from service1.clientflow_deployments import append_event, utcnow
+    from service1.routers.clientflow_standard_deployments import (
+        ManagedOrder, MANAGED_ORDER_RECEIPT, _managed_order_digest, _managed_order_receipt,
+    )
+    policy = managed.current_policy()
+    request_id = uuid4()
+    body = ManagedOrder(target_release_id=policy.target["target_release_id"],
+        expected_bundle_sha256=policy.target["bundle_sha256"], expected_revision=policy.revision,
+        targets=[{"client_id": 7, "expected_source_version": policy.source["target_version"],
+                  "expected_organization_id": None}], organization_scope={"kind": "all"},
+        confirmed=True, password="synthetic-test-password", request_id=request_id)
+    identity = _managed_order_digest(body)
+    assert identity == _managed_order_digest(body.model_copy(update={"password": "other"}))
+    assert identity != _managed_order_digest(body.model_copy(update={"expected_revision": 999}))
+    assert _managed_order_receipt(creation_session, request_id, 1) is None
+    deployment_id = str(uuid4())
+    now = utcnow()
+    row = ClientFlowDeployment(id=deployment_id, client_id=7, **policy.target,
+                               state="authorized", requested_at=now, state_updated_at=now)
+    creation_session.add(row)
+    creation_session.flush()
+    result = {"target_release_id": policy.target["target_release_id"],
+              "deployments": [{"client_id": 7, "deployment_id": deployment_id, "state": "authorized"}]}
+    append_event(creation_session, deployment_id=deployment_id, event_id=str(request_id),
+                 event_type=MANAGED_ORDER_RECEIPT,
+                 payload={"actor_user_id": 1, "request_sha256": identity, "result": result})
+    creation_session.commit()
+    creation_session.expire_all()
+    assert _managed_order_receipt(creation_session, request_id, 1, expected_digest=identity) == {
+        **result, "request_id": str(request_id)}
+    with pytest.raises(HTTPException) as wrong_actor:
+        _managed_order_receipt(creation_session, request_id, 2)
+    assert wrong_actor.value.status_code == 404
+    with pytest.raises(HTTPException) as wrong_order:
+        _managed_order_receipt(creation_session, request_id, 1, expected_digest="0" * 64)
+    assert wrong_order.value.status_code == 409
+    assert "synthetic-test-password" not in str(creation_session.get(ClientFlowDeploymentEvent, str(request_id)).payload)
+    assert len(creation_session.exec(select(ClientFlowDeployment)).all()) == 1
+
+
+def test_pending_rollback_inventory_uses_durable_request_and_fails_closed(creation_session):
+    from uuid import uuid4
+    from service1.clientflow_deployments import append_event, utcnow
+    from service1 import clientflow_managed_rollback_preparation as prep
+    from service1.clientflow_local_retention_review import digest
+    policy = managed.current_policy()
+    now = utcnow()
+    deployment_id = str(uuid4())
+    creation_session.add(ClientFlowDeployment(id=deployment_id, client_id=7, **policy.target,
+        state="succeeded", requested_at=now, state_updated_at=now, completed_at=now))
+    creation_session.flush()
+    assert prep.pending_rollback_inventory(creation_session) == {
+        "pending_rollbacks_complete": True, "pending_rollbacks": []}
+    operation_id = str(uuid4())
+    doc = {"operation_id": operation_id, "client_id": 7, "organization_id": None,
+        "deployment_id": deployment_id, "credential_id": None,
+        "source": policy.target, "target": policy.source, "rollback_authorized": False,
+        "coordination_id": prep.coordination_id(operation_id),
+        "preparation_event_id": prep.event_id(prep.PREPARED, operation_id),
+        "cancellation_event_id": prep.event_id(prep.CANCELLED, operation_id),
+        "cancellation_ack_event_id": prep.event_id(prep.CANCEL_ACK, operation_id),
+        "closure_event_id": prep.event_id(prep.CLOSED, operation_id)}
+    row = append_event(creation_session, deployment_id=deployment_id, event_id=operation_id,
+        event_type=prep.REQUESTED, payload={"request": doc, "request_sha256": digest(doc)})
+    creation_session.commit()
+    assert prep.pending(creation_session, client_id=7) == operation_id
+    assert prep.pending_rollback_inventory(creation_session) == {
+        "pending_rollbacks_complete": True, "pending_rollbacks": [{
+            "client_id": 7, "operation_id": operation_id, "organization_id": None,
+            "source_release_id": policy.target["target_release_id"],
+            "target_release_id": policy.source["target_release_id"]}]}
+    row.payload = {"request": doc, "request_sha256": "0"*64}
+    creation_session.add(row)
+    creation_session.commit()
+    assert prep.pending_rollback_inventory(creation_session) == {
+        "pending_rollbacks_complete": False, "pending_rollbacks": []}
+
+
+def test_rollback_batch_identity_is_order_independent_and_exact(creation_session):
+    from uuid import uuid4
+    from fastapi import HTTPException
+    from pydantic import ValidationError
+    from service1.clientflow_deployments import append_event, utcnow
+    from service1.routers.clientflow_release_administration import (
+        RollbackBatchCreate, ROLLBACK_BATCH_RECEIPT, _rollback_batch_digest, _rollback_batch_receipt,
+    )
+    policy = managed.current_policy()
+    request_id = uuid4()
+    target = {"client_id": 7, "expected_organization_id": None,
+              "source_id": policy.target["target_release_id"], "target_id": policy.source["target_release_id"]}
+    body = RollbackBatchCreate(request_id=request_id, expected_revision=policy.revision,
+        organization_scope={"kind": "all"}, targets=[target, {**target, "client_id": 8}],
+        password="fixture-secret", confirmed=True)
+    identity = _rollback_batch_digest(body)
+    assert identity == _rollback_batch_digest(body.model_copy(update={"targets": list(reversed(body.targets)),
+                                                                     "password": "other"}))
+    assert identity != _rollback_batch_digest(body.model_copy(update={"expected_revision": 999}))
+    with pytest.raises(ValueError):
+        _rollback_batch_digest(body.model_copy(update={"targets": [body.targets[0], body.targets[0]]}))
+    with pytest.raises(ValidationError):
+        RollbackBatchCreate.model_validate({**body.model_dump(), "targets": [target]*5})
+    with pytest.raises(ValidationError):
+        RollbackBatchCreate.model_validate({**body.model_dump(), "targets": [
+            {k:v for k,v in target.items() if k != "expected_organization_id"}]})
+    now = utcnow()
+    deployment_id = str(uuid4())
+    creation_session.add(ClientFlowDeployment(id=deployment_id, client_id=7, **policy.target,
+        state="succeeded", requested_at=now, state_updated_at=now, completed_at=now))
+    creation_session.flush()
+    result = {"request_id": str(request_id), "revision": policy.revision,
+              "rollback_authorized": False, "preparations": []}
+    append_event(creation_session, deployment_id=deployment_id, event_id=str(request_id),
+                 event_type=ROLLBACK_BATCH_RECEIPT,
+                 payload={"actor_user_id": 1, "request_sha256": identity, "result": result})
+    creation_session.commit()
+    assert _rollback_batch_receipt(creation_session, request_id, 1, expected_digest=identity) == result
+    with pytest.raises(HTTPException) as wrong_actor:
+        _rollback_batch_receipt(creation_session, request_id, 2)
+    assert wrong_actor.value.status_code == 404
+    with pytest.raises(HTTPException) as wrong_digest:
+        _rollback_batch_receipt(creation_session, request_id, 1, expected_digest="0"*64)
+    assert wrong_digest.value.status_code == 409
+    assert "fixture-secret" not in str(creation_session.get(ClientFlowDeploymentEvent, str(request_id)).payload)
+
+
+@pytest.mark.parametrize("fail_second", [False, True])
+def test_rollback_batch_route_atomic_commit_and_retry(creation_session, monkeypatch, fail_second):
+    """Real event writes and transaction rollback; substitute costly host evidence checks."""
+    from uuid import uuid4
+    from fastapi import HTTPException, Response
+    from service1.clientflow_deployments import append_event, utcnow
+    from service1 import clientflow_managed_rollback_preparation as prep
+    from service1.routers import clientflow_release_administration as api
+    from service1.clientflow_local_retention_review import digest
+    session = creation_session
+    policy = managed.current_policy()
+    session.add(Client(id=8, name="second-test", status="approved", ubuntu_version="26.04"))
+    anchors = {}
+    now = utcnow()
+    for client_id in (7, 8):
+        anchors[client_id] = str(uuid4())
+        session.add(ClientFlowDeployment(id=anchors[client_id], client_id=client_id, **policy.target,
+            state="succeeded", requested_at=now, state_updated_at=now, completed_at=now))
+    session.commit()
+    monkeypatch.setattr(api, "_reauth", lambda *args: None)
+    monkeypatch.setattr(api, "_require_locked_reauth", lambda *args: None)
+    monkeypatch.setattr(api, "add_audit_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr(prep, "_actor", lambda *args: None)
+    monkeypatch.setattr(prep, "_control", lambda session: (SimpleNamespace(revision=policy.revision), policy.target))
+    calls = []
+    def create(session, *, client_id, actor_user_id, source_id, target_id):
+        calls.append(client_id)
+        if fail_second and client_id == 8:
+            raise prep.PreparationDenied("synthetic host evidence failure")
+        operation_id = str(uuid4())
+        doc = {"operation_id": operation_id, "client_id": client_id, "organization_id": None,
+               "deployment_id": anchors[client_id], "control_revision": policy.revision}
+        sha = digest(doc)
+        append_event(session, deployment_id=anchors[client_id], event_id=operation_id,
+                     event_type=prep.REQUESTED, payload={"request": doc, "request_sha256": sha})
+        session.flush()
+        return {"request": doc, "request_sha256": sha, "state": "requested", "rollback_authorized": False}
+    monkeypatch.setattr(prep, "create", create)
+    body = api.RollbackBatchCreate(request_id=uuid4(), expected_revision=policy.revision,
+        organization_scope={"kind": "all"}, password="test-only", confirmed=True,
+        targets=[{"client_id": cid, "expected_organization_id": None,
+                  "source_id": policy.target["target_release_id"], "target_id": policy.source["target_release_id"]}
+                 for cid in (8, 7)])
+    user = SimpleNamespace(id=1)
+    if fail_second:
+        with pytest.raises(HTTPException) as exc:
+            api.create_rollback_batch(body, None, Response(), session, user)
+        assert exc.value.status_code == 409
+        assert session.exec(select(ClientFlowDeploymentEvent)).all() == []
+    else:
+        result = api.create_rollback_batch(body, None, Response(), session, user)
+        assert result["rollback_authorized"] is False
+        assert [row["client_id"] for row in result["preparations"]] == [7, 8]
+        assert len(session.exec(select(ClientFlowDeploymentEvent)).all()) == 3
+        session.expire_all()
+        assert api.create_rollback_batch(body, None, Response(), session, user) == result
+        assert len(session.exec(select(ClientFlowDeploymentEvent)).all()) == 3
+    assert calls == [7, 8]
+
+
+def test_rollback_execution_capacity_100_reservations_survives_expiry_and_closure(creation_session):
+    from datetime import timedelta
+    from uuid import uuid4
+    from service1.clientflow_deployments import append_event, utcnow
+    from service1 import clientflow_managed_rollback_preparation as prep
+    from service1.clientflow_rollback_models import ClientFlowRollbackPermit
+    from service1.clientflow_local_retention_review import digest
+    session = creation_session
+    ClientFlowRollbackPermit.__table__.create(session.connection(), checkfirst=True)
+    policy = managed.current_policy()
+    now = utcnow()
+    operations = []
+    for cid in range(100, 200):
+        session.add(Client(id=cid, name=f"synthetic-{cid}", status="approved", ubuntu_version="26.04"))
+        credential_id, deployment_id, op = (str(uuid4()) for _ in range(3))
+        session.add(ClientFlowUpdateCredential(id=credential_id, client_id=cid,
+            key_id=f"synthetic-{cid}", public_key_pem="synthetic", created_at=now))
+        session.add(ClientFlowDeployment(id=deployment_id, client_id=cid, **policy.target,
+            state="succeeded", requested_at=now, state_updated_at=now, completed_at=now))
+        doc = {"operation_id": op, "client_id": cid, "organization_id": None,
+               "deployment_id": deployment_id, "credential_id": credential_id,
+               "source": policy.target, "target": policy.source, "rollback_authorized": False,
+               "coordination_id": prep.coordination_id(op),
+               "preparation_event_id": prep.event_id(prep.PREPARED, op),
+               "cancellation_event_id": prep.event_id(prep.CANCELLED, op),
+               "cancellation_ack_event_id": prep.event_id(prep.CANCEL_ACK, op),
+               "closure_event_id": prep.event_id(prep.CLOSED, op)}
+        sha = digest(doc)
+        append_event(session, deployment_id=deployment_id, credential_id=credential_id,
+                     event_id=op, event_type=prep.REQUESTED, payload={"request": doc, "request_sha256": sha})
+        operations.append((doc, sha))
+    session.commit()
+    assert len(prep.pending_rollback_inventory(session)["pending_rollbacks"]) == 100
+    assert prep.rollback_execution_capacity(session) == {
+        "limit": 4, "occupied": 0, "complete": True, "rollback_authorized": False}
+    for doc, sha in operations[:4]:
+        assert prep.rollback_execution_has_capacity(session)
+        append_event(session, deployment_id=doc["deployment_id"], credential_id=doc["credential_id"],
+                     event_type="managed_rollback_execution_fenced",
+                     event_id=prep.event_id("managed_rollback_execution_fenced", doc["operation_id"]),
+                     payload={"operation_id": doc["operation_id"], "request_sha256": sha})
+        session.commit()
+    assert not prep.rollback_execution_has_capacity(session)
+    doc, sha = operations[0]
+    # Even a terminal/revoked/expired permit still consumes capacity while
+    # the durable preparation remains open. Test a permit without its fence
+    # as a conservative malformed-state fallback on the fifth operation.
+    fifth, _ = operations[4]
+    session.add(ClientFlowRollbackPermit(id=fifth["operation_id"], client_id=fifth["client_id"],
+        credential_id=fifth["credential_id"], from_release_id=policy.target["target_release_id"],
+        from_sequence=policy.target["target_release_sequence"], to_release_id=policy.source["target_release_id"],
+        to_sequence=policy.source["target_release_sequence"],
+        release_approval_reference=policy.source["release_approval_reference"],
+        bundle_sha256=policy.source["bundle_sha256"], reason_sha256="a"*64, reason="synthetic",
+        policy_revision=1, signing_key_id="synthetic", signed_envelope="synthetic",
+        issued_at=now-timedelta(hours=2), expires_at=now-timedelta(hours=1), state="revoked"))
+    session.commit()
+    session.expire_all()
+    assert prep.rollback_execution_capacity(session)["occupied"] == 5
+    assert not prep.rollback_execution_has_capacity(session)
+    # A result marker alone must not release capacity.
+    append_event(session, deployment_id=doc["deployment_id"], credential_id=doc["credential_id"],
+                 event_type="managed_rollback_result_recorded", payload={"operation_id": doc["operation_id"]})
+    session.commit()
+    assert prep.rollback_execution_capacity(session)["occupied"] == 5
+    for doc, sha in operations[:2]:
+        append_event(session, deployment_id=doc["deployment_id"], credential_id=doc["credential_id"],
+            event_id=doc["closure_event_id"], event_type=prep.CLOSED, payload={
+                "operation_id": doc["operation_id"], "request_sha256": sha,
+                "closure_authorized": True, "local_claim_released": True})
+        session.commit()
+    assert prep.rollback_execution_capacity(session)["occupied"] == 3
+    assert prep.rollback_execution_has_capacity(session)
+    assert len(prep.pending_rollback_inventory(session)["pending_rollbacks"]) == 98
+
+
+@pytest.mark.parametrize("outcome", ["closed", "success", "second_failure", "expired"])
+def test_batch_approval_is_gated_atomic_and_receipted(creation_session, monkeypatch, outcome):
+    from uuid import uuid4
+    from fastapi import HTTPException, Response
+    from service1.clientflow_deployments import append_event, utcnow
+    from service1 import clientflow_managed_rollback_preparation as prep
+    from service1 import clientflow_managed_rollback_authority as authority
+    from service1 import clientflow_managed_rollback_delivery as delivery
+    from service1.clientflow_local_retention_review import digest
+    from service1.routers import clientflow_release_administration as api
+    session = creation_session
+    policy = managed.current_policy()
+    session.add(Client(id=8, name="second-approval", status="approved", ubuntu_version="26.04"))
+    now = utcnow()
+    targets = []
+    for cid in (7, 8):
+        did, op = str(uuid4()), str(uuid4())
+        session.add(ClientFlowDeployment(id=did, client_id=cid, **policy.target,
+            state="succeeded", requested_at=now, state_updated_at=now, completed_at=now))
+        doc = {"operation_id": op, "client_id": cid, "organization_id": None,
+               "deployment_id": did, "credential_id": None,
+               "source": policy.target, "target": policy.source, "rollback_authorized": False,
+               "control_revision": policy.revision, "coordination_id": prep.coordination_id(op),
+               "preparation_event_id": prep.event_id(prep.PREPARED, op),
+               "cancellation_event_id": prep.event_id(prep.CANCELLED, op),
+               "cancellation_ack_event_id": prep.event_id(prep.CANCEL_ACK, op),
+               "closure_event_id": prep.event_id(prep.CLOSED, op)}
+        sha = digest(doc)
+        append_event(session, deployment_id=did, event_type=prep.REQUESTED, event_id=op,
+                     payload={"request": doc, "request_sha256": sha})
+        targets.append({"client_id": cid, "expected_organization_id": None,
+            "source_id": policy.target["target_release_id"], "target_id": policy.source["target_release_id"],
+            "operation_id": op, "request_sha256": sha, "proof_sha256": "a"*64})
+    session.commit()
+    monkeypatch.setattr(api, "_reauth", lambda *args: None)
+    monkeypatch.setattr(api, "_require_locked_reauth", lambda *args: None)
+    monkeypatch.setattr(api, "add_audit_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr(prep, "_actor", lambda *args: None)
+    monkeypatch.setattr(prep, "_control", lambda session: (SimpleNamespace(revision=policy.revision), policy.target))
+    monkeypatch.setattr(delivery, "delivery_enabled", lambda: outcome != "closed")
+    monkeypatch.setattr(authority, "_now", lambda: 1000)
+    calls = []
+    # Exercise actual approve/marker and durable writes, substitute expensive
+    # artifact, credential and physical evidence verification only.
+    def context(session, *, client_id, operation_id, request_sha256, proof_sha256, **kwargs):
+        calls.append(client_id)
+        if outcome == "second_failure" and client_id == 8:
+            raise prep.PreparationDenied("synthetic proof failure")
+        row, body = prep._get(session, client_id, operation_id)
+        assert request_sha256 == body["request_sha256"] and proof_sha256 == "a"*64
+        return row, body, None, None
+    monkeypatch.setattr(authority, "_context", context)
+    from service1.clientflow_rollback_models import ClientFlowRollbackPermit
+    ClientFlowRollbackPermit.__table__.create(session.connection(), checkfirst=True)
+    if outcome == "expired":
+        original = authority.approve
+        def approve_then_expire(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if kwargs["client_id"] == 8:
+                monkeypatch.setattr(authority, "_now", lambda: 1600)
+            return result
+        monkeypatch.setattr(authority, "approve", approve_then_expire)
+    payload = api.RollbackBatchApproval(request_id=uuid4(), expected_revision=policy.revision,
+        organization_scope={"kind": "all"}, targets=list(reversed(targets)), reason="synthetic rollback",
+        password="test-only", confirmed=True)
+    user = SimpleNamespace(id=1)
+    if outcome != "success":
+        with pytest.raises(HTTPException) as exc:
+            api.approve_rollback_batch(payload, None, Response(), session, user)
+        assert exc.value.status_code == 409
+        assert len(session.exec(select(ClientFlowDeploymentEvent)).all()) == 2
+        assert calls == ([] if outcome == "closed" else [7, 8])
+    else:
+        result = api.approve_rollback_batch(payload, None, Response(), session, user)
+        assert result["rollback_authorized"] is False
+        assert [x["client_id"] for x in result["approvals"]] == [7, 8]
+        assert all(x["expires_at"] == 1600 for x in result["approvals"])
+        assert len(session.exec(select(ClientFlowDeploymentEvent)).all()) == 5
+        assert session.exec(select(ClientFlowRollbackPermit)).all() == []
+        # Read/retry original historical receipt after expiry and gate closure.
+        monkeypatch.setattr(authority, "_now", lambda: 2000)
+        monkeypatch.setattr(delivery, "delivery_enabled", lambda: False)
+        session.expire_all()
+        assert api.approve_rollback_batch(payload, None, Response(), session, user) == result
+        assert calls == [7, 8]
+        assert len(session.exec(select(ClientFlowDeploymentEvent)).all()) == 5
+
+
+def test_rollback_queue_projection_uses_durable_proofs_and_expiry(creation_session, monkeypatch):
+    from uuid import uuid4
+    from service1.clientflow_deployments import append_event, utcnow
+    from service1 import clientflow_managed_rollback_preparation as prep
+    from service1 import clientflow_managed_rollback_authority as authority
+    from service1.clientflow_rollback_models import ClientFlowRollbackPermit
+    from service1.clientflow_local_retention_review import digest
+    from clientflow_release_format.rollback_permit import reason_hash
+    session = creation_session
+    ClientFlowRollbackPermit.__table__.create(session.connection(), checkfirst=True)
+    policy = managed.current_policy()
+    now = utcnow()
+    did, op = str(uuid4()), str(uuid4())
+    session.add(ClientFlowDeployment(id=did, client_id=7, **policy.target,
+        state="succeeded", requested_at=now, state_updated_at=now, completed_at=now))
+    doc = {"operation_id":op, "client_id":7, "organization_id":None,
+           "deployment_id":did, "credential_id":None, "source":policy.target, "target":policy.source,
+           "rollback_authorized":False, "coordination_id":prep.coordination_id(op),
+           "preparation_event_id":prep.event_id(prep.PREPARED,op),
+           "cancellation_event_id":prep.event_id(prep.CANCELLED,op),
+           "cancellation_ack_event_id":prep.event_id(prep.CANCEL_ACK,op),
+           "closure_event_id":prep.event_id(prep.CLOSED,op)}
+    sha=digest(doc)
+    append_event(session,deployment_id=did,event_id=op,event_type=prep.REQUESTED,
+                 payload={"request":doc,"request_sha256":sha})
+    session.commit()
+    monkeypatch.setattr(authority,"_now",lambda:1000)
+    def queue():
+        return prep.pending_rollback_inventory(session,include_queue=True)["rollback_queue"]
+    assert queue()["entries"] == [{"client_id":7,"operation_id":op,
+        "state":"awaiting_client","approval_expires_at":None}]
+    proof={"fixture":True}
+    proof_sha=digest(proof)
+    append_event(session,deployment_id=did,event_id=doc["preparation_event_id"],event_type=prep.PREPARED,
+                 payload={"operation_id":op,"request_sha256":sha,"proof":proof,"proof_sha256":proof_sha})
+    session.commit()
+    assert queue()["entries"][0]["state"]=="awaiting_approval"
+    reason="synthetic rollback"
+    event=append_event(session,deployment_id=did,event_id=prep.event_id(authority.APPROVED,op),
+        event_type=authority.APPROVED,payload={"operation_id":op,"request_sha256":sha,
+            "proof_sha256":proof_sha,"actor_user_id":1,"reason":reason,"reason_sha256":reason_hash(reason),
+            "approved_at":1000,"expires_at":1600,"rollback_authorized":False})
+    session.commit()
+    assert queue()["entries"][0]["state"]=="approved_waiting"
+    monkeypatch.setattr(authority,"_now",lambda:1600)
+    assert queue()["entries"][0]["state"]=="approval_expired"
+    assert queue()["rollback_authorized"] is False
+    assert queue()["delivery_enabled"] is False
+    event.payload={**event.payload,"proof_sha256":"0"*64}
+    session.add(event)
+    session.commit()
+    assert queue()["complete"] is False and queue()["entries"]==[]
+
+
+def test_rollback_control_refreshes_cached_identity_when_locking(creation_session, monkeypatch):
+    from sqlalchemy import text
+    from service1.clientflow_release_admin_models import ClientFlowReleaseControl
+    from service1.clientflow_deployments import utcnow
+    from service1 import clientflow_managed_rollback_preparation as prep
+    session = creation_session
+    ClientFlowReleaseControl.__table__.create(session.connection(), checkfirst=True)
+    policy = managed.current_policy()
+    session.add(ClientFlowReleaseControl(id=1, stable_release_id=policy.source["target_release_id"],
+        stable_bundle_sha256=policy.source["bundle_sha256"], revision=5, updated_at=utcnow()))
+    session.commit()
+    cached = session.get(ClientFlowReleaseControl, 1)
+    assert cached.revision == 5
+    # Change the backing row without refreshing the identity-map object.
+    session.execute(text("UPDATE clientflow_release_control SET revision=6 WHERE id=1"))
+    assert cached.revision == 5
+    monkeypatch.setattr(managed, "load_catalog", lambda: {})
+    monkeypatch.setattr(managed, "require_managed_binding", lambda catalog, row: {"revision":row.revision})
+    locked, stable = prep._control(session)
+    assert locked is cached and locked.revision == 6 and stable == {"revision":6}
+
+
+@pytest.mark.parametrize("change", ["none", "password", "session", "inactive", "demoted"])
+def test_locked_reauthentication_rejects_changed_actor(creation_session, change):
+    from sqlalchemy import text
+    from fastapi import HTTPException
+    from service1.clientflow_managed_rollback_preparation import PreparationDenied
+    from service1.routers.clientflow_release_administration import _require_locked_reauth
+    session = creation_session
+    session.add(User(id=51, username="batch-admin", email="batch@example.invalid",
+        hashed_password="synthetic-hash", role="superadmin", token_version=3, is_active=True))
+    session.commit()
+    cached = session.get(User, 51)
+    authenticated = (cached.id, cached.hashed_password, cached.token_version)
+    updates = {"password":"hashed_password='other-hash'", "session":"token_version=4",
+               "inactive":"is_active=false", "demoted":"role='admin'"}
+    if change != "none":
+        session.execute(text("UPDATE user SET "+updates[change]+" WHERE id=51"))
+        assert cached.is_superadmin is True and cached.is_active is True
+        assert cached.hashed_password == "synthetic-hash" and cached.token_version == 3
+        with pytest.raises((PreparationDenied, HTTPException)):
+            _require_locked_reauth(session, 51, authenticated)
+    else:
+        assert _require_locked_reauth(session, 51, authenticated) is cached
+
+
+@pytest.mark.parametrize("kind", ["forward", "preparation", "approval"])
+def test_client_purge_preserves_unresolved_sibling_receipt(creation_session, kind):
+    from uuid import uuid4
+    from service1.clientflow_deployments import append_event, utcnow
+    from service1.clientflow_local_retention_review import digest
+    from service1 import clientflow_managed_rollback_preparation as prep
+    from service1.lifecycle import ClientPurgeBlocked, _require_batch_receipt_purge_safe
+    from service1.routers.clientflow_standard_deployments import MANAGED_ORDER_RECEIPT
+    from service1.routers.clientflow_release_administration import (
+        ROLLBACK_BATCH_RECEIPT, ROLLBACK_BATCH_APPROVAL_RECEIPT,
+    )
+    session = creation_session
+    policy = managed.current_policy()
+    now = utcnow()
+    session.add(Client(id=8, name="receipt-sibling", status="approved", ubuntu_version="26.04"))
+    session.flush()
+    anchors = {}
+    members = []
+    docs = {}
+    for cid in (7, 8):
+        did, credential, op = (str(uuid4()) for _ in range(3))
+        anchors[cid] = did
+        active = kind == "forward" and cid == 8
+        session.add(ClientFlowDeployment(id=did, client_id=cid, **policy.target,
+            state="authorized" if active else "succeeded", requested_at=now,
+            state_updated_at=now, completed_at=None if active else now))
+        if kind == "forward":
+            members.append({"client_id":cid, "deployment_id":did, "state":"authorized"})
+            continue
+        session.add(ClientFlowUpdateCredential(id=credential, client_id=cid,
+            key_id=f"receipt-{cid}", public_key_pem="synthetic", created_at=now))
+        doc = {"operation_id":op, "client_id":cid, "organization_id":None,
+               "deployment_id":did, "credential_id":credential,
+               "source":policy.target, "target":policy.source, "rollback_authorized":False,
+               "coordination_id":prep.coordination_id(op),
+               "preparation_event_id":prep.event_id(prep.PREPARED,op),
+               "cancellation_event_id":prep.event_id(prep.CANCELLED,op),
+               "cancellation_ack_event_id":prep.event_id(prep.CANCEL_ACK,op),
+               "closure_event_id":prep.event_id(prep.CLOSED,op)}
+        docs[cid] = doc
+        append_event(session, deployment_id=did, credential_id=credential,
+            event_id=op, event_type=prep.REQUESTED, payload={"request":doc,"request_sha256":digest(doc)})
+        members.append({"client_id":cid,"operation_id":op})
+    event_type, field = {
+        "forward":(MANAGED_ORDER_RECEIPT,"deployments"),
+        "preparation":(ROLLBACK_BATCH_RECEIPT,"preparations"),
+        "approval":(ROLLBACK_BATCH_APPROVAL_RECEIPT,"approvals"),
+    }[kind]
+    receipt_id = str(uuid4())
+    append_event(session, deployment_id=anchors[7], event_id=receipt_id,
+        event_type=event_type, payload={"actor_user_id":1,"request_sha256":"a"*64,
+            "result":{field:members}})
+    session.commit()
+    with pytest.raises(ClientPurgeBlocked, match="uafsluttet klientoperation"):
+        _require_batch_receipt_purge_safe(session, client_id=7)
+    assert session.get(ClientFlowDeploymentEvent, receipt_id) is not None
+    if kind == "forward":
+        row = session.get(ClientFlowDeployment, anchors[8])
+        row.state = "cancelled"
+        row.completed_at = now
+        session.add(row)
+    else:
+        doc = docs[8]
+        append_event(session, deployment_id=doc["deployment_id"], credential_id=doc["credential_id"],
+            event_id=doc["closure_event_id"], event_type=prep.CLOSED, payload={
+                "operation_id":doc["operation_id"],"request_sha256":digest(doc),
+                "closure_authorized":True,"local_claim_released":True})
+    session.commit()
+    _require_batch_receipt_purge_safe(session, client_id=7)
+    assert session.get(ClientFlowDeploymentEvent, receipt_id) is not None
