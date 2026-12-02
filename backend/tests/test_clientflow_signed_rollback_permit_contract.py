@@ -600,3 +600,57 @@ def test_managed_failed_restore_uses_existing_source_recovery_engine(tmp_path,mo
     assert state["rollback_reports"][opid]==receipt and state["used_rollback_permits"][opid]==PREVIOUS
     assert install_coordinator.snapshot(root=root)==prep._binding(operation)
     assert calls.count("switch:"+PREVIOUS)==1
+
+
+
+@pytest.mark.parametrize("scenario", ["valid", "legacy", "bad_signature", "wrong_target",
+                                      "wrong_highwater", "wrong_source_kind", "no_claim", "changed_digest"])
+def test_selected_managed_local_rollback_requires_exact_signed_claim(tmp_path, monkeypatch, scenario):
+    from clientflow_release import install_coordinator, managed_rollback_preparation as prep
+    from clientflow_release.local_retention import _digest
+    layout, calls, payload, sign = setup(tmp_path, monkeypatch)
+    # The target is older than the immediate predecessor, not a forward edge.
+    intermediate = "clientflow-1.3.39-seq-1240"
+    (layout.releases / intermediate).mkdir()
+    state = transaction.load_state(layout)
+    state["installed"][intermediate] = {"release_sequence": 1240}
+    state["previous_release_id"] = intermediate
+    transaction.save_state(layout, state)
+    opid = payload["permit_id"]
+    doc = {"schema_version": 1 if scenario == "legacy" else 2,
+           "operation_id": opid, "rollback_authorized": False,
+           "installation_source": "server" if scenario == "wrong_source_kind" else "local",
+           "highest_release_sequence": 1240 if scenario == "wrong_highwater" else 1241,
+           "coordination_id": transaction._manual_rollback_coordination_id(permit_id=opid,
+               active=CURRENT, target=PREVIOUS, approval=APPROVAL, reason=REASON),
+           "source": {"target_release_id": CURRENT, "target_release_sequence": 1241},
+           "target": {"target_release_id": intermediate if scenario == "wrong_target" else PREVIOUS,
+                      "target_release_sequence": 1239, "release_approval_reference": APPROVAL}}
+    operation = {"request": doc, "request_sha256": "0"*64 if scenario == "changed_digest" else _digest(doc)}
+    prep._save(layout, {"operation": operation, "cancellation": None})
+    root = prep._root(layout)
+    if scenario != "no_claim":
+        install_coordinator.claim(owner="update_clientflow", operation_id=doc["coordination_id"], root=root)
+    token = sign()
+    if scenario == "bad_signature":
+        envelope = json.loads(token.read_text())
+        envelope["signature"] = b64_encode(bytes(64))
+        token.write_text(json.dumps(envelope))
+    before = transaction.load_state(layout)
+    def run():
+        return transaction.rollback_release(release_id=PREVIOUS, expected_release_approval_reference=APPROVAL,
+            reason=REASON, permit_file=token, layout=layout, managed_operation_id=opid)
+    if scenario != "valid":
+        with pytest.raises(transaction.TransactionError):
+            run()
+        assert transaction.load_state(layout) == before
+        assert calls == []
+        return
+    result = run()
+    after = transaction.load_state(layout)
+    assert result["rollback_permit_id"] == opid
+    assert after["active_release_id"] == PREVIOUS and after["previous_release_id"] == CURRENT
+    assert after["highest_release_sequence"] == 1241
+    assert after["used_rollback_permits"][opid] == PREVIOUS
+    assert intermediate in after["installed"]
+    assert install_coordinator.snapshot(root=root) == prep._binding(operation)

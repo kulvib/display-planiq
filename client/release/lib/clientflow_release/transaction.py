@@ -2622,8 +2622,9 @@ def _validate_manual_rollback_target(
     *,
     current: str | None,
     target: str | None,
+    selected_managed_target: bool = False,
 ) -> str:
-    """Allow an explicit downgrade only to the immediately previous release.
+    """Allow legacy rollback only to the immediately previous release.
 
     The local operation is *not* central authorization or revocation proof.
     It merely constrains a root-initiated emergency rollback to the durable,
@@ -2640,7 +2641,7 @@ def _validate_manual_rollback_target(
     if not target or target == active:
         raise TransactionError("Der findes ingen anden installeret release at rulle tilbage til")
     target = _validate_release_id(str(target))
-    if target != state.get("previous_release_id"):
+    if target != state.get("previous_release_id") and not selected_managed_target:
         raise TransactionError("Manuel rollback kræver præcis den umiddelbart forrige release")
     if target not in (state.get("installed") or {}):
         raise TransactionError("Rollbackmålet er ikke installeret")
@@ -2696,6 +2697,39 @@ def _manual_rollback_coordination_root(layout: Layout) -> Path:
             else layout.path('/var/lib/clientflow/install-coordinator'))
 
 
+def _selected_managed_rollback(layout, state, *, target, operation_id, permit_file):
+    """Recognize only a versioned, exact local-selection claim.
+
+    This is not authorization. The caller must still verify the signed
+    permit against the immutable source trust, target bytes and credential,
+    then match the durable coordinator before changing any host state.
+    """
+    if operation_id is None or permit_file is None:
+        return False
+    from .managed_rollback_preparation import journal_path, _binding
+    from .local_retention import _digest, _trusted
+    path = journal_path(layout)
+    if not path.exists() and not path.is_symlink():
+        return False
+    _trusted(path, owner=os.geteuid(), private=True)
+    data = load_secure_json(path, max_bytes=1024*1024)
+    operation = data["operation"]
+    doc = operation["request"]
+    if doc.get("schema_version") != 2:
+        return False
+    if (doc.get("installation_source") != "local"
+            or doc.get("operation_id") != operation_id
+            or operation.get("request_sha256") != _digest(doc)
+            or doc.get("rollback_authorized") is not False
+            or doc["source"]["target_release_id"] != state.get("active_release_id")
+            or doc["target"]["target_release_id"] != target
+            or doc.get("highest_release_sequence") != state.get("highest_release_sequence")
+            or data.get("cancellation") is not None
+            or install_coordinator.snapshot(root=_manual_rollback_coordination_root(layout)) != _binding(operation)):
+        raise TransactionError("Managed valgt rollbackmål matcher ikke installationsreservation")
+    return True
+
+
 def rollback_release(
     *,
     expected_release_approval_reference: str,
@@ -2712,10 +2746,12 @@ def rollback_release(
         state = load_state(layout)
         _require_no_retention(state)
         current = _read_active_release_id(layout)
+        requested_target = release_id if release_id is not None else state.get("previous_release_id")
+        selected = _selected_managed_rollback(layout, state, target=requested_target,
+            operation_id=managed_operation_id, permit_file=permit_file)
         target = _validate_manual_rollback_target(
-            state,
-            current=current,
-            target=release_id if release_id is not None else state.get("previous_release_id"),
+            state, current=current, target=requested_target,
+            selected_managed_target=selected,
         )
         approval = _canonical_activation_approval(
             layout,
@@ -2731,6 +2767,8 @@ def rollback_release(
             )
         except (RollbackPermitError, OSError, ValueError) as exc:
             raise TransactionError("Manuel rollback har ikke en gyldig central tilladelse") from exc
+        if selected and (permit_id is None or permit_id != managed_operation_id):
+            raise TransactionError("Valgt rollbackmål kræver den signerede managed tilladelse")
         used = state.setdefault("used_rollback_permits", {})
         if not isinstance(used, dict):
             raise TransactionError("Rollback-forbrugsjournal er ugyldig")
