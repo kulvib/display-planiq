@@ -4,11 +4,11 @@ import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import client from "../../api/client";
 import {getAuthSessionSignal,assertActiveAuthSession} from "../../api";
 import {CHECK_LABELS,validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,
-  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackOperatorStatus,rollbackSnapshotCurrent,verifyRollbackRemoteCommand} from "./clientflowRollbackPreview.mjs";
+  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackOperatorStatus,rollbackSnapshotCurrent,verifyRollbackRemoteCommand,validatePendingRollbackInventory} from "./clientflowRollbackPreview.mjs";
 import {organizationOptions,filterRolloutClients} from "./clientflowRolloutSelection.mjs";
 const PATH="/api/clientflow/release-administration/rollback/clients/";
 
-export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAvailable}) {
+export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAvailable,pendingRows,pendingComplete}) {
   const [id,setId]=React.useState("");
   const [organization,setOrganization]=React.useState("all");
   const [snapshot,setSnapshot]=React.useState(null);
@@ -29,6 +29,10 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
   },[]);
   const organizations=React.useMemo(()=>organizationOptions(clients),[clients]);
   const scoped=React.useMemo(()=>filterRolloutClients(clients,organization),[clients,organization]);
+  const pendingInventory=React.useMemo(()=>{
+    try {return validatePendingRollbackInventory(pendingRows,pendingComplete);}
+    catch {return null;}
+  },[pendingRows,pendingComplete]);
   const selected=scoped.find(row=>String(row.id)===id);
   const clientId=selected?.id;
   const organizationId=selected?.organization_id ?? null;
@@ -176,6 +180,23 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
         </TextField>
         <Button variant="outlined" disabled={!selected||busy||!statusAvailable} onClick={lookup}>Hent status</Button>
       </Stack>
+      {(!statusAvailable || pendingInventory===null) ?
+        <Alert severity="warning">Samlet rollbackoversigt er ikke verificeret.</Alert> :
+        <Stack spacing={0.75}>
+          <Typography fontWeight={750}>Uafsluttede rollbackreservationer · {pendingInventory.length}</Typography>
+          <Typography variant="caption" color="text.secondary">Alle organisationer. Viser holdbare reservationer, også ved afbrudt klientforbindelse. Vælg klient for verificeret detaljestatus.</Typography>
+          {pendingInventory.length===0 && <Typography variant="body2" color="text.secondary">Ingen uafsluttede rollbackreservationer registreret.</Typography>}
+          {pendingInventory.slice(0,100).map(row=>{
+            const actual=clients.find(c=>c.id===row.client_id);
+            const selectable=actual && actual.organization_id===row.organization_id;
+            return <Stack key={row.operation_id} direction="row" gap={1} alignItems="center" flexWrap="wrap">
+              <Typography variant="body2" sx={{flex:"1 1 200px"}}>{actual?.name || "Klient #"+row.client_id} · {row.source_release_id} → {row.target_release_id}</Typography>
+              <Button size="small" disabled={!selectable||busy} onClick={()=>{setOrganization("all");resetSelection(String(row.client_id));}}>Gennemgå</Button>
+              {!selectable && <Typography variant="caption" color="warning.main">Klient eller organisation afviger fra reservationen.</Typography>}
+            </Stack>;
+          })}
+          {pendingInventory.length>100&&<Typography variant="caption">Viser de første 100 reservationer. Vælg øvrige klienter i klientlisten.</Typography>}
+        </Stack>}
       {!statusAvailable&&<Alert severity="warning">Live status er ikke verificeret. Rollbackhandlinger er midlertidigt spærret.</Alert>}
       {selected&&statusAvailable&&!review&&reading&&<Typography variant="caption" aria-live="polite">Kontrollerer rollbackstatus …</Typography>}
       {!review&&<Typography variant="caption" color="text.secondary">Rollbackmuligheden er ikke verificeret endnu. Ingen tilbageførsel kan bestilles ud fra klientlisten alene.</Typography>}

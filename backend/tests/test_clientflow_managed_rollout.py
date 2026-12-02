@@ -413,3 +413,41 @@ def test_managed_order_receipt_binding_and_durable_read(creation_session):
     assert wrong_order.value.status_code == 409
     assert "synthetic-test-password" not in str(creation_session.get(ClientFlowDeploymentEvent, str(request_id)).payload)
     assert len(creation_session.exec(select(ClientFlowDeployment)).all()) == 1
+
+
+def test_pending_rollback_inventory_uses_durable_request_and_fails_closed(creation_session):
+    from uuid import uuid4
+    from service1.clientflow_deployments import append_event, utcnow
+    from service1 import clientflow_managed_rollback_preparation as prep
+    from service1.clientflow_local_retention_review import digest
+    policy = managed.current_policy()
+    now = utcnow()
+    deployment_id = str(uuid4())
+    creation_session.add(ClientFlowDeployment(id=deployment_id, client_id=7, **policy.target,
+        state="succeeded", requested_at=now, state_updated_at=now, completed_at=now))
+    creation_session.flush()
+    assert prep.pending_rollback_inventory(creation_session) == {
+        "pending_rollbacks_complete": True, "pending_rollbacks": []}
+    operation_id = str(uuid4())
+    doc = {"operation_id": operation_id, "client_id": 7, "organization_id": None,
+        "deployment_id": deployment_id, "credential_id": None,
+        "source": policy.target, "target": policy.source, "rollback_authorized": False,
+        "coordination_id": prep.coordination_id(operation_id),
+        "preparation_event_id": prep.event_id(prep.PREPARED, operation_id),
+        "cancellation_event_id": prep.event_id(prep.CANCELLED, operation_id),
+        "cancellation_ack_event_id": prep.event_id(prep.CANCEL_ACK, operation_id),
+        "closure_event_id": prep.event_id(prep.CLOSED, operation_id)}
+    row = append_event(creation_session, deployment_id=deployment_id, event_id=operation_id,
+        event_type=prep.REQUESTED, payload={"request": doc, "request_sha256": digest(doc)})
+    creation_session.commit()
+    assert prep.pending(creation_session, client_id=7) == operation_id
+    assert prep.pending_rollback_inventory(creation_session) == {
+        "pending_rollbacks_complete": True, "pending_rollbacks": [{
+            "client_id": 7, "operation_id": operation_id, "organization_id": None,
+            "source_release_id": policy.target["target_release_id"],
+            "target_release_id": policy.source["target_release_id"]}]}
+    row.payload = {"request": doc, "request_sha256": "0"*64}
+    creation_session.add(row)
+    creation_session.commit()
+    assert prep.pending_rollback_inventory(creation_session) == {
+        "pending_rollbacks_complete": False, "pending_rollbacks": []}

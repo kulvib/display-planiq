@@ -160,3 +160,25 @@ export function rollbackSnapshotCurrent(snapshot, {clientId, organizationId, ver
     snapshot.organizationId===organizationId && snapshot.version===version &&
     snapshot.refreshSignal===refreshSignal && snapshot.readRevision===readRevision;
 }
+
+
+/** Pending reservations are read-only locators, not verified execution status. */
+export function validatePendingRollbackInventory(rows, complete) {
+  if (complete !== true || !Array.isArray(rows) || rows.length > 1000)
+    throw new Error("Rollbackoversigten er ufuldstændig");
+  const clients=new Set(), operations=new Set();
+  for (const row of rows) {
+    const source=ID.exec(row?.source_release_id || "");
+    const target=ID.exec(row?.target_release_id || "");
+    if (!row || !Number.isSafeInteger(row.client_id) || row.client_id <= 0 ||
+        clients.has(row.client_id) || !UUID.test(row.operation_id || "") ||
+        operations.has(row.operation_id) || !source || !target ||
+        !Number.isSafeInteger(Number(source[4])) || !Number.isSafeInteger(Number(target[4])) ||
+        Number(source[4]) <= Number(target[4]) ||
+        (row.organization_id !== null && (!Number.isSafeInteger(row.organization_id) || row.organization_id <= 0)))
+      throw new Error("Rollbackreservationen kunne ikke verificeres");
+    clients.add(row.client_id);
+    operations.add(row.operation_id);
+  }
+  return rows;
+}

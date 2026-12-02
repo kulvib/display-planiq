@@ -72,7 +72,7 @@ class LocalPreparation(Strict):
     state_sha256: Hash
 
 
-def pending(session, *, client_id=None):
+def _pending_query(*, client_id=None, inventory=False):
     row = aliased(ClientFlowDeploymentEvent)
     closure = aliased(ClientFlowDeploymentEvent)
     ack = aliased(ClientFlowDeploymentEvent)
@@ -105,11 +105,48 @@ def pending(session, *, client_id=None):
         completed.payload["closure_authorized"].as_boolean().is_(True),
         completed.payload["local_claim_released"].as_boolean().is_(True),
     )).correlate(row)
-    query = select(row.id).join(ClientFlowDeployment, ClientFlowDeployment.id == row.deployment_id).where(
+    query = (select(row, ClientFlowDeployment.client_id) if inventory else select(row.id))
+    query = query.join(ClientFlowDeployment, ClientFlowDeployment.id == row.deployment_id).where(
         row.event_type == REQUESTED, ~closed, ~finished)
     if client_id is not None:
         query = query.where(ClientFlowDeployment.client_id == client_id)
-    return session.exec(query.limit(1)).first()
+    if inventory:
+        query = query.order_by(row.received_at, row.id)
+    return query
+
+
+def pending(session, *, client_id=None):
+    return session.exec(_pending_query(client_id=client_id).limit(1)).first()
+
+
+def pending_rollback_inventory(session):
+    """Bounded, non-authorizing view of the same durable reservation predicate.
+
+    No per-client locks, signing, or inferred release state. A pending row
+    includes cancellation or cleanup awaiting authenticated closure.
+    """
+    rows = session.exec(_pending_query(inventory=True).limit(1001)).all()
+    result = []
+    clients = set()
+    try:
+        for row, client_id in rows[:1000]:
+            body = _view(row)
+            doc = body["request"]
+            require(type(client_id) is int and client_id > 0 and doc["client_id"] == client_id
+                    and client_id not in clients, "Ambiguous pending rollback inventory")
+            source, target = doc["source"], doc["target"]
+            require(type(source["target_release_sequence"]) is int
+                    and type(target["target_release_sequence"]) is int
+                    and source["target_release_sequence"] > target["target_release_sequence"],
+                    "Invalid pending rollback transition")
+            clients.add(client_id)
+            result.append({"client_id": client_id, "operation_id": row.id,
+                "organization_id": doc["organization_id"],
+                "source_release_id": source["target_release_id"],
+                "target_release_id": target["target_release_id"]})
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return {"pending_rollbacks_complete": False, "pending_rollbacks": []}
+    return {"pending_rollbacks_complete": len(rows) <= 1000, "pending_rollbacks": result}
 
 
 def _actor(session, actor_user_id):

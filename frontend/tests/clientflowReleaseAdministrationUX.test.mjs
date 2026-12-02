@@ -396,3 +396,19 @@ test("rollback action status is invalidated on refresh, scope change, manual rea
   assert.match(panel,/validateRollbackOperatorStatus\(data,clientId,organizationId\)/);
   assert.doesNotMatch(panel,/setInterval\(|setTimeout\(/);
 });
+
+
+test("fleet rollback inventory is bounded and cannot imply execution authority", async()=>{
+  const {validatePendingRollbackInventory}=await import("../src/pages/adminpages/clientflowRollbackPreview.mjs");
+  const rows=Array.from({length:120},(_,i)=>({client_id:i+1,organization_id:null,
+    operation_id:"00000000-0000-4000-8000-"+String(i).padStart(12,"0"),
+    source_release_id:"clientflow-1.4.4-seq-1254",target_release_id:"clientflow-1.4.2-seq-1252"}));
+  assert.equal(validatePendingRollbackInventory(rows,true),rows);
+  assert.throws(()=>validatePendingRollbackInventory(rows,false));
+  assert.throws(()=>validatePendingRollbackInventory([...rows,rows[0]],true));
+  assert.throws(()=>validatePendingRollbackInventory([{...rows[0],target_release_id:rows[0].source_release_id}],true));
+  assert.throws(()=>validatePendingRollbackInventory([{...rows[0],organization_id:"3"}],true));
+  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  assert.match(ui,/ClientFlowStandardOrderPanel managed key=/);
+  assert.match(ui,/pendingRows=\{status.pending_rollbacks\}/);
+});
