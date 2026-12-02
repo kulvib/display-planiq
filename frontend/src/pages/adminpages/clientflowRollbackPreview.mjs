@@ -346,3 +346,16 @@ export function validateRollbackQueue(value,reservations) {
   if(expected.size)throw new Error("Rollbackkø mangler reservationer");
   return value;
 }
+
+
+/** Use only the server-observed expiry to request one fresh snapshot on the
+ * existing realtime wait boundary. No new interval and no client authority. */
+export function rollbackQueueRefreshDelay(status) {
+  try {
+    const reservations=validatePendingRollbackInventory(status?.pending_rollbacks,status?.pending_rollbacks_complete);
+    const queue=validateRollbackQueue(status.rollback_queue,reservations);
+    const pending=queue.entries.filter(row=>row.state==="approved_waiting");
+    if(!pending.length)return Infinity;
+    return Math.max(1000,(Math.min(...pending.map(row=>row.approval_expires_at))-queue.observed_at)*1000);
+  } catch {return Infinity;}
+}

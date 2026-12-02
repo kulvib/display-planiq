@@ -34,7 +34,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
   const actorId = status.receipt_actor_id;
   const [receiptState,setReceiptState] = React.useState({ready:false,locator:null});
   const [receiptRetry,setReceiptRetry] = React.useState(0);
-  const [acknowledgeUnknown,setAcknowledgeUnknown] = React.useState(false);
+  const [acknowledgeUnknown,setAcknowledgeUnknown] = React.useState(null);
   const request = React.useRef(null);
   const mounted = React.useRef(false);
   React.useEffect(() => {
@@ -65,7 +65,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
         if (controller.signal.aborted || request.current) return;
         clearPendingOrder(window.localStorage,actorId,locator.request_id);
         setReceiptState({ready:true,locator:readPendingOrder(window.localStorage,actorId)});
-        setAcknowledgeUnknown(false);
+        setAcknowledgeUnknown(null);
         setError("");
         setMessage(locator.targets.length+" opdatering(er) bestilt. Tidligere kvittering genfundet.");
       } catch {
@@ -147,7 +147,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
         requestId = globalThis.crypto.randomUUID();
         const locator = rememberPendingOrder(window.localStorage,actorId,pendingOrderLocator(requestId,targetId,targets));
         setReceiptState({ready:true,locator});
-        setAcknowledgeUnknown(false);
+        setAcknowledgeUnknown(null);
       } catch {
         setError("Sikker bestillingsreference kunne ikke gemmes. Ingen bestilling sendt.");
         setPassword("");setIntent(null);setReceiptRetry(n=>n+1);return;
@@ -208,14 +208,17 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
           <Typography variant="body2">En tidligere bestilling afventer kvittering. Der sendes ingen ny bestilling automatisk. Reference: {receiptState.locator.request_id}</Typography>
           <Button size="small" disabled={busy || !statusAvailable} onClick={()=>setReceiptRetry(n=>n+1)}>Kontrollér kvittering igen</Button>
           <Box component="label" sx={{display:"flex",alignItems:"center",gap:1}}>
-            <Checkbox checked={acknowledgeUnknown} disabled={busy || !statusAvailable} onChange={event=>setAcknowledgeUnknown(event.target.checked)} />
+            <Checkbox checked={acknowledgeUnknown===receiptState.locator.request_id} disabled={busy || !statusAvailable}
+              onChange={event=>setAcknowledgeUnknown(event.target.checked?receiptState.locator.request_id:null)} />
             <Typography variant="caption">Jeg har kontrolleret aktive opdateringer og historik og forstår, at en manglende kvittering ikke beviser, at bestillingen mislykkedes.</Typography>
           </Box>
-          <Button size="small" disabled={busy || !statusAvailable || !acknowledgeUnknown} onClick={()=>{
+          <Button size="small" disabled={busy || !statusAvailable || acknowledgeUnknown!==receiptState.locator.request_id} onClick={()=>{
             try {
-              clearPendingOrder(window.localStorage,actorId,receiptState.locator.request_id);
+              if(acknowledgeUnknown!==receiptState.locator.request_id ||
+                !clearPendingOrder(window.localStorage,actorId,receiptState.locator.request_id))
+                  throw new Error("Bestillingsreference ændret");
               setReceiptState({ready:true,locator:readPendingOrder(window.localStorage,actorId)});
-              setAcknowledgeUnknown(false);setSelected([]);
+              setAcknowledgeUnknown(null);setSelected([]);
               setError("Lokal afstemning afsluttet manuelt. Ingen serveroperation er annulleret eller gentaget.");
               void onAuthorized?.();
             } catch {setError("Lokal afstemning kunne ikke afsluttes");}

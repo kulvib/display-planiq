@@ -134,7 +134,8 @@ def test_managed_signer_is_separate_from_legacy_flag(monkeypatch):
 
 
 @pytest.mark.parametrize("match", [True, False])
-def test_source_trust_checks_reported_manifest_on_same_verified_handle(monkeypatch, match):
+def test_source_trust_checks_reported_manifest_on_same_verified_handle(monkeypatch, tmp_path, match):
+    monkeypatch.setenv("CLIENTFLOW_RELEASE_ARTIFACT_DIR", str(tmp_path))
     from types import SimpleNamespace
     from service1 import clientflow_rollback_readiness as readiness
     from service1.clientflow_local_retention_review import digest

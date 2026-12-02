@@ -774,3 +774,25 @@ def test_rollback_queue_projection_uses_durable_proofs_and_expiry(creation_sessi
     session.add(event)
     session.commit()
     assert queue()["complete"] is False and queue()["entries"]==[]
+
+
+def test_rollback_control_refreshes_cached_identity_when_locking(creation_session, monkeypatch):
+    from sqlalchemy import text
+    from service1.clientflow_release_admin_models import ClientFlowReleaseControl
+    from service1.clientflow_deployments import utcnow
+    from service1 import clientflow_managed_rollback_preparation as prep
+    session = creation_session
+    ClientFlowReleaseControl.__table__.create(session.connection(), checkfirst=True)
+    policy = managed.current_policy()
+    session.add(ClientFlowReleaseControl(id=1, stable_release_id=policy.source["target_release_id"],
+        stable_bundle_sha256=policy.source["bundle_sha256"], revision=5, updated_at=utcnow()))
+    session.commit()
+    cached = session.get(ClientFlowReleaseControl, 1)
+    assert cached.revision == 5
+    # Change the backing row without refreshing the identity-map object.
+    session.execute(text("UPDATE clientflow_release_control SET revision=6 WHERE id=1"))
+    assert cached.revision == 5
+    monkeypatch.setattr(managed, "load_catalog", lambda: {})
+    monkeypatch.setattr(managed, "require_managed_binding", lambda catalog, row: {"revision":row.revision})
+    locked, stable = prep._control(session)
+    assert locked is cached and locked.revision == 6 and stable == {"revision":6}

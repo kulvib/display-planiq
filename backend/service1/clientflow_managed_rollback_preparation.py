@@ -350,7 +350,7 @@ def _get(session, client_id, operation_id):
 def _control(session):
     from . import clientflow_managed_rollout as managed
     row = session.exec(select(ClientFlowReleaseControl).where(
-        ClientFlowReleaseControl.id == 1).with_for_update()).one_or_none()
+        ClientFlowReleaseControl.id == 1).execution_options(populate_existing=True).with_for_update()).one_or_none()
     require(row is not None, "Release control missing")
     stable = managed.require_managed_binding(managed.load_catalog(), row)
     return row, stable

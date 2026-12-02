@@ -512,3 +512,24 @@ test("rollback queue is advisory and binds every durable reservation and expiry"
   assert.throws(()=>validateRollbackQueue({...value,entries:[{...row,client_id:4}]},reservations));
   assert.throws(()=>validateRollbackQueue({...value,entries:[]},reservations));
 });
+
+
+test("rollback expiry refresh uses the existing realtime boundary and server observation",async()=>{
+  const {rollbackQueueRefreshDelay}=await import("../src/pages/adminpages/clientflowRollbackPreview.mjs");
+  const op="00000000-0000-4000-8000-000000000001";
+  const reservation={client_id:3,organization_id:null,operation_id:op,
+    source_release_id:"clientflow-1.4.4-seq-1254",target_release_id:"clientflow-1.4.2-seq-1252"};
+  const row={client_id:3,operation_id:op,state:"approved_waiting",approval_expires_at:1600};
+  const queue={complete:true,observed_at:1000,delivery_enabled:false,rollback_authorized:false,entries:[row]};
+  const status={pending_rollbacks_complete:true,pending_rollbacks:[reservation],rollback_queue:queue};
+  assert.equal(rollbackQueueRefreshDelay(status),600000);
+  assert.equal(rollbackQueueRefreshDelay({...status,rollback_queue:{...queue,observed_at:1600,
+    entries:[{...row,state:"approval_expired"}]}}),Infinity);
+  assert.equal(rollbackQueueRefreshDelay({...status,pending_rollbacks_complete:false}),Infinity);
+  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  assert.match(ui,/performance.now\(\) >= rollbackExpiryDeadline.current/);
+  const rollback=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRollbackPanel.jsx",import.meta.url),"utf8");
+  const forward=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
+  assert.match(rollback,/ack===receipt.locator.request_id/);
+  assert.match(forward,/acknowledgeUnknown===receiptState.locator.request_id/);
+});

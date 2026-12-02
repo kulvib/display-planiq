@@ -19,6 +19,7 @@ import ClientFlowRollbackPanel from "./ClientFlowRollbackPanel";
 import ClientFlowRotationInventoryPanel from "./ClientFlowRotationInventoryPanel";
 import { validateStandardBaselineResponse } from "./clientflowStandardOrders.mjs";
 import { CANCELLABLE_STATES } from "./clientflowDeploymentHistory.mjs";
+import { rollbackQueueRefreshDelay } from "./clientflowRollbackPreview.mjs";
 
 const RELEASE_PATH = "/api/clientflow/release-administration";
 const EMPTY_CLIENTS = Object.freeze([]);
@@ -38,6 +39,7 @@ export default function ClientFlowReleaseAdministration() {
   const [activeVisibleCount, setActiveVisibleCount] = React.useState(20);
   const [historyVisibleCount, setHistoryVisibleCount] = React.useState(3);
   const controllerRef = React.useRef(null);
+  const rollbackExpiryDeadline = React.useRef(Infinity);
   const [liveStatus, setLiveStatus] = React.useState("connecting");
 
   const refresh = React.useCallback(async () => {
@@ -55,11 +57,15 @@ export default function ClientFlowReleaseAdministration() {
       if (data?.managed_catalog !== true) throw new Error("Managed standardkatalog kræves");
       const checked = validateStandardBaselineResponse(data);
       if (checked.pending_recoveries_complete === true && (!Array.isArray(checked.pending_recoveries) || checked.pending_recoveries.length > 1000)) throw new Error("Ugyldig recoveryoversigt");
+      // Server-observed TTL converted to a monotonic browser deadline.
+      // Refresh only on the already-existing realtime wait boundary.
+      rollbackExpiryDeadline.current = performance.now() + rollbackQueueRefreshDelay(checked);
       setStatus(checked);
       setError("");
       return true;
     } catch (err) {
       if (controller.signal.aborted || err?.name === "AbortError") return false;
+      rollbackExpiryDeadline.current = Infinity;
       setStatus(null); // Any unavailable or unexpected policy is a HARD STOP.
       setError(err?.message || "Releaseadministrationen kunne ikke hentes");
       return false;
@@ -123,7 +129,8 @@ export default function ClientFlowReleaseAdministration() {
               continue;
             }
             failures = 0;
-            if (result?.changed === true || next > generation) {
+            if (result?.changed === true || next > generation ||
+                performance.now() >= rollbackExpiryDeadline.current) {
               generation = next;
               if (!await waitForRealtimeRetry(750, signal)) break;
               if (!await refresh()) throw new Error("Release-status kunne ikke verificeres");
@@ -223,7 +230,7 @@ export default function ClientFlowReleaseAdministration() {
           {status.pending_recoveries_complete === true && <ClientFlowLocalRepairPanel rows={status.pending_recoveries} onChanged={refresh} />}
           {status.managed_catalog && status.closed_standard_transition_pending && <Alert severity="info">Standardpromovering afventer verificeret, lukket databasebinding. Ingen nye opdateringer kan bestilles.</Alert>}
           {status.managed_rollout && <ClientFlowStandardOrderPanel managed key={status.receipt_actor_id ?? "unverified"} status={status} statusAvailable={liveStatus === "active" && !loading} onAuthorized={refresh} />}
-          <ClientFlowRollbackPanel clients={available} refreshSignal={status} statusAvailable={liveStatus === "active" && !loading} pendingRows={status.pending_rollbacks} pendingComplete={status.pending_rollbacks_complete} onChanged={refresh} />
+          <ClientFlowRollbackPanel clients={available} key={status.receipt_actor_id ?? "unverified"} refreshSignal={status} statusAvailable={liveStatus === "active" && !loading} pendingRows={status.pending_rollbacks} pendingComplete={status.pending_rollbacks_complete} onChanged={refresh} />
           <ClientFlowFleetOverview clients={available} release={release} stableVersion={status.stable_version} activeRows={activeRows} activeComplete={activeComplete} managedPolicy={status.managed_rollout} />
           <Accordion disableGutters defaultExpanded={false} sx={panelSx}>
             <AccordionSummary expandIcon={<ExpandMoreIcon />}><Typography fontWeight={850}>Tekniske releasekontroller og recovery</Typography></AccordionSummary>

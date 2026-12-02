@@ -223,7 +223,7 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
         </Stack>}
       <RollbackBatchPreparation key={refreshSignal?.receipt_actor_id ?? "unverified"} scoped={scoped} organization={organization}
         refreshSignal={refreshSignal} available={statusAvailable && pendingInventory!==null && !busy && !reading}
-        reservations={pendingInventory} onChanged={onChanged} />
+        reservations={pendingInventory} queue={queue} onChanged={onChanged} />
       {!statusAvailable&&<Alert severity="warning">Live status er ikke verificeret. Rollbackhandlinger er midlertidigt spærret.</Alert>}
       {selected&&statusAvailable&&!review&&reading&&<Typography variant="caption" aria-live="polite">Kontrollerer rollbackstatus …</Typography>}
       {!review&&<Typography variant="caption" color="text.secondary">Rollbackmuligheden er ikke verificeret endnu. Ingen tilbageførsel kan bestilles ud fra klientlisten alene.</Typography>}
@@ -302,7 +302,7 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
 
 
 /** Explicit review and preparation only. Execution remains per-client. */
-function RollbackBatchPreparation({scoped,organization,refreshSignal,available,reservations,onChanged}) {
+function RollbackBatchPreparation({scoped,organization,refreshSignal,available,reservations,queue,onChanged}) {
   const [kind,setKind]=React.useState("preparation");
   const [reason,setReason]=React.useState("");
   const [confirmed,setConfirmed]=React.useState(false);
@@ -316,10 +316,10 @@ function RollbackBatchPreparation({scoped,organization,refreshSignal,available,r
   const actorId=refreshSignal?.receipt_actor_id;
   const [receipt,setReceipt]=React.useState({ready:false,locator:null});
   const [retry,setRetry]=React.useState(0);
-  const [ack,setAck]=React.useState(false);
+  const [ack,setAck]=React.useState(null);
   const approval=kind==="approval";
   const gateOpen=refreshSignal?.rollback_execution_enabled===true;
-  const canOrder=available && receipt.ready && !receipt.locator && (!approval||gateOpen);
+  const canOrder=available && receipt.ready && !receipt.locator && (!approval||(gateOpen&&queue?.delivery_enabled===true));
   React.useEffect(()=>{
     setSelected([]);setReview(null);setPassword("");setReason("");setConfirmed(false);
   },[organization,kind]);
@@ -343,7 +343,7 @@ function RollbackBatchPreparation({scoped,organization,refreshSignal,available,r
         if(controller.signal.aborted||controllerRef.current)return;
         clearRollbackBatchLocator(window.localStorage,actorId,locator.request_id);
         setReceipt({ready:true,locator:readRollbackBatchLocator(window.localStorage,actorId)});
-        setAck(false);setError("");setMessage(locator.kind==="approval"?
+        setAck(null);setError("");setMessage(locator.kind==="approval"?
           "Tidligere godkendelseskvittering genfundet. Se aktuel status; kvitteringen er historisk og fornyer ikke godkendelsen.":
           "Tidligere klargøringskvittering genfundet. Ingen udførelse godkendt.");
       }catch{/* A missing receipt is not evidence that the operation failed. */}
@@ -362,7 +362,8 @@ function RollbackBatchPreparation({scoped,organization,refreshSignal,available,r
   },[actorId,available,refreshSignal,retry,busy]);
   const candidates=scoped.filter(row=>{
     const reservation=reservations?.find(r=>r.client_id===row.id);
-    return approval?reservation?.organization_id===row.organization_id && !!reservation:!reservation;
+    return approval?reservation?.organization_id===row.organization_id && !!reservation &&
+      queue?.entries.some(entry=>entry.operation_id===reservation.operation_id && entry.state==="awaiting_approval"):!reservation;
   });
   const current=canOrder && review?.refreshSignal===refreshSignal && review.organization===organization && review.kind===kind &&
     review.targets.every(t=>candidates.some(c=>c.id===t.client_id &&
@@ -415,7 +416,7 @@ function RollbackBatchPreparation({scoped,organization,refreshSignal,available,r
       const reference=rollbackBatchLocator(requestId,body.expected_revision,body.targets,kind);
       try{
         const locator=rememberRollbackBatchLocator(window.localStorage,actorId,reference);
-        setReceipt({ready:true,locator});setAck(false);
+        setReceipt({ready:true,locator});setAck(null);
       }catch{
         setPassword("");setReview(null);body.password="";setRetry(n=>n+1);
         throw new Error("Sikker rollbackreference kunne ikke gemmes. Ingen bestilling sendt.");
@@ -458,16 +459,20 @@ function RollbackBatchPreparation({scoped,organization,refreshSignal,available,r
       </TextField>
       <Typography variant="caption" color="text.secondary">Maks. {MAX_ROLLBACK_BATCH} klienter pr. bestilling. Alle kontroller skal bestå; ingen signeret tilladelse udstedes i denne handling.</Typography>
       {approval&&!gateOpen&&<Alert severity="info">Rollbackudførelse er ikke frigivet. Samlet godkendelse er spærret.</Alert>}
+      {approval&&gateOpen&&queue?.delivery_enabled!==true&&<Alert severity="warning">Godkendelseskøen er ikke verificeret.</Alert>}
       {!receipt.ready&&<Alert severity="warning">Lokal rollbackreference kan ikke verificeres. Nye samlede bestillinger er spærret.</Alert>}
       {receipt.locator&&<Alert severity="warning"><Stack spacing={1}>
         <Typography variant="body2">Tidligere {receipt.locator.kind==="approval"?"rollbackgodkendelse":"rollbackklargøring"} afventer kvittering: {receipt.locator.request_id}</Typography>
         <Button size="small" disabled={!available||busy} onClick={()=>setRetry(n=>n+1)}>Kontrollér kvittering igen</Button>
         <FormControlLabel label="Jeg har kontrolleret rollbackreservationer og historik. Manglende kvittering beviser ikke, at bestillingen mislykkedes."
-          control={<Checkbox checked={ack} disabled={!available||busy} onChange={event=>setAck(event.target.checked)}/>}/>
-        <Button size="small" disabled={!available||busy||!ack} onClick={()=>{
-          try{clearRollbackBatchLocator(window.localStorage,actorId,receipt.locator.request_id);
+          control={<Checkbox checked={ack===receipt.locator.request_id} disabled={!available||busy}
+            onChange={event=>setAck(event.target.checked?receipt.locator.request_id:null)}/>}/>
+        <Button size="small" disabled={!available||busy||ack!==receipt.locator.request_id} onClick={()=>{
+          try{if(ack!==receipt.locator.request_id ||
+              !clearRollbackBatchLocator(window.localStorage,actorId,receipt.locator.request_id))
+                throw new Error("Rollbackreference ændret");
             setReceipt({ready:true,locator:readRollbackBatchLocator(window.localStorage,actorId)});
-            setAck(false);setSelected([]);setReview(null);
+            setAck(null);setSelected([]);setReview(null);
             setError("Kun lokal afstemning afsluttet. Ingen serveroperation ændret.");void onChanged?.();
           }catch{setError("Lokal afstemning kunne ikke afsluttes");}
         }}>Afslut kun lokal afstemning</Button>
