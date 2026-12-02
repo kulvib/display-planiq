@@ -314,6 +314,12 @@ def _validate_marker(session, row, body, kind, marker):
             if marker.payload.get("reason")=="expired_unstarted":
                 from .clientflow_managed_rollback_expiry import expiry_marker_valid
                 require(expiry_marker_valid(session,row,body,marker),"Rollback expiry cancellation differs")
+            elif marker.payload.get("reason") == "selected_authorization_expired":
+                from .clientflow_selected_rollback import valid_expiry_cancellation
+                from .clientflow_rollback_models import ClientFlowRollbackPermit
+                require(valid_expiry_cancellation(body["request"], marker.payload)
+                        and session.get(ClientFlowRollbackPermit, row.id) is None,
+                        "Selected expiry cancellation differs")
             else:
                 require(set(marker.payload) == {"operation_id", "request_sha256", "actor_user_id"}
                         and type(marker.payload["actor_user_id"]) is int and marker.payload["actor_user_id"] > 0,
@@ -410,7 +416,7 @@ def require_reconciliation_identity(session,row,body,credential_id):
             "Rollback reconciliation identity differs")
 
 
-def client_status(session, *, client_id, credential_id, operation_id=None):
+def client_status(session, *, client_id, credential_id, operation_id=None, expire_selected=False):
     lock_system_client(session, client_id)
     client, _ = _identity(session, client_id, credential_id)
     if operation_id is None:
@@ -425,6 +431,9 @@ def client_status(session, *, client_id, credential_id, operation_id=None):
     require_reconciliation_identity(session,row,body,credential_id)
     require(body["request"]["organization_id"] == client.organization_id,
             "Rollback credential or organization differs")
+    if expire_selected:
+        from .clientflow_selected_rollback import expire_unissued_order
+        expire_unissued_order(session, row, body)
     return {"operation": _status(session, row, body), "rollback_authorized": False}
 
 
@@ -504,6 +513,9 @@ def observe(session, *, client_id, credential_id, report):
             and report.request_sha256 == body["request_sha256"]
             and report.coordination_id == doc["coordination_id"], "Rollback preparation identity differs")
     if _marker(session, row, body, CANCELLED):
+        return _status(session, row, body)
+    from .clientflow_selected_rollback import expire_unissued_order
+    if expire_unissued_order(session, row, body):
         return _status(session, row, body)
     require(enabled(), "New rollback preparation observations disabled")
     control, stable = _control(session)

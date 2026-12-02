@@ -682,3 +682,38 @@ def test_retention_transport_grant_is_not_status_and_is_exactly_bound(monkeypatc
         transport.authorize_local_retention("token", **args)
     with pytest.raises(UpdaterTransportError):
         transport.authorize_local_retention("token", **{**args, "operation_id": "../other"})
+
+
+
+@pytest.mark.parametrize("scenario", ["valid", "wrong_hash", "truncated", "wrong_etag", "local"])
+def test_selected_server_rollback_download_exact_dpop_and_bytes(tmp_path, monkeypatch, scenario):
+    from clientflow_release.local_retention import _digest
+    import uuid
+    config = _config(tmp_path)
+    payload = b"approved-server-rollback"
+    sha = hashlib.sha256(payload).hexdigest()
+    doc = {"schema_version":2, "installation_source":"local" if scenario=="local" else "server",
+        "operation_id":str(uuid.uuid4()), "rollback_authorized":False,
+        "client_id":config.client_id, "credential_id":config.credential_id,
+        "target":{"bundle_size":len(payload), "bundle_sha256":sha}}
+    operation = {"request":doc, "request_sha256":_digest(doc)}
+    body = (b"x"*len(payload) if scenario=="wrong_hash" else
+            payload[:-1] if scenario=="truncated" else payload)
+    headers = {"Content-Length":str(len(payload)),
+               "ETag":'"sha256-' + ("0"*64 if scenario=="wrong_etag" else sha) + '"'}
+    opener = _CapturingOpener([_Response(body, headers=headers)])
+    transport = UpdaterTransport(config, opener=opener)
+    monkeypatch.setattr(transport,"issue_access_token",lambda:"rollback-update-token")
+    from clientflow_release.updater_transport import UpdaterTransportError
+    with (tmp_path/"rollback.part").open("wb") as handle:
+        if scenario != "valid":
+            with pytest.raises(UpdaterTransportError):
+                transport.download_rollback_artifact(operation,handle)
+            if scenario=="local":
+                assert not opener.requests
+            return
+        assert transport.download_rollback_artifact(operation,handle)==(len(payload),sha)
+    assert (tmp_path/"rollback.part").read_bytes()==payload
+    request=opener.requests[0][0]
+    assert request.full_url.endswith("/"+doc["operation_id"]+"/"+operation["request_sha256"])
+    assert _header(request,"Authorization")=="DPoP rollback-update-token"

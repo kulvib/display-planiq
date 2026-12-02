@@ -288,3 +288,11 @@ def test_selected_rollback_order_has_single_confirmation_and_no_operator_source_
     assert schema["additionalProperties"] is False
     from service1.clientflow_selected_rollback import enabled
     assert enabled() is False
+
+
+
+def test_server_rollback_artifact_is_separate_and_default_closed():
+    from service1.clientflow_server_rollback_artifact import enabled
+    path = "/api/clientflow-update/managed-rollback/artifacts/{operation_id}/{request_sha256}"
+    assert set(app.openapi()["paths"][path]) == {"get"}
+    assert enabled() is False

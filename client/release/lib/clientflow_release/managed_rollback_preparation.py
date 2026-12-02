@@ -133,6 +133,13 @@ def _validate_cancellation(operation, closure, *, data=None):
                 and isinstance(closure["envelope_sha256"],str)
                 and re.fullmatch(r"[a-f0-9]{64}",closure["envelope_sha256"]),
                 "Invalid rollback expiry cancellation")
+    elif closure.get("reason") == "selected_authorization_expired":
+        doc = operation["request"]
+        require(doc.get("schema_version") == 2 and doc.get("installation_source") == "local"
+                and set(closure) == {"operation_id", "request_sha256", "reason", "authorization_expires_at"}
+                and type(closure["authorization_expires_at"]) is int
+                and closure["authorization_expires_at"] == doc["authorization_expires_at"],
+                "Invalid selected rollback expiry cancellation")
     else:
         require(set(closure)=={"operation_id","request_sha256","actor_user_id"}
                 and type(closure["actor_user_id"]) is int and closure["actor_user_id"]>0,
