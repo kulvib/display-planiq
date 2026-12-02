@@ -158,12 +158,20 @@ def _verify_pair(doc, proof, rows):
 
 def grant(session, *, client_id, credential_id, report):
     prep.require(delivery_enabled(), "Managed rollback delivery disabled")
-    _,row,body,proof,approval,_=_binding(session,client_id,report.operation_id,credential_id)
+    _,row,body,proof,approval,fence=_binding(session,client_id,report.operation_id,credential_id)
     prep.require(proof is not None and approval is not None
                  and body["request_sha256"]==report.request_sha256
                  and proof.payload["proof_sha256"]==report.proof_sha256
                  and digest(approval.payload)==report.approval_sha256
                  and _result(session,row,body) is None, "Rollback delivery proof differs")
+    # Cheap optimistic rejection while all slots are occupied; avoid
+    # repeated archive verification and signing lock contention on retry.
+    # The authoritative capacity check still occurs under release control.
+    # Existing fenced operations must be allowed to reconcile/retry.
+    if fence is None and session.get(ClientFlowRollbackPermit,row.id) is None:
+        prep.require(approval.payload["approved_at"] <= authority._now() < approval.payload["expires_at"],
+                     "Rollback approval expired")
+        prep.require(prep.rollback_execution_has_capacity(session), "Rollback execution capacity exhausted")
     pair=_verify_pair(body["request"],proof.payload["proof"],report.verified_pair)
     verified={"pair":pair,"stable_dispatcher_verified":True}
     marker_kind="managed_rollback_delivery_evidence"

@@ -720,3 +720,57 @@ def test_batch_approval_is_gated_atomic_and_receipted(creation_session, monkeypa
         assert api.approve_rollback_batch(payload, None, Response(), session, user) == result
         assert calls == [7, 8]
         assert len(session.exec(select(ClientFlowDeploymentEvent)).all()) == 5
+
+
+def test_rollback_queue_projection_uses_durable_proofs_and_expiry(creation_session, monkeypatch):
+    from uuid import uuid4
+    from service1.clientflow_deployments import append_event, utcnow
+    from service1 import clientflow_managed_rollback_preparation as prep
+    from service1 import clientflow_managed_rollback_authority as authority
+    from service1.clientflow_rollback_models import ClientFlowRollbackPermit
+    from service1.clientflow_local_retention_review import digest
+    from clientflow_release_format.rollback_permit import reason_hash
+    session = creation_session
+    ClientFlowRollbackPermit.__table__.create(session.connection(), checkfirst=True)
+    policy = managed.current_policy()
+    now = utcnow()
+    did, op = str(uuid4()), str(uuid4())
+    session.add(ClientFlowDeployment(id=did, client_id=7, **policy.target,
+        state="succeeded", requested_at=now, state_updated_at=now, completed_at=now))
+    doc = {"operation_id":op, "client_id":7, "organization_id":None,
+           "deployment_id":did, "credential_id":None, "source":policy.target, "target":policy.source,
+           "rollback_authorized":False, "coordination_id":prep.coordination_id(op),
+           "preparation_event_id":prep.event_id(prep.PREPARED,op),
+           "cancellation_event_id":prep.event_id(prep.CANCELLED,op),
+           "cancellation_ack_event_id":prep.event_id(prep.CANCEL_ACK,op),
+           "closure_event_id":prep.event_id(prep.CLOSED,op)}
+    sha=digest(doc)
+    append_event(session,deployment_id=did,event_id=op,event_type=prep.REQUESTED,
+                 payload={"request":doc,"request_sha256":sha})
+    session.commit()
+    monkeypatch.setattr(authority,"_now",lambda:1000)
+    def queue():
+        return prep.pending_rollback_inventory(session,include_queue=True)["rollback_queue"]
+    assert queue()["entries"] == [{"client_id":7,"operation_id":op,
+        "state":"awaiting_client","approval_expires_at":None}]
+    proof={"fixture":True}
+    proof_sha=digest(proof)
+    append_event(session,deployment_id=did,event_id=doc["preparation_event_id"],event_type=prep.PREPARED,
+                 payload={"operation_id":op,"request_sha256":sha,"proof":proof,"proof_sha256":proof_sha})
+    session.commit()
+    assert queue()["entries"][0]["state"]=="awaiting_approval"
+    reason="synthetic rollback"
+    event=append_event(session,deployment_id=did,event_id=prep.event_id(authority.APPROVED,op),
+        event_type=authority.APPROVED,payload={"operation_id":op,"request_sha256":sha,
+            "proof_sha256":proof_sha,"actor_user_id":1,"reason":reason,"reason_sha256":reason_hash(reason),
+            "approved_at":1000,"expires_at":1600,"rollback_authorized":False})
+    session.commit()
+    assert queue()["entries"][0]["state"]=="approved_waiting"
+    monkeypatch.setattr(authority,"_now",lambda:1600)
+    assert queue()["entries"][0]["state"]=="approval_expired"
+    assert queue()["rollback_authorized"] is False
+    assert queue()["delivery_enabled"] is False
+    event.payload={**event.payload,"proof_sha256":"0"*64}
+    session.add(event)
+    session.commit()
+    assert queue()["complete"] is False and queue()["entries"]==[]

@@ -59,6 +59,10 @@ def _marker(session, row, body, kind):
     event = prep._marker(session, row, body, kind)
     if event is None:
         return None
+    return _validate_authority_marker(event, kind)
+
+
+def _validate_authority_marker(event, kind):
     data = event.payload
     if kind == APPROVED:
         prep.require(set(data) == {"operation_id", "request_sha256", "proof_sha256", "actor_user_id",
@@ -124,9 +128,11 @@ def _context(session, *, client_id, operation_id, request_sha256, proof_sha256, 
         ClientFlowRollbackPermit.state == "issued").limit(1)).first()
     prep.require(other is None, "Another unresolved rollback permit exists")
     manifests = {r["target_release_id"]: r["manifest_sha256"] for r in inventory["records"]}
-    for record in (source, target):
-        _verified_artifact(record, manifests[record["snapshot"]["target_release_id"]])
-    trust = readiness.approved_source_trust(source)
+    # The source trust reader already verifies the full immutable snapshot.
+    # Bind the reported manifest during that same pinned-file verification.
+    _verified_artifact(target, manifests[target["snapshot"]["target_release_id"]])
+    trust = readiness.approved_source_trust(source,
+        expected_manifest_sha256=manifests[source["snapshot"]["target_release_id"]])
     readiness.require_matching_signer(trust, **signing.configured_public_identity(),
         policy_revision=policy["revision"], minimum_safe_release_sequence=policy["minimum_safe_release_sequence"],
         target_sequence=doc["target"]["target_release_sequence"])

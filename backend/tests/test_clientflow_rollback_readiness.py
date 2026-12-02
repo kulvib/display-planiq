@@ -131,3 +131,41 @@ def test_managed_signer_is_separate_from_legacy_flag(monkeypatch):
     assert managed_signing_enabled() is True
     monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED", "true")
     assert managed_signing_enabled() is False
+
+
+@pytest.mark.parametrize("match", [True, False])
+def test_source_trust_checks_reported_manifest_on_same_verified_handle(monkeypatch, match):
+    from types import SimpleNamespace
+    from service1 import clientflow_rollback_readiness as readiness
+    from service1.clientflow_local_retention_review import digest
+    from service1.clientflow_managed_release_registry import release_record
+    registry = load_registry()
+    record = release_record(registry, registry["active"]["target_release_id"])
+    snap = record["snapshot"]
+    manifest = {"payload": {"root": "payload"}}
+    payload = object()
+    handle = io.BytesIO(b"fixture")
+    calls = []
+    def open_once(*args, **kwargs):
+        calls.append("open")
+        return manifest, payload, snap["bundle_size"], snap["bundle_sha256"], handle
+    monkeypatch.setattr(readiness, "open_verified_bundle_structure", open_once)
+    monkeypatch.setattr(readiness, "_validate_open_artifact_file", lambda h: None)
+    monkeypatch.setattr(readiness, "_artifact_from_verified_bundle", lambda *args, **kwargs: SimpleNamespace(
+        release_id=snap["target_release_id"], version=snap["target_version"],
+        release_sequence=snap["target_release_sequence"], bundle_size=snap["bundle_size"],
+        bundle_sha256=snap["bundle_sha256"], approval_reference=snap["release_approval_reference"],
+        candidate_sha256=snap["release_candidate_sha256"], source_commit=snap["source_commit"]))
+    def trust(region, root):
+        assert region is payload and root == "payload" and not handle.closed
+        calls.append("trust")
+        return trust_document()
+    monkeypatch.setattr(readiness, "read_payload_trust", trust)
+    if match:
+        assert readiness.approved_source_trust(record, expected_manifest_sha256=digest(manifest)) == trust_document()
+        assert calls == ["open", "trust"]
+    else:
+        with pytest.raises(RegistryDenied):
+            readiness.approved_source_trust(record, expected_manifest_sha256="0"*64)
+        assert calls == ["open"]
+    assert handle.closed

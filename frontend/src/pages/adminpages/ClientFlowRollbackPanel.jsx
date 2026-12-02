@@ -4,7 +4,7 @@ import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import client from "../../api/client";
 import {getAuthSessionSignal,assertActiveAuthSession} from "../../api";
 import {CHECK_LABELS,validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,
-  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackOperatorStatus,rollbackSnapshotCurrent,verifyRollbackRemoteCommand,validatePendingRollbackInventory,MAX_ROLLBACK_BATCH,rollbackBatchStorageKey,rollbackBatchLocator,readRollbackBatchLocator,rememberRollbackBatchLocator,clearRollbackBatchLocator,validateRollbackExecutionCapacity,rollbackApprovalTarget,rollbackBatchPath,verifyRollbackOperationReceipt} from "./clientflowRollbackPreview.mjs";
+  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackOperatorStatus,rollbackSnapshotCurrent,verifyRollbackRemoteCommand,validatePendingRollbackInventory,MAX_ROLLBACK_BATCH,rollbackBatchStorageKey,rollbackBatchLocator,readRollbackBatchLocator,rememberRollbackBatchLocator,clearRollbackBatchLocator,validateRollbackExecutionCapacity,rollbackApprovalTarget,rollbackBatchPath,verifyRollbackOperationReceipt,validateRollbackQueue,ROLLBACK_QUEUE_LABELS} from "./clientflowRollbackPreview.mjs";
 import {organizationOptions,filterRolloutClients,organizationScope} from "./clientflowRolloutSelection.mjs";
 const PATH="/api/clientflow/release-administration/rollback/clients/";
 
@@ -37,6 +37,11 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
     try {return validatePendingRollbackInventory(pendingRows,pendingComplete);}
     catch {return null;}
   },[pendingRows,pendingComplete]);
+  const queue=React.useMemo(()=>{
+    try{return validateRollbackQueue(refreshSignal?.rollback_queue,pendingInventory);}
+    catch{return null;}
+  },[refreshSignal,pendingInventory]);
+  const queueByOperation=React.useMemo(()=>new Map((queue?.entries||[]).map(row=>[row.operation_id,row])),[queue]);
   const selected=scoped.find(row=>String(row.id)===id);
   const clientId=selected?.id;
   const organizationId=selected?.organization_id ?? null;
@@ -194,12 +199,22 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
             {" "}Kapacitet er ikke udførelsesautoritet.
           </Typography> : <Alert severity="warning">Rollbackkapacitet kunne ikke verificeres.</Alert>}
           <Typography variant="caption" color="text.secondary">Alle organisationer. Viser holdbare reservationer, også ved afbrudt klientforbindelse. Vælg klient for verificeret detaljestatus.</Typography>
+          {queue ? <Stack direction="row" gap={1.5} flexWrap="wrap">
+            {Object.entries(ROLLBACK_QUEUE_LABELS).map(([state,label])=>{
+              const count=queue.entries.filter(row=>row.state===state).length;
+              return count>0?<Typography key={state} variant="caption" color="text.secondary">{label}: {count}</Typography>:null;
+            })}
+            {!queue.delivery_enabled&&<Typography variant="caption" color="warning.main">Udførelse er ikke frigivet.</Typography>}
+          </Stack>:<Alert severity="warning">Køstatus kunne ikke verificeres. Se den enkelte klients journal.</Alert>}
           {pendingInventory.length===0 && <Typography variant="body2" color="text.secondary">Ingen uafsluttede rollbackreservationer registreret.</Typography>}
           {pendingInventory.slice(0,100).map(row=>{
             const actual=clients.find(c=>c.id===row.client_id);
             const selectable=actual && actual.organization_id===row.organization_id;
             return <Stack key={row.operation_id} direction="row" gap={1} alignItems="center" flexWrap="wrap">
               <Typography variant="body2" sx={{flex:"1 1 200px"}}>{actual?.name || "Klient #"+row.client_id} · {row.source_release_id} → {row.target_release_id}</Typography>
+              {queueByOperation.has(row.operation_id)&&<Typography variant="caption" color="text.secondary">
+                {ROLLBACK_QUEUE_LABELS[queueByOperation.get(row.operation_id).state]}
+              </Typography>}
               <Button size="small" disabled={!selectable||busy} onClick={()=>{setOrganization("all");resetSelection(String(row.client_id));}}>Gennemgå</Button>
               {!selectable && <Typography variant="caption" color="warning.main">Klient eller organisation afviger fra reservationen.</Typography>}
             </Stack>;

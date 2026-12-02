@@ -318,3 +318,31 @@ export function verifyRollbackOperationReceipt(value,locator) {
   rollbackBatchPath(locator.kind);
   return verify(value,locator.request_id,locator.revision,locator.targets);
 }
+
+
+export const ROLLBACK_QUEUE_LABELS = {
+  awaiting_client:"Afventer klientbevis",awaiting_approval:"Afventer godkendelse",
+  approved_waiting:"Godkendt · afventer klient og kapacitet",approval_expired:"Godkendelse udløbet",
+  fenced:"Tilladelse journalført · afventer afslutning",cancellation_pending:"Afventer annulleringskvittering"
+};
+export function validateRollbackQueue(value,reservations) {
+  if(value?.complete!==true || value.rollback_authorized!==false ||
+      typeof value.delivery_enabled!=="boolean" ||
+      !Number.isSafeInteger(value.observed_at)||value.observed_at<=0||
+      !Array.isArray(reservations)||!Array.isArray(value.entries)||value.entries.length!==reservations.length)
+    throw new Error("Rollbackkø kunne ikke verificeres");
+  const expected=new Map(reservations.map(r=>[r.operation_id,r.client_id]));
+  for(const row of value.entries){
+    if(!row||expected.get(row.operation_id)!==row.client_id||!expected.has(row.operation_id)||
+        !Object.hasOwn(ROLLBACK_QUEUE_LABELS,row.state)||
+        (row.approval_expires_at!==null&&(!Number.isSafeInteger(row.approval_expires_at)||row.approval_expires_at<=0))||
+        (["awaiting_client","awaiting_approval"].includes(row.state)&&row.approval_expires_at!==null)||
+        (row.state==="approved_waiting"&&!(row.approval_expires_at>value.observed_at))||
+        (row.state==="approval_expired"&&(row.approval_expires_at===null||row.approval_expires_at>value.observed_at))||
+        (row.state==="fenced"&&row.approval_expires_at===null))
+      throw new Error("Rollbackkøens journalbinding afviger");
+    expected.delete(row.operation_id);
+  }
+  if(expected.size)throw new Error("Rollbackkø mangler reservationer");
+  return value;
+}

@@ -114,6 +114,7 @@ def _pending_query(*, client_id=None, inventory=False, fenced_only=False):
         # Neither expiry, reported result, nor revocation releases a slot.
         fence = aliased(ClientFlowDeploymentEvent)
         issued = exists(select(fence.id).where(
+            fence.deployment_id == row.deployment_id,
             fence.event_type == "managed_rollback_execution_fenced",
             fence.payload["operation_id"].as_string() == row.id,
         )).correlate(row)
@@ -149,7 +150,7 @@ def rollback_execution_capacity(session):
             "complete": len(occupied) <= 1000, "rollback_authorized": False}
 
 
-def pending_rollback_inventory(session):
+def pending_rollback_inventory(session, *, include_queue=False):
     """Bounded, non-authorizing view of the same durable reservation predicate.
 
     No per-client locks, signing, or inferred release state. A pending row
@@ -175,8 +176,80 @@ def pending_rollback_inventory(session):
                 "source_release_id": source["target_release_id"],
                 "target_release_id": target["target_release_id"]})
     except (ValueError, KeyError, TypeError, AttributeError):
-        return {"pending_rollbacks_complete": False, "pending_rollbacks": []}
-    return {"pending_rollbacks_complete": len(rows) <= 1000, "pending_rollbacks": result}
+        result = []
+        complete = False
+    else:
+        complete = len(rows) <= 1000
+    response = {"pending_rollbacks_complete": complete, "pending_rollbacks": result}
+    if include_queue:
+        response["rollback_queue"] = _queue_projection(session, rows, complete=complete)
+    return response
+
+
+def _queue_projection(session, rows, *, complete):
+    """Bounded advisory view of the existing demand-driven operation journal.
+
+    Not an admission decision. No strict FIFO ordering: offline clients must
+    not block other clients. Every actual grant still rechecks the full proof,
+    actor, client, expiry, artifact and locked capacity.
+    """
+    from . import clientflow_managed_rollback_authority as authority
+    from .clientflow_rollback_models import ClientFlowRollbackPermit
+    from .clientflow_managed_rollback_delivery import delivery_enabled
+    now = authority._now()
+    response = {"complete": False, "observed_at": now, "delivery_enabled": delivery_enabled(),
+                "rollback_authorized": False, "entries": []}
+    if not complete:
+        return response
+    entries = []
+    kinds = (PREPARED, CANCELLED, authority.APPROVED, authority.ISSUED)
+    try:
+        # Primary-key batch lookups, no per-client polling. Keep bound
+        # parameters below conservative SQLite as well as PostgreSQL limits.
+        for start in range(0, len(rows), 100):
+            chunk = rows[start:start+100]
+            ids = [event_id(kind, row.id) for row, _ in chunk for kind in kinds]
+            markers = {event.id: event for event in session.exec(select(ClientFlowDeploymentEvent)
+                        .where(ClientFlowDeploymentEvent.id.in_(ids))).all()}
+            permits = set(session.exec(select(ClientFlowRollbackPermit.id).where(
+                ClientFlowRollbackPermit.id.in_([row.id for row, _ in chunk]))).all())
+            for row, client_id in chunk:
+                body = _view(row)
+                found = {}
+                for kind in kinds:
+                    marker = markers.get(event_id(kind, row.id))
+                    if marker is not None:
+                        _validate_marker(session, row, body, kind, marker)
+                        if kind in (authority.APPROVED, authority.ISSUED):
+                            authority._validate_authority_marker(marker, kind)
+                    found[kind] = marker
+                proof, approval = found[PREPARED], found[authority.APPROVED]
+                fence, cancellation = found[authority.ISSUED], found[CANCELLED]
+                require(approval is None or (proof is not None
+                    and approval.payload["proof_sha256"] == proof.payload["proof_sha256"]),
+                    "Rollback queue approval differs")
+                if fence is not None:
+                    require(approval is not None and row.id in permits
+                        and fence.payload["proof_sha256"] == proof.payload["proof_sha256"]
+                        and fence.payload["approval_sha256"] == digest(approval.payload),
+                        "Rollback queue fence differs")
+                if row.id in permits:
+                    # Do not present an unbound permit as an available slot.
+                    require(fence is not None, "Rollback queue permit lacks fence")
+                expires = approval.payload["expires_at"] if approval is not None else None
+                if cancellation is not None:
+                    state = "cancellation_pending"
+                elif fence is not None:
+                    state = "fenced"
+                elif approval is not None:
+                    state = "approval_expired" if expires <= now else "approved_waiting"
+                else:
+                    state = "awaiting_approval" if proof is not None else "awaiting_client"
+                entries.append({"client_id": client_id, "operation_id": row.id,
+                                "state": state, "approval_expires_at": expires})
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return response
+    return {**response, "complete": True, "entries": entries}
 
 
 def _actor(session, actor_user_id):
@@ -220,6 +293,12 @@ def _view(row):
 
 def _marker(session, row, body, kind):
     marker = session.get(ClientFlowDeploymentEvent, event_id(kind, row.id))
+    if marker is not None:
+        _validate_marker(session, row, body, kind, marker)
+    return marker
+
+
+def _validate_marker(session, row, body, kind, marker):
     if marker is not None:
         require(marker.event_type == kind and marker.deployment_id == row.deployment_id
                 and marker.credential_id == row.credential_id and marker.received_at >= row.received_at

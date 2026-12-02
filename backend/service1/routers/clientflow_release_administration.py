@@ -507,7 +507,7 @@ def _managed_standard_status(session, catalog):
     except (ValueError, RuntimeError, OSError):
         pass
     return {**_release_inventory(session), **pending_repair_inventory(session),
-        **pending_rollback_inventory(session),
+        **pending_rollback_inventory(session, include_queue=True),
         "rollback_execution_capacity": rollback_execution_capacity(session),
         "rollback_execution_enabled": delivery_enabled(),
         "phase": "standard_baseline", "managed_catalog": True,

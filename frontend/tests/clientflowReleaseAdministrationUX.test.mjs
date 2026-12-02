@@ -497,3 +497,18 @@ test("rollback approval locators bind exact local proof and use the approval rec
   assert.throws(()=>rememberRollbackBatchLocator(storage,1,rollbackBatchLocator(requestId,5,[target])));
   assert.equal(rollbackBatchPath(undefined),"/api/clientflow/release-administration/rollback/batches");
 });
+
+
+test("rollback queue is advisory and binds every durable reservation and expiry",async()=>{
+  const {validateRollbackQueue}=await import("../src/pages/adminpages/clientflowRollbackPreview.mjs");
+  const op="00000000-0000-4000-8000-000000000001";
+  const reservations=[{client_id:3,operation_id:op}];
+  const row={client_id:3,operation_id:op,state:"approved_waiting",approval_expires_at:1600};
+  const value={complete:true,observed_at:1000,delivery_enabled:false,rollback_authorized:false,entries:[row]};
+  assert.equal(validateRollbackQueue(value,reservations),value);
+  assert.throws(()=>validateRollbackQueue({...value,rollback_authorized:true},reservations));
+  assert.throws(()=>validateRollbackQueue({...value,observed_at:1600},reservations));
+  assert.equal(validateRollbackQueue({...value,observed_at:1600,entries:[{...row,state:"approval_expired"}]},reservations).entries[0].state,"approval_expired");
+  assert.throws(()=>validateRollbackQueue({...value,entries:[{...row,client_id:4}]},reservations));
+  assert.throws(()=>validateRollbackQueue({...value,entries:[]},reservations));
+});

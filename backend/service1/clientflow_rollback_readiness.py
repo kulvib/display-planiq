@@ -66,8 +66,9 @@ def read_payload_trust(payload, root):
         raise RollbackPermitError("Release-trust kunne ikke verificeres") from exc
 
 
-def approved_source_trust(row):
-    """Bind the trust file to ALL fields of the approved immutable snapshot."""
+def approved_source_trust(row, *, expected_manifest_sha256=None):
+    """Bind trust and optional reported manifest to the same verified inode."""
+    from .clientflow_local_retention_review import digest
     snap = row["snapshot"]
     path = _artifact_path(snap["target_release_id"])
     handle = None
@@ -87,6 +88,8 @@ def approved_source_trust(row):
             "release_candidate_sha256": artifact.candidate_sha256,
             "source_commit": artifact.source_commit,
         } == snap, "Rollback trust-artifact matcher ikke godkendte bytes")
+        require(expected_manifest_sha256 is None or digest(manifest) == expected_manifest_sha256,
+                "Rollback artifact or reported manifest differs")
         return read_payload_trust(payload, manifest["payload"]["root"])
     except BundleFormatError as exc:
         raise RollbackPermitError("Rollback trust-artifact kunne ikke verificeres") from exc
