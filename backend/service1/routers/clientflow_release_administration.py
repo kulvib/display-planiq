@@ -1155,6 +1155,29 @@ def create_selected_rollback_order(client_id: int, payload: SelectedRollbackOrde
         raise HTTPException(status_code=409, detail="Valgt rollback kunne ikke bestilles") from exc
 
 
+@managed_router.get("/rollback/clients/{client_id}/orders/{request_id}")
+def read_selected_rollback_receipt(client_id: int, request_id: str, request: Request,
+                                   response: Response, session: Session = Depends(get_session),
+                                   user: User = Depends(get_current_superadmin_user)):
+    from .. import clientflow_managed_rollback_preparation as prep
+    from ..system_control import lock_system_client
+    _require_actor(request, user)
+    _no_store(response)
+    try:
+        lock_system_client(session, client_id)
+        row, body = prep._get(session, client_id, request_id)
+        doc = body["request"]
+        target = session.get(Client, client_id)
+        prep.require(doc.get("schema_version") == 2 and doc["actor_user_id"] == int(user.id)
+                     and target is not None and target.organization_id == doc["organization_id"],
+                     "Selected rollback receipt scope differs")
+        return prep._status(session, row, body)
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=404, detail="Rollbackkvittering ikke fundet") from exc
+    finally:
+        session.rollback()
+
+
 class RollbackPreparationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     source_id: str = Field(pattern=r"^clientflow-[0-9]+\.[0-9]+\.[0-9]+-seq-[1-9][0-9]*$", max_length=160)

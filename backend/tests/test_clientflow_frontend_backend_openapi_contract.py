@@ -151,6 +151,7 @@ def test_running_app_exposes_only_managed_release_administration():
         ("POST", admin + "/rollback/clients/{client_id}/inventory"),
         ("GET", admin + "/rollback/clients/{client_id}/inventory/{survey_id}"),
         ("POST", admin + "/rollback/clients/{client_id}/orders"),
+        ("GET", admin + "/rollback/clients/{client_id}/orders/{request_id}"),
         ("GET", admin + "/rollback/clients/{client_id}/preparations"),
         ("POST", admin + "/rollback/clients/{client_id}/preparations"),
         ("POST", admin + "/rollback/clients/{client_id}/preparations/{operation_id}/cancel"),

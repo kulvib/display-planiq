@@ -153,7 +153,19 @@ def project_versions(registry, *, source, records, ubuntu_version):
             continue
         preferred = ("server" if server == "verified" else "local"
                      if local_reported and server in {"absent", "not_retained"} else None)
-        versions.append({"release_id": rid, "version": snap["target_version"],
+        # Advisory availability only: the order still rechecks every gate,
+        # exact inventory, actor, locks, source trust and security policy.
+        from . import clientflow_selected_rollback as selected
+        order_available = False
+        if preferred is not None and selected.source_enabled(preferred):
+            try:
+                selected.select_pair(registry, source_id=source_id, target_id=rid,
+                    ubuntu_version=ubuntu_version, installation_source=preferred)
+            except (ValueError, RuntimeError, OSError):
+                pass
+            else:
+                order_available = True
+        versions.append({"order_available": order_available, "release_id": rid, "version": snap["target_version"],
             "release_sequence": snap["target_release_sequence"], "server_status": server,
             "local_reported": local_reported, "local_payload_verified": False,
             "preferred_source": preferred, "rollback_authorized": False})

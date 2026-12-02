@@ -1,6 +1,7 @@
 import * as React from "react";
 import {Accordion,AccordionSummary,AccordionDetails,Alert,Button,Checkbox,FormControlLabel,MenuItem,Stack,TextField,Typography} from "@mui/material";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+import ClientFlowSelectedRollback from "./ClientFlowSelectedRollback.jsx";
 import client from "../../api/client";
 import {getAuthSessionSignal,assertActiveAuthSession} from "../../api";
 import {CHECK_LABELS,validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,
@@ -220,6 +221,13 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
           })}
           {pendingInventory.length>100&&<Typography variant="caption">Viser de første 100 reservationer. Vælg øvrige klienter i klientlisten.</Typography>}
         </Stack>}
+      <ClientFlowSelectedRollback key={refreshSignal?.receipt_actor_id ?? "unverified"}
+        selected={selected} actorId={refreshSignal?.receipt_actor_id} revision={refreshSignal?.revision}
+        available={statusAvailable && pendingInventory!==null && !busy && !reading && current && !operation}
+        onChanged={onChanged}/>
+      <Accordion disableGutters defaultExpanded={false} variant="outlined">
+        <AccordionSummary expandIcon={<ExpandMoreIcon/>}><Typography variant="body2">Tekniske rollbackkontroller og recovery</Typography></AccordionSummary>
+        <AccordionDetails><Stack spacing={1.5}>
       <RollbackBatchPreparation key={refreshSignal?.receipt_actor_id ?? "unverified"} scoped={scoped} organization={organization}
         refreshSignal={refreshSignal} available={statusAvailable && pendingInventory!==null && !busy && !reading}
         reservations={pendingInventory} queue={queue} onChanged={onChanged} />
@@ -305,6 +313,8 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
             onClick={event=>action(event,"cancel")}>Annullér klargøring</Button>}
         </Stack>}
       </>}
+        </Stack></AccordionDetails>
+      </Accordion>
     </Stack></AccordionDetails>
   </Accordion>;
 }
