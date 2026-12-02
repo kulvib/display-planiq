@@ -264,3 +264,31 @@ def test_reentry_uses_exact_reviewed_bytes_and_never_admits_same_sequence():
                            pairs={pair})
     assert denied["policy_excluded_targets"] == [dst["target_release_id"]]
     assert denied["required_sources"] == []
+
+
+def test_offline_reentry_review_needs_no_runtime_dependencies():
+    """The independent archive workflow uses a plain Python interpreter."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from service1.clientflow_managed_release_registry import load_registry
+from service1.clientflow_rollback_reentry import review_reentry
+from service1.clientflow_successor_planning import propose_successor
+from service1.clientflow_rollback_pair_policy import reviewed_pairs
+result = review_reentry(load_registry(), security_policy={
+    "minimum_safe_release_sequence": 1239, "revoked_release_ids": []})
+assert not result["deployment_authorized"]
+assert not result["equal_sequence_retry_authorized"]
+assert not result["missing_sources"]
+assert not reviewed_pairs()
+assert callable(propose_successor)
+assert "sqlmodel" not in sys.modules
+assert "service1.clientflow_selected_rollback" not in sys.modules
+assert "service1.clientflow_server_rollback_artifact" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-I", "-S", "-c", script, str(root / "backend")],
+                   check=True, timeout=30)

@@ -27,7 +27,7 @@ def test_default_closed_and_reviewed_exact_pair(monkeypatch):
     assert selected.enabled() is False
     with pytest.raises(prep.PreparationDenied, match="not reviewed"):
         selected.select_pair(registry, **args)
-    monkeypatch.setattr(selected, "REVIEWED_LOCAL_PAIRS",
+    monkeypatch.setattr(selected.pair_policy, "REVIEWED_LOCAL_PAIRS",
         frozenset({(source["snapshot"]["bundle_sha256"], target["snapshot"]["bundle_sha256"])}))
     actual_source, actual_target, reference = selected.select_pair(registry, **args)
     assert actual_source == source and actual_target == target

@@ -9,10 +9,7 @@ sources. This review never grants deployment, rollback, or equality retry.
 from .clientflow_managed_release_registry import require, validate_registry
 
 
-def reviewed_pairs():
-    from .clientflow_selected_rollback import REVIEWED_LOCAL_PAIRS
-    from .clientflow_server_rollback_artifact import REVIEWED_SERVER_PAIRS
-    return REVIEWED_LOCAL_PAIRS | REVIEWED_SERVER_PAIRS
+from .clientflow_rollback_pair_policy import reviewed_pairs
 
 
 def review_reentry(registry, *, security_policy, pairs=None):

@@ -14,8 +14,9 @@ from .clientflow_rollback_models import ClientFlowRollbackPermit
 from .clientflow_managed_rollback_authority import _now
 from .system_control import lock_system_client
 
+from . import clientflow_rollback_pair_policy as pair_policy
+
 SERVER_ROLLBACK_PROTOCOL_RELEASED = False
-REVIEWED_SERVER_PAIRS = frozenset()
 
 
 def enabled():
@@ -71,7 +72,7 @@ def open_download(session, *, client_id, credential_id, operation_id, request_sh
     source, target = (release_record(registry, snap["target_release_id"]) for snap in (src, dst))
     prep.require(source["snapshot"] == src and target["snapshot"] == dst
         and src["target_release_sequence"] > dst["target_release_sequence"]
-        and (src["bundle_sha256"], dst["bundle_sha256"]) in REVIEWED_SERVER_PAIRS
+        and (src["bundle_sha256"], dst["bundle_sha256"]) in pair_policy.REVIEWED_SERVER_PAIRS
         and dst["target_release_id"] in registry["retained_release_ids"]
         and not {src["target_release_id"], dst["target_release_id"]} & set(registry.get("archived_qualification_ids", []))
         and all(client.ubuntu_version in r["release"]["ubuntu_compatibility"]["certified_versions"] for r in (source, target)),

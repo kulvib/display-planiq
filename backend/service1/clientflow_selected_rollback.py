@@ -19,10 +19,9 @@ from .clientflow_rollback_archive_reference import load_reference
 from .clientflow_update_models import ClientFlowDeploymentEvent
 from .system_control import lock_system_client
 
+from . import clientflow_rollback_pair_policy as pair_policy
+
 SELECTED_LOCAL_PROTOCOL_RELEASED = False
-# Exact (source bundle digest, target bundle digest) pairs, established only
-# by a subsequent approved release and compatibility review.
-REVIEWED_LOCAL_PAIRS = frozenset()
 
 
 def enabled():
@@ -54,10 +53,9 @@ def select_pair(registry, *, source_id, target_id, ubuntu_version, installation_
                                           release_sequence=snap["target_release_sequence"])
     prep.require(installation_source in {"local", "server"}, "Unknown rollback installation source")
     if installation_source == "server":
-        from .clientflow_server_rollback_artifact import REVIEWED_SERVER_PAIRS
-        reviewed = REVIEWED_SERVER_PAIRS
+        reviewed = pair_policy.REVIEWED_SERVER_PAIRS
     else:
-        reviewed = REVIEWED_LOCAL_PAIRS
+        reviewed = pair_policy.REVIEWED_LOCAL_PAIRS
     prep.require((src["bundle_sha256"], dst["bundle_sha256"]) in reviewed,
                  "Selected rollback pair is not reviewed")
     reference = {r["snapshot"]["target_release_id"]: r for r in load_reference(registry)["verified"]}
