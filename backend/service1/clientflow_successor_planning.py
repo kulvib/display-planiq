@@ -83,6 +83,8 @@ def propose_successor(current, *, catalog, control, candidate, certified_sources
         (set(current["retained_release_ids"]) - {oldest}) | {incoming},
         key=lambda rid: release_record(proposed, rid)["snapshot"]["target_release_sequence"])
     validate_successor_registry(current, proposed)
+    from .clientflow_rollback_reentry import require_reentry
+    reentry = require_reentry(proposed, security_policy=security_policy)
     require(isinstance(verified_archive, dict)
             and verified_archive.get(incoming) == candidate["snapshot"],
             "Candidate archive bytes not independently observed")
@@ -102,6 +104,7 @@ def propose_successor(current, *, catalog, control, candidate, certified_sources
             "proposed_fingerprint": fingerprint(proposed), "registry": proposed,
             "catalog": expected, "outgoing": oldest, "incoming": incoming,
             "certified_sources": sorted(certified_sources),
+            "rollback_reentry": reentry,
             "archived_qualification_ids": sorted(archived),
             "remaining_review": retention["blockers"],
             "registry_write_authorized": False, "rotation_authorized": False,
