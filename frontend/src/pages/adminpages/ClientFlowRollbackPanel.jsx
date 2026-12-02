@@ -5,10 +5,12 @@ import client from "../../api/client";
 import {getAuthSessionSignal,assertActiveAuthSession} from "../../api";
 import {CHECK_LABELS,validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,
   canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackHistory,validateRollbackRecovery,validateRollbackRemoteRecovery,verifyRollbackRemoteCommand} from "./clientflowRollbackPreview.mjs";
+import {organizationOptions,filterRolloutClients} from "./clientflowRolloutSelection.mjs";
 const PATH="/api/clientflow/release-administration/rollback/clients/";
 
 export default function ClientFlowRollbackPanel({clients}) {
   const [id,setId]=React.useState("");
+  const [organization,setOrganization]=React.useState("all");
   const [review,setReview]=React.useState(null);
   const [preparation,setPreparation]=React.useState(null);
   const [password,setPassword]=React.useState("");
@@ -23,7 +25,12 @@ export default function ClientFlowRollbackPanel({clients}) {
     auth?.addEventListener("abort",stop,{once:true});
     return ()=>{auth?.removeEventListener("abort",stop);pending.current?.abort();};
   },[]);
-  const selected=clients.find(row=>String(row.id)===id);
+  const organizations=React.useMemo(()=>organizationOptions(clients),[clients]);
+  const scoped=React.useMemo(()=>filterRolloutClients(clients,organization),[clients,organization]);
+  const selected=scoped.find(row=>String(row.id)===id);
+  const resetSelection=value=>{
+    setId(value);setReview(null);setPreparation(null);setError("");setPassword("");setReason("");setConfirmed(false);
+  };
   const run=async fn=>{
     if(!selected||pending.current)return;
     const controller=new AbortController();
@@ -124,17 +131,24 @@ export default function ClientFlowRollbackPanel({clients}) {
   const canPrepare=canPrepareRollback(review,preparation);
   const canApprove=canApproveRollback(preparation);
   const canCancel=canCancelRollback(preparation);
-  return <Accordion disableGutters sx={{border:1,borderColor:"divider",borderRadius:2}}>
+  return <Accordion disableGutters defaultExpanded sx={{border:1,borderColor:"divider",borderRadius:2}}>
     <AccordionSummary expandIcon={<ExpandMoreIcon/>}><Typography fontWeight={850}>Rollback</Typography></AccordionSummary>
     <AccordionDetails><Stack spacing={1.5}>
+      <Typography variant="body2" color="text.secondary">Vælg organisation og klient for at kontrollere den dokumenterede lokale tilbagefaldsmulighed. Automatisk recovery og bestilt rollback er forskellige funktioner.</Typography>
       <Stack direction={{xs:"column",sm:"row"}} gap={1}>
+        <TextField select size="small" fullWidth label="Organisation" value={organization} disabled={busy}
+          onChange={event=>{setOrganization(event.target.value);resetSelection("");}}>
+          <MenuItem value="all">Alle organisationer</MenuItem>
+          {organizations.map(([key,name])=><MenuItem key={key} value={key}>{name}</MenuItem>)}
+        </TextField>
         <TextField select size="small" fullWidth label="Klient" value={selected?id:""} disabled={busy}
-          onChange={event=>{setId(event.target.value);setReview(null);setPreparation(null);setError("");setPassword("");setReason("");setConfirmed(false);}}>
+          onChange={event=>resetSelection(event.target.value)}>
           <MenuItem value="">Vælg klient</MenuItem>
-          {clients.map(row=><MenuItem key={row.id} value={String(row.id)}>{row.name}</MenuItem>)}
+          {scoped.map(row=><MenuItem key={row.id} value={String(row.id)}>{row.name}</MenuItem>)}
         </TextField>
         <Button variant="outlined" disabled={!selected||busy} onClick={lookup}>Kontrollér rollback</Button>
       </Stack>
+      {!review&&<Typography variant="caption" color="text.secondary">Rollbackmuligheden er ikke verificeret endnu. Ingen tilbageførsel kan bestilles ud fra klientlisten alene.</Typography>}
       {error&&<Alert severity="error">{error}</Alert>}
       {review&&selected?.id===review.client_id&&<>
         {review.source&&<Typography>Registreret overgang: {review.source.target_version} → {review.target.target_version}</Typography>}

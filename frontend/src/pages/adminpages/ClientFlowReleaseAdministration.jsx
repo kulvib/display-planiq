@@ -211,20 +211,32 @@ export default function ClientFlowReleaseAdministration() {
       {!status ? (loading ? <Box sx={{ p: 3 }}><CircularProgress aria-label="Henter releaseadministration" /></Box>
         : <Alert severity="error">Release- og klientdata er ikke verificeret. Alle handlinger er spærret.</Alert>) : (
         <>
-          <ClientFlowFleetOverview clients={available} release={release} stableVersion={status.stable_version} activeRows={activeRows} activeComplete={activeComplete} managedPolicy={status.managed_rollout} />
-          {status.managed_rollout && <ClientFlowStandardOrderPanel managed status={status} onAuthorized={refresh} />}
           <Paper elevation={0} sx={panelSx}>
-            <Typography variant="h6" fontWeight={850}>Rollback</Typography>
-            <Typography color="text.secondary">Central rollback er endnu ikke tilgængelig. Automatisk recovery er en særskilt funktion.</Typography>
+            <Stack direction="row" gap={1.5} flexWrap="wrap" alignItems="center">
+              <Chip label={"Standard · " + status.stable_version} variant="outlined" />
+              {status.managed_rollout && <Chip label={"Registreret mål · " + status.managed_rollout.target_version} variant="outlined" />}
+              <Chip label={status.managed_rollout?.review_available === true ? "Opdatering kan gennemgås" : "Opdatering lukket"} color={status.managed_rollout?.review_available === true ? "info" : "default"} />
+              <Typography variant="caption" color="text.secondary" sx={{ml:"auto"}}>Kontrolrevision {status.revision}</Typography>
+            </Stack>
           </Paper>
           {status.pending_recoveries_complete !== true && <Alert severity="warning">Aktuelle recoveryopgaver kunne ikke verificeres. Hent status igen.</Alert>}
           {status.pending_recoveries_complete === true && <ClientFlowLocalRepairPanel rows={status.pending_recoveries} onChanged={refresh} />}
-          <ClientFlowRollbackPanel clients={available} />
-          <ClientFlowRetentionPanel clients={available} onChanged={refresh} />
-          <ClientFlowRotationInventoryPanel clients={available} refreshSignal={status} />
-          {status.qualification_review_available === true && <ClientFlowQualificationPanel status={status} onPrepared={refresh} />}
-          {status.managed_rollout && !status.managed_rollout.review_available && !status.closed_standard_transition_pending && status.stable_release_id !== status.managed_rollout.target_release_id && <ClientFlowManagedAcceptancePanel status={status} onAccepted={refresh} />}
           {status.managed_catalog && status.closed_standard_transition_pending && <Alert severity="info">Standardpromovering afventer verificeret, lukket databasebinding. Ingen nye opdateringer kan bestilles.</Alert>}
+          {status.managed_rollout && <ClientFlowStandardOrderPanel managed status={status} onAuthorized={refresh} />}
+          <ClientFlowRollbackPanel clients={available} />
+          <ClientFlowFleetOverview clients={available} release={release} stableVersion={status.stable_version} activeRows={activeRows} activeComplete={activeComplete} managedPolicy={status.managed_rollout} />
+          <Accordion disableGutters defaultExpanded={false} sx={panelSx}>
+            <AccordionSummary expandIcon={<ExpandMoreIcon />}><Typography fontWeight={850}>Tekniske releasekontroller og recovery</Typography></AccordionSummary>
+            <AccordionDetails sx={{p:0}}>
+              <Stack spacing={1.5}>
+                <Alert severity="info">De eksisterende overgangskontroller bevares, indtil automatisk releaseautoritet er implementeret og verificeret.</Alert>
+                <ClientFlowRetentionPanel clients={available} onChanged={refresh} />
+                <ClientFlowRotationInventoryPanel clients={available} refreshSignal={status} />
+                {status.qualification_review_available === true && <ClientFlowQualificationPanel status={status} onPrepared={refresh} />}
+                {status.managed_rollout && !status.managed_rollout.review_available && !status.closed_standard_transition_pending && status.stable_release_id !== status.managed_rollout.target_release_id && <ClientFlowManagedAcceptancePanel status={status} onAccepted={refresh} />}
+              </Stack>
+            </AccordionDetails>
+          </Accordion>
           {(!activeComplete || activeRows.length > 0) && <Paper elevation={0} sx={panelSx}>
             <Typography variant="h6" fontWeight={850} sx={{ mb: 1 }}>Aktive opdateringer {activeComplete ? `(${activeRows.length})` : ""}</Typography>
             {!activeComplete && <Alert severity="warning" sx={{ mb: 1 }}>Den fulde aktive status er ikke tilgængelig. Ingen annullering kan bestilles her.</Alert>}

@@ -215,7 +215,9 @@ test("daily administration separates open recovery work from immutable history a
   assert.match(ui, /!activeComplete \|\| activeRows.length > 0/);
   assert.match(repair, /row.repair_stage === "awaiting_admin"/);
   assert.match(repair, /if \(!pending.length\) return null/);
-  assert.match(ui, /Central rollback er endnu ikke tilgængelig/);
+  assert.match(ui, /Tekniske releasekontroller og recovery/);
+  assert.equal((ui.match(/<ClientFlowRollbackPanel /g)||[]).length,1);
+  assert.doesNotMatch(ui, /Central rollback er endnu ikke tilgængelig/);
 });
 
 
@@ -345,4 +347,20 @@ test("release inventory frontend validates receipts but never grants rotation",(
   assert.match(panel,/getAuthSessionSignal/);
   assert.match(panel,/refreshSignal/);
   assert.match(panel,/Ingen release- eller sletningstilladelse/);
+});
+
+
+test("operation workspace shows explicit target and blocked clients without expanding release authority",()=>{
+  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  const order=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
+  const rollback=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRollbackPanel.jsx",import.meta.url),"utf8");
+  assert.ok(ui.indexOf("<ClientFlowStandardOrderPanel managed")<ui.indexOf("<ClientFlowFleetOverview clients"));
+  assert.match(order,/label="Målversion"/);
+  assert.match(order,/shown\.map\(\(row\)/);
+  assert.match(order,/!ids\.has\(row\.id\)/);
+  assert.match(order,/requireUnchangedOrderDestination\(intent\.authority/);
+  assert.match(order,/Opdateringsautoriteten er lukket/);
+  assert.match(rollback,/filterRolloutClients\(clients,organization\)/);
+  assert.match(rollback,/setOrganization\(event\.target\.value\);resetSelection\(""/);
+  assert.match(rollback,/Ingen tilbageførsel kan bestilles ud fra klientlisten alene/);
 });

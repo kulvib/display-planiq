@@ -1,11 +1,20 @@
 import * as React from "react";
 import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Paper, Stack, TextField, Typography } from "@mui/material";
 import client from "../../api/client";
-import { BASELINE_ID, BASELINE_VERSION, MAX_ORDER_CLIENTS, eligibleOrderClients, prepareOrderTargets, validateOrderAvailability, verifyOrderResult } from "./clientflowStandardOrders.mjs";
+import { BASELINE_ID, BASELINE_VERSION, MAX_ORDER_CLIENTS, eligibleOrderClients, prepareOrderTargets, validateOrderAvailability, verifyOrderResult, orderClientReadiness, requireUnchangedOrderDestination } from "./clientflowStandardOrders.mjs";
 
 import { organizationOptions, organizationScope, filterRolloutClients, visibleSelection, bindOrganizationTargets } from "./clientflowRolloutSelection.mjs";
 
 const ORDER_PATH = "/api/clientflow/standard-deployments";
+const READINESS = {
+  inventory_unverified: ["Status ufuldstændig", "warning"],
+  active_operation: ["Aktiv opdatering", "info"],
+  unknown_source: ["Kildeversion ukendt", "warning"],
+  target_reported: ["Rapporterer målversion", "default"],
+  source_not_certified: ["Ingen dokumenteret direkte overgang", "warning"],
+  authority_closed: ["Opdateringsautoritet lukket", "default"],
+  reviewable: ["Kan gennemgås", "info"],
+};
 
 export default function ClientFlowStandardOrderPanel({status, onAuthorized, managed = false}) {
   const policy = managed ? status.managed_rollout : null;
@@ -30,6 +39,8 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
   const eligible = React.useMemo(() => eligibleOrderClients(status, managed), [status, managed]);
   const organizations = React.useMemo(() => organizationOptions(status.available_clients || []), [status.available_clients]);
   const filtered = React.useMemo(() => filterRolloutClients(eligible, organization, query), [eligible, organization, query]);
+  const readiness = React.useMemo(() => orderClientReadiness(status, managed), [status, managed]);
+  const shown = React.useMemo(() => filterRolloutClients(readiness, organization, query), [readiness, organization, query]);
   const ids = React.useMemo(() => new Set(filtered.map(row=>row.id)), [filtered]);
   const visible = visibleSelection(selected, filtered, max);
   React.useEffect(() => {
@@ -72,6 +83,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
     let targets;
     try {
       targets = bindOrganizationTargets(prepareOrderTargets(status, intent.targets.map(row=>row.client_id), managed), filtered, organization);
+      requireUnchangedOrderDestination(intent.authority, targetId, targetVersion, status.revision);
       if (intent.scopeKey !== organization || intent.authority.revision !== status.revision ||
           JSON.stringify(targets)!==JSON.stringify(intent.targets)) throw new Error("Klientvalget, organisationen eller releasekontrollen er ændret");
     } catch (err) {setError(err.message);setIntent(null);setPassword("");return;}
@@ -100,9 +112,13 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
   return <Paper elevation={0} sx={{p:{xs:2,md:2.5},borderRadius:2,bgcolor:"rgba(15,23,42,0.74)",border:"1px solid rgba(148,163,184,0.30)"}}>
     <Stack spacing={2}>
       <Typography variant="h6" fontWeight={850}>{managed ? "Opdatering" : "Installer standardrelease"}</Typography>
-      {!allowed && <Typography color="text.secondary">{status.active_deployments_complete === true ? "Ingen opdatering kan bestilles lige nu." : "Opdateringsstatus er ufuldstændig."}</Typography>}
-      {allowed && <>
-      <Typography color="text.secondary">ClientFlow {targetVersion} · Vælg klienter</Typography>
+      {!allowed && <Alert severity="info">{status.active_deployments_complete === true ? "Opdateringsautoriteten er lukket. Du kan se målversionen og klienternes rapporterede kompatibilitet, men ingen opdatering kan bestilles." : "Opdateringsstatus er ufuldstændig. Ingen bestilling kan oprettes."}</Alert>}
+      <Typography color="text.secondary">Vælg organisation og klienter. Kun backendens registrerede målversion vises; yderligere kompatible versioner kræver dokumenteret autoritet.</Typography>
+      <TextField select size="small" label="Målversion" value={targetId} sx={{maxWidth:360}}
+        helperText={allowed ? "Registreret mål for den aktuelle overgang" : "Registreret mål – bestilling er lukket"}
+        disabled={busy || Boolean(intent)}>
+        <MenuItem value={targetId}>ClientFlow {targetVersion}</MenuItem>
+      </TextField>
       <Stack direction={{xs:"column",sm:"row"}} gap={1.5}>
         <TextField fullWidth size="small" label="Søg klient" value={query} disabled={busy || Boolean(intent)} onChange={(event)=>selectQuery(event.target.value)} />
         <TextField select size="small" label="Organisation" value={organization} disabled={busy || Boolean(intent)} onChange={(event)=>selectOrganization(event.target.value)} sx={{minWidth:200}}>
@@ -112,23 +128,23 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
       </Stack>
       <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
         <Chip label={visible.length + " / " + max + " valgt"} />
-        <Button size="small" disabled={!allowed || busy || visible.length>=max || !filtered.length}
+        <Button size="small" disabled={!allowed || busy || Boolean(intent) || visible.length>=max || !filtered.length}
           onClick={()=>setSelected([...new Set([...visible,...filtered.map(row=>row.id)])].slice(0,max))}>{filtered.length > max ? "Vælg op til "+max : "Vælg alle viste klienter"}</Button>
-        <Button size="small" disabled={busy || !visible.length} onClick={()=>setSelected([])}>Ryd valg</Button>
+        <Button size="small" disabled={busy || Boolean(intent) || !visible.length} onClick={()=>setSelected([])}>Ryd valg</Button>
       </Stack>
       <Box sx={{maxHeight:340,overflowY:"auto",border:1,borderColor:"divider",borderRadius:2}}>
-        {filtered.map((row)=><Box key={row.id} component="label" sx={{display:"flex",alignItems:"center",gap:1,p:1,borderBottom:1,borderColor:"divider"}}>
-          <Checkbox checked={visible.includes(row.id)} disabled={!allowed || busy || (!visible.includes(row.id) && visible.length>=max)}
+        {shown.map((row)=><Box key={row.id} component="label" sx={{display:"flex",alignItems:"center",gap:1,p:1,borderBottom:1,borderColor:"divider",flexWrap:"wrap"}}>
+          <Checkbox checked={visible.includes(row.id)} disabled={!allowed || busy || Boolean(intent) || !ids.has(row.id) || (!visible.includes(row.id) && visible.length>=max)}
             onChange={()=>toggle(row.id)} inputProps={{"aria-label":"Vælg " + row.name}}/>
-          <Box sx={{minWidth:0}}><Typography fontWeight={750}>{row.name}</Typography>
-            <Typography variant="caption" color="text.secondary">{[row.organization_name,row.locality,"v"+row.reported_version].filter(Boolean).join(" · ")}</Typography></Box>
+          <Box sx={{minWidth:0,flex:"1 1 180px"}}><Typography fontWeight={750}>{row.name}</Typography>
+            <Typography variant="caption" color="text.secondary">{[row.organization_name,row.locality,row.reported_version ? "v"+row.reported_version : "Ukendt version"].filter(Boolean).join(" · ")}</Typography></Box>
+          <Chip size="small" variant="outlined" label={READINESS[row.readiness][0]} color={READINESS[row.readiness][1]} />
         </Box>)}
-        {!filtered.length && <Typography sx={{p:2}} color="text.secondary">{allowed ? "Ingen klienter med en kompatibel rapporteret version i visningen." : "Klientvalg afventer verificeret udrulningsstatus."}</Typography>}
+        {!shown.length && <Typography sx={{p:2}} color="text.secondary">Ingen klienter matcher organisationen og søgningen.</Typography>}
       </Box>
-      <Typography variant="caption" color="text.secondary">{filtered.length} kompatible klienter i visningen · Maks. {max} pr. bestilling</Typography>
+      <Typography variant="caption" color="text.secondary">{filtered.length} klienter kan gennemgås af {shown.length} viste · Maks. {max} pr. bestilling. Backend verificerer den faktiske installationsautoritet.</Typography>
       {managed && <Typography variant="caption" color="text.secondary">{policy.max_concurrent} samtidige opdateringer; øvrige afventer i køen.</Typography>}
-      <Button variant="contained" disabled={!allowed || busy || !visible.length} onClick={review}>Gennemgå installation af ClientFlow {targetVersion}</Button>
-      </>}
+      <Button variant="contained" disabled={!allowed || busy || Boolean(intent) || !visible.length} onClick={review}>Gennemgå opdatering til ClientFlow {targetVersion}</Button>
       {error && <Alert severity="error">{error}</Alert>}
       {message && <Alert severity="success">{message}</Alert>}
     </Stack>

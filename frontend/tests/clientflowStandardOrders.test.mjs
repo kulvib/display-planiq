@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {BASELINE_ID, BASELINE_VERSION, validateStandardBaselineResponse, eligibleOrderClients, prepareOrderTargets, validateOrderAvailability, validateManagedPreview, verifyOrderResult} from "../src/pages/adminpages/clientflowStandardOrders.mjs";
+import {BASELINE_ID, BASELINE_VERSION, validateStandardBaselineResponse, eligibleOrderClients, prepareOrderTargets, validateOrderAvailability, validateManagedPreview, verifyOrderResult, orderClientReadiness, requireUnchangedOrderDestination} from "../src/pages/adminpages/clientflowStandardOrders.mjs";
 
 const base = {
   phase:"standard_baseline",stable_release_id:BASELINE_ID,stable_version:BASELINE_VERSION,
@@ -96,4 +96,34 @@ test("closed managed standard and multiple certified source versions remain non-
   const authority={...policy,available:true,bundle_sha256:"a".repeat(64),rollback_available:false};
   assert.equal(validateOrderAvailability(authority,policy),authority);
   assert.throws(()=>validateOrderAvailability({...authority,source_versions:["1.4.2"]},policy));
+});
+
+
+test("client readiness distinguishes closed authority, unknown source, unsupported direct transition and current target",()=>{
+  const policy={review_available:false,target_release_id:"clientflow-1.4.5-seq-1255",
+    target_version:"1.4.5",source_version:"1.4.4",source_versions:["1.4.4"],revision:5,max_clients:200,max_concurrent:4};
+  const status={...base,managed_rollout:policy,available_clients:[
+    {id:3,name:"Viborg1",reported_version:"1.4.4"},
+    {id:4,name:"Older",reported_version:"1.4.2"},
+    {id:5,name:"Unknown",reported_version:null},
+    {id:6,name:"Target",reported_version:"1.4.5"},
+    {id:7,name:"Active",reported_version:"1.4.4"},
+  ],active_deployments:[{client_id:7}]};
+  assert.deepEqual(orderClientReadiness(status,true).map(row=>row.readiness),
+    ["authority_closed","source_not_certified","unknown_source","target_reported","active_operation"]);
+  const open={...status,managed_rollout:{...policy,review_available:true}};
+  assert.deepEqual(orderClientReadiness(open,true).filter(row=>row.readiness==="reviewable").map(row=>row.id),[3]);
+  assert.deepEqual(eligibleOrderClients(open,true).map(row=>row.id),[3]);
+  assert.ok(orderClientReadiness({...open,active_deployments_complete:false},true)
+    .every(row=>row.readiness==="inventory_unverified"));
+  assert.deepEqual(eligibleOrderClients(status,true),[]);
+});
+
+test("exact reviewed target is fenced independently from selection and revision",()=>{
+  const authority={target_release_id:"clientflow-1.4.5-seq-1255",target_version:"1.4.5",revision:5};
+  assert.doesNotThrow(()=>requireUnchangedOrderDestination(authority,authority.target_release_id,"1.4.5",5));
+  assert.throws(()=>requireUnchangedOrderDestination(authority,"clientflow-1.4.6-seq-1256","1.4.5",5));
+  assert.throws(()=>requireUnchangedOrderDestination(authority,authority.target_release_id,"1.4.6",5));
+  assert.throws(()=>requireUnchangedOrderDestination(authority,authority.target_release_id,"1.4.5",6));
+  assert.throws(()=>requireUnchangedOrderDestination(null,authority.target_release_id,"1.4.5",5));
 });

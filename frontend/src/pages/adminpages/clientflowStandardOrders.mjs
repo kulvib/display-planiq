@@ -117,6 +117,35 @@ export function validateOrderAvailability(data, policy = null) {
   return data;
 }
 
+/** Selection hints only: neither matching telemetry nor a UI status grants authority. */
+export function orderClientReadiness(status, managed = false) {
+  const policy = managed ? status?.managed_rollout : null;
+  const target = managed ? policy?.target_version : BASELINE_VERSION;
+  const sources = managed ? (policy ? sourceVersions(policy) : []) : ["1.3.47"];
+  const complete = status?.client_inventory_complete === true &&
+    status?.active_deployments_complete === true;
+  const eligible = new Set(eligibleOrderClients(status, managed).map(row => row.id));
+  const active = new Set((status?.active_deployments ?? []).map(row => row.client_id));
+  return (status?.available_clients ?? []).map(row => {
+    let code;
+    if (!complete) code = "inventory_unverified";
+    else if (active.has(row.id)) code = "active_operation";
+    else if (!row.reported_version) code = "unknown_source";
+    else if (row.reported_version === target) code = "target_reported";
+    else if (!sources.includes(row.reported_version)) code = "source_not_certified";
+    else if (!eligible.has(row.id)) code = "authority_closed";
+    else code = "reviewable";
+    return { ...row, readiness: code };
+  });
+}
+
+/** Check the exact reviewed destination again before submitting an order. */
+export function requireUnchangedOrderDestination(authority, targetId, targetVersion, revision) {
+  if (!authority || authority.target_release_id !== targetId ||
+      authority.target_version !== targetVersion || authority.revision !== revision)
+    throw new Error("Målversion eller releasekontrol er ændret – gennemgå bestillingen igen");
+}
+
 export function prepareOrderTargets(status, ids, managed = false) {
   const max = managed ? status.managed_rollout.max_clients : MAX_ORDER_CLIENTS;
   const available = new Map(eligibleOrderClients(status, managed).map((row) => [row.id, row]));
