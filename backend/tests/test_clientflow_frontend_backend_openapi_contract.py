@@ -150,6 +150,7 @@ def test_running_app_exposes_only_managed_release_administration():
         ("GET", admin + "/rollback/clients/{client_id}/preview"),
         ("POST", admin + "/rollback/clients/{client_id}/inventory"),
         ("GET", admin + "/rollback/clients/{client_id}/inventory/{survey_id}"),
+        ("POST", admin + "/rollback/clients/{client_id}/orders"),
         ("GET", admin + "/rollback/clients/{client_id}/preparations"),
         ("POST", admin + "/rollback/clients/{client_id}/preparations"),
         ("POST", admin + "/rollback/clients/{client_id}/preparations/{operation_id}/cancel"),
@@ -273,3 +274,17 @@ def test_rollback_inventory_contract_cannot_request_installation():
     assert "requestBody" not in receipt["get"]
     from service1.clientflow_managed_rollback_delivery import DELIVERY_PROTOCOL_RELEASED
     assert DELIVERY_PROTOCOL_RELEASED is False
+
+
+
+def test_selected_rollback_order_has_single_confirmation_and_no_operator_source_override():
+    openapi = app.openapi()
+    path = "/api/clientflow/release-administration/rollback/clients/{client_id}/orders"
+    assert set(openapi["paths"][path]) == {"post"}
+    schema = _resolve_ref(openapi, _json_schema(openapi["paths"][path]["post"]["requestBody"]["content"]))
+    fields = {"request_id", "survey_id", "source_id", "target_id", "expected_organization_id",
+              "expected_revision", "reason", "password", "confirmed"}
+    assert set(schema["properties"]) == set(schema["required"]) == fields
+    assert schema["additionalProperties"] is False
+    from service1.clientflow_selected_rollback import enabled
+    assert enabled() is False

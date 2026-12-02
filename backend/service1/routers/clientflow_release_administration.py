@@ -1116,6 +1116,45 @@ def read_rollback_inventory(client_id: int, survey_id: str, request: Request,
         session.rollback()
 
 
+class SelectedRollbackOrder(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    request_id: str = Field(pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
+    survey_id: str = Field(pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
+    source_id: str = Field(pattern=r"^clientflow-[0-9]+\.[0-9]+\.[0-9]+-seq-[1-9][0-9]*$", max_length=160)
+    target_id: str = Field(pattern=r"^clientflow-[0-9]+\.[0-9]+\.[0-9]+-seq-[1-9][0-9]*$", max_length=160)
+    expected_organization_id: int | None = Field(gt=0)
+    expected_revision: int = Field(ge=1)
+    reason: str = Field(min_length=3, max_length=500)
+    password: str = Field(min_length=1, max_length=1024)
+    confirmed: bool
+
+
+@managed_router.post("/rollback/clients/{client_id}/orders")
+def create_selected_rollback_order(client_id: int, payload: SelectedRollbackOrder,
+                                   request: Request, response: Response,
+                                   session: Session = Depends(get_session),
+                                   user: User = Depends(get_current_superadmin_user)):
+    from ..clientflow_selected_rollback import create
+    _no_store(response)
+    authenticated = _reauth(request, session, user, payload.password)
+    if payload.confirmed is not True:
+        raise HTTPException(status_code=409, detail="Rollback skal bekræftes")
+    try:
+        actor_id = int(user.id)
+        result = create(session, client_id=client_id, actor_user_id=actor_id,
+                        **payload.model_dump(exclude={"password", "confirmed"}),
+                        reauthenticate=lambda: _require_locked_reauth(session, actor_id, authenticated))
+        add_audit_log(session, action="clientflow_selected_rollback_requested", request=request, actor=user,
+                      entity_type="client", entity_id=client_id, severity="critical", is_critical=True,
+                      details={"operation_id": result["request"]["operation_id"],
+                               "request_sha256": result["request_sha256"]})
+        session.commit()
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Valgt rollback kunne ikke bestilles") from exc
+
+
 class RollbackPreparationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     source_id: str = Field(pattern=r"^clientflow-[0-9]+\.[0-9]+\.[0-9]+-seq-[1-9][0-9]*$", max_length=160)
