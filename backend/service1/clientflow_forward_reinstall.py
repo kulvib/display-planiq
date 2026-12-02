@@ -4,8 +4,8 @@ No route or deployment admission calls this module yet. Reinstallation is
 hard closed until the new client protocol and durable consumption/recovery
 have been independently accepted.
 """
-from clientflow_release_format.forward_reinstall_permit import validate_payload, canonical_bytes
-from clientflow_release_format.rollback_permit import b64_encode
+from clientflow_release_format.forward_reinstall_permit import validate_payload
+from clientflow_release_format.rollback_permit import b64_encode, canonical_bytes
 from . import clientflow_managed_rollout as managed
 
 REINSTALL_PROTOCOL_RELEASED = False

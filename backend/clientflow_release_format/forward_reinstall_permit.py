@@ -4,7 +4,7 @@ Not a rollback permit, not a generic downgrade exception. No runtime imports.
 """
 import uuid
 from .rollback_permit import (RollbackPermitError, RELEASE_RE, HEX_RE, KEY_RE,
-    canonical_bytes, strict_load, b64_decode)
+    strict_load, b64_decode)
 
 PURPOSE = "planiq.clientflow.forward-reinstall.v1"
 FIELDS = frozenset({

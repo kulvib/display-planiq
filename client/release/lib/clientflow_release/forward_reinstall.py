@@ -10,6 +10,7 @@ from . import rollback_verifier as verifier
 from .filesystem import load_secure_json
 from .local_retention import _bounded_source_tree, _manifest
 from . import transaction as txn
+from .forward_reinstall_closure import require_closed_receipt
 
 
 def verify_reinstall(layout, state, *, deployment_id, permit_file, expected_target,
@@ -49,6 +50,7 @@ def verify_reinstall(layout, state, *, deployment_id, permit_file, expected_targ
             and target.get("manifest_sha256") == payload["manifest_sha256"]
             and target.get("release_approval_reference") == expected_approval,
             "Reinstall local rollback history or package differs")
+    require_closed_receipt(layout, payload)
     root = layout.releases / dst
     import os
     manifest = _manifest(root, target, dst, owner=os.geteuid())

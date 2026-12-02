@@ -128,6 +128,9 @@ def _finish(layout,data,value,checkpoint):
         require(_digest(txn.load_state(layout))==value["request"]["cleanup_state_sha256"]
                 and install_coordinator._load(prep._root(layout)) is None,
                 "Rollback cleanup completion differs")
+        from .forward_reinstall_closure import preserve_receipt
+        preserve_receipt(layout, operation=data["operation"], ack=value["ack"])
+        checkpoint("reinstall_closure_receipt_durable")
         for path in (execution.journal_path(layout),layout.state_root/"managed-rollback-permit.json"):
             if path.exists() or path.is_symlink():
                 _trusted(path,owner=os.geteuid(),private=True)

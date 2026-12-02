@@ -11,6 +11,8 @@ from clientflow_release_format.rollback_permit import (RollbackPermitError, cano
 from service1 import clientflow_forward_reinstall as central
 from service1 import clientflow_rollback_signing as signing
 from clientflow_release import forward_reinstall as local, transaction as txn
+from clientflow_release import forward_reinstall_closure as receipts
+from clientflow_release.local_retention import _digest
 from test_clientflow_signed_rollback_permit_contract import setup, CURRENT, PREVIOUS, APPROVAL
 
 
@@ -52,10 +54,29 @@ def test_reinstall_signature_cannot_be_used_as_rollback(tmp_path, monkeypatch):
             validate_payload({**value,**delta})
 
 
-@pytest.mark.parametrize("case", ["valid","wrong_deployment","wrong_hash","wrong_history","wrong_water","expired","tampered"])
+@pytest.mark.parametrize("case", ["valid","wrong_deployment","wrong_hash","wrong_history","wrong_water","expired","tampered",
+    "missing_closure","wrong_closure","replaced_closure","untrusted_closure"])
 def test_client_verifies_exact_closed_rollback_and_pinned_signature(tmp_path,monkeypatch,case):
     layout, _, original, _ = setup(tmp_path,monkeypatch)
     value = payload(original)
+    closure = {"operation_id":original["permit_id"],"request_sha256":"a"*64,
+               "local_claim_released":True,"closure_authorized":True,
+               "installation":{"snapshot":{"target_release_id":PREVIOUS,"target_release_sequence":1239},
+                   "highest_release_sequence":1241,"previous_release_id":CURRENT}}
+    ack = {"closure":closure,"closure_sha256":_digest(closure)}
+    value["rollback_closure_sha256"]=ack["closure_sha256"]
+    if case!="missing_closure":
+        receipts.preserve_receipt(layout,operation={"request":{"schema_version":2,
+            "operation_id":original["permit_id"]},"request_sha256":"a"*64},ack=ack)
+    if case=="wrong_closure":
+        value["rollback_closure_sha256"]="f"*64
+    if case=="replaced_closure":
+        closure["installation"]["previous_release_id"]=PREVIOUS
+        ack["closure_sha256"]=_digest(closure)
+        receipts.preserve_receipt(layout,operation={"request":{"schema_version":2,
+            "operation_id":original["permit_id"]},"request_sha256":"a"*64},ack=ack)
+    if case=="untrusted_closure":
+        receipts.receipt_path(layout).chmod(0o644)
     trust = local.verifier._trust(layout,CURRENT)
     source = layout.releases/PREVIOUS/"release"
     source.mkdir(exist_ok=True)
