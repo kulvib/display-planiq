@@ -930,6 +930,7 @@ _managed_paths = {
     ("GET", "/clientflow/standard-deployments/managed/clients/{client_id}/preview"),
     ("GET", "/clientflow/standard-deployments/managed/availability"),
     ("POST", "/clientflow/standard-deployments/managed"),
+    ("GET", "/clientflow/standard-deployments/managed/receipts/{request_id}"),
     ("GET", "/clientflow/standard-deployments/managed/physical-acceptance/clients/{client_id}/preview"),
     ("POST", "/clientflow/standard-deployments/managed/physical-acceptance"),
     ("POST", "/clientflow/standard-deployments/qualification"),

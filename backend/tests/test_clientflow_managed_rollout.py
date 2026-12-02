@@ -498,3 +498,62 @@ def test_rollback_batch_identity_is_order_independent_and_exact(creation_session
         _rollback_batch_receipt(creation_session, request_id, 1, expected_digest="0"*64)
     assert wrong_digest.value.status_code == 409
     assert "fixture-secret" not in str(creation_session.get(ClientFlowDeploymentEvent, str(request_id)).payload)
+
+
+@pytest.mark.parametrize("fail_second", [False, True])
+def test_rollback_batch_route_atomic_commit_and_retry(creation_session, monkeypatch, fail_second):
+    """Real event writes and transaction rollback; substitute costly host evidence checks."""
+    from uuid import uuid4
+    from fastapi import HTTPException, Response
+    from service1.clientflow_deployments import append_event, utcnow
+    from service1 import clientflow_managed_rollback_preparation as prep
+    from service1.routers import clientflow_release_administration as api
+    from service1.clientflow_local_retention_review import digest
+    session = creation_session
+    policy = managed.current_policy()
+    session.add(Client(id=8, name="second-test", status="approved", ubuntu_version="26.04"))
+    anchors = {}
+    now = utcnow()
+    for client_id in (7, 8):
+        anchors[client_id] = str(uuid4())
+        session.add(ClientFlowDeployment(id=anchors[client_id], client_id=client_id, **policy.target,
+            state="succeeded", requested_at=now, state_updated_at=now, completed_at=now))
+    session.commit()
+    monkeypatch.setattr(api, "_reauth", lambda *args: None)
+    monkeypatch.setattr(api, "add_audit_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr(prep, "_actor", lambda *args: None)
+    monkeypatch.setattr(prep, "_control", lambda session: (SimpleNamespace(revision=policy.revision), policy.target))
+    calls = []
+    def create(session, *, client_id, actor_user_id, source_id, target_id):
+        calls.append(client_id)
+        if fail_second and client_id == 8:
+            raise prep.PreparationDenied("synthetic host evidence failure")
+        operation_id = str(uuid4())
+        doc = {"operation_id": operation_id, "client_id": client_id, "organization_id": None,
+               "deployment_id": anchors[client_id], "control_revision": policy.revision}
+        sha = digest(doc)
+        append_event(session, deployment_id=anchors[client_id], event_id=operation_id,
+                     event_type=prep.REQUESTED, payload={"request": doc, "request_sha256": sha})
+        session.flush()
+        return {"request": doc, "request_sha256": sha, "state": "requested", "rollback_authorized": False}
+    monkeypatch.setattr(prep, "create", create)
+    body = api.RollbackBatchCreate(request_id=uuid4(), expected_revision=policy.revision,
+        organization_scope={"kind": "all"}, password="test-only", confirmed=True,
+        targets=[{"client_id": cid, "expected_organization_id": None,
+                  "source_id": policy.target["target_release_id"], "target_id": policy.source["target_release_id"]}
+                 for cid in (8, 7)])
+    user = SimpleNamespace(id=1)
+    if fail_second:
+        with pytest.raises(HTTPException) as exc:
+            api.create_rollback_batch(body, None, Response(), session, user)
+        assert exc.value.status_code == 409
+        assert session.exec(select(ClientFlowDeploymentEvent)).all() == []
+    else:
+        result = api.create_rollback_batch(body, None, Response(), session, user)
+        assert result["rollback_authorized"] is False
+        assert [row["client_id"] for row in result["preparations"]] == [7, 8]
+        assert len(session.exec(select(ClientFlowDeploymentEvent)).all()) == 3
+        session.expire_all()
+        assert api.create_rollback_batch(body, None, Response(), session, user) == result
+        assert len(session.exec(select(ClientFlowDeploymentEvent)).all()) == 3
+    assert calls == [7, 8]

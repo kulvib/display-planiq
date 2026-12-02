@@ -4,7 +4,7 @@ import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import client from "../../api/client";
 import {getAuthSessionSignal,assertActiveAuthSession} from "../../api";
 import {CHECK_LABELS,validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,
-  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackOperatorStatus,rollbackSnapshotCurrent,verifyRollbackRemoteCommand,validatePendingRollbackInventory,MAX_ROLLBACK_BATCH,verifyRollbackBatchReceipt} from "./clientflowRollbackPreview.mjs";
+  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackOperatorStatus,rollbackSnapshotCurrent,verifyRollbackRemoteCommand,validatePendingRollbackInventory,MAX_ROLLBACK_BATCH,verifyRollbackBatchReceipt,rollbackBatchStorageKey,rollbackBatchLocator,readRollbackBatchLocator,rememberRollbackBatchLocator,clearRollbackBatchLocator} from "./clientflowRollbackPreview.mjs";
 import {organizationOptions,filterRolloutClients,organizationScope} from "./clientflowRolloutSelection.mjs";
 const PATH="/api/clientflow/release-administration/rollback/clients/";
 
@@ -197,7 +197,7 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
           })}
           {pendingInventory.length>100&&<Typography variant="caption">Viser de første 100 reservationer. Vælg øvrige klienter i klientlisten.</Typography>}
         </Stack>}
-      <RollbackBatchPreparation key={organization} scoped={scoped} organization={organization}
+      <RollbackBatchPreparation key={refreshSignal?.receipt_actor_id ?? "unverified"} scoped={scoped} organization={organization}
         refreshSignal={refreshSignal} available={statusAvailable && pendingInventory!==null && !busy && !reading}
         reservations={pendingInventory} onChanged={onChanged} />
       {!statusAvailable&&<Alert severity="warning">Live status er ikke verificeret. Rollbackhandlinger er midlertidigt spærret.</Alert>}
@@ -284,8 +284,51 @@ function RollbackBatchPreparation({scoped,organization,refreshSignal,available,r
   const [error,setError]=React.useState("");
   const [message,setMessage]=React.useState("");
   const controllerRef=React.useRef(null);
+  const actorId=refreshSignal?.receipt_actor_id;
+  const [receipt,setReceipt]=React.useState({ready:false,locator:null});
+  const [retry,setRetry]=React.useState(0);
+  const [ack,setAck]=React.useState(false);
+  const canOrder=available && receipt.ready && !receipt.locator;
+  React.useEffect(()=>{
+    setSelected([]);setReview(null);setPassword("");
+  },[organization]);
+  React.useEffect(()=>{
+    const controller=new AbortController();
+    const auth=getAuthSessionSignal();
+    if(auth?.aborted)return undefined;
+    const stop=()=>controller.abort();
+    auth?.addEventListener("abort",stop,{once:true});
+    const sync=async()=>{
+      if(controllerRef.current||controller.signal.aborted)return;
+      let locator;
+      try{
+        locator=readRollbackBatchLocator(window.localStorage,actorId);
+        setReceipt({ready:true,locator});
+      }catch{setReceipt({ready:false,locator:null});return;}
+      if(!locator||!available)return;
+      try{
+        const {data}=await client.get("/api/clientflow/release-administration/rollback/batches/"+locator.request_id,{signal:controller.signal});
+        verifyRollbackBatchReceipt(data,locator.request_id,locator.revision,locator.targets);
+        if(controller.signal.aborted||controllerRef.current)return;
+        clearRollbackBatchLocator(window.localStorage,actorId,locator.request_id);
+        setReceipt({ready:true,locator:readRollbackBatchLocator(window.localStorage,actorId)});
+        setAck(false);setError("");setMessage("Tidligere rollbackkvittering genfundet. Ingen udførelse godkendt.");
+      }catch{/* A missing receipt is not evidence that the operation failed. */}
+    };
+    const wake=event=>{
+      if(event.type==="storage"&&event.key!==null){
+        try{if(event.key!==rollbackBatchStorageKey(actorId))return;}catch{return;}
+      }
+      setRetry(n=>n+1);
+    };
+    void sync();
+    window.addEventListener("online",wake);
+    window.addEventListener("storage",wake);
+    return ()=>{stop();auth?.removeEventListener("abort",stop);
+      window.removeEventListener("online",wake);window.removeEventListener("storage",wake);};
+  },[actorId,available,refreshSignal,retry,busy]);
   const candidates=scoped.filter(row=>!reservations?.some(r=>r.client_id===row.id));
-  const current=available && review?.refreshSignal===refreshSignal &&
+  const current=canOrder && review?.refreshSignal===refreshSignal && review.organization===organization &&
     review.targets.every(t=>candidates.some(c=>c.id===t.client_id &&
       c.organization_id===t.expected_organization_id && t.source_id.startsWith("clientflow-"+c.reported_version+"-seq-")));
   React.useEffect(()=>{
@@ -295,7 +338,7 @@ function RollbackBatchPreparation({scoped,organization,refreshSignal,available,r
     return ()=>{auth?.removeEventListener("abort",stop);stop();};
   },[]);
   const run=async action=>{
-    if(controllerRef.current||!available)return;
+    if(controllerRef.current||!canOrder)return;
     const controller=new AbortController();
     controllerRef.current=controller;setBusy(true);setError("");setMessage("");
     try {assertActiveAuthSession(getAuthSessionSignal());await action(controller.signal);}
@@ -317,7 +360,7 @@ function RollbackBatchPreparation({scoped,organization,refreshSignal,available,r
       targets.push({client_id:id,expected_organization_id:row.organization_id,
         source_id:preview.source.target_release_id,target_id:preview.target.target_release_id});
     }
-    if(!signal.aborted)setReview({refreshSignal,targets,revision:refreshSignal.revision});
+    if(!signal.aborted)setReview({refreshSignal,organization,targets,revision:refreshSignal.revision});
   });
   const submit=event=>{
     event.preventDefault();
@@ -326,6 +369,14 @@ function RollbackBatchPreparation({scoped,organization,refreshSignal,available,r
       const requestId=globalThis.crypto.randomUUID();
       const body={request_id:requestId,expected_revision:review.revision,
         organization_scope:organizationScope(organization),targets:review.targets,confirmed:true,password};
+      try{
+        const locator=rememberRollbackBatchLocator(window.localStorage,actorId,
+          rollbackBatchLocator(requestId,body.expected_revision,body.targets));
+        setReceipt({ready:true,locator});setAck(false);
+      }catch{
+        setPassword("");setReview(null);body.password="";setRetry(n=>n+1);
+        throw new Error("Sikker rollbackreference kunne ikke gemmes. Ingen bestilling sendt.");
+      }
       setPassword("");setReview(null);
       const path="/api/clientflow/release-administration/rollback/batches";
       try {
@@ -342,7 +393,11 @@ function RollbackBatchPreparation({scoped,organization,refreshSignal,available,r
             return;
           }
         }
-        if(!signal.aborted)setMessage(body.targets.length+" rollbackforberedelser gemt. Ingen udførelse godkendt.");
+        if(!signal.aborted){
+          clearRollbackBatchLocator(window.localStorage,actorId,requestId);
+          setReceipt({ready:true,locator:readRollbackBatchLocator(window.localStorage,actorId)});
+          setMessage(body.targets.length+" rollbackforberedelser gemt. Ingen udførelse godkendt.");
+        }
       } finally {
         body.password="";
         if(!signal.aborted){setSelected([]);void onChanged?.();}
@@ -353,15 +408,29 @@ function RollbackBatchPreparation({scoped,organization,refreshSignal,available,r
     <AccordionSummary expandIcon={<ExpandMoreIcon/>}><Typography fontWeight={750}>Forbered rollback for flere klienter</Typography></AccordionSummary>
     <AccordionDetails><Stack spacing={1}>
       <Typography variant="caption" color="text.secondary">Maks. {MAX_ROLLBACK_BATCH} klienter pr. samlet klargøring. Alle kontroller skal bestå; ingen signering eller udførelse i denne handling.</Typography>
+      {!receipt.ready&&<Alert severity="warning">Lokal rollbackreference kan ikke verificeres. Nye samlede bestillinger er spærret.</Alert>}
+      {receipt.locator&&<Alert severity="warning"><Stack spacing={1}>
+        <Typography variant="body2">Tidligere rollbackbestilling afventer kvittering: {receipt.locator.request_id}</Typography>
+        <Button size="small" disabled={!available||busy} onClick={()=>setRetry(n=>n+1)}>Kontrollér kvittering igen</Button>
+        <FormControlLabel label="Jeg har kontrolleret rollbackreservationer og historik. Manglende kvittering beviser ikke, at bestillingen mislykkedes."
+          control={<Checkbox checked={ack} disabled={!available||busy} onChange={event=>setAck(event.target.checked)}/>}/>
+        <Button size="small" disabled={!available||busy||!ack} onClick={()=>{
+          try{clearRollbackBatchLocator(window.localStorage,actorId,receipt.locator.request_id);
+            setReceipt({ready:true,locator:readRollbackBatchLocator(window.localStorage,actorId)});
+            setAck(false);setSelected([]);setReview(null);
+            setError("Kun lokal afstemning afsluttet. Ingen serveroperation ændret.");void onChanged?.();
+          }catch{setError("Lokal afstemning kunne ikke afsluttes");}
+        }}>Afslut kun lokal afstemning</Button>
+      </Stack></Alert>}
       <Stack sx={{maxHeight:220,overflowY:"auto"}}>
         {candidates.map(row=><FormControlLabel key={row.id} label={row.name+" · "+(row.reported_version||"Ukendt version")}
-          control={<Checkbox checked={selected.includes(row.id)} disabled={!available||busy||
+          control={<Checkbox checked={selected.includes(row.id)} disabled={!canOrder||busy||
             (!selected.includes(row.id)&&selected.length>=MAX_ROLLBACK_BATCH)} onChange={event=>{
               setReview(null);setPassword("");
               setSelected(prev=>event.target.checked?[...prev,row.id]:prev.filter(id=>id!==row.id));
             }}/>} />)}
       </Stack>
-      <Button disabled={!available||busy||!selected.length||selected.length>MAX_ROLLBACK_BATCH} onClick={inspect}>Gennemgå {selected.length} klienter</Button>
+      <Button disabled={!canOrder||busy||!selected.length||selected.length>MAX_ROLLBACK_BATCH} onClick={inspect}>Gennemgå {selected.length} klienter</Button>
       {review&&!current&&<Alert severity="warning">Status er ændret. Gennemgå klienterne igen.</Alert>}
       {current&&<Stack component="form" spacing={1} onSubmit={submit}>
         {review.targets.map(t=><Typography key={t.client_id} variant="body2">{scoped.find(c=>c.id===t.client_id)?.name} · {t.source_id} → {t.target_id}</Typography>)}

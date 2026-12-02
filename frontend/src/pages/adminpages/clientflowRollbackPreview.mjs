@@ -207,3 +207,47 @@ export function verifyRollbackBatchReceipt(value, requestId, revision, targets) 
   if (expected.size) throw new Error("Rollbackkvitteringen mangler klienter");
   return value;
 }
+
+
+// Stored browser data is only a locator for authenticated GET reconciliation.
+export function rollbackBatchStorageKey(actorId) {
+  if (!Number.isSafeInteger(actorId) || actorId <= 0) throw new Error("Rollbackkonto kunne ikke verificeres");
+  return "clientflow.pending-rollback-batch.v1."+actorId;
+}
+export function rollbackBatchLocator(requestId, revision, targets) {
+  if (!UUID.test(requestId || "") || !Number.isSafeInteger(revision) || revision <= 0 ||
+      !Array.isArray(targets) || !targets.length || targets.length > MAX_ROLLBACK_BATCH)
+    throw new Error("Ugyldig rollbackreference");
+  const ids=new Set();
+  const clean=targets.map(row=>{
+    const source=ID.exec(row?.source_id || ""), target=ID.exec(row?.target_id || "");
+    if (!row || !Number.isSafeInteger(row.client_id) || row.client_id <= 0 || ids.has(row.client_id) ||
+        (row.expected_organization_id!==null && (!Number.isSafeInteger(row.expected_organization_id) || row.expected_organization_id<=0)) ||
+        !source || !target || !Number.isSafeInteger(Number(source[4])) || !Number.isSafeInteger(Number(target[4])) ||
+        Number(source[4])<=Number(target[4])) throw new Error("Ugyldig rollbackklientreference");
+    ids.add(row.client_id);
+    return {client_id:row.client_id,expected_organization_id:row.expected_organization_id,
+      source_id:row.source_id,target_id:row.target_id};
+  });
+  return {request_id:requestId,revision,targets:clean};
+}
+export function readRollbackBatchLocator(storage, actorId) {
+  const raw=storage.getItem(rollbackBatchStorageKey(actorId));
+  if(raw===null)return null;
+  if(raw.length>12000)throw new Error("Ugyldig rollbackreference");
+  const value=JSON.parse(raw);
+  return rollbackBatchLocator(value.request_id,value.revision,value.targets);
+}
+export function rememberRollbackBatchLocator(storage,actorId,value) {
+  const clean=rollbackBatchLocator(value.request_id,value.revision,value.targets);
+  if(readRollbackBatchLocator(storage,actorId))throw new Error("Tidligere rollbackbestilling afventer afstemning");
+  storage.setItem(rollbackBatchStorageKey(actorId),JSON.stringify(clean));
+  if(JSON.stringify(readRollbackBatchLocator(storage,actorId))!==JSON.stringify(clean))
+    throw new Error("Rollbackreference kunne ikke gemmes");
+  return clean;
+}
+export function clearRollbackBatchLocator(storage,actorId,requestId) {
+  if(readRollbackBatchLocator(storage,actorId)?.request_id!==requestId)return false;
+  storage.removeItem(rollbackBatchStorageKey(actorId));
+  return true;
+}

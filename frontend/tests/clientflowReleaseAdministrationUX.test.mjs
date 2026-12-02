@@ -430,3 +430,21 @@ test("rollback batch receipt binds every client, organization and release withou
     {preparations:[value.preparations[1],...value.preparations.slice(1)]}])
     assert.throws(()=>verifyRollbackBatchReceipt({...value,...delta},requestId,5,targets));
 });
+
+
+test("rollback locator survives reload without persisting credentials or crossing actors",async()=>{
+  const {rollbackBatchLocator,rememberRollbackBatchLocator,readRollbackBatchLocator,clearRollbackBatchLocator}=await import("../src/pages/adminpages/clientflowRollbackPreview.mjs");
+  const values=new Map();
+  const storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};
+  const id="00000000-0000-4000-8000-000000000001";
+  const locator=rollbackBatchLocator(id,5,[{client_id:3,expected_organization_id:null,
+    source_id:"clientflow-1.4.4-seq-1254",target_id:"clientflow-1.4.2-seq-1252",password:"secret"}]);
+  rememberRollbackBatchLocator(storage,1,locator);
+  assert.deepEqual(readRollbackBatchLocator(storage,1),locator);
+  assert.equal(readRollbackBatchLocator(storage,2),null);
+  assert.doesNotMatch([...values.values()][0],/secret|password/);
+  assert.throws(()=>rememberRollbackBatchLocator(storage,1,locator));
+  assert.equal(clearRollbackBatchLocator(storage,1,"other"),false);
+  assert.equal(clearRollbackBatchLocator(storage,1,id),true);
+  assert.equal(readRollbackBatchLocator(storage,1),null);
+});
