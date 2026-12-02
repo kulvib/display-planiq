@@ -157,3 +157,15 @@ test("compatibility projection is display-only, exact and independent of retenti
     {sources:[{...projection.sources[0],retained_in_registry:"false"},...projection.sources.slice(1)]}])
     assert.throws(()=>validateCompatibilityProjection({...projection,...delta},policy));
 });
+
+
+test("durable order receipt must bind the exact request identity and every target",()=>{
+  const requestId="c8fbb93e-d387-4f90-b2d7-36cb668d961e";
+  const targets=prepareOrderTargets(base,[3]);
+  const result={request_id:requestId,target_release_id:BASELINE_ID,
+    deployments:[{client_id:3,deployment_id:"07aba6a1-9454-4563-8ae3-4dd05c3d6bd4",state:"authorized"}]};
+  assert.equal(verifyOrderResult(result,targets,BASELINE_ID,requestId),result);
+  assert.throws(()=>verifyOrderResult({...result,request_id:undefined},targets,BASELINE_ID,requestId));
+  assert.throws(()=>verifyOrderResult({...result,request_id:"other"},targets,BASELINE_ID,requestId));
+  assert.throws(()=>verifyOrderResult({...result,deployments:[]},targets,BASELINE_ID,requestId));
+});

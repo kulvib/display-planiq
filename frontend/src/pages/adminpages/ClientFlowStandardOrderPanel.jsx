@@ -87,18 +87,41 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
       if (intent.scopeKey !== organization || intent.authority.revision !== status.revision ||
           JSON.stringify(targets)!==JSON.stringify(intent.targets)) throw new Error("Klientvalget, organisationen eller releasekontrollen er ændret");
     } catch (err) {setError(err.message);setIntent(null);setPassword("");return;}
+    let requestId = null;
+    if (managed) {
+      try { requestId = globalThis.crypto.randomUUID(); }
+      catch { setError("Sikker bestillingsidentitet kunne ikke oprettes");setPassword("");return; }
+    }
     const controller = new AbortController();
     request.current = controller;
     const body = {target_release_id:targetId, expected_bundle_sha256:intent.authority.bundle_sha256,
-      expected_revision:intent.authority.revision, organization_scope:intent.scope, targets, confirmed:true, password};
+      expected_revision:intent.authority.revision, organization_scope:intent.scope, targets, confirmed:true, password,
+      ...(requestId ? {request_id:requestId} : {})};
     setPassword("");setBusy(true);setError("");
     try {
       const {data} = await client.post(orderPath, body, {signal:controller.signal});
-      verifyOrderResult(data, targets, targetId);
+      verifyOrderResult(data, targets, targetId, requestId);
       if (!mounted.current || controller.signal.aborted) return;
       setSelected([]);setMessage(targets.length + " opdatering(er) bestilt. Følg den faktiske status nedenfor.");
     } catch (err) {
-      if (mounted.current && !controller.signal.aborted) setError((err?.message || "Bestillingens resultat er ukendt") + " Hent status før et nyt forsøg.");
+      // A transport failure can occur after commit. Reconcile by a read-only
+      // receipt lookup; never issue a second POST automatically.
+      if (requestId && mounted.current && !controller.signal.aborted) {
+        try {
+          const {data} = await client.get(orderPath + "/receipts/" + requestId, {signal:controller.signal});
+          verifyOrderResult(data, targets, targetId, requestId);
+          if (!mounted.current || controller.signal.aborted) return;
+          setSelected([]);
+          setMessage(targets.length + " opdatering(er) bestilt. Kvittering genfundet; følg aktuel status nedenfor.");
+        } catch {
+          if (mounted.current && !controller.signal.aborted) {
+            setSelected([]);
+            setError("Bestillingen kunne ikke bekræftes. Gentag ikke bestillingen uden at kontrollere status. Reference: " + requestId);
+          }
+        }
+      } else if (mounted.current && !controller.signal.aborted) {
+        setError((err?.message || "Bestillingens resultat er ukendt") + " Hent status før et nyt forsøg.");
+      }
     } finally {
       body.password = "";
       if (request.current === controller) request.current = null;

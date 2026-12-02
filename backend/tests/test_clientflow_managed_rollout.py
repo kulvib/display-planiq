@@ -370,3 +370,46 @@ def test_compatibility_projection_is_direct_and_never_grants_authority(monkeypat
         s["target_release_id"] for s in older
     }
     assert managed.compatibility_projection(policy)["deployment_authorized"] is False
+
+
+def test_managed_order_receipt_binding_and_durable_read(creation_session):
+    from uuid import uuid4
+    from fastapi import HTTPException
+    from service1.clientflow_deployments import append_event, utcnow
+    from service1.routers.clientflow_standard_deployments import (
+        ManagedOrder, MANAGED_ORDER_RECEIPT, _managed_order_digest, _managed_order_receipt,
+    )
+    policy = managed.current_policy()
+    request_id = uuid4()
+    body = ManagedOrder(target_release_id=policy.target["target_release_id"],
+        expected_bundle_sha256=policy.target["bundle_sha256"], expected_revision=policy.revision,
+        targets=[{"client_id": 7, "expected_source_version": policy.source["target_version"],
+                  "expected_organization_id": None}], organization_scope={"kind": "all"},
+        confirmed=True, password="synthetic-test-password", request_id=request_id)
+    identity = _managed_order_digest(body)
+    assert identity == _managed_order_digest(body.model_copy(update={"password": "other"}))
+    assert identity != _managed_order_digest(body.model_copy(update={"expected_revision": 999}))
+    assert _managed_order_receipt(creation_session, request_id, 1) is None
+    deployment_id = str(uuid4())
+    now = utcnow()
+    row = ClientFlowDeployment(id=deployment_id, client_id=7, **policy.target,
+                               state="authorized", requested_at=now, state_updated_at=now)
+    creation_session.add(row)
+    creation_session.flush()
+    result = {"target_release_id": policy.target["target_release_id"],
+              "deployments": [{"client_id": 7, "deployment_id": deployment_id, "state": "authorized"}]}
+    append_event(creation_session, deployment_id=deployment_id, event_id=str(request_id),
+                 event_type=MANAGED_ORDER_RECEIPT,
+                 payload={"actor_user_id": 1, "request_sha256": identity, "result": result})
+    creation_session.commit()
+    creation_session.expire_all()
+    assert _managed_order_receipt(creation_session, request_id, 1, expected_digest=identity) == {
+        **result, "request_id": str(request_id)}
+    with pytest.raises(HTTPException) as wrong_actor:
+        _managed_order_receipt(creation_session, request_id, 2)
+    assert wrong_actor.value.status_code == 404
+    with pytest.raises(HTTPException) as wrong_order:
+        _managed_order_receipt(creation_session, request_id, 1, expected_digest="0" * 64)
+    assert wrong_order.value.status_code == 409
+    assert "synthetic-test-password" not in str(creation_session.get(ClientFlowDeploymentEvent, str(request_id)).payload)
+    assert len(creation_session.exec(select(ClientFlowDeployment)).all()) == 1

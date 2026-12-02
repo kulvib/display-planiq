@@ -184,7 +184,9 @@ export function prepareOrderTargets(status, ids, managed = false) {
   }));
 }
 
-export function verifyOrderResult(result, targets, releaseId = BASELINE_ID) {
+export function verifyOrderResult(result, targets, releaseId = BASELINE_ID, requestId = null) {
+  if (requestId !== null && result?.request_id !== requestId)
+    throw new Error("Bestillingskvitteringen matcher ikke den gennemgåede bestilling");
   if (result?.target_release_id !== releaseId || !Array.isArray(result.deployments) ||
       result.deployments.length !== targets.length) throw new Error("Bestillingens resultat er ukendt – hent status før nyt forsøg");
   const expected = new Set(targets.map((row) => row.client_id));
