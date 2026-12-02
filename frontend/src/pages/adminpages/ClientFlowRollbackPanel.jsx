@@ -4,7 +4,7 @@ import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import client from "../../api/client";
 import {getAuthSessionSignal,assertActiveAuthSession} from "../../api";
 import {CHECK_LABELS,validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,
-  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackOperatorStatus,rollbackSnapshotCurrent,verifyRollbackRemoteCommand,validatePendingRollbackInventory,MAX_ROLLBACK_BATCH,verifyRollbackBatchReceipt,rollbackBatchStorageKey,rollbackBatchLocator,readRollbackBatchLocator,rememberRollbackBatchLocator,clearRollbackBatchLocator} from "./clientflowRollbackPreview.mjs";
+  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackOperatorStatus,rollbackSnapshotCurrent,verifyRollbackRemoteCommand,validatePendingRollbackInventory,MAX_ROLLBACK_BATCH,verifyRollbackBatchReceipt,rollbackBatchStorageKey,rollbackBatchLocator,readRollbackBatchLocator,rememberRollbackBatchLocator,clearRollbackBatchLocator,validateRollbackExecutionCapacity} from "./clientflowRollbackPreview.mjs";
 import {organizationOptions,filterRolloutClients,organizationScope} from "./clientflowRolloutSelection.mjs";
 const PATH="/api/clientflow/release-administration/rollback/clients/";
 
@@ -29,6 +29,10 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
   },[]);
   const organizations=React.useMemo(()=>organizationOptions(clients),[clients]);
   const scoped=React.useMemo(()=>filterRolloutClients(clients,organization),[clients,organization]);
+  const executionCapacity=React.useMemo(()=>{
+    try {return validateRollbackExecutionCapacity(refreshSignal?.rollback_execution_capacity);}
+    catch {return null;}
+  },[refreshSignal]);
   const pendingInventory=React.useMemo(()=>{
     try {return validatePendingRollbackInventory(pendingRows,pendingComplete);}
     catch {return null;}
@@ -184,6 +188,11 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
         <Alert severity="warning">Samlet rollbackoversigt er ikke verificeret.</Alert> :
         <Stack spacing={0.75}>
           <Typography fontWeight={750}>Uafsluttede rollbackreservationer · {pendingInventory.length}</Typography>
+          {executionCapacity ? <Typography variant="caption" color="text.secondary">
+            Uafsluttede udførelsesreservationer: {executionCapacity.occupied} / {executionCapacity.limit}.
+            {executionCapacity.occupied>=executionCapacity.limit?" Ingen ny tilladelse kan udstedes, før en reservation er afsluttet.":""}
+            {" "}Kapacitet er ikke udførelsesautoritet.
+          </Typography> : <Alert severity="warning">Rollbackkapacitet kunne ikke verificeres.</Alert>}
           <Typography variant="caption" color="text.secondary">Alle organisationer. Viser holdbare reservationer, også ved afbrudt klientforbindelse. Vælg klient for verificeret detaljestatus.</Typography>
           {pendingInventory.length===0 && <Typography variant="body2" color="text.secondary">Ingen uafsluttede rollbackreservationer registreret.</Typography>}
           {pendingInventory.slice(0,100).map(row=>{

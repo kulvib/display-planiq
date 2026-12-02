@@ -202,6 +202,11 @@ def fence_and_sign(session, *, client_id, credential_id, operation_id, request_s
     fence = _marker(session, row, body, ISSUED)
     if existing is None:
         prep.require(fence is None, "Rollback execution fence without permit")
+        # _context already holds the singleton release-control lock. Count
+        # outstanding durable permits/fences, not connected clients or TTLs.
+        # Retries of an existing permit do not consume another slot.
+        prep.require(prep.rollback_execution_has_capacity(session),
+                     "Rollback execution capacity exhausted")
         src, dst = doc["source"], doc["target"]
         expires = min(now + PERMIT_TTL, data["expires_at"])
         payload = {"schema_version":1,"purpose":PURPOSE,"algorithm":"Ed25519",

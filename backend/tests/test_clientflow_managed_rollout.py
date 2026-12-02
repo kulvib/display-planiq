@@ -557,3 +557,79 @@ def test_rollback_batch_route_atomic_commit_and_retry(creation_session, monkeypa
         assert api.create_rollback_batch(body, None, Response(), session, user) == result
         assert len(session.exec(select(ClientFlowDeploymentEvent)).all()) == 3
     assert calls == [7, 8]
+
+
+def test_rollback_execution_capacity_100_reservations_survives_expiry_and_closure(creation_session):
+    from datetime import timedelta
+    from uuid import uuid4
+    from service1.clientflow_deployments import append_event, utcnow
+    from service1 import clientflow_managed_rollback_preparation as prep
+    from service1.clientflow_rollback_models import ClientFlowRollbackPermit
+    from service1.clientflow_local_retention_review import digest
+    session = creation_session
+    ClientFlowRollbackPermit.__table__.create(session.connection(), checkfirst=True)
+    policy = managed.current_policy()
+    now = utcnow()
+    operations = []
+    for cid in range(100, 200):
+        session.add(Client(id=cid, name=f"synthetic-{cid}", status="approved", ubuntu_version="26.04"))
+        credential_id, deployment_id, op = (str(uuid4()) for _ in range(3))
+        session.add(ClientFlowUpdateCredential(id=credential_id, client_id=cid,
+            key_id=f"synthetic-{cid}", public_key_pem="synthetic", created_at=now))
+        session.add(ClientFlowDeployment(id=deployment_id, client_id=cid, **policy.target,
+            state="succeeded", requested_at=now, state_updated_at=now, completed_at=now))
+        doc = {"operation_id": op, "client_id": cid, "organization_id": None,
+               "deployment_id": deployment_id, "credential_id": credential_id,
+               "source": policy.target, "target": policy.source, "rollback_authorized": False,
+               "coordination_id": prep.coordination_id(op),
+               "preparation_event_id": prep.event_id(prep.PREPARED, op),
+               "cancellation_event_id": prep.event_id(prep.CANCELLED, op),
+               "cancellation_ack_event_id": prep.event_id(prep.CANCEL_ACK, op),
+               "closure_event_id": prep.event_id(prep.CLOSED, op)}
+        sha = digest(doc)
+        append_event(session, deployment_id=deployment_id, credential_id=credential_id,
+                     event_id=op, event_type=prep.REQUESTED, payload={"request": doc, "request_sha256": sha})
+        operations.append((doc, sha))
+    session.commit()
+    assert len(prep.pending_rollback_inventory(session)["pending_rollbacks"]) == 100
+    assert prep.rollback_execution_capacity(session) == {
+        "limit": 4, "occupied": 0, "complete": True, "rollback_authorized": False}
+    for doc, sha in operations[:4]:
+        assert prep.rollback_execution_has_capacity(session)
+        append_event(session, deployment_id=doc["deployment_id"], credential_id=doc["credential_id"],
+                     event_type="managed_rollback_execution_fenced",
+                     event_id=prep.event_id("managed_rollback_execution_fenced", doc["operation_id"]),
+                     payload={"operation_id": doc["operation_id"], "request_sha256": sha})
+        session.commit()
+    assert not prep.rollback_execution_has_capacity(session)
+    doc, sha = operations[0]
+    # Even a terminal/revoked/expired permit still consumes capacity while
+    # the durable preparation remains open. Test a permit without its fence
+    # as a conservative malformed-state fallback on the fifth operation.
+    fifth, _ = operations[4]
+    session.add(ClientFlowRollbackPermit(id=fifth["operation_id"], client_id=fifth["client_id"],
+        credential_id=fifth["credential_id"], from_release_id=policy.target["target_release_id"],
+        from_sequence=policy.target["target_release_sequence"], to_release_id=policy.source["target_release_id"],
+        to_sequence=policy.source["target_release_sequence"],
+        release_approval_reference=policy.source["release_approval_reference"],
+        bundle_sha256=policy.source["bundle_sha256"], reason_sha256="a"*64, reason="synthetic",
+        policy_revision=1, signing_key_id="synthetic", signed_envelope="synthetic",
+        issued_at=now-timedelta(hours=2), expires_at=now-timedelta(hours=1), state="revoked"))
+    session.commit()
+    session.expire_all()
+    assert prep.rollback_execution_capacity(session)["occupied"] == 5
+    assert not prep.rollback_execution_has_capacity(session)
+    # A result marker alone must not release capacity.
+    append_event(session, deployment_id=doc["deployment_id"], credential_id=doc["credential_id"],
+                 event_type="managed_rollback_result_recorded", payload={"operation_id": doc["operation_id"]})
+    session.commit()
+    assert prep.rollback_execution_capacity(session)["occupied"] == 5
+    for doc, sha in operations[:2]:
+        append_event(session, deployment_id=doc["deployment_id"], credential_id=doc["credential_id"],
+            event_id=doc["closure_event_id"], event_type=prep.CLOSED, payload={
+                "operation_id": doc["operation_id"], "request_sha256": sha,
+                "closure_authorized": True, "local_claim_released": True})
+        session.commit()
+    assert prep.rollback_execution_capacity(session)["occupied"] == 3
+    assert prep.rollback_execution_has_capacity(session)
+    assert len(prep.pending_rollback_inventory(session)["pending_rollbacks"]) == 98

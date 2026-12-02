@@ -251,3 +251,12 @@ export function clearRollbackBatchLocator(storage,actorId,requestId) {
   storage.removeItem(rollbackBatchStorageKey(actorId));
   return true;
 }
+
+
+export function validateRollbackExecutionCapacity(value) {
+  if(value?.complete!==true || value.rollback_authorized!==false ||
+      !Number.isSafeInteger(value.limit) || value.limit<1 || value.limit>1000 ||
+      !Number.isSafeInteger(value.occupied) || value.occupied<0 || value.occupied>1000)
+    throw new Error("Rollbackkapacitet kunne ikke verificeres");
+  return value;
+}

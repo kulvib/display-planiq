@@ -448,3 +448,13 @@ test("rollback locator survives reload without persisting credentials or crossin
   assert.equal(clearRollbackBatchLocator(storage,1,id),true);
   assert.equal(readRollbackBatchLocator(storage,1),null);
 });
+
+
+test("rollback capacity remains advisory even when slots are available",async()=>{
+  const {validateRollbackExecutionCapacity}=await import("../src/pages/adminpages/clientflowRollbackPreview.mjs");
+  const valid={limit:4,occupied:3,complete:true,rollback_authorized:false};
+  assert.equal(validateRollbackExecutionCapacity(valid),valid);
+  assert.equal(validateRollbackExecutionCapacity({...valid,occupied:5}).occupied,5);
+  for(const delta of [{complete:false},{rollback_authorized:true},{occupied:-1},{limit:0},{occupied:1001}])
+    assert.throws(()=>validateRollbackExecutionCapacity({...valid,...delta}));
+});
