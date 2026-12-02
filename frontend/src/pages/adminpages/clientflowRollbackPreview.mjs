@@ -137,3 +137,26 @@ export function verifyRollbackRemoteCommand(value,operation) {
     throw new Error("Recoverykommando kunne ikke verificeres.");
   return value;
 }
+
+
+/** Verify the complete operator projection before enabling any rollback action. */
+export function validateRollbackOperatorStatus(value, clientId, organizationId) {
+  if(value?.rollback_authorized!==false || typeof value.preparation_enabled!=="boolean" ||
+      typeof value.execution_enabled!=="boolean" || !Object.hasOwn(value,"operation"))
+    throw new Error("Rollbackstatus kunne ikke verificeres.");
+  const operation=value.operation===null ? null : validateRollbackPreparation(value.operation,clientId);
+  if(operation && operation.request.organization_id!==organizationId)
+    throw new Error("Rollbackorganisation er ændret.");
+  const recovery=validateRollbackRecovery(value.recovery,operation);
+  if(operation && !recovery) throw new Error("Rollbackidentitet mangler.");
+  return {...value,operation,recovery,
+    remote_recovery:validateRollbackRemoteRecovery(value.remote_recovery,operation),
+    last_completed:validateRollbackHistory(value.last_completed)};
+}
+
+/** Bind the reviewed snapshot to the actual selected organization and refresh generation. */
+export function rollbackSnapshotCurrent(snapshot, {clientId, organizationId, version, refreshSignal, readRevision, available}) {
+  return available===true && !!snapshot && snapshot.clientId===clientId &&
+    snapshot.organizationId===organizationId && snapshot.version===version &&
+    snapshot.refreshSignal===refreshSignal && snapshot.readRevision===readRevision;
+}

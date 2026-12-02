@@ -256,7 +256,7 @@ test("retention cancellation is bound to the reviewed client and operation, neve
 
 
 
-import {validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,CHECK_LABELS,canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackHistory,validateRollbackRecovery,validateRollbackRemoteRecovery,verifyRollbackRemoteCommand} from "../src/pages/adminpages/clientflowRollbackPreview.mjs";
+import {validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,CHECK_LABELS,canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackHistory,validateRollbackRecovery,validateRollbackRemoteRecovery,verifyRollbackRemoteCommand,validateRollbackOperatorStatus,rollbackSnapshotCurrent} from "../src/pages/adminpages/clientflowRollbackPreview.mjs";
 test("rollback review never converts diagnostics into an authorization",()=>{
   const base={mode:"read_only_managed_rollback_review",client_id:3,source:null,target:null,
     checks:[{id:"approved_client",verified:false}],signing_enabled:false,rollback_authorized:false,
@@ -363,4 +363,36 @@ test("operation workspace shows explicit target and blocked clients without expa
   assert.match(rollback,/filterRolloutClients\(clients,organization\)/);
   assert.match(rollback,/setOrganization\(event\.target\.value\);resetSelection\(""/);
   assert.match(rollback,/Ingen tilbageførsel kan bestilles ud fra klientlisten alene/);
+});
+
+
+test("rollback operator status binds organization and recovery identity",()=>{
+  const snap=(version,seq)=>({target_release_id:"clientflow-"+version+"-seq-"+seq,target_version:version,target_release_sequence:seq,bundle_sha256:"a".repeat(64)});
+  const request={operation_id:"11111111-1111-4111-8111-111111111111",client_id:3,organization_id:20,
+    source:snap("1.4.4",1254),target:snap("1.4.2",1252),rollback_authorized:false};
+  const operation={request,request_sha256:"b".repeat(64),state:"prepared",cancellation:null,proof_sha256:"c".repeat(64),rollback_authorized:false};
+  const recovery={operation_id:request.operation_id,credential_state:"original_active",requires_recovery:false,
+    automatic_recovery_available:false,local_claim_verified:false};
+  const value={operation,recovery,rollback_authorized:false,preparation_enabled:true,execution_enabled:false};
+  assert.equal(validateRollbackOperatorStatus(value,3,20).operation,operation);
+  for(const delta of [{recovery:null},{rollback_authorized:true},{execution_enabled:null},{operation:{...operation,request:{...request,organization_id:21}}}])
+    assert.throws(()=>validateRollbackOperatorStatus({...value,...delta},3,20));
+  assert.throws(()=>validateRollbackOperatorStatus(value,4,20));
+  assert.throws(()=>validateRollbackOperatorStatus(value,3,null));
+  const empty={operation:null,rollback_authorized:false,preparation_enabled:false,execution_enabled:false};
+  assert.equal(validateRollbackOperatorStatus(empty,3,20).operation,null);
+});
+
+test("rollback action status is invalidated on refresh, scope change, manual read or unavailable live status",()=>{
+  const refreshSignal={revision:5};
+  const binding={clientId:3,organizationId:20,version:"1.4.4",refreshSignal,readRevision:0};
+  assert.equal(rollbackSnapshotCurrent(binding,{...binding,available:true}),true);
+  for(const delta of [{clientId:4},{organizationId:null},{version:"1.4.5"},{refreshSignal:{revision:5}},{readRevision:1},{available:false}])
+    assert.equal(rollbackSnapshotCurrent(binding,{...binding,available:true,...delta}),false);
+  assert.equal(rollbackSnapshotCurrent(null,{...binding,available:true}),false);
+  const panel=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRollbackPanel.jsx",import.meta.url),"utf8");
+  assert.match(panel,/refreshSignal,readRevision,statusAvailable,busy/);
+  assert.match(panel,/readRef\.current\?\.abort\(\)/);
+  assert.match(panel,/validateRollbackOperatorStatus\(data,clientId,organizationId\)/);
+  assert.doesNotMatch(panel,/setInterval\(|setTimeout\(/);
 });

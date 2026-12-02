@@ -127,3 +127,15 @@ test("exact reviewed target is fenced independently from selection and revision"
   assert.throws(()=>requireUnchangedOrderDestination(authority,authority.target_release_id,"1.4.5",6));
   assert.throws(()=>requireUnchangedOrderDestination(null,authority.target_release_id,"1.4.5",5));
 });
+
+
+test("certified direct sources are not bounded by the three retained TARs",()=>{
+  const versions=["1.3.47","1.4.0","1.4.1","1.4.2","1.4.4"];
+  const policy={review_available:true,target_release_id:"clientflow-1.4.5-seq-1255",
+    target_version:"1.4.5",source_version:"1.4.4",source_versions:versions,revision:5,max_clients:200,max_concurrent:4};
+  const status={...base,managed_rollout:policy,available_clients:versions.map((v,i)=>({id:i+1,name:"Synthetic "+i,reported_version:v}))};
+  assert.equal(eligibleOrderClients(status,true).length,5);
+  assert.throws(()=>eligibleOrderClients({...status,managed_rollout:{...policy,source_versions:[...versions,"1.4.5"]}},true));
+  assert.throws(()=>eligibleOrderClients({...status,managed_rollout:{...policy,source_versions:[...versions,versions[0]]}},true));
+  assert.throws(()=>eligibleOrderClients({...status,managed_rollout:{...policy,source_versions:Array.from({length:500},(_,i)=>"1.4."+i)}},true));
+});

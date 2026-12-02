@@ -4,35 +4,78 @@ import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import client from "../../api/client";
 import {getAuthSessionSignal,assertActiveAuthSession} from "../../api";
 import {CHECK_LABELS,validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,
-  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackHistory,validateRollbackRecovery,validateRollbackRemoteRecovery,verifyRollbackRemoteCommand} from "./clientflowRollbackPreview.mjs";
+  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackOperatorStatus,rollbackSnapshotCurrent,verifyRollbackRemoteCommand} from "./clientflowRollbackPreview.mjs";
 import {organizationOptions,filterRolloutClients} from "./clientflowRolloutSelection.mjs";
 const PATH="/api/clientflow/release-administration/rollback/clients/";
 
-export default function ClientFlowRollbackPanel({clients}) {
+export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAvailable}) {
   const [id,setId]=React.useState("");
   const [organization,setOrganization]=React.useState("all");
-  const [review,setReview]=React.useState(null);
-  const [preparation,setPreparation]=React.useState(null);
+  const [snapshot,setSnapshot]=React.useState(null);
+  const [readRevision,setReadRevision]=React.useState(0);
+  const [reading,setReading]=React.useState(false);
   const [password,setPassword]=React.useState("");
   const [reason,setReason]=React.useState("");
   const [confirmed,setConfirmed]=React.useState(false);
   const [busy,setBusy]=React.useState(false);
   const [error,setError]=React.useState("");
   const pending=React.useRef(null);
+  const readRef=React.useRef(null);
   React.useEffect(()=>{
     const auth=getAuthSessionSignal();
-    const stop=()=>{pending.current?.abort();setPassword("");};
+    const stop=()=>{pending.current?.abort();readRef.current?.abort();setPassword("");};
     auth?.addEventListener("abort",stop,{once:true});
-    return ()=>{auth?.removeEventListener("abort",stop);pending.current?.abort();};
+    return ()=>{auth?.removeEventListener("abort",stop);pending.current?.abort();readRef.current?.abort();};
   },[]);
   const organizations=React.useMemo(()=>organizationOptions(clients),[clients]);
   const scoped=React.useMemo(()=>filterRolloutClients(clients,organization),[clients,organization]);
   const selected=scoped.find(row=>String(row.id)===id);
+  const clientId=selected?.id;
+  const organizationId=selected?.organization_id ?? null;
+  const version=selected?.reported_version ?? null;
+  const current=rollbackSnapshotCurrent(snapshot,{clientId,organizationId,version,refreshSignal,readRevision,available:statusAvailable});
+  const review=current?snapshot.review:null;
+  const preparation=current?snapshot.preparation:null;
   const resetSelection=value=>{
-    setId(value);setReview(null);setPreparation(null);setError("");setPassword("");setReason("");setConfirmed(false);
+    readRef.current?.abort();
+    setId(value);setSnapshot(null);setError("");setPassword("");setReason("");setConfirmed(false);
   };
+  // The parent consumes committed release events; this is a selected-client read,
+  // not fleet polling. Every changed snapshot invalidates previous confirmation.
+  React.useEffect(()=>{
+    if(!clientId||!statusAvailable||busy)return undefined;
+    const controller=new AbortController();
+    const auth=getAuthSessionSignal();
+    if(auth?.aborted)return undefined;
+    const stop=()=>controller.abort();
+    auth?.addEventListener("abort",stop,{once:true});
+    readRef.current=controller;
+    setReading(true);setSnapshot(null);setPassword("");setReason("");setConfirmed(false);
+    const read=async()=>{
+      try{
+        assertActiveAuthSession(controller.signal);
+        const base=PATH+clientId;
+        const {data}=await client.get(base+"/preparations",{signal:controller.signal});
+        const checked=validateRollbackOperatorStatus(data,clientId,organizationId);
+        const result=await client.get(base+"/preview",{signal:controller.signal});
+        const verified=validateRollbackPreview(result.data,clientId);
+        if(!controller.signal.aborted){
+          setSnapshot({clientId,organizationId,version,refreshSignal,readRevision,review:verified,preparation:checked});
+          setError("");
+        }
+      }catch{
+        if(!controller.signal.aborted){setSnapshot(null);setError("Rollbackstatus kunne ikke verificeres. Hent status igen.");}
+      }finally{
+        if(!controller.signal.aborted)setReading(false);
+      }
+    };
+    void read();
+    return ()=>{controller.abort();auth?.removeEventListener("abort",stop);
+      if(readRef.current===controller)readRef.current=null;};
+  },[clientId,organizationId,version,refreshSignal,readRevision,statusAvailable,busy]);
   const run=async fn=>{
-    if(!selected||pending.current)return;
+    if(!selected||!current||reading||pending.current)return;
+    readRef.current?.abort();
     const controller=new AbortController();
     const auth=getAuthSessionSignal();
     if(auth?.aborted)return;
@@ -43,31 +86,19 @@ export default function ClientFlowRollbackPanel({clients}) {
       assertActiveAuthSession(auth);
       await fn(controller.signal);
     } catch {
-      if(!controller.signal.aborted){setReview(null);setPreparation(null);setError("Rollbackstatus kunne ikke verificeres. Hent status igen.");}
+      if(!controller.signal.aborted){setSnapshot(null);setError("Rollbackbestillingen kunne ikke bekræftes. Afstemmer med backend – gentag ikke bestillingen manuelt.");}
     } finally {
       auth?.removeEventListener("abort",stop);
       if(pending.current===controller)pending.current=null;
       if(!controller.signal.aborted)setBusy(false);
     }
   };
-  const lookup=()=>void run(async signal=>{
-    setReview(null);setPreparation(null);setPassword("");setReason("");setConfirmed(false);
-    const base=PATH+selected.id;
-    const {data}=await client.get(base+"/preparations",{signal});
-    if(data?.rollback_authorized!==false||typeof data.preparation_enabled!=="boolean"||
-        typeof data.execution_enabled!=="boolean")throw new Error("Invalid preparation status");
-    const operation=data.operation===null?null:validateRollbackPreparation(data.operation,selected.id);
-    const result=await client.get(base+"/preview",{signal});
-    const last_completed=validateRollbackHistory(data.last_completed);
-    const recovery=validateRollbackRecovery(data.recovery,operation);
-    const remote_recovery=validateRollbackRemoteRecovery(data.remote_recovery,operation);
-    if(!signal.aborted){setPreparation({...data,operation,last_completed,recovery,remote_recovery});setReview(validateRollbackPreview(result.data,selected.id));}
-  });
+  const lookup=()=>{setSnapshot(null);setReadRevision(n=>n+1);};
   const action=(event,kind)=>{
     event.preventDefault();
-    if(!selected||busy||!confirmed||!password)return;
+    if(!selected||!current||reading||busy||!confirmed||!password)return;
     const operation=preparation?.operation;
-    if(kind==="approve"?(!canApproveRollback(preparation)||reason.trim().length<3):
+    if(kind==="approve"?(!canApproveRollback(preparation)||operation.request.client_id!==selected.id||reason.trim().length<3):
        kind==="cancel"?(!canCancelRollback(preparation)||operation.request.client_id!==selected.id):
        (!review||review.client_id!==selected.id||!canPrepareRollback(review,preparation)))return;
     const body=kind==="approve"?{request_sha256:operation.request_sha256,proof_sha256:operation.proof_sha256,
@@ -87,7 +118,7 @@ export default function ClientFlowRollbackPanel({clients}) {
             verified.request_sha256!==operation.request_sha256||
             (verified.execution?.state!=="result_recorded"&&verified.execution?.approval_sha256!==data.approval_sha256))
             throw new Error("Approval status differs");
-          if(!signal.aborted)setPreparation({...fresh.data,operation:verified});
+          validateRollbackOperatorStatus(fresh.data,selected.id,organizationId);
           return;
         }
         const verified=validateRollbackPreparation(data,selected.id);
@@ -95,7 +126,7 @@ export default function ClientFlowRollbackPanel({clients}) {
             verified.request_sha256!==operation.request_sha256))throw new Error("Cancellation differs");
         if(kind==="prepare"&&(verified.request.source.target_release_id!==body.source_id||
             verified.request.target.target_release_id!==body.target_id))throw new Error("Preparation differs");
-        if(!signal.aborted)setPreparation(previous=>({...previous,operation:verified}));
+        if(verified.request.organization_id!==organizationId)throw new Error("Rollback organization differs");
       } finally {body.password="";}
     });
   };
@@ -103,7 +134,7 @@ export default function ClientFlowRollbackPanel({clients}) {
     event.preventDefault();
     const operation=preparation?.operation;
     const remote=preparation?.remote_recovery;
-    if(!selected||busy||!operation||operation.request.client_id!==selected.id||
+    if(!selected||!current||reading||busy||!operation||operation.request.client_id!==selected.id||
        (kind==="remote-prepare"?remote?.can_prepare!==true:
        (!(remote?.can_authorize||remote?.can_resume)||!confirmed||!password)))return;
     const body={request_sha256:operation.request_sha256,
@@ -118,10 +149,7 @@ export default function ClientFlowRollbackPanel({clients}) {
         const verified=validateRollbackPreparation(fresh.data.operation,selected.id);
         if(verified.request.operation_id!==operation.request.operation_id||verified.request_sha256!==operation.request_sha256)
           throw new Error("Recovery operation differs");
-        const recovery=validateRollbackRecovery(fresh.data.recovery,verified);
-        const remote_recovery=validateRollbackRemoteRecovery(fresh.data.remote_recovery,verified);
-        if(!signal.aborted)setPreparation({...fresh.data,operation:verified,recovery,remote_recovery,
-          last_completed:validateRollbackHistory(fresh.data.last_completed)});
+        validateRollbackOperatorStatus(fresh.data,selected.id,organizationId);
       } finally {if("password" in body)body.password="";}
     });
   };
@@ -146,9 +174,12 @@ export default function ClientFlowRollbackPanel({clients}) {
           <MenuItem value="">Vælg klient</MenuItem>
           {scoped.map(row=><MenuItem key={row.id} value={String(row.id)}>{row.name}</MenuItem>)}
         </TextField>
-        <Button variant="outlined" disabled={!selected||busy} onClick={lookup}>Kontrollér rollback</Button>
+        <Button variant="outlined" disabled={!selected||busy||!statusAvailable} onClick={lookup}>Hent status</Button>
       </Stack>
+      {!statusAvailable&&<Alert severity="warning">Live status er ikke verificeret. Rollbackhandlinger er midlertidigt spærret.</Alert>}
+      {selected&&statusAvailable&&!review&&reading&&<Typography variant="caption" aria-live="polite">Kontrollerer rollbackstatus …</Typography>}
       {!review&&<Typography variant="caption" color="text.secondary">Rollbackmuligheden er ikke verificeret endnu. Ingen tilbageførsel kan bestilles ud fra klientlisten alene.</Typography>}
+      {review&&<Typography variant="caption" color="text.secondary" aria-live="polite">Automatisk status aktiv. Ny status kræver ny bekræftelse.</Typography>}
       {error&&<Alert severity="error">{error}</Alert>}
       {review&&selected?.id===review.client_id&&<>
         {review.source&&<Typography>Registreret overgang: {review.source.target_version} → {review.target.target_version}</Typography>}

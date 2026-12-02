@@ -8,7 +8,7 @@ export const CLOSED_STANDARD_VERSION = "1.4.1";
 
 function sourceVersions(policy) {
   const versions = policy.source_versions ?? [policy.source_version];
-  if (!Array.isArray(versions) || !versions.length || versions.length > 3 ||
+  if (!Array.isArray(versions) || !versions.length || versions.length > 499 ||
       new Set(versions).size !== versions.length || !versions.includes(policy.source_version) ||
       versions.some(v => !/^\d+\.\d+\.\d+$/.test(v || "") || v === policy.target_version))
     throw new Error("Ugyldige kompatible kildeversioner");
