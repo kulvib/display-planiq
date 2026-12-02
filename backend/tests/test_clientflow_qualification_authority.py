@@ -157,14 +157,20 @@ def test_historical_pending_1255_cannot_open_incoming_recovery_mode(monkeypatch)
 
 
 
-def test_live_rotated_1255_is_closed_and_has_no_pending_outgoing_qualification(monkeypatch):
+def test_live_rotated_1255_ordinary_policy_excludes_qualification(monkeypatch):
     from service1.clientflow_managed_release_registry import load_registry, RegistryDenied
     from service1.clientflow_qualification_planning import registered_qualification, registered_incoming_qualification
     registry = load_registry()
-    assert registry["active"]["enabled"] is False
+    assert registry["active"]["enabled"] is True
+    for lookup in (registered_qualification, registered_incoming_qualification):
+        with pytest.raises(RegistryDenied, match="Ordinary order policy must be closed"):
+            lookup(registry)
+    # The frozen closed review is still valid for historical edge lookup.
+    from scripts.tests.qualification_registry_fixture import reviewed_1255_transition
+    _, closed = reviewed_1255_transition()
     with pytest.raises(RegistryDenied, match="Exactly one reviewed qualification"):
-        registered_qualification(registry)
-    src, dst, revision = registered_incoming_qualification(registry)
+        registered_qualification(closed)
+    src, dst, revision = registered_incoming_qualification(closed)
     assert (src["snapshot"]["target_release_sequence"], dst["snapshot"]["target_release_sequence"], revision) == (1254, 1255, 5)
     # A pure retained-edge lookup is not permission to run a qualification.
     monkeypatch.setenv(authority.MODE_FLAG, "incoming")

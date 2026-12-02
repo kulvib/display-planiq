@@ -271,7 +271,11 @@ def test_historical_archive_scope_requires_exact_live_append(monkeypatch):
     historical = pre_1255_registration_registry()
     assert audit.reviewed_1254_archive_registry() == historical
     live = audit.load_registry()
-    for changed in (historical, {**live, "active": {**live["active"], "enabled": True}},
+    assert live["active"]["enabled"] is True
+    closed = {**live, "active": {**live["active"], "enabled": False}}
+    monkeypatch.setattr(audit, "load_registry", lambda: closed)
+    assert audit.reviewed_1254_archive_registry() == historical
+    for changed in (historical, {**live, "active": {**live["active"], "revision": live["active"]["revision"] + 1}},
                     {**live, "transitions": live["transitions"][:-1]}):
         monkeypatch.setattr(audit, "load_registry", lambda: changed)
         with pytest.raises(audit.ArchiveDenied, match="changed historical successor"):
