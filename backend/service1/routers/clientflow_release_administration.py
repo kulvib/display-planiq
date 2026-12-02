@@ -486,6 +486,7 @@ def _managed_standard_status(session, catalog):
     from .. import clientflow_managed_rollout as managed
     from ..clientflow_local_repair import pending_repair_inventory
     from ..clientflow_managed_rollback_preparation import pending_rollback_inventory, rollback_execution_capacity
+    from ..clientflow_managed_rollback_delivery import delivery_enabled
     control = session.get(ClientFlowReleaseControl, 1)
     if control is None:
         raise HTTPException(status_code=503, detail="Releasebinding mangler")
@@ -508,6 +509,7 @@ def _managed_standard_status(session, catalog):
     return {**_release_inventory(session), **pending_repair_inventory(session),
         **pending_rollback_inventory(session),
         "rollback_execution_capacity": rollback_execution_capacity(session),
+        "rollback_execution_enabled": delivery_enabled(),
         "phase": "standard_baseline", "managed_catalog": True,
         "closed_standard_transition_pending": pending,
         "stable_release_id": stable["target_release_id"], "stable_version": stable["target_version"],

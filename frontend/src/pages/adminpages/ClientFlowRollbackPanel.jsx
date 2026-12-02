@@ -4,7 +4,7 @@ import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import client from "../../api/client";
 import {getAuthSessionSignal,assertActiveAuthSession} from "../../api";
 import {CHECK_LABELS,validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,
-  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackOperatorStatus,rollbackSnapshotCurrent,verifyRollbackRemoteCommand,validatePendingRollbackInventory,MAX_ROLLBACK_BATCH,verifyRollbackBatchReceipt,rollbackBatchStorageKey,rollbackBatchLocator,readRollbackBatchLocator,rememberRollbackBatchLocator,clearRollbackBatchLocator,validateRollbackExecutionCapacity} from "./clientflowRollbackPreview.mjs";
+  canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackOperatorStatus,rollbackSnapshotCurrent,verifyRollbackRemoteCommand,validatePendingRollbackInventory,MAX_ROLLBACK_BATCH,rollbackBatchStorageKey,rollbackBatchLocator,readRollbackBatchLocator,rememberRollbackBatchLocator,clearRollbackBatchLocator,validateRollbackExecutionCapacity,rollbackApprovalTarget,rollbackBatchPath,verifyRollbackOperationReceipt} from "./clientflowRollbackPreview.mjs";
 import {organizationOptions,filterRolloutClients,organizationScope} from "./clientflowRolloutSelection.mjs";
 const PATH="/api/clientflow/release-administration/rollback/clients/";
 
@@ -288,6 +288,9 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
 
 /** Explicit review and preparation only. Execution remains per-client. */
 function RollbackBatchPreparation({scoped,organization,refreshSignal,available,reservations,onChanged}) {
+  const [kind,setKind]=React.useState("preparation");
+  const [reason,setReason]=React.useState("");
+  const [confirmed,setConfirmed]=React.useState(false);
   const [selected,setSelected]=React.useState([]);
   const [review,setReview]=React.useState(null);
   const [password,setPassword]=React.useState("");
@@ -299,10 +302,12 @@ function RollbackBatchPreparation({scoped,organization,refreshSignal,available,r
   const [receipt,setReceipt]=React.useState({ready:false,locator:null});
   const [retry,setRetry]=React.useState(0);
   const [ack,setAck]=React.useState(false);
-  const canOrder=available && receipt.ready && !receipt.locator;
+  const approval=kind==="approval";
+  const gateOpen=refreshSignal?.rollback_execution_enabled===true;
+  const canOrder=available && receipt.ready && !receipt.locator && (!approval||gateOpen);
   React.useEffect(()=>{
-    setSelected([]);setReview(null);setPassword("");
-  },[organization]);
+    setSelected([]);setReview(null);setPassword("");setReason("");setConfirmed(false);
+  },[organization,kind]);
   React.useEffect(()=>{
     const controller=new AbortController();
     const auth=getAuthSessionSignal();
@@ -318,12 +323,14 @@ function RollbackBatchPreparation({scoped,organization,refreshSignal,available,r
       }catch{setReceipt({ready:false,locator:null});return;}
       if(!locator||!available)return;
       try{
-        const {data}=await client.get("/api/clientflow/release-administration/rollback/batches/"+locator.request_id,{signal:controller.signal});
-        verifyRollbackBatchReceipt(data,locator.request_id,locator.revision,locator.targets);
+        const {data}=await client.get(rollbackBatchPath(locator.kind)+"/"+locator.request_id,{signal:controller.signal});
+        verifyRollbackOperationReceipt(data,locator);
         if(controller.signal.aborted||controllerRef.current)return;
         clearRollbackBatchLocator(window.localStorage,actorId,locator.request_id);
         setReceipt({ready:true,locator:readRollbackBatchLocator(window.localStorage,actorId)});
-        setAck(false);setError("");setMessage("Tidligere rollbackkvittering genfundet. Ingen udførelse godkendt.");
+        setAck(false);setError("");setMessage(locator.kind==="approval"?
+          "Tidligere godkendelseskvittering genfundet. Se aktuel status; kvitteringen er historisk og fornyer ikke godkendelsen.":
+          "Tidligere klargøringskvittering genfundet. Ingen udførelse godkendt.");
       }catch{/* A missing receipt is not evidence that the operation failed. */}
     };
     const wake=event=>{
@@ -338,10 +345,15 @@ function RollbackBatchPreparation({scoped,organization,refreshSignal,available,r
     return ()=>{stop();auth?.removeEventListener("abort",stop);
       window.removeEventListener("online",wake);window.removeEventListener("storage",wake);};
   },[actorId,available,refreshSignal,retry,busy]);
-  const candidates=scoped.filter(row=>!reservations?.some(r=>r.client_id===row.id));
-  const current=canOrder && review?.refreshSignal===refreshSignal && review.organization===organization &&
+  const candidates=scoped.filter(row=>{
+    const reservation=reservations?.find(r=>r.client_id===row.id);
+    return approval?reservation?.organization_id===row.organization_id && !!reservation:!reservation;
+  });
+  const current=canOrder && review?.refreshSignal===refreshSignal && review.organization===organization && review.kind===kind &&
     review.targets.every(t=>candidates.some(c=>c.id===t.client_id &&
-      c.organization_id===t.expected_organization_id && t.source_id.startsWith("clientflow-"+c.reported_version+"-seq-")));
+      c.organization_id===t.expected_organization_id && t.source_id.startsWith("clientflow-"+c.reported_version+"-seq-") &&
+      (!approval||reservations.some(r=>r.client_id===c.id && r.operation_id===t.operation_id &&
+        r.source_release_id===t.source_id && r.target_release_id===t.target_id))));
   React.useEffect(()=>{
     const auth=getAuthSessionSignal();
     const stop=()=>controllerRef.current?.abort();
@@ -357,13 +369,17 @@ function RollbackBatchPreparation({scoped,organization,refreshSignal,available,r
     finally {if(controllerRef.current===controller)controllerRef.current=null;if(!controller.signal.aborted)setBusy(false);}
   };
   const inspect=()=>void run(async signal=>{
-    setReview(null);setPassword("");
+    setReview(null);setPassword("");setReason("");setConfirmed(false);
     const targets=[];
     for(const id of selected){
       const row=candidates.find(c=>c.id===id);
       if(!row)throw new Error("Klientvalget er ændret");
       const {data}=await client.get(PATH+id+"/preparations",{signal});
       const status=validateRollbackOperatorStatus(data,id,row.organization_id);
+      if(approval){
+        targets.push(rollbackApprovalTarget(status,reservations.find(r=>r.client_id===id),row,refreshSignal.revision));
+        continue;
+      }
       const response=await client.get(PATH+id+"/preview",{signal});
       const preview=validateRollbackPreview(response.data,id);
       if(!canPrepareRollback(preview,status)||preview.source.target_version!==row.reported_version)
@@ -371,34 +387,35 @@ function RollbackBatchPreparation({scoped,organization,refreshSignal,available,r
       targets.push({client_id:id,expected_organization_id:row.organization_id,
         source_id:preview.source.target_release_id,target_id:preview.target.target_release_id});
     }
-    if(!signal.aborted)setReview({refreshSignal,organization,targets,revision:refreshSignal.revision});
+    if(!signal.aborted)setReview({refreshSignal,organization,kind,targets,revision:refreshSignal.revision});
   });
   const submit=event=>{
     event.preventDefault();
-    if(!current||!password||busy)return;
+    if(!current||!password||busy||!confirmed||(approval&&reason.trim().length<3))return;
     void run(async signal=>{
       const requestId=globalThis.crypto.randomUUID();
       const body={request_id:requestId,expected_revision:review.revision,
-        organization_scope:organizationScope(organization),targets:review.targets,confirmed:true,password};
+        organization_scope:organizationScope(organization),targets:review.targets,confirmed:true,password,
+        ...(approval?{reason:reason.trim()}:{})};
+      const reference=rollbackBatchLocator(requestId,body.expected_revision,body.targets,kind);
       try{
-        const locator=rememberRollbackBatchLocator(window.localStorage,actorId,
-          rollbackBatchLocator(requestId,body.expected_revision,body.targets));
+        const locator=rememberRollbackBatchLocator(window.localStorage,actorId,reference);
         setReceipt({ready:true,locator});setAck(false);
       }catch{
         setPassword("");setReview(null);body.password="";setRetry(n=>n+1);
         throw new Error("Sikker rollbackreference kunne ikke gemmes. Ingen bestilling sendt.");
       }
-      setPassword("");setReview(null);
-      const path="/api/clientflow/release-administration/rollback/batches";
+      setPassword("");setReason("");setConfirmed(false);setReview(null);
+      const path=rollbackBatchPath(kind);
       try {
         try {
           const {data}=await client.post(path,body,{signal});
-          verifyRollbackBatchReceipt(data,requestId,body.expected_revision,body.targets);
+          verifyRollbackOperationReceipt(data,reference);
         } catch {
           if(signal.aborted)return;
           try {
             const {data}=await client.get(path+"/"+requestId,{signal});
-            verifyRollbackBatchReceipt(data,requestId,body.expected_revision,body.targets);
+            verifyRollbackOperationReceipt(data,reference);
           } catch {
             if(!signal.aborted)throw new Error("Resultatet er uafklaret. Kontrollér reservationerne før nyt forsøg. Reference: "+requestId);
             return;
@@ -407,21 +424,28 @@ function RollbackBatchPreparation({scoped,organization,refreshSignal,available,r
         if(!signal.aborted){
           clearRollbackBatchLocator(window.localStorage,actorId,requestId);
           setReceipt({ready:true,locator:readRollbackBatchLocator(window.localStorage,actorId)});
-          setMessage(body.targets.length+" rollbackforberedelser gemt. Ingen udførelse godkendt.");
+          setMessage(approval?body.targets.length+" godkendelser journalført. Udførelse kræver fortsat individuel tilladelse og ledig kapacitet.":
+            body.targets.length+" rollbackforberedelser gemt. Ingen udførelse godkendt.");
         }
       } finally {
-        body.password="";
+        body.password="";if(approval)body.reason="";
         if(!signal.aborted){setSelected([]);void onChanged?.();}
       }
     });
   };
   return <Accordion disableGutters sx={{border:1,borderColor:"divider"}}>
-    <AccordionSummary expandIcon={<ExpandMoreIcon/>}><Typography fontWeight={750}>Forbered rollback for flere klienter</Typography></AccordionSummary>
+    <AccordionSummary expandIcon={<ExpandMoreIcon/>}><Typography fontWeight={750}>Rollback for flere klienter</Typography></AccordionSummary>
     <AccordionDetails><Stack spacing={1}>
-      <Typography variant="caption" color="text.secondary">Maks. {MAX_ROLLBACK_BATCH} klienter pr. samlet klargøring. Alle kontroller skal bestå; ingen signering eller udførelse i denne handling.</Typography>
+      <TextField select size="small" label="Handling" value={kind} disabled={busy}
+        onChange={event=>setKind(event.target.value)}>
+        <MenuItem value="preparation">Klargør rollback</MenuItem>
+        <MenuItem value="approval">Godkend klargjort rollback</MenuItem>
+      </TextField>
+      <Typography variant="caption" color="text.secondary">Maks. {MAX_ROLLBACK_BATCH} klienter pr. bestilling. Alle kontroller skal bestå; ingen signeret tilladelse udstedes i denne handling.</Typography>
+      {approval&&!gateOpen&&<Alert severity="info">Rollbackudførelse er ikke frigivet. Samlet godkendelse er spærret.</Alert>}
       {!receipt.ready&&<Alert severity="warning">Lokal rollbackreference kan ikke verificeres. Nye samlede bestillinger er spærret.</Alert>}
       {receipt.locator&&<Alert severity="warning"><Stack spacing={1}>
-        <Typography variant="body2">Tidligere rollbackbestilling afventer kvittering: {receipt.locator.request_id}</Typography>
+        <Typography variant="body2">Tidligere {receipt.locator.kind==="approval"?"rollbackgodkendelse":"rollbackklargøring"} afventer kvittering: {receipt.locator.request_id}</Typography>
         <Button size="small" disabled={!available||busy} onClick={()=>setRetry(n=>n+1)}>Kontrollér kvittering igen</Button>
         <FormControlLabel label="Jeg har kontrolleret rollbackreservationer og historik. Manglende kvittering beviser ikke, at bestillingen mislykkedes."
           control={<Checkbox checked={ack} disabled={!available||busy} onChange={event=>setAck(event.target.checked)}/>}/>
@@ -437,7 +461,7 @@ function RollbackBatchPreparation({scoped,organization,refreshSignal,available,r
         {candidates.map(row=><FormControlLabel key={row.id} label={row.name+" · "+(row.reported_version||"Ukendt version")}
           control={<Checkbox checked={selected.includes(row.id)} disabled={!canOrder||busy||
             (!selected.includes(row.id)&&selected.length>=MAX_ROLLBACK_BATCH)} onChange={event=>{
-              setReview(null);setPassword("");
+              setReview(null);setPassword("");setReason("");setConfirmed(false);
               setSelected(prev=>event.target.checked?[...prev,row.id]:prev.filter(id=>id!==row.id));
             }}/>} />)}
       </Stack>
@@ -445,9 +469,15 @@ function RollbackBatchPreparation({scoped,organization,refreshSignal,available,r
       {review&&!current&&<Alert severity="warning">Status er ændret. Gennemgå klienterne igen.</Alert>}
       {current&&<Stack component="form" spacing={1} onSubmit={submit}>
         {review.targets.map(t=><Typography key={t.client_id} variant="body2">{scoped.find(c=>c.id===t.client_id)?.name} · {t.source_id} → {t.target_id}</Typography>)}
+        {approval&&<TextField label="Begrundelse for samlet rollback" value={reason} multiline minRows={2}
+          onChange={event=>{setReason(event.target.value.slice(0,500));setConfirmed(false);}} disabled={busy}/>}
+        <FormControlLabel control={<Checkbox checked={confirmed} disabled={busy} onChange={event=>setConfirmed(event.target.checked)}/>}
+          label={approval?"Jeg godkender de viste, individuelt verificerede rollbackbeslutninger.":"Jeg bekræfter klargøring af de viste klienter."}/>
         <TextField type="password" autoComplete="current-password" label="Genbekræft adgangskode" value={password}
           onChange={event=>setPassword(event.target.value)} disabled={busy}/>
-        <Button type="submit" variant="contained" disabled={busy||!password}>Bekræft samlet rollbackforberedelse</Button>
+        <Button type="submit" variant="contained" disabled={busy||!password||!confirmed||(approval&&reason.trim().length<3)}>
+          {approval?"Bekræft samlet rollbackgodkendelse":"Bekræft samlet rollbackforberedelse"}
+        </Button>
       </Stack>}
       {error&&<Alert severity="error">{error}</Alert>}
       {message&&<Alert severity="success">{message}</Alert>}

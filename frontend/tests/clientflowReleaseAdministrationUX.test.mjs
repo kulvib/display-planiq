@@ -469,3 +469,31 @@ test("rollback approval expiry is an admin observation, not new authority",async
   assert.throws(()=>validateRollbackOperatorStatus({...empty,observed_at:"1000"},3,null));
   assert.equal(canApproveRollback(empty),false);
 });
+
+
+test("rollback approval locators bind exact local proof and use the approval receipt route",async()=>{
+  const {rollbackBatchLocator,rememberRollbackBatchLocator,readRollbackBatchLocator,rollbackBatchPath,
+    verifyRollbackOperationReceipt}=await import("../src/pages/adminpages/clientflowRollbackPreview.mjs");
+  const requestId="00000000-0000-4000-8000-000000000001";
+  const target={client_id:3,expected_organization_id:null,source_id:"clientflow-1.4.4-seq-1254",
+    target_id:"clientflow-1.4.2-seq-1252",operation_id:"00000000-0000-4000-8000-000000000002",
+    request_sha256:"a".repeat(64),proof_sha256:"b".repeat(64)};
+  const locator=rollbackBatchLocator(requestId,5,[{...target,password:"secret",reason:"private reason"}],"approval");
+  assert.equal(rollbackBatchPath(locator.kind),"/api/clientflow/release-administration/rollback/approval-batches");
+  assert.doesNotMatch(JSON.stringify(locator),/secret|password|private reason/);
+  const value={request_id:requestId,revision:5,rollback_authorized:false,
+    approvals:[{...target,approval_sha256:"c".repeat(64),expires_at:1600}]};
+  assert.equal(verifyRollbackOperationReceipt(value,locator),value);
+  for(const delta of [{rollback_authorized:true},{revision:4},
+    {approvals:[{...value.approvals[0],proof_sha256:"d".repeat(64)}]},
+    {approvals:[{...value.approvals[0],expires_at:0}]},{approvals:[]}])
+    assert.throws(()=>verifyRollbackOperationReceipt({...value,...delta},locator));
+  assert.throws(()=>verifyRollbackOperationReceipt({request_id:requestId,revision:5,rollback_authorized:false,preparations:[]},locator));
+  assert.throws(()=>rollbackBatchLocator(requestId,5,[target,{...target,client_id:4}],"approval"));
+  const values=new Map();
+  const storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};
+  rememberRollbackBatchLocator(storage,1,locator);
+  assert.deepEqual(readRollbackBatchLocator(storage,1),locator);
+  assert.throws(()=>rememberRollbackBatchLocator(storage,1,rollbackBatchLocator(requestId,5,[target])));
+  assert.equal(rollbackBatchPath(undefined),"/api/clientflow/release-administration/rollback/batches");
+});

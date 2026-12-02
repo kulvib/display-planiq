@@ -221,7 +221,9 @@ export function rollbackBatchStorageKey(actorId) {
   if (!Number.isSafeInteger(actorId) || actorId <= 0) throw new Error("Rollbackkonto kunne ikke verificeres");
   return "clientflow.pending-rollback-batch.v1."+actorId;
 }
-export function rollbackBatchLocator(requestId, revision, targets) {
+export function rollbackBatchLocator(requestId, revision, targets, kind="preparation") {
+  if (!["preparation","approval"].includes(kind)) throw new Error("Ukendt rollbackbestilling");
+  const operations=new Set();
   if (!UUID.test(requestId || "") || !Number.isSafeInteger(revision) || revision <= 0 ||
       !Array.isArray(targets) || !targets.length || targets.length > MAX_ROLLBACK_BATCH)
     throw new Error("Ugyldig rollbackreference");
@@ -233,20 +235,27 @@ export function rollbackBatchLocator(requestId, revision, targets) {
         !source || !target || !Number.isSafeInteger(Number(source[4])) || !Number.isSafeInteger(Number(target[4])) ||
         Number(source[4])<=Number(target[4])) throw new Error("Ugyldig rollbackklientreference");
     ids.add(row.client_id);
-    return {client_id:row.client_id,expected_organization_id:row.expected_organization_id,
+    const base={client_id:row.client_id,expected_organization_id:row.expected_organization_id,
       source_id:row.source_id,target_id:row.target_id};
+    if(kind==="preparation")return base;
+    if(!UUID.test(row.operation_id||"") || operations.has(row.operation_id) ||
+        !SHA.test(row.request_sha256||"") || !SHA.test(row.proof_sha256||""))
+      throw new Error("Ugyldigt rollbackgodkendelsesbevis");
+    operations.add(row.operation_id);
+    return {...base,operation_id:row.operation_id,request_sha256:row.request_sha256,proof_sha256:row.proof_sha256};
   });
-  return {request_id:requestId,revision,targets:clean};
+  // Preserve existing stored preparation locators across upgrades.
+  return {request_id:requestId,revision,targets:clean,...(kind==="approval"?{kind}:{})};
 }
 export function readRollbackBatchLocator(storage, actorId) {
   const raw=storage.getItem(rollbackBatchStorageKey(actorId));
   if(raw===null)return null;
   if(raw.length>12000)throw new Error("Ugyldig rollbackreference");
   const value=JSON.parse(raw);
-  return rollbackBatchLocator(value.request_id,value.revision,value.targets);
+  return rollbackBatchLocator(value.request_id,value.revision,value.targets,value.kind);
 }
 export function rememberRollbackBatchLocator(storage,actorId,value) {
-  const clean=rollbackBatchLocator(value.request_id,value.revision,value.targets);
+  const clean=rollbackBatchLocator(value.request_id,value.revision,value.targets,value.kind);
   if(readRollbackBatchLocator(storage,actorId))throw new Error("Tidligere rollbackbestilling afventer afstemning");
   storage.setItem(rollbackBatchStorageKey(actorId),JSON.stringify(clean));
   if(JSON.stringify(readRollbackBatchLocator(storage,actorId))!==JSON.stringify(clean))
@@ -266,4 +275,46 @@ export function validateRollbackExecutionCapacity(value) {
       !Number.isSafeInteger(value.occupied) || value.occupied<0 || value.occupied>1000)
     throw new Error("Rollbackkapacitet kunne ikke verificeres");
   return value;
+}
+
+
+export function rollbackApprovalTarget(status,reservation,client,revision) {
+  const operation=status?.operation, request=operation?.request;
+  if(!canApproveRollback(status) || status.recovery?.credential_state!=="original_active" ||
+      !reservation || !client || request.client_id!==client.id || reservation.client_id!==client.id ||
+      reservation.organization_id!==client.organization_id || request.organization_id!==client.organization_id ||
+      request.operation_id!==reservation.operation_id || request.control_revision!==revision ||
+      request.source.target_release_id!==reservation.source_release_id ||
+      request.target.target_release_id!==reservation.target_release_id ||
+      request.source.target_version!==client.reported_version)
+    throw new Error("Rollbackgodkendelsen er ikke verificeret for den valgte klient");
+  return {client_id:client.id,expected_organization_id:client.organization_id,
+    source_id:request.source.target_release_id,target_id:request.target.target_release_id,
+    operation_id:request.operation_id,request_sha256:operation.request_sha256,proof_sha256:operation.proof_sha256};
+}
+export function verifyRollbackApprovalBatchReceipt(value,requestId,revision,targets) {
+  const locator=rollbackBatchLocator(requestId,revision,targets,"approval");
+  if(value?.request_id!==requestId || value.revision!==revision || value.rollback_authorized!==false ||
+      !Array.isArray(value.approvals) || value.approvals.length!==locator.targets.length)
+    throw new Error("Samlet rollbackgodkendelseskvittering kunne ikke verificeres");
+  const expected=new Map(locator.targets.map(row=>[row.client_id,row]));
+  for(const row of value.approvals) {
+    const target=expected.get(row?.client_id);
+    if(!target || Object.keys(target).some(k=>row[k]!==target[k]) ||
+        !SHA.test(row.approval_sha256||"") || !Number.isSafeInteger(row.expires_at) || row.expires_at<=0)
+      throw new Error("Rollbackgodkendelseskvitteringens bevisbinding afviger");
+    expected.delete(row.client_id);
+  }
+  if(expected.size)throw new Error("Rollbackgodkendelseskvitteringen mangler klienter");
+  return value;
+}
+export function rollbackBatchPath(kind) {
+  if(kind===undefined || kind==="preparation")return "/api/clientflow/release-administration/rollback/batches";
+  if(kind==="approval")return "/api/clientflow/release-administration/rollback/approval-batches";
+  throw new Error("Ukendt rollbackbestilling");
+}
+export function verifyRollbackOperationReceipt(value,locator) {
+  const verify=locator.kind==="approval"?verifyRollbackApprovalBatchReceipt:verifyRollbackBatchReceipt;
+  rollbackBatchPath(locator.kind);
+  return verify(value,locator.request_id,locator.revision,locator.targets);
 }
