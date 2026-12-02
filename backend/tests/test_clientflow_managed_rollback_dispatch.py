@@ -170,3 +170,41 @@ def test_selected_dispatch_pins_source_through_non_predecessor_and_higher_water(
     write(tmp_path/dispatch.STATE,state)
     with pytest.raises(dispatch.DispatchDenied):
         dispatch.controller_command(tmp_path)
+
+
+
+@pytest.mark.parametrize("case",["closed","activation_resume","stale","unsafe"])
+def test_forward_controller_after_selected_rollback(tmp_path,case):
+    state,journal,release,active,python=setup(tmp_path)
+    doc=journal["operation"]["request"]
+    target=doc["target"]
+    rid=doc["operation_id"]
+    state["installed"][DST]={"version":target["target_version"],"release_sequence":1254,
+        **{key:target[key] for key in ("bundle_sha256","bundle_size","release_approval_reference",
+                                       "release_candidate_sha256","source_commit")}}
+    state.update(active_release_id=DST,previous_release_id=SRC,used_rollback_permits={rid:DST})
+    closure={"operation_id":rid,"closure_authorized":True,"local_claim_released":True,
+        "installation":{"snapshot":target,"highest_release_sequence":1255,"previous_release_id":SRC}}
+    write(tmp_path/dispatch.REINSTALL_CLOSURE,{"closure":closure,"closure_sha256":dispatch.digest(closure)})
+    (tmp_path/dispatch.JOURNAL).unlink()
+    helper=release/"release/lib/clientflow_release/forward_reinstall_transaction.py"
+    helper.parent.chmod(0o755)
+    helper.write_bytes(b"synthetic new controller")
+    helper.chmod(0o444)
+    helper.parent.chmod(0o555)
+    active.unlink()
+    active.symlink_to("releases/"+(SRC if case in {"activation_resume","stale"} else DST))
+    if case=="activation_resume":
+        state["activation_intent"]={"release_id":SRC,"previous_release_id":DST}
+    if case=="stale":
+        state["active_release_id"]=SRC
+    if case=="unsafe":
+        helper.chmod(0o666)
+    write(tmp_path/dispatch.STATE,state)
+    if case=="unsafe":
+        with pytest.raises(dispatch.DispatchDenied):
+            dispatch.controller_command(tmp_path)
+    elif case=="stale":
+        assert dispatch.controller_command(tmp_path)[0]=="/bin/sh"
+    else:
+        assert dispatch.controller_command(tmp_path)[0]==str(python)

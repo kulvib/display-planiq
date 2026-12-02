@@ -16,7 +16,15 @@ from .forward_reinstall_closure import require_closed_receipt
 def verify_reinstall(layout, state, *, deployment_id, permit_file, expected_target,
                      expected_bundle_sha256, expected_approval):
     require(permit_file.is_absolute(), "Reinstall permit must be root-protected absolute file")
-    payload, signature = parse_envelope(verifier._regular_file(permit_file, max_bytes=8192, forbidden=0o077))
+    raw = verifier._regular_file(permit_file, max_bytes=8192, forbidden=0o077)
+    return _verify_raw(layout, state, raw=raw, deployment_id=deployment_id,
+        expected_target=expected_target, expected_bundle_sha256=expected_bundle_sha256,
+        expected_approval=expected_approval)
+
+
+def _verify_raw(layout, state, *, raw, deployment_id, expected_target,
+                expected_bundle_sha256, expected_approval, resume=False):
+    payload, signature = parse_envelope(raw)
     src, dst = payload["from_release_id"], payload["to_release_id"]
     trust = verifier._trust(layout, src)
     key = next((k for k in trust["keys"] if k["key_id"] == payload["issuer_key_id"]), None)
@@ -32,14 +40,27 @@ def verify_reinstall(layout, state, *, deployment_id, permit_file, expected_targ
             and dst == expected_target and payload["bundle_sha256"] == expected_bundle_sha256
             and payload["release_approval_reference"] == expected_approval,
             "Reinstall identity or expected deployment differs")
-    now = verifier._time_verified(layout)
-    require(payload["not_before"] <= now < payload["expires_at"], "Reinstall permit expired")
+    intent = state.get("activation_intent")
+    if resume:
+        require(state.get("forward_reinstall_activation") == {
+                    "deployment_id":deployment_id, "envelope":raw.decode("ascii")}
+                and isinstance(intent, dict)
+                and intent.get("release_id") == dst and intent.get("previous_release_id") == src
+                and intent.get("release_approval_reference") == expected_approval
+                and intent.get("manual_rollback_permit_id") is None
+                and state.get("staged_release_id") == dst,
+                "Reinstall resume requires exact atomically consumed intent")
+    else:
+        now = verifier._time_verified(layout)
+        require(payload["not_before"] <= now < payload["expires_at"], "Reinstall permit expired")
+        require(intent is None, "Reinstall must not adopt another activation intent")
     installed = state.get("installed", {})
     source, target = installed.get(src), installed.get(dst)
-    require(state.get("active_release_id") == src and txn._read_active_release_id(layout) == src
+    require(state.get("active_release_id") == src
+            and txn._read_active_release_id(layout) in ({src,dst} if resume else {src})
             and state.get("previous_release_id") == dst
             and state.get("highest_release_sequence") == payload["highest_release_sequence"]
-            and state.get("activation_intent") is None and state.get("retention_intent") is None
+            and state.get("retention_intent") is None
             and state.get("staged_release_id") in (None, dst)
             and state.get("used_rollback_permits", {}).get(payload["rollback_operation_id"]) == src
             and not state.get("rollback_reports", {})

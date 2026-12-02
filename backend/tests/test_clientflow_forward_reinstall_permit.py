@@ -114,3 +114,78 @@ def test_client_verifies_exact_closed_rollback_and_pinned_signature(tmp_path,mon
         with pytest.raises(RollbackPermitError):
             local.verify_reinstall(layout,state,**args)
     assert txn.load_state(layout)==before
+
+
+
+@pytest.mark.parametrize("case", ["success","no_permit","interrupted","wrong_claim","replay"])
+def test_signed_reinstall_consumes_authority_with_activation_intent(tmp_path,monkeypatch,case):
+    from clientflow_release import install_coordinator
+    layout,calls,original,_=setup(tmp_path,monkeypatch)
+    value=payload(original)
+    closure={"operation_id":original["permit_id"],"request_sha256":"a"*64,
+        "local_claim_released":True,"closure_authorized":True,
+        "installation":{"snapshot":{"target_release_id":PREVIOUS,"target_release_sequence":1239},
+                        "highest_release_sequence":1241,"previous_release_id":CURRENT}}
+    ack={"closure":closure,"closure_sha256":_digest(closure)}
+    value["rollback_closure_sha256"]=ack["closure_sha256"]
+    receipts.preserve_receipt(layout,operation={"request":{"schema_version":2,
+        "operation_id":original["permit_id"]},"request_sha256":"a"*64},ack=ack)
+    trust=local.verifier._trust(layout,CURRENT)
+    source=layout.releases/PREVIOUS/"release"
+    source.mkdir(exist_ok=True)
+    (source/"rollback-trust.json").write_text(json.dumps(trust))
+    monkeypatch.setattr(central,"REINSTALL_PROTOCOL_RELEASED",True)
+    monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED","false")
+    monkeypatch.setenv("CLIENTFLOW_MANAGED_ROLLBACK_SIGNING_ENABLED","true")
+    raw=central.sign_reinstall_envelope(value,trust=trust)
+    token=tmp_path/"reinstall.json";token.write_bytes(raw);token.chmod(0o600)
+    state=txn.load_state(layout)
+    state.update(active_release_id=PREVIOUS,previous_release_id=CURRENT,
+                 staged_release_id=CURRENT,activation_intent=None,highest_release_sequence=1241)
+    state["used_rollback_permits"]={original["permit_id"]:PREVIOUS}
+    state["rollback_reports"]={}
+    state["installed"][CURRENT].update(manifest_sha256="c"*64,release_approval_reference=APPROVAL)
+    txn.save_state(layout,state)
+    layout.active.unlink();layout.active.symlink_to(layout.releases/PREVIOUS)
+    monkeypatch.setattr(local,"_manifest",lambda *a,**kw:{})
+    monkeypatch.setattr(local,"_bounded_source_tree",lambda root:"e"*64)
+    monkeypatch.setattr(txn,"_validate_prepared_release_tree",lambda *a:None)
+    monkeypatch.setattr(txn,"_verify_prepared_runtime_seal",lambda *a:None)
+    root=layout.path("/var/lib/clientflow/install-coordinator")
+    install_coordinator.claim(owner="update_clientflow",operation_id=str(uuid.uuid4()) if case=="wrong_claim"
+                              else value["deployment_id"],root=root)
+    args=dict(expected_release_approval_reference=APPROVAL,layout=layout,
+              expected_update_deployment_id=value["deployment_id"])
+    if case in {"no_permit","wrong_claim"}:
+        with pytest.raises(txn.TransactionError):
+            txn.activate_release(CURRENT,**args,forward_reinstall_permit_file=None if case=="no_permit" else token)
+        assert txn.load_state(layout)==state and not calls
+        return
+    if case=="interrupted":
+        original_disable=txn._disable_target
+        def stop(_):
+            raise InterruptedError("power loss after atomic intent")
+        monkeypatch.setattr(txn,"_disable_target",stop)
+        with pytest.raises(InterruptedError):
+            txn.activate_release(CURRENT,**args,forward_reinstall_permit_file=token)
+        durable=txn.load_state(layout)
+        assert durable["activation_intent"]["release_id"]==CURRENT
+        assert durable["forward_reinstall_activation"]["deployment_id"]==value["deployment_id"]
+        assert durable["highest_release_sequence"]==1241
+        token.unlink()
+        monkeypatch.setattr(local.verifier,"_time_verified",lambda _:value["expires_at"]+600)
+        monkeypatch.setattr(txn,"_disable_target",original_disable)
+        result=txn.activate_release(CURRENT,**args)
+    else:
+        result=txn.activate_release(CURRENT,**args,forward_reinstall_permit_file=token)
+    after=txn.load_state(layout)
+    assert result["status"]=="active"
+    assert after["active_release_id"]==CURRENT and after["previous_release_id"]==PREVIOUS
+    assert after["highest_release_sequence"]==1241 and after["activation_intent"] is None
+    assert after["forward_reinstall_activation"]["deployment_id"]==value["deployment_id"]
+    assert calls.count("health:"+CURRENT)==1
+    if case=="replay":
+        before_calls=list(calls)
+        with pytest.raises(txn.TransactionError):
+            txn.activate_release(CURRENT,**args,forward_reinstall_permit_file=token)
+        assert calls==before_calls and txn.load_state(layout)==after
