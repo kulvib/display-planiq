@@ -146,3 +146,27 @@ def test_rollback_recovery_dispatch_denies_unsafe_source(tmp_path,change):
             helper.chmod(0o666)
     with pytest.raises((dispatch.DispatchDenied, FileNotFoundError)):
         dispatch.controller_command(tmp_path,rollback_recovery=True)
+
+
+
+@pytest.mark.parametrize("kind", ["local", "server"])
+def test_selected_dispatch_pins_source_through_non_predecessor_and_higher_water(tmp_path, kind):
+    state,journal,release,active,python=setup(tmp_path)
+    doc=journal["operation"]["request"]
+    doc.update(schema_version=2,installation_source=kind,highest_release_sequence=1256)
+    journal["operation"]["request_sha256"]=dispatch.digest(doc)
+    journal["inventory"].update(previous_release_id="clientflow-1.4.3-seq-1253",
+                                highest_release_sequence=1256)
+    state["highest_release_sequence"]=1256
+    write(tmp_path/dispatch.STATE,state)
+    write(tmp_path/dispatch.JOURNAL,journal)
+    before=dispatch.controller_command(tmp_path)
+    active.unlink()
+    active.symlink_to("releases/"+DST)
+    state.update(active_release_id=DST,activation_intent=None)
+    write(tmp_path/dispatch.STATE,state)
+    assert dispatch.controller_command(tmp_path)==before
+    state["highest_release_sequence"]=1255
+    write(tmp_path/dispatch.STATE,state)
+    with pytest.raises(dispatch.DispatchDenied):
+        dispatch.controller_command(tmp_path)

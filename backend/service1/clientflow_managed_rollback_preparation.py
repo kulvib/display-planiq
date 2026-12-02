@@ -481,7 +481,7 @@ def _validate_inventory(doc, inventory):
     source, target = doc["source"], doc["target"]
     selected = doc.get("schema_version") == 2
     if selected:
-        require(doc.get("installation_source") == "local"
+        require(doc.get("installation_source") in {"local", "server"}
                 and type(doc.get("highest_release_sequence")) is int
                 and 0 < target["target_release_sequence"] < source["target_release_sequence"]
                 <= doc["highest_release_sequence"] <= 2147483647,

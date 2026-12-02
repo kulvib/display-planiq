@@ -117,7 +117,7 @@ def controller_command(root=Path("/"), *, owner=None, rollback_recovery=False):
     operation = data["operation"]
     require(isinstance(operation,dict) and set(operation)=={"request","request_sha256"})
     doc = operation["request"]
-    require(isinstance(doc,dict) and doc.get("schema_version")==1 and doc.get("rollback_authorized") is False
+    require(isinstance(doc,dict) and doc.get("schema_version") in (1,2) and doc.get("rollback_authorized") is False
             and operation["request_sha256"]==digest(doc))
     operation_id = doc["operation_id"]
     require(str(uuid.UUID(operation_id))==operation_id and
@@ -128,9 +128,13 @@ def controller_command(root=Path("/"), *, owner=None, rollback_recovery=False):
             and int(src.rsplit("-seq-",1)[1]) == source["target_release_sequence"]
             and int(dst.rsplit("-seq-",1)[1]) == target["target_release_sequence"]
             and source["target_release_sequence"] > target["target_release_sequence"])
+    selected = doc["schema_version"] == 2
+    highest = doc.get("highest_release_sequence") if selected else source["target_release_sequence"]
+    require(type(highest) is int and source["target_release_sequence"] <= highest <= 2147483647
+            and (not selected or doc.get("installation_source") in {"local","server"}))
     state = read_json(root,root/STATE,owner=owner,limit=4*1024*1024,private=True)
     require(state.get("schema_version")==2 and state.get("active_release_id") in {src,dst}
-            and state.get("highest_release_sequence")==source["target_release_sequence"])
+            and state.get("highest_release_sequence")==highest)
     intent = state.get("activation_intent")
     # The recovery adapter also rechecks the exact journal under ControllerLock.
     # Never replace the identity while the original activation is unfinished.
@@ -148,8 +152,8 @@ def controller_command(root=Path("/"), *, owner=None, rollback_recovery=False):
     require(snapshot_matches(record,source))
     inventory = data["inventory"]
     require(isinstance(inventory,dict) and inventory.get("active_release_id")==src
-            and inventory.get("previous_release_id")==dst
-            and inventory.get("highest_release_sequence")==source["target_release_sequence"])
+            and (selected or inventory.get("previous_release_id")==dst)
+            and inventory.get("highest_release_sequence")==highest)
     rows = [r for r in inventory["records"] if r.get("target_release_id")==src]
     require(len(rows)==1 and rows[0].get("manifest_sha256")==record.get("manifest_sha256")
             and isinstance(record.get("manifest_sha256"),str) and SHA.fullmatch(record["manifest_sha256"]))

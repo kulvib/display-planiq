@@ -24,7 +24,8 @@ def journal_path(layout):
 
 def has_pending(layout):
     path = journal_path(layout)
-    return path.exists() or path.is_symlink()
+    from .server_rollback_publication import has_pending as server_pending
+    return path.exists() or path.is_symlink() or server_pending(layout)
 
 
 def _root(layout):
@@ -51,11 +52,15 @@ def _operation(value, config, *, layout=None):
             and str(uuid.UUID(doc["operation_id"])) == doc["operation_id"],
             "Rollback preparation identity differs")
     if doc["schema_version"] == 2:
-        require(doc.get("installation_source") == "local"
+        require(doc.get("installation_source") in {"local", "server"}
                 and type(doc.get("highest_release_sequence")) is int
                 and 0 < doc["target"]["target_release_sequence"] < doc["source"]["target_release_sequence"]
                 <= doc["highest_release_sequence"] <= 2147483647,
                 "Invalid selected rollback request")
+        if doc["installation_source"] == "server":
+            require(all(isinstance(doc.get(key), str) and re.fullmatch(r"[a-f0-9]{64}", doc[key])
+                        for key in ("inventory_sha256", "target_manifest_sha256", "target_source_tree_sha256")),
+                    "Invalid Server rollback archive binding")
     result = {"request": doc, "request_sha256": value["request_sha256"]}
     _binding(result)
     if doc.get("credential_id")!=config.credential_id:
@@ -80,7 +85,7 @@ def _load(layout, config):
     return data
 
 
-def _observe(layout, operation, *, owner):
+def _observe(layout, operation, *, owner, cancelled=False):
     state = _quiescent_state(layout, owner=owner)
     inventory = _inventory(state, layout, owner=owner)
     doc = operation["request"]
@@ -92,7 +97,11 @@ def _observe(layout, operation, *, owner):
                 doc["highest_release_sequence"] if selected else source["target_release_sequence"]),
             "Local rollback predecessor or high-water differs")
     records = {record["target_release_id"]: record for record in inventory["records"]}
-    for snap in (source,target):
+    if selected and doc["installation_source"] == "server" and not cancelled:
+        from .server_rollback_publication import verify_published
+        verify_published(state, operation)
+    snapshots = (source,) if cancelled and selected and doc["installation_source"] == "server" else (source,target)
+    for snap in snapshots:
         record = records.get(snap["target_release_id"])
         require(record is not None and {k:v for k,v in record.items() if k!="manifest_sha256"} == snap,
                 "Local rollback provenance differs")
@@ -100,7 +109,7 @@ def _observe(layout, operation, *, owner):
 
 
 def _check_local(layout, data, owner):
-    observed, sha = _observe(layout, data["operation"], owner=owner)
+    observed, sha = _observe(layout, data["operation"], owner=owner, cancelled=data["cancellation"] is not None)
     require(observed == data["inventory"] and sha == data["state_sha256"],
             "Local state changed during rollback preparation")
 
@@ -135,7 +144,7 @@ def _validate_cancellation(operation, closure, *, data=None):
                 "Invalid rollback expiry cancellation")
     elif closure.get("reason") == "selected_authorization_expired":
         doc = operation["request"]
-        require(doc.get("schema_version") == 2 and doc.get("installation_source") == "local"
+        require(doc.get("schema_version") == 2 and doc.get("installation_source") in {"local", "server"}
                 and set(closure) == {"operation_id", "request_sha256", "reason", "authorization_expires_at"}
                 and type(closure["authorization_expires_at"]) is int
                 and closure["authorization_expires_at"] == doc["authorization_expires_at"],
@@ -203,7 +212,10 @@ def _finish(layout, data, transport, config, checkpoint):
 
 def run_once(transport, config, *, layout=txn.Layout(), start=False, checkpoint=lambda _:None):
     require(layout.root != Path("/") or os.geteuid()==0, "Rollback preparation requires root")
-    if not has_pending(layout):
+    from . import server_rollback_publication as publication
+    if publication.has_pending(layout):
+        data = publication.prepare(transport, config, layout=layout, checkpoint=checkpoint)
+    elif not has_pending(layout):
         if not start:
             return None
         status = _status(transport, transport.issue_access_token())
@@ -213,14 +225,17 @@ def run_once(transport, config, *, layout=txn.Layout(), start=False, checkpoint=
         require(status["state"]=="requested" or (status["state"]=="cancelled"
                 and status.get("proof_sha256") is None and status.get("cancellation_ack") is None),
                 "Missing original local rollback preparation journal")
-        with _exclusive_existing(layout) as owner, install_coordinator._locked(_root(layout)):
-            require(install_coordinator._load(_root(layout)) is None, "Installation coordinator occupied")
-            inventory, sha = _observe(layout, operation, owner=owner)
-            data = {"operation":operation, "inventory":inventory, "state_sha256":sha, "cancellation":None}
-            _save(layout,data)
-            checkpoint("journal_durable")
-            install_coordinator._save(_root(layout),_binding(operation))
-            checkpoint("claim_durable")
+        if operation["request"].get("installation_source") == "server":
+            data = publication.prepare(transport, config, layout=layout, operation=operation, checkpoint=checkpoint)
+        else:
+            with _exclusive_existing(layout) as owner, install_coordinator._locked(_root(layout)):
+                require(install_coordinator._load(_root(layout)) is None, "Installation coordinator occupied")
+                inventory, sha = _observe(layout, operation, owner=owner)
+                data = {"operation":operation, "inventory":inventory, "state_sha256":sha, "cancellation":None}
+                _save(layout,data)
+                checkpoint("journal_durable")
+                install_coordinator._save(_root(layout),_binding(operation))
+                checkpoint("claim_durable")
     else:
         data = _load(layout,config)
     from . import managed_rollback_execution, managed_rollback_closure
