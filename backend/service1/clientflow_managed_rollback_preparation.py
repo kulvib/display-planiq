@@ -508,11 +508,15 @@ def observe(session, *, client_id, credential_id, report):
     require(enabled(), "New rollback preparation observations disabled")
     control, stable = _control(session)
     latest = managed.latest_order(session, client_id)
-    require(control.revision == doc["control_revision"] and stable == doc["source"]
+    require(control.revision == doc["control_revision"]
+            and (doc.get("schema_version") == 2 or stable == doc["source"])
             and latest is not None and latest.id == row.deployment_id and latest.state == "succeeded"
             and digest(managed.load_registry()) == doc["registry_sha256"]
             and digest(read_release_security_policy()) == doc["security_policy_sha256"],
             "Rollback authority changed")
+    if doc.get("schema_version") == 2:
+        from .clientflow_selected_rollback import require_anchor
+        require_anchor(session, latest, doc, exclude_operation_id=row.id)
     proof = {"inventory": _validate_inventory(doc, report.inventory), "state_sha256": report.state_sha256,
              "coordination_id": report.coordination_id, "local_claim_reported": True, "rollback_authorized": False}
     payload = {"operation_id": row.id, "request_sha256": body["request_sha256"],
@@ -524,6 +528,9 @@ def observe(session, *, client_id, credential_id, report):
         session.flush()
     else:
         require(existing.payload == payload, "Rollback preparation retry differs")
+    if doc.get("schema_version") == 2:
+        from .clientflow_selected_rollback import approve_observation
+        approve_observation(session, row, body, payload["proof_sha256"])
     return _status(session, row, body)
 
 

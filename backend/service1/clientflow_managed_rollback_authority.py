@@ -104,19 +104,31 @@ def _context(session, *, client_id, operation_id, request_sha256, proof_sha256, 
     registry = managed.load_registry()
     policy = read_release_security_policy()
     latest = managed.latest_order(session, client_id)
-    prep.require(control.revision == doc["control_revision"] and stable == doc["source"]
+    selected = doc.get("schema_version") == 2
+    prep.require(control.revision == doc["control_revision"] and (selected or stable == doc["source"])
                  and digest(registry) == doc["registry_sha256"] and digest(policy) == doc["security_policy_sha256"]
                  and latest is not None and latest.id == row.deployment_id and latest.state == "succeeded"
                  and latest.completed_at is not None and latest.allow_downgrade is False,
                  "Rollback release authority changed")
     historical = managed.historical_order_policy(session, latest)
     managed.require_success_evidence(session, latest, historical)
-    source, target = readiness.registered_reverse_edge(registry,
-        source_id=doc["source"]["target_release_id"], target_id=doc["target"]["target_release_id"])
-    prep.require(source["snapshot"] == historical.target == doc["source"]
-                 and target["snapshot"] == historical.source == doc["target"]
-                 and all(client.ubuntu_version in r["release"]["ubuntu_compatibility"]["certified_versions"]
-                         for r in (source, target)), "Rollback edge differs")
+    if selected:
+        from . import clientflow_selected_rollback as selected_rollback
+        prep.require(selected_rollback.enabled(), "Selected rollback protocol is not released")
+        selected_rollback.require_anchor(session, latest, doc, exclude_operation_id=row.id)
+        source, target, reference = selected_rollback.select_pair(registry,
+            source_id=doc["source"]["target_release_id"], target_id=doc["target"]["target_release_id"],
+            ubuntu_version=client.ubuntu_version)
+        prep.require(source["snapshot"] == doc["source"] and target["snapshot"] == doc["target"],
+                     "Selected rollback edge differs")
+        selected_rollback.require_local_source(registry, target)
+    else:
+        source, target = readiness.registered_reverse_edge(registry,
+            source_id=doc["source"]["target_release_id"], target_id=doc["target"]["target_release_id"])
+        prep.require(source["snapshot"] == historical.target == doc["source"]
+                     and target["snapshot"] == historical.source == doc["target"]
+                     and all(client.ubuntu_version in r["release"]["ubuntu_compatibility"]["certified_versions"]
+                             for r in (source, target)), "Rollback edge differs")
     status = load_client_presence(session, client).status
     prep.require(status.is_online and status.agent_version == doc["source"]["target_version"]
                  and active_system_command(session, client_id) is None
@@ -130,7 +142,13 @@ def _context(session, *, client_id, operation_id, request_sha256, proof_sha256, 
     manifests = {r["target_release_id"]: r["manifest_sha256"] for r in inventory["records"]}
     # The source trust reader already verifies the full immutable snapshot.
     # Bind the reported manifest during that same pinned-file verification.
-    _verified_artifact(target, manifests[target["snapshot"]["target_release_id"]])
+    if selected:
+        prep.require(all(manifests[snap["target_release_id"]] ==
+                         reference[snap["target_release_id"]]["manifest_sha256"]
+                         for snap in (doc["source"], doc["target"])),
+                     "Selected rollback manifests differ from independent archive")
+    else:
+        _verified_artifact(target, manifests[target["snapshot"]["target_release_id"]])
     trust = readiness.approved_source_trust(source,
         expected_manifest_sha256=manifests[source["snapshot"]["target_release_id"]])
     readiness.require_matching_signer(trust, **signing.configured_public_identity(),
@@ -145,6 +163,9 @@ def approve(session, *, client_id, operation_id, request_sha256, proof_sha256, a
     prep._actor(session, actor_user_id)
     reason = reason.strip()
     reason_digest = reason_hash(reason)
+    if body["request"].get("schema_version") == 2:
+        from .clientflow_selected_rollback import verify_authorization
+        verify_authorization(body["request"], actor_user_id=actor_user_id, reason=reason, now=_now())
     previous = _marker(session, row, body, APPROVED)
     if previous is not None:
         data = previous.payload
@@ -204,6 +225,9 @@ def fence_and_sign(session, *, client_id, credential_id, operation_id, request_s
     prep._actor(session, data["actor_user_id"])
     now = _now()
     prep.require(data["approved_at"] <= now < data["expires_at"], "Rollback approval expired")
+    if doc.get("schema_version") == 2:
+        from .clientflow_selected_rollback import verify_authorization
+        verify_authorization(doc, actor_user_id=data["actor_user_id"], reason=data["reason"], now=now)
     existing = session.get(ClientFlowRollbackPermit, row.id)
     fence = _marker(session, row, body, ISSUED)
     if existing is None:
@@ -215,6 +239,8 @@ def fence_and_sign(session, *, client_id, credential_id, operation_id, request_s
                      "Rollback execution capacity exhausted")
         src, dst = doc["source"], doc["target"]
         expires = min(now + PERMIT_TTL, data["expires_at"])
+        if doc.get("schema_version") == 2:
+            expires = min(expires, doc["authorization_expires_at"])
         payload = {"schema_version":1,"purpose":PURPOSE,"algorithm":"Ed25519",
             "permit_id":row.id,"client_id":client_id,"update_credential_id":credential_id,
             "from_release_id":src["target_release_id"],"from_sequence":src["target_release_sequence"],

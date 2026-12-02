@@ -200,5 +200,7 @@ def read_inventory(session, *, client_id, survey_id, actor_user_id):
     survey.require(inventory["active_release_id"] == source["target_release_id"],
                    "Inventory active release differs from durable installation")
     return {**response, "source": source, "observed_at": report["observed_at"],
+            "inventory_sha256": report["inventory_sha256"],
+            "highest_release_sequence": inventory["highest_release_sequence"],
             "versions": project_versions(registry, source=source, records=inventory["records"],
                                          ubuntu_version=client.ubuntu_version)}

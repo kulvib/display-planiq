@@ -151,12 +151,19 @@ def finish(session, *, client_id, credential_id, report):
     return {"closure":data,"closure_sha256":digest(data)}
 
 
-def installation_after(session,deployment):
-    """Check all rollback requests anchored to this deployment, never skip an unresolved one."""
-    requests=session.exec(select(ClientFlowDeploymentEvent).where(
+def installation_after(session,deployment,*,exclude_operation_id=None):
+    """Reconcile the chronological chain, without skipping unresolved history.
+
+    Exclusion is only for the already-bound operation at its own admission
+    boundary. Ordinary installation readers never exclude an operation.
+    """
+    query=select(ClientFlowDeploymentEvent).where(
         ClientFlowDeploymentEvent.deployment_id==deployment.id,
-        ClientFlowDeploymentEvent.event_type==prep.REQUESTED).order_by(
-        ClientFlowDeploymentEvent.received_at.desc(),ClientFlowDeploymentEvent.id.desc()).limit(101)).all()
+        ClientFlowDeploymentEvent.event_type==prep.REQUESTED)
+    if exclude_operation_id is not None:
+        query=query.where(ClientFlowDeploymentEvent.id!=exclude_operation_id)
+    requests=session.exec(query.order_by(
+        ClientFlowDeploymentEvent.received_at.asc(),ClientFlowDeploymentEvent.id.asc()).limit(101)).all()
     prep.require(len(requests)<101,"Rollback history requires review")
     newest=None
     for row in requests:
@@ -172,10 +179,29 @@ def installation_after(session,deployment):
         from . import clientflow_managed_rollout as managed
         historical=managed.historical_order_policy(session,deployment)
         managed.require_success_evidence(session,deployment,historical)
-        prep.require(doc["source"]==historical.target and doc["target"]==historical.source,
-                     "Rollback history edge differs")
-        if newest is None:
-            newest=closure.payload["installation"]
+        if doc.get("schema_version")==2:
+            before=newest or {"snapshot":historical.target,
+                "highest_release_sequence":historical.target["target_release_sequence"]}
+            permit=session.get(ClientFlowRollbackPermit,row.id)
+            installation=closure.payload["installation"]
+            src,dst=doc["source"],doc["target"]
+            prep.require(doc.get("installation_source")=="local"
+                         and src==before["snapshot"]
+                         and doc["highest_release_sequence"]==before["highest_release_sequence"]
+                         ==installation["highest_release_sequence"]
+                         and 0<dst["target_release_sequence"]<src["target_release_sequence"]
+                         and permit is not None and permit.from_release_id==src["target_release_id"]
+                         and permit.from_sequence==src["target_release_sequence"]
+                         and permit.to_release_id==dst["target_release_id"]
+                         and permit.to_sequence==dst["target_release_sequence"]
+                         and permit.bundle_sha256==dst["bundle_sha256"]
+                         and permit.release_approval_reference==dst["release_approval_reference"],
+                         "Selected rollback historical chain differs")
+        else:
+            prep.require(doc["source"]==historical.target and doc["target"]==historical.source
+                         and (newest is None or newest["snapshot"]==doc["source"]),
+                         "Rollback history edge differs")
+        newest=closure.payload["installation"]
     return newest
 
 
