@@ -1294,6 +1294,9 @@ class UpdateController:
             raise UpdateControllerError("Exact reinstallation requires active backend authorization")
         raw = self.transport.get_forward_reinstall_permit(token, snapshot=snapshot)
         root = self.controller_state_root / "handoff"
+        # The existing atomic controller-state writer can restore the parent
+        # to 0755. Reestablish the same private boundary used by artifact ingest.
+        ensure_real_directory(self.controller_state_root, mode=0o700)
         _assert_root_private_directory(self.controller_state_root, label="Controller state-katalog")
         root.mkdir(mode=0o700, exist_ok=True)
         _assert_root_private_directory(root, label="Controller handoff-katalog")

@@ -243,7 +243,7 @@ def test_privileged_reinstall_transport_binding(tmp_path, monkeypatch, case):
             transport.get_forward_reinstall_permit("test-token", snapshot=snapshot)
 
 
-@pytest.mark.parametrize("case", ["ordinary", "first", "resume", "wrong_resume", "inactive", "exception"])
+@pytest.mark.parametrize("case", ["ordinary", "first", "resume", "wrong_resume", "inactive", "exception", "state_parent_mode"])
 def test_controller_reinstall_handoff_lifetime(tmp_path, monkeypatch, case):
     from types import SimpleNamespace
     from clientflow_release.update_controller import UpdateController, UpdateControllerError
@@ -268,6 +268,10 @@ def test_controller_reinstall_handoff_lifetime(tmp_path, monkeypatch, case):
             deployment_id if case == "resume" else str(uuid.uuid4())}
     root = tmp_path / "controller-test"
     root.mkdir(mode=0o700)
+    if case == "state_parent_mode":
+        from clientflow_release.update_controller import ControllerStateStore
+        ControllerStateStore(root)._save()
+        assert root.stat().st_mode & 0o077
     calls = []
     def fetch(token, *, snapshot):
         calls.append((token, snapshot.deployment_id))
@@ -295,6 +299,7 @@ def test_controller_reinstall_handoff_lifetime(tmp_path, monkeypatch, case):
             assert path.is_absolute() and path.read_bytes() == b"synthetic envelope"
             assert path.stat().st_mode & 0o077 == 0
             assert path.parent.stat().st_mode & 0o077 == 0
+            assert root.stat().st_mode & 0o077 == 0
             if case == "exception":
                 raise RuntimeError("interrupted activation")
     if case == "exception":
