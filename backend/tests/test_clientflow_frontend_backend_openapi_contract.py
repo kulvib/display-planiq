@@ -148,6 +148,8 @@ def test_running_app_exposes_only_managed_release_administration():
         ("POST", admin + "/rollback/approval-batches"),
         ("GET", admin + "/rollback/approval-batches/{request_id}"),
         ("GET", admin + "/rollback/clients/{client_id}/preview"),
+        ("POST", admin + "/rollback/clients/{client_id}/inventory"),
+        ("GET", admin + "/rollback/clients/{client_id}/inventory/{survey_id}"),
         ("GET", admin + "/rollback/clients/{client_id}/preparations"),
         ("POST", admin + "/rollback/clients/{client_id}/preparations"),
         ("POST", admin + "/rollback/clients/{client_id}/preparations/{operation_id}/cancel"),
@@ -254,3 +256,20 @@ def test_batch_approval_requires_exact_proof_and_scope_contract():
     assert set(target["properties"]) == set(target["required"]) == expected
     assert target["additionalProperties"] is False
     assert set(openapi["paths"][path + "/{request_id}"]) == {"get"}
+
+
+
+def test_rollback_inventory_contract_cannot_request_installation():
+    openapi = app.openapi()
+    base = "/api/clientflow/release-administration/rollback/clients/{client_id}/inventory"
+    assert set(openapi["paths"][base]) == {"post"}
+    operation = openapi["paths"][base]["post"]
+    schema = _resolve_ref(openapi, _json_schema(operation["requestBody"]["content"]))
+    assert set(schema["properties"]) == set(schema["required"]) == {"survey_id"}
+    assert schema["additionalProperties"] is False
+    assert "200" in operation["responses"]
+    receipt = openapi["paths"][base + "/{survey_id}"]
+    assert set(receipt) == {"get"}
+    assert "requestBody" not in receipt["get"]
+    from service1.clientflow_managed_rollback_delivery import DELIVERY_PROTOCOL_RELEASED
+    assert DELIVERY_PROTOCOL_RELEASED is False
