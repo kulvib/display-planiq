@@ -15,6 +15,28 @@ function sourceVersions(policy) {
   return versions;
 }
 
+/** Validate a display-only registration projection against the existing policy. */
+export function validateCompatibilityProjection(value, policy) {
+  const versions = sourceVersions(policy);
+  if (!value || value.deployment_authorized !== false ||
+      value.target_release_id !== policy.target_release_id ||
+      value.revision !== policy.revision || typeof value.requires_reboot !== "boolean" ||
+      !Array.isArray(value.sources) || value.sources.length !== versions.length)
+    throw new Error("Kompatibilitetsmatricen kunne ikke verificeres");
+  const remaining = new Set(versions);
+  const identities = new Set();
+  for (const row of value.sources) {
+    if (!row || !remaining.delete(row.version) ||
+        typeof row.release_id !== "string" ||
+        !row.release_id.startsWith("clientflow-" + row.version + "-seq-") ||
+        !/^clientflow-\d+\.\d+\.\d+-seq-[1-9]\d*$/.test(row.release_id) ||
+        identities.has(row.release_id) || typeof row.retained_in_registry !== "boolean")
+      throw new Error("Ugyldig registreret kildeversion");
+    identities.add(row.release_id);
+  }
+  return value;
+}
+
 export function validateStandardBaselineResponse(data) {
   const generic = data?.managed_catalog === true;
   const successor = !generic && data?.stable_release_id === CLOSED_STANDARD_ID;
@@ -52,7 +74,11 @@ export function validateStandardBaselineResponse(data) {
       !Number.isSafeInteger(p.max_concurrent) || p.max_concurrent < 1 || p.max_concurrent > p.max_clients)) {
     throw new Error("Ugyldig managed releasepolitik");
   }
-  if (p != null) sourceVersions(p);
+  if (p != null) {
+    sourceVersions(p);
+    // Previous backend snapshots remain readable during coordinated deployment.
+    if (p.compatibility !== undefined) validateCompatibilityProjection(p.compatibility, p);
+  }
   validateActiveDeployments(data.active_deployments, data.active_deployments_complete);
   validateDeploymentHistory(data.recent_deployments);
   const ids = new Set();

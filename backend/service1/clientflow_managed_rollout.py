@@ -86,6 +86,25 @@ def source_versions(primary=None):
     return sorted(p.source["target_version"] for p in active_policies(primary))
 
 
+def compatibility_projection(primary=None):
+    """Registered direct transitions only; never installation or rollback authority."""
+    primary = primary or current_policy()
+    retained = set(load_registry()["retained_release_ids"])
+    policies = sorted(active_policies(primary), key=lambda p: p.source["target_release_sequence"])
+    return {
+        "target_release_id": primary.target["target_release_id"],
+        "revision": primary.revision,
+        "deployment_authorized": False,
+        "requires_reboot": primary.release["requires_reboot"] is True,
+        "sources": [
+            {"release_id": p.source["target_release_id"],
+             "version": p.source["target_version"],
+             "retained_in_registry": p.source["target_release_id"] in retained}
+            for p in policies
+        ],
+    }
+
+
 def policy_for_source(version, primary=None):
     policies = [p for p in active_policies(primary) if p.source["target_version"] == version]
     require(len(policies) == 1, "Klienten har ikke en kompatibel kildeversion")

@@ -230,6 +230,27 @@ export default function ClientFlowReleaseAdministration() {
             <AccordionDetails sx={{p:0}}>
               <Stack spacing={1.5}>
                 <Alert severity="info">De eksisterende overgangskontroller bevares, indtil automatisk releaseautoritet er implementeret og verificeret.</Alert>
+                {status.managed_rollout && (
+                  <Box sx={{p:1.5,border:"1px solid rgba(148,163,184,0.30)",borderRadius:2}}>
+                    <Typography fontWeight={750}>Registrerede direkte opdateringsveje</Typography>
+                    {status.managed_rollout.compatibility ? (
+                      <Stack spacing={1} sx={{mt:1}}>
+                        <Typography variant="body2" color="text.secondary">
+                          Mål {status.managed_rollout.target_version} · {status.managed_rollout.compatibility.requires_reboot ? "Genstart kræves" : "Genstart ikke krævet"}.
+                          Registrering er ikke en installationsgodkendelse. Registerretention er ikke bevis for fysisk lagerstatus.
+                        </Typography>
+                        <Box sx={{maxHeight:240,overflowY:"auto"}}>
+                          {status.managed_rollout.compatibility.sources.map(source => (
+                            <Stack key={source.release_id} direction="row" gap={1} flexWrap="wrap" alignItems="center" sx={{py:0.5}}>
+                              <Typography variant="body2">{source.version} → {status.managed_rollout.target_version}</Typography>
+                              <Chip size="small" variant="outlined" label={source.retained_in_registry ? "Omfattet af lagerretention" : "Ikke omfattet af lagerretention"} />
+                            </Stack>
+                          ))}
+                        </Box>
+                      </Stack>
+                    ) : <Alert severity="info" sx={{mt:1}}>Kompatibilitetsmatricen er endnu ikke tilgængelig fra backend.</Alert>}
+                  </Box>
+                )}
                 <ClientFlowRetentionPanel clients={available} onChanged={refresh} />
                 <ClientFlowRotationInventoryPanel clients={available} refreshSignal={status} />
                 {status.qualification_review_available === true && <ClientFlowQualificationPanel status={status} onPrepared={refresh} />}

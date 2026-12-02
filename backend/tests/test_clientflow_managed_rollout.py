@@ -340,3 +340,33 @@ def test_active_secondary_source_need_not_be_retained(monkeypatch):
     monkeypatch.setattr(managed, "require_centrally_eligible_release", lambda **kw: checked.append(kw))
     managed.require_transition_security(policy)
     assert [row["release_id"] for row in checked] == [old["snapshot"]["target_release_id"], rid]
+
+
+def test_compatibility_projection_is_direct_and_never_grants_authority(monkeypatch):
+    policy = managed.current_policy()
+    registry = managed.load_registry()
+    retained = set(registry["retained_release_ids"])
+    projection = managed.compatibility_projection(policy)
+    assert projection == {
+        "target_release_id": policy.target["target_release_id"],
+        "revision": policy.revision,
+        "deployment_authorized": False,
+        "requires_reboot": True,
+        "sources": [{"release_id": policy.source["target_release_id"],
+                     "version": policy.source["target_version"],
+                     "retained_in_registry": True}],
+    }
+    assert managed.compatibility_projection(replace(policy, enabled=True)) == projection
+    # Synthetic extra sources exercise the projection, not release certification.
+    older = [row["snapshot"] for row in registry["releases"]
+             if row["snapshot"]["target_release_sequence"] < policy.source["target_release_sequence"]
+             and row["snapshot"]["target_release_id"] not in retained]
+    assert older
+    monkeypatch.setattr(managed, "active_policies",
+                        lambda primary: [primary, *(replace(primary, source=s) for s in older)])
+    rows = managed.compatibility_projection(policy)["sources"]
+    assert len(rows) == len(older) + 1
+    assert {row["release_id"] for row in rows if not row["retained_in_registry"]} == {
+        s["target_release_id"] for s in older
+    }
+    assert managed.compatibility_projection(policy)["deployment_authorized"] is False

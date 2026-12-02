@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {BASELINE_ID, BASELINE_VERSION, validateStandardBaselineResponse, eligibleOrderClients, prepareOrderTargets, validateOrderAvailability, validateManagedPreview, verifyOrderResult, orderClientReadiness, requireUnchangedOrderDestination} from "../src/pages/adminpages/clientflowStandardOrders.mjs";
+import {BASELINE_ID, BASELINE_VERSION, validateStandardBaselineResponse, eligibleOrderClients, prepareOrderTargets, validateOrderAvailability, validateManagedPreview, verifyOrderResult, orderClientReadiness, requireUnchangedOrderDestination, validateCompatibilityProjection} from "../src/pages/adminpages/clientflowStandardOrders.mjs";
 
 const base = {
   phase:"standard_baseline",stable_release_id:BASELINE_ID,stable_version:BASELINE_VERSION,
@@ -138,4 +138,22 @@ test("certified direct sources are not bounded by the three retained TARs",()=>{
   assert.throws(()=>eligibleOrderClients({...status,managed_rollout:{...policy,source_versions:[...versions,"1.4.5"]}},true));
   assert.throws(()=>eligibleOrderClients({...status,managed_rollout:{...policy,source_versions:[...versions,versions[0]]}},true));
   assert.throws(()=>eligibleOrderClients({...status,managed_rollout:{...policy,source_versions:Array.from({length:500},(_,i)=>"1.4."+i)}},true));
+});
+
+
+test("compatibility projection is display-only, exact and independent of retention",()=>{
+  const versions=["1.3.47","1.4.0","1.4.1","1.4.2","1.4.4"];
+  const policy={target_release_id:"clientflow-1.4.5-seq-1255",target_version:"1.4.5",
+    source_version:"1.4.4",source_versions:versions,revision:5};
+  const projection={target_release_id:policy.target_release_id,revision:5,
+    deployment_authorized:false,requires_reboot:true,
+    sources:versions.map((version,i)=>({version,release_id:"clientflow-"+version+"-seq-"+(1248+i),
+      retained_in_registry:i===4}))};
+  assert.equal(validateCompatibilityProjection(projection,policy),projection);
+  for(const delta of [{deployment_authorized:true},{revision:4},{target_release_id:"wrong"},
+    {requires_reboot:"true"},{sources:projection.sources.slice(1)},
+    {sources:[...projection.sources.slice(1),projection.sources[1]]},
+    {sources:[{...projection.sources[0],release_id:"wrong"},...projection.sources.slice(1)]},
+    {sources:[{...projection.sources[0],retained_in_registry:"false"},...projection.sources.slice(1)]}])
+    assert.throws(()=>validateCompatibilityProjection({...projection,...delta},policy));
 });
