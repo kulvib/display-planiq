@@ -822,3 +822,75 @@ def test_locked_reauthentication_rejects_changed_actor(creation_session, change)
             _require_locked_reauth(session, 51, authenticated)
     else:
         assert _require_locked_reauth(session, 51, authenticated) is cached
+
+
+@pytest.mark.parametrize("kind", ["forward", "preparation", "approval"])
+def test_client_purge_preserves_unresolved_sibling_receipt(creation_session, kind):
+    from uuid import uuid4
+    from service1.clientflow_deployments import append_event, utcnow
+    from service1.clientflow_local_retention_review import digest
+    from service1 import clientflow_managed_rollback_preparation as prep
+    from service1.lifecycle import ClientPurgeBlocked, _require_batch_receipt_purge_safe
+    from service1.routers.clientflow_standard_deployments import MANAGED_ORDER_RECEIPT
+    from service1.routers.clientflow_release_administration import (
+        ROLLBACK_BATCH_RECEIPT, ROLLBACK_BATCH_APPROVAL_RECEIPT,
+    )
+    session = creation_session
+    policy = managed.current_policy()
+    now = utcnow()
+    session.add(Client(id=8, name="receipt-sibling", status="approved", ubuntu_version="26.04"))
+    session.flush()
+    anchors = {}
+    members = []
+    docs = {}
+    for cid in (7, 8):
+        did, credential, op = (str(uuid4()) for _ in range(3))
+        anchors[cid] = did
+        active = kind == "forward" and cid == 8
+        session.add(ClientFlowDeployment(id=did, client_id=cid, **policy.target,
+            state="authorized" if active else "succeeded", requested_at=now,
+            state_updated_at=now, completed_at=None if active else now))
+        if kind == "forward":
+            members.append({"client_id":cid, "deployment_id":did, "state":"authorized"})
+            continue
+        session.add(ClientFlowUpdateCredential(id=credential, client_id=cid,
+            key_id=f"receipt-{cid}", public_key_pem="synthetic", created_at=now))
+        doc = {"operation_id":op, "client_id":cid, "organization_id":None,
+               "deployment_id":did, "credential_id":credential,
+               "source":policy.target, "target":policy.source, "rollback_authorized":False,
+               "coordination_id":prep.coordination_id(op),
+               "preparation_event_id":prep.event_id(prep.PREPARED,op),
+               "cancellation_event_id":prep.event_id(prep.CANCELLED,op),
+               "cancellation_ack_event_id":prep.event_id(prep.CANCEL_ACK,op),
+               "closure_event_id":prep.event_id(prep.CLOSED,op)}
+        docs[cid] = doc
+        append_event(session, deployment_id=did, credential_id=credential,
+            event_id=op, event_type=prep.REQUESTED, payload={"request":doc,"request_sha256":digest(doc)})
+        members.append({"client_id":cid,"operation_id":op})
+    event_type, field = {
+        "forward":(MANAGED_ORDER_RECEIPT,"deployments"),
+        "preparation":(ROLLBACK_BATCH_RECEIPT,"preparations"),
+        "approval":(ROLLBACK_BATCH_APPROVAL_RECEIPT,"approvals"),
+    }[kind]
+    receipt_id = str(uuid4())
+    append_event(session, deployment_id=anchors[7], event_id=receipt_id,
+        event_type=event_type, payload={"actor_user_id":1,"request_sha256":"a"*64,
+            "result":{field:members}})
+    session.commit()
+    with pytest.raises(ClientPurgeBlocked, match="uafsluttet klientoperation"):
+        _require_batch_receipt_purge_safe(session, client_id=7)
+    assert session.get(ClientFlowDeploymentEvent, receipt_id) is not None
+    if kind == "forward":
+        row = session.get(ClientFlowDeployment, anchors[8])
+        row.state = "cancelled"
+        row.completed_at = now
+        session.add(row)
+    else:
+        doc = docs[8]
+        append_event(session, deployment_id=doc["deployment_id"], credential_id=doc["credential_id"],
+            event_id=doc["closure_event_id"], event_type=prep.CLOSED, payload={
+                "operation_id":doc["operation_id"],"request_sha256":digest(doc),
+                "closure_authorized":True,"local_claim_released":True})
+    session.commit()
+    _require_batch_receipt_purge_safe(session, client_id=7)
+    assert session.get(ClientFlowDeploymentEvent, receipt_id) is not None
