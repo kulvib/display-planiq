@@ -522,7 +522,11 @@ def require_source_evidence(session, client, policy, *, exclude_deployment_id=No
                 require(rollback["snapshot"] == policy.source,
                         "Kilderelease matcher ikke afsluttet rollback")
                 if check_forward_highwater:
-                    require(policy.target["target_release_sequence"] > rollback["highest_release_sequence"],
+                    sequence = policy.target["target_release_sequence"]
+                    if sequence == rollback["highest_release_sequence"]:
+                        from .clientflow_forward_reinstall import review_order
+                        return review_order(session, client, row, policy)
+                    require(sequence > rollback["highest_release_sequence"],
                             "Fremadrettet release skal overstige rollback high-water")
                 return
             require(row.allow_downgrade is False and matches_completed_update(
@@ -653,7 +657,13 @@ def authorize_creation(session, *, snapshot, client_id, requested_by_user_id, al
     client = require_client(session, client_id, policy)
     require((expected_organization_id is None or (type(expected_organization_id) is int and expected_organization_id > 0))
             and client.organization_id == expected_organization_id, "Bestillingens organisation er ændret")
-    return authorization_payload(policy)
+    result = authorization_payload(policy)
+    from . import clientflow_forward_reinstall as reinstall
+    if reinstall.REINSTALL_PROTOCOL_RELEASED is True:
+        evidence = require_source_evidence(session, client, policy)
+        if evidence is not None:
+            result[reinstall.ORDER_FIELD] = evidence
+    return result
 
 
 def require_order_evidence(session, deployment, policy):
@@ -665,7 +675,12 @@ def require_order_evidence(session, deployment, policy):
         ClientFlowDeploymentEvent.deployment_id == deployment.id,
         ClientFlowDeploymentEvent.event_type == "managed_forward_authorized").limit(2)).all()
     require(len(events) == 1 and events[0].credential_id is None
-            and events[0].payload == authorization_payload(policy), "Managed autorisationsbevis mangler")
+            and isinstance(events[0].payload, dict), "Managed autorisationsbevis mangler")
+    from . import clientflow_forward_reinstall as reinstall
+    payload = dict(events[0].payload)
+    if reinstall.ORDER_FIELD in payload:
+        reinstall.validate_order_binding(payload.pop(reinstall.ORDER_FIELD), policy)
+    require(payload == authorization_payload(policy), "Managed autorisationsbevis mangler")
 
 
 def historical_order_policy(session, deployment):
@@ -796,7 +811,10 @@ def admit_queued_deployment(session, deployment, credential_id):
         return False
     if not queue_has_capacity(session):
         return False
-    require_source_evidence(session, client, policy, exclude_deployment_id=deployment.id)
+    evidence = require_source_evidence(session, client, policy, exclude_deployment_id=deployment.id)
+    from .clientflow_forward_reinstall import require_bound_source
+    require_bound_source(session, deployment, policy, client=client,
+                         credential_id=credential_id, evidence=evidence)
     append_event(session, deployment_id=deployment.id, event_type=SLOT_EVENT,
                  payload={"authority": MANAGED_AUTHORITY})
     session.flush()

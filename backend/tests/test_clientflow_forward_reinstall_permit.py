@@ -55,7 +55,7 @@ def test_reinstall_signature_cannot_be_used_as_rollback(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("case", ["valid","wrong_deployment","wrong_hash","wrong_history","wrong_water","expired","tampered",
-    "missing_closure","wrong_closure","replaced_closure","untrusted_closure"])
+    "missing_closure","wrong_closure","replaced_closure","untrusted_closure","wrong_pinned_trust"])
 def test_client_verifies_exact_closed_rollback_and_pinned_signature(tmp_path,monkeypatch,case):
     layout, _, original, _ = setup(tmp_path,monkeypatch)
     value = payload(original)
@@ -80,7 +80,8 @@ def test_client_verifies_exact_closed_rollback_and_pinned_signature(tmp_path,mon
     trust = local.verifier._trust(layout,CURRENT)
     source = layout.releases/PREVIOUS/"release"
     source.mkdir(exist_ok=True)
-    (source/"rollback-trust.json").write_text(json.dumps(trust))
+    (source/"rollback-trust.json").write_text(
+        json.dumps({"schema_version":1,"enabled":False,"keys":[]}))
     monkeypatch.setattr(central,"REINSTALL_PROTOCOL_RELEASED",True)
     monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED","false")
     monkeypatch.setenv("CLIENTFLOW_MANAGED_ROLLBACK_SIGNING_ENABLED","true")
@@ -90,6 +91,9 @@ def test_client_verifies_exact_closed_rollback_and_pinned_signature(tmp_path,mon
     if case=="tampered":
         outer=json.loads(raw);outer["payload"]["rollback_closure_sha256"]="f"*64
         raw=canonical_bytes(outer)
+    if case=="wrong_pinned_trust":
+        (layout.releases/CURRENT/"release"/"rollback-trust.json").write_text(
+            json.dumps({"schema_version":1,"enabled":False,"keys":[]}))
     path=tmp_path/"reinstall.json";path.write_bytes(raw);path.chmod(0o600)
     state=txn.load_state(layout)
     state.update(active_release_id=PREVIOUS,previous_release_id=CURRENT,
@@ -133,7 +137,8 @@ def test_signed_reinstall_consumes_authority_with_activation_intent(tmp_path,mon
     trust=local.verifier._trust(layout,CURRENT)
     source=layout.releases/PREVIOUS/"release"
     source.mkdir(exist_ok=True)
-    (source/"rollback-trust.json").write_text(json.dumps(trust))
+    (source/"rollback-trust.json").write_text(
+        json.dumps({"schema_version":1,"enabled":False,"keys":[]}))
     monkeypatch.setattr(central,"REINSTALL_PROTOCOL_RELEASED",True)
     monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED","false")
     monkeypatch.setenv("CLIENTFLOW_MANAGED_ROLLBACK_SIGNING_ENABLED","true")
@@ -309,3 +314,90 @@ def test_controller_reinstall_handoff_lifetime(tmp_path, monkeypatch, case):
         consume()
     assert calls == [("token", deployment_id)]
     assert not list((root/"handoff").iterdir())
+
+
+
+def test_reinstall_order_is_hard_closed(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(central, "REINSTALL_PROTOCOL_RELEASED", False)
+    with pytest.raises(central.managed.ManagedRolloutDenied, match="not released"):
+        central.review_order(None, None, None, None)
+    with pytest.raises(central.managed.ManagedRolloutDenied, match="not released"):
+        central.issue_for_deployment(None, client_id=1, credential_id="x", deployment_id="y")
+
+
+@pytest.mark.parametrize("case", ["first", "retry", "wrong_client", "wrong_state", "wrong_credential",
+    "wrong_activation", "no_order", "changed_closure", "missing_issuance"])
+def test_central_exact_reinstall_issuance_is_bound_and_retryable(tmp_path, monkeypatch, case):
+    from types import SimpleNamespace
+    from service1 import clientflow_deployments as deployments, system_control
+    layout, _, original, _ = setup(tmp_path, monkeypatch)
+    value = payload(original)
+    trust = local.verifier._trust(layout, CURRENT)
+    monkeypatch.setattr(central, "REINSTALL_PROTOCOL_RELEASED", True)
+    monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED", "false")
+    monkeypatch.setenv("CLIENTFLOW_MANAGED_ROLLBACK_SIGNING_ENABLED", "true")
+    source = {"target_release_id": PREVIOUS, "target_release_sequence":1239, "target_version":"old"}
+    target = {"target_release_id": CURRENT, "target_release_sequence":1241, "target_version":"new",
+        "bundle_sha256":value["bundle_sha256"], "release_approval_reference":APPROVAL}
+    policy = SimpleNamespace(source=source, target=target)
+    binding = {key:value[key] for key in ("rollback_operation_id", "rollback_closure_sha256",
+        "highest_release_sequence", "manifest_sha256", "source_tree_sha256", "update_credential_id")}
+    binding["original_deployment_id"] = str(uuid.uuid4())
+    row = SimpleNamespace(id=value["deployment_id"], client_id=value["client_id"],
+        state="staged" if case == "wrong_state" else "activating", completed_at=None, allow_downgrade=False)
+    cid, cred = row.client_id, value["update_credential_id"]
+    order = SimpleNamespace(credential_id=None, payload={central.ORDER_FIELD:binding})
+    start = SimpleNamespace(credential_id=cred if case != "wrong_activation" else str(uuid.uuid4()),
+        payload={"previous_state":"staged"})
+    issued = []
+    def events(_session, _id, event_type):
+        return {"managed_forward_authorized":[] if case == "no_order" else [order],
+            "activation_started":[start], central.ISSUANCE_EVENT:issued}[event_type]
+    def append(_session, **kwargs):
+        assert kwargs["deployment_id"] == row.id
+        assert kwargs["event_type"] == central.ISSUANCE_EVENT
+        issued.append(SimpleNamespace(credential_id=kwargs["credential_id"], payload=kwargs["payload"]))
+    session = SimpleNamespace(refresh=lambda _:None, flush=lambda:None, get=lambda *_:SimpleNamespace(id=cid))
+    monkeypatch.setattr(system_control, "lock_system_client", lambda *_:None)
+    monkeypatch.setattr(deployments, "deployment_for_update", lambda *_:row)
+    monkeypatch.setattr(deployments, "append_event", append)
+    monkeypatch.setattr(central.managed, "_events", events)
+    monkeypatch.setattr(central.managed, "historical_order_policy", lambda *_:policy)
+    monkeypatch.setattr(central.managed, "policy_for_source", lambda *_:policy)
+    for name in ("require_order_evidence", "require_access", "require_credential", "require_scope_binding"):
+        monkeypatch.setattr(central.managed, name, lambda *_:None)
+    evidence = dict(binding)
+    if case == "changed_closure":
+        evidence["rollback_closure_sha256"] = "f"*64
+    monkeypatch.setattr(central.managed, "require_source_evidence", lambda *a, **k:evidence)
+    monkeypatch.setattr(central, "_trusted_signer", lambda *_:trust)
+    from service1 import clientflow_release_security_policy
+    monkeypatch.setattr(clientflow_release_security_policy, "read_release_security_policy",
+        lambda:{"revision":1,"minimum_safe_release_sequence":1239})
+    clock = [value["issued_at"]]
+    monkeypatch.setattr(central.time, "time", lambda:clock[0])
+    args = {"client_id":cid+1 if case == "wrong_client" else cid,
+            "credential_id":str(uuid.uuid4()) if case == "wrong_credential" else cred,
+            "deployment_id":row.id}
+    if case == "missing_issuance":
+        with pytest.raises(central.managed.ManagedRolloutDenied, match="issuance receipt"):
+            central.require_issued(session, row, cred)
+        return
+    if case not in {"first", "retry"}:
+        with pytest.raises(central.managed.ManagedRolloutDenied):
+            central.issue_for_deployment(session, **args)
+        assert not issued
+        return
+    result = central.issue_for_deployment(session, **args)
+    first, _ = parse_envelope(result["envelope"].encode("ascii"))
+    assert first["deployment_id"] == row.id and first["rollback_operation_id"] == binding["rollback_operation_id"]
+    assert first["expires_at"] == clock[0]+300 and len(issued) == 1
+    central.require_issued(session, row, cred)
+    if case == "retry":
+        clock[0] += 301
+        result = central.issue_for_deployment(session, **args)
+        second, _ = parse_envelope(result["envelope"].encode("ascii"))
+        assert second["issued_at"] == clock[0] and len(issued) == 1
+        assert {k:v for k,v in first.items() if k not in {"issued_at","not_before","expires_at"}} == {
+            k:v for k,v in second.items() if k not in {"issued_at","not_before","expires_at"}}

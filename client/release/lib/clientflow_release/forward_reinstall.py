@@ -26,13 +26,6 @@ def _verify_raw(layout, state, *, raw, deployment_id, expected_target,
                 expected_bundle_sha256, expected_approval, resume=False):
     payload, signature = parse_envelope(raw)
     src, dst = payload["from_release_id"], payload["to_release_id"]
-    trust = verifier._trust(layout, src)
-    key = next((k for k in trust["keys"] if k["key_id"] == payload["issuer_key_id"]), None)
-    require(trust["enabled"] and key is not None, "Reinstall signer not pinned")
-    verifier._verify_signature(payload, signature, b64_decode(key["public_key_b64"], 32))
-    require(payload["policy_revision"] >= key["min_policy_revision"]
-            and payload["minimum_safe_release_sequence"] >= key["minimum_safe_release_sequence"],
-            "Reinstall violates pinned policy")
     identity = load_secure_json(layout.path("/etc/clientflow/update/credential.json"), max_bytes=4096)
     require(type(identity.get("client_id")) is int and payload["client_id"] == identity["client_id"]
             and payload["update_credential_id"] == identity.get("credential_id")
@@ -78,4 +71,17 @@ def _verify_raw(layout, state, *, raw, deployment_id, expected_target,
     txn._validate_prepared_release_tree(root, manifest)
     require(_bounded_source_tree(root) == payload["source_tree_sha256"], "Reinstall source tree differs")
     txn._verify_prepared_runtime_seal(root, target)
+    # Trust is inherited from the previously active, retained higher release
+    # that authorized the selected rollback, not from an older unsigned target.
+    # The exact prior installation, closure and sealed tree were checked above.
+    from .local_retention import _trusted
+    _trusted(root, owner=os.geteuid(), directory=True)
+    _trusted(root / "release", owner=os.geteuid(), directory=True)
+    trust = verifier._trust(layout, dst)
+    key = next((k for k in trust["keys"] if k["key_id"] == payload["issuer_key_id"]), None)
+    require(trust["enabled"] and key is not None, "Reinstall signer not pinned")
+    verifier._verify_signature(payload, signature, b64_decode(key["public_key_b64"], 32))
+    require(payload["policy_revision"] >= key["min_policy_revision"]
+            and payload["minimum_safe_release_sequence"] >= key["minimum_safe_release_sequence"],
+            "Reinstall violates pinned policy")
     return payload

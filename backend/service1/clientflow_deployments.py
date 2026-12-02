@@ -321,11 +321,13 @@ def authorize_activation(
         if is_managed(deployment):
             require_access(session, deployment)
             require_credential(session, deployment, credential_id)
+            from .clientflow_forward_reinstall import require_activation_ready
+            require_activation_ready(session, deployment, credential_id)
         require_centrally_eligible_release(
             release_id=deployment.target_release_id,
             release_sequence=deployment.target_release_sequence,
         )
-    except (ValueError, ClientFlowReleaseSecurityDenied) as exc:
+    except (ValueError, RuntimeError, OSError) as exc:
         raise ClientFlowDeploymentConflict(str(exc)) from exc
     if deployment.state != "staged" or deployment.completed_at is not None:
         raise ClientFlowDeploymentConflict(
@@ -389,6 +391,10 @@ def report_updater_event(
             managed.require_slot(session, deployment)
             managed.require_credential(session, deployment, credential_id)
             managed.require_observation(session, deployment, event_type, data)
+            if event_type in {"health_check_started", "succeeded", "rollback_started",
+                              "rolled_back", "recovery_failed"}:
+                from .clientflow_forward_reinstall import require_issued
+                require_issued(session, deployment, credential_id)
         except (ValueError, RuntimeError) as exc:
             raise ClientFlowDeploymentConflict(str(exc)) from exc
     existing = _idempotent_event(

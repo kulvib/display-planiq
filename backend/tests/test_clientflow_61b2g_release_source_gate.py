@@ -282,7 +282,10 @@ def test_historical_exact_1254_build_base_remains_valid_but_current_source_does_
     assert not gate.inspect(REPO)['candidate_identity_advanced']
 
 def _stage_ordinary_source(root):
-    from scripts.tests.qualification_registry_fixture import historical_1255_transaction_bytes
+    from scripts.tests.qualification_registry_fixture import historical_1255_transaction_bytes, historical_1255_controller_bytes
+    controller = 'client/release/lib/clientflow_release/update_controller.py'
+    (root / controller).write_bytes(historical_1255_controller_bytes())
+    _rehash(root, controller)
     transaction = 'client/release/lib/clientflow_release/transaction.py'
     (root / transaction).write_bytes(historical_1255_transaction_bytes())
     _rehash(root, transaction)
