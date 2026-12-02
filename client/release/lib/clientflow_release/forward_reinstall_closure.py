@@ -53,7 +53,7 @@ def require_closed_receipt(layout, payload):
                 and installation["highest_release_sequence"] == payload["highest_release_sequence"]
                 and installation["previous_release_id"] == payload["to_release_id"],
                 "Reinstall acknowledged rollback receipt differs")
-    except (OSError, KeyError, TypeError, ValueError) as exc:
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
         from clientflow_release_format.rollback_permit import RollbackPermitError
         raise RollbackPermitError("Reinstall requires exact durable rollback closure receipt") from exc
     return ack
