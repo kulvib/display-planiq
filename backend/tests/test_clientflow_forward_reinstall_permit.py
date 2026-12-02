@@ -189,3 +189,118 @@ def test_signed_reinstall_consumes_authority_with_activation_intent(tmp_path,mon
         with pytest.raises(txn.TransactionError):
             txn.activate_release(CURRENT,**args,forward_reinstall_permit_file=token)
         assert calls==before_calls and txn.load_state(layout)==after
+
+
+
+@pytest.mark.parametrize("case", ["valid", "wrong_client", "wrong_credential", "wrong_deployment",
+    "wrong_bundle", "wrong_approval", "wrong_target", "oversize", "noncanonical", "missing"])
+def test_privileged_reinstall_transport_binding(tmp_path, monkeypatch, case):
+    from types import SimpleNamespace
+    from clientflow_release.update_controller import UpdateControllerTransport
+    from clientflow_release.updater_transport import UpdaterTransportError
+
+    layout, _, original, _ = setup(tmp_path, monkeypatch)
+    value = payload(original)
+    trust = local.verifier._trust(layout, CURRENT)
+    monkeypatch.setattr(central, "REINSTALL_PROTOCOL_RELEASED", True)
+    monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED", "false")
+    monkeypatch.setenv("CLIENTFLOW_MANAGED_ROLLBACK_SIGNING_ENABLED", "true")
+    raw = central.sign_reinstall_envelope(value, trust=trust)
+    config = SimpleNamespace(client_id=value["client_id"], credential_id=value["update_credential_id"])
+    snapshot = SimpleNamespace(deployment_id=value["deployment_id"], target_release_id=CURRENT,
+        target_release_sequence=value["to_sequence"], bundle_sha256=value["bundle_sha256"],
+        release_approval_reference=APPROVAL)
+    if case == "wrong_client":
+        config.client_id += 1
+    elif case == "wrong_credential":
+        config.credential_id = str(uuid.uuid4())
+    elif case == "wrong_deployment":
+        snapshot.deployment_id = str(uuid.uuid4())
+    elif case == "wrong_bundle":
+        snapshot.bundle_sha256 = "f"*64
+    elif case == "wrong_approval":
+        snapshot.release_approval_reference = "different"
+    elif case == "wrong_target":
+        snapshot.target_release_id = PREVIOUS
+    response = {"envelope": raw.decode("ascii")}
+    if case == "oversize":
+        response["envelope"] = "x"*8193
+    elif case == "noncanonical":
+        response["envelope"] += " "
+    elif case == "missing":
+        response = {}
+    transport = UpdateControllerTransport(config, opener=object())
+    def respond(**kwargs):
+        assert kwargs == {"method":"POST", "path":
+            f"/api/clientflow-update/deployments/{snapshot.deployment_id}/forward-reinstall-permit",
+            "access_token":"test-token", "payload":{}}
+        return response
+    monkeypatch.setattr(transport, "_json_request", respond)
+    if case == "valid":
+        assert transport.get_forward_reinstall_permit("test-token", snapshot=snapshot) == raw
+    else:
+        with pytest.raises(UpdaterTransportError):
+            transport.get_forward_reinstall_permit("test-token", snapshot=snapshot)
+
+
+@pytest.mark.parametrize("case", ["ordinary", "first", "resume", "wrong_resume", "inactive", "exception"])
+def test_controller_reinstall_handoff_lifetime(tmp_path, monkeypatch, case):
+    from types import SimpleNamespace
+    from clientflow_release.update_controller import UpdateController, UpdateControllerError
+
+    layout, _, original, _ = setup(tmp_path, monkeypatch)
+    value = payload(original)
+    deployment_id = value["deployment_id"]
+    state = txn.load_state(layout)
+    state.update(active_release_id=PREVIOUS, previous_release_id=CURRENT,
+        highest_release_sequence=1241, staged_release_id=CURRENT, activation_intent=None)
+    closure = {"operation_id":original["permit_id"], "request_sha256":"a"*64,
+        "closure_authorized":True, "local_claim_released":True,
+        "installation":{"snapshot":{"target_release_id":PREVIOUS,"target_release_sequence":1239},
+                        "highest_release_sequence":1241,"previous_release_id":CURRENT}}
+    if case != "ordinary":
+        receipts.preserve_receipt(layout, operation={"request":{"schema_version":2,
+            "operation_id":original["permit_id"]},"request_sha256":"a"*64},
+            ack={"closure":closure,"closure_sha256":_digest(closure)})
+    if case in {"resume", "wrong_resume"}:
+        state["activation_intent"] = {"release_id":CURRENT}
+        state["forward_reinstall_activation"] = {"deployment_id":
+            deployment_id if case == "resume" else str(uuid.uuid4())}
+    root = tmp_path / "controller-test"
+    root.mkdir(mode=0o700)
+    calls = []
+    def fetch(token, *, snapshot):
+        calls.append((token, snapshot.deployment_id))
+        return b"synthetic envelope"
+    controller = SimpleNamespace(layout=layout, controller_state_root=root,
+        transport=SimpleNamespace(get_forward_reinstall_permit=fetch),
+        _fresh_active=lambda _: ("token", None if case == "inactive" else {"state":"activating"}),
+        _deployment_state=lambda d:d["state"])
+    snapshot = SimpleNamespace(deployment_id=deployment_id, target_release_id=CURRENT)
+    args = UpdateController._forward_reinstall_activation_args(controller, snapshot, state)
+    if case in {"wrong_resume", "inactive"}:
+        with pytest.raises(UpdateControllerError):
+            with args:
+                pytest.fail("Unsafe handoff")
+        assert not calls
+        return
+    if case in {"ordinary", "resume"}:
+        with args as result:
+            assert result == {}
+        assert not calls
+        return
+    def consume():
+        with args as result:
+            path = result["forward_reinstall_permit_file"]
+            assert path.is_absolute() and path.read_bytes() == b"synthetic envelope"
+            assert path.stat().st_mode & 0o077 == 0
+            assert path.parent.stat().st_mode & 0o077 == 0
+            if case == "exception":
+                raise RuntimeError("interrupted activation")
+    if case == "exception":
+        with pytest.raises(RuntimeError, match="interrupted activation"):
+            consume()
+    else:
+        consume()
+    assert calls == [("token", deployment_id)]
+    assert not list((root/"handoff").iterdir())
