@@ -412,8 +412,12 @@ def _scenario_closed(scenario, version, seq):
                       if name == 'client/release/rollback-trust.json' else
                       'backend/service1/clientflow_release_catalog_1252_closed.stage.json' if name == 'backend/service1/clientflow_release_catalog.json' else name)
             shutil.copy2(ROOT / source, destination)
-        from scripts.tests.qualification_registry_fixture import pre_1255_registration_bytes
+        from scripts.tests.qualification_registry_fixture import (
+            pre_1255_registration_bytes, historical_1255_transaction_bytes,
+        )
         (repo / 'backend/service1/clientflow_managed_release_registry.json').write_bytes(pre_1255_registration_bytes())
+        (repo / 'client/release/lib/clientflow_release/transaction.py').write_bytes(
+            historical_1255_transaction_bytes())
     rid = f'clientflow-{version}-seq-{seq}'
     candidate = rid + '-candidate.tar'
     installer = f'clientflow-installer-{version}.pyz'

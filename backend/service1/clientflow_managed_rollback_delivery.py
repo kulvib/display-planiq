@@ -221,7 +221,9 @@ def reconcile(session, *, client_id, credential_id, report):
                  and receipt.permit_id==row.id and receipt.to_release_id==dst
                  and receipt.event_id==str(uuid.uuid5(uuid.NAMESPACE_URL,
                      "planiq-clientflow-rollback-"+receipt.outcome+":"+row.id))
-                 and report.highest_release_sequence==doc["source"]["target_release_sequence"],
+                 and report.highest_release_sequence==(
+                     doc["highest_release_sequence"] if doc.get("schema_version")==2
+                     else doc["source"]["target_release_sequence"]),
                  "Rollback receipt identity differs")
     expected=dst if receipt.outcome=="succeeded" else src
     expected_previous=src if receipt.outcome=="succeeded" else None

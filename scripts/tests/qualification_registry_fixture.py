@@ -111,3 +111,11 @@ def reviewed_1255_transition():
     review = json.loads(raw)
     assert review["schema_version"] == 2
     return review["old_registry"], review["new_registry"]
+
+
+# Exact source from approved 1255 source commit 806d3fc2aee7e6ca5b857102abf8012c0965027d.
+# Test data only. Preserve the existing historical build and handoff pins.
+def historical_1255_transaction_bytes():
+    raw = (Path(__file__).parent / "fixtures/clientflow_1255_transaction.py.txt").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == "d45e8f0a90e1cb4a46ed210db5a372cf015848520722bbb98aca9a06f2e8ee68"
+    return raw

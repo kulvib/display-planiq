@@ -470,9 +470,19 @@ def _validate_inventory(doc, inventory):
                 f"clientflow-{record['target_version']}-seq-{record['target_release_sequence']}",
                 "Rollback inventory identity differs")
     source, target = doc["source"], doc["target"]
+    selected = doc.get("schema_version") == 2
+    if selected:
+        require(doc.get("installation_source") == "local"
+                and type(doc.get("highest_release_sequence")) is int
+                and 0 < target["target_release_sequence"] < source["target_release_sequence"]
+                <= doc["highest_release_sequence"] <= 2147483647,
+                "Invalid selected rollback inventory contract")
     require(data["active_release_id"] == source["target_release_id"]
-            and data["previous_release_id"] == target["target_release_id"]
-            and data["highest_release_sequence"] == source["target_release_sequence"]
+            and (selected or data["previous_release_id"] == target["target_release_id"])
+            and data["previous_release_id"] in records
+            and data["previous_release_id"] != source["target_release_id"]
+            and data["highest_release_sequence"] == (
+                doc["highest_release_sequence"] if selected else source["target_release_sequence"])
             and max(r["target_release_sequence"] for r in records.values()) == data["highest_release_sequence"],
             "Local rollback predecessor or high-water differs")
     for snap in (source, target):

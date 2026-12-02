@@ -203,7 +203,9 @@ def _terminal(layout,data,execution,state):
     previous=doc["source"]["target_release_id"] if outcome=="succeeded" else None
     require(state.get("active_release_id")==active==txn._read_active_release_id(layout)
             and state.get("previous_release_id")==previous
-            and state.get("highest_release_sequence")==doc["source"]["target_release_sequence"],
+            and state.get("highest_release_sequence")==(
+                doc["highest_release_sequence"] if doc.get("schema_version")==2
+                else doc["source"]["target_release_sequence"]),
             "Local rollback outcome differs")
     return {**{k:execution["request"][k] for k in ("operation_id","request_sha256","proof_sha256","approval_sha256")},
             "envelope_sha256":execution["grant"]["envelope_sha256"],"receipt":receipt,

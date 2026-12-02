@@ -266,3 +266,34 @@ def test_shared_key_install_preserves_original_rollback_journal(tmp_path,monkeyp
     central.cancelled=True
     assert prep.run_once(Transport(installed),installed,layout=layout)["status"]=="rollback_preparation_cancelled"
     assert not prep.has_pending(layout) and txn.load_state(layout)==state
+
+
+
+def test_selected_local_preparation_preserves_non_predecessor_and_matches_backend(tmp_path, monkeypatch):
+    from test_clientflow_local_release_inventory_140 import OLDER
+    from service1.clientflow_managed_rollback_preparation import _validate_inventory
+    from service1.clientflow_local_retention_review import LocalRetentionReviewRequest
+    layout, state, config, central = setup(tmp_path, monkeypatch)
+    observed = _inventory(state, layout, owner=os.geteuid())
+    target = next({k:v for k,v in row.items() if k != "manifest_sha256"}
+                  for row in observed["records"] if row["target_release_id"] == OLDER)
+    request = central.body["request"]
+    request.update(schema_version=2, installation_source="local",
+                   highest_release_sequence=observed["highest_release_sequence"], target=target)
+    # The coordinator derives from the permit/operation ID, not the predecessor.
+    central.body["request_sha256"] = _digest(request)
+    assert prep.run_once(central, config, layout=layout, start=True)["status"] == "rollback_prepared"
+    actual = central.proof["inventory"]
+    assert actual["previous_release_id"] == PREVIOUS
+    assert request["target"]["target_release_id"] == OLDER != PREVIOUS
+    assert _validate_inventory(request, LocalRetentionReviewRequest.model_validate(actual)) == actual
+    with pytest.raises(ValueError):
+        _validate_inventory({**request, "schema_version": 1},
+                            LocalRetentionReviewRequest.model_validate(actual))
+    with pytest.raises(ValueError):
+        _validate_inventory({**request, "highest_release_sequence": request["highest_release_sequence"]+1},
+                            LocalRetentionReviewRequest.model_validate(actual))
+    central.cancelled = True
+    assert prep.run_once(central, config, layout=layout)["status"] == "rollback_preparation_cancelled"
+    assert txn.load_state(layout) == state
+    assert install_coordinator.snapshot(root=prep._root(layout)) is None

@@ -45,11 +45,17 @@ def _operation(value, config, *, layout=None):
             and value.get("state") in {"requested", "prepared", "cancelled"}
             and isinstance(value.get("request"), dict), "Invalid rollback preparation response")
     doc = value["request"]
-    require(doc.get("schema_version") == 1 and doc.get("client_id") == config.client_id
+    require(doc.get("schema_version") in (1, 2) and doc.get("client_id") == config.client_id
             and doc.get("rollback_authorized") is False
             and value.get("request_sha256") == _digest(doc)
             and str(uuid.UUID(doc["operation_id"])) == doc["operation_id"],
             "Rollback preparation identity differs")
+    if doc["schema_version"] == 2:
+        require(doc.get("installation_source") == "local"
+                and type(doc.get("highest_release_sequence")) is int
+                and 0 < doc["target"]["target_release_sequence"] < doc["source"]["target_release_sequence"]
+                <= doc["highest_release_sequence"] <= 2147483647,
+                "Invalid selected rollback request")
     result = {"request": doc, "request_sha256": value["request_sha256"]}
     _binding(result)
     if doc.get("credential_id")!=config.credential_id:
@@ -79,10 +85,12 @@ def _observe(layout, operation, *, owner):
     inventory = _inventory(state, layout, owner=owner)
     doc = operation["request"]
     source, target = doc["source"], doc["target"]
+    selected = doc.get("schema_version") == 2
     require(inventory["active_release_id"] == source["target_release_id"]
-            and inventory["previous_release_id"] == target["target_release_id"]
-            and inventory["highest_release_sequence"] == source["target_release_sequence"],
-            "Local rollback predecessor differs")
+            and (selected or inventory["previous_release_id"] == target["target_release_id"])
+            and inventory["highest_release_sequence"] == (
+                doc["highest_release_sequence"] if selected else source["target_release_sequence"]),
+            "Local rollback predecessor or high-water differs")
     records = {record["target_release_id"]: record for record in inventory["records"]}
     for snap in (source,target):
         record = records.get(snap["target_release_id"])
