@@ -7,6 +7,12 @@ import pytest
 from service1 import clientflow_rollback_inventory as inventory
 from service1 import clientflow_rotation_inventory as survey
 from service1.clientflow_managed_release_registry import load_registry, release_record
+from service1.clientflow_rollback_archive_reference import load_reference
+
+
+def approved_manifest(registry, snapshot):
+    return next(row["manifest_sha256"] for row in load_reference(registry)["verified"]
+                if row["snapshot"] == snapshot)
 
 
 def test_server_preferred_and_older_local_release_not_limited_to_retention(monkeypatch):
@@ -14,7 +20,7 @@ def test_server_preferred_and_older_local_release_not_limited_to_retention(monke
     source = release_record(registry, registry["active"]["target_release_id"])["snapshot"]
     rows = {r["snapshot"]["target_release_sequence"]: r["snapshot"] for r in registry["releases"]}
     def local(seq):
-        return {**rows[seq], "manifest_sha256": "a" * 64}
+        return {**rows[seq], "manifest_sha256": approved_manifest(registry, rows[seq])}
     # 1250 is ordinary approved history outside the server retention set;
     # 1253 is a qualification-only release and must not be offered.
     calls = []
@@ -40,7 +46,7 @@ def test_invalid_server_does_not_silently_fall_back_to_local(monkeypatch):
     target = release_record(registry, registry["active"]["source_release_id"])["snapshot"]
     monkeypatch.setattr(inventory, "_server_status", lambda row: "unverified")
     result = inventory.project_versions(registry, source=source,
-        records=[{**target, "manifest_sha256": "a" * 64}], ubuntu_version="26.04")
+        records=[{**target, "manifest_sha256": approved_manifest(registry, target)}], ubuntu_version="26.04")
     assert len(result) == 1 and result[0]["preferred_source"] is None
     assert result[0]["server_status"] == "unverified"
     assert not result[0]["rollback_authorized"]
@@ -53,6 +59,9 @@ def test_projection_rejects_mismatched_local_snapshot_and_incompatible_platform(
     monkeypatch.setattr(inventory, "_server_status", lambda row: "absent")
     local = {**target, "bundle_sha256": "0"*64, "manifest_sha256": "a"*64}
     assert inventory.project_versions(registry, source=source, records=[local],
+                                      ubuntu_version="26.04") == []
+    wrong_manifest = {**target, "manifest_sha256": "0"*64}
+    assert inventory.project_versions(registry, source=source, records=[wrong_manifest],
                                       ubuntu_version="26.04") == []
     assert inventory.project_versions(registry, source=source, records=[target],
                                       ubuntu_version="unsupported") == []

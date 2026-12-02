@@ -374,7 +374,16 @@ def main():
             result = audit(load_registry(), release_ids=args.release_id)
         if args.review_successor:
             from service1.clientflow_retention_archive_reference import require_fresh_ci_match
-            require_fresh_ci_match(reviewed_1254_archive_registry(), result["archive"])
+            historical_registry = reviewed_1254_archive_registry()
+            require_fresh_ci_match(historical_registry, result["archive"])
+            from service1.clientflow_rollback_archive_reference import verify_audit_rows
+            live = load_registry()
+            if any(row["snapshot"]["target_release_id"] == ORDINARY_CANDIDATE_ID for row in live["releases"]):
+                verify_audit_rows(live, result["archive"], expected_ids={
+                    row["snapshot"]["target_release_id"] for row in historical_registry["releases"]})
+        if args.review_ordinary_candidate and result["candidate_registered"]:
+            from service1.clientflow_rollback_archive_reference import verify_audit_rows
+            verify_audit_rows(load_registry(), result, expected_ids={ORDINARY_CANDIDATE_ID})
         print(json.dumps(result, indent=2, sort_keys=True))
         print("PHASE_69_GITHUB_ARCHIVE_BYTES=PASS")
         if args.review_successor:
