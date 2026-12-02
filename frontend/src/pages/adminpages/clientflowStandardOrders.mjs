@@ -200,3 +200,45 @@ export function verifyOrderResult(result, targets, releaseId = BASELINE_ID, requ
   }
   return result;
 }
+
+
+// Browser recovery metadata is a locator, never an authorization or proof.
+// Only IDs are stored; credentials, passwords and full order bodies are excluded.
+export function receiptStorageKey(actorId) {
+  if (!Number.isSafeInteger(actorId) || actorId <= 0) throw new Error("Bestillingskonto kunne ikke verificeres");
+  return "clientflow.pending-order.v1." + actorId;
+}
+
+export function pendingOrderLocator(requestId, targetReleaseId, targets) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(requestId || "") ||
+      !/^clientflow-\d+\.\d+\.\d+-seq-[1-9]\d*$/.test(targetReleaseId || "") ||
+      !Array.isArray(targets) || !targets.length || targets.length > 200 ||
+      targets.some(row => !Number.isSafeInteger(row?.client_id) || row.client_id <= 0) ||
+      new Set(targets.map(row=>row.client_id)).size !== targets.length)
+    throw new Error("Bestillingsreferencen kunne ikke verificeres");
+  return {request_id:requestId,target_release_id:targetReleaseId,
+    targets:targets.map(row=>({client_id:row.client_id}))};
+}
+
+export function readPendingOrder(storage, actorId) {
+  const raw = storage.getItem(receiptStorageKey(actorId));
+  if (raw === null) return null;
+  if (raw.length > 12000) throw new Error("Ugyldig lokal bestillingsreference");
+  const parsed = JSON.parse(raw);
+  return pendingOrderLocator(parsed.request_id, parsed.target_release_id, parsed.targets);
+}
+
+export function rememberPendingOrder(storage, actorId, locator) {
+  const clean = pendingOrderLocator(locator.request_id, locator.target_release_id, locator.targets);
+  if (readPendingOrder(storage, actorId)) throw new Error("En tidligere bestilling afventer afstemning");
+  storage.setItem(receiptStorageKey(actorId), JSON.stringify(clean));
+  if (JSON.stringify(readPendingOrder(storage, actorId)) !== JSON.stringify(clean))
+    throw new Error("Bestillingsreferencen kunne ikke gemmes");
+  return clean;
+}
+
+export function clearPendingOrder(storage, actorId, requestId) {
+  if (readPendingOrder(storage, actorId)?.request_id !== requestId) return false;
+  storage.removeItem(receiptStorageKey(actorId));
+  return true;
+}

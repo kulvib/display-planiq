@@ -534,7 +534,7 @@ def read_release_administration(
     except ClientFlowCatalogError as exc:
         raise HTTPException(status_code=503, detail="Releasekatalogets kryptografiske autoritet er utilgængelig") from exc
     if catalog.get("managed_closed_standard") is True:
-        return _managed_standard_status(session, catalog)
+        return {**_managed_standard_status(session, catalog), "receipt_actor_id": int(user.id)}
     if catalog.get("catalog_sequence") == SUCCESSOR_SEQUENCE:
         return _closed_1251_status(session, catalog)
     if catalog.get("catalog_sequence") == BASELINE_SEQUENCE:
@@ -824,7 +824,7 @@ def read_managed_release_administration(
         raise HTTPException(status_code=503, detail="Releasekatalogets kryptografiske autoritet er utilgængelig") from exc
     if catalog.get("managed_closed_standard") is not True:
         raise HTTPException(status_code=503, detail="Managed standardkatalog kræves")
-    return _managed_standard_status(session, catalog)
+    return {**_managed_standard_status(session, catalog), "receipt_actor_id": int(user.id)}
 
 
 

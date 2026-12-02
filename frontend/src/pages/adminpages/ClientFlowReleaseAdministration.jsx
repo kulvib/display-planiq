@@ -222,7 +222,7 @@ export default function ClientFlowReleaseAdministration() {
           {status.pending_recoveries_complete !== true && <Alert severity="warning">Aktuelle recoveryopgaver kunne ikke verificeres. Hent status igen.</Alert>}
           {status.pending_recoveries_complete === true && <ClientFlowLocalRepairPanel rows={status.pending_recoveries} onChanged={refresh} />}
           {status.managed_catalog && status.closed_standard_transition_pending && <Alert severity="info">Standardpromovering afventer verificeret, lukket databasebinding. Ingen nye opdateringer kan bestilles.</Alert>}
-          {status.managed_rollout && <ClientFlowStandardOrderPanel managed status={status} onAuthorized={refresh} />}
+          {status.managed_rollout && <ClientFlowStandardOrderPanel key={status.receipt_actor_id ?? "unverified"} managed status={status} statusAvailable={liveStatus === "active" && !loading} onAuthorized={refresh} />}
           <ClientFlowRollbackPanel clients={available} refreshSignal={status} statusAvailable={liveStatus === "active" && !loading} />
           <ClientFlowFleetOverview clients={available} release={release} stableVersion={status.stable_version} activeRows={activeRows} activeComplete={activeComplete} managedPolicy={status.managed_rollout} />
           <Accordion disableGutters defaultExpanded={false} sx={panelSx}>

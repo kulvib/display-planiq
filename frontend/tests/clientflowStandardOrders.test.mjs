@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {BASELINE_ID, BASELINE_VERSION, validateStandardBaselineResponse, eligibleOrderClients, prepareOrderTargets, validateOrderAvailability, validateManagedPreview, verifyOrderResult, orderClientReadiness, requireUnchangedOrderDestination, validateCompatibilityProjection} from "../src/pages/adminpages/clientflowStandardOrders.mjs";
+import {BASELINE_ID, BASELINE_VERSION, validateStandardBaselineResponse, eligibleOrderClients, prepareOrderTargets, validateOrderAvailability, validateManagedPreview, verifyOrderResult, orderClientReadiness, requireUnchangedOrderDestination, validateCompatibilityProjection, receiptStorageKey, pendingOrderLocator, readPendingOrder, rememberPendingOrder, clearPendingOrder} from "../src/pages/adminpages/clientflowStandardOrders.mjs";
 
 const base = {
   phase:"standard_baseline",stable_release_id:BASELINE_ID,stable_version:BASELINE_VERSION,
@@ -168,4 +168,27 @@ test("durable order receipt must bind the exact request identity and every targe
   assert.throws(()=>verifyOrderResult({...result,request_id:undefined},targets,BASELINE_ID,requestId));
   assert.throws(()=>verifyOrderResult({...result,request_id:"other"},targets,BASELINE_ID,requestId));
   assert.throws(()=>verifyOrderResult({...result,deployments:[]},targets,BASELINE_ID,requestId));
+});
+
+
+test("browser recovery locator is actor scoped, restart readable and contains no credentials",()=>{
+  const values=new Map();
+  const storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};
+  const id="c8fbb93e-d387-4f90-b2d7-36cb668d961e";
+  const locator=pendingOrderLocator(id,"clientflow-1.4.5-seq-1255",[{client_id:3,password:"not-stored",expected_source_version:"1.4.4"}]);
+  assert.deepEqual(locator.targets,[{client_id:3}]);
+  assert.equal(readPendingOrder(storage,1),null);
+  rememberPendingOrder(storage,1,locator);
+  assert.deepEqual(readPendingOrder(storage,1),locator);
+  assert.equal(readPendingOrder(storage,2),null);
+  assert.throws(()=>rememberPendingOrder(storage,1,locator));
+  assert.equal(clearPendingOrder(storage,1,"other"),false);
+  assert.deepEqual(readPendingOrder(storage,1),locator);
+  assert.equal(clearPendingOrder(storage,1,id),true);
+  assert.equal(readPendingOrder(storage,1),null);
+  assert.throws(()=>receiptStorageKey(null));
+  assert.throws(()=>pendingOrderLocator(id,locator.target_release_id,[{client_id:3},{client_id:3}]));
+  values.set(receiptStorageKey(1),"invalid");
+  assert.throws(()=>readPendingOrder(storage,1));
+  assert.throws(()=>rememberPendingOrder({getItem:()=>null,setItem:()=>{}},1,locator));
 });
