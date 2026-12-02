@@ -2717,7 +2717,7 @@ def _selected_managed_rollback(layout, state, *, target, operation_id, permit_fi
     doc = operation["request"]
     if doc.get("schema_version") != 2:
         return False
-    if (doc.get("installation_source") != "local"
+    if (doc.get("installation_source") not in {"local", "server"}
             or doc.get("operation_id") != operation_id
             or operation.get("request_sha256") != _digest(doc)
             or doc.get("rollback_authorized") is not False
@@ -2727,6 +2727,12 @@ def _selected_managed_rollback(layout, state, *, target, operation_id, permit_fi
             or data.get("cancellation") is not None
             or install_coordinator.snapshot(root=_manual_rollback_coordination_root(layout)) != _binding(operation)):
         raise TransactionError("Managed valgt rollbackmål matcher ikke installationsreservation")
+    if doc["installation_source"] == "server":
+        if not all(isinstance(doc.get(key), str) and _SHA256_RE.fullmatch(doc[key])
+                   for key in ("inventory_sha256", "target_manifest_sha256", "target_source_tree_sha256")):
+            raise TransactionError("Server rollback archive binding differs")
+        from .server_rollback_publication import verify_published
+        verify_published(state, operation)
     return True
 
 

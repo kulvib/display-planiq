@@ -185,7 +185,7 @@ def installation_after(session,deployment,*,exclude_operation_id=None):
             permit=session.get(ClientFlowRollbackPermit,row.id)
             installation=closure.payload["installation"]
             src,dst=doc["source"],doc["target"]
-            prep.require(doc.get("installation_source")=="local"
+            prep.require(doc.get("installation_source") in {"local", "server"}
                          and src==before["snapshot"]
                          and doc["highest_release_sequence"]==before["highest_release_sequence"]
                          ==installation["highest_release_sequence"]

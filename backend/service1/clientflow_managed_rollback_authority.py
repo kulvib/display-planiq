@@ -114,14 +114,14 @@ def _context(session, *, client_id, operation_id, request_sha256, proof_sha256, 
     managed.require_success_evidence(session, latest, historical)
     if selected:
         from . import clientflow_selected_rollback as selected_rollback
-        prep.require(selected_rollback.enabled(), "Selected rollback protocol is not released")
+        prep.require(selected_rollback.source_enabled(doc["installation_source"]), "Selected rollback protocol is not released")
         selected_rollback.require_anchor(session, latest, doc, exclude_operation_id=row.id)
         source, target, reference = selected_rollback.select_pair(registry,
             source_id=doc["source"]["target_release_id"], target_id=doc["target"]["target_release_id"],
-            ubuntu_version=client.ubuntu_version)
+            ubuntu_version=client.ubuntu_version, installation_source=doc["installation_source"])
         prep.require(source["snapshot"] == doc["source"] and target["snapshot"] == doc["target"],
                      "Selected rollback edge differs")
-        selected_rollback.require_local_source(registry, target)
+        selected_rollback.require_source(registry, target, doc["installation_source"])
     else:
         source, target = readiness.registered_reverse_edge(registry,
             source_id=doc["source"]["target_release_id"], target_id=doc["target"]["target_release_id"])
@@ -147,6 +147,12 @@ def _context(session, *, client_id, operation_id, request_sha256, proof_sha256, 
                          reference[snap["target_release_id"]]["manifest_sha256"]
                          for snap in (doc["source"], doc["target"])),
                      "Selected rollback manifests differ from independent archive")
+        if doc["installation_source"] == "server":
+            evidence = reference[doc["target"]["target_release_id"]]
+            prep.require(doc["target_manifest_sha256"] == evidence["manifest_sha256"]
+                         and doc["target_source_tree_sha256"] == evidence["source_tree_sha256"],
+                         "Server rollback archive binding differs")
+            _verified_artifact(target, evidence["manifest_sha256"])
     else:
         _verified_artifact(target, manifests[target["snapshot"]["target_release_id"]])
     trust = readiness.approved_source_trust(source,

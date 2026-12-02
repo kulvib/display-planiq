@@ -30,7 +30,16 @@ def enabled():
     return SELECTED_LOCAL_PROTOCOL_RELEASED is True and delivery_enabled()
 
 
-def select_pair(registry, *, source_id, target_id, ubuntu_version):
+def source_enabled(installation_source):
+    if installation_source == "local":
+        return enabled()
+    if installation_source == "server":
+        from .clientflow_server_rollback_artifact import enabled as server_enabled
+        return server_enabled()
+    return False
+
+
+def select_pair(registry, *, source_id, target_id, ubuntu_version, installation_source="local"):
     from .clientflow_managed_release_registry import validate_registry, release_record
     validate_registry(registry)
     source, target = release_record(registry, source_id), release_record(registry, target_id)
@@ -43,7 +52,13 @@ def select_pair(registry, *, source_id, target_id, ubuntu_version):
     for snap in (src, dst):
         require_centrally_eligible_release(release_id=snap["target_release_id"],
                                           release_sequence=snap["target_release_sequence"])
-    prep.require((src["bundle_sha256"], dst["bundle_sha256"]) in REVIEWED_LOCAL_PAIRS,
+    prep.require(installation_source in {"local", "server"}, "Unknown rollback installation source")
+    if installation_source == "server":
+        from .clientflow_server_rollback_artifact import REVIEWED_SERVER_PAIRS
+        reviewed = REVIEWED_SERVER_PAIRS
+    else:
+        reviewed = REVIEWED_LOCAL_PAIRS
+    prep.require((src["bundle_sha256"], dst["bundle_sha256"]) in reviewed,
                  "Selected rollback pair is not reviewed")
     reference = {r["snapshot"]["target_release_id"]: r for r in load_reference(registry)["verified"]}
     prep.require(all(reference[snap["target_release_id"]]["snapshot"] == snap for snap in (src, dst)),
@@ -58,6 +73,16 @@ def require_local_source(registry, target):
     status = _server_status(target) if rid in registry["retained_release_ids"] else "not_retained"
     prep.require(status in {"absent", "not_retained"},
                  "Selected rollback requires Server staging or Server verification")
+
+
+def require_source(registry, target, installation_source):
+    if installation_source == "local":
+        require_local_source(registry, target)
+    else:
+        from .clientflow_rollback_inventory import _server_status
+        prep.require(installation_source == "server"
+            and target["snapshot"]["target_release_id"] in registry["retained_release_ids"]
+            and _server_status(target) == "verified", "Verified Server rollback artifact required")
 
 
 def require_anchor(session, deployment, doc, *, exclude_operation_id=None):
@@ -106,7 +131,7 @@ def create(session, *, client_id, actor_user_id, request_id, survey_id, source_i
             and doc["reason_sha256"] == reason_sha,
             "Selected rollback request retry differs")
         return prep._status(session, row, body)
-    prep.require(enabled(), "Selected rollback protocol is not released")
+    prep.require(source_enabled("local") or source_enabled("server"), "Selected rollback protocol is not released")
     prep.require(client.organization_id == expected_organization_id and control.revision == expected_revision,
                  "Selected rollback scope changed")
     require_no_pending(session, client_id=client_id)
@@ -115,13 +140,16 @@ def create(session, *, client_id, actor_user_id, request_id, survey_id, source_i
     prep.require(inventory["state"] == "succeeded" and inventory["source"]["target_release_id"] == source_id,
                  "Fresh selected rollback inventory required")
     selected = [r for r in inventory["versions"] if r["release_id"] == target_id]
-    prep.require(len(selected) == 1 and selected[0]["preferred_source"] == "local"
-                 and selected[0]["local_reported"] is True,
-                 "Selected rollback requires verified local metadata and no Server copy")
+    prep.require(len(selected) == 1 and selected[0]["preferred_source"] in {"local", "server"},
+                 "Selected rollback target unavailable")
+    installation_source = selected[0]["preferred_source"]
+    prep.require(source_enabled(installation_source)
+        and (installation_source == "server" or selected[0]["local_reported"] is True),
+        "Selected rollback installation source not released")
     registry = managed.load_registry()
     source, target, reference = select_pair(registry, source_id=source_id, target_id=target_id,
-                                            ubuntu_version=client.ubuntu_version)
-    require_local_source(registry, target)
+        ubuntu_version=client.ubuntu_version, installation_source=installation_source)
+    require_source(registry, target, installation_source)
     policy = read_release_security_policy()
     trust = approved_source_trust(source, expected_manifest_sha256=reference[source_id]["manifest_sha256"])
     require_matching_signer(trust, **configured_public_identity(), policy_revision=policy["revision"],
@@ -141,11 +169,14 @@ def create(session, *, client_id, actor_user_id, request_id, survey_id, source_i
         "cancellation_event_id": prep.event_id(prep.CANCELLED, request_id),
         "cancellation_ack_event_id": prep.event_id(prep.CANCEL_ACK, request_id),
         "closure_event_id": prep.event_id(prep.CLOSED, request_id), "rollback_authorized": False,
-        "installation_source": "local", "survey_id": survey_id,
+        "installation_source": installation_source, "survey_id": survey_id,
         "inventory_sha256": inventory["inventory_sha256"],
         "highest_release_sequence": inventory["highest_release_sequence"],
         "reason": reason, "reason_sha256": reason_sha, "authorization_at": now,
         "authorization_expires_at": now + APPROVAL_TTL}
+    if installation_source == "server":
+        doc.update(target_manifest_sha256=reference[target_id]["manifest_sha256"],
+                   target_source_tree_sha256=reference[target_id]["source_tree_sha256"])
     require_anchor(session, latest, doc)
     body = {"request": doc, "request_sha256": digest(doc)}
     row = append_event(session, deployment_id=latest.id, credential_id=credential.id,
@@ -156,7 +187,7 @@ def create(session, *, client_id, actor_user_id, request_id, survey_id, source_i
 
 def verify_authorization(doc, *, actor_user_id, reason, now):
     from .clientflow_managed_rollback_authority import APPROVAL_TTL
-    prep.require(doc.get("schema_version") == 2 and doc.get("installation_source") == "local"
+    prep.require(doc.get("schema_version") == 2 and doc.get("installation_source") in {"local", "server"}
                  and type(doc.get("authorization_at")) is int
                  and type(doc.get("authorization_expires_at")) is int
                  and doc["authorization_expires_at"] == doc["authorization_at"] + APPROVAL_TTL
@@ -175,7 +206,7 @@ def approve_observation(session, row, body, proof_sha256):
         return
     # The original operator's confirmation is the only approval. No later
     # operator password or replacement reason is accepted by the issuer.
-    if not enabled() or authority._now() >= doc["authorization_expires_at"]:
+    if not source_enabled(doc.get("installation_source", "local")) or authority._now() >= doc["authorization_expires_at"]:
         return
     authority.approve(session, client_id=doc["client_id"], operation_id=row.id,
         request_sha256=body["request_sha256"], proof_sha256=proof_sha256,
@@ -193,7 +224,7 @@ def expire_unissued_order(session, row, body):
     from . import clientflow_managed_rollback_authority as authority
     from .clientflow_rollback_models import ClientFlowRollbackPermit
     doc = body["request"]
-    if doc.get("schema_version") != 2 or doc.get("installation_source") != "local":
+    if doc.get("schema_version") != 2 or doc.get("installation_source") not in {"local", "server"}:
         return False
     if authority._now() < doc["authorization_expires_at"]:
         return False
@@ -213,7 +244,7 @@ def expire_unissued_order(session, row, body):
 
 
 def valid_expiry_cancellation(doc, data):
-    return (doc.get("schema_version") == 2 and doc.get("installation_source") == "local"
+    return (doc.get("schema_version") == 2 and doc.get("installation_source") in {"local", "server"}
             and set(data) == {"operation_id", "request_sha256", "reason", "authorization_expires_at"}
             and data["reason"] == "selected_authorization_expired"
             and type(data["authorization_expires_at"]) is int
