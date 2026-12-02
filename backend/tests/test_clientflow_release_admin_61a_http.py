@@ -2640,3 +2640,76 @@ def test_authenticated_rotation_inventory_full_fleet_and_revocation(environment,
     session.flush()
     with pytest.raises(ValueError,match="no longer authenticated"):
         survey.collect_authenticated_surveys(session,registry,db,**args)
+
+
+
+def test_selected_rollback_inventory_is_not_rotation_authority(environment, monkeypatch):
+    from datetime import timezone
+    from uuid import uuid4
+    import hashlib
+    import json
+    from service1 import clientflow_rotation_inventory as survey
+    from service1 import clientflow_rollback_inventory as inventory
+    from service1.shared_domain import claim_shared_command, complete_shared_command
+    http, session = environment
+    now = survey.utcnow()
+    boot, credential_id, batch = [str(uuid4()) for _ in range(3)]
+    client = session.get(Client, 3)
+    client.last_boot_id = boot
+    client.ubuntu_version = "26.04"
+    session.add(client)
+    credential = ClientDomainCredential(id=credential_id, client_id=3, domain="system",
+        secret_hash="fixture-not-a-credential", token_version=0, created_at=now)
+    session.add(credential)
+    session.flush()
+    session.add(ClientDomainStatus(id=str(uuid4()), client_id=3, domain="system",
+        credential_id=credential_id, observed_state="online", boot_id=boot, reported_at=now,
+        status_payload={"broker_socket": True, "rotation_inventory_protocol": 1}))
+    session.commit()
+    registry = survey.load_registry()
+    assert registry["active"]["enabled"] is True
+    source = next(r["snapshot"] for r in registry["releases"]
+                  if r["snapshot"]["target_release_id"] == registry["active"]["target_release_id"])
+    predecessor = next(r["snapshot"] for r in registry["releases"]
+                       if r["snapshot"]["target_release_id"] == registry["active"]["source_release_id"])
+    # The HTTP fixture is not a physically installed 1255 host. Supply that
+    # independently checked source while exercising the real System queue.
+    monkeypatch.setattr(inventory, "_current_source", lambda s, c: source)
+    monkeypatch.setattr(inventory, "_server_status", lambda row: "absent")
+    args = dict(client_id=3, survey_id=batch, actor_user_id=1)
+    queued = inventory.queue_inventory(session, **args)
+    session.commit()
+    assert queued["state"] == "queued" and not queued["rollback_authorized"]
+    assert inventory.queue_inventory(session, **args) == queued
+    session.commit()
+    assert inventory.read_inventory(session, **args)["state"] == "queued"
+    with pytest.raises(ValueError, match="Unknown rotation survey"):
+        survey.batch_status(session, batch)
+    row = session.get(ClientCommand, survey.command_id(batch, 3))
+    claimed = claim_shared_command(session, credential=credential, lease_seconds=300)["claimed"]
+    assert claimed["command"]["id"] == row.id
+    local = {"active_release_id": source["target_release_id"],
+        "previous_release_id": predecessor["target_release_id"],
+        "highest_release_sequence": source["target_release_sequence"],
+        "records": [{**r, "manifest_sha256": "a"*64} for r in (source, predecessor)]}
+    report = {"schema_version": 1, "client_id": 3,
+        "observed_at": datetime.now(timezone.utc).isoformat(), "inventory": local,
+        "inventory_sha256": hashlib.sha256(json.dumps(local, sort_keys=True,
+            separators=(",", ":")).encode()).hexdigest(), "deletion_authorized": False}
+    result = {"survey_id": batch, "command_id": row.id,
+              "registry_fingerprint": survey.fingerprint(registry), "boot_id": boot, "report": report}
+    complete_shared_command(session, credential=credential, command_id=row.id,
+                            claim_token=claimed["claim_token"], result=result)
+    session.commit()
+    checked = inventory.read_inventory(session, **args)
+    assert checked["state"] == "succeeded" and not checked["rollback_authorized"]
+    assert [r["release_id"] for r in checked["versions"]] == [predecessor["target_release_id"]]
+    assert checked["versions"][0]["preferred_source"] == "local"
+    assert survey.latest_batch_status(session, source_registry_fingerprint=survey.fingerprint(registry)) is None
+    with pytest.raises(ValueError, match="scope differs"):
+        inventory.read_inventory(session, **{**args, "actor_user_id": 999})
+    credential.token_version += 1
+    session.add(credential)
+    session.flush()
+    with pytest.raises(ValueError, match="scope differs"):
+        inventory.read_inventory(session, **args)
