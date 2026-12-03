@@ -24,6 +24,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
   const targetVersion = policy?.target_version ?? BASELINE_VERSION;
   const targetId = policy?.target_release_id ?? BASELINE_ID;
   const orderPath = ORDER_PATH + (managed ? "/managed" : "");
+  const selectionHeadingId = React.useId();
   const [query, setQuery] = React.useState("");
   const [organization, setOrganization] = React.useState("all");
   const [selected, setSelected] = React.useState([]);
@@ -239,7 +240,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
         <Stack spacing={1}><Typography>Kontrollerer opdatering og releasefiler …</Typography><LinearProgress aria-label="Kontrollerer opdatering" /></Stack>
       </Alert>}
       <Accordion disableGutters defaultExpanded={!managed || allowed} variant="outlined" sx={{borderRadius:1}}>
-        <AccordionSummary expandIcon={<span aria-hidden="true">⌄</span>}><Typography fontWeight={750}>Vælg klienter{visible.length ? " (" + visible.length + ")" : ""}</Typography></AccordionSummary>
+        <AccordionSummary id={selectionHeadingId} aria-controls={selectionHeadingId+"-panel"} aria-label={"Vælg klienter"+(visible.length ? " ("+visible.length+")" : "")} expandIcon={<span aria-hidden="true">⌄</span>}><Typography fontWeight={750}>Vælg klienter{visible.length ? " (" + visible.length + ")" : ""}</Typography></AccordionSummary>
         <AccordionDetails><Stack spacing={1.5}>
       <TextField size="small" fullWidth label="Målversion" value={`ClientFlow ${targetVersion}`}
         slotProps={{input:{readOnly:true}}}

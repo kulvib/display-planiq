@@ -215,7 +215,7 @@ try{
   assert.ok(!navigation.errorText,navigation.errorText||"Browser navigation failed");
   const result=await until(async()=>{
     const evaluated=await cdp.send("Runtime.evaluate",{expression:
-      '(()=>{const e=document.getElementById("result");return {url:location.href,ready:document.readyState,state:e?.dataset.state||"missing",stage:e?.dataset.stage||"",result:e?.textContent||"",text:document.getElementById("root")?.innerText?.slice(0,1200)||""}})()',
+      '(()=>{const e=document.getElementById("result");return {url:location.href,ready:document.readyState,state:e?.dataset.state||"missing",stage:e?.dataset.stage||"",result:e?.textContent||"",text:document.getElementById("root")?.innerText?.slice(0,1800)||"",controls:[...document.querySelectorAll("[aria-expanded],input,button,[role=combobox]")].slice(0,45).map(x=>({tag:x.tagName,id:x.id,role:x.getAttribute("role"),label:x.getAttribute("aria-label"),labelledBy:x.getAttribute("aria-labelledby"),controls:x.getAttribute("aria-controls"),expanded:x.getAttribute("aria-expanded"),disabled:x.disabled===true,text:x.tagName==="INPUT"?"":(x.innerText||"").slice(0,120)}))}})()',
       returnByValue:true});
     lastPage=evaluated?.result?.value||lastPage;
     if(lastPage?.state==="passed"||lastPage?.state==="failed")return lastPage.result;

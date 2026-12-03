@@ -32,22 +32,26 @@ function visible(el){return !!el&&el.getBoundingClientRect().width>0&&el.getBoun
 function findText(selector,pattern,scope=document){
   return [...scope.querySelectorAll(selector)].find(el=>visible(el)&&pattern.test(el.innerText?.trim()||""));
 }
-// Use the accordion's actual title, not its complete rendered innerText:
-// MUI includes the decorative expand glyph (e.g. "⌄") in innerText even
-// when that glyph is aria-hidden. Verify the expandable control separately.
+// Match the explicit accessible control name. Verify the real ARIA region
+// relationship, visible title, expanded state and region, not MUI CSS classes.
 function accordion(pattern,scope=document){
-  const matches=[...scope.querySelectorAll('[aria-expanded][aria-controls]')].filter(el=>
+  const matches=[...scope.querySelectorAll('[aria-expanded][aria-controls][aria-label]')].filter(el=>
     visible(el)&&(el.tagName==="BUTTON"||el.getAttribute("role")==="button")&&
-    [...el.querySelectorAll(".MuiTypography-root")].some(title=>
-      visible(title)&&pattern.test(title.textContent.trim())));
+    pattern.test(el.getAttribute("aria-label")||""));
   require(matches.length<=1,"Ambiguous accordion title");
   return matches[0];
 }
 async function expandAccordion(pattern,scope,reason){
   const el=await until(()=>accordion(pattern,scope),reason);
+  const title=el.getAttribute("aria-label");
+  require(el.id&&el.innerText.includes(title),reason+" visible title differs");
+  const region=document.getElementById(el.getAttribute("aria-controls"));
+  require(region&&region.getAttribute("role")==="region"&&region.getAttribute("aria-labelledby")===el.id,
+    reason+" region binding differs");
   if(el.getAttribute("aria-expanded")!=="true")el.click();
-  await until(()=>el.getAttribute("aria-expanded")==="true",reason+" did not expand");
-  return el;
+  await until(()=>el.getAttribute("aria-expanded")==="true"&&visible(region),
+    reason+" did not expand");
+  return region;
 }
 const button=(text,scope=document)=>findText("button",new RegExp("^"+text+"$"),scope);
 const update=()=>document.querySelector('section[aria-label="Opdatering"]');
@@ -104,8 +108,8 @@ async function run(){
   rootNode.style.width="1200px";
   mark("wide_narrow_responsive_layout");
   result.dataset.stage="client_selection";
-  await expandAccordion(/^Vælg klienter(?: \(\d+\))?$/,update(),"Selection accordion missing");
-  await until(()=>visible(field(update(),"Målversion")),"Target field not visible");
+  const selectionRegion=await expandAccordion(/^Vælg klienter(?: \(\d+\))?$/,update(),"Selection accordion missing");
+  await until(()=>visible(field(selectionRegion,"Målversion")),"Target field not visible");
   const target=await until(()=>field(update(),"Målversion"),"Target field missing");
   require(target.readOnly&&target.value==="ClientFlow 9.8.7"&&
     [...update().querySelectorAll("input")].filter(el=>el.labels&&[...el.labels].some(l=>l.innerText.trim()==="Målversion")).length===1,
@@ -136,8 +140,8 @@ async function run(){
   await until(()=>!visible(document.querySelector('[role="dialog"]')),"Dialog did not close");
   mark("exact_review_and_password_gate");
   result.dataset.stage="combined_history";
-  await expandAccordion(/^Afsluttede handlinger · historik$/,document,"History accordion missing");
-  await until(()=>text().includes("Kilde: Lokal")&&text().includes("Verificeret version: 9.8.6"),"Unified rollback history missing");
+  const historyRegion=await expandAccordion(/^Afsluttede handlinger · historik$/,document,"History accordion missing");
+  await until(()=>historyRegion.innerText.includes("Kilde: Lokal")&&historyRegion.innerText.includes("Verificeret version: 9.8.6"),"Unified rollback history missing");
   mark("rendered_update_and_rollback_history");
   result.dataset.stage="closed_policy";
   await transition("closed");

@@ -704,3 +704,13 @@ test("I38N active rollback status is a bounded display of the verified reservati
   assert.match(ui,/Aktive rollbacks/);
   assert.match(ui,/Aktiv rollbackstatus kunne ikke verificeres/);
 });
+
+
+test("release selection and history expose unique accessible accordion region bindings",()=>{
+  const order=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
+  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  assert.match(order,/const selectionHeadingId = React\.useId\(\)/);
+  assert.match(order,/id=\{selectionHeadingId\} aria-controls=\{selectionHeadingId\+"-panel"\} aria-label=/);
+  assert.match(ui,/const historyHeadingId = React\.useId\(\)/);
+  assert.match(ui,/id=\{historyHeadingId\} aria-controls=\{historyHeadingId\+"-panel"\} aria-label="Afsluttede handlinger · historik"/);
+});
