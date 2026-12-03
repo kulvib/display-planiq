@@ -279,7 +279,7 @@ def test_historical_exact_1254_build_base_remains_valid_but_current_source_does_
     assert historical['source_verified'] and historical['candidate_identity_advanced']
     assert historical['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
     assert not historical['deployment_authorized']
-    assert not gate.inspect(REPO)['candidate_identity_advanced']
+    # Current candidate eligibility is independently checked below.
 
 def _stage_ordinary_source(root):
     from scripts.tests.qualification_registry_fixture import historical_1255_transaction_bytes, historical_1255_controller_bytes
@@ -334,13 +334,52 @@ def test_ordinary_1255_rejects_rehashed_reviewed_source_changes(tmp_path, name):
     assert not report['candidate_identity_advanced']
     assert not report['deployment_authorized']
 
-def test_actual_registered_ordinary_source_cannot_build_again_or_authorize_deployment():
+def test_actual_general_candidate_is_build_only():
     report = gate.inspect(REPO)
     assert report['source_verified'], report['checks']
-    assert (report['version'], report['release_sequence']) == ('1.4.5', 1255)
-    assert report['candidate_identity_advanced'] is False
-    assert report['result'] == 'STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE'
+    assert (report['version'], report['release_sequence']) == ('1.4.6', 1256)
+    assert report['candidate_identity_advanced'] is True
+    assert report['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
     for name in ('release_approved', 'deployment_authorized', 'signature_verified',
                  'pilot_accepted', 'fresh_install_concurrency_proven'):
         assert report[name] is False
 
+
+
+def _stage_general_source(root):
+    from clientflow_69f_candidate_contract import GENERAL_PINS
+    for name in (*GENERAL_PINS, 'client/VERSION', 'client/release/release-input.json'):
+        (root / name).write_bytes((REPO / name).read_bytes())
+        _rehash(root, name)
+
+
+def test_registered_1255_cannot_be_rebuilt_from_new_source(tmp_path):
+    root = _copy_repository(tmp_path)
+    _stage_general_source(root)
+    (root / 'client/VERSION').write_text('1.4.5\n')
+    _rehash(root, 'client/VERSION')
+    path = root / 'client/release/release-input.json'
+    inputs = json.loads(path.read_bytes())
+    inputs['release_sequence'] = 1255
+    path.write_text(json.dumps(inputs) + '\n')
+    _rehash(root, 'client/release/release-input.json')
+    report = gate.inspect(root)
+    assert report['source_verified'] and not report['candidate_identity_advanced']
+    assert not report['release_approved'] and not report['deployment_authorized']
+
+
+@pytest.mark.parametrize('name', [
+    'backend/service1/clientflow_managed_release_registry.json',
+    'backend/service1/clientflow_1255_successor_approval.json',
+    'client/release/rollback-trust.json',
+    'client/release/lib/clientflow_release/update_controller.py',
+])
+def test_general_candidate_rejects_rehashed_pin_changes(tmp_path, name):
+    root = _copy_repository(tmp_path)
+    _stage_general_source(root)
+    path = root / name
+    path.write_bytes(path.read_bytes() + b'\n')
+    _rehash(root, name)
+    report = gate.inspect(root)
+    assert not report['candidate_identity_advanced']
+    assert not report['deployment_authorized']
