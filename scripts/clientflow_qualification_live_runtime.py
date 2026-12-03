@@ -14,6 +14,10 @@ from uuid import UUID
 from service1 import clientflow_managed_rollout as managed
 from service1.client_domain_models import DisplayDesiredConfiguration
 from service1.client_presence import load_client_presence, PRESENCE_TIMEOUT_SECONDS
+from service1.display_control import (
+    DISPLAY_DESIRED_SCHEMA, DISPLAY_CONFIGURATION_SCHEMA,
+    DISPLAY_CONFIGURATION_V1_SCHEMA, display_agent_supports_configuration_v2,
+)
 from service1.models import Client
 
 CHECKS = (
@@ -153,18 +157,26 @@ def _network(status, now):
             "diagnostics_observed_at": measured.isoformat()}
 
 
-def _configuration(display, desired):
+def _configuration(display, desired, agent_version):
     runtime = _mapping(display.get("runtime"))
+    # Durable desired-state schema and agent wire schema are distinct contracts.
+    wire_schema = (DISPLAY_CONFIGURATION_SCHEMA
+                   if display_agent_supports_configuration_v2(agent_version)
+                   else DISPLAY_CONFIGURATION_V1_SCHEMA)
     managed.require(desired is not None and _positive(desired.revision)
-                    and desired.schema_version == 1
+                    and type(desired.schema_version) is int
+                    and desired.schema_version == DISPLAY_DESIRED_SCHEMA
                     and isinstance(desired.kiosk_url, str) and bool(desired.kiosk_url.strip())
                     and type(runtime.get("configuration_revision")) is int
                     and runtime["configuration_revision"] == desired.revision
-                    and runtime.get("configuration_schema_version") == desired.schema_version
+                    and type(runtime.get("configuration_schema_version")) is int
+                    and runtime["configuration_schema_version"] == wire_schema
                     and type(runtime.get("browser_refresh_interval_sec")) is int
                     and runtime["browser_refresh_interval_sec"] == desired.browser_refresh_interval_sec,
                     "Desired and reported Display configuration differ")
     return {"configuration_revision": desired.revision,
+            "desired_schema_version": desired.schema_version,
+            "runtime_configuration_schema_version": wire_schema,
             "browser_refresh_interval_sec": desired.browser_refresh_interval_sec,
             "rendered_content_verified": False}
 
@@ -219,7 +231,7 @@ def evaluate_live_runtime(presence, policy, desired, now, completed_at):
         lambda: _lockdown(display),
         lambda: _services(status),
         lambda: _network(status, now),
-        lambda: _configuration(display, desired),
+        lambda: _configuration(display, desired, presence.display.agent_version),
         lambda: _inventory(system, now),
     )
     return [identity] + [_check(name, verify) for name, verify in zip(CHECKS[1:], verifiers, strict=True)]
