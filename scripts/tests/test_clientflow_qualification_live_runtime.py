@@ -25,7 +25,7 @@ def sample():
     display = domain("display", {"runtime": {"schema_version": 1, "state": "running",
         "browser_requested": True, "browser_pid": 123, "browser_fullscreen": "fullscreen",
         "browser_fullscreen_updated_at": NOW.timestamp(), "configuration_revision": 5,
-        "configuration_schema_version": 1, "browser_refresh_interval_sec": 900},
+        "configuration_schema_version": 2, "browser_refresh_interval_sec": 900},
         "kiosk_lockdown": {"schema_version": 1, "desired": True, "status": "applied",
                            "enforcement": {"ok": True}}})
     system = domain("system", {"broker_socket": True,
@@ -114,3 +114,52 @@ def test_no_false_pass_on_partial_runtime(sample, index, change):
     results = run(sample)
     assert results[index]["state"] == "FAIL"
     assert results[0]["state"] == "PASS"
+
+
+@pytest.mark.parametrize("version,wire,interval,expected", [
+    ("1.4.5", 2, 900, True),
+    ("1.4.5", 2, 120, True),
+    ("1.4.5", 2, 0, True),
+    ("1.4.5", 1, 900, False),
+    ("1.4.5", 3, 900, False),
+    ("1.4.5", True, 900, False),
+    ("1.4.5", "2", 900, False),
+    ("1.3.11", 1, 900, True),
+    ("1.3.11", 2, 900, False),
+    ("1.3.12", 2, 900, True),
+])
+def test_configuration_distinguishes_storage_from_wire_schema(sample, version, wire, interval, expected):
+    presence, desired = sample
+    runtime = presence.display.status_payload["runtime"]
+    runtime["configuration_schema_version"] = wire
+    runtime["browser_refresh_interval_sec"] = interval
+    desired.browser_refresh_interval_sec = interval
+    if expected:
+        evidence = live._configuration(presence.display.status_payload, desired, version)
+        assert evidence["desired_schema_version"] == 1
+        assert evidence["runtime_configuration_schema_version"] == wire
+        assert evidence["rendered_content_verified"] is False
+    else:
+        with pytest.raises(ValueError):
+            live._configuration(presence.display.status_payload, desired, version)
+
+
+def test_current_agent_configuration_still_requires_exact_revision_and_interval(sample):
+    presence, desired = sample
+    runtime = presence.display.status_payload["runtime"]
+    runtime["browser_refresh_interval_sec"] = 120
+    assert run(sample)[5]["state"] == "FAIL"
+    runtime["browser_refresh_interval_sec"] = desired.browser_refresh_interval_sec
+    runtime["configuration_revision"] = desired.revision - 1
+    assert run(sample)[5]["state"] == "FAIL"
+
+
+def test_windowed_and_disabled_lockdown_still_block(sample):
+    presence, _ = sample
+    display = presence.display.status_payload
+    display["runtime"]["browser_fullscreen"] = "windowed"
+    display["kiosk_lockdown"].update(desired=False, status="disabled")
+    results = run(sample)
+    assert results[1]["state"] == "FAIL"
+    assert results[2]["state"] == "FAIL"
+    assert results[5]["state"] == "PASS"
