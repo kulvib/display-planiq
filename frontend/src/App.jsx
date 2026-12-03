@@ -16,6 +16,7 @@ const HomePage = lazy(() => import("./HomePage"));
 const NotFound = lazy(() => import("./NotFound"));
 const CalendarPage = lazy(() => import("./pages/calendarpage/CalendarPage"));
 const AdminPage = lazy(() => import("./pages/adminpages/AdminPage"));
+const ClientFlowReleaseEngineering = lazy(() => import("./pages/adminpages/ClientFlowReleaseAdministration"));
 const RemoteDesktop = lazy(
   () => import("./pages/clientdetailspage/remotedesktop/RemoteDesktop"),
 );
@@ -102,6 +103,10 @@ export default function App() {
                 <AdminPage />
               </AdminRoute>
             }
+          />
+          <Route
+            path="administration/releasekvalifikation"
+            element={<AdminRoute requireSuperadmin><ClientFlowReleaseEngineering engineering /></AdminRoute>}
           />
           <Route
             path="installationskoder"

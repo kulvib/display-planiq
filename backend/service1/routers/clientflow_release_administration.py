@@ -356,7 +356,8 @@ def _release_inventory(session: Session) -> dict:
     deployment_rows = session.exec(
         select(ClientFlowDeployment, Client.name)
         .join(Client, ClientFlowDeployment.client_id == Client.id)
-        .order_by(ClientFlowDeployment.requested_at.desc(), ClientFlowDeployment.id.desc())
+        .where(ClientFlowDeployment.completed_at.is_not(None))
+        .order_by(ClientFlowDeployment.completed_at.desc(), ClientFlowDeployment.id.desc())
         .limit(20)
     ).all()
     from .. import clientflow_managed_rollout as managed
@@ -505,6 +506,7 @@ def _managed_standard_status(session, catalog):
     from ..clientflow_local_repair import pending_repair_inventory
     from ..clientflow_managed_rollback_preparation import pending_rollback_inventory, rollback_execution_capacity
     from ..clientflow_managed_rollback_delivery import delivery_enabled
+    from ..clientflow_managed_rollback_closure import recent_rollback_history
     control = session.get(ClientFlowReleaseControl, 1)
     if control is None:
         raise HTTPException(status_code=503, detail="Releasebinding mangler")
@@ -526,6 +528,7 @@ def _managed_standard_status(session, catalog):
         pass
     return {**_release_inventory(session), **pending_repair_inventory(session),
         **pending_rollback_inventory(session, include_queue=True),
+        **recent_rollback_history(session),
         "rollback_execution_capacity": rollback_execution_capacity(session),
         "rollback_execution_enabled": delivery_enabled(),
         "phase": "standard_baseline", "managed_catalog": True,

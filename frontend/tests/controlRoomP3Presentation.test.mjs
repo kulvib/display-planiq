@@ -187,7 +187,7 @@ test("shared display theme distinguishes outer papers, fields and opaque dropdow
   const releasePage = readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
   const releaseSurface = readFileSync(new URL("../src/pages/adminpages/clientflowReleaseSurface.mjs", import.meta.url), "utf8");
   assert.match(releasePage, /const panelSx = releasePanelSx/);
-  assert.match(releasePage, /sx=\{releaseFieldSx\}/);
+  assert.match(releasePage, /sx=\{engineering \? \{\.\.\.pageShellSx,\.\.\.releaseFieldSx\} : releaseFieldSx\}/);
   assert.match(releaseSurface, /panelBorder: "#64748b"/);
   assert.match(releaseSurface, /fieldBorder: "#94a3b8"/);
   assert.match(releaseSurface, /border:\x601px solid \$\{releaseColors\.panelBorder\}\x60/);

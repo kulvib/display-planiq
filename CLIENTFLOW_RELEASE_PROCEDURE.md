@@ -466,3 +466,10 @@ It checks the exact active 1250 provenance, absence of temporary media overrides
 and existing release health contract under a shared transaction lock. The report
 is supporting evidence only; it does not assert physical UI/media acceptance,
 automatic reboot, backend approval or deletion authorization.
+
+
+### Separation of daily release operations and release qualification (69F-I38M)
+
+The ordinary Administration → ClientFlow Releases workspace exposes update and selected rollback, read-only client and operation status, and history. Release engineering is a separate workflow, not another step for daily administrators. The protected `/administration/releasekvalifikation` route is for exceptional release qualification, retention and recovery work; it is deliberately not a daily navigation item. The same superadministrator route protection and backend authorization checks remain in force; this presentation separation is not a new role or security boundary.
+
+Physical acceptance is an explicit human attestation of the exact approved artifact and authenticated recovery evidence; never infer it from CI, installation success or telemetry. Complete release qualification before exposing a general release for ordinary orders. Keep the existing source-reviewed catalog and database promotion gates. The current transitional release must still receive its recorded acceptance before promotion. No pilot release or new authority is created by the engineering workspace.

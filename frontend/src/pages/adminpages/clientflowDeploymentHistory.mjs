@@ -62,3 +62,41 @@ export function validateActiveDeployments(rows, complete) {
   }
   return rows;
 }
+
+
+/** Display-only projection of independent update and rollback journals. */
+export function releaseOperationHistory(updates, rollbackRows, rollbackVerified) {
+  const stamp = value => {
+    if (typeof value !== "string" || !value) throw new Error("Ugyldig tidsangivelse");
+    const result = Date.parse(/(?:Z|[+-]\d\d:?\d\d)$/i.test(value) ? value : value+"Z");
+    if (!Number.isFinite(result)) throw new Error("Ugyldig tidsangivelse");
+    return result;
+  };
+  const rows = updates.filter(row=>TERMINAL_STATES.has(row.state)).map(item=>({
+    key:"update:"+item.id, type:"update", item, time:stamp(item.completed_at)
+  }));
+  let verified = false;
+  try {
+    if (rollbackVerified !== true || !Array.isArray(rollbackRows) || rollbackRows.length > 20)
+      throw new Error("Rollbackhistorik ukendt");
+    const seen = new Set();
+    const added = rollbackRows.map(item => {
+      const source = /^clientflow-(\d+\.\d+\.\d+)-seq-([1-9]\d*)$/.exec(item?.source_release_id || "");
+      const target = /^clientflow-(\d+\.\d+\.\d+)-seq-([1-9]\d*)$/.exec(item?.target_release_id || "");
+      if (!item || !DEPLOYMENT_ID.test(item.operation_id || "") || seen.has(item.operation_id) ||
+          !Number.isSafeInteger(item.client_id) || item.client_id <= 0 ||
+          typeof item.client_name !== "string" || item.client_name.length > 255 ||
+          !source || !target || !Number.isSafeInteger(Number(source[2])) || !Number.isSafeInteger(Number(target[2])) ||
+          Number(source[2]) <= Number(target[2]) || !["succeeded","failed","cancelled"].includes(item.state) ||
+          ![null,"server","local"].includes(item.installation_source) ||
+          item.observed_release_id !== (item.state === "succeeded" ? item.target_release_id : item.state === "failed" ? item.source_release_id : null))
+        throw new Error("Rollbackhistorikkens binding afviger");
+      seen.add(item.operation_id);
+      return {key:"rollback:"+item.operation_id,type:"rollback",item,time:stamp(item.completed_at),sourceVersion:source[1],targetVersion:target[1]};
+    });
+    rows.push(...added);
+    verified = true;
+  } catch { /* Preserve verified update history, never infer empty rollback history. */ }
+  rows.sort((a,b)=>b.time-a.time || a.key.localeCompare(b.key));
+  return {rows:rows.slice(0,20),rollbackVerified:verified};
+}
