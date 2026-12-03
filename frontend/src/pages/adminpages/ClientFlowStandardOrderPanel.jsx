@@ -206,10 +206,10 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
   };
   return <Paper elevation={0} sx={{p:{xs:2,md:2.5},borderRadius:2,bgcolor:"rgba(15,23,42,0.74)",border:"1px solid rgba(148,163,184,0.30)"}}>
     <Stack spacing={2}>
-      <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap" justifyContent="space-between">
+      <Box sx={{display:"flex",alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",columnGap:2,rowGap:1}}>
         <Typography variant="h6" fontWeight={850}>{managed ? "Opdatering" : "Installer standardrelease"}</Typography>
-        <Typography variant="body2" color="text.secondary">Målversion: {targetVersion}</Typography>
-      </Stack>
+        <Chip size="small" variant="outlined" label={`Målversion: ${targetVersion}`} />
+      </Box>
       {managed && !receiptState.ready && <Alert severity="warning">Bestillingsreferencen kan ikke verificeres i browseren. Nye bestillinger er spærret.</Alert>}
       {managed && receiptState.locator && <Alert severity="warning">
         <Stack spacing={1}>
@@ -245,7 +245,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
         disabled={busy || Boolean(intent)}>
         <MenuItem value={targetId}>ClientFlow {targetVersion}</MenuItem>
       </TextField>
-      <Stack direction={{xs:"column",sm:"row"}} gap={1.5}>
+      <Stack direction={{xs:"column",sm:"row"}} spacing={1.5} useFlexGap>
         <TextField fullWidth size="small" label="Søg klient" value={query} disabled={busy || Boolean(intent)} onChange={(event)=>selectQuery(event.target.value)} />
         <TextField select size="small" label="Organisation" value={organization} disabled={busy || Boolean(intent)} onChange={(event)=>selectOrganization(event.target.value)} sx={{minWidth:200}}>
           <MenuItem value="all">Alle organisationer</MenuItem>

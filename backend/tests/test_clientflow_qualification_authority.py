@@ -161,7 +161,8 @@ def test_live_rotated_1255_ordinary_policy_excludes_qualification(monkeypatch):
     from service1.clientflow_managed_release_registry import load_registry, RegistryDenied
     from service1.clientflow_qualification_planning import registered_qualification, registered_incoming_qualification
     registry = load_registry()
-    assert registry["active"]["enabled"] is True
+    assert registry["active"]["enabled"] is False
+    registry["active"]["enabled"] = True  # Explicit historical open-policy denial.
     for lookup in (registered_qualification, registered_incoming_qualification):
         with pytest.raises(RegistryDenied, match="Ordinary order policy must be closed"):
             lookup(registry)

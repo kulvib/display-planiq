@@ -205,7 +205,7 @@ export default function ClientFlowReleaseAdministration() {
           <Box sx={{ flex: "1 1 320px", minWidth: 0 }}>
             <Typography variant="h5" fontWeight={900}>ClientFlow · Releases</Typography>
             <Typography variant="body2" color="text.secondary" aria-live="polite" sx={{ mt: 0.5 }}>
-              {liveStatus === "active" ? "Automatisk status aktiv" : liveStatus === "paused" ? "Automatisk status på pause" : liveStatus === "connecting" ? "Opretter live status …" : "Automatisk status afbrudt – Opdater kan bruges manuelt"}
+              {liveStatus === "active" ? (loading ? "Opdaterer verificeret status …" : "Automatisk status aktiv") : liveStatus === "paused" ? "Automatisk status på pause" : liveStatus === "connecting" ? "Opretter live status …" : "Automatisk status afbrudt – Opdater kan bruges manuelt"}
             </Typography>
           </Box>
           <Box sx={{ ml: "auto", flexShrink: 0 }}>
@@ -219,15 +219,15 @@ export default function ClientFlowReleaseAdministration() {
         : <Alert severity="error">Release- og klientdata er ikke verificeret. Alle handlinger er spærret.</Alert>) : (
         <>
           <Paper elevation={0} sx={panelSx}>
-            <Stack direction="row" gap={1.5} flexWrap="wrap" alignItems="center">
+            <Box sx={{display:"flex",alignItems:"center",flexWrap:"wrap",columnGap:3,rowGap:1}}>
               <Typography variant="body2" fontWeight={750}>Standardversion: {status.stable_version}</Typography>
-              <Typography variant="body2" color="text.secondary">{available.length} klienter</Typography>
-            </Stack>
+              <Typography variant="body2" color="text.secondary">{available.length} {available.length === 1 ? "klient" : "klienter"}</Typography>
+            </Box>
           </Paper>
           {status.pending_recoveries_complete !== true && <Alert severity="warning">Aktuelle recoveryopgaver kunne ikke verificeres. Hent status igen.</Alert>}
           {status.pending_recoveries_complete === true && <ClientFlowLocalRepairPanel rows={status.pending_recoveries} onChanged={refresh} />}
           {status.managed_catalog && status.closed_standard_transition_pending && <Alert severity="info">Standardpromovering afventer verificeret, lukket databasebinding. Ingen nye opdateringer kan bestilles.</Alert>}
-          {status.managed_rollout && <ClientFlowStandardOrderPanel managed key={status.receipt_actor_id ?? "unverified"} status={status} statusAvailable={liveStatus === "active" && !loading} onAuthorized={refresh} />}
+          {status.managed_rollout && <ClientFlowStandardOrderPanel managed key={"update:" + (status.receipt_actor_id ?? "unverified")} status={status} statusAvailable={liveStatus === "active" && !loading} onAuthorized={refresh} />}
           <Paper elevation={0} sx={panelSx}>
             <Typography variant="h6" fontWeight={850} sx={{ mb: 1 }}>Aktive opdateringer {activeComplete ? `(${activeRows.length})` : ""}</Typography>
             {!activeComplete && <Alert severity="warning" sx={{ mb: 1 }}>Den fulde aktive status er ikke tilgængelig. Ingen annullering kan bestilles her.</Alert>}
@@ -239,7 +239,7 @@ export default function ClientFlowReleaseAdministration() {
             <Typography variant="h6" fontWeight={850} sx={{mb:1}}>Seneste afsluttede opdatering</Typography>
             <ClientFlowDeploymentHistory rows={recentRows.slice(0, 1)} compact />
           </Paper>
-          <ClientFlowRollbackPanel clients={available} key={status.receipt_actor_id ?? "unverified"} refreshSignal={status} statusAvailable={liveStatus === "active" && !loading} pendingRows={status.pending_rollbacks} pendingComplete={status.pending_rollbacks_complete} onChanged={refresh} />
+          <ClientFlowRollbackPanel clients={available} key={"rollback:" + (status.receipt_actor_id ?? "unverified")} refreshSignal={status} statusAvailable={liveStatus === "active" && !loading} pendingRows={status.pending_rollbacks} pendingComplete={status.pending_rollbacks_complete} onChanged={refresh} />
           <Accordion disableGutters defaultExpanded={false} sx={panelSx}>
             <AccordionSummary expandIcon={<ExpandMoreIcon />}><Typography fontWeight={850}>Klientoversigt ({available.length})</Typography></AccordionSummary>
             <AccordionDetails sx={{p:0}}>

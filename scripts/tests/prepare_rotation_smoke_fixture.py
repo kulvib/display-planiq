@@ -55,9 +55,9 @@ def main():
     general_data = json.loads(general_raw)
     assert general_data["old_registry"] == expected
     closed = general_data["new_registry"]
-    assert deployed == {**closed, "active": {**closed["active"], "enabled": True}}
+    assert deployed == closed
     assert general_data["activation_enabled"] is True
-    assert deployed["active"]["enabled"] is True
+    assert deployed["active"]["enabled"] is False
     def replace_once(raw, before, after):
         assert raw.count(before) == 1
         return raw.replace(before, after)
