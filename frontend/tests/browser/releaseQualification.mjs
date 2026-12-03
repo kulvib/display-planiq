@@ -36,7 +36,7 @@ const button=(text,scope=document)=>findText("button",new RegExp("^"+text+"$"),s
 const update=()=>document.querySelector('section[aria-label="Opdatering"]');
 const rollback=()=>document.querySelector('section[aria-label="Rollback"]');
 const text=()=>rootNode.innerText;
-function mark(name){require(!failures.length,"Unexpected browser runtime error");done.push(name);}
+function mark(name){require(!failures.length,"Unexpected browser runtime error");done.push(name);result.dataset.stage=name;console.log("CHECK_PASS "+name);}
 function render(component,props={}){
   root.render(React.createElement(ThemeProvider,{theme},React.createElement(CssBaseline),React.createElement(component,props)));
 }
@@ -52,7 +52,7 @@ async function setInput(el,value){
 async function choose(scope,label,option){
   const combo=await until(()=>[...scope.querySelectorAll('[role="combobox"]')].find(el=>
     (el.getAttribute("aria-labelledby")||"").split(/\s+/).some(id=>document.getElementById(id)?.innerText.trim()===label)),label+" missing");
-  combo.click();
+  combo.dispatchEvent(new MouseEvent("mousedown",{bubbles:true,cancelable:true,button:0}));
   const choice=await until(()=>findText('[role="option"]',option),label+" option missing");
   choice.click();
   await sleep(100);
@@ -63,6 +63,7 @@ async function transition(state){
 }
 async function run(){
   require(location.hostname==="127.0.0.1"&&apiUrl==="","Only isolated same-origin fixture allowed");
+  result.dataset.stage="mounting";
   setAuthToken("synthetic-browser-only-not-a-real-credential");
   rootNode.style.width="1200px";
   rootNode.style.maxWidth="100%";
@@ -85,6 +86,9 @@ async function run(){
   require(rootNode.scrollWidth<=rootNode.clientWidth+3,"Narrow release layout overflows");
   rootNode.style.width="1200px";
   mark("wide_narrow_responsive_layout");
+  const selection=await until(()=>findText('button,[role="button"]',/^Vælg klienter(?: \(\d+\))?$/,update()),"Selection accordion missing");
+  if(selection.getAttribute("aria-expanded")!=="true")selection.click();
+  await until(()=>visible(field(update(),"Målversion")),"Target field not visible");
   const target=await until(()=>field(update(),"Målversion"),"Target field missing");
   require(target.readOnly&&target.value==="ClientFlow 9.8.7"&&
     [...update().querySelectorAll("input")].filter(el=>el.labels&&[...el.labels].some(l=>l.innerText.trim()==="Målversion")).length===1,
@@ -111,7 +115,7 @@ async function run(){
   button("Tilbage",dialog).click();
   await until(()=>!visible(document.querySelector('[role="dialog"]')),"Dialog did not close");
   mark("exact_review_and_password_gate");
-  const history=await until(()=>findText("button",/^Afsluttede handlinger · historik$/),"History accordion missing");
+  const history=await until(()=>findText('button,[role="button"]',/^Afsluttede handlinger · historik$/),"History accordion missing");
   history.click();
   await until(()=>text().includes("Kilde: Lokal")&&text().includes("Verificeret version: 9.8.6"),"Unified rollback history missing");
   mark("rendered_update_and_rollback_history");
@@ -141,8 +145,8 @@ async function run(){
   await until(()=>text().includes("Installationskilden er ikke verificeret."),"Unverified Server source was not blocked");
   require(!button("Rollback"),"Unverified release has order button");
   mark("rendered_server_first_local_only_and_unverified_rollback");
-  clearAuthToken();
   root.unmount();
+  clearAuthToken();
   result.dataset.state="passed";
   result.textContent=JSON.stringify({scope:"isolated_synthetic_browser",checks:done,physical_acceptance:false});
 }

@@ -9,7 +9,8 @@ import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
-import {createServer} from "vite";
+import {build,preview} from "vite";
+import react from "@vitejs/plugin-react";
 
 const root=resolve(fileURLToPath(new URL("..",import.meta.url)));
 const base="/api/clientflow/release-administration";
@@ -67,7 +68,7 @@ async function readJson(req){
 }
 const fixture={
   name:"isolated-release-qualification-fixtures",
-  configureServer(server){
+  configurePreviewServer(server){
     server.middlewares.use((req,res,next)=>{
       const url=new URL(req.url,"http://127.0.0.1");
       const p=url.pathname,m=req.method;
@@ -138,11 +139,24 @@ async function openCDP(port){
     socket.addEventListener("error",()=>{clearTimeout(timer);no(Error("Chrome debugger failed"));},{once:true});
   });
   let id=0;
-  const pending=new Map(),errors=[];
+  const pending=new Map(),errors=[],diagnostics=[];
+  const note=value=>{if(diagnostics.length<40)diagnostics.push(String(value).slice(0,500));};
   socket.addEventListener("message",event=>{
     const value=JSON.parse(event.data);
-    if(value.method==="Runtime.consoleAPICalled"&&value.params?.type==="error")errors.push("console error");
-    if(value.method==="Runtime.exceptionThrown")errors.push("runtime exception");
+    if(value.method==="Runtime.consoleAPICalled"&&value.params?.type==="error"){
+      errors.push("console error");
+      note(value.params.args.map(x=>x.description||x.value||x.type).join(" "));
+    }
+    if(value.method==="Runtime.exceptionThrown"){
+      errors.push("runtime exception");
+      note(value.params.exceptionDetails?.exception?.description||value.params.exceptionDetails?.text);
+    }
+    if(value.method==="Log.entryAdded"&&value.params?.entry?.level==="error")
+      note(value.params.entry.text);
+    if(value.method==="Network.loadingFailed"&&!value.params?.canceled)
+      note("Network.loadingFailed: "+value.params.errorText);
+    if(value.method==="Network.responseReceived"&&value.params?.response?.status>=400)
+      note("HTTP "+value.params.response.status+" "+value.params.response.url);
     if(pending.has(value.id)){
       const resolve=pending.get(value.id);pending.delete(value.id);resolve(value);
     }
@@ -157,20 +171,29 @@ async function openCDP(port){
     if(value.error)throw Error("Chrome protocol error");
     return value.result;
   }
-  return {socket,send,errors};
+  return {socket,send,errors,diagnostics};
 }
-let server,browser,profile,cdp;
+let server,browser,profile,cdp,output;
+let lastPage=null;
 try{
   // Never reuse a configured external origin or authenticated browser profile.
   process.env.VITE_API_URL="";
   process.env.VITE_WS_API_URL="";
-  server=await createServer({root,plugins:[fixture],server:{host:"127.0.0.1",port:0,strictPort:true,hmr:false}});
-  await server.listen();
+  // Compile the fixture separately from dist. No dev-server optimizer, HMR,
+  // or dependency reload can race the browser qualification.
+  output=await mkdtemp(join(tmpdir(),"planiq-release-browser-build-"));
+  const buildOptions={outDir:output,emptyOutDir:true,rollupOptions:{input:join(root,"tests/browser/releaseQualification.html")}};
+  await build({root,configFile:false,plugins:[react()],publicDir:false,build:buildOptions});
+  server=await preview({root,configFile:false,plugins:[fixture],publicDir:false,
+    build:{outDir:output},preview:{host:"127.0.0.1",port:0,strictPort:true}});
   const port=server.httpServer.address().port;
+  const url="http://127.0.0.1:"+port+"/tests/browser/releaseQualification.html";
+  const entry=await fetch(url,{signal:AbortSignal.timeout(5000)});
+  assert.ok(entry.ok&& (await entry.text()).includes('id="result"'),"Compiled fixture not served");
   profile=await mkdtemp(join(tmpdir(),"planiq-release-chrome-"));
   const args=["--headless=new","--disable-dev-shm-usage","--disable-background-networking",
     "--no-first-run","--no-default-browser-check","--no-proxy-server",
-    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost",
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
     "--remote-debugging-address=127.0.0.1","--remote-debugging-port=0","--window-size=1440,1000",
     "--user-data-dir="+profile,"about:blank"];
   // The hosted CI job is an isolated disposable test environment; never
@@ -186,12 +209,18 @@ try{
   cdp=await openCDP(debugPort);
   await cdp.send("Runtime.enable");
   await cdp.send("Page.enable");
-  await cdp.send("Page.navigate",{url:"http://127.0.0.1:"+port+"/tests/browser/releaseQualification.html"});
+  await cdp.send("Log.enable");
+  await cdp.send("Network.enable");
+  const navigation=await cdp.send("Page.navigate",{url});
+  assert.ok(!navigation.errorText,navigation.errorText||"Browser navigation failed");
   const result=await until(async()=>{
-    const result=await cdp.send("Runtime.evaluate",{expression:
-      '(()=>{const e=document.getElementById("result");return e&&["passed","failed"].includes(e.dataset.state)?e.textContent:null})()',
+    const evaluated=await cdp.send("Runtime.evaluate",{expression:
+      '(()=>{const e=document.getElementById("result");return {url:location.href,ready:document.readyState,state:e?.dataset.state||"missing",stage:e?.dataset.stage||"",result:e?.textContent||"",text:document.getElementById("root")?.innerText?.slice(0,1200)||""}})()',
       returnByValue:true});
-    return result?.result?.value;
+    lastPage=evaluated?.result?.value||lastPage;
+    if(lastPage?.state==="passed"||lastPage?.state==="failed")return lastPage.result;
+    if(cdp.errors.length)throw Error("Browser exception before completion");
+    return null;
   },100000,"Browser qualification result missing");
   const report=JSON.parse(result);
   assert.equal(report.error,undefined,report.error);
@@ -205,6 +234,10 @@ try{
   assert.ok(snapshotCount>=3,"Realtime status was not refetched");
   console.log(JSON.stringify({...report,unexpected_api_calls:0,review_count:reviewCount,release_snapshot_count:snapshotCount}));
   console.log("RENDERED_RELEASE_BROWSER_QUALIFICATION=PASS");
+}catch(error){
+  // Only the isolated synthetic page and its bounded diagnostics are logged.
+  console.error(JSON.stringify({message:error.message,lastPage,diagnostics:cdp?.diagnostics||[],unexpected,reviewCount,snapshotCount}));
+  throw error;
 }finally{
   cdp?.socket.close();
   if(browser&&browser.exitCode===null){
@@ -212,6 +245,7 @@ try{
     await delay(500);
     if(browser.exitCode===null)browser.kill("SIGKILL");
   }
-  await server?.close();
+  if(server)await new Promise(resolve=>server.httpServer.close(resolve));
+  if(output)await rm(output,{recursive:true,force:true});
   if(profile)await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:200});
 }
