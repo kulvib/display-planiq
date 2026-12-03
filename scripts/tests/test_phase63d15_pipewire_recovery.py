@@ -515,7 +515,7 @@ def test_dmabuf_package_admission_is_exact(monkeypatch, status, version, rc, exp
         assert command[0] == "/usr/bin/dpkg-query"
         assert command[-1] == "libmutter-18-0"
         assert kwargs["timeout"] == 2
-        return SimpleNamespace(stdout=f"{status} \\t{version}", returncode=rc)
+        return SimpleNamespace(stdout=f"{status} \t{version}", returncode=rc)
     monkeypatch.setattr(livestream_producer.subprocess, "run", run)
     assert livestream_producer.mutter_dmabuf_candidate() is expected
 
