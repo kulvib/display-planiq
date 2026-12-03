@@ -50,6 +50,10 @@ def capture_source_mode(retries: int) -> str:
     return "normal" if retries <= 0 else "bounded"
 
 
+class CaptureIntentChanged(RuntimeError):
+    """The broker no longer requests the generation being started."""
+
+
 class Producer:
     def __init__(self) -> None:
         self.logger = configure_logging("clientflow.livestream.producer")
@@ -60,6 +64,7 @@ class Producer:
         self._retry_attempts = 0
         self._retry_deadline = 0.0
         self._healthy_since: float | None = None
+        self._startup_generation: str | None = None
 
     def _reset_retry(self, generation_id: str | None) -> None:
         self._retry_generation = generation_id
@@ -363,6 +368,19 @@ class Producer:
         except (OSError, UnicodeError):
             return False
 
+    def _assert_start_intent(self) -> None:
+        # Only the run-loop-owned startup has an active intent to check.
+        # The broker owns this atomic desired-state file; never mutate it.
+        generation = getattr(self, "_startup_generation", None)
+        if generation is None:
+            return
+        try:
+            desired = self._read_json(DESIRED_PATH)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise CaptureIntentChanged("Livestream intent could not be verified") from exc
+        if desired.get("desired") != "running" or desired.get("generation_id") != generation:
+            raise CaptureIntentChanged("Livestream startup intent was superseded")
+
     def _wait_ready(self, output: Path, timeout: float = 25.0) -> None:
         # A first segment can land on the nominal deadline (Viborg1:
         # 25.05s). Allow one bounded second for the playlist/segment pair
@@ -370,6 +388,7 @@ class Producer:
         # for a dead child or indefinite wait for a zero-frame source.
         deadline = time.monotonic() + timeout + 1.0
         while True:
+            self._assert_start_intent()
             process = self.process
             if process is None:
                 raise RuntimeError("Wayland capture-processen forsvandt")
@@ -423,6 +442,7 @@ class Producer:
         retries = getattr(self, "_retry_attempts", 0)
         modes = ("normal", "bounded") if retries == 0 else ("bounded",)
         for source_mode in modes:
+            self._assert_start_intent()
             output = self._prepare_output(generation_id, username, uid)
             command = [
                 str(SETPRIV),
@@ -444,6 +464,7 @@ class Producer:
             continuous_attempt = continuous and retries == 0 and source_mode == "normal"
             if continuous_attempt:
                 command.append("--continuous")
+            self._assert_start_intent()
             self.generation_id = generation_id
             self.process = subprocess.Popen(
                 command,
@@ -473,10 +494,13 @@ class Producer:
             timeout = 12.0 if source_mode == "normal" else 25.0
             try:
                 self._wait_ready(output, timeout=timeout)
+                self._assert_start_intent()
             except Exception as exc:
                 # Terminate the child and close the previous Mutter session
                 # before starting a second one; never overlap captures.
                 self._stop()
+                if isinstance(exc, CaptureIntentChanged):
+                    raise
                 self.generation_id = generation_id
                 if (
                     source_mode == "normal"
@@ -541,9 +565,15 @@ class Producer:
                     if self.process is None and now >= getattr(self, "_retry_deadline", 0.0):
                         self._last_start_attempt = now
                         self._stop()
+                        self._startup_generation = generation
                         try:
                             self._start(generation)
                             self._healthy_since = time.monotonic()
+                        except CaptureIntentChanged:
+                            if self.process is not None or self.generation_id is not None:
+                                self._stop()
+                            self._reset_retry(None)
+                            self.logger.warning("capture_startup_cancelled_by_intent")
                         except Exception as exc:
                             self.logger.exception("producer_start_failed")
                             self.generation_id = generation
@@ -553,6 +583,8 @@ class Producer:
                             )
                             self._healthy_since = None
                             self._schedule_retry("startup_failed")
+                        finally:
+                            self._startup_generation = None
                 else:
                     if self.process is not None or self.generation_id is not None:
                         self._stop()

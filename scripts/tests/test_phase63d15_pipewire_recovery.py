@@ -483,3 +483,19 @@ def test_local_ready_rejects_symlink_and_fifo_without_blocking(tmp_path):
     manifest.unlink()
     __import__("os").mkfifo(manifest)
     assert not livestream_producer.Producer._has_ready_media(tmp_path)
+
+
+def test_start_intent_change_never_launches_alternative_capture(monkeypatch, tmp_path):
+    producer, modes, timeouts, states, generation = _fake_livestream_start(
+        monkeypatch, tmp_path, first_error=None,
+    )
+    def cancelled(*args, **kwargs):
+        raise livestream_producer.CaptureIntentChanged("stop requested")
+
+    producer._wait_ready = cancelled
+    with pytest.raises(livestream_producer.CaptureIntentChanged):
+        producer._start(generation)
+    assert modes == ["normal"]
+    assert states == ["starting", "stopped"]
+    assert producer.process is None
+    assert producer.generation_id is None

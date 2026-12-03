@@ -386,6 +386,25 @@ def _run_pipeline(pipeline: Gst.Pipeline, output: Path) -> None:
         except Exception:
             return "unknown"
 
+    def source_memory_caps():
+        """Report negotiated caps features, not actual buffer allocation."""
+        try:
+            source = pipeline.get_by_name("capture_source")
+            pad = source.get_static_pad("src") if source is not None else None
+            caps = pad.get_current_caps() if pad is not None else None
+            if caps is None or caps.get_size() != 1:
+                return "unknown"
+            features = caps.get_features(0)
+            if features is None or features.is_any():
+                return "unknown"
+            if features.contains("memory:DMABuf"):
+                return "dmabuf"
+            if features.contains("memory:SystemMemory"):
+                return "system_memory"
+            return "other"
+        except Exception:
+            return "unknown"
+
     def output_marker():
         """Observe HLS progress, not scene changes or JPEG/frame content."""
         try:
@@ -479,7 +498,8 @@ def _run_pipeline(pipeline: Gst.Pipeline, output: Path) -> None:
                     "clientflow_capture_startup_stage "
                     f"elapsed_s={int(now - started)} stage={stage} "
                     f"pipeline_state={pipeline_state()} "
-                    f"source_caps={source_has_caps()}",
+                    f"source_caps={source_has_caps()} "
+                    f"source_memory_caps={source_memory_caps()}",
                     flush=True,
                 )
             if not ready_seen and now - last_report >= 5:
