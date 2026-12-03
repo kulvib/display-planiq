@@ -1,0 +1,152 @@
+// Executable browser regression of the real React components against
+// strictly isolated synthetic API fixtures. Never physical release evidence.
+import React from "react";
+import {createRoot} from "react-dom/client";
+import {ThemeProvider} from "@mui/material/styles";
+import CssBaseline from "@mui/material/CssBaseline";
+import theme from "../../src/theme.js";
+import ClientFlowReleaseAdministration from "../../src/pages/adminpages/ClientFlowReleaseAdministration.jsx";
+import ClientFlowSelectedRollback from "../../src/pages/adminpages/ClientFlowSelectedRollback.jsx";
+import {setAuthToken,clearAuthToken,apiUrl} from "../../src/api/api.js";
+
+const rootNode=document.getElementById("root");
+const result=document.getElementById("result");
+const root=createRoot(rootNode);
+const done=[];
+const failures=[];
+window.addEventListener("error",event=>failures.push(event.message||"uncaught error"));
+window.addEventListener("unhandledrejection",()=>failures.push("unhandled promise rejection"));
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+function require(condition,reason){if(!condition)throw new Error(reason);}
+async function until(fn,reason,timeout=12000){
+  const deadline=performance.now()+timeout;
+  do{
+    const value=fn();
+    if(value)return value;
+    await sleep(50);
+  }while(performance.now()<deadline);
+  throw new Error(reason);
+}
+function visible(el){return !!el&&el.getBoundingClientRect().width>0&&el.getBoundingClientRect().height>0&&
+  getComputedStyle(el).visibility!=="hidden"&&getComputedStyle(el).display!=="none";}
+function findText(selector,pattern,scope=document){
+  return [...scope.querySelectorAll(selector)].find(el=>visible(el)&&pattern.test(el.innerText?.trim()||""));
+}
+const button=(text,scope=document)=>findText("button",new RegExp("^"+text+"$"),scope);
+const update=()=>document.querySelector('section[aria-label="Opdatering"]');
+const rollback=()=>document.querySelector('section[aria-label="Rollback"]');
+const text=()=>rootNode.innerText;
+function mark(name){require(!failures.length,"Unexpected browser runtime error");done.push(name);}
+function render(component,props={}){
+  root.render(React.createElement(ThemeProvider,{theme},React.createElement(CssBaseline),React.createElement(component,props)));
+}
+function field(scope,label){
+  return [...scope.querySelectorAll("input")].find(el=>el.labels&&[...el.labels].some(l=>l.innerText.trim()===label));
+}
+async function setInput(el,value){
+  require(!!el,"Input missing");
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,value);
+  el.dispatchEvent(new Event("input",{bubbles:true}));
+  await sleep(100);
+}
+async function choose(scope,label,option){
+  const combo=await until(()=>[...scope.querySelectorAll('[role="combobox"]')].find(el=>
+    (el.getAttribute("aria-labelledby")||"").split(/\s+/).some(id=>document.getElementById(id)?.innerText.trim()===label)),label+" missing");
+  combo.click();
+  const choice=await until(()=>findText('[role="option"]',option),label+" option missing");
+  choice.click();
+  await sleep(100);
+}
+async function transition(state){
+  const response=await fetch("/__qualification/transition/"+state,{method:"POST"});
+  require(response.ok,"Synthetic transition refused");
+}
+async function run(){
+  require(location.hostname==="127.0.0.1"&&apiUrl==="","Only isolated same-origin fixture allowed");
+  setAuthToken("synthetic-browser-only-not-a-real-credential");
+  rootNode.style.width="1200px";
+  rootNode.style.maxWidth="100%";
+  rootNode.style.margin="0 auto";
+  render(ClientFlowReleaseAdministration);
+  await until(()=>text().includes("Automatisk status aktiv")&&update()&&rollback(),"Release UI not rendered");
+  require(document.querySelectorAll('section[aria-label="Opdatering"]').length===1&&
+    document.querySelectorAll('section[aria-label="Rollback"]').length===1,"Duplicate action panel");
+  require(!text().includes("Fysisk releaseaccept")&&!text().includes("Tekniske releasekontroller")&&
+    !text().includes("Tekniske rollbackkontroller"),"Technical controls in ordinary administration");
+  require(text().includes("Handlingsstatus")&&text().includes("Aktive opdateringer (0)")&&
+    text().includes("Aktive rollbacks (0)"),"Shared action status missing");
+  mark("ordinary_two_actions_and_status");
+  const a=update().getBoundingClientRect(),b=rollback().getBoundingClientRect();
+  require(Math.abs(a.top-b.top)<3&&Math.abs(a.width-b.width)<3&&a.right<b.left&&
+    parseFloat(getComputedStyle(update()).borderTopWidth)>=1&&parseFloat(getComputedStyle(rollback()).borderTopWidth)>=1,
+    "Wide layout or panel borders differ");
+  rootNode.style.width="375px";
+  await until(()=>rollback().getBoundingClientRect().top>=update().getBoundingClientRect().bottom-1,"Narrow panels did not stack");
+  require(rootNode.scrollWidth<=rootNode.clientWidth+3,"Narrow release layout overflows");
+  rootNode.style.width="1200px";
+  mark("wide_narrow_responsive_layout");
+  const target=await until(()=>field(update(),"Målversion"),"Target field missing");
+  require(target.readOnly&&target.value==="ClientFlow 9.8.7"&&
+    [...update().querySelectorAll("input")].filter(el=>el.labels&&[...el.labels].some(l=>l.innerText.trim()==="Målversion")).length===1,
+    "Target must be a single read-only field");
+  const select=await until(()=>{const el=button("Vælg alle viste klienter",update());return el&&!el.disabled&&el;},"Selection not enabled");
+  select.click();
+  await until(()=>update().innerText.includes("2 / 25 valgt"),"Initial selection differs");
+  await choose(update(),"Organisation",/^Synthetic A$/);
+  await until(()=>update().innerText.includes("0 / 25 valgt")&&!update().innerText.includes("Synthetic Beta"),"Organization selection not reset");
+  const search=await until(()=>field(update(),"Søg klient"),"Search field missing");
+  await setInput(search,"no-match");
+  await until(()=>update().innerText.includes("Ingen klienter matcher"),"Search did not filter");
+  await setInput(search,"Alpha");
+  await until(()=>update().innerText.includes("Synthetic Alpha"),"Search did not restore client");
+  const checkbox=await until(()=>[...update().querySelectorAll('input[type="checkbox"]')].find(el=>!el.disabled),"Selectable client missing");
+  checkbox.click();
+  await until(()=>update().innerText.includes("1 / 25 valgt"),"Client selection missing");
+  mark("organization_search_and_single_target");
+  const review=await until(()=>{const el=button("Gennemgå opdatering",update());return el&&!el.disabled&&el;},"Review button unavailable");
+  review.click();
+  const dialog=await until(()=>{const el=document.querySelector('[role="dialog"]');return visible(el)&&el.innerText.includes("Bekræft ClientFlow-opdatering")&&el;},"Confirmation dialog missing");
+  require(dialog.innerText.includes("Synthetic Alpha")&&!dialog.innerText.includes("Synthetic Beta")&&
+    button("Bestil opdatering",dialog)?.disabled===true,"Confirmation scope/password gate differs");
+  button("Tilbage",dialog).click();
+  await until(()=>!visible(document.querySelector('[role="dialog"]')),"Dialog did not close");
+  mark("exact_review_and_password_gate");
+  const history=await until(()=>findText("button",/^Afsluttede handlinger · historik$/),"History accordion missing");
+  history.click();
+  await until(()=>text().includes("Kilde: Lokal")&&text().includes("Verificeret version: 9.8.6"),"Unified rollback history missing");
+  mark("rendered_update_and_rollback_history");
+  await transition("closed");
+  await until(()=>update()?.innerText.includes("Opdatering er ikke frigivet i øjeblikket"),"Realtime closed state not rendered");
+  require(!button("Gennemgå opdatering",update())||button("Gennemgå opdatering",update()).disabled,
+    "Closed release remains orderable");
+  mark("realtime_closed_policy_blocks_order");
+  await transition("invalid");
+  await until(()=>text().includes("Release- og klientdata er ikke verificeret. Alle handlinger er spærret."),"Invalid inventory not rejected");
+  require(!update()&&!rollback(),"Unverified action panels remain mounted");
+  mark("invalid_snapshot_fail_closed");
+  // Exercise the selected rollback component separately, using a distinct
+  // synthetic client and a bounded synthetic inventory response.
+  render(ClientFlowSelectedRollback,{selected:{id:9003,organization_id:31,reported_version:"9.8.7"},
+    actorId:808,revision:7,available:true,onChanged:()=>{}});
+  const inventory=await until(()=>{const el=button("Hent rollbackversioner");return el&&!el.disabled&&el;},"Rollback inventory not ready");
+  inventory.click();
+  await until(()=>text().includes("Rollbackversion"),"Rollback inventory missing");
+  await choose(rootNode,"Rollbackversion",/^9\.8\.6 · Server \+ Lokal$/);
+  await until(()=>text().includes("Hentes fra Server."),"Server-first rule not rendered");
+  require(button("Rollback")?.disabled===true,"Rollback without confirmation enabled");
+  await choose(rootNode,"Rollbackversion",/^9\.8\.5 · Lokal$/);
+  await until(()=>text().includes("Installeres fra klientens lokale lager."),"Local-only source not rendered");
+  require(button("Rollback")?.disabled===true,"Local rollback without confirmation enabled");
+  await choose(rootNode,"Rollbackversion",/^9\.8\.4 · Lokal · Server ikke verificeret · Ikke frigivet$/);
+  await until(()=>text().includes("Installationskilden er ikke verificeret."),"Unverified Server source was not blocked");
+  require(!button("Rollback"),"Unverified release has order button");
+  mark("rendered_server_first_local_only_and_unverified_rollback");
+  clearAuthToken();
+  root.unmount();
+  result.dataset.state="passed";
+  result.textContent=JSON.stringify({scope:"isolated_synthetic_browser",checks:done,physical_acceptance:false});
+}
+run().catch(error=>{
+  result.dataset.state="failed";
+  result.textContent=JSON.stringify({scope:"isolated_synthetic_browser",checks:done,error:String(error.message||error),physical_acceptance:false});
+});

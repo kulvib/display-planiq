@@ -366,3 +366,7 @@ jobs:
       - name: Build production frontend
         working-directory: frontend
         run: npm run build
+
+      - name: Execute isolated rendered ClientFlow browser qualification
+        working-directory: frontend
+        run: node scripts/runReleaseBrowserQualification.mjs
