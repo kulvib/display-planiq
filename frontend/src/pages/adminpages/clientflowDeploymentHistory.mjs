@@ -1,3 +1,4 @@
+import { validatePendingRollbackInventory, validateRollbackQueue, ROLLBACK_QUEUE_LABELS } from "./clientflowRollbackPreview.mjs";
 /** ClientFlow deployment states are authoritative backend observations, not % download. */
 export const DEPLOYMENT_STEPS = Object.freeze([
   { state: "authorized", label: "Bestilt" },
@@ -99,4 +100,24 @@ export function releaseOperationHistory(updates, rollbackRows, rollbackVerified)
   } catch { /* Preserve verified update history, never infer empty rollback history. */ }
   rows.sort((a,b)=>b.time-a.time || a.key.localeCompare(b.key));
   return {rows:rows.slice(0,20),rollbackVerified:verified};
+}
+
+
+/** Read-only pending rollback status; never authorizes or cancels an order. */
+export function activeRollbackHistory(status) {
+  try {
+    const reservations=validatePendingRollbackInventory(status?.pending_rollbacks,status?.pending_rollbacks_complete);
+    const queue=validateRollbackQueue(status.rollback_queue,reservations);
+    const entries=new Map(queue.entries.map(row=>[row.operation_id,row]));
+    const clients=new Map((status.available_clients || []).map(row=>[row.id,row]));
+    return {verified:true,rows:reservations.map(row=>{
+      const actual=clients.get(row.client_id);
+      const entry=entries.get(row.operation_id);
+      const source=row.source_release_id.match(/^clientflow-(\d+\.\d+\.\d+)-seq-\d+$/);
+      const target=row.target_release_id.match(/^clientflow-(\d+\.\d+\.\d+)-seq-\d+$/);
+      if(!source || !target || !entry) throw new Error("Rollbackstatus afviger");
+      return {id:row.operation_id,clientName:actual && actual.organization_id===row.organization_id ? actual.name : "Klient #"+row.client_id,
+        sourceVersion:source[1],targetVersion:target[1],label:ROLLBACK_QUEUE_LABELS[entry.state]};
+    })};
+  } catch {return {verified:false,rows:[]};}
 }

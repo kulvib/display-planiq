@@ -18,7 +18,7 @@ import ClientFlowRetentionPanel from "./ClientFlowRetentionPanel";
 import ClientFlowRollbackPanel from "./ClientFlowRollbackPanel";
 import ClientFlowRotationInventoryPanel from "./ClientFlowRotationInventoryPanel";
 import { validateStandardBaselineResponse } from "./clientflowStandardOrders.mjs";
-import { CANCELLABLE_STATES, releaseOperationHistory } from "./clientflowDeploymentHistory.mjs";
+import { CANCELLABLE_STATES, releaseOperationHistory, activeRollbackHistory } from "./clientflowDeploymentHistory.mjs";
 import { rollbackQueueRefreshDelay } from "./clientflowRollbackPreview.mjs";
 
 import { pageShellSx } from "../../utils/layoutStyles";
@@ -37,6 +37,7 @@ export default function ClientFlowReleaseAdministration({engineering = false} = 
   const [intent, setIntent] = React.useState(null);
   const [dialogError, setDialogError] = React.useState("");
   const [activeVisibleCount, setActiveVisibleCount] = React.useState(20);
+  const [rollbackVisibleCount, setRollbackVisibleCount] = React.useState(20);
   const [historyVisibleCount, setHistoryVisibleCount] = React.useState(3);
   const controllerRef = React.useRef(null);
   const rollbackExpiryDeadline = React.useRef(Infinity);
@@ -167,6 +168,7 @@ export default function ClientFlowReleaseAdministration({engineering = false} = 
   const recentRows = (status ? (status.recent_deployments ?? EMPTY_CLIENTS) : EMPTY_CLIENTS).filter((row) => !activeIds.has(row.id));
   const operationHistory = releaseOperationHistory(recentRows, status?.recent_rollbacks, status?.recent_rollbacks_verified);
   const recentOperations = operationHistory.rows;
+  const rollbackStatus = activeRollbackHistory(status);
   const recentProblems = recentOperations.filter(({item}) => ["failed", "recovery_failed", "rolled_back"].includes(item.state)).length;
   const openCancelDeployment = (row) => {
     if (!activeComplete || submitting || loading || !CANCELLABLE_STATES.has(row.state)) return;
@@ -229,7 +231,7 @@ export default function ClientFlowReleaseAdministration({engineering = false} = 
           {status.pending_recoveries_complete !== true && <Alert severity="warning">Aktuelle recoveryopgaver kunne ikke verificeres. Hent status igen.</Alert>}
           {engineering && status.pending_recoveries_complete === true && <ClientFlowLocalRepairPanel rows={status.pending_recoveries} onChanged={refresh} />}
           {!engineering && status.pending_recoveries_complete === true && status.pending_recoveries.length > 0 && <Alert severity="warning">En klient kræver teknisk recovery. Kontakt den releaseansvarlige; bestil ikke en ny opdatering for at løse fejlen.</Alert>}
-          {status.managed_catalog && status.closed_standard_transition_pending && <Alert severity="info">Standardpromovering afventer verificeret, lukket databasebinding. Ingen nye opdateringer kan bestilles.</Alert>}
+          {status.managed_catalog && status.closed_standard_transition_pending && <Alert severity="info">{engineering ? "Standardpromovering afventer verificeret, lukket databasebinding. Ingen nye opdateringer kan bestilles." : "En ny release klargøres. Opdatering er midlertidigt ikke tilgængelig."}</Alert>}
           <Box component="section" aria-label="Releasehandlinger" sx={releaseActionsSx}>
             {!engineering && status.managed_rollout && <ClientFlowStandardOrderPanel managed key={"update:" + (status.receipt_actor_id ?? "unverified")} status={status} statusAvailable={liveStatus === "active" && !loading} onAuthorized={refresh} />}
             <ClientFlowRollbackPanel clients={available} key={"rollback:" + (status.receipt_actor_id ?? "unverified")} refreshSignal={status} statusAvailable={liveStatus === "active" && !loading} pendingRows={status.pending_rollbacks} pendingComplete={status.pending_rollbacks_complete} onChanged={refresh} engineering={engineering} />
@@ -241,6 +243,14 @@ export default function ClientFlowReleaseAdministration({engineering = false} = 
             {activeComplete && activeRows.length === 0 ? <Typography color="text.secondary">Ingen aktive opdateringer.</Typography> :
               <ClientFlowDeploymentHistory rows={activeRows.slice(0, activeVisibleCount)} onCancel={activeComplete ? openCancelDeployment : undefined} busy={submitting || loading} />}
             {activeRows.length > activeVisibleCount && <Button onClick={() => setActiveVisibleCount((count) => count + 20)}>Vis flere aktive opdateringer</Button>}
+            <Divider sx={{my:2,borderColor:"rgba(148,163,184,0.45)"}} />
+            <Typography variant="subtitle1" fontWeight={750} sx={{mb:1}}>Aktive rollbacks {rollbackStatus.verified ? `(${rollbackStatus.rows.length})` : ""}</Typography>
+            {!rollbackStatus.verified ? <Alert severity="warning">Aktiv rollbackstatus kunne ikke verificeres.</Alert> : rollbackStatus.rows.length === 0 ? <Typography color="text.secondary">Ingen aktive rollbacks.</Typography> :
+              <Stack spacing={1}>{rollbackStatus.rows.slice(0,rollbackVisibleCount).map(row=><Box key={row.id} sx={{p:1,border:1,borderColor:"divider",borderRadius:1}}>
+                <Typography fontWeight={750}>{row.clientName} · {row.sourceVersion} → {row.targetVersion}</Typography>
+                <Typography variant="body2" color="text.secondary">{row.label}</Typography>
+              </Box>)}</Stack>}
+            {rollbackStatus.rows.length > rollbackVisibleCount && <Button onClick={()=>setRollbackVisibleCount(count=>count+20)}>Vis flere aktive rollbacks</Button>}
             <Divider sx={{my:2,borderColor:"rgba(148,163,184,0.45)"}} />
             <Typography variant="subtitle1" fontWeight={750} sx={{mb:1}}>{operationHistory.rollbackVerified ? "Seneste afsluttede handling" : "Seneste kendte afsluttede handling"}</Typography>
             {!operationHistory.rollbackVerified && <Alert severity="warning" sx={{mb:1}}>Rollbackhistorik kunne ikke verificeres. Opdateringshistorikken vises fortsat.</Alert>}
