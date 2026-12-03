@@ -16,6 +16,7 @@ from service1.clientflow_qualification_evidence import observed_recoveries
 from service1.clientflow_rollback_archive_reference import load_reference
 from scripts.audit_clientflow_managed_retention import collect_database
 from scripts.clientflow_qualification_reentry import observe_cycles
+from scripts.clientflow_qualification_source_ci import matches_source_observation
 
 SCHEMA_VERSION = 1
 DENIED = (ValueError, RuntimeError, OSError)
@@ -145,7 +146,7 @@ def observe_machine_qualification(session, client_id, *, expected_runtime_commit
     # No generic import/boolean setter: connect each trusted producer in
     # code. In particular neither CI nor a matching agent version is proof
     # of actual remote input, decoded pixels, or a terminal round-trip.
-    if isinstance(source_ci, dict) and source_ci.get("source_commit") == policy.target["source_commit"]:
+    if matches_source_observation(source_ci, policy.target["source_commit"]):
         checks.append(_entry("exact_release_source_ci", "PASS", "canonical_github_ci_attempt",
                              evidence=source_ci))
     else:

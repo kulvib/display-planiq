@@ -112,3 +112,27 @@ def collect_source_ci(source_commit):
         return observe_source_ci(source_commit)
     except (ValueError, RuntimeError, OSError, TypeError, AttributeError):
         return None
+
+
+def matches_source_observation(value, source_commit):
+    """Defense in depth for the internal CLI-to-observer handoff.
+
+    This validates shape and release binding, not authenticity. The CLI must
+    acquire the observation through collect_source_ci, not from operator JSON.
+    """
+    if (not isinstance(value, dict) or set(value) != {
+            "repository", "source_commit", "run_id", "run_attempt", "jobs"}
+            or value["repository"] != REPOSITORY or value["source_commit"] != source_commit
+            or not _positive(value["run_id"]) or not _positive(value["run_attempt"])
+            or not isinstance(value["jobs"], list) or len(value["jobs"]) != len(CORE | SCOPED)):
+        return False
+    jobs = value["jobs"]
+    if not all(isinstance(row, dict) and set(row) == {"id", "name", "conclusion"}
+               and _positive(row["id"]) and isinstance(row["name"], str)
+               and isinstance(row["conclusion"], str) for row in jobs):
+        return False
+    names = {row["name"]: row for row in jobs}
+    return (len({row["id"] for row in jobs}) == len(jobs)
+            and set(names) == CORE | SCOPED
+            and all(names[name]["conclusion"] == "success" for name in CORE)
+            and all(names[name]["conclusion"] in {"success", "skipped"} for name in SCOPED))

@@ -84,7 +84,11 @@ def test_untrusted_runtime_identity_rejected(observed):
 
 def test_source_ci_is_bound_to_immutable_source_and_cycles_remain_distinct(monkeypatch, observed):
     policy, _ = observed
-    source = {"source_commit": policy.target["source_commit"], "run_id": 46697907032}
+    from scripts import clientflow_qualification_source_ci as ci
+    source = {"repository": ci.REPOSITORY, "source_commit": policy.target["source_commit"],
+        "run_id": 20, "run_attempt": 1, "jobs": [{"id": i + 1, "name": name,
+            "conclusion": "success" if name in ci.CORE else "skipped"}
+            for i, name in enumerate(sorted(ci.CORE | ci.SCOPED))]}
     monkeypatch.setattr(qualification, "observe_cycles", lambda *a: [
         {"installation_source": "server", "rollback_operation_id": "test-cycle"}])
     report = qualification.observe_machine_qualification(None, 3,
