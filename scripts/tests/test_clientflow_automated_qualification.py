@@ -29,6 +29,9 @@ def observed(monkeypatch):
     monkeypatch.setattr(qualification, "observed_recoveries", lambda *a: [
         {"kind": "incoming_failed_update", "deployment_id": "test-only"}])
     monkeypatch.setattr(qualification, "observe_cycles", lambda *a: [])
+    monkeypatch.setattr(qualification, "observe_live_runtime", lambda *a: [
+        {"check": name, "state": "PASS", "source": "synthetic_test_only"}
+        for name in qualification.LIVE_REQUIRED])
     return policy, database
 
 
@@ -103,3 +106,15 @@ def test_source_ci_is_bound_to_immutable_source_and_cycles_remain_distinct(monke
     report = qualification.observe_machine_qualification(None, 3,
         expected_runtime_commit="c" * 40, store_verified=True, source_ci=source)
     assert "exact_release_source_ci" in report["blockers"]
+
+
+def test_live_runtime_failure_blocks_technical_and_overall_qualification(monkeypatch, observed):
+    monkeypatch.setattr(qualification, "observe_live_runtime", lambda *a: [
+        {"check": name, "state": "FAIL" if i == 0 else "NOT_OBSERVED",
+         "source": "authenticated_live_runtime"}
+        for i, name in enumerate(qualification.LIVE_REQUIRED)])
+    report = run()
+    assert set(qualification.LIVE_REQUIRED) <= set(report["blockers"])
+    assert report["technical_checks_passed"] is False
+    assert report["all_required_checks_passed"] is False
+    assert report["promotion_authorized"] is False

@@ -17,6 +17,7 @@ from service1.clientflow_rollback_archive_reference import load_reference
 from scripts.audit_clientflow_managed_retention import collect_database
 from scripts.clientflow_qualification_reentry import observe_cycles
 from scripts.clientflow_qualification_source_ci import matches_source_observation
+from scripts.clientflow_qualification_live_runtime import CHECKS as LIVE_REQUIRED, observe_live_runtime
 
 SCHEMA_VERSION = 1
 DENIED = (ValueError, RuntimeError, OSError)
@@ -50,6 +51,7 @@ MACHINE_REQUIRED = (
     "client_inventory_complete",
     "target_client_installation",
     "authenticated_recovery",
+    *LIVE_REQUIRED,
 )
 
 
@@ -143,6 +145,7 @@ def observe_machine_qualification(session, client_id, *, expected_runtime_commit
         _verify("authenticated_recovery", "credential_bound_recovery_journal",
                 lambda: _recovery(session, client_id, policy)),
     ]
+    checks.extend(observe_live_runtime(session, client_id, policy, now))
     # No generic import/boolean setter: connect each trusted producer in
     # code. In particular neither CI nor a matching agent version is proof
     # of actual remote input, decoded pixels, or a terminal round-trip.
