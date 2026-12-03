@@ -183,8 +183,8 @@ test("daily release view keeps live status, compact recent history and the expli
   const history = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowDeploymentHistory.jsx", import.meta.url), "utf8");
   assert.doesNotMatch(ui, /baselineInstalled|ClientFlowSuccessorPilotPanel/);
   assert.match(ui, /ClientFlowManagedAcceptancePanel/);
-  assert.match(ui, /recentRows\.slice\(0, 1\)/);
-  assert.match(ui, /recentRows\.slice\(1, historyVisibleCount\)\} compact/);
+  assert.match(ui, /recentOperations\.slice\(0, 1\)/);
+  assert.match(ui, /recentOperations\.slice\(1, historyVisibleCount\)\}/);
   assert.match(ui, /recentProblems > 0/);
   assert.match(history, /compact && state\.terminal/);
   assert.match(history, /state\.color === "error"/);
@@ -194,7 +194,7 @@ test("daily release view keeps live status, compact recent history and the expli
 
 test("finished deployment history is separate from active operations", () => {
   const ui = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
-  assert.match(ui, /<Accordion disableGutters defaultExpanded=\{false\} sx=\{panelSx\}>\s*<AccordionSummary[^>]*>.*Afsluttede opdateringer · historik/);
+  assert.match(ui, /<Accordion disableGutters defaultExpanded=\{false\} sx=\{panelSx\}>\s*<AccordionSummary[^>]*>.*Afsluttede handlinger · historik/);
 });
 
 test("fleet shows managed target separately from approved stable and respects deployment queue", () => {
@@ -590,8 +590,8 @@ test("I38J review and submission have distinct visible pending states, verified 
   const order=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
   const history=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowDeploymentHistory.jsx",import.meta.url),"utf8");
   assert.ok(ui.indexOf("Aktive opdateringer") > ui.indexOf("<ClientFlowStandardOrderPanel managed"));
-  assert.ok(ui.indexOf("Seneste afsluttede opdatering") > ui.indexOf("<ClientFlowRollbackPanel"));
-  assert.ok(ui.indexOf("recentRows.slice(0, 1)") < ui.indexOf("Afsluttede opdateringer · historik"));
+  assert.ok(ui.indexOf("Seneste afsluttede handling") > ui.indexOf("<ClientFlowRollbackPanel"));
+  assert.ok(ui.indexOf("recentOperations.slice(0, 1)") < ui.indexOf("Afsluttede handlinger · historik"));
   assert.match(order,/setOperation\("review"\)/);
   assert.match(order,/setOperation\("submit"\)/);
   assert.match(order,/setOperation\("receipt"\)/);
@@ -626,7 +626,7 @@ test("I38L workspace shares two responsive surfaces without changing action iden
   const {releaseColors,releaseActionsSx,releasePanelSx,releaseFieldSx}=await import("../src/pages/adminpages/clientflowReleaseSurface.mjs");
   const grid=ui.indexOf('aria-label="Releasehandlinger" sx={releaseActionsSx}');
   assert.ok(grid>=0 && grid<ui.indexOf("<ClientFlowStandardOrderPanel managed"));
-  assert.ok(ui.indexOf("<ClientFlowRollbackPanel")<ui.indexOf("Opdateringsstatus"));
+  assert.ok(ui.indexOf("<ClientFlowRollbackPanel")<ui.indexOf("Handlingsstatus"));
   assert.ok(ui.indexOf("<ClientFlowManagedAcceptancePanel status=")<ui.indexOf("Tekniske releasekontroller og recovery"));
   assert.equal(releaseActionsSx.gridTemplateColumns,"repeat(auto-fit, minmax(min(100%, 440px), 1fr))");
   assert.equal(releasePanelSx.minWidth,0);
@@ -660,4 +660,23 @@ test("I38M ordinary release operations exclude engineering controls while mainta
   assert.match(rollback,/\{engineering && <Accordion[^\n]*\n[^\n]*Tekniske rollbackkontroller og recovery/);
   assert.match(app,/path="administration\/releasekvalifikation"\s+element=\{<AdminRoute requireSuperadmin><ClientFlowReleaseEngineering engineering \/><\/AdminRoute>\}/);
   assert.doesNotMatch(admin,/releasekvalifikation/);
+});
+
+test("I38M unified history sorts completed actions and never treats an unverified rollback as completed", async () => {
+  const {releaseOperationHistory}=await import("../src/pages/adminpages/clientflowDeploymentHistory.mjs");
+  const update={id:"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",state:"succeeded",completed_at:"2026-12-03T11:00:00"};
+  const rollback={operation_id:"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",client_id:3,client_name:"Viborg1",
+    source_release_id:"clientflow-1.4.5-seq-1255",target_release_id:"clientflow-1.4.4-seq-1254",
+    state:"succeeded",observed_release_id:"clientflow-1.4.4-seq-1254",installation_source:"server",
+    completed_at:"2026-12-03T12:00:00"};
+  const result=releaseOperationHistory([update],[rollback],true);
+  assert.equal(result.rollbackVerified,true);
+  assert.deepEqual(result.rows.map(row=>row.type),["rollback","update"]);
+  for(const rows of [[{...rollback,state:"fenced"}],[{...rollback,observed_release_id:rollback.source_release_id}],[rollback,rollback]]){
+    const denied=releaseOperationHistory([update],rows,true);
+    assert.equal(denied.rollbackVerified,false);
+    assert.deepEqual(denied.rows.map(row=>row.type),["update"]);
+  }
+  assert.equal(releaseOperationHistory([update],[],false).rollbackVerified,false);
+  assert.equal(releaseOperationHistory([update],[],true).rollbackVerified,true);
 });

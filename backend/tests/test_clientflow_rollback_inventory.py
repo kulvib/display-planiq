@@ -99,3 +99,37 @@ def test_inventory_order_availability_is_advisory_and_default_closed(monkeypatch
     monkeypatch.setattr(selected, "select_pair", lambda *a, **kw: None)
     rows = inventory.project_versions(registry, source=source, records=[], ubuntu_version="26.04")
     assert rows and all(row["order_available"] and not row["rollback_authorized"] for row in rows)
+
+
+def test_recent_rollback_history_requires_exact_terminal_receipt(monkeypatch):
+    from datetime import datetime
+    from service1 import clientflow_managed_rollback_closure as history
+
+    marker = SimpleNamespace(id="closed", event_type=history.CLOSED,
+        payload={"operation_id": "operation"}, received_at=datetime(2026, 12, 3))
+    row = SimpleNamespace(id="operation")
+    source = {"target_release_id": "clientflow-1.4.5-seq-1255", "target_release_sequence": 1255}
+    target = {"target_release_id": "clientflow-1.4.4-seq-1254", "target_release_sequence": 1254}
+    body = {"request": {"source": source, "target": target, "installation_source": "server"}}
+    marker.payload["installation"] = {"snapshot": target}
+    session = SimpleNamespace(exec=lambda query: SimpleNamespace(all=lambda: [(marker, 3, "Viborg1")]))
+    monkeypatch.setattr(history.prep, "_get", lambda *a: (row, body))
+    monkeypatch.setattr(history.prep, "_marker", lambda *a: None)
+    monkeypatch.setattr(history, "_closed_marker", lambda *a: marker)
+    monkeypatch.setattr(history.delivery, "_result", lambda *a: SimpleNamespace(
+        payload={"result": {"receipt": {"outcome": "succeeded"}}}))
+    result = history.recent_rollback_history(session)
+    assert result["recent_rollbacks_verified"] is True
+    assert result["recent_rollbacks"] == [{
+        "operation_id": "operation", "client_id": 3, "client_name": "Viborg1",
+        "source_release_id": source["target_release_id"], "target_release_id": target["target_release_id"],
+        "installation_source": "server", "state": "succeeded", "observed_release_id": target["target_release_id"],
+        "completed_at": marker.received_at}]
+    monkeypatch.setattr(history, "_closed_marker", lambda *a: None)
+    assert history.recent_rollback_history(session) == {"recent_rollbacks_verified": False, "recent_rollbacks": []}
+    marker.event_type = history.prep.CANCEL_ACK
+    monkeypatch.setattr(history.prep, "_marker", lambda *a: SimpleNamespace(id="cancel"))
+    monkeypatch.setattr(history.prep, "cancellation_ack", lambda *a: marker)
+    cancelled = history.recent_rollback_history(session)
+    assert cancelled["recent_rollbacks"][0]["state"] == "cancelled"
+    assert cancelled["recent_rollbacks"][0]["observed_release_id"] is None

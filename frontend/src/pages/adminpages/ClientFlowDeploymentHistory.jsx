@@ -90,3 +90,29 @@ export default function ClientFlowDeploymentHistory({ rows = [], showClient = tr
     </Stack>
   );
 }
+
+
+/** A single chronological read-only history, with distinct operation types. */
+export function ClientFlowOperationHistory({rows}) {
+  if (!rows.length) return <Typography color="text.secondary">Ingen afsluttede handlinger registreret.</Typography>;
+  return <Stack spacing={1.5}>
+    {rows.map(row=>row.type==="update" ? <Box key={row.key}>
+      <Typography variant="caption" color="text.secondary">Opdatering</Typography>
+      <ClientFlowDeploymentHistory rows={[row.item]} compact />
+    </Box> : <Box key={row.key} sx={{borderBottom:1,borderColor:"divider",pb:1}}>
+      <Typography variant="caption" color="text.secondary">Rollback</Typography>
+      <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center">
+        <Typography fontWeight={750}>{row.item.client_name || "Klient #"+row.item.client_id} · {row.sourceVersion} → {row.targetVersion}</Typography>
+        <Chip size="small" variant="outlined" color={row.item.state==="succeeded"?"success":row.item.state==="failed"?"error":"default"}
+          label={row.item.state==="succeeded"?"Gennemført":row.item.state==="failed"?"Rollback fejlede":"Annulleret"}/>
+        <Typography variant="caption" color="text.secondary" sx={{ml:"auto"}}>{dateLabel(row.item.completed_at)}</Typography>
+      </Stack>
+      {row.item.installation_source && <Typography variant="caption" display="block" color="text.secondary">Kilde: {row.item.installation_source==="server"?"Server":"Lokal"}</Typography>}
+      {row.item.observed_release_id && <Typography variant="caption" display="block">Verificeret version: {row.item.state==="succeeded"?row.targetVersion:row.sourceVersion}</Typography>}
+      <Box component="details" sx={{mt:0.5,color:"text.secondary",fontSize:"0.8rem"}}>
+        <Box component="summary" sx={{cursor:"pointer",width:"fit-content"}}>Detaljer</Box>
+        <Typography variant="caption" display="block" sx={{overflowWrap:"anywhere"}}>Rollback-ID: {row.item.operation_id}</Typography>
+      </Box>
+    </Box>)}
+  </Stack>;
+}

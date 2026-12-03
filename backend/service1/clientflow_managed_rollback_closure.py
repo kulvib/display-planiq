@@ -222,3 +222,57 @@ def historical_summary(session,client):
     result=delivery._result(session,row,body).payload["result"]
     return {"operation_id":row.id,"outcome":result["receipt"]["outcome"],
             "installation":closure.payload["installation"],"closure_sha256":digest(closure.payload)}
+
+
+def recent_rollback_history(session):
+    """Bounded, read-only terminal history; result alone is not closure.
+
+    Expose display fields only, never raw event payloads, signatures or actor
+    credentials. An invalid receipt makes the entire rollback sample unknown.
+    """
+    from .clientflow_update_models import ClientFlowDeployment
+    from .models import Client
+
+    markers = session.exec(select(ClientFlowDeploymentEvent, Client.id, Client.name)
+        .join(ClientFlowDeployment, ClientFlowDeployment.id == ClientFlowDeploymentEvent.deployment_id)
+        .join(Client, Client.id == ClientFlowDeployment.client_id)
+        .where(ClientFlowDeploymentEvent.event_type.in_((CLOSED, prep.CANCEL_ACK)))
+        .order_by(ClientFlowDeploymentEvent.received_at.desc(), ClientFlowDeploymentEvent.id.desc())
+        .limit(20)).all()
+    rows = []
+    seen = set()
+    try:
+        for marker, client_id, name in markers:
+            row, body = prep._get(session, client_id, marker.payload["operation_id"])
+            doc = body["request"]
+            prep.require(row.id not in seen, "Ambiguous rollback history")
+            seen.add(row.id)
+            if marker.event_type == CLOSED:
+                checked = _closed_marker(session, row, body)
+                prep.require(checked is not None and checked.id == marker.id
+                             and prep._marker(session, row, body, prep.CANCELLED) is None,
+                             "Rollback history closure differs")
+                receipt = delivery._result(session, row, body).payload["result"]["receipt"]
+                outcome = receipt["outcome"]
+                prep.require(outcome in {"succeeded", "failed"}, "Unknown rollback outcome")
+                observed = checked.payload["installation"]["snapshot"]["target_release_id"]
+            else:
+                cancellation = prep._marker(session, row, body, prep.CANCELLED)
+                checked = prep.cancellation_ack(session, row, body, cancellation)
+                prep.require(checked is not None and checked.id == marker.id
+                             and _closed_marker(session, row, body) is None,
+                             "Rollback cancellation history differs")
+                outcome, observed = "cancelled", None
+            source, target = doc["source"], doc["target"]
+            install_source = doc.get("installation_source")
+            prep.require(install_source in (None, "server", "local")
+                         and source["target_release_sequence"] > target["target_release_sequence"] > 0,
+                         "Rollback history transition differs")
+            rows.append({"operation_id": row.id, "client_id": client_id, "client_name": name,
+                "source_release_id": source["target_release_id"],
+                "target_release_id": target["target_release_id"],
+                "installation_source": install_source, "state": outcome,
+                "observed_release_id": observed, "completed_at": marker.received_at})
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return {"recent_rollbacks_verified": False, "recent_rollbacks": []}
+    return {"recent_rollbacks_verified": True, "recent_rollbacks": rows}
