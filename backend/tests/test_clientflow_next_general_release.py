@@ -36,9 +36,14 @@ def test_current_source_cannot_build_successor(base):
     result = plan(base)
     assert result["proposed_identity"] == {"release_id":"clientflow-1.4.6-seq-1256",
         "version":"1.4.6","release_sequence":1256}
-    assert set(result["source_blockers"]) == {"current_order_policy_open","current_target_not_closed_standard"}
+    assert set(result["source_blockers"]) == {"current_target_not_closed_standard"}
     assert not result["source_base_closed"]
     assert registry == before
+    # An explicitly open historical policy must still deny successor planning.
+    opened = deepcopy(registry)
+    opened["active"]["enabled"] = True
+    assert set(plan((opened, base[1], base[2]))["source_blockers"]) == {
+        "current_order_policy_open", "current_target_not_closed_standard"}
     for field in ("physical_acceptance_verified","build_authorized","release_approved",
                   "deployment_authorized","rollback_authorized","deletion_authorized"):
         assert result[field] is False

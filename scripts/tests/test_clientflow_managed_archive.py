@@ -144,7 +144,7 @@ def test_actual_1254_successor_review_uses_all_five_verified_snapshots(monkeypat
     assert result["proposal"]["archived_qualification_ids"] == [audit.QUALIFICATION]
     assert result["proposal"]["registry"]["active"]["enabled"] is False
     actual = audit.load_registry()
-    assert actual["active"]["enabled"] is True
+    assert actual["active"]["enabled"] is False
     from scripts.tests.qualification_registry_fixture import pre_1255_registration_registry
     assert pre_1255_registration_registry() == result["proposal"]["registry"]
     assert actual["releases"][:-1] == result["proposal"]["registry"]["releases"]
@@ -168,7 +168,7 @@ def test_successor_record_is_pinned_and_matches_closed_active_registry(tmp_path)
     row = audit.pinned_json(tmp_path, audit.SUCCESSOR_FILE, audit.SUCCESSOR_SHA256)
     assert row["snapshot"]["target_release_id"] == audit.INCOMING
     assert audit.release_record(audit.load_registry(), audit.INCOMING) == row
-    assert audit.load_registry()["active"]["enabled"] is True
+    assert audit.load_registry()["active"]["enabled"] is False
     target.write_bytes(target.read_bytes() + b"\n")
     with pytest.raises(audit.ArchiveDenied):
         audit.pinned_json(tmp_path, audit.SUCCESSOR_FILE, audit.SUCCESSOR_SHA256)
@@ -271,9 +271,9 @@ def test_historical_archive_scope_requires_exact_live_append(monkeypatch):
     historical = pre_1255_registration_registry()
     assert audit.reviewed_1254_archive_registry() == historical
     live = audit.load_registry()
-    assert live["active"]["enabled"] is True
-    closed = {**live, "active": {**live["active"], "enabled": False}}
-    monkeypatch.setattr(audit, "load_registry", lambda: closed)
+    assert live["active"]["enabled"] is False
+    opened = {**live, "active": {**live["active"], "enabled": True}}
+    monkeypatch.setattr(audit, "load_registry", lambda: opened)
     assert audit.reviewed_1254_archive_registry() == historical
     for changed in (historical, {**live, "active": {**live["active"], "revision": live["active"]["revision"] + 1}},
                     {**live, "transitions": live["transitions"][:-1]}):

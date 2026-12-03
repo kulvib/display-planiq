@@ -2589,6 +2589,9 @@ def test_authenticated_rotation_inventory_full_fleet_and_revocation(environment,
     session.add(status)
     session.commit()
     registry=survey.load_registry()
+    # Exercise denial with an explicitly open historical policy, not the live closed source.
+    registry["active"]["enabled"] = True
+    monkeypatch.setattr(survey, "load_registry", lambda: registry)
     pin=survey.fingerprint(registry)
     # Use the actual durable queue and claims, not a mock of the collector.
     body=dict(survey_id=batch,expected_registry_fingerprint=pin,actor_user_id=1)
@@ -2667,7 +2670,7 @@ def test_selected_rollback_inventory_is_not_rotation_authority(environment, monk
         status_payload={"broker_socket": True, "rotation_inventory_protocol": 1}))
     session.commit()
     registry = survey.load_registry()
-    assert registry["active"]["enabled"] is True
+    assert registry["active"]["enabled"] is False
     source = next(r["snapshot"] for r in registry["releases"]
                   if r["snapshot"]["target_release_id"] == registry["active"]["target_release_id"])
     predecessor = next(r["snapshot"] for r in registry["releases"]

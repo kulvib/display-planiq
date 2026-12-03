@@ -174,10 +174,10 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
   const canApprove=canApproveRollback(preparation);
   const canCancel=canCancelRollback(preparation);
   return <Accordion disableGutters defaultExpanded sx={{border:1,borderColor:"divider",borderRadius:2}}>
-    <AccordionSummary expandIcon={<ExpandMoreIcon/>}><Typography fontWeight={850}>Rollback</Typography></AccordionSummary>
+    <AccordionSummary expandIcon={<ExpandMoreIcon/>}><Typography variant="h6" fontWeight={850}>Rollback</Typography></AccordionSummary>
     <AccordionDetails><Stack spacing={1.5}>
       {queue && !queue.delivery_enabled && <Alert severity="info">Rollbackudførelse er ikke frigivet.</Alert>}
-      <Stack direction={{xs:"column",sm:"row"}} gap={1}>
+      <Stack direction={{xs:"column",sm:"row"}} spacing={1.5} useFlexGap>
         <TextField select size="small" fullWidth label="Organisation" value={organization} disabled={busy}
           onChange={event=>{setOrganization(event.target.value);resetSelection("");}}>
           <MenuItem value="all">Alle organisationer</MenuItem>
@@ -221,14 +221,14 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
           })}
           {pendingInventory.length>100&&<Typography variant="caption">Viser de første 100 reservationer. Vælg øvrige klienter i klientlisten.</Typography>}
         </Stack>}
-      <ClientFlowSelectedRollback key={refreshSignal?.receipt_actor_id ?? "unverified"}
+      <ClientFlowSelectedRollback key={"selected-rollback:" + (refreshSignal?.receipt_actor_id ?? "unverified")}
         selected={selected} actorId={refreshSignal?.receipt_actor_id} revision={refreshSignal?.revision}
         available={statusAvailable && pendingInventory!==null && !busy && !reading && current && !operation}
         onChanged={onChanged}/>
       <Accordion disableGutters defaultExpanded={false} variant="outlined">
         <AccordionSummary expandIcon={<ExpandMoreIcon/>}><Typography variant="body2">Tekniske rollbackkontroller og recovery</Typography></AccordionSummary>
         <AccordionDetails><Stack spacing={1.5}>
-      <RollbackBatchPreparation key={refreshSignal?.receipt_actor_id ?? "unverified"} scoped={scoped} organization={organization}
+      <RollbackBatchPreparation key={"batch-rollback:" + (refreshSignal?.receipt_actor_id ?? "unverified")} scoped={scoped} organization={organization}
         refreshSignal={refreshSignal} available={statusAvailable && pendingInventory!==null && !busy && !reading}
         reservations={pendingInventory} queue={queue} onChanged={onChanged} />
       {!statusAvailable&&<Alert severity="warning">Live status er ikke verificeret. Rollbackhandlinger er midlertidigt spærret.</Alert>}

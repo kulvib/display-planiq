@@ -74,6 +74,7 @@ def test_read_only_command_purpose_never_widens_rotation_authority():
     registry = load_registry()
     closed = deepcopy(registry)
     closed["active"]["enabled"] = False
+    registry["active"]["enabled"] = True  # Simulate the former ordinary-order policy.
     row = SimpleNamespace(id="example", idempotency_key=survey.ROTATION_PREFIX+"example")
     assert survey._survey_scope_allowed(row, closed)
     assert not survey._survey_scope_allowed(row, registry)

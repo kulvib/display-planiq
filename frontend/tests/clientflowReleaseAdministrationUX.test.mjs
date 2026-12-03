@@ -602,3 +602,19 @@ test("I38J review and submission have distinct visible pending states, verified 
   assert.match(order,/Bestil ikke igen/);
   assert.match(history,/item.state === "rolled_back" && <Alert severity="warning"/);
 });
+
+test("I38K sibling release actions have distinct stable account-scoped React keys", () => {
+  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  const rollback=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRollbackPanel.jsx",import.meta.url),"utf8");
+  const order=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
+  assert.equal((ui.match(/<ClientFlowStandardOrderPanel managed/g)||[]).length,1);
+  assert.equal((ui.match(/<ClientFlowRollbackPanel clients=/g)||[]).length,1);
+  assert.match(ui, /<ClientFlowStandardOrderPanel managed key=\{"update:" \+ \(status.receipt_actor_id \?\? "unverified"\)\}/);
+  assert.match(ui, /<ClientFlowRollbackPanel clients=\{available\} key=\{"rollback:" \+ \(status.receipt_actor_id \?\? "unverified"\)\}/);
+  assert.match(rollback,/key=\{"selected-rollback:" \+/);
+  assert.match(rollback,/key=\{"batch-rollback:" \+/);
+  assert.doesNotMatch(ui,/key=\{status.receipt_actor_id \?\? "unverified"\}/);
+  assert.match(ui,/columnGap:3,rowGap:1/);
+  assert.match(order,/label=\{\x60Målversion: \$\{targetVersion\}\x60\}/);
+  assert.match(ui,/loading \? "Opdaterer verificeret status …"/);
+});

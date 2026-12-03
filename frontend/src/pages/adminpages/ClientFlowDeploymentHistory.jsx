@@ -21,16 +21,17 @@ export default function ClientFlowDeploymentHistory({ rows = [], showClient = tr
         const state = item.queue_status === "queued" && item.state === "authorized"
           ? { ...deploymentPresentation(item.state), label: "Afventer udrulningskø" }
           : deploymentPresentation(item.state);
+        const observedVersion = item.observed_release_id?.match(/^clientflow-(\d+\.\d+\.\d+)-seq-\d+$/)?.[1];
         if (compact && state.terminal) {
           return <Box key={item.id} sx={{ borderBottom: 1, borderColor: "divider", pb: 1 }}>
-            <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap">
+            <Stack direction="row" alignItems="center" spacing={1} useFlexGap flexWrap="wrap">
               <Typography fontWeight={750}>{showClient ? `${item.client_name || `Klient #${item.client_id}`} · ` : ""}ClientFlow {item.target_version}</Typography>
               <Chip size="small" color={state.color} label={state.label} variant="outlined" />
               <Typography variant="caption" color="text.secondary" sx={{ ml: "auto" }}>{dateLabel(item.completed_at)}</Typography>
             </Stack>
             {state.color === "error" && <Alert severity="error" sx={{ mt: 1 }}>{item.failure_message || item.failure_code || "Opdateringen fejlede."}</Alert>}
             {item.state === "rolled_back" && <Alert severity="warning" sx={{mt:1}}>{item.failure_message || item.failure_code || "Opdateringen blev tilbageført. Se rapporteret release og detaljer."}</Alert>}
-            {item.observed_release_id && <Typography variant="caption" display="block" sx={{mt:0.5,overflowWrap:"anywhere"}}>Rapporteret release: {item.observed_release_id}</Typography>}
+            {observedVersion && <Typography variant="caption" display="block" sx={{mt:0.5}}>Rapporteret version: {observedVersion}</Typography>}
             <Box component="details" sx={{ mt: 0.5, color: "text.secondary", fontSize: "0.8rem" }}>
               <Box component="summary" sx={{ cursor: "pointer", width: "fit-content" }}>Detaljer</Box>
               <Typography variant="caption" display="block">Bestilt {dateLabel(item.requested_at)} · senest ændret {dateLabel(item.state_updated_at)}</Typography>
@@ -74,14 +75,14 @@ export default function ClientFlowDeploymentHistory({ rows = [], showClient = tr
                 <Typography fontWeight={750} variant="body2">{dateLabel(item.completed_at || item.requested_at)}</Typography>
               </Stack>
               {item.observed_release_id && <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" gap={0.5}>
-                <Typography color="text.secondary" variant="body2">Rapporteret release</Typography>
-                <Typography fontWeight={750} variant="body2" sx={{ overflowWrap: "anywhere", minWidth: 0 }}>{item.observed_release_id}</Typography>
+                <Typography color="text.secondary" variant="body2">Rapporteret version</Typography>
+                <Typography fontWeight={750} variant="body2" sx={{ overflowWrap: "anywhere", minWidth: 0 }}>{observedVersion || "Ukendt"}</Typography>
               </Stack>}
             </Stack>
             <Box component="details" sx={{ mt: 1, color: "text.secondary", fontSize: "0.8rem" }}>
               <Box component="summary" sx={{ cursor: "pointer", width: "fit-content" }}>Detaljer</Box>
               <Typography variant="caption" display="block">Bestilt {dateLabel(item.requested_at)} · senest ændret {dateLabel(item.state_updated_at)}</Typography>
-              <Typography variant="caption" display="block" sx={{ overflowWrap: "anywhere" }}>Deployment-ID: {item.id}</Typography>
+              <Typography variant="caption" display="block" sx={{ overflowWrap: "anywhere" }}>Deployment-ID: {item.id}{item.observed_release_id ? ` · rapporteret: ${item.observed_release_id}` : ""}</Typography>
             </Box>
           </Box>
         );
