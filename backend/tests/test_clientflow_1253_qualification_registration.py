@@ -82,7 +82,7 @@ def test_actual_1255_registration_matches_live_review_and_preserves_every_histor
     baseline = pre_1255_registration_registry()
     review = json.loads((ROOT / "backend/service1/clientflow_1255_restore_review.json").read_bytes())
     actual = review["old_registry"]
-    assert load_registry() == {**review["new_registry"], "active": {**review["new_registry"]["active"], "enabled": True}}
+    assert load_registry() == review["new_registry"]
     candidate = json.loads((ROOT / "backend/service1/clientflow_1255_successor_approval.json").read_bytes())
     assert fingerprint(baseline) == "81d07459041120d1364b7cdaf1536165ed13e93e19dd5e366f4c5ce6c9796602"
     assert fingerprint(actual) == "8a6430f5e4685e89476605ee5da3aeb6872d9c1d7587aeaa96c7a12da4f84c52"

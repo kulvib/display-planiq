@@ -64,6 +64,13 @@ def postgres(monkeypatch):
             ClientFlowDeploymentEvent, ClientFlowUpdateCredential, ClientFlowUpdateReplay,
             ClientFlowRollbackPermit, ClientFlowRollbackEvent,
         ]))
+        # Simulate the reviewed open 1255 transition in this isolated CI database.
+        # The checked-in live policy remains closed for physical acceptance.
+        from service1 import clientflow_managed_release_registry as registry_module
+        registry = registry_module.load_registry()
+        registry["active"]["enabled"] = True
+        from copy import deepcopy
+        monkeypatch.setattr(registry_module, "_load", lambda: deepcopy(registry))
         policy = managed.current_policy()
         assert policy.enabled is True
         source, target = policy.source, policy.target

@@ -10,7 +10,7 @@ from scripts import clientflow_rotation_startup as startup
 def test_1255_review_only_proposal_preserves_exact_history_and_retry():
     raw = json.loads((startup.ROOT / "docs/CLIENTFLOW_1255_ROTATION_REVIEW.json").read_text())
     assert raw["activation_enabled"] is False
-    assert {**raw["new_registry"], "active": {**raw["new_registry"]["active"], "enabled": True}} == startup.load_registry()
+    assert raw["new_registry"] == startup.load_registry()
     _, plan, archive, installed = startup.reviewed_generalized_transition(raw)
     assert installed == {3: "clientflow-1.4.4-seq-1254"}
     assert raw["expected_high_water"] == {"3": 1255}
@@ -131,17 +131,18 @@ def test_restore_baseline_runtime_cannot_admit_new_registry(tmp_path, monkeypatc
 
 
 
-def test_actual_1255_activation_binds_registry_catalog_and_restore_plan():
+def test_actual_1255_closed_orders_bind_predecessor_catalog_and_restore_plan():
     from service1.clientflow_managed_release_registry import require_closed_managed_binding
     from service1.clientflow_releases import load_catalog
     from service1.clientflow_qualification_planning import qualification_pending
     data, plan, archive, installed = startup.runtime_reviewed_transition()
     live = startup.load_registry()
     assert data["activation_enabled"] is True
-    assert live == {**data["new_registry"], "active": {**data["new_registry"]["active"], "enabled": True}}
+    assert live == data["new_registry"]
     assert live["active"] == {"source_release_id": "clientflow-1.4.4-seq-1254",
-        "target_release_id": "clientflow-1.4.5-seq-1255", "revision": 5, "enabled": True}
-    assert startup.fingerprint(live) == startup.enabled_successor_fingerprint(data)
+        "target_release_id": "clientflow-1.4.5-seq-1255", "revision": 5, "enabled": False}
+    assert startup.fingerprint(live) == plan["proposed_registry_fingerprint"]
+    assert startup.fingerprint(live) != startup.enabled_successor_fingerprint(data)
     assert live["retained_release_ids"] == plan["after"]
     assert require_closed_managed_binding(live, load_catalog(), data["expected_control"]) == archive[
         "clientflow-1.4.4-seq-1254"]
