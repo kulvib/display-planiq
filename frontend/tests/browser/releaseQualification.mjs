@@ -32,6 +32,23 @@ function visible(el){return !!el&&el.getBoundingClientRect().width>0&&el.getBoun
 function findText(selector,pattern,scope=document){
   return [...scope.querySelectorAll(selector)].find(el=>visible(el)&&pattern.test(el.innerText?.trim()||""));
 }
+// Use the accordion's actual title, not its complete rendered innerText:
+// MUI includes the decorative expand glyph (e.g. "⌄") in innerText even
+// when that glyph is aria-hidden. Verify the expandable control separately.
+function accordion(pattern,scope=document){
+  const matches=[...scope.querySelectorAll('[aria-expanded][aria-controls]')].filter(el=>
+    visible(el)&&(el.tagName==="BUTTON"||el.getAttribute("role")==="button")&&
+    [...el.querySelectorAll(".MuiTypography-root")].some(title=>
+      visible(title)&&pattern.test(title.textContent.trim())));
+  require(matches.length<=1,"Ambiguous accordion title");
+  return matches[0];
+}
+async function expandAccordion(pattern,scope,reason){
+  const el=await until(()=>accordion(pattern,scope),reason);
+  if(el.getAttribute("aria-expanded")!=="true")el.click();
+  await until(()=>el.getAttribute("aria-expanded")==="true",reason+" did not expand");
+  return el;
+}
 const button=(text,scope=document)=>findText("button",new RegExp("^"+text+"$"),scope);
 const update=()=>document.querySelector('section[aria-label="Opdatering"]');
 const rollback=()=>document.querySelector('section[aria-label="Rollback"]');
@@ -86,8 +103,8 @@ async function run(){
   require(rootNode.scrollWidth<=rootNode.clientWidth+3,"Narrow release layout overflows");
   rootNode.style.width="1200px";
   mark("wide_narrow_responsive_layout");
-  const selection=await until(()=>findText('button,[role="button"]',/^Vælg klienter(?: \(\d+\))?$/,update()),"Selection accordion missing");
-  if(selection.getAttribute("aria-expanded")!=="true")selection.click();
+  result.dataset.stage="client_selection";
+  await expandAccordion(/^Vælg klienter(?: \(\d+\))?$/,update(),"Selection accordion missing");
   await until(()=>visible(field(update(),"Målversion")),"Target field not visible");
   const target=await until(()=>field(update(),"Målversion"),"Target field missing");
   require(target.readOnly&&target.value==="ClientFlow 9.8.7"&&
@@ -96,8 +113,10 @@ async function run(){
   const select=await until(()=>{const el=button("Vælg alle viste klienter",update());return el&&!el.disabled&&el;},"Selection not enabled");
   select.click();
   await until(()=>update().innerText.includes("2 / 25 valgt"),"Initial selection differs");
+  result.dataset.stage="organization_filter";
   await choose(update(),"Organisation",/^Synthetic A$/);
   await until(()=>update().innerText.includes("0 / 25 valgt")&&!update().innerText.includes("Synthetic Beta"),"Organization selection not reset");
+  result.dataset.stage="client_search";
   const search=await until(()=>field(update(),"Søg klient"),"Search field missing");
   await setInput(search,"no-match");
   await until(()=>update().innerText.includes("Ingen klienter matcher"),"Search did not filter");
@@ -107,6 +126,7 @@ async function run(){
   checkbox.click();
   await until(()=>update().innerText.includes("1 / 25 valgt"),"Client selection missing");
   mark("organization_search_and_single_target");
+  result.dataset.stage="review_confirmation";
   const review=await until(()=>{const el=button("Gennemgå opdatering",update());return el&&!el.disabled&&el;},"Review button unavailable");
   review.click();
   const dialog=await until(()=>{const el=document.querySelector('[role="dialog"]');return visible(el)&&el.innerText.includes("Bekræft ClientFlow-opdatering")&&el;},"Confirmation dialog missing");
@@ -115,21 +135,24 @@ async function run(){
   button("Tilbage",dialog).click();
   await until(()=>!visible(document.querySelector('[role="dialog"]')),"Dialog did not close");
   mark("exact_review_and_password_gate");
-  const history=await until(()=>findText('button,[role="button"]',/^Afsluttede handlinger · historik$/),"History accordion missing");
-  history.click();
+  result.dataset.stage="combined_history";
+  await expandAccordion(/^Afsluttede handlinger · historik$/,document,"History accordion missing");
   await until(()=>text().includes("Kilde: Lokal")&&text().includes("Verificeret version: 9.8.6"),"Unified rollback history missing");
   mark("rendered_update_and_rollback_history");
+  result.dataset.stage="closed_policy";
   await transition("closed");
   await until(()=>update()?.innerText.includes("Opdatering er ikke frigivet i øjeblikket"),"Realtime closed state not rendered");
   require(!button("Gennemgå opdatering",update())||button("Gennemgå opdatering",update()).disabled,
     "Closed release remains orderable");
   mark("realtime_closed_policy_blocks_order");
+  result.dataset.stage="invalid_snapshot";
   await transition("invalid");
   await until(()=>text().includes("Release- og klientdata er ikke verificeret. Alle handlinger er spærret."),"Invalid inventory not rejected");
   require(!update()&&!rollback(),"Unverified action panels remain mounted");
   mark("invalid_snapshot_fail_closed");
   // Exercise the selected rollback component separately, using a distinct
   // synthetic client and a bounded synthetic inventory response.
+  result.dataset.stage="rollback_inventory";
   render(ClientFlowSelectedRollback,{selected:{id:9003,organization_id:31,reported_version:"9.8.7"},
     actorId:808,revision:7,available:true,onChanged:()=>{}});
   const inventory=await until(()=>{const el=button("Hent rollbackversioner");return el&&!el.disabled&&el;},"Rollback inventory not ready");
