@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Alert, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import client from "../../api/client";
+import { releasePanelSx, releaseFieldSx } from "./clientflowReleaseSurface.mjs";
 
 const PATH = "/api/clientflow/standard-deployments/managed/physical-acceptance";
 const EMPTY = {tester:"", physical:false, recovery:false, pilot:"", recoveryRef:"", recoveryDeployment:"", password:""};
@@ -89,7 +90,7 @@ export default function ClientFlowManagedAcceptancePanel({status,onAccepted}) {
     }
   };
   if (!candidates.length) return null;
-  return <Stack spacing={1.5} sx={{p:2,border:1,borderColor:"divider",borderRadius:2}}>
+  return <Stack component="section" aria-label="Fysisk releaseaccept" spacing={1.5} sx={releasePanelSx}>
     <Typography variant="h6" fontWeight={850}>Fysisk releaseaccept</Typography>
     <Typography color="text.secondary">Registrér kun en faktisk gennemført fysisk test og dokumenteret recovery. Du kan godkende din egen test eller gennemgå en anden superadministrators test. Dette bestiller ikke en opdatering.</Typography>
     <Stack direction={{xs:"column",sm:"row"}} gap={1}>
@@ -101,7 +102,7 @@ export default function ClientFlowManagedAcceptancePanel({status,onAccepted}) {
     </Stack>
     {message && <Alert severity="info">{message}</Alert>}
     {error && <Alert severity="error">{error}</Alert>}
-    <Dialog open={Boolean(preview)} onClose={close} maxWidth="sm" fullWidth>
+    <Dialog open={Boolean(preview)} onClose={close} maxWidth="sm" fullWidth sx={releaseFieldSx}>
       <form onSubmit={submit}>
         <DialogTitle>Registrér fysisk accept · {preview?.target_version}</DialogTitle>
         <DialogContent>

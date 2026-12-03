@@ -590,7 +590,7 @@ test("I38J review and submission have distinct visible pending states, verified 
   const order=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
   const history=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowDeploymentHistory.jsx",import.meta.url),"utf8");
   assert.ok(ui.indexOf("Aktive opdateringer") > ui.indexOf("<ClientFlowStandardOrderPanel managed"));
-  assert.ok(ui.indexOf("Seneste afsluttede opdatering") < ui.indexOf("<ClientFlowRollbackPanel"));
+  assert.ok(ui.indexOf("Seneste afsluttede opdatering") > ui.indexOf("<ClientFlowRollbackPanel"));
   assert.ok(ui.indexOf("recentRows.slice(0, 1)") < ui.indexOf("Afsluttede opdateringer · historik"));
   assert.match(order,/setOperation\("review"\)/);
   assert.match(order,/setOperation\("submit"\)/);
@@ -617,4 +617,30 @@ test("I38K sibling release actions have distinct stable account-scoped React key
   assert.match(ui,/columnGap:3,rowGap:1/);
   assert.match(order,/label=\{\x60Målversion: \$\{targetVersion\}\x60\}/);
   assert.match(ui,/loading \? "Opdaterer verificeret status …"/);
+});
+
+test("I38L workspace shares two responsive surfaces without changing action identity or authority", async () => {
+  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  const order=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
+  const rollback=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRollbackPanel.jsx",import.meta.url),"utf8");
+  const {releaseColors,releaseActionsSx,releasePanelSx,releaseFieldSx}=await import("../src/pages/adminpages/clientflowReleaseSurface.mjs");
+  const grid=ui.indexOf('aria-label="Releasehandlinger" sx={releaseActionsSx}');
+  assert.ok(grid>=0 && grid<ui.indexOf("<ClientFlowStandardOrderPanel managed"));
+  assert.ok(ui.indexOf("<ClientFlowRollbackPanel")<ui.indexOf("Opdateringsstatus"));
+  assert.ok(ui.indexOf("<ClientFlowManagedAcceptancePanel status=")<ui.indexOf("Tekniske releasekontroller og recovery"));
+  assert.equal(releaseActionsSx.gridTemplateColumns,"repeat(auto-fit, minmax(min(100%, 440px), 1fr))");
+  assert.equal(releasePanelSx.minWidth,0);
+  assert.match(order,/aria-label="Opdatering" elevation=\{0\} sx=\{releasePanelSx\}/);
+  assert.match(rollback,/aria-label="Rollback" elevation=\{0\} sx=\{releasePanelSx\}/);
+  const luminance = hex => {
+    const channels=hex.slice(1).match(/../g).map(c=>parseInt(c,16)/255).map(c=>c<=0.04045?c/12.92:((c+0.055)/1.055)**2.4);
+    return channels.reduce((sum,c,i)=>sum+c*[0.2126,0.7152,0.0722][i],0);
+  };
+  const contrast=(a,b)=>{const values=[luminance(a),luminance(b)].sort((x,y)=>y-x);return (values[0]+0.05)/(values[1]+0.05);};
+  for(const border of [releaseColors.fieldBorder,releaseColors.focus]){
+    assert.ok(contrast(border,releaseColors.field)>=3);
+    assert.ok(contrast(border,releaseColors.panel)>=3);
+  }
+  assert.ok(contrast(releaseColors.panelBorder,releaseColors.panel)>=3);
+  assert.equal(releaseFieldSx["& .MuiOutlinedInput-root"]["&.Mui-focused:not(.Mui-error) .MuiOutlinedInput-notchedOutline"].borderWidth,2);
 });

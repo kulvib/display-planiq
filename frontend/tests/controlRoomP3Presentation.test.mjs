@@ -179,10 +179,18 @@ test("shared display theme distinguishes outer papers, fields and opaque dropdow
   assert.match(theme, /MuiMenu:[\s\S]*?background: "#172235"/);
   assert.match(theme, /MuiMenuItem:[\s\S]*?&\.Mui-selected/);
   assert.match(layout, /darkPagePanelSx = \{[\s\S]*?rgba\(148,163,184,0\.30\)/);
-  for (const name of ["OrganizationAdministration", "AuditLog", "OperationalIncidents", "ClientFlowReleaseAdministration", "LivestreamOverview", "MaintenanceAdministration"]) {
+  for (const name of ["OrganizationAdministration", "AuditLog", "OperationalIncidents", "LivestreamOverview", "MaintenanceAdministration"]) {
     const page = readFileSync(new URL(`../src/pages/adminpages/${name}.jsx`, import.meta.url), "utf8");
     assert.match(page, /border: "1px solid rgba\(148,163,184,0\.30\)"/, name);
   }
+  // Release administration has an intentionally stronger, shared local surface.
+  const releasePage = readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
+  const releaseSurface = readFileSync(new URL("../src/pages/adminpages/clientflowReleaseSurface.mjs", import.meta.url), "utf8");
+  assert.match(releasePage, /const panelSx = releasePanelSx/);
+  assert.match(releasePage, /sx=\{releaseFieldSx\}/);
+  assert.match(releaseSurface, /panelBorder: "#64748b"/);
+  assert.match(releaseSurface, /fieldBorder: "#94a3b8"/);
+  assert.match(releaseSurface, /border:\x601px solid \$\{releaseColors\.panelBorder\}\x60/);
   assert.match(diagnostics, /const BORDER = "rgba\(148, 163, 184, 0\.24\)"/);
   assert.match(detail, /"\.MuiCard-root\.control-room-data-panel"|& \.MuiCard-root\.control-room-data-panel/);
 });

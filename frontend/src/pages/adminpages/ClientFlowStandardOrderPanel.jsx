@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, MenuItem, Paper, Stack, TextField, Typography } from "@mui/material";
 import client from "../../api/client";
+import { releasePanelSx, releaseColors, releaseFieldSx } from "./clientflowReleaseSurface.mjs";
 import { getAuthSessionSignal } from "../../api";
 import { BASELINE_ID, BASELINE_VERSION, MAX_ORDER_CLIENTS, eligibleOrderClients, prepareOrderTargets, validateOrderAvailability, verifyOrderResult, orderClientReadiness, requireUnchangedOrderDestination, receiptStorageKey, pendingOrderLocator, readPendingOrder, rememberPendingOrder, clearPendingOrder } from "./clientflowStandardOrders.mjs";
 
@@ -204,12 +205,13 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
       }
     }
   };
-  return <Paper elevation={0} sx={{p:{xs:2,md:2.5},borderRadius:2,bgcolor:"rgba(15,23,42,0.74)",border:"1px solid rgba(148,163,184,0.30)"}}>
+  return <Paper component="section" aria-label="Opdatering" elevation={0} sx={releasePanelSx}>
     <Stack spacing={2}>
       <Box sx={{display:"flex",alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",columnGap:2,rowGap:1}}>
         <Typography variant="h6" fontWeight={850}>{managed ? "Opdatering" : "Installer standardrelease"}</Typography>
         <Chip size="small" variant="outlined" label={`Målversion: ${targetVersion}`} />
       </Box>
+      <Typography variant="body2" color="text.secondary">Installér en nyere godkendt release på de valgte klienter.</Typography>
       {managed && !receiptState.ready && <Alert severity="warning">Bestillingsreferencen kan ikke verificeres i browseren. Nye bestillinger er spærret.</Alert>}
       {managed && receiptState.locator && <Alert severity="warning">
         <Stack spacing={1}>
@@ -240,14 +242,14 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
       <Accordion disableGutters defaultExpanded={!managed || allowed} variant="outlined" sx={{borderRadius:1}}>
         <AccordionSummary expandIcon={<span aria-hidden="true">⌄</span>}><Typography fontWeight={750}>Vælg klienter{visible.length ? " (" + visible.length + ")" : ""}</Typography></AccordionSummary>
         <AccordionDetails><Stack spacing={1.5}>
-      <TextField select size="small" label="Målversion" value={targetId} sx={{maxWidth:360}}
+      <TextField select size="small" fullWidth label="Målversion" value={targetId}
         helperText={allowed ? "Registreret mål for den aktuelle overgang" : "Registreret mål – bestilling er lukket"}
         disabled={busy || Boolean(intent)}>
         <MenuItem value={targetId}>ClientFlow {targetVersion}</MenuItem>
       </TextField>
-      <Stack direction={{xs:"column",sm:"row"}} spacing={1.5} useFlexGap>
+      <Stack spacing={1.5}>
         <TextField fullWidth size="small" label="Søg klient" value={query} disabled={busy || Boolean(intent)} onChange={(event)=>selectQuery(event.target.value)} />
-        <TextField select size="small" label="Organisation" value={organization} disabled={busy || Boolean(intent)} onChange={(event)=>selectOrganization(event.target.value)} sx={{minWidth:200}}>
+        <TextField select size="small" label="Organisation" value={organization} disabled={busy || Boolean(intent)} onChange={(event)=>selectOrganization(event.target.value)} fullWidth>
           <MenuItem value="all">Alle organisationer</MenuItem>
           {organizations.map(([key,name])=><MenuItem key={key} value={key}>{name}</MenuItem>)}
         </TextField>
@@ -258,7 +260,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
           onClick={()=>setSelected([...new Set([...visible,...filtered.map(row=>row.id)])].slice(0,max))}>{filtered.length > max ? "Vælg op til "+max : "Vælg alle viste klienter"}</Button>
         <Button size="small" disabled={busy || Boolean(intent) || !visible.length} onClick={()=>setSelected([])}>Ryd valg</Button>
       </Stack>
-      <Box sx={{maxHeight:340,overflowY:"auto",border:1,borderColor:"divider",borderRadius:2}}>
+      <Box sx={{maxHeight:340,overflowY:"auto",border:1,borderColor:releaseColors.panelBorder,borderRadius:2,bgcolor:releaseColors.field}}>
         {shown.map((row)=><Box key={row.id} component="label" sx={{display:"flex",alignItems:"center",gap:1,p:1,borderBottom:1,borderColor:"divider",flexWrap:"wrap"}}>
           <Checkbox checked={visible.includes(row.id)} disabled={!allowed || busy || Boolean(intent) || !ids.has(row.id) || (!visible.includes(row.id) && visible.length>=max)}
             onChange={()=>toggle(row.id)} inputProps={{"aria-label":"Vælg " + row.name}}/>
@@ -275,7 +277,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
       {error && <Alert severity="error">{error}</Alert>}
       {message && <Alert severity="success" role="status" aria-live="polite">{message}</Alert>}
     </Stack>
-    <Dialog open={Boolean(intent)} onClose={close} fullWidth maxWidth="sm">
+    <Dialog open={Boolean(intent)} onClose={close} fullWidth maxWidth="sm" sx={releaseFieldSx}>
       <Box component="form" onSubmit={confirm}>
         <DialogTitle>Bekræft ClientFlow-opdatering</DialogTitle>
         <DialogContent>
