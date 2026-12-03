@@ -280,8 +280,8 @@ def test_livestream_ready_fallback_completes_before_agent_command_expires(monkey
     )
     producer._start(generation)
     assert modes == ["normal", "bounded"]
-    assert timeouts == [12.0, 14.0]
-    assert sum(timeouts) < 45.0  # agent timeout includes remaining process-cleanup time
+    assert timeouts == [12.0, 25.0]
+    assert sum(timeouts) + 2.0 + 15.0 < 60.0  # margins and bounded child cleanup
     assert states == ["starting", "stopped", "starting", "running"]
     assert producer.generation_id == generation
 
@@ -301,16 +301,16 @@ def test_livestream_failed_bounded_retry_stops_no_duplicate_third_capture(monkey
     producer, modes, timeouts, states, generation = _fake_livestream_start(
         monkeypatch, tmp_path,
         first_error="Wayland capture blev ikke HLS-klar inden for 12 sekunder",
-        second_error="Wayland capture blev ikke HLS-klar inden for 14 sekunder",
+        second_error="Wayland capture blev ikke HLS-klar inden for 25 sekunder",
     )
-    with pytest.raises(RuntimeError, match="14 sekunder"):
+    with pytest.raises(RuntimeError, match="25 sekunder"):
         producer._start(generation)
     assert modes == ["normal", "bounded"]
     assert states == ["starting", "stopped", "starting", "stopped"]
     assert "running" not in states
 
 
-def test_lease_wait_exceeds_bounded_attempt_budget_without_raising_default():
+def test_stop_wait_retains_shorter_default():
     import inspect
     from clientflow_runtime import livestream_agent
     assert inspect.signature(livestream_agent.LivestreamHandler._wait_producer).parameters["timeout"].default == 45.0
@@ -404,3 +404,49 @@ def test_agent_retry_is_bounded_and_never_acks_wrong_generation(monkeypatch, tmp
     with pytest.raises(agent.CommandRejected, match="nåede ikke"):
         handler._wait_producer("expected", {"running"}, timeout=2.0)
     assert clock[0] == 4.0
+
+
+def test_first_bounded_attempt_accepts_observed_nineteen_second_readiness(monkeypatch, tmp_path):
+    producer, modes, timeouts, states, generation = _fake_livestream_start(
+        monkeypatch, tmp_path,
+        first_error="Wayland capture blev ikke HLS-klar inden for 12 sekunder",
+    )
+    actual_wait = producer._wait_ready
+
+    def observed_wait(path, *, timeout):
+        actual_wait(path, timeout=timeout)
+        if modes[-1] == "bounded" and timeout + 1.0 < 19.04:
+            raise RuntimeError("Observed first segment would be discarded")
+    producer._wait_ready = observed_wait
+    producer._start(generation)
+    assert modes == ["normal", "bounded"]
+    assert timeouts == [12.0, 25.0]
+    assert states[-1] == "running"
+
+
+def test_start_wait_is_extended_without_extending_stop_or_acknowledging_wrong_generation(monkeypatch):
+    from clientflow_runtime import livestream_agent as agent
+    generation = "f3056c30-d524-4a8d-9dd5-4e8cf4e2eb46"
+    waits = []
+    calls = []
+    transport = SimpleNamespace(
+        credential=SimpleNamespace(client_id=3),
+        json_request=lambda *args, **kw: calls.append((args, kw)) or {"id": generation},
+    )
+    handler = agent.LivestreamHandler(transport)
+    monkeypatch.setattr(agent, "call", lambda *args: {"generation_id": generation})
+
+    def wait(identity, wanted, timeout=45.0):
+        waits.append((identity, wanted, timeout))
+        return {"generation_id": identity, "state": next(iter(wanted))}
+
+    monkeypatch.setattr(handler, "_wait_producer", wait)
+    handler(SimpleNamespace(command_type="start", payload={"generation_id": generation}))
+    handler(SimpleNamespace(command_type="stop", payload={}))
+    assert waits == [(generation, {"running"}, 60.0), (generation, {"stopped"}, 45.0)]
+    assert calls[0][0][1].endswith(f"/{generation}/started")
+    assert calls[1][0][1].endswith(f"/{generation}/stopped")
+    monkeypatch.setattr(handler, "_wait_producer", lambda *a, **k: {"state": "running", "generation_id": "wrong"})
+    with pytest.raises(agent.CommandRejected, match="ikke verificeret klar"):
+        handler(SimpleNamespace(command_type="start", payload={"generation_id": generation}))
+    assert len(calls) == 2

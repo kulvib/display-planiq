@@ -424,10 +424,12 @@ class Producer:
                 segment_seconds=segment_seconds,
                 playlist_size=playlist_size,
             )
-            # A first cold boot should usually yield the first 2s segment
-            # quickly; reserve time for the bounded-mode attempt under the
-            # agent's command timeout and its existing 60s lease keeper.
-            timeout = 12.0 if source_mode == "normal" else (14.0 if len(modes) == 2 else 25.0)
+            # Keep the 12s fast path, but give the first bounded attempt
+            # the same 25s opportunity as later retries. Physical 1255
+            # diagnostics observed a real first segment at 19.04s in
+            # bounded mode, beyond the former 14s cutoff. This does not
+            # claim to repair a persistent zero-buffer PipeWire source.
+            timeout = 12.0 if source_mode == "normal" else 25.0
             try:
                 self._wait_ready(output, timeout=timeout)
             except Exception as exc:
