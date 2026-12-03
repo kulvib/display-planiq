@@ -4,6 +4,8 @@ This is not an approval, publication, or in-place update authorization.
 """
 from __future__ import annotations
 
+from scripts.clientflow_69f_candidate_contract import GENERAL_VERSION, GENERAL_SEQUENCE
+
 import json
 from pathlib import Path
 
@@ -15,9 +17,9 @@ def read(relative: str) -> str:
 
 
 def test_1236_historical_evidence_is_retained_after_1239_promotion() -> None:
-    assert read("client/VERSION").strip() == "1.4.5"
+    assert read("client/VERSION").strip() == GENERAL_VERSION
     release = json.loads(read("client/release/release-input.json"))
-    assert release["release_sequence"] == 1255
+    assert release["release_sequence"] == GENERAL_SEQUENCE
     assert release["runtime_python"] == "3.13.14"
     assert release["minimum_ubuntu_lts"] == "26.04"
     assert release["architecture"] == "amd64"
