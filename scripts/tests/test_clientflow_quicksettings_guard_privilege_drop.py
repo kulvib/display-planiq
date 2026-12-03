@@ -124,3 +124,44 @@ def test_guard_uses_fixed_user_switch_for_both_desktop_and_audio_commands(monkey
     assert any(str(policy.GSETTINGS) in cmd for cmd in calls)
     assert any(str(policy.WPCTL) in cmd for cmd in calls)
     assert all(str(policy.RUNUSER) not in cmd for cmd in calls)
+
+
+def test_quick_guard_writable_exception_is_only_the_materialized_kiosk_runtime():
+    unit = (ROOT / "client/systemd/clientflow-kiosk-quicksettings-guard.service").read_text(encoding="utf-8")
+    transaction = (ROOT / "client/release/lib/clientflow_release/transaction.py").read_text(encoding="utf-8")
+    assert [line for line in unit.splitlines() if line.startswith("ReadWritePaths=")] == [
+        "ReadWritePaths=-/run/user/@CLIENTFLOW_KIOSK_UID@"
+    ]
+    assert 'kiosk_uid_placeholder = b"@CLIENTFLOW_KIOSK_UID@"' in transaction
+    assert "str(_definition_kiosk_uid(layout, kiosk_user, kiosk_uid))" in transaction
+    assert "Restart=on-failure" in unit and "RestartSec=15s" in unit
+    assert "ProtectSystem=strict" in unit and "ProtectHome=read-only" in unit
+    assert "NoNewPrivileges=yes" in unit
+
+
+@pytest.mark.parametrize("operation", ["set", "get"])
+def test_dconf_diagnostic_with_zero_exit_is_not_policy_success(monkeypatch, operation):
+    command = ["/usr/bin/gsettings", operation, "org.gnome.desktop.notifications", "show-banners"]
+    monkeypatch.setattr(policy, "_run", lambda *args, **kwargs: subprocess.CompletedProcess(
+        command, 0, "false\n", "dconf-CRITICAL: Read-only file system\n"
+    ))
+    with pytest.raises(policy.KioskSessionPolicyError, match="Read-only file system"):
+        policy._gsettings_checked(command)
+
+
+def test_gsettings_stdout_and_stderr_are_separate(monkeypatch):
+    def fake_run(command, **kwargs):
+        assert kwargs["stdout"] == subprocess.PIPE
+        assert kwargs["stderr"] == subprocess.PIPE
+        return subprocess.CompletedProcess(command, 0, "false\n", "")
+    monkeypatch.setattr(policy.subprocess, "run", fake_run)
+    result = policy._gsettings_checked(["/usr/bin/gsettings", "get", "org.gnome.desktop.notifications", "show-banners"])
+    assert result.stdout.strip() == "false"
+    assert result.stderr == ""
+
+
+def test_gsettings_nonzero_exit_keeps_diagnostic(monkeypatch):
+    monkeypatch.setattr(policy.subprocess, "run", lambda command, **kwargs:
+        subprocess.CompletedProcess(command, 1, "", "dconf failure"))
+    with pytest.raises(policy.KioskSessionPolicyError, match="dconf failure"):
+        policy._gsettings_checked(["/usr/bin/gsettings", "get", "org.gnome.desktop.notifications", "show-banners"])

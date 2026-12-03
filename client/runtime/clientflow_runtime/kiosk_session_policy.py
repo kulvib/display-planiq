@@ -50,7 +50,7 @@ def _run(command: list[str], *, timeout: int = 30, check: bool = True) -> subpro
     completed = subprocess.run(
         command,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=subprocess.PIPE,
         text=True,
         timeout=timeout,
         env={
@@ -62,7 +62,7 @@ def _run(command: list[str], *, timeout: int = 30, check: bool = True) -> subpro
     if check and completed.returncode != 0:
         raise KioskSessionPolicyError(
             f"Kommando fejlede ({completed.returncode}): {' '.join(command)}\n"
-            f"{(completed.stdout or '')[-4000:]}"
+            f"{((completed.stdout or '') + (completed.stderr or ''))[-4000:]}"
         )
     return completed
 
@@ -148,6 +148,17 @@ def _user_command(
     ]
 
 
+def _gsettings_checked(command: list[str]) -> subprocess.CompletedProcess[str]:
+    result = _run(command)
+    # dconf may emit a critical diagnostic but still return exit code zero
+    # and a plausible GSettings value. Never treat that as verified policy.
+    if (result.stderr or "").strip():
+        raise KioskSessionPolicyError(
+            "GNOME GSettings diagnostic: " + (result.stderr or "").strip()[-1000:]
+        )
+    return result
+
+
 def _apply_gsettings(
     record: pwd.struct_passwd, *, lockdown_quicksettings: bool = False, use_setpriv: bool = False
 ) -> None:
@@ -205,7 +216,7 @@ def _apply_gsettings(
     else:
         print("CLIENTFLOW_KIOSK_SESSION_POLICY_OPTIONAL: PlanIQ Display wallpaper mangler", flush=True)
     for schema, key, value in settings:
-        _run(_user_command(record, [str(GSETTINGS), "set", schema, key, value], use_setpriv=use_setpriv))
+        _gsettings_checked(_user_command(record, [str(GSETTINGS), "set", schema, key, value], use_setpriv=use_setpriv))
 
     # GNOME can acknowledge a write without changing a dconf-locked key.
     # Verify the canonical always-awake/never-lock values after applying them.
@@ -213,7 +224,7 @@ def _apply_gsettings(
     for schema, key, expected in settings:
         if (schema, key) not in CRITICAL_KIOSK_SETTINGS:
             continue
-        result = _run(_user_command(record, [str(GSETTINGS), "get", schema, key], use_setpriv=use_setpriv))
+        result = _gsettings_checked(_user_command(record, [str(GSETTINGS), "get", schema, key], use_setpriv=use_setpriv))
         if result.stdout.strip() != expected:
             raise KioskSessionPolicyError(f"GNOME kiosk baseline drift: {schema}/{key}")
 

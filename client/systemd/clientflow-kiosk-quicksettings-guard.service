@@ -18,7 +18,16 @@ AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_SETPCAP
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
+# dconf uses the canonical kiosk session's runtime directory for shared
+# change notifications. The signed release transaction resolves the UID
+# placeholder from the local kiosk account (never cfadmin). Keep the rest
+# of /run/user, /home and the system hierarchy read-only. The leading "-"
+# permits boot before login; an enforcement failure retries in a fresh
+# mount namespace once the runtime directory exists.
+ReadWritePaths=-/run/user/@CLIENTFLOW_KIOSK_UID@
 ProtectHome=read-only
+Restart=on-failure
+RestartSec=15s
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
