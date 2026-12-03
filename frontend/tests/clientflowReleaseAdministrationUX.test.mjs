@@ -644,3 +644,20 @@ test("I38L workspace shares two responsive surfaces without changing action iden
   assert.ok(contrast(releaseColors.panelBorder,releaseColors.panel)>=3);
   assert.equal(releaseFieldSx["& .MuiOutlinedInput-root"]["&.Mui-focused:not(.Mui-error) .MuiOutlinedInput-notchedOutline"].borderWidth,2);
 });
+
+test("I38M ordinary release operations exclude engineering controls while maintaining protected access", () => {
+  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  const rollback=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRollbackPanel.jsx",import.meta.url),"utf8");
+  const app=fs.readFileSync(new URL("../src/App.jsx",import.meta.url),"utf8");
+  const admin=fs.readFileSync(new URL("../src/pages/adminpages/AdminPage.jsx",import.meta.url),"utf8");
+  assert.match(ui,/function ClientFlowReleaseAdministration\(\{engineering = false\}/);
+  assert.match(ui,/\{!engineering && status\.managed_rollout && <ClientFlowStandardOrderPanel/);
+  assert.match(ui,/\{engineering && status\.managed_rollout && !status\.managed_rollout\.review_available[^\n]*<ClientFlowManagedAcceptancePanel/);
+  assert.match(ui,/\{engineering && status\.pending_recoveries_complete === true && <ClientFlowLocalRepairPanel/);
+  assert.match(ui,/\{engineering && <Accordion[^\n]*\n[^\n]*Tekniske releasekontroller og recovery/);
+  assert.match(ui,/engineering=\{engineering\}/);
+  assert.match(rollback,/\{!engineering && <ClientFlowSelectedRollback/);
+  assert.match(rollback,/\{engineering && <Accordion[^\n]*\n[^\n]*Tekniske rollbackkontroller og recovery/);
+  assert.match(app,/path="administration\/releasekvalifikation"\s+element=\{<AdminRoute requireSuperadmin><ClientFlowReleaseEngineering engineering \/><\/AdminRoute>\}/);
+  assert.doesNotMatch(admin,/releasekvalifikation/);
+});

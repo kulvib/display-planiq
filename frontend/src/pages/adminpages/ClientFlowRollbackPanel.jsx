@@ -10,7 +10,7 @@ import {CHECK_LABELS,validateRollbackPreview,validateRollbackPreparation,canPrep
 import {organizationOptions,filterRolloutClients,organizationScope} from "./clientflowRolloutSelection.mjs";
 const PATH="/api/clientflow/release-administration/rollback/clients/";
 
-export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAvailable,pendingRows,pendingComplete,onChanged}) {
+export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAvailable,pendingRows,pendingComplete,onChanged,engineering=false}) {
   const [id,setId]=React.useState("");
   const [organization,setOrganization]=React.useState("all");
   const [snapshot,setSnapshot]=React.useState(null);
@@ -223,11 +223,14 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
           })}
           {pendingInventory.length>100&&<Typography variant="caption">Viser de første 100 reservationer. Vælg øvrige klienter i klientlisten.</Typography>}
         </Stack>}
-      <ClientFlowSelectedRollback key={"selected-rollback:" + (refreshSignal?.receipt_actor_id ?? "unverified")}
+      {!engineering && <ClientFlowSelectedRollback key={"selected-rollback:" + (refreshSignal?.receipt_actor_id ?? "unverified")}
         selected={selected} actorId={refreshSignal?.receipt_actor_id} revision={refreshSignal?.revision}
         available={statusAvailable && pendingInventory!==null && !busy && !reading && current && !operation}
-        onChanged={onChanged}/>
-      <Accordion disableGutters defaultExpanded={false} variant="outlined">
+        onChanged={onChanged}/>}
+      {!engineering && selected && !statusAvailable && <Alert severity="warning">Rollbackstatus afventer verificering.</Alert>}
+      {!engineering && error && <Alert severity="error">{error}</Alert>}
+      {!engineering && selected && operation && <Alert severity="info">En eksisterende rollbackoperation skal afsluttes af den releaseansvarlige, før en ny kan bestilles.</Alert>}
+      {engineering && <Accordion disableGutters defaultExpanded={false} variant="outlined">
         <AccordionSummary expandIcon={<ExpandMoreIcon/>}><Typography variant="body2">Tekniske rollbackkontroller og recovery</Typography></AccordionSummary>
         <AccordionDetails><Stack spacing={1.5}>
       <RollbackBatchPreparation key={"batch-rollback:" + (refreshSignal?.receipt_actor_id ?? "unverified")} scoped={scoped} organization={organization}
@@ -316,7 +319,7 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
         </Stack>}
       </>}
         </Stack></AccordionDetails>
-      </Accordion>
+      </Accordion>}
     </Stack>
   </Paper>;
 }

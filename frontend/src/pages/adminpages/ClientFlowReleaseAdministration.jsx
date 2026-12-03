@@ -21,13 +21,14 @@ import { validateStandardBaselineResponse } from "./clientflowStandardOrders.mjs
 import { CANCELLABLE_STATES } from "./clientflowDeploymentHistory.mjs";
 import { rollbackQueueRefreshDelay } from "./clientflowRollbackPreview.mjs";
 
+import { pageShellSx } from "../../utils/layoutStyles";
 import { releasePanelSx, releaseFieldSx, releaseActionsSx } from "./clientflowReleaseSurface.mjs";
 
 const RELEASE_PATH = "/api/clientflow/release-administration";
 const EMPTY_CLIENTS = Object.freeze([]);
 const panelSx = releasePanelSx;
 /** Managed release status, explicit orders and cancellation; historical pilots are not rendered. */
-export default function ClientFlowReleaseAdministration() {
+export default function ClientFlowReleaseAdministration({engineering = false} = {}) {
   const [status, setStatus] = React.useState(null);
   const [loading, setLoading] = React.useState(true);
   const [submitting, setSubmitting] = React.useState(false);
@@ -198,11 +199,11 @@ export default function ClientFlowReleaseAdministration() {
   };
 
   return (
-    <Stack spacing={2} sx={releaseFieldSx}>
+    <Stack spacing={2} sx={engineering ? {...pageShellSx,...releaseFieldSx} : releaseFieldSx}>
       <Paper elevation={0} sx={panelSx}>
         <Box sx={{ display: "flex", width: "100%", alignItems: "center", justifyContent: "space-between", gap: 2, flexWrap: "wrap" }}>
           <Box sx={{ flex: "1 1 320px", minWidth: 0 }}>
-            <Typography variant="h5" fontWeight={900}>ClientFlow · Releases</Typography>
+            <Typography variant="h5" fontWeight={900}>{engineering ? "ClientFlow · Releasekvalifikation" : "ClientFlow · Releases"}</Typography>
             <Typography variant="body2" color="text.secondary" aria-live="polite" sx={{ mt: 0.5 }}>
               {liveStatus === "active" ? (loading ? "Opdaterer verificeret status …" : "Automatisk status aktiv") : liveStatus === "paused" ? "Automatisk status på pause" : liveStatus === "connecting" ? "Opretter live status …" : "Automatisk status afbrudt – Opdater kan bruges manuelt"}
             </Typography>
@@ -224,11 +225,12 @@ export default function ClientFlowReleaseAdministration() {
             </Box>
           </Paper>
           {status.pending_recoveries_complete !== true && <Alert severity="warning">Aktuelle recoveryopgaver kunne ikke verificeres. Hent status igen.</Alert>}
-          {status.pending_recoveries_complete === true && <ClientFlowLocalRepairPanel rows={status.pending_recoveries} onChanged={refresh} />}
+          {engineering && status.pending_recoveries_complete === true && <ClientFlowLocalRepairPanel rows={status.pending_recoveries} onChanged={refresh} />}
+          {!engineering && status.pending_recoveries_complete === true && status.pending_recoveries.length > 0 && <Alert severity="warning">En klient kræver teknisk recovery. Kontakt den releaseansvarlige; bestil ikke en ny opdatering for at løse fejlen.</Alert>}
           {status.managed_catalog && status.closed_standard_transition_pending && <Alert severity="info">Standardpromovering afventer verificeret, lukket databasebinding. Ingen nye opdateringer kan bestilles.</Alert>}
           <Box component="section" aria-label="Releasehandlinger" sx={releaseActionsSx}>
-            {status.managed_rollout && <ClientFlowStandardOrderPanel managed key={"update:" + (status.receipt_actor_id ?? "unverified")} status={status} statusAvailable={liveStatus === "active" && !loading} onAuthorized={refresh} />}
-            <ClientFlowRollbackPanel clients={available} key={"rollback:" + (status.receipt_actor_id ?? "unverified")} refreshSignal={status} statusAvailable={liveStatus === "active" && !loading} pendingRows={status.pending_rollbacks} pendingComplete={status.pending_rollbacks_complete} onChanged={refresh} />
+            {!engineering && status.managed_rollout && <ClientFlowStandardOrderPanel managed key={"update:" + (status.receipt_actor_id ?? "unverified")} status={status} statusAvailable={liveStatus === "active" && !loading} onAuthorized={refresh} />}
+            <ClientFlowRollbackPanel clients={available} key={"rollback:" + (status.receipt_actor_id ?? "unverified")} refreshSignal={status} statusAvailable={liveStatus === "active" && !loading} pendingRows={status.pending_rollbacks} pendingComplete={status.pending_rollbacks_complete} onChanged={refresh} engineering={engineering} />
           </Box>
           <Paper elevation={0} sx={panelSx}>
             <Typography variant="h6" fontWeight={850} sx={{mb:2}}>Opdateringsstatus</Typography>
@@ -247,8 +249,8 @@ export default function ClientFlowReleaseAdministration() {
               <ClientFlowFleetOverview clients={available} release={release} stableVersion={status.stable_version} activeRows={activeRows} activeComplete={activeComplete} managedPolicy={status.managed_rollout} />
             </AccordionDetails>
           </Accordion>
-          {status.managed_rollout && !status.managed_rollout.review_available && !status.closed_standard_transition_pending && status.stable_release_id !== status.managed_rollout.target_release_id && <ClientFlowManagedAcceptancePanel status={status} onAccepted={refresh} />}
-          <Accordion disableGutters defaultExpanded={false} sx={panelSx}>
+          {engineering && status.managed_rollout && !status.managed_rollout.review_available && !status.closed_standard_transition_pending && status.stable_release_id !== status.managed_rollout.target_release_id && <ClientFlowManagedAcceptancePanel status={status} onAccepted={refresh} />}
+          {engineering && <Accordion disableGutters defaultExpanded={false} sx={panelSx}>
             <AccordionSummary expandIcon={<ExpandMoreIcon />}><Typography fontWeight={850}>Tekniske releasekontroller og recovery</Typography></AccordionSummary>
             <AccordionDetails sx={{p:0}}>
               <Stack spacing={1.5}>
@@ -279,7 +281,7 @@ export default function ClientFlowReleaseAdministration() {
                 {status.qualification_review_available === true && <ClientFlowQualificationPanel status={status} onPrepared={refresh} />}
               </Stack>
             </AccordionDetails>
-          </Accordion>
+          </Accordion>}
           <Accordion disableGutters defaultExpanded={false} sx={panelSx}>
             <AccordionSummary expandIcon={<ExpandMoreIcon />}><Typography fontWeight={850}>Afsluttede opdateringer · historik</Typography></AccordionSummary>
             <AccordionDetails sx={{ p: 0 }}>
