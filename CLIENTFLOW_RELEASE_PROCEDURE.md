@@ -1,4 +1,4 @@
-# ClientFlow 1.3 canonical release procedure
+# ClientFlow canonical release procedure
 
 This procedure records the v2 release contract and historical transition details. For all future releases, the binding [ClientFlow release compatibility and operations policy](docs/CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md) applies. Every new release must prove direct compatibility with all supported installed sources before ordinary release approval; older examples do not grant current authority or override that requirement. Existing executable safety gates remain in force until replaced by reviewed implementation.
 
@@ -541,3 +541,7 @@ The 1254→1255 registry edge is intentionally closed (revision 5); a reported 1
 ### General 1256 source build preparation (69F-I39Y)
 
 Advance only canonical client source identity to 1.4.6 / 1256. Exact closed 1254 catalog, closed registered 1255 edge (revision 5), retained 1252/1254/1255, immutable approval records, trust, and reviewed controller bytes are pinned from the existing integrity manifest in the independent source and handoff gates. The 1256 candidate is build-only: no new registry row, no automatic approval, no selected rollback pair, no new deployment permission and no promotion of 1255. Historical 1255 cannot be rebuilt from changed source. Require green exact main CI, reproducible candidate build and separate exact-byte approval/archive; then plan verified general successor admission and physical qualification. No pilot or private staging, no substitution of prior artifact bytes.
+
+### Documentation and compatibility checkpoint (69F-I40B)
+
+Before ordinary approval or rollout, reconcile affected current guides against the actual candidate, backend and supported installed source contracts. Historical phase notes are not current operator instructions. Server-first selected rollback and verified local-only selection are independent of central retention. The 1.4.6/1256 source build is not proof of multi-source compatibility: supported-source inventory, exact approved source-to-candidate transition evidence and the remaining physical/functional qualification are still required. CI success, reproducibility or an artifact hash alone must not be used to grant ordinary rollout authority. No pilot/private staging or manual compatibility workaround as the ordinary operator workflow.

@@ -64,6 +64,10 @@ The canonical shared-foundations base is `20260819_50a_canonical`. Determine the
 
 The permanent operator workflow is organization and client selection, version selection, and confirmation of Update or Rollback, with truthful automatic progress and recovery. No routine pilot, separate physical acceptance/promotion screen, Render environment changes or shell commands. These are binding development requirements, not a claim that the current transitional implementation already satisfies them. See the [mandatory release compatibility and operations policy](docs/CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md) for the verification matrix and release gates.
 
+## Documentation maintenance
+
+Every change to ClientFlow runtime, release handling, API/schema, security or operator UX must update the affected current documentation in the same reviewed change. Current normative entry points are this README, [compatibility policy](docs/CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md), [release procedure](CLIENTFLOW_RELEASE_PROCEDURE.md) and the two installation/rollback guides under `client/release/docs/`. Treat phase reports, historic README notes, approved records and archived test evidence as point-in-time evidence, not current operating instructions. Preserve immutable historical evidence and distinguish actual verified behavior, planned behavior and open gates. Review cross-references, actual source, and current authenticated deployment evidence before claiming documentation is current; update the integrity manifest for changed tracked documents. See the compatibility policy for mandatory release documentation and evidence requirements.
+
 ## ClientFlow release model
 
 ClientFlow uses a keyless runtime-release model with explicit fresh-install and in-place-update modes:

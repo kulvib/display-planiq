@@ -1,4 +1,6 @@
-# ClientFlow 1.3 — fresh installation from a canonical runtime release
+# ClientFlow — fresh installation from a canonical runtime release
+
+**Gældende krav og historiske eksempler.** Den centrale politik i repoets `docs/CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md` og `CLIENTFLOW_RELEASE_PROCEDURE.md` har forrang for ældre 1.3-eksempler i denne vejledning. Viborg1 er en testklient; ingen kundeproduktion eller pilotdistribution. Nye generelle releases skal dokumentere direkte in-place-opdatering fra alle understøttede installerede kilder, også ved versionsspring og når den gamle TAR ikke længere ligger på Server. Ny installation må ikke bruges som normal erstatning for en manglende kompatibilitetskant. Eksisterende klientidentitet, credentials, konfiguration, data og recovery skal bevares. Ingen af beskrivelserne nedenfor frigiver en ellers lukket installationsautoritet.
 
 ## Normal kundeinstallation
 
@@ -16,7 +18,7 @@ De efterfølgende manuelle bootstrap-trin i dette dokument er engineering/releas
 
 ClientFlow 1.3.1 bruger en **keyless release-model**. Der oprettes, gemmes eller anvendes ingen privat eller offentlig release-signeringsnøgle. En normal build er en reproducerbar, verificeret release candidate med `deployable: false`. Kun en separat manuel godkendelsesgate kan producere en `deployable: true`-bundle.
 
-Ingen fysisk installation må ske, før en konkret pilotklient er udpeget og installationen er særskilt godkendt.
+Den tidligere 1.3-pilotregel er historisk og gælder ikke den generelle releaseproces. En fysisk testklient anvendes til verificering af den generelle release. Installation kræver fortsat eksakt godkendt artefakt, gyldig installationsautoritet og de relevante kvalifikationsgates; der indføres ingen pilotrelease eller privat staging.
 
 ClientFlow 1.3.0 er den fysisk godkendte historiske bootstrap-baseline for den stabile, uprivilegerede updater, men den approved 1.3.0-release indeholder ikke den senere privilegerede update-controller. ClientFlow 1.3.1 er derfor den nye canonical **fresh-install bootstrap-baseline** med hele controller-kæden indbygget. 1.3.1 må ikke autoriseres som in-place update fra 1.3.0. Den canonical in-place update-kæde bevises fra en fresh-installeret 1.3.1-klient til en senere release, som eksplicit tillader `min_current_version: 1.3.1`. Pre-1.3.1 installationer skal installeres fresh i denne kæde.
 
