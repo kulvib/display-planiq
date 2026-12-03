@@ -1,0 +1,175 @@
+"""Machine-observed general-release qualification; not human attestation.
+
+This is the read-only admission inventory for the automatic qualification
+pipeline. It consumes only existing trusted server verifiers and authenticated
+deployment history. It cannot authorize orders, promotion, deletion or a
+fault injection. No caller-supplied PASS flags or evidence files.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+import json
+
+from service1 import clientflow_managed_rollout as managed
+from service1.clientflow_qualification_evidence import observed_recoveries
+from service1.clientflow_rollback_archive_reference import load_reference
+from scripts.audit_clientflow_managed_retention import collect_database
+
+SCHEMA_VERSION = 1
+DENIED = (ValueError, RuntimeError, OSError)
+# Explicit requirements, not optional warnings. Each missing producer must be
+# connected to actual authenticated observations before it can ever pass.
+FUNCTIONAL_REQUIRED = (
+    "exact_release_source_ci",
+    "current_boot_and_kiosk_content",
+    "remote_desktop_connect_and_login",
+    "remote_desktop_pointer_click_drag_scroll_keyboard",
+    "remote_desktop_zoom_fullscreen_resolution",
+    "livestream_actual_frames_and_proportions",
+    "livestream_tab_visibility_and_concurrent_remote_desktop",
+    "terminal_round_trip",
+    "file_transfer_round_trip",
+    "shout_out_round_trip",
+    "system_network_diagnostics_configuration_updates",
+    "browser_release_administration",
+    "selected_server_rollback",
+    "selected_local_rollback",
+    "forward_reinstall_after_selected_rollback",
+)
+MACHINE_REQUIRED = (
+    "closed_order_policy",
+    "exact_source_control_binding",
+    "release_security_policy",
+    "quiescent_release_authority",
+    "installation_and_recovery_interlocks",
+    "retained_store_exact",
+    "reviewed_archive_provenance",
+    "client_inventory_complete",
+    "target_client_installation",
+    "authenticated_recovery",
+)
+
+
+def _entry(name, state, source, **details):
+    return {"check": name, "state": state, "source": source, **details}
+
+
+def _verify(name, source, function):
+    try:
+        details = function()
+    except DENIED:
+        # Never include exception text that may disclose credentials or paths.
+        return _entry(name, "FAIL", source)
+    return _entry(name, "PASS", source, **(details if isinstance(details, dict) else {}))
+
+
+def _assert(condition):
+    managed.require(condition is True, "Machine qualification dependency missing")
+
+
+def _archive(registry, policy):
+    archive = load_reference(registry)
+    target = next((row for row in archive["verified"]
+                   if row["snapshot"] == policy.target), None)
+    managed.require(target is not None, "Exact archive reference missing")
+    # This is a pinned historical observation, not a new GitHub download.
+    return {"archive_workflow_run_id": archive["workflow_run_id"],
+            "approval_run_id": target["approval_run_id"],
+            "manifest_sha256": target["manifest_sha256"],
+            "source_tree_sha256": target["source_tree_sha256"]}
+
+
+def _recovery(session, client_id, policy):
+    proofs = observed_recoveries(session, client_id, policy)
+    managed.require(bool(proofs), "Authenticated recovery not observed")
+    # Keep directions distinct; an incoming failure restoring a predecessor
+    # does not prove a selected rollback or reinstall of the target itself.
+    return {"proofs": proofs}
+
+
+def _inventory(database, client_id, policy):
+    clients = database["clients"]
+    selected = clients.get(client_id)
+    _assert(database["database_snapshot_complete"] is True
+            and not database["blockers"]
+            and all(row["release_id"] is not None for row in clients.values())
+            and selected is not None
+            and selected["release_id"] == policy.target["target_release_id"]
+            and selected["evidence"] == "durable_installation"
+            and selected["online"] is True)
+    return {"observed_client_count": len(clients)}
+
+
+def observe_machine_qualification(session, client_id, *, expected_runtime_commit,
+                                  store_verified, now=None):
+    """Call within the existing secure store lock and read-only transaction.
+
+    The caller must pass the store-verifier result, not a request-body value.
+    A report is an observation only, never a reusable promotion grant.
+    """
+    now = now or datetime.now(timezone.utc)
+    managed.require(type(client_id) is int and client_id > 0, "Invalid test client")
+    policy = managed.current_policy()
+    registry = managed.load_registry()
+    # Do not silently substitute another release, a version string, or main
+    # SHA for the immutable bundle source commit.
+    managed.require(isinstance(expected_runtime_commit, str)
+                    and len(expected_runtime_commit) == 40
+                    and all(c in "0123456789abcdef" for c in expected_runtime_commit),
+                    "Exact running server commit required")
+    database = collect_database(session, registry, now=now)
+    checks = [
+        _verify("closed_order_policy", "pinned_release_registry",
+                lambda: _assert(policy.enabled is False)),
+        _verify("exact_source_control_binding", "database_control_and_catalog",
+                lambda: managed.require_control_binding(session, policy)),
+        _verify("release_security_policy", "central_release_security_policy",
+                lambda: managed.require_transition_security(policy)),
+        _verify("quiescent_release_authority", "database_authority_inventory",
+                lambda: managed.require_quiescent_release_authority(session, now=now)),
+        _verify("installation_and_recovery_interlocks", "runtime_interlocks",
+                managed.require_managed_interlocks),
+        _verify("retained_store_exact", "verified_locked_artifact_store",
+                lambda: _assert(store_verified is True)),
+        _verify("reviewed_archive_provenance", "pinned_independent_archive_reference",
+                lambda: _archive(registry, policy)),
+        _verify("client_inventory_complete", "durable_installation_inventory",
+                lambda: _inventory(database, client_id, policy)),
+        _verify("target_client_installation", "authenticated_installation_and_live_presence",
+                lambda: managed.require_physical_target(session, client_id, policy)),
+        _verify("authenticated_recovery", "credential_bound_recovery_journal",
+                lambda: _recovery(session, client_id, policy)),
+    ]
+    # No generic import/boolean setter: connect each trusted producer in
+    # code. In particular neither CI nor a matching agent version is proof
+    # of actual remote input, decoded pixels, or a terminal round-trip.
+    checks.extend(_entry(name, "NOT_OBSERVED", "no_authenticated_functional_producer")
+                  for name in FUNCTIONAL_REQUIRED)
+    managed.require(tuple(row["check"] for row in checks) == MACHINE_REQUIRED + FUNCTIONAL_REQUIRED,
+                    "Machine qualification coverage differs")
+    blockers = [row["check"] for row in checks if row["state"] != "PASS"]
+    report = {
+        "schema_version": SCHEMA_VERSION,
+        "mode": "read_only_general_release_machine_qualification",
+        "client_id": client_id,
+        "observed_at": now.isoformat(),
+        "runtime_commit": expected_runtime_commit,
+        "release": dict(policy.target),
+        "policy_revision": policy.revision,
+        "checks": checks,
+        "blockers": blockers,
+        "technical_checks_passed": not any(
+            row["state"] != "PASS" for row in checks if row["check"] in MACHINE_REQUIRED),
+        "all_required_checks_passed": not blockers,
+        "human_attestation_created": False,
+        "promotion_authorized": False,
+        "deployment_authorized": False,
+        "rotation_authorized": False,
+        "deletion_authorized": False,
+    }
+    # Reproducible digest of this observation for diagnostics, not a signature.
+    report["observation_sha256"] = hashlib.sha256(json.dumps(
+        report, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+        allow_nan=False).encode("ascii")).hexdigest()
+    return report

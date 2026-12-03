@@ -102,6 +102,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client-id", type=int, required=True)
     parser.add_argument("--read-only", action="store_true", required=True)
+    parser.add_argument("--machine-qualification", action="store_true",
+                        help="Observe automated general-release requirements without creating a human acceptance")
     args = parser.parse_args()
     managed.require(args.client_id > 0 and ROOT == Path("/opt/display")
         and os.environ.get("CLIENTFLOW_RELEASE_ARTIFACT_DIR") == str(STORE), "Wrong runtime")
@@ -125,9 +127,16 @@ def main():
             managed.require(conn.execute(text("SHOW transaction_read_only")).scalar_one() == "on",
                             "Read-only transaction required")
             with Session(bind=conn, autoflush=False) as session:
-                report = observe(session, args.client_id, store_verified=verified)
+                if args.machine_qualification:
+                    from scripts.clientflow_automated_qualification import observe_machine_qualification
+                    report = observe_machine_qualification(session, args.client_id,
+                        expected_runtime_commit=os.environ.get("RENDER_GIT_COMMIT", ""),
+                        store_verified=verified)
+                else:
+                    report = observe(session, args.client_id, store_verified=verified)
         print(json.dumps(report, indent=2, sort_keys=True))
-        print("PROMOTION_READINESS=OBSERVED_NOT_AUTHORIZED")
+        print("MACHINE_QUALIFICATION=OBSERVED_NOT_AUTHORIZED" if args.machine_qualification
+              else "PROMOTION_READINESS=OBSERVED_NOT_AUTHORIZED")
     finally:
         os.close(fd)
 

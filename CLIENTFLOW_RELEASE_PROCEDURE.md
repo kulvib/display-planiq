@@ -478,3 +478,12 @@ Physical acceptance is an explicit human attestation of the exact approved artif
 ### Coordinated Render delivery (69F-I38N)
 
 The active Display frontend and backend are independent Render services with manual deploys. After green main CI, review changed paths and dependency compatibility, deploy every affected service from the intended main commit, and verify each relevant deploy is `live` with its exact commit before requesting browser acceptance. A backend deployment alone does not publish React changes. Record the service/commit pair and use the actual browser UI for acceptance. Do not restart an unaffected service merely to synchronize commit labels; coordinate both when the API/UI contract changes. Do not build or reinstall a ClientFlow bundle for server-only presentation changes.
+
+
+### Automated general-release qualification (69F-I39A)
+
+There is one general-release lifecycle. A dedicated physical test client is a test instrument, not a pilot distribution channel. Do not introduce pilot releases or private staging. The routine release process must ultimately consume authenticated automated test observations, not a superadministrator form.
+
+The read-only promotion review now supports `--machine-qualification` under the same secure artifact lock and repeatable-read local PostgreSQL transaction. It runs the current registered-release, source-control, security, quiescence, interlock, exact store, archive reference, durable installation and authenticated recovery verifiers. It records exact artifact identity, runtime commit, fixed mandatory coverage and an observation digest. Missing functional evidence is `NOT_OBSERVED`, never PASS. The pinned archive reference is historical evidence, not fresh network verification. An incoming recovery is not a selected rollback or reinstall test.
+
+This observation is not a signature or promotion grant and does not create human acceptance. The independent automated functional producers and the separate machine-admission/promotion transaction must be implemented and qualified before replacing the historical human acceptance gate. Never copy or synthesize human attestation fields. The current transitional acceptance remains blocked until authentic applicable evidence is recorded. No catalog, registry, release sequence, release artifact or deployment authority changes as part of this package.
