@@ -45,7 +45,7 @@ def test_promoted_catalog_is_exact_but_does_not_authorize_historical_control(mon
     policy.require_closed_baseline(catalog, closed_control(), 2)
     # The historical pilot must not regain authority after the standard promotion.
     from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog
-    assert releases.load_catalog() == closed_managed_catalog(load_registry(), "clientflow-1.4.4-seq-1254")
+    assert releases.load_catalog() == closed_managed_catalog(load_registry(), "clientflow-1.4.5-seq-1255")
     with pytest.raises(policy.Pilot1251Denied):
         policy.require_closed_baseline(releases.load_catalog(), closed_control(), 2)
     from service1.clientflow_release_pilot_stage_1248 import load_staged_catalog_1248

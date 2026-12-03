@@ -68,6 +68,15 @@ def postgres(monkeypatch):
         # The checked-in live policy remains closed for physical acceptance.
         from service1 import clientflow_managed_release_registry as registry_module
         registry = registry_module.load_registry()
+        # This test exercises the former open 1254 -> 1255 transition, not
+        # the current promoted catalogue. Keep the actual authorization gate.
+        from pathlib import Path
+        from service1 import clientflow_releases as releases
+        historical_catalog = Path(__file__).resolve().parents[2] / "backend/service1/clientflow_release_catalog_1254_closed.stage.json"
+        import hashlib
+        assert hashlib.sha256(historical_catalog.read_bytes()).hexdigest() == "cb3785ea4e347f023f169207496b39f34babb09556880947a8294b11eb108757"
+        monkeypatch.setattr(releases, "CATALOG_PATH", historical_catalog)
+        releases.load_catalog.cache_clear()
         registry["active"]["enabled"] = True
         from copy import deepcopy
         monkeypatch.setattr(registry_module, "_load", lambda: deepcopy(registry))
@@ -103,6 +112,8 @@ def postgres(monkeypatch):
             session.commit()
         yield engine, policy, key
     finally:
+        from service1 import clientflow_releases as releases
+        releases.load_catalog.cache_clear()
         base.dispose()
         with admin.begin() as conn:
             conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))

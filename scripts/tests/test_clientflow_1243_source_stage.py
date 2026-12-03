@@ -153,7 +153,7 @@ def test_pilot_catalog_only_selectable_under_explicit_runtime_guard() -> None:
     with pytest.raises(ClientFlowCatalogError, match="ingen åben nyinstallation"):
         resolve_fresh_install_release()
     with pytest.raises(ClientFlowCatalogError, match="Versionen kan ikke installeres"):
-        resolve_release("1.4.4")
+        resolve_release("1.4.5")
     with pytest.raises(ClientFlowCatalogError, match="findes ikke"):
         resolve_release("1.4.2")
     with pytest.raises(ClientFlowCatalogError, match="findes ikke"):

@@ -55,7 +55,7 @@ def test_retired_1240_pilot_not_selectable_or_authorized(monkeypatch):
     with pytest.raises(ClientFlowCatalogError, match="ingen åben nyinstallation"):
         resolve_fresh_install_release()
     with pytest.raises(ClientFlowCatalogError, match="Versionen kan ikke installeres"):
-        resolve_release("1.4.4")
+        resolve_release("1.4.5")
     with pytest.raises(ClientFlowCatalogError, match="findes ikke"):
         resolve_release("1.4.2")
     with pytest.raises(ClientFlowCatalogError, match="findes ikke"):
