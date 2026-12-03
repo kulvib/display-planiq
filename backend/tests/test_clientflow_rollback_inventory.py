@@ -133,3 +133,40 @@ def test_recent_rollback_history_requires_exact_terminal_receipt(monkeypatch):
     cancelled = history.recent_rollback_history(session)
     assert cancelled["recent_rollbacks"][0]["state"] == "cancelled"
     assert cancelled["recent_rollbacks"][0]["observed_release_id"] is None
+
+
+def test_rollback_projection_explains_closed_protocol_and_unreviewed_pair(monkeypatch):
+    from service1 import clientflow_selected_rollback as selected
+    registry = load_registry()
+    source = release_record(registry, registry["active"]["target_release_id"])["snapshot"]
+    target = release_record(registry, registry["active"]["source_release_id"])["snapshot"]
+    local = {**target, "manifest_sha256": approved_manifest(registry, target)}
+    monkeypatch.setattr(selected, "source_enabled", lambda kind: False)
+    monkeypatch.setattr(selected.pair_policy, "REVIEWED_SERVER_PAIRS", frozenset())
+    monkeypatch.setattr(selected.pair_policy, "REVIEWED_LOCAL_PAIRS", frozenset())
+    monkeypatch.setattr(inventory, "_server_status", lambda row: "verified")
+    rows = inventory.project_versions(registry, source=source, records=[local], ubuntu_version="26.04")
+    assert rows[0]["preferred_source"] == "server"
+    assert rows[0]["order_blockers"] == ["source_protocol_closed", "exact_pair_not_reviewed"]
+    assert rows[0]["order_available"] is False
+    monkeypatch.setattr(inventory, "_server_status", lambda row: "unverified")
+    rows = inventory.project_versions(registry, source=source, records=[local], ubuntu_version="26.04")
+    assert rows[0]["order_blockers"] == ["server_not_verified"]
+    assert rows[0]["preferred_source"] is None
+    monkeypatch.setattr(inventory, "_server_status", lambda row: "absent")
+    rows = inventory.project_versions(registry, source=source, records=[local], ubuntu_version="26.04")
+    assert rows[0]["preferred_source"] == "local"
+    assert rows[0]["order_blockers"] == ["source_protocol_closed", "exact_pair_not_reviewed"]
+
+
+def test_update_blocker_distinguishes_closed_transition_and_promoted_standard():
+    from service1.routers.clientflow_release_administration import _managed_update_blocker
+    source = {"target_release_id": "source"}
+    target = {"target_release_id": "target"}
+    policy = SimpleNamespace(enabled=False, target=target)
+    assert _managed_update_blocker(policy, source, False, False) == "transition_closed"
+    assert _managed_update_blocker(policy, source, True, False) == "standard_binding_pending"
+    assert _managed_update_blocker(policy, target, False, False) == "no_newer_release"
+    policy.enabled = True
+    assert _managed_update_blocker(policy, source, False, False) == "control_not_verified"
+    assert _managed_update_blocker(policy, source, False, True) is None

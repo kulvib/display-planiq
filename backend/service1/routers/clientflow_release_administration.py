@@ -501,6 +501,18 @@ def _closed_1251_status(session: Session, catalog: dict) -> dict:
     }
 
 
+def _managed_update_blocker(policy, stable, pending, available):
+    """Advisory explanation of the existing verified authority decision."""
+    if available:
+        return None
+    if pending:
+        return "standard_binding_pending"
+    if not policy.enabled:
+        return ("no_newer_release" if stable["target_release_id"] == policy.target["target_release_id"]
+                else "transition_closed")
+    return "control_not_verified"
+
+
 def _managed_standard_status(session, catalog):
     from .. import clientflow_managed_rollout as managed
     from ..clientflow_local_repair import pending_repair_inventory
@@ -540,7 +552,9 @@ def _managed_standard_status(session, catalog):
         "available_releases": [{"release_id": stable["target_release_id"],
             "version": stable["target_version"], "status": "stable", "deployment_authorized": False}],
         **_qualification_review_fields(session),
-        "managed_rollout": {"review_available": available, "target_release_id": policy.target["target_release_id"],
+        "managed_rollout": {"review_available": available,
+            "review_blocker": _managed_update_blocker(policy, stable, pending, available),
+            "target_release_id": policy.target["target_release_id"],
             "target_version": policy.target["target_version"], "source_version": policy.source["target_version"],
             "source_versions": managed.source_versions(policy),
             "compatibility": managed.compatibility_projection(policy), "revision": policy.revision,

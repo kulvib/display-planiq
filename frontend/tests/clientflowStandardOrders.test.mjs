@@ -201,3 +201,23 @@ test("receipt rejects malformed deployment identity even with matching request",
     deployments:[{client_id:3,deployment_id:"-".repeat(36),state:"authorized"}]};
   assert.throws(()=>verifyOrderResult(result,targets,BASELINE_ID,requestId));
 });
+
+
+test("release blockers explain unavailable actions without granting authority", async()=>{
+  const {updateBlockerMessage}=await import("../src/pages/adminpages/clientflowStandardOrders.mjs");
+  const {rollbackBlockerMessage,validateRollbackBlockers}=await import("../src/pages/adminpages/clientflowSelectedRollback.mjs");
+  assert.match(updateBlockerMessage({review_available:false,review_blocker:"transition_closed"},"old"),/releaseovergang er lukket/);
+  assert.match(updateBlockerMessage({review_available:false,review_blocker:"standard_binding_pending"},"old"),/binding afventer/);
+  assert.match(updateBlockerMessage({review_available:false,review_blocker:"no_newer_release"},"same"),/Ingen nyere release/);
+  const closed={order_available:false,preferred_source:"server",order_blockers:["source_protocol_closed","exact_pair_not_reviewed"]};
+  validateRollbackBlockers(closed);
+  assert.match(rollbackBlockerMessage(closed),/Server-rollback er ikke frigivet/);
+  assert.match(rollbackBlockerMessage(closed),/præcise overgang/);
+  assert.match(rollbackBlockerMessage({...closed,preferred_source:"local"}),/Lokal rollback/);
+  assert.match(rollbackBlockerMessage({order_blockers:["server_not_verified"]}),/Lokal kopi bruges ikke automatisk/);
+  assert.throws(()=>validateRollbackBlockers({...closed,order_available:true}));
+  assert.throws(()=>validateRollbackBlockers({...closed,order_blockers:[]}));
+  assert.throws(()=>validateRollbackBlockers({...closed,order_blockers:["unknown"]}));
+  validateRollbackBlockers({order_available:true,order_blockers:[]});
+  validateRollbackBlockers({order_available:false});
+});
