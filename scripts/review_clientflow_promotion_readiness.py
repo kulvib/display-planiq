@@ -111,6 +111,10 @@ def main():
     managed.require(engine.dialect.name == "postgresql" and engine.url.database == "display"
         and engine.url.query.get("host") == "/run/display-postgres"
         and engine.url.host is None, "Wrong local database")
+    source_ci = None
+    if args.machine_qualification:
+        from scripts.clientflow_qualification_source_ci import collect_source_ci
+        source_ci = collect_source_ci(managed.current_policy().target["source_commit"])
     fd = _open_secure_directory(STORE)
     try:
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -131,7 +135,7 @@ def main():
                     from scripts.clientflow_automated_qualification import observe_machine_qualification
                     report = observe_machine_qualification(session, args.client_id,
                         expected_runtime_commit=os.environ.get("RENDER_GIT_COMMIT", ""),
-                        store_verified=verified)
+                        store_verified=verified, source_ci=source_ci)
                 else:
                     report = observe(session, args.client_id, store_verified=verified)
         print(json.dumps(report, indent=2, sort_keys=True))

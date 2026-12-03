@@ -15,6 +15,7 @@ from service1 import clientflow_managed_rollout as managed
 from service1.clientflow_qualification_evidence import observed_recoveries
 from service1.clientflow_rollback_archive_reference import load_reference
 from scripts.audit_clientflow_managed_retention import collect_database
+from scripts.clientflow_qualification_reentry import observe_cycles
 
 SCHEMA_VERSION = 1
 DENIED = (ValueError, RuntimeError, OSError)
@@ -102,7 +103,7 @@ def _inventory(database, client_id, policy):
 
 
 def observe_machine_qualification(session, client_id, *, expected_runtime_commit,
-                                  store_verified, now=None):
+                                  store_verified, now=None, source_ci=None):
     """Call within the existing secure store lock and read-only transaction.
 
     The caller must pass the store-verifier result, not a request-body value.
@@ -144,8 +145,28 @@ def observe_machine_qualification(session, client_id, *, expected_runtime_commit
     # No generic import/boolean setter: connect each trusted producer in
     # code. In particular neither CI nor a matching agent version is proof
     # of actual remote input, decoded pixels, or a terminal round-trip.
-    checks.extend(_entry(name, "NOT_OBSERVED", "no_authenticated_functional_producer")
-                  for name in FUNCTIONAL_REQUIRED)
+    if isinstance(source_ci, dict) and source_ci.get("source_commit") == policy.target["source_commit"]:
+        checks.append(_entry("exact_release_source_ci", "PASS", "canonical_github_ci_attempt",
+                             evidence=source_ci))
+    else:
+        checks.append(_entry("exact_release_source_ci", "NOT_OBSERVED", "canonical_github_ci_attempt"))
+    try:
+        reference = load_reference(registry)
+        archive = next((row for row in reference["verified"] if row["snapshot"] == policy.target), None)
+        managed.require(archive is not None, "Exact archive reference missing")
+        cycles = observe_cycles(session, client_id, policy, archive)
+        cycle_state = "NOT_OBSERVED"
+    except DENIED:
+        cycles = []
+        cycle_state = "FAIL"
+    for name in FUNCTIONAL_REQUIRED[1:]:
+        if name in {"selected_server_rollback", "selected_local_rollback", "forward_reinstall_after_selected_rollback"}:
+            kind = {"selected_server_rollback": "server", "selected_local_rollback": "local"}.get(name)
+            matches = [row for row in cycles if kind is None or row["installation_source"] == kind]
+            checks.append(_entry(name, "PASS" if matches else cycle_state,
+                "authenticated_closed_rollback_and_reinstall_journal", **({"proofs": matches} if matches else {})))
+        else:
+            checks.append(_entry(name, "NOT_OBSERVED", "no_authenticated_functional_producer"))
     managed.require(tuple(row["check"] for row in checks) == MACHINE_REQUIRED + FUNCTIONAL_REQUIRED,
                     "Machine qualification coverage differs")
     blockers = [row["check"] for row in checks if row["state"] != "PASS"]

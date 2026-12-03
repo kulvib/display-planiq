@@ -1,4 +1,3 @@
-from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
@@ -29,6 +28,7 @@ def observed(monkeypatch):
             "manifest_sha256": "a" * 64, "source_tree_sha256": "b" * 64}]})
     monkeypatch.setattr(qualification, "observed_recoveries", lambda *a: [
         {"kind": "incoming_failed_update", "deployment_id": "test-only"}])
+    monkeypatch.setattr(qualification, "observe_cycles", lambda *a: [])
     return policy, database
 
 
@@ -80,3 +80,22 @@ def test_untrusted_runtime_identity_rejected(observed):
     with pytest.raises(ValueError):
         qualification.observe_machine_qualification(None, 3,
             expected_runtime_commit="main", store_verified=True)
+
+
+def test_source_ci_is_bound_to_immutable_source_and_cycles_remain_distinct(monkeypatch, observed):
+    policy, _ = observed
+    source = {"source_commit": policy.target["source_commit"], "run_id": 46697907032}
+    monkeypatch.setattr(qualification, "observe_cycles", lambda *a: [
+        {"installation_source": "server", "rollback_operation_id": "test-cycle"}])
+    report = qualification.observe_machine_qualification(None, 3,
+        expected_runtime_commit="c" * 40, store_verified=True,
+        now=datetime(2026, 12, 3, tzinfo=timezone.utc), source_ci=source)
+    states = {row["check"]: row["state"] for row in report["checks"]}
+    assert states["exact_release_source_ci"] == states["selected_server_rollback"] == "PASS"
+    assert states["forward_reinstall_after_selected_rollback"] == "PASS"
+    assert states["selected_local_rollback"] == "NOT_OBSERVED"
+    assert not report["all_required_checks_passed"] and not report["promotion_authorized"]
+    source["source_commit"] = "d" * 40
+    report = qualification.observe_machine_qualification(None, 3,
+        expected_runtime_commit="c" * 40, store_verified=True, source_ci=source)
+    assert "exact_release_source_ci" in report["blockers"]
