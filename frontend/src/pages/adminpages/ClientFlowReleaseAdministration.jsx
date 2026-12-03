@@ -29,6 +29,7 @@ const EMPTY_CLIENTS = Object.freeze([]);
 const panelSx = releasePanelSx;
 /** Managed release status, explicit orders and cancellation; historical pilots are not rendered. */
 export default function ClientFlowReleaseAdministration({engineering = false} = {}) {
+  const historyHeadingId = React.useId();
   const [status, setStatus] = React.useState(null);
   const [loading, setLoading] = React.useState(true);
   const [submitting, setSubmitting] = React.useState(false);
@@ -296,7 +297,7 @@ export default function ClientFlowReleaseAdministration({engineering = false} = 
             </AccordionDetails>
           </Accordion>}
           <Accordion disableGutters defaultExpanded={false} sx={panelSx}>
-            <AccordionSummary expandIcon={<ExpandMoreIcon />}><Typography fontWeight={850}>Afsluttede handlinger · historik</Typography></AccordionSummary>
+            <AccordionSummary id={historyHeadingId} aria-controls={historyHeadingId+"-panel"} aria-label="Afsluttede handlinger · historik" expandIcon={<ExpandMoreIcon />}><Typography fontWeight={850}>Afsluttede handlinger · historik</Typography></AccordionSummary>
             <AccordionDetails sx={{ p: 0 }}>
             <Stack direction="row" alignItems="center" justifyContent="space-between" flexWrap="wrap" gap={1} mb={1}>
               <Typography fontWeight={750}>Tidligere resultater</Typography>
