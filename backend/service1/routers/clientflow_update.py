@@ -666,6 +666,30 @@ def start_clientflow_update_activation(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+class ForwardReinstallPermitRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+@router.post("/clientflow-update/deployments/{deployment_id}/forward-reinstall-permit")
+def issue_forward_reinstall_permit(deployment_id: str, body: ForwardReinstallPermitRequest,
+                                   request: Request, response: Response,
+                                   session: Session = Depends(get_session)):
+    from ..clientflow_forward_reinstall import issue_for_deployment
+    principal = _principal(session, request, scope="deployment:report")
+    client_id, credential_id = int(principal.client.id), principal.credential.id
+    _deployment_for_principal(session, deployment_id=deployment_id, client_id=client_id)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        result = issue_for_deployment(session, client_id=client_id,
+            credential_id=credential_id, deployment_id=deployment_id)
+        session.commit()
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Exact reinstallation authorization denied",
+                            headers={"Cache-Control": "no-store"}) from exc
+
+
 class QualificationArmRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     receipt_sha256: str = PydanticField(pattern=r"^[a-f0-9]{64}$")

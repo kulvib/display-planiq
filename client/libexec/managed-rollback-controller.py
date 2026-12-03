@@ -19,6 +19,7 @@ RELEASE_ID = re.compile(r"clientflow-(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|
 SHA = re.compile(r"[a-f0-9]{64}")
 JOURNAL = "var/lib/clientflow/release/managed-rollback-preparation.json"
 STATE = "var/lib/clientflow/release/state.json"
+REINSTALL_CLOSURE = "var/lib/clientflow/release/last-selected-rollback-closure.json"
 ENTRY = "import sys; sys.path.insert(0, sys.argv[1]); from clientflow_release.update_controller_entrypoint import main; raise SystemExit(main())"
 RECOVERY_ENTRY = "import sys; sys.path.insert(0, sys.argv[1]); from clientflow_release.cli import transaction_main; raise SystemExit(transaction_main([\"rollback-credential-remote\"]))"
 
@@ -111,6 +112,9 @@ def controller_command(root=Path("/"), *, owner=None, rollback_recovery=False):
     journal = root / JOURNAL
     if not journal.exists() and not journal.is_symlink():
         require(not rollback_recovery)
+        pinned = forward_controller(root,owner=owner)
+        if pinned is not None:
+            return pinned
         return ["/bin/sh", str(root / "opt/clientflow/active/client-runtime/libexec/update-controller")]
     data = read_json(root,journal,owner=owner,limit=1024*1024,private=True)
     require(set(data) == {"operation","inventory","state_sha256","cancellation"})
@@ -157,6 +161,61 @@ def controller_command(root=Path("/"), *, owner=None, rollback_recovery=False):
     rows = [r for r in inventory["records"] if r.get("target_release_id")==src]
     require(len(rows)==1 and rows[0].get("manifest_sha256")==record.get("manifest_sha256")
             and isinstance(record.get("manifest_sha256"),str) and SHA.fullmatch(record["manifest_sha256"]))
+    return sealed_controller(root,src,record,source,owner=owner,rollback_recovery=rollback_recovery)
+
+
+def forward_controller(root,*,owner):
+    """Keep the original newer controller after a selected rollback closes.
+
+    This chooses code only. The controller must still prove all update
+    authority. Do not select any caller-supplied path or execute a grant.
+    """
+    path = root/REINSTALL_CLOSURE
+    if not path.exists() and not path.is_symlink():
+        return None
+    ack = read_json(root,path,owner=owner,limit=65536,private=True)
+    closure = ack["closure"]
+    require(set(ack)=={"closure","closure_sha256"} and digest(closure)==ack["closure_sha256"]
+            and closure["closure_authorized"] is True and closure["local_claim_released"] is True)
+    installation = closure["installation"]
+    snapshot = installation["snapshot"]
+    active_id = snapshot["target_release_id"]
+    state = read_json(root,root/STATE,owner=owner,limit=4*1024*1024,private=True)
+    require(state.get("schema_version")==2)
+    if state.get("active_release_id") != active_id:
+        return None
+    src = installation["previous_release_id"]
+    if src is None:  # unsuccessful rollback closure, not reentry authority
+        return None
+    require(isinstance(src,str) and RELEASE_ID.fullmatch(src)
+            and isinstance(active_id,str) and RELEASE_ID.fullmatch(active_id)
+            and int(src.rsplit("-seq-",1)[1]) > int(active_id.rsplit("-seq-",1)[1])
+            and int(src.rsplit("-seq-",1)[1]) <= installation["highest_release_sequence"] <= state["highest_release_sequence"]
+            and state.get("used_rollback_permits",{}).get(closure["operation_id"])==active_id
+            and snapshot_matches(state["installed"].get(active_id),snapshot))
+    intent = state.get("activation_intent")
+    links = {active_id}
+    if intent is not None:
+        require(isinstance(intent,dict) and intent.get("previous_release_id")==active_id
+                and isinstance(intent.get("release_id"),str) and RELEASE_ID.fullmatch(intent["release_id"]))
+        links.add(intent["release_id"])
+    active = root/"opt/clientflow/active"
+    trusted_parents(root,active,owner=owner)
+    require(stat.S_ISLNK(active.lstat().st_mode) and active.lstat().st_uid==owner)
+    require(os.readlink(active) in {link for rid in links for link in
+        ("releases/"+rid,str(root/"opt/clientflow/releases"/rid))})
+    record = state["installed"].get(src)
+    require(isinstance(record,dict) and record.get("release_sequence")==int(src.rsplit("-seq-",1)[1])
+            and isinstance(record.get("manifest_sha256"),str) and SHA.fullmatch(record["manifest_sha256"]))
+    source = {"target_release_id":src,"target_version":record["version"],
+              "target_release_sequence":record["release_sequence"]}
+    command = sealed_controller(root,src,record,source,owner=owner,rollback_recovery=False)
+    sealed_path(root/"opt/clientflow/releases"/src,
+        root/"opt/clientflow/releases"/src/"release/lib/clientflow_release/forward_reinstall_transaction.py",owner=owner)
+    return command
+
+
+def sealed_controller(root,src,record,source,*,owner,rollback_recovery):
     release = root/"opt/clientflow/releases"/src
     trusted_parents(root,release,owner=owner)
     trusted(release,owner=owner,directory=True,sealed=True)

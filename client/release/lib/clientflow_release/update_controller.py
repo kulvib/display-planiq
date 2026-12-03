@@ -7,6 +7,7 @@ handoff through the existing root-owned release transaction.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
@@ -211,6 +212,36 @@ class UpdateControllerTransport(UpdaterTransport):
         if not isinstance(response, dict):
             raise UpdaterTransportError("Terminal rollback proof missing")
         return response
+
+    def get_forward_reinstall_permit(self, access_token: str, *, snapshot: DeploymentSnapshot) -> bytes:
+        """Fetch a distinct canonical envelope over the privileged DPoP channel.
+
+        Transport validation is not authorization. The root transaction still
+        verifies signature, local closure, coordinator and package identity.
+        """
+        from clientflow_release_format.forward_reinstall_permit import parse_envelope
+        from clientflow_release_format.rollback_permit import RollbackPermitError
+        response = self._json_request(method="POST",
+            path=f"/api/clientflow-update/deployments/{snapshot.deployment_id}/forward-reinstall-permit",
+            access_token=access_token, payload={})
+        if (not isinstance(response, dict) or set(response) != {"envelope"}
+                or not isinstance(response["envelope"], str)
+                or len(response["envelope"]) > 8192):
+            raise UpdaterTransportError("Exact reinstallation envelope missing")
+        try:
+            raw = response["envelope"].encode("ascii")
+            payload, _ = parse_envelope(raw)
+        except (UnicodeError, RollbackPermitError) as exc:
+            raise UpdaterTransportError("Invalid exact reinstallation envelope") from exc
+        if (payload["deployment_id"] != snapshot.deployment_id
+                or payload["client_id"] != self.config.client_id
+                or payload["update_credential_id"] != self.config.credential_id
+                or payload["to_release_id"] != snapshot.target_release_id
+                or payload["to_sequence"] != snapshot.target_release_sequence
+                or payload["bundle_sha256"] != snapshot.bundle_sha256
+                or payload["release_approval_reference"] != snapshot.release_approval_reference):
+            raise UpdaterTransportError("Exact reinstallation envelope binding differs")
+        return raw
 
     def start_activation(
         self,
@@ -1236,6 +1267,47 @@ class UpdateController:
             return self._report_rollback(snapshot, outcome)
         return self._report_recovery_failed(snapshot)
 
+    @contextmanager
+    def _forward_reinstall_activation_args(self, snapshot, local_state):
+        """Fetch only before first consumption; resume from the durable intent.
+
+        Never use a grant supplied by the unprivileged downloader, and do not
+        store an unconsumed grant in the durable controller state.
+        """
+        from .forward_reinstall_closure import receipt_path
+        from .forward_reinstall_transaction import requires_permit
+
+        receipt = receipt_path(self.layout)
+        if ((not receipt.exists() and not receipt.is_symlink())
+                or not requires_permit(self.layout, local_state, snapshot.target_release_id)):
+            yield {}
+            return
+        if local_state.get("activation_intent") is not None:
+            marker = local_state.get("forward_reinstall_activation")
+            if not isinstance(marker, dict) or marker.get("deployment_id") != snapshot.deployment_id:
+                raise UpdateControllerError("Exact reinstallation resume binding differs")
+            # The transaction must reverify the committed signed envelope.
+            yield {}
+            return
+        token, deployment = self._fresh_active(snapshot)
+        if deployment is None or self._deployment_state(deployment) != "activating":
+            raise UpdateControllerError("Exact reinstallation requires active backend authorization")
+        raw = self.transport.get_forward_reinstall_permit(token, snapshot=snapshot)
+        root = self.controller_state_root / "handoff"
+        # The existing atomic controller-state writer can restore the parent
+        # to 0755. Reestablish the same private boundary used by artifact ingest.
+        ensure_real_directory(self.controller_state_root, mode=0o700)
+        _assert_root_private_directory(self.controller_state_root, label="Controller state-katalog")
+        root.mkdir(mode=0o700, exist_ok=True)
+        _assert_root_private_directory(root, label="Controller handoff-katalog")
+        # No fsync is required for this disposable handoff: the transaction
+        # atomically persists the verified envelope with its activation intent.
+        # A crash before consumption requires a fresh authenticated response.
+        with tempfile.NamedTemporaryFile(mode="wb", prefix=".reinstall-", dir=root) as handle:
+            handle.write(raw)
+            handle.flush()
+            yield {"forward_reinstall_permit_file": Path(handle.name)}
+
     def _activate_or_reconcile(self, snapshot: DeploymentSnapshot, backend_state: str) -> dict[str, Any]:
         if self.controller_state._state.get("post_boot_recovery") is not None:
             return self._recover_post_boot(snapshot)
@@ -1294,12 +1366,14 @@ class UpdateController:
         # and the durable local authorization mark; no change to txn authority.
         self._publish_advisory_release_status(snapshot, "activating")
         try:
-            self.activate_func(
-                snapshot.target_release_id,
-                expected_release_approval_reference=snapshot.release_approval_reference,
-                layout=self.layout,
-                expected_update_deployment_id=snapshot.deployment_id,
-            )
+            with self._forward_reinstall_activation_args(snapshot, local_state) as permit_args:
+                self.activate_func(
+                    snapshot.target_release_id,
+                    expected_release_approval_reference=snapshot.release_approval_reference,
+                    layout=self.layout,
+                    expected_update_deployment_id=snapshot.deployment_id,
+                    **permit_args,
+                )
         except TransactionError as exc:
             recovered_state = self.status_func(self.layout)
             outcome = _local_activation_outcome(

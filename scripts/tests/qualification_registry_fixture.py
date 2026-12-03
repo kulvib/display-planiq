@@ -119,3 +119,10 @@ def historical_1255_transaction_bytes():
     raw = (Path(__file__).parent / "fixtures/clientflow_1255_transaction.py.txt").read_bytes()
     assert hashlib.sha256(raw).hexdigest() == "d45e8f0a90e1cb4a46ed210db5a372cf015848520722bbb98aca9a06f2e8ee68"
     return raw
+
+
+# Exact 1255 controller from the approved source commit, historical test data.
+def historical_1255_controller_bytes():
+    raw = (Path(__file__).parent / "fixtures/clientflow_1255_update_controller.py.txt").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == "25e51130267c9b5b7c0328c63cd1cbcaba2b8e19e7647b8cf589a7385f307f4b"
+    return raw

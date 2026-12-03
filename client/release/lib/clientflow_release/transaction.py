@@ -2246,6 +2246,7 @@ def activate_release(
     layout: Layout = Layout(),
     first_activation_authorizer: Callable[[Layout], None] | None = None,
     expected_update_deployment_id: str | None = None,
+    forward_reinstall_permit_file: Path | None = None,
 ) -> dict[str, Any]:
     release_id = _validate_release_id(release_id)
     with TransactionLock(layout):
@@ -2334,6 +2335,10 @@ def activate_release(
                 raise TransactionError(
                     "Fresh first activation kræver et backend-approved client proof før lokal mutation"
                 ) from exc
+        from .forward_reinstall_transaction import authorize_or_deny
+        authorize_or_deny(layout,state,deployment_id=expected_update_deployment_id,
+            release_id=release_id,approval=canonical_reference,permit_file=forward_reinstall_permit_file,
+            coordinator=coordinator_state)
         result = _activate_release(layout, state, release_id, canonical_reference)
         if fresh_install_id is not None and result.get('status') in {'active', 'already_active'}:
             # An activation result is never itself proof: re-read the durable

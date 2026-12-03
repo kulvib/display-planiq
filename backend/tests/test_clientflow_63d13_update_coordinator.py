@@ -28,6 +28,7 @@ def _arrange(monkeypatch, tmp_path, *, old=OLD, staged=NEW):
     state = {
         'active_release_id': old, 'staged_release_id': staged,
         'activation_intent': None,
+        'highest_release_sequence': int(staged.rsplit('-seq-', 1)[1]),
     }
     monkeypatch.setattr(transaction, 'TransactionLock', lambda _layout: nullcontext())
     monkeypatch.setattr(transaction, 'load_state', lambda _layout: dict(state))
