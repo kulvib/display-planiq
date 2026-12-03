@@ -166,7 +166,7 @@ export default function ClientFlowSelectedRollback({selected,actorId,revision,av
               <TextField label="Genbekræft adgangskode" type="password" autoComplete="current-password" size="small" value={password} disabled={busy} onChange={e=>setPassword(e.target.value)}/>
               <FormControlLabel control={<Checkbox checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/>}
                 label={"Bekræft rollback til "+target.version}/>
-              <Button type="submit" variant="contained" disabled={!canSubmit}>Rollback</Button>
+              <Button type="submit" variant="contained" color="warning" disabled={!canSubmit}>Rollback</Button>
             </>}
           </Stack>}
       </>}

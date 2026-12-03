@@ -1,8 +1,9 @@
 import * as React from "react";
-import {Accordion,AccordionSummary,AccordionDetails,Alert,Button,Checkbox,FormControlLabel,MenuItem,Stack,TextField,Typography} from "@mui/material";
+import {Accordion,AccordionSummary,AccordionDetails,Alert,Button,Checkbox,FormControlLabel,MenuItem,Paper,Stack,TextField,Typography} from "@mui/material";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import ClientFlowSelectedRollback from "./ClientFlowSelectedRollback.jsx";
 import client from "../../api/client";
+import { releasePanelSx } from "./clientflowReleaseSurface.mjs";
 import {getAuthSessionSignal,assertActiveAuthSession} from "../../api";
 import {CHECK_LABELS,validateRollbackPreview,validateRollbackPreparation,canPrepareRollback,
   canApproveRollback,canCancelRollback,validateRollbackApproval,validateRollbackOperatorStatus,rollbackSnapshotCurrent,verifyRollbackRemoteCommand,validatePendingRollbackInventory,MAX_ROLLBACK_BATCH,rollbackBatchStorageKey,rollbackBatchLocator,readRollbackBatchLocator,rememberRollbackBatchLocator,clearRollbackBatchLocator,validateRollbackExecutionCapacity,rollbackApprovalTarget,rollbackBatchPath,verifyRollbackOperationReceipt,validateRollbackQueue,ROLLBACK_QUEUE_LABELS} from "./clientflowRollbackPreview.mjs";
@@ -173,11 +174,12 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
   const canPrepare=canPrepareRollback(review,preparation);
   const canApprove=canApproveRollback(preparation);
   const canCancel=canCancelRollback(preparation);
-  return <Accordion disableGutters defaultExpanded sx={{border:1,borderColor:"divider",borderRadius:2}}>
-    <AccordionSummary expandIcon={<ExpandMoreIcon/>}><Typography variant="h6" fontWeight={850}>Rollback</Typography></AccordionSummary>
-    <AccordionDetails><Stack spacing={1.5}>
+  return <Paper component="section" aria-label="Rollback" elevation={0} sx={releasePanelSx}>
+    <Stack spacing={2}>
+      <Typography variant="h6" fontWeight={850}>Rollback</Typography>
+      <Typography variant="body2" color="text.secondary">Gendan en tidligere godkendt release på den valgte klient.</Typography>
       {queue && !queue.delivery_enabled && <Alert severity="info">Rollbackudførelse er ikke frigivet.</Alert>}
-      <Stack direction={{xs:"column",sm:"row"}} spacing={1.5} useFlexGap>
+      <Stack spacing={1.5}>
         <TextField select size="small" fullWidth label="Organisation" value={organization} disabled={busy}
           onChange={event=>{setOrganization(event.target.value);resetSelection("");}}>
           <MenuItem value="all">Alle organisationer</MenuItem>
@@ -315,8 +317,8 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
       </>}
         </Stack></AccordionDetails>
       </Accordion>
-    </Stack></AccordionDetails>
-  </Accordion>;
+    </Stack>
+  </Paper>;
 }
 
 

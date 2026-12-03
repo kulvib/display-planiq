@@ -1,7 +1,7 @@
 import * as React from "react";
 import {
   Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Chip, CircularProgress, Dialog,
-  DialogActions, DialogContent, DialogTitle, Paper, Stack, Typography,
+  DialogActions, DialogContent, DialogTitle, Divider, Paper, Stack, Typography,
 } from "@mui/material";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import client from "../../api/client";
@@ -21,12 +21,11 @@ import { validateStandardBaselineResponse } from "./clientflowStandardOrders.mjs
 import { CANCELLABLE_STATES } from "./clientflowDeploymentHistory.mjs";
 import { rollbackQueueRefreshDelay } from "./clientflowRollbackPreview.mjs";
 
+import { releasePanelSx, releaseFieldSx, releaseActionsSx } from "./clientflowReleaseSurface.mjs";
+
 const RELEASE_PATH = "/api/clientflow/release-administration";
 const EMPTY_CLIENTS = Object.freeze([]);
-const panelSx = {
-  p: { xs: 2, md: 2.5 }, borderRadius: 2,
-  bgcolor: "rgba(15,23,42,0.74)", border: "1px solid rgba(148,163,184,0.30)",
-};
+const panelSx = releasePanelSx;
 /** Managed release status, explicit orders and cancellation; historical pilots are not rendered. */
 export default function ClientFlowReleaseAdministration() {
   const [status, setStatus] = React.useState(null);
@@ -199,7 +198,7 @@ export default function ClientFlowReleaseAdministration() {
   };
 
   return (
-    <Stack spacing={1.5}>
+    <Stack spacing={2} sx={releaseFieldSx}>
       <Paper elevation={0} sx={panelSx}>
         <Box sx={{ display: "flex", width: "100%", alignItems: "center", justifyContent: "space-between", gap: 2, flexWrap: "wrap" }}>
           <Box sx={{ flex: "1 1 320px", minWidth: 0 }}>
@@ -227,25 +226,28 @@ export default function ClientFlowReleaseAdministration() {
           {status.pending_recoveries_complete !== true && <Alert severity="warning">Aktuelle recoveryopgaver kunne ikke verificeres. Hent status igen.</Alert>}
           {status.pending_recoveries_complete === true && <ClientFlowLocalRepairPanel rows={status.pending_recoveries} onChanged={refresh} />}
           {status.managed_catalog && status.closed_standard_transition_pending && <Alert severity="info">Standardpromovering afventer verificeret, lukket databasebinding. Ingen nye opdateringer kan bestilles.</Alert>}
-          {status.managed_rollout && <ClientFlowStandardOrderPanel managed key={"update:" + (status.receipt_actor_id ?? "unverified")} status={status} statusAvailable={liveStatus === "active" && !loading} onAuthorized={refresh} />}
+          <Box component="section" aria-label="Releasehandlinger" sx={releaseActionsSx}>
+            {status.managed_rollout && <ClientFlowStandardOrderPanel managed key={"update:" + (status.receipt_actor_id ?? "unverified")} status={status} statusAvailable={liveStatus === "active" && !loading} onAuthorized={refresh} />}
+            <ClientFlowRollbackPanel clients={available} key={"rollback:" + (status.receipt_actor_id ?? "unverified")} refreshSignal={status} statusAvailable={liveStatus === "active" && !loading} pendingRows={status.pending_rollbacks} pendingComplete={status.pending_rollbacks_complete} onChanged={refresh} />
+          </Box>
           <Paper elevation={0} sx={panelSx}>
-            <Typography variant="h6" fontWeight={850} sx={{ mb: 1 }}>Aktive opdateringer {activeComplete ? `(${activeRows.length})` : ""}</Typography>
+            <Typography variant="h6" fontWeight={850} sx={{mb:2}}>Opdateringsstatus</Typography>
+            <Typography variant="subtitle1" fontWeight={750} sx={{ mb: 1 }}>Aktive opdateringer {activeComplete ? `(${activeRows.length})` : ""}</Typography>
             {!activeComplete && <Alert severity="warning" sx={{ mb: 1 }}>Den fulde aktive status er ikke tilgængelig. Ingen annullering kan bestilles her.</Alert>}
             {activeComplete && activeRows.length === 0 ? <Typography color="text.secondary">Ingen aktive opdateringer.</Typography> :
               <ClientFlowDeploymentHistory rows={activeRows.slice(0, activeVisibleCount)} onCancel={activeComplete ? openCancelDeployment : undefined} busy={submitting || loading} />}
             {activeRows.length > activeVisibleCount && <Button onClick={() => setActiveVisibleCount((count) => count + 20)}>Vis flere aktive opdateringer</Button>}
-          </Paper>
-          <Paper elevation={0} sx={panelSx}>
-            <Typography variant="h6" fontWeight={850} sx={{mb:1}}>Seneste afsluttede opdatering</Typography>
+            <Divider sx={{my:2,borderColor:"rgba(148,163,184,0.45)"}} />
+            <Typography variant="subtitle1" fontWeight={750} sx={{mb:1}}>Seneste afsluttede opdatering</Typography>
             <ClientFlowDeploymentHistory rows={recentRows.slice(0, 1)} compact />
           </Paper>
-          <ClientFlowRollbackPanel clients={available} key={"rollback:" + (status.receipt_actor_id ?? "unverified")} refreshSignal={status} statusAvailable={liveStatus === "active" && !loading} pendingRows={status.pending_rollbacks} pendingComplete={status.pending_rollbacks_complete} onChanged={refresh} />
           <Accordion disableGutters defaultExpanded={false} sx={panelSx}>
             <AccordionSummary expandIcon={<ExpandMoreIcon />}><Typography fontWeight={850}>Klientoversigt ({available.length})</Typography></AccordionSummary>
             <AccordionDetails sx={{p:0}}>
               <ClientFlowFleetOverview clients={available} release={release} stableVersion={status.stable_version} activeRows={activeRows} activeComplete={activeComplete} managedPolicy={status.managed_rollout} />
             </AccordionDetails>
           </Accordion>
+          {status.managed_rollout && !status.managed_rollout.review_available && !status.closed_standard_transition_pending && status.stable_release_id !== status.managed_rollout.target_release_id && <ClientFlowManagedAcceptancePanel status={status} onAccepted={refresh} />}
           <Accordion disableGutters defaultExpanded={false} sx={panelSx}>
             <AccordionSummary expandIcon={<ExpandMoreIcon />}><Typography fontWeight={850}>Tekniske releasekontroller og recovery</Typography></AccordionSummary>
             <AccordionDetails sx={{p:0}}>
@@ -275,7 +277,6 @@ export default function ClientFlowReleaseAdministration() {
                 <ClientFlowRetentionPanel clients={available} onChanged={refresh} />
                 <ClientFlowRotationInventoryPanel clients={available} refreshSignal={status} />
                 {status.qualification_review_available === true && <ClientFlowQualificationPanel status={status} onPrepared={refresh} />}
-                {status.managed_rollout && !status.managed_rollout.review_available && !status.closed_standard_transition_pending && status.stable_release_id !== status.managed_rollout.target_release_id && <ClientFlowManagedAcceptancePanel status={status} onAccepted={refresh} />}
               </Stack>
             </AccordionDetails>
           </Accordion>
