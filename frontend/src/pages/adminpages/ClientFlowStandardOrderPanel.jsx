@@ -12,9 +12,9 @@ const READINESS = {
   inventory_unverified: ["Status ufuldstændig", "warning"],
   active_operation: ["Aktiv opdatering", "info"],
   unknown_source: ["Kildeversion ukendt", "warning"],
-  target_reported: ["Rapporterer målversion", "default"],
+  target_reported: ["Målversion rapporteret", "default"],
   source_not_certified: ["Ingen dokumenteret direkte overgang", "warning"],
-  authority_closed: ["Opdateringsautoritet lukket", "default"],
+  authority_closed: ["Opdatering ikke frigivet", "default"],
   reviewable: ["Kan gennemgås", "info"],
 };
 
@@ -209,7 +209,6 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
     <Stack spacing={2}>
       <Box sx={{display:"flex",alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",columnGap:2,rowGap:1}}>
         <Typography variant="h6" fontWeight={850}>{managed ? "Opdatering" : "Installer standardrelease"}</Typography>
-        <Chip size="small" variant="outlined" label={`Målversion: ${targetVersion}`} />
       </Box>
       <Typography variant="body2" color="text.secondary">Installér en nyere godkendt release på de valgte klienter.</Typography>
       {managed && !receiptState.ready && <Alert severity="warning">Bestillingsreferencen kan ikke verificeres i browseren. Nye bestillinger er spærret.</Alert>}
@@ -235,24 +234,22 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
           }}>Afslut kun lokal afstemning</Button>
         </Stack>
       </Alert>}
-      {!allowed && !receiptState.locator && !busy && <Alert severity="info">{status.active_deployments_complete !== true ? "Opdateringsstatus er ufuldstændig. Ingen bestilling kan oprettes." : managed && !statusAvailable ? "Afventer verificeret live-status. Ingen ny bestilling kan oprettes." : "Opdateringsautoriteten er lukket. Ingen opdatering kan bestilles."}</Alert>}
+      {!allowed && !receiptState.locator && !busy && <Alert severity="info">{status.active_deployments_complete !== true ? "Opdateringsstatus er ufuldstændig. Ingen bestilling kan oprettes." : managed && !statusAvailable ? "Afventer verificeret live-status. Ingen ny bestilling kan oprettes." : !receiptState.ready && managed ? "Bestillingsstatus kunne ikke verificeres." : managed && status.stable_release_id === targetId && policy?.review_available === false ? "Ingen nyere release er frigivet til opdatering." : "Opdatering er ikke frigivet i øjeblikket."}</Alert>}
       {busy && operation === "review" && <Alert severity="info" role="status" aria-live="polite">
         <Stack spacing={1}><Typography>Kontrollerer opdatering og releasefiler …</Typography><LinearProgress aria-label="Kontrollerer opdatering" /></Stack>
       </Alert>}
       <Accordion disableGutters defaultExpanded={!managed || allowed} variant="outlined" sx={{borderRadius:1}}>
         <AccordionSummary expandIcon={<span aria-hidden="true">⌄</span>}><Typography fontWeight={750}>Vælg klienter{visible.length ? " (" + visible.length + ")" : ""}</Typography></AccordionSummary>
         <AccordionDetails><Stack spacing={1.5}>
-      <TextField select size="small" fullWidth label="Målversion" value={targetId}
-        helperText={allowed ? "Registreret mål for den aktuelle overgang" : "Registreret mål – bestilling er lukket"}
-        disabled={busy || Boolean(intent)}>
-        <MenuItem value={targetId}>ClientFlow {targetVersion}</MenuItem>
-      </TextField>
+      <TextField size="small" fullWidth label="Målversion" value={`ClientFlow ${targetVersion}`}
+        slotProps={{input:{readOnly:true}}}
+        helperText={allowed ? "Frigivet målversion" : "Registreret mål – kan ikke bestilles"} />
       <Stack spacing={1.5}>
-        <TextField fullWidth size="small" label="Søg klient" value={query} disabled={busy || Boolean(intent)} onChange={(event)=>selectQuery(event.target.value)} />
         <TextField select size="small" label="Organisation" value={organization} disabled={busy || Boolean(intent)} onChange={(event)=>selectOrganization(event.target.value)} fullWidth>
           <MenuItem value="all">Alle organisationer</MenuItem>
           {organizations.map(([key,name])=><MenuItem key={key} value={key}>{name}</MenuItem>)}
         </TextField>
+        <TextField fullWidth size="small" label="Søg klient" value={query} disabled={busy || Boolean(intent)} onChange={(event)=>selectQuery(event.target.value)} />
       </Stack>
       <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
         <Chip label={visible.length + " / " + max + " valgt"} />
@@ -271,7 +268,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
         {!shown.length && <Typography sx={{p:2}} color="text.secondary">Ingen klienter matcher organisationen og søgningen.</Typography>}
       </Box>
       <Typography variant="caption" color="text.secondary">{filtered.length} af {shown.length} viste kan gennemgås. Maks. {max} pr. bestilling.</Typography>
-      <Button variant="contained" disabled={!allowed || busy || Boolean(intent) || !visible.length} onClick={review}>{operation === "review" ? "Kontrollerer opdatering …" : `Gennemgå opdatering til ClientFlow ${targetVersion}`}</Button>
+      <Button variant="contained" disabled={!allowed || busy || Boolean(intent) || !visible.length} onClick={review}>{operation === "review" ? "Kontrollerer opdatering …" : "Gennemgå opdatering"}</Button>
         </Stack></AccordionDetails>
       </Accordion>
       {error && <Alert severity="error">{error}</Alert>}

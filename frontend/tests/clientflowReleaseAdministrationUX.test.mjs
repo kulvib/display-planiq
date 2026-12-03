@@ -360,7 +360,7 @@ test("operation workspace shows explicit target and blocked clients without expa
   assert.match(order,/shown\.map\(\(row\)/);
   assert.match(order,/!ids\.has\(row\.id\)/);
   assert.match(order,/requireUnchangedOrderDestination\(intent\.authority/);
-  assert.match(order,/Opdateringsautoriteten er lukket/);
+  assert.match(order,/Opdatering er ikke frigivet i øjeblikket/);
   assert.match(rollback,/filterRolloutClients\(clients,organization\)/);
   assert.match(rollback,/setOrganization\(event\.target\.value\);resetSelection\(""/);
   assert.match(rollback,/Ingen tilbageførsel kan bestilles ud fra klientlisten alene/);
@@ -615,7 +615,8 @@ test("I38K sibling release actions have distinct stable account-scoped React key
   assert.match(rollback,/key=\{"batch-rollback:" \+/);
   assert.doesNotMatch(ui,/key=\{status.receipt_actor_id \?\? "unverified"\}/);
   assert.match(ui,/columnGap:3,rowGap:1/);
-  assert.match(order,/label=\{\x60Målversion: \$\{targetVersion\}\x60\}/);
+  assert.equal((order.match(/label="Målversion"/g)||[]).length,1);
+  assert.doesNotMatch(order,/label=\{\x60Målversion: \$\{targetVersion\}\x60\}/);
   assert.match(ui,/loading \? "Opdaterer verificeret status …"/);
 });
 
@@ -679,4 +680,27 @@ test("I38M unified history sorts completed actions and never treats an unverifie
   }
   assert.equal(releaseOperationHistory([update],[],false).rollbackVerified,false);
   assert.equal(releaseOperationHistory([update],[],true).rollbackVerified,true);
+});
+
+
+test("I38N active rollback status is a bounded display of the verified reservation and queue binding", async () => {
+  const {activeRollbackHistory}=await import("../src/pages/adminpages/clientflowDeploymentHistory.mjs");
+  const operation_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const reservation={client_id:3,operation_id,organization_id:1,source_release_id:"clientflow-1.4.5-seq-1255",target_release_id:"clientflow-1.4.4-seq-1254"};
+  const status={pending_rollbacks_complete:true,pending_rollbacks:[reservation],
+    rollback_queue:{complete:true,rollback_authorized:false,delivery_enabled:false,observed_at:1000,entries:[{operation_id,client_id:3,state:"awaiting_client",approval_expires_at:null}]},
+    available_clients:[{id:3,name:"Viborg1",organization_id:1}]};
+  const result=activeRollbackHistory(status);
+  assert.equal(result.verified,true);
+  assert.deepEqual(result.rows.map(row=>[row.clientName,row.sourceVersion,row.targetVersion]),[["Viborg1","1.4.5","1.4.4"]]);
+  assert.equal(activeRollbackHistory({...status,pending_rollbacks_complete:false}).verified,false);
+  assert.equal(activeRollbackHistory({...status,rollback_queue:{...status.rollback_queue,entries:[]}}).verified,false);
+  const empty=activeRollbackHistory({...status,pending_rollbacks:[],rollback_queue:{...status.rollback_queue,entries:[]}});
+  assert.deepEqual(empty,{verified:true,rows:[]});
+  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  const order=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
+  assert.ok(order.indexOf('label="Organisation"')<order.indexOf('label="Søg klient"'));
+  assert.match(order,/slotProps=\{\{input:\{readOnly:true\}\}\}/);
+  assert.match(ui,/Aktive rollbacks/);
+  assert.match(ui,/Aktiv rollbackstatus kunne ikke verificeres/);
 });

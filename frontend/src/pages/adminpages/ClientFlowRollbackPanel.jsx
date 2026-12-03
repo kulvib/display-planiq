@@ -178,7 +178,7 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
     <Stack spacing={2}>
       <Typography variant="h6" fontWeight={850}>Rollback</Typography>
       <Typography variant="body2" color="text.secondary">Gendan en tidligere godkendt release på den valgte klient.</Typography>
-      {queue && !queue.delivery_enabled && <Alert severity="info">Rollbackudførelse er ikke frigivet.</Alert>}
+      {queue && !queue.delivery_enabled && <Alert severity="info">Rollback er endnu ikke frigivet.</Alert>}
       <Stack spacing={1.5}>
         <TextField select size="small" fullWidth label="Organisation" value={organization} disabled={busy}
           onChange={event=>{setOrganization(event.target.value);resetSelection("");}}>
@@ -192,7 +192,7 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
         </TextField>
         <Button variant="outlined" disabled={!selected||busy||!statusAvailable} onClick={lookup}>Hent status</Button>
       </Stack>
-      {(!statusAvailable || pendingInventory===null) ?
+      {engineering && ((!statusAvailable || pendingInventory===null) ?
         <Alert severity="warning">Samlet rollbackoversigt er ikke verificeret.</Alert> :
         (pendingInventory.length > 0 || !executionCapacity || !queue || executionCapacity.occupied > 0) && <Stack spacing={0.75}>
           <Typography fontWeight={750}>Uafsluttede rollbacks ({pendingInventory.length})</Typography>
@@ -222,14 +222,14 @@ export default function ClientFlowRollbackPanel({clients,refreshSignal,statusAva
             </Stack>;
           })}
           {pendingInventory.length>100&&<Typography variant="caption">Viser de første 100 reservationer. Vælg øvrige klienter i klientlisten.</Typography>}
-        </Stack>}
+        </Stack>)}
       {!engineering && <ClientFlowSelectedRollback key={"selected-rollback:" + (refreshSignal?.receipt_actor_id ?? "unverified")}
         selected={selected} actorId={refreshSignal?.receipt_actor_id} revision={refreshSignal?.revision}
         available={statusAvailable && pendingInventory!==null && !busy && !reading && current && !operation}
         onChanged={onChanged}/>}
-      {!engineering && selected && !statusAvailable && <Alert severity="warning">Rollbackstatus afventer verificering.</Alert>}
+      {!engineering && selected && (!statusAvailable || pendingInventory===null) && <Alert severity="warning">Rollbackstatus afventer verificering.</Alert>}
       {!engineering && error && <Alert severity="error">{error}</Alert>}
-      {!engineering && selected && operation && <Alert severity="info">En eksisterende rollbackoperation skal afsluttes af den releaseansvarlige, før en ny kan bestilles.</Alert>}
+      {!engineering && selected && operation && <Alert severity="info">En tidligere rollback afventer afslutning. Ingen ny rollback kan bestilles.</Alert>}
       {engineering && <Accordion disableGutters defaultExpanded={false} variant="outlined">
         <AccordionSummary expandIcon={<ExpandMoreIcon/>}><Typography variant="body2">Tekniske rollbackkontroller og recovery</Typography></AccordionSummary>
         <AccordionDetails><Stack spacing={1.5}>
