@@ -211,8 +211,8 @@ def test_agent_never_acknowledges_a_retrying_generation_as_started(monkeypatch):
     )
     handler = agent.LivestreamHandler(transport)
     requested = []
-    handler._wait_producer = lambda generation, states: (
-        requested.append((generation, states)) or {"state": "retrying", "retry_after_seconds": 10}
+    handler._wait_producer = lambda generation, states, *, timeout: (
+        requested.append((generation, states, timeout)) or {"state": "retrying", "retry_after_seconds": 10}
     )
     monkeypatch.setattr(agent, "call", lambda *_args, **_kwargs: {"desired": "running"})
     command = SimpleNamespace(command_type="start", payload={"generation_id": GEN_A})
@@ -223,5 +223,5 @@ def test_agent_never_acknowledges_a_retrying_generation_as_started(monkeypatch):
         assert exc.retryable is True
     else:
         raise AssertionError("Retrying capture must never be acknowledged as started")
-    assert requested == [(GEN_A, {"running"})]
+    assert requested == [(GEN_A, {"running"}, 60.0)]
     assert writes == []

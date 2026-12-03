@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import signal
 import stat
@@ -321,6 +322,47 @@ class Producer:
             raise RuntimeError("playlist_size er ugyldig")
         return fps, bitrate_kbit, preset, segment_seconds, playlist_size
 
+    @staticmethod
+    def _has_ready_media(output: Path) -> bool:
+        """Observe local HLS evidence, not merely a filename or running PID.
+
+        The capture user owns this output directory. Never follow symlinks,
+        read a special file, or accept an external/absolute media reference
+        from the privileged lifecycle watcher. This is local readiness only;
+        it is not proof of backend publication or decoded browser frames.
+        """
+        try:
+            fd = os.open(output / "index.m3u8", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                metadata = os.fstat(stream.fileno())
+                if not stat.S_ISREG(metadata.st_mode) or not 0 < metadata.st_size <= 65536:
+                    return False
+                raw = stream.read(65537)
+            if len(raw) > 65536:
+                return False
+            lines = raw.decode("utf-8").splitlines()
+            if not lines or lines[0].strip() != "#EXTM3U":
+                return False
+            references = []
+            for index, line in enumerate(lines):
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                name = line.strip()
+                if not re.fullmatch(r"segment-[0-9]{9}\.ts", name):
+                    return False
+                if index == 0 or not lines[index - 1].startswith("#EXTINF:"):
+                    return False
+                references.append(name)
+            if not references or len(references) > 30:
+                return False
+            for name in references:
+                media = (output / name).lstat()
+                if not stat.S_ISREG(media.st_mode) or media.st_size <= 0:
+                    return False
+            return True
+        except (OSError, UnicodeError):
+            return False
+
     def _wait_ready(self, output: Path, timeout: float = 25.0) -> None:
         # A first segment can land on the nominal deadline (Viborg1:
         # 25.05s). Allow one bounded second for the playlist/segment pair
@@ -334,8 +376,7 @@ class Producer:
             code = process.poll()
             if code is not None:
                 raise RuntimeError(f"Wayland capture-processen stoppede med exit code {code}")
-            playlist = output / "index.m3u8"
-            if playlist.is_file() and any(output.glob("segment-*.ts")):
+            if self._has_ready_media(output):
                 return
             remaining = deadline - time.monotonic()
             if remaining <= 0:

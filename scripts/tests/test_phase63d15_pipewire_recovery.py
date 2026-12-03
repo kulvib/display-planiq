@@ -324,7 +324,7 @@ def test_first_segment_at_deadline_is_not_discarded(monkeypatch, tmp_path):
     def sleep(seconds):
         clock[0] += seconds
         if clock[0] >= 25.05:
-            (tmp_path / "index.m3u8").write_text("#EXTM3U\\n")
+            (tmp_path / "index.m3u8").write_text("#EXTM3U\n#EXTINF:1.0,\nsegment-000000001.ts\n")
             (tmp_path / "segment-000000001.ts").write_bytes(b"media")
 
     monkeypatch.setattr(livestream_producer, "time", SimpleNamespace(
@@ -450,3 +450,36 @@ def test_start_wait_is_extended_without_extending_stop_or_acknowledging_wrong_ge
     with pytest.raises(agent.CommandRejected, match="ikke verificeret klar"):
         handler(SimpleNamespace(command_type="start", payload={"generation_id": generation}))
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("manifest,segment", [
+    ("#EXTM3U\n", b"media"),
+    ("#EXTM3U\n#EXTINF:1.0,\nsegment-000000002.ts\n", b"media"),
+    ("#EXTM3U\n#EXTINF:1.0,\nsegment-000000001.ts\n", b""),
+    ("#EXTM3U\n#EXTINF:1.0,\n../segment-000000001.ts\n", b"media"),
+    ("#EXTM3U\nsegment-000000001.ts\n", b"media"),
+    ("#EXTM3U\n#EXTINF:1.0,\nhttps://example.invalid/segment-000000001.ts\n", b"media"),
+])
+def test_local_ready_rejects_non_playable_evidence(tmp_path, manifest, segment):
+    (tmp_path / "index.m3u8").write_text(manifest)
+    (tmp_path / "segment-000000001.ts").write_bytes(segment)
+    assert not livestream_producer.Producer._has_ready_media(tmp_path)
+
+
+def test_local_ready_rejects_symlink_and_fifo_without_blocking(tmp_path):
+    target = tmp_path / "target"
+    target.write_bytes(b"media")
+    segment = tmp_path / "segment-000000001.ts"
+    segment.symlink_to(target)
+    manifest = tmp_path / "index.m3u8"
+    manifest.write_text("#EXTM3U\n#EXTINF:1.0,\nsegment-000000001.ts\n")
+    assert not livestream_producer.Producer._has_ready_media(tmp_path)
+    segment.unlink()
+    segment.write_bytes(b"media")
+    assert livestream_producer.Producer._has_ready_media(tmp_path)
+    manifest.unlink()
+    manifest.symlink_to(target)
+    assert not livestream_producer.Producer._has_ready_media(tmp_path)
+    manifest.unlink()
+    __import__("os").mkfifo(manifest)
+    assert not livestream_producer.Producer._has_ready_media(tmp_path)

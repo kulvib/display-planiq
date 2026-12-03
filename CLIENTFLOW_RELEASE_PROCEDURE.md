@@ -513,3 +513,7 @@ Physical 1255 diagnostics on Viborg1 established that the normal kiosk GNOME val
 ### Livestream startup budget (69F-I39M)
 
 Physical 1255 observations on Viborg1 (2026-12-03) recorded healthy first HLS segments in 2.02 seconds and a bounded-mode first segment in 19.04 seconds. Earlier bounded attempts were stopped at the former 14-second budget; a persistent PipeWire zero-buffer condition also exceeded 25 seconds. Preserve the normal 12-second fast path and use the same bounded 25-second window for both initial fallback and subsequent retries. Allow 60 seconds for the start-only producer observation under the existing renewable command lease; retain the 45-second stop observation, generation checks, bounded backoff and native geometry. This is a startup-budget correction, not proof of eliminating the underlying zero-frame condition. No screen, PipeWire, or GNOME restart is authorized by qualification; actual frame progression and concurrent native RDP remain mandatory physical evidence.
+
+### Livestream local readiness evidence (69F-I39N)
+
+The producer must observe an HLS playlist with at least one allowlisted, referenced nonempty regular MPEG-TS segment before reporting local running state. Reject symlinks, special files, path traversal, external references and incomplete playlists; do not infer decoded frames or server publication from local readiness. Preserve the existing capture timeout, stop and backoff contracts. This hardens acknowledgement evidence and does not resolve the upstream intermittent Mutter/PipeWire zero-buffer condition.
