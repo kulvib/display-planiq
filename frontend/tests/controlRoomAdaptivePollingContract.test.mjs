@@ -80,3 +80,18 @@ test("Client detail uses realtime invalidation with 5s active and 60s reconcilia
   assert.match(details, /window\.addEventListener\("focus", wakeWhenVisible\)/);
   assert.match(details, /document\.addEventListener\("visibilitychange", wakeWhenVisible\)/);
 });
+
+// Execute the real production polling predicate, not a copied implementation.
+test("lockdown transitions use the shared active polling cadence and stable drift does not create permanent fast polling", () => {
+  const details = read("src/pages/clientdetailspage/ClientDetailsPage.jsx");
+  const start = details.indexOf("function chromeStatusNeedsFastPolling(data) {");
+  const end = details.indexOf("\n}\n", start);
+  assert.ok(start >= 0 && end > start);
+  const predicate = new Function("BUSY_CHROME_STEPS", details.slice(start, end + 2) + "\nreturn chromeStatusNeedsFastPolling;")(new Set());
+  for (const status of ["pending", "applying", "rolling_back"]) assert.equal(predicate({ desktop_lockdown_status: status }), true);
+  for (const status of ["applied", "disabled", "drifted", "error", "unknown"]) assert.equal(predicate({ desktop_lockdown_status: status }), false);
+  assert.match(details, /"desktop_lockdown_status",/);
+  assert.match(details, /"desktop_lockdown_message",/);
+  assert.match(details, /setLiveDetailHotFields\(\(prev\) => \(\{ \.\.\.prev, \.\.\.nextDetailHotFields \}\)\)/);
+  assert.match(details, /<ClientDetailsInfoSection\s+client=\{liveClient\}/);
+});
