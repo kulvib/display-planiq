@@ -334,12 +334,12 @@ def test_ordinary_1255_rejects_rehashed_reviewed_source_changes(tmp_path, name):
     assert not report['candidate_identity_advanced']
     assert not report['deployment_authorized']
 
-def test_actual_general_candidate_is_build_only():
+def test_actual_general_candidate_is_not_rebuildable_after_closed_standard_promotion():
     report = gate.inspect(REPO)
     assert report['source_verified'], report['checks']
     assert (report['version'], report['release_sequence']) == ('1.4.6', 1256)
-    assert report['candidate_identity_advanced'] is True
-    assert report['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
+    assert report['candidate_identity_advanced'] is False
+    assert report['result'] == 'STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE'
     for name in ('release_approved', 'deployment_authorized', 'signature_verified',
                  'pilot_accepted', 'fresh_install_concurrency_proven'):
         assert report[name] is False
@@ -349,7 +349,8 @@ def test_actual_general_candidate_is_build_only():
 def _stage_general_source(root):
     from clientflow_69f_candidate_contract import GENERAL_PINS
     for name in (*GENERAL_PINS, 'client/VERSION', 'client/release/release-input.json'):
-        (root / name).write_bytes((REPO / name).read_bytes())
+        source = 'backend/service1/clientflow_release_catalog_1254_closed.stage.json' if name == 'backend/service1/clientflow_release_catalog.json' else name
+        (root / name).write_bytes((REPO / source).read_bytes())
         _rehash(root, name)
 
 
@@ -383,3 +384,12 @@ def test_general_candidate_rejects_rehashed_pin_changes(tmp_path, name):
     report = gate.inspect(root)
     assert not report['candidate_identity_advanced']
     assert not report['deployment_authorized']
+
+
+def test_original_1256_build_base_remains_verifiable_only_in_historical_fixture(tmp_path):
+    root = _copy_repository(tmp_path)
+    _stage_general_source(root)
+    report = gate.inspect(root)
+    assert report['source_verified'] and report['candidate_identity_advanced']
+    assert report['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
+    assert not report['release_approved'] and not report['deployment_authorized']

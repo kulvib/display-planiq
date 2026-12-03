@@ -2,8 +2,8 @@
   "manifest_schema": 4,
   "channel": "canonical-release-catalog",
   "managed_closed_standard": true,
-  "catalog_sequence": 1254,
-  "latest_stable": "1.4.4",
+  "catalog_sequence": 1255,
+  "latest_stable": "1.4.5",
   "default_install_version": null,
   "retention_policy": {
     "max_selectable_versions": 1,
@@ -17,13 +17,13 @@
         "in_place_update"
       ],
       "installable": false,
-      "max_current_version": "1.4.2",
-      "min_current_version": "1.4.2",
-      "release_id": "clientflow-1.4.4-seq-1254",
-      "release_sequence": 1254,
+      "max_current_version": "1.4.4",
+      "min_current_version": "1.4.4",
+      "release_id": "clientflow-1.4.5-seq-1255",
+      "release_sequence": 1255,
       "requires_explicit_downgrade": false,
       "requires_reboot": true,
-      "revision": "clientflow-1.4.4-seq-1254",
+      "revision": "clientflow-1.4.5-seq-1255",
       "rollback_allowed": false,
       "status": "stable",
       "ubuntu_compatibility": {
@@ -39,8 +39,8 @@
         "requires_platform_preflight": true
       },
       "update_allowed": false,
-      "version": "1.4.4",
-      "client_version": "1.4.4"
+      "version": "1.4.5",
+      "client_version": "1.4.5"
     }
   ]
 }
