@@ -206,13 +206,14 @@ test("fleet shows managed target separately from approved stable and respects de
 });
 
 
-test("daily administration separates open recovery work from immutable history and hides empty active panel", () => {
+test("daily administration separates open recovery work from immutable history and always shows active status", () => {
   const ui = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
   const repair = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowLocalRepairPanel.jsx", import.meta.url), "utf8");
   assert.match(ui, /rows=\{status.pending_recoveries\}/);
   assert.doesNotMatch(ui, /ClientFlowLocalRepairPanel rows=\{recentRows\}/);
   assert.match(ui, /pending_recoveries_complete !== true/);
-  assert.match(ui, /!activeComplete \|\| activeRows.length > 0/);
+  assert.doesNotMatch(ui, /\{\(!activeComplete \|\| activeRows.length > 0\)/);
+  assert.match(ui, /Ingen aktive opdateringer/);
   assert.match(repair, /row.repair_stage === "awaiting_admin"/);
   assert.match(repair, /if \(!pending.length\) return null/);
   assert.match(ui, /Tekniske releasekontroller og recovery/);
@@ -582,4 +583,22 @@ test("selected rollback order locator is actor scoped, secret free and rejects d
   assert.equal(verifySelectedReceipt(status,locator,1),status);
   assert.throws(()=>verifySelectedReceipt(status,locator,2));
   assert.throws(()=>verifySelectedReceipt(status,{...locator,installation_source:"local"},1));
+});
+
+test("I38J review and submission have distinct visible pending states, verified receipt and immediate outcome", () => {
+  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  const order=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
+  const history=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowDeploymentHistory.jsx",import.meta.url),"utf8");
+  assert.ok(ui.indexOf("Aktive opdateringer") > ui.indexOf("<ClientFlowStandardOrderPanel managed"));
+  assert.ok(ui.indexOf("Seneste afsluttede opdatering") < ui.indexOf("<ClientFlowRollbackPanel"));
+  assert.ok(ui.indexOf("recentRows.slice(0, 1)") < ui.indexOf("Afsluttede opdateringer · historik"));
+  assert.match(order,/setOperation\("review"\)/);
+  assert.match(order,/setOperation\("submit"\)/);
+  assert.match(order,/setOperation\("receipt"\)/);
+  assert.match(order,/LinearProgress aria-label="Kontrollerer opdatering"/);
+  assert.match(order,/LinearProgress aria-label="Behandler bestilling"/);
+  assert.match(order,/busy \|\| request.current \|\| !intent/);
+  assert.match(order,/verifyOrderResult\(data, targets, targetId, requestId\)/);
+  assert.match(order,/Bestil ikke igen/);
+  assert.match(history,/item.state === "rolled_back" && <Alert severity="warning"/);
 });

@@ -29,6 +29,8 @@ export default function ClientFlowDeploymentHistory({ rows = [], showClient = tr
               <Typography variant="caption" color="text.secondary" sx={{ ml: "auto" }}>{dateLabel(item.completed_at)}</Typography>
             </Stack>
             {state.color === "error" && <Alert severity="error" sx={{ mt: 1 }}>{item.failure_message || item.failure_code || "Opdateringen fejlede."}</Alert>}
+            {item.state === "rolled_back" && <Alert severity="warning" sx={{mt:1}}>{item.failure_message || item.failure_code || "Opdateringen blev tilbageført. Se rapporteret release og detaljer."}</Alert>}
+            {item.observed_release_id && <Typography variant="caption" display="block" sx={{mt:0.5,overflowWrap:"anywhere"}}>Rapporteret release: {item.observed_release_id}</Typography>}
             <Box component="details" sx={{ mt: 0.5, color: "text.secondary", fontSize: "0.8rem" }}>
               <Box component="summary" sx={{ cursor: "pointer", width: "fit-content" }}>Detaljer</Box>
               <Typography variant="caption" display="block">Bestilt {dateLabel(item.requested_at)} · senest ændret {dateLabel(item.state_updated_at)}</Typography>

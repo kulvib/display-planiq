@@ -228,6 +228,17 @@ export default function ClientFlowReleaseAdministration() {
           {status.pending_recoveries_complete === true && <ClientFlowLocalRepairPanel rows={status.pending_recoveries} onChanged={refresh} />}
           {status.managed_catalog && status.closed_standard_transition_pending && <Alert severity="info">Standardpromovering afventer verificeret, lukket databasebinding. Ingen nye opdateringer kan bestilles.</Alert>}
           {status.managed_rollout && <ClientFlowStandardOrderPanel managed key={status.receipt_actor_id ?? "unverified"} status={status} statusAvailable={liveStatus === "active" && !loading} onAuthorized={refresh} />}
+          <Paper elevation={0} sx={panelSx}>
+            <Typography variant="h6" fontWeight={850} sx={{ mb: 1 }}>Aktive opdateringer {activeComplete ? `(${activeRows.length})` : ""}</Typography>
+            {!activeComplete && <Alert severity="warning" sx={{ mb: 1 }}>Den fulde aktive status er ikke tilgængelig. Ingen annullering kan bestilles her.</Alert>}
+            {activeComplete && activeRows.length === 0 ? <Typography color="text.secondary">Ingen aktive opdateringer.</Typography> :
+              <ClientFlowDeploymentHistory rows={activeRows.slice(0, activeVisibleCount)} onCancel={activeComplete ? openCancelDeployment : undefined} busy={submitting || loading} />}
+            {activeRows.length > activeVisibleCount && <Button onClick={() => setActiveVisibleCount((count) => count + 20)}>Vis flere aktive opdateringer</Button>}
+          </Paper>
+          <Paper elevation={0} sx={panelSx}>
+            <Typography variant="h6" fontWeight={850} sx={{mb:1}}>Seneste afsluttede opdatering</Typography>
+            <ClientFlowDeploymentHistory rows={recentRows.slice(0, 1)} compact />
+          </Paper>
           <ClientFlowRollbackPanel clients={available} key={status.receipt_actor_id ?? "unverified"} refreshSignal={status} statusAvailable={liveStatus === "active" && !loading} pendingRows={status.pending_rollbacks} pendingComplete={status.pending_rollbacks_complete} onChanged={refresh} />
           <Accordion disableGutters defaultExpanded={false} sx={panelSx}>
             <AccordionSummary expandIcon={<ExpandMoreIcon />}><Typography fontWeight={850}>Klientoversigt ({available.length})</Typography></AccordionSummary>
@@ -268,21 +279,14 @@ export default function ClientFlowReleaseAdministration() {
               </Stack>
             </AccordionDetails>
           </Accordion>
-          {(!activeComplete || activeRows.length > 0) && <Paper elevation={0} sx={panelSx}>
-            <Typography variant="h6" fontWeight={850} sx={{ mb: 1 }}>Aktive opdateringer {activeComplete ? `(${activeRows.length})` : ""}</Typography>
-            {!activeComplete && <Alert severity="warning" sx={{ mb: 1 }}>Den fulde aktive status er ikke tilgængelig. Ingen annullering kan bestilles her.</Alert>}
-            {activeComplete && activeRows.length === 0 ? <Typography color="text.secondary">Ingen aktive opdateringer.</Typography> :
-              <ClientFlowDeploymentHistory rows={activeRows.slice(0, activeVisibleCount)} onCancel={activeComplete ? openCancelDeployment : undefined} busy={submitting || loading} />}
-            {activeRows.length > activeVisibleCount && <Button onClick={() => setActiveVisibleCount((count) => count + 20)}>Vis flere aktive opdateringer</Button>}
-          </Paper>}
           <Accordion disableGutters defaultExpanded={false} sx={panelSx}>
             <AccordionSummary expandIcon={<ExpandMoreIcon />}><Typography fontWeight={850}>Afsluttede opdateringer · historik</Typography></AccordionSummary>
             <AccordionDetails sx={{ p: 0 }}>
             <Stack direction="row" alignItems="center" justifyContent="space-between" flexWrap="wrap" gap={1} mb={1}>
-              <Typography fontWeight={750}>Historiske resultater</Typography>
+              <Typography fontWeight={750}>Tidligere resultater</Typography>
               {recentProblems > 0 && <Chip size="small" color="warning" variant="outlined" label={`${recentProblems} fejl eller tilbageførsler i historikken`} />}
             </Stack>
-            <ClientFlowDeploymentHistory rows={recentRows.slice(0, 1)} compact />
+            {recentRows.length <= 1 && <Typography color="text.secondary">Ingen yderligere afsluttede opdateringer.</Typography>}
             {recentRows.length > 1 && <Box sx={{ mt: 1.5 }}>
               <ClientFlowDeploymentHistory rows={recentRows.slice(1, historyVisibleCount)} compact />
             </Box>}

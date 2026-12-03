@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Paper, Stack, TextField, Typography } from "@mui/material";
+import { Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, MenuItem, Paper, Stack, TextField, Typography } from "@mui/material";
 import client from "../../api/client";
 import { getAuthSessionSignal } from "../../api";
 import { BASELINE_ID, BASELINE_VERSION, MAX_ORDER_CLIENTS, eligibleOrderClients, prepareOrderTargets, validateOrderAvailability, verifyOrderResult, orderClientReadiness, requireUnchangedOrderDestination, receiptStorageKey, pendingOrderLocator, readPendingOrder, rememberPendingOrder, clearPendingOrder } from "./clientflowStandardOrders.mjs";
@@ -29,6 +29,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
   const [intent, setIntent] = React.useState(null);
   const [password, setPassword] = React.useState("");
   const [busy, setBusy] = React.useState(false);
+  const [operation, setOperation] = React.useState(null);
   const [error, setError] = React.useState("");
   const [message, setMessage] = React.useState("");
   const actorId = status.receipt_actor_id;
@@ -70,7 +71,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
         setReceiptState({ready:true,locator:readPendingOrder(window.localStorage,actorId)});
         setAcknowledgeUnknown(null);
         setError("");
-        setMessage(locator.targets.length+" opdatering(er) bestilt. Tidligere kvittering genfundet.");
+        setMessage(locator.targets.length+" opdatering(er) bestilt. Tidligere kvittering genfundet. Reference: "+locator.request_id+". Følg aktiv status eller seneste afsluttede resultat nedenfor.");
       } catch {
         // Absence or a failed lookup is not evidence that the order failed.
       }
@@ -116,7 +117,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
     catch (err) {setError(err.message);return;}
     const controller = new AbortController();
     request.current = controller;
-    setBusy(true);setError("");setMessage("");
+    setBusy(true);setOperation("review");setError("");setMessage("");
     try {
       const {data} = await client.get(orderPath + "/availability", {signal:controller.signal});
       const authority = validateOrderAvailability(data, policy);
@@ -131,7 +132,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
       if (mounted.current && !controller.signal.aborted) setError(err?.message || "Kunne ikke kontrollere releaseautorisation");
     } finally {
       if (request.current === controller) request.current = null;
-      if (mounted.current) setBusy(false);
+      if (mounted.current) {setBusy(false);setOperation(null);}
     }
   };
   const confirm = async (event) => {
@@ -161,7 +162,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
     const body = {target_release_id:targetId, expected_bundle_sha256:intent.authority.bundle_sha256,
       expected_revision:intent.authority.revision, organization_scope:intent.scope, targets, confirmed:true, password,
       ...(requestId ? {request_id:requestId} : {})};
-    setPassword("");setBusy(true);setError("");
+    setPassword("");setBusy(true);setOperation("submit");setError("");
     try {
       const {data} = await client.post(orderPath, body, {signal:controller.signal});
       verifyOrderResult(data, targets, targetId, requestId);
@@ -170,11 +171,12 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
         clearPendingOrder(window.localStorage,actorId,requestId);
         setReceiptState({ready:true,locator:readPendingOrder(window.localStorage,actorId)});
       }
-      setSelected([]);setMessage(targets.length + " opdatering(er) bestilt. Følg den faktiske status nedenfor.");
+      setSelected([]);setMessage(targets.length + " opdatering(er) bestilt. Følg aktiv status eller seneste afsluttede resultat nedenfor." + (requestId ? " Reference: " + requestId : ""));
     } catch (err) {
       // A transport failure can occur after commit. Reconcile by a read-only
       // receipt lookup; never issue a second POST automatically.
       if (requestId && mounted.current && !controller.signal.aborted) {
+        setOperation("receipt");
         try {
           const {data} = await client.get(orderPath + "/receipts/" + requestId, {signal:controller.signal});
           verifyOrderResult(data, targets, targetId, requestId);
@@ -182,7 +184,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
           clearPendingOrder(window.localStorage,actorId,requestId);
           setReceiptState({ready:true,locator:readPendingOrder(window.localStorage,actorId)});
           setSelected([]);
-          setMessage(targets.length + " opdatering(er) bestilt. Kvittering genfundet; følg aktuel status nedenfor.");
+          setMessage(targets.length + " opdatering(er) bestilt. Kvittering genfundet. Reference: " + requestId + ". Følg aktiv status eller seneste afsluttede resultat nedenfor.");
         } catch {
           if (mounted.current && !controller.signal.aborted) {
             setSelected([]);
@@ -196,7 +198,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
       body.password = "";
       if (request.current === controller) request.current = null;
       if (mounted.current) {
-        setIntent(null);setBusy(false);
+        setIntent(null);setBusy(false);setOperation(null);
         // A request interrupted after commit is not safe to retry blindly.
         await onAuthorized?.();
       }
@@ -231,7 +233,10 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
           }}>Afslut kun lokal afstemning</Button>
         </Stack>
       </Alert>}
-      {!allowed && !receiptState.locator && <Alert severity="info">{status.active_deployments_complete === true ? "Opdateringsautoriteten er lukket. Ingen opdatering kan bestilles." : "Opdateringsstatus er ufuldstændig. Ingen bestilling kan oprettes."}</Alert>}
+      {!allowed && !receiptState.locator && !busy && <Alert severity="info">{status.active_deployments_complete !== true ? "Opdateringsstatus er ufuldstændig. Ingen bestilling kan oprettes." : managed && !statusAvailable ? "Afventer verificeret live-status. Ingen ny bestilling kan oprettes." : "Opdateringsautoriteten er lukket. Ingen opdatering kan bestilles."}</Alert>}
+      {busy && operation === "review" && <Alert severity="info" role="status" aria-live="polite">
+        <Stack spacing={1}><Typography>Kontrollerer opdatering og releasefiler …</Typography><LinearProgress aria-label="Kontrollerer opdatering" /></Stack>
+      </Alert>}
       <Accordion disableGutters defaultExpanded={!managed || allowed} variant="outlined" sx={{borderRadius:1}}>
         <AccordionSummary expandIcon={<span aria-hidden="true">⌄</span>}><Typography fontWeight={750}>Vælg klienter{visible.length ? " (" + visible.length + ")" : ""}</Typography></AccordionSummary>
         <AccordionDetails><Stack spacing={1.5}>
@@ -264,11 +269,11 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
         {!shown.length && <Typography sx={{p:2}} color="text.secondary">Ingen klienter matcher organisationen og søgningen.</Typography>}
       </Box>
       <Typography variant="caption" color="text.secondary">{filtered.length} af {shown.length} viste kan gennemgås. Maks. {max} pr. bestilling.</Typography>
-      <Button variant="contained" disabled={!allowed || busy || Boolean(intent) || !visible.length} onClick={review}>Gennemgå opdatering til ClientFlow {targetVersion}</Button>
+      <Button variant="contained" disabled={!allowed || busy || Boolean(intent) || !visible.length} onClick={review}>{operation === "review" ? "Kontrollerer opdatering …" : `Gennemgå opdatering til ClientFlow ${targetVersion}`}</Button>
         </Stack></AccordionDetails>
       </Accordion>
       {error && <Alert severity="error">{error}</Alert>}
-      {message && <Alert severity="success">{message}</Alert>}
+      {message && <Alert severity="success" role="status" aria-live="polite">{message}</Alert>}
     </Stack>
     <Dialog open={Boolean(intent)} onClose={close} fullWidth maxWidth="sm">
       <Box component="form" onSubmit={confirm}>
@@ -277,11 +282,16 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
           <Alert severity="warning" sx={{mb:2}}>Kioskbrowseren kan blive lukket, og klienterne genstarter under opdateringen.</Alert>
           <Typography fontWeight={750}>{intent?.targets.length || 0} klienter → {targetVersion}</Typography>
           <Typography sx={{mb:2}} color="text.secondary">{intent?.names.join(", ")}</Typography>
+          {busy && <Alert severity="info" role="status" aria-live="polite" sx={{mb:2}}><Stack spacing={1}>
+            <Typography>{operation === "receipt" ? "Kontrollerer bestillingskvittering …" : "Sender og verificerer bestilling …"}</Typography>
+            <Typography variant="caption">Bestil ikke igen. Serveren kontrollerer bestillingen.</Typography>
+            <LinearProgress aria-label="Behandler bestilling" />
+          </Stack></Alert>}
           <TextField autoFocus fullWidth type="password" autoComplete="current-password" label="Genbekræft din adgangskode" value={password}
             onChange={(event)=>setPassword(event.target.value)} disabled={busy} />
         </DialogContent>
         <DialogActions><Button disabled={busy} onClick={close}>Tilbage</Button>
-          <Button type="submit" variant="contained" disabled={!allowed || !password || busy}>Bestil opdatering</Button></DialogActions>
+          <Button type="submit" variant="contained" disabled={!allowed || !password || busy}>{busy ? operation === "receipt" ? "Kontrollerer kvittering …" : "Bestiller opdatering …" : "Bestil opdatering"}</Button></DialogActions>
       </Box>
     </Dialog>
   </Paper>;
