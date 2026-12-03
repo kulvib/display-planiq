@@ -173,14 +173,16 @@ def test_isolated_identity_exact_boot_and_post_install_freshness(domain):
         updated_at=NOW - timedelta(seconds=10), schema_version=1,
         credential_id="private-credential", status_payload={"private": "do-not-export"})
     credential = SimpleNamespace(id="private-credential", client_id=3, domain=domain,
-        revoked_at=None, created_at=completed)
+        revoked_at=None, created_at=completed, token_version=1)
+    if domain == "livestream":
+        row.status_payload[live.LIVESTREAM_STATUS_BINDING] = live.livestream_status_binding(credential)
     arguments = dict(client_id=3, boot=BOOT, version="1.4.5", now=NOW,
                      completed_at=completed, approved=True)
     evidence = live._isolated_identity(domain, row, [credential], **arguments)
     assert evidence["state"] == "PASS" and evidence["functional_test_verified"] is False
     assert "private" not in json.dumps(evidence)
     assert evidence["binding"] == (
-        "authenticated_route_no_persisted_credential_id" if domain == "livestream"
+        "exact_active_credential_version" if domain == "livestream"
         else "exact_active_credential"
     )
     for field, value in (("boot_id", "wrong"), ("agent_version", "1.4.4"),
@@ -231,3 +233,57 @@ def test_same_boot_gate_includes_all_isolated_domains_without_certifying_functio
     checks = live.observe_live_runtime(session, 3, POLICY, NOW)
     assert checks[0]["state"] == "FAIL"
     assert all(row["state"] == "PASS" for row in checks[1:])
+
+
+def test_livestream_status_binding_is_server_owned_and_invalidated_by_rotation():
+    from service1.livestream_v2_models import bound_livestream_status_payload
+    credential = SimpleNamespace(client_id=3, id="credential-a", token_version=1,
+                                 domain="livestream", revoked_at=None)
+    supplied = {live.LIVESTREAM_STATUS_BINDING: "forged", "producer": {"state": "running"}}
+    payload = bound_livestream_status_payload(supplied, credential, 3)
+    assert payload[live.LIVESTREAM_STATUS_BINDING] == live.livestream_status_binding(credential)
+    assert supplied[live.LIVESTREAM_STATUS_BINDING] == "forged"
+    assert "credential-a" not in json.dumps(payload)
+    assert live.LIVESTREAM_STATUS_BINDING not in bound_livestream_status_payload(supplied, None, 3)
+    row = SimpleNamespace(client_id=3, observed_state="online", boot_id=BOOT,
+        agent_version="1.4.5", updated_at=NOW, status_payload=payload)
+    credential.created_at = NOW - timedelta(minutes=5)
+    kwargs = dict(client_id=3, boot=BOOT, version="1.4.5", now=NOW,
+                  completed_at=credential.created_at, approved=True)
+    assert live._isolated_identity("livestream", row, [credential], **kwargs)["state"] == "PASS"
+    credential.token_version = 2
+    with pytest.raises(ValueError):
+        live._isolated_identity("livestream", row, [credential], **kwargs)
+    with pytest.raises(ValueError):
+        bound_livestream_status_payload(supplied, credential, 9)
+
+
+def test_livestream_publication_is_correlated_but_not_decoded_frames():
+    completed = NOW - timedelta(minutes=5)
+    generation = SimpleNamespace(id=BOOT, client_id=3, state="running", error_code=None,
+        created_at=NOW - timedelta(minutes=1), started_at=NOW - timedelta(seconds=55),
+        last_manifest_at=NOW - timedelta(seconds=5), last_upload_at=NOW - timedelta(seconds=3),
+        last_sequence=10)
+    producer = {"state": "running", "generation_id": BOOT}
+    uploader = {"state": "uploading", "manifest_generation_id": BOOT,
+                "manifest_first_sequence": 5, "manifest_last_sequence": 9}
+    row = SimpleNamespace(status_payload={"producer": producer, "uploader": uploader})
+    kwargs = dict(client_id=3, now=NOW, completed_at=completed)
+    evidence = live._livestream_publication(row, [generation], **kwargs)
+    assert evidence["state"] == "OBSERVED" and evidence["observed_sequence_range"] == [5, 9]
+    assert not evidence["actual_browser_frames_verified"] and not evidence["native_proportions_verified"]
+    for target, key, wrong in ((producer, "generation_id", "other"),
+                              (uploader, "manifest_last_sequence", 11),
+                              (uploader, "state", "idle")):
+        original = target[key]
+        target[key] = wrong
+        with pytest.raises(ValueError):
+            live._livestream_publication(row, [generation], **kwargs)
+        target[key] = original
+    with pytest.raises(ValueError):
+        live._livestream_publication(row, [], **kwargs)
+    with pytest.raises(ValueError):
+        live._livestream_publication(row, [generation, generation], **kwargs)
+    generation.last_manifest_at = NOW - timedelta(seconds=46)
+    with pytest.raises(ValueError):
+        live._livestream_publication(row, [generation], **kwargs)

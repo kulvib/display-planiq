@@ -42,6 +42,7 @@ from .livestream_v2_models import (
     LivestreamV2Credential,
     LivestreamV2Generation,
     LivestreamV2Viewer,
+    bound_livestream_status_payload,
     utcnow,
 )
 from .routers.livestream_media import (
@@ -1021,7 +1022,9 @@ def update_agent_status(
     status_payload: dict[str, Any],
     agent_version: str,
     boot_id: str | None,
+    credential: LivestreamV2Credential | None = None,
 ) -> LivestreamV2AgentStatus:
+    status_payload = bound_livestream_status_payload(status_payload, credential, client_id)
     row = session.exec(
         select(LivestreamV2AgentStatus).where(LivestreamV2AgentStatus.client_id == client_id)
     ).first()
