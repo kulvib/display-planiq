@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 import math
 from uuid import UUID
 
+from sqlmodel import select
+
 from service1 import clientflow_managed_rollout as managed
 from service1.client_domain_models import DisplayDesiredConfiguration
 from service1.client_presence import load_client_presence, PRESENCE_TIMEOUT_SECONDS
@@ -19,6 +21,11 @@ from service1.display_control import (
     DISPLAY_CONFIGURATION_V1_SCHEMA, display_agent_supports_configuration_v2,
 )
 from service1.models import Client
+from service1.livestream_v2_models import LivestreamV2AgentStatus, LivestreamV2Credential
+from service1.remote_desktop_v2_models import (
+    RemoteDesktopAgentStatus, RemoteDesktopClient, RemoteDesktopCredential,
+)
+from service1.terminal_v2_models import TerminalAgentStatus, TerminalClient, TerminalCredential
 
 CHECKS = (
     "live_domains_same_boot",
@@ -237,6 +244,58 @@ def evaluate_live_runtime(presence, policy, desired, now, completed_at):
     return [identity] + [_check(name, verify) for name, verify in zip(CHECKS[1:], verifiers, strict=True)]
 
 
+def _isolated_identity(domain, row, credentials, *, client_id, boot, version, now, completed_at, approved):
+    """Report only server-stamped identity, never functional PASS evidence."""
+    managed.require(approved is True and row is not None and len(credentials) == 1,
+                    "Isolated domain identity missing")
+    credential = credentials[0]
+    managed.require(credential.client_id == client_id and credential.revoked_at is None
+                    and row.client_id == client_id and row.observed_state == "online"
+                    and _canonical_boot(boot) and row.boot_id == boot and row.agent_version == version,
+                    "Isolated domain identity differs")
+    stamp = row.updated_at if domain == "livestream" else row.reported_at
+    managed.require(fresh(stamp, now, PRESENCE_TIMEOUT_SECONDS, not_before=completed_at)
+                    and utc(stamp) >= utc(credential.created_at),
+                    "Isolated domain status stale or precedes credential")
+    if domain == "livestream":
+        # The existing Livestream status endpoint authenticates the credential,
+        # but its durable row does not store credential_id. Do not overstate
+        # exact credential binding in this legacy status model.
+        managed.require(credential.domain == "livestream", "Wrong Livestream credential domain")
+        binding = "authenticated_route_no_persisted_credential_id"
+    else:
+        managed.require(row.schema_version == 1 and row.credential_id == credential.id,
+                        "Isolated domain credential differs")
+        binding = "exact_active_credential"
+    _mapping(row.status_payload)
+    return {"domain": domain, "state": "PASS", "status_reported_at": utc(stamp).isoformat(),
+            "binding": binding, "functional_test_verified": False}
+
+
+def _observe_isolated_domains(session, client_id, policy, now, completed_at, boot):
+    result = []
+    for domain, status_model, credential_model, client_model in (
+        ("livestream", LivestreamV2AgentStatus, LivestreamV2Credential, None),
+        ("remote_desktop", RemoteDesktopAgentStatus, RemoteDesktopCredential, RemoteDesktopClient),
+        ("terminal", TerminalAgentStatus, TerminalCredential, TerminalClient),
+    ):
+        try:
+            approved = True
+            if client_model is not None:
+                client = session.get(client_model, client_id)
+                approved = client is not None and client.status == "approved"
+            row = session.exec(select(status_model).where(status_model.client_id == client_id)).one_or_none()
+            credentials = session.exec(select(credential_model).where(
+                credential_model.client_id == client_id, credential_model.revoked_at.is_(None)
+            ).limit(2)).all()
+            result.append(_isolated_identity(domain, row, credentials, client_id=client_id,
+                boot=boot, version=policy.target["target_version"], now=now,
+                completed_at=completed_at, approved=approved))
+        except DENIED:
+            result.append({"domain": domain, "state": "FAIL", "functional_test_verified": False})
+    return result
+
+
 def observe_live_runtime(session, client_id, policy, now):
     """Use existing credential-bound presence and desired configuration only."""
     try:
@@ -252,7 +311,18 @@ def observe_live_runtime(session, client_id, policy, now):
                         "Completed deployment missing")
         presence = load_client_presence(session, client, now=now)
         desired = session.get(DisplayDesiredConfiguration, client_id)
-        return evaluate_live_runtime(presence, policy, desired, now, latest.completed_at)
+        checks = evaluate_live_runtime(presence, policy, desired, now, latest.completed_at)
+        # Keep the canonical 32-check inventory. Expand the existing same-boot
+        # gate rather than conflating isolated agents with functional tests.
+        if checks[0]["state"] == "PASS":
+            isolated = _observe_isolated_domains(session, client_id, policy, now,
+                latest.completed_at, checks[0]["evidence"]["boot_id"])
+            evidence = checks[0]["evidence"]
+            evidence["isolated_domains"] = isolated
+            evidence["domains"].extend(row["domain"] for row in isolated if row["state"] == "PASS")
+            if any(row["state"] != "PASS" for row in isolated):
+                checks[0]["state"] = "FAIL"
+        return checks
     except DENIED:
         return [{"check": name, "state": "NOT_OBSERVED", "source": "authenticated_live_runtime"}
                 for name in CHECKS]

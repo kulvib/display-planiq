@@ -148,3 +148,36 @@ def test_status_digest_ignores_timestamp_churn_but_detects_operational_change():
     payload["runtime"]["state"] = "error"
     _body_c, digest_c = agent._status_snapshot()
     assert digest_c != digest_a
+
+
+def test_isolated_status_checkpoint_survives_temporary_transport_failure(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from clientflow_runtime import status
+
+    async def scenario():
+        sent = []
+        warnings = []
+        delays = []
+        def report(transport, *, observed_state, payload):
+            sent.append((observed_state, payload))
+            if len(sent) == 1:
+                raise RuntimeError("private-token-must-not-be-logged")
+        async def sleep(seconds):
+            delays.append(seconds)
+            if len(delays) == 3:
+                raise asyncio.CancelledError
+        async def thread(fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+        monkeypatch.setattr(status, "report_status", report)
+        monkeypatch.setattr(status.asyncio, "to_thread", thread)
+        monkeypatch.setattr(status.asyncio, "sleep", sleep)
+        try:
+            await status.report_status_periodically(None, lambda: {"broker": True},
+                SimpleNamespace(warning=warnings.append))
+        except asyncio.CancelledError:
+            pass
+        assert sent == [("online", {"broker": True})] * 3
+        assert delays == [60.0, 60.0, 60.0]
+        assert warnings == ["isolated_status_checkpoint_unavailable"]
+    asyncio.run(scenario())

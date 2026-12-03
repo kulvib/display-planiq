@@ -1,6 +1,8 @@
 """Domain-owned status reporting."""
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -43,3 +45,19 @@ def report_status(
         f"/api/{domain.replace('_', '-')}-agent/clients/{client_id}/status",
         json_body=build_status_body(observed_state=observed_state, payload=payload),
     )
+
+
+# Durable checkpoints for isolated interactive agents. This reports process
+# reachability only, not relay connectivity, user input, or rendered content.
+ISOLATED_STATUS_CHECKPOINT_SECONDS = 60.0
+
+
+async def report_status_periodically(transport: DomainTransport, payload: Callable[[], dict[str, Any]], logger) -> None:
+    while True:
+        try:
+            await asyncio.to_thread(report_status, transport, observed_state="online", payload=payload())
+        except (OSError, RuntimeError, ValueError):
+            # A temporary API outage must not kill the interactive relay or
+            # produce unbounded retries. Do not log transport exception bodies.
+            logger.warning("isolated_status_checkpoint_unavailable")
+        await asyncio.sleep(ISOLATED_STATUS_CHECKPOINT_SECONDS)

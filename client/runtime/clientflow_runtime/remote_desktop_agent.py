@@ -26,7 +26,7 @@ from .native_rdp_autologin import (
 )
 from .remote_desktop_files import FileArea
 from .remote_desktop_input_queue import InputLaneQueue
-from .status import report_status
+from .status import report_status_periodically
 from .unix_rpc import RpcError, call
 
 CAPTURE_SOCKET = os.getenv("CLIENTFLOW_RD_CAPTURE_SOCKET", "/run/clientflow/remote-desktop-capture.sock")
@@ -993,19 +993,17 @@ class RemoteDesktopAgent:
             await asyncio.sleep(backoff_seconds(attempt))
             attempt += 1
 
+    def _checkpoint_payload(self) -> dict[str, Any]:
+        return {
+            "capture_socket": os.path.exists(CAPTURE_SOCKET),
+            "input_socket": os.path.exists(INPUT_SOCKET),
+            "file_root": str(FILE_ROOT),
+        }
+
     async def run(self) -> None:
-        await asyncio.to_thread(
-            report_status,
-            self.transport,
-            observed_state="online",
-            payload={
-                "capture_socket": os.path.exists(CAPTURE_SOCKET),
-                "input_socket": os.path.exists(INPUT_SOCKET),
-                "file_root": str(FILE_ROOT),
-            },
-        )
         await asyncio.gather(
-            self._channel("control"), self._run_input_on_demand(), self._channel("files")
+            self._channel("control"), self._run_input_on_demand(), self._channel("files"),
+            report_status_periodically(self.transport, self._checkpoint_payload, self.logger),
         )
 
 
