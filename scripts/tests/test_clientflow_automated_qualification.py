@@ -118,3 +118,17 @@ def test_live_runtime_failure_blocks_technical_and_overall_qualification(monkeyp
     assert report["technical_checks_passed"] is False
     assert report["all_required_checks_passed"] is False
     assert report["promotion_authorized"] is False
+
+
+def test_publication_support_does_not_pass_functional_qualification(monkeypatch, observed):
+    live = [{"check": name, "state": "PASS", "source": "synthetic_test_only"}
+            for name in qualification.LIVE_REQUIRED]
+    live[0]["evidence"] = {"isolated_domains": [{"domain": "livestream", "state": "PASS",
+        "media_publication": {"state": "OBSERVED", "actual_browser_frames_verified": False,
+                              "native_proportions_verified": False}}]}
+    monkeypatch.setattr(qualification, "observe_live_runtime", lambda *a: live)
+    report = run()
+    evidence = next(row for row in report["checks"] if row["check"] == "livestream_actual_frames_and_proportions")
+    assert evidence["state"] == "NOT_OBSERVED"
+    assert evidence["supporting_evidence"]["state"] == "OBSERVED"
+    assert not report["all_required_checks_passed"] and not report["promotion_authorized"]

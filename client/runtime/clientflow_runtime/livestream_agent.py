@@ -52,9 +52,11 @@ class LivestreamHandler:
                 call(BROKER_SOCKET, {"action": context.command_type, "generation_id": generation_id})
                 # The producer owns local retry/backoff. A transient failed
                 # or retrying snapshot is not the final command outcome.
-                # Wait within the existing 45s lease-backed command budget;
-                # a fast local retry can finish without a new backend claim.
-                status = self._wait_producer(generation_id, {"running"})
+                # Start only: allow the 12s normal + 25s bounded capture
+                # attempts, their readiness margins and bounded cleanup.
+                # QueueAgent renews the command lease while the handler runs.
+                # Stop retains the existing shorter 45s observation budget.
+                status = self._wait_producer(generation_id, {"running"}, timeout=60.0)
                 # Keep the acknowledgement boundary independently fail-closed.
                 if status.get("state") == "retrying":
                     raise CommandRejected("producer_retrying", "Livestream afventer kontrolleret nyt capture-forsøg", retryable=True)

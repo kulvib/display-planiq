@@ -30,10 +30,37 @@ export function validateSelectedInventory(value,clientId,surveyId,version) {
         row.rollback_authorized!==false||row.preferred_source!==preferred||
         typeof row.order_available!=="boolean"||(row.order_available&&preferred===null))
       throw new Error("Rollbackversionens kilde afviger");
+    validateRollbackBlockers(row);
     seen.add(row.release_id);
   }
   return value;
 }
+const ROLLBACK_BLOCKERS = new Set(["server_not_verified", "source_protocol_closed", "exact_pair_not_reviewed", "pair_not_verified"]);
+
+export function validateRollbackBlockers(row) {
+  // Older backends omit the advisory reason. It never grants permission.
+  if (row.order_blockers === undefined) return;
+  const blockers = row.order_blockers;
+  if (!Array.isArray(blockers) || blockers.length > 2 ||
+      new Set(blockers).size !== blockers.length || blockers.some(code => !ROLLBACK_BLOCKERS.has(code)) ||
+      (row.order_available === true ? blockers.length !== 0 : blockers.length === 0))
+    throw new Error("Ugyldig spærringsårsag for rollback");
+}
+
+export function rollbackBlockerMessage(row) {
+  const blockers = row.order_blockers ?? [];
+  const details = [];
+  if (blockers.includes("server_not_verified"))
+    details.push("Serverkopien kunne ikke verificeres. Lokal kopi bruges ikke automatisk i stedet.");
+  if (blockers.includes("source_protocol_closed"))
+    details.push(row.preferred_source === "server" ? "Server-rollback er ikke frigivet." : "Lokal rollback er ikke frigivet.");
+  if (blockers.includes("exact_pair_not_reviewed"))
+    details.push("Den præcise overgang mellem de to releases er endnu ikke godkendt.");
+  if (blockers.includes("pair_not_verified"))
+    details.push("Releaseovergangens integritet eller kompatibilitet kunne ikke verificeres.");
+  return details.join(" ") || "Denne rollbackvej er endnu ikke frigivet til klienten.";
+}
+
 export function sourceLabel(row){
   if(row.server_status==="unverified")return row.local_reported?"Lokal · Server ikke verificeret":"Server ikke verificeret";
   if(row.server_status==="verified")return row.local_reported?"Server + Lokal":"Server";

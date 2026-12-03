@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
+import json
 from typing import Any, Dict, Optional
 
 from sqlalchemy import Column, Index, UniqueConstraint
@@ -30,6 +32,35 @@ class LivestreamV2Credential(SQLModel, table=True):
     token_version: int = Field(default=1, nullable=False)
     created_at: datetime = Field(default_factory=utcnow, nullable=False)
     revoked_at: Optional[datetime] = Field(default=None, index=True)
+
+
+# Reserved metadata is owned by the authenticated server route, never the agent.
+LIVESTREAM_STATUS_BINDING = "_server_credential_binding_v1"
+
+
+def livestream_status_binding(credential: LivestreamV2Credential) -> str:
+    """Bind the durable report to an exact active credential/version.
+
+    The digest is an identity marker, not a credential secret or signature.
+    The trusted writer must always replace client-supplied marker values.
+    """
+    raw = json.dumps(["livestream-status-v1", credential.client_id,
+                      credential.id, credential.token_version],
+                     separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(raw.encode("ascii")).hexdigest()
+
+
+def bound_livestream_status_payload(payload: dict, credential: LivestreamV2Credential | None,
+                                    client_id: int) -> dict:
+    clean = dict(payload or {})
+    clean.pop(LIVESTREAM_STATUS_BINDING, None)
+    if credential is not None:
+        if (credential.client_id != client_id or credential.domain != "livestream"
+                or credential.revoked_at is not None
+                or type(credential.token_version) is not int or credential.token_version < 1):
+            raise ValueError("Invalid Livestream status credential")
+        clean[LIVESTREAM_STATUS_BINDING] = livestream_status_binding(credential)
+    return clean
 
 
 class LivestreamV2Command(SQLModel, table=True):

@@ -68,8 +68,8 @@ def test_active_kiosk_recurring_policy_applies_and_verifies_critical_values(monk
             if command[-4] == "set":
                 state[(schema, key)] = command[-1]
             elif command[-3] == "get":
-                return SimpleNamespace(returncode=0, stdout=state.get((command[-2], command[-1]), "") + "\n")
-        return SimpleNamespace(returncode=0, stdout="")
+                return SimpleNamespace(returncode=0, stdout=state.get((command[-2], command[-1]), "") + "\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
     monkeypatch.setattr(policy, "_run", fake_run)
     policy._apply_gsettings(record)
     assert len(state) >= len(policy.CRITICAL_KIOSK_SETTINGS)
@@ -83,7 +83,7 @@ def test_kiosk_recurring_policy_fails_if_gsettings_write_does_not_stick(monkeypa
     record = pwd.struct_passwd(("clientflow-kiosk", "x", 1001, 1001, "", "/home/clientflow-kiosk", "/bin/bash"))
     original_exists = Path.exists
     monkeypatch.setattr(Path, "exists", lambda self: True if str(self) == "/run/user/1001/bus" else original_exists(self))
-    monkeypatch.setattr(policy, "_run", lambda _cmd, **_kw: SimpleNamespace(returncode=0, stdout="uint32 300\n"))
+    monkeypatch.setattr(policy, "_run", lambda _cmd, **_kw: SimpleNamespace(returncode=0, stdout="uint32 300\n", stderr=""))
     with pytest.raises(policy.KioskSessionPolicyError, match="GNOME kiosk baseline drift"):
         policy._apply_gsettings(record)
 

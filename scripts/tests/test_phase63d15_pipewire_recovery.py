@@ -77,6 +77,7 @@ def test_producer_fallback_only_after_first_failed_attempt_and_generation_reset(
 
 def test_producer_only_passes_fixed_mode_argument_to_unprivileged_child(monkeypatch, tmp_path):
     import uuid
+    monkeypatch.setattr(livestream_producer, "mutter_dmabuf_candidate", lambda: False)
     producer = livestream_producer.Producer.__new__(livestream_producer.Producer)
     producer.generation_id = None
     producer.process = None
@@ -232,8 +233,9 @@ def test_phase63d13_update_coordinator_fix_is_still_in_source():
     assert "expected_update_deployment_id=snapshot.deployment_id" in controller
 
 
-def _fake_livestream_start(monkeypatch, tmp_path, *, first_error, second_error=None):
+def _fake_livestream_start(monkeypatch, tmp_path, *, first_error, second_error=None, dmabuf=False):
     import uuid
+    monkeypatch.setattr(livestream_producer, "mutter_dmabuf_candidate", lambda: dmabuf)
     producer = livestream_producer.Producer.__new__(livestream_producer.Producer)
     producer._retry_attempts = 0
     producer.generation_id = None
@@ -280,8 +282,8 @@ def test_livestream_ready_fallback_completes_before_agent_command_expires(monkey
     )
     producer._start(generation)
     assert modes == ["normal", "bounded"]
-    assert timeouts == [12.0, 14.0]
-    assert sum(timeouts) < 45.0  # agent timeout includes remaining process-cleanup time
+    assert timeouts == [12.0, 25.0]
+    assert sum(timeouts) + 2.0 + 15.0 < 60.0  # margins and bounded child cleanup
     assert states == ["starting", "stopped", "starting", "running"]
     assert producer.generation_id == generation
 
@@ -301,16 +303,16 @@ def test_livestream_failed_bounded_retry_stops_no_duplicate_third_capture(monkey
     producer, modes, timeouts, states, generation = _fake_livestream_start(
         monkeypatch, tmp_path,
         first_error="Wayland capture blev ikke HLS-klar inden for 12 sekunder",
-        second_error="Wayland capture blev ikke HLS-klar inden for 14 sekunder",
+        second_error="Wayland capture blev ikke HLS-klar inden for 25 sekunder",
     )
-    with pytest.raises(RuntimeError, match="14 sekunder"):
+    with pytest.raises(RuntimeError, match="25 sekunder"):
         producer._start(generation)
     assert modes == ["normal", "bounded"]
     assert states == ["starting", "stopped", "starting", "stopped"]
     assert "running" not in states
 
 
-def test_lease_wait_exceeds_bounded_attempt_budget_without_raising_default():
+def test_stop_wait_retains_shorter_default():
     import inspect
     from clientflow_runtime import livestream_agent
     assert inspect.signature(livestream_agent.LivestreamHandler._wait_producer).parameters["timeout"].default == 45.0
@@ -324,7 +326,7 @@ def test_first_segment_at_deadline_is_not_discarded(monkeypatch, tmp_path):
     def sleep(seconds):
         clock[0] += seconds
         if clock[0] >= 25.05:
-            (tmp_path / "index.m3u8").write_text("#EXTM3U\\n")
+            (tmp_path / "index.m3u8").write_text("#EXTM3U\n#EXTINF:1.0,\nsegment-000000001.ts\n")
             (tmp_path / "segment-000000001.ts").write_bytes(b"media")
 
     monkeypatch.setattr(livestream_producer, "time", SimpleNamespace(
@@ -404,3 +406,172 @@ def test_agent_retry_is_bounded_and_never_acks_wrong_generation(monkeypatch, tmp
     with pytest.raises(agent.CommandRejected, match="nåede ikke"):
         handler._wait_producer("expected", {"running"}, timeout=2.0)
     assert clock[0] == 4.0
+
+
+def test_first_bounded_attempt_accepts_observed_nineteen_second_readiness(monkeypatch, tmp_path):
+    producer, modes, timeouts, states, generation = _fake_livestream_start(
+        monkeypatch, tmp_path,
+        first_error="Wayland capture blev ikke HLS-klar inden for 12 sekunder",
+    )
+    actual_wait = producer._wait_ready
+
+    def observed_wait(path, *, timeout):
+        actual_wait(path, timeout=timeout)
+        if modes[-1] == "bounded" and timeout + 1.0 < 19.04:
+            raise RuntimeError("Observed first segment would be discarded")
+    producer._wait_ready = observed_wait
+    producer._start(generation)
+    assert modes == ["normal", "bounded"]
+    assert timeouts == [12.0, 25.0]
+    assert states[-1] == "running"
+
+
+def test_start_wait_is_extended_without_extending_stop_or_acknowledging_wrong_generation(monkeypatch):
+    from clientflow_runtime import livestream_agent as agent
+    generation = "f3056c30-d524-4a8d-9dd5-4e8cf4e2eb46"
+    waits = []
+    calls = []
+    transport = SimpleNamespace(
+        credential=SimpleNamespace(client_id=3),
+        json_request=lambda *args, **kw: calls.append((args, kw)) or {"id": generation},
+    )
+    handler = agent.LivestreamHandler(transport)
+    monkeypatch.setattr(agent, "call", lambda *args: {"generation_id": generation})
+
+    def wait(identity, wanted, timeout=45.0):
+        waits.append((identity, wanted, timeout))
+        return {"generation_id": identity, "state": next(iter(wanted))}
+
+    monkeypatch.setattr(handler, "_wait_producer", wait)
+    handler(SimpleNamespace(command_type="start", payload={"generation_id": generation}))
+    handler(SimpleNamespace(command_type="stop", payload={}))
+    assert waits == [(generation, {"running"}, 60.0), (generation, {"stopped"}, 45.0)]
+    assert calls[0][0][1].endswith(f"/{generation}/started")
+    assert calls[1][0][1].endswith(f"/{generation}/stopped")
+    monkeypatch.setattr(handler, "_wait_producer", lambda *a, **k: {"state": "running", "generation_id": "wrong"})
+    with pytest.raises(agent.CommandRejected, match="ikke verificeret klar"):
+        handler(SimpleNamespace(command_type="start", payload={"generation_id": generation}))
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("manifest,segment", [
+    ("#EXTM3U\n", b"media"),
+    ("#EXTM3U\n#EXTINF:1.0,\nsegment-000000002.ts\n", b"media"),
+    ("#EXTM3U\n#EXTINF:1.0,\nsegment-000000001.ts\n", b""),
+    ("#EXTM3U\n#EXTINF:1.0,\n../segment-000000001.ts\n", b"media"),
+    ("#EXTM3U\nsegment-000000001.ts\n", b"media"),
+    ("#EXTM3U\n#EXTINF:1.0,\nhttps://example.invalid/segment-000000001.ts\n", b"media"),
+])
+def test_local_ready_rejects_non_playable_evidence(tmp_path, manifest, segment):
+    (tmp_path / "index.m3u8").write_text(manifest)
+    (tmp_path / "segment-000000001.ts").write_bytes(segment)
+    assert not livestream_producer.Producer._has_ready_media(tmp_path)
+
+
+def test_local_ready_rejects_symlink_and_fifo_without_blocking(tmp_path):
+    target = tmp_path / "target"
+    target.write_bytes(b"media")
+    segment = tmp_path / "segment-000000001.ts"
+    segment.symlink_to(target)
+    manifest = tmp_path / "index.m3u8"
+    manifest.write_text("#EXTM3U\n#EXTINF:1.0,\nsegment-000000001.ts\n")
+    assert not livestream_producer.Producer._has_ready_media(tmp_path)
+    segment.unlink()
+    segment.write_bytes(b"media")
+    assert livestream_producer.Producer._has_ready_media(tmp_path)
+    manifest.unlink()
+    manifest.symlink_to(target)
+    assert not livestream_producer.Producer._has_ready_media(tmp_path)
+    manifest.unlink()
+    __import__("os").mkfifo(manifest)
+    assert not livestream_producer.Producer._has_ready_media(tmp_path)
+
+
+def test_start_intent_change_never_launches_alternative_capture(monkeypatch, tmp_path):
+    producer, modes, timeouts, states, generation = _fake_livestream_start(
+        monkeypatch, tmp_path, first_error=None,
+    )
+    def cancelled(*args, **kwargs):
+        raise livestream_producer.CaptureIntentChanged("stop requested")
+
+    producer._wait_ready = cancelled
+    with pytest.raises(livestream_producer.CaptureIntentChanged):
+        producer._start(generation)
+    assert modes == ["normal"]
+    assert states == ["starting", "stopped"]
+    assert producer.process is None
+    assert producer.generation_id is None
+
+
+@pytest.mark.parametrize("status,version,rc,expected", [
+    ("ii", "50.1-0ubuntu2.5", 0, True),
+    ("ii", "50.1-0ubuntu2.6", 0, False),
+    ("ii", "50.5-0ubuntu1", 0, False),
+    ("rc", "50.1-0ubuntu2.5", 0, False),
+    ("ii", "50.1-0ubuntu2.5", 1, False),
+])
+def test_dmabuf_package_admission_is_exact(monkeypatch, status, version, rc, expected):
+    def run(command, **kwargs):
+        assert command[0] == "/usr/bin/dpkg-query"
+        assert command[-1] == "libmutter-18-0"
+        assert kwargs["timeout"] == 2
+        return SimpleNamespace(stdout=f"{status} \t{version}", returncode=rc)
+    monkeypatch.setattr(livestream_producer.subprocess, "run", run)
+    assert livestream_producer.mutter_dmabuf_candidate() is expected
+
+
+def test_dmabuf_candidate_probe_failure_is_not_admission(monkeypatch):
+    def run(*args, **kwargs):
+        raise OSError("no dpkg")
+    monkeypatch.setattr(livestream_producer.subprocess, "run", run)
+    assert livestream_producer.mutter_dmabuf_candidate() is False
+
+
+def test_dmabuf_alternative_matches_physically_observed_pipeline():
+    class Pipe:
+        pass
+    descriptions = []
+    Gst = SimpleNamespace(Pipeline=Pipe, parse_launch=lambda desc: (descriptions.append(desc), Pipe())[1])
+    scope = {"Gst": Gst}
+    exec(compile(ast.Module(body=[_ast_entry(LIVESTREAM, "_build_pipeline")], type_ignores=[]), str(LIVESTREAM), "exec"), scope)
+    for mode in ("normal", "bounded", "dmabuf"):
+        scope["_build_pipeline"](70, Path("/tmp/test"), 10, 12000, "veryfast", 1, 8, source_mode=mode)
+    normal, bounded, dma = descriptions
+    assert "glupload" not in normal and "glupload" not in bounded
+    assert "video/x-raw(memory:DMABuf),format=DMA_DRM ! glupload ! glcolorconvert" in dma
+    assert "video/x-raw(memory:GLMemory),format=RGBA,texture-target=2D ! gldownload ! video/x-raw,format=RGBA" in dma
+    assert "width=" not in dma and "height=" not in dma and "videoscale" not in dma
+    assert "x264enc name=h264_encoder" in dma and "hlssink target-duration=1 playlist-length=8" in dma
+
+
+def test_qualified_dmabuf_fallback_after_normal_timeout(monkeypatch, tmp_path):
+    producer, modes, timeouts, states, generation = _fake_livestream_start(
+        monkeypatch, tmp_path, first_error="Wayland capture blev ikke HLS-klar inden for 12 sekunder", dmabuf=True,
+    )
+    producer._start(generation)
+    assert modes == ["normal", "dmabuf"]
+    assert timeouts == [12.0, 25.0]
+    assert states == ["starting", "stopped", "starting", "running"]
+
+
+def test_dmabuf_failure_preserves_bounded_retry(monkeypatch, tmp_path):
+    producer, modes, timeouts, states, generation = _fake_livestream_start(
+        monkeypatch, tmp_path, first_error="Wayland capture blev ikke HLS-klar inden for 12 sekunder",
+        second_error="Wayland capture-processen stoppede med exit code 1", dmabuf=True,
+    )
+    with pytest.raises(RuntimeError, match="exit code 1"):
+        producer._start(generation)
+    assert modes == ["normal", "dmabuf"]
+    assert "running" not in states
+    assert [livestream_producer.capture_source_mode(n, dmabuf_candidate=True) for n in range(1, 5)] == [
+        "bounded", "dmabuf", "bounded", "dmabuf",
+    ]
+
+
+def test_qualified_normal_success_does_not_use_gl(monkeypatch, tmp_path):
+    producer, modes, _, states, generation = _fake_livestream_start(
+        monkeypatch, tmp_path, first_error=None, dmabuf=True,
+    )
+    producer._start(generation)
+    assert modes == ["normal"]
+    assert states == ["starting", "running"]

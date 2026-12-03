@@ -1,4 +1,8 @@
-# ClientFlow 1.3.1 — keyless release, godkendelse og rollback
+# ClientFlow — release, godkendelse og rollback
+
+**Gældende krav og historiske eksempler.** Repoets `docs/CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md` og `CLIENTFLOW_RELEASE_PROCEDURE.md` har forrang for de historiske 1.3.1-eksempler nedenfor. Keyless build og eksakt SHA-256-baseret artefaktgodkendelse er ikke det samme som den senere signerede rollback-/installationsautoritet. Bevar de aktuelle signer-, credential-, sikkerheds- og transaktionsgates. Ingen historisk kommando eller beskrivelse frigiver en lukket operation.
+
+Alle nye generelle releases skal bevise direkte opdatering fra alle understøttede installerede releases, også ved versionsspring og uafhængigt af Server-lagerets maksimalt tre godkendte releases. Ved eksplicit rollback skal Server-kopien anvendes, når samme godkendte release findes både på Server og lokalt. En verificeret kompatibel lokal-only release skal kunne vælges og markeres Lokal. En uverificerbar Server-kopi må ikke omgås ved automatisk lokal substitution. Automatisk recovery til den eksakte verificerede forgænger har separat autoritet. Ingen pilotdistribution. Normal superadministratorbetjening er Opdatering eller Rollback med automatisk, sandfærdig status; de eksisterende tekniske gates forbliver bindende, indtil tilsvarende automatisering er kvalificeret.
 
 ## Én versionskilde
 

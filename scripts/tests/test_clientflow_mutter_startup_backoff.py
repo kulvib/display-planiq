@@ -198,6 +198,7 @@ def test_no_source_buffers_produces_stage_diagnostics_without_screen_data(tmp_pa
     result = output.getvalue()
     assert "clientflow_capture_startup_stage elapsed_s=11 stage=pipewire_no_buffers pipeline_state=playing source_caps=no" in result
     assert "source_buffers=0" in result
+    assert "source_memory_caps=unknown" in result
     assert removed == [13] * 3
 
 
@@ -211,8 +212,8 @@ def test_agent_never_acknowledges_a_retrying_generation_as_started(monkeypatch):
     )
     handler = agent.LivestreamHandler(transport)
     requested = []
-    handler._wait_producer = lambda generation, states: (
-        requested.append((generation, states)) or {"state": "retrying", "retry_after_seconds": 10}
+    handler._wait_producer = lambda generation, states, *, timeout: (
+        requested.append((generation, states, timeout)) or {"state": "retrying", "retry_after_seconds": 10}
     )
     monkeypatch.setattr(agent, "call", lambda *_args, **_kwargs: {"desired": "running"})
     command = SimpleNamespace(command_type="start", payload={"generation_id": GEN_A})
@@ -223,5 +224,53 @@ def test_agent_never_acknowledges_a_retrying_generation_as_started(monkeypatch):
         assert exc.retryable is True
     else:
         raise AssertionError("Retrying capture must never be acknowledged as started")
-    assert requested == [(GEN_A, {"running"})]
+    assert requested == [(GEN_A, {"running"}, 60.0)]
     assert writes == []
+
+
+def test_stop_or_new_intent_cancels_wait_without_false_ready(monkeypatch, tmp_path):
+    import pytest
+    clock = Clock()
+    producer, _ = fake_producer(monkeypatch, clock)
+    producer._startup_generation = GEN_A
+    producer.process = SimpleNamespace(poll=lambda: None)
+
+    for changed in (
+        {"desired": "stopped", "generation_id": GEN_A},
+        {"desired": "running", "generation_id": GEN_B},
+        {},
+    ):
+        clock.now = 0.0
+        producer._read_json = lambda path: (
+            {"desired": "running", "generation_id": GEN_A}
+            if clock.now < 1.0 else changed
+        )
+        producer._has_ready_media = lambda path: clock.now >= 1.0
+        with pytest.raises(mod.CaptureIntentChanged):
+            producer._wait_ready(tmp_path)
+        assert clock.now == 1.0
+
+
+def test_cancelled_start_neither_retries_nor_reports_failed(monkeypatch):
+    clock = Clock()
+    producer, statuses = fake_producer(monkeypatch, clock)
+    attempts = []
+
+    def start(generation):
+        attempts.append(generation)
+        producer.generation_id = generation
+        raise mod.CaptureIntentChanged("superseded")
+
+    producer._start = start
+    def read(_path):
+        if clock.now == 0:
+            return {"desired": "running", "generation_id": GEN_A}
+        if clock.now == 1:
+            return {"desired": "stopped", "generation_id": GEN_A}
+        raise KeyboardInterrupt
+
+    producer._read_json = read
+    assert producer.run() == 0
+    assert attempts == [GEN_A]
+    assert producer._startup_generation is None
+    assert not any(state in {"retrying", "failed", "running"} for state, _ in statuses)

@@ -1,6 +1,8 @@
 """1.3.38/1239 source staging is not immutable release approval."""
 from __future__ import annotations
 
+from scripts.clientflow_69f_candidate_contract import GENERAL_VERSION, GENERAL_SEQUENCE
+
 import json
 from pathlib import Path
 
@@ -12,17 +14,17 @@ def test_1239_source_identity_matches_published_catalog_after_approval():
     source = json.loads((ROOT / "client/release/release-input.json").read_text(encoding="utf-8"))
     catalog = json.loads((ROOT / "scripts/tests/fixtures/clientflow_1243_pre_reset_catalog.json").read_text(encoding="utf-8"))
 
-    assert version == "1.4.5"
+    assert version == GENERAL_VERSION
     assert source == {
         "schema_version": 1,
-        "release_sequence": 1255,
+        "release_sequence": GENERAL_SEQUENCE,
         "minimum_ubuntu_lts": "26.04",
         "architecture": "amd64",
         "runtime_python": "3.13.14",
     }
     assert catalog["catalog_sequence"] == 1243
     assert catalog["catalog_sequence"] == 1243  # immutable historical catalog
-    assert source["release_sequence"] == 1255  # current staged source
+    assert source["release_sequence"] == GENERAL_SEQUENCE  # current staged source
     assert catalog["latest_stable"] == catalog["default_install_version"] == "1.3.38"
     assert len(catalog["releases"]) == 4
     selected = catalog["releases"][0]

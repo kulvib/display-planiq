@@ -180,6 +180,7 @@ function chromeStatusNeedsFastPolling(data) {
   const step = String(data?.chrome_step || data?.step?.step || "").trim().toLowerCase();
   const updateStatus = String(data?.ubuntu_update_status || "").trim().toLowerCase();
   const localManagementStatus = String(data?.local_management_status || "").trim().toLowerCase();
+  const lockdownStatus = String(data?.desktop_lockdown_status || "").trim().toLowerCase();
 
   return (
     (pendingAction && pendingAction !== "none") ||
@@ -191,7 +192,8 @@ function chromeStatusNeedsFastPolling(data) {
     updateStatus === "requested" ||
     updateStatus === "installing" ||
     localManagementStatus === "pending" ||
-    localManagementStatus === "running"
+    localManagementStatus === "running" ||
+    ["pending", "applying", "rolling_back"].includes(lockdownStatus)
   );
 }
 

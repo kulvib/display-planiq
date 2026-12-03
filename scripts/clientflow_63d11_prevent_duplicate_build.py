@@ -114,6 +114,23 @@ def verify(expected_source_sha: str, root: Path = ROOT) -> None:
                     or locked["snapshot"]["source_commit"] != expected_source_sha):
                 raise ValueError("1254 is already approved: refuse changed-source duplicate build")
 
+    for expected_version, sequence in (("1.4.5", 1255), ("1.4.6", 1256)):
+        if release.get("release_sequence") != sequence and version != expected_version:
+            continue
+        if version != expected_version or type(release.get("release_sequence")) is not int or release["release_sequence"] != sequence:
+            raise ValueError("Successor version/sequence mismatch")
+        lock = root / f"backend/service1/clientflow_{sequence}_successor_approval.json"
+        if lock.exists() or lock.is_symlink():
+            if lock.is_symlink():
+                raise ValueError("Unsafe successor approval lock")
+            raw = lock.read_bytes()
+            locked = json.loads(raw)
+            if (sequence == 1255 and hashlib.sha256(raw).hexdigest() != "18d8cf2183add881b11aadff55adff0db460f73514234cc3b78425cc5f702689") or (
+                locked["snapshot"]["target_release_id"] != f"clientflow-{expected_version}-seq-{sequence}"
+                or locked["snapshot"]["source_commit"] != expected_source_sha
+            ):
+                raise ValueError("Approved successor identity cannot be rebuilt from changed source")
+
 
 def require_unpublished_inventory(tags, releases, *, version: str, sequence: int) -> None:
     """Fail closed on visible published/draft release, tag or asset collisions."""

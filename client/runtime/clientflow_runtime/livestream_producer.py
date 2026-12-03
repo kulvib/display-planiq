@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import signal
 import stat
@@ -44,9 +45,39 @@ def retry_delay_seconds(attempt: int) -> int:
     return min(RETRY_BASE_SECONDS * (2 ** min(max(attempt - 1, 0), 5)), RETRY_MAX_SECONDS)
 
 
-def capture_source_mode(retries: int) -> str:
-    """Keep the fast path; change PipeWire negotiation only after a failed attempt."""
-    return "normal" if retries <= 0 else "bounded"
+# Only the exact installed Ubuntu package demonstrated in 69F-I39R/T is
+# admitted initially. Newer/backported versions are not inferred from a
+# major/minor string. Expanding this set requires actual platform evidence.
+DMABUF_COMPAT_MUTTER_VERSIONS = frozenset({"50.1-0ubuntu2.5"})
+
+
+def mutter_dmabuf_candidate() -> bool:
+    """Read the installed package, never install or modify it."""
+    try:
+        result = subprocess.run(
+            ["/usr/bin/dpkg-query", "-W", "-f=${db:Status-Abbrev}\\t${Version}", "libmutter-18-0"],
+            capture_output=True, text=True, timeout=2, check=False,
+        )
+        fields = result.stdout.split()
+        return (
+            result.returncode == 0 and len(fields) == 2 and fields[0] == "ii"
+            and fields[1] in DMABUF_COMPAT_MUTTER_VERSIONS
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def capture_source_mode(retries: int, *, dmabuf_candidate: bool = False) -> str:
+    """Keep normal first; alternate bounded and DMA-BUF on qualified versions."""
+    if retries <= 0:
+        return "normal"
+    if dmabuf_candidate and retries % 2 == 0:
+        return "dmabuf"
+    return "bounded"
+
+
+class CaptureIntentChanged(RuntimeError):
+    """The broker no longer requests the generation being started."""
 
 
 class Producer:
@@ -59,6 +90,8 @@ class Producer:
         self._retry_attempts = 0
         self._retry_deadline = 0.0
         self._healthy_since: float | None = None
+        self._startup_generation: str | None = None
+        self._dmabuf_candidate = False
 
     def _reset_retry(self, generation_id: str | None) -> None:
         self._retry_generation = generation_id
@@ -83,7 +116,7 @@ class Producer:
         self._status(
             "retrying", reason=reason, attempt=self._retry_attempts,
             retry_after_seconds=delay, next_retry_at=next_retry_at,
-            next_source_mode=capture_source_mode(self._retry_attempts),
+            next_source_mode=capture_source_mode(self._retry_attempts, dmabuf_candidate=getattr(self, "_dmabuf_candidate", False)),
         )
 
     def _read_json(self, path: Path) -> dict[str, Any]:
@@ -321,6 +354,60 @@ class Producer:
             raise RuntimeError("playlist_size er ugyldig")
         return fps, bitrate_kbit, preset, segment_seconds, playlist_size
 
+    @staticmethod
+    def _has_ready_media(output: Path) -> bool:
+        """Observe local HLS evidence, not merely a filename or running PID.
+
+        The capture user owns this output directory. Never follow symlinks,
+        read a special file, or accept an external/absolute media reference
+        from the privileged lifecycle watcher. This is local readiness only;
+        it is not proof of backend publication or decoded browser frames.
+        """
+        try:
+            fd = os.open(output / "index.m3u8", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                metadata = os.fstat(stream.fileno())
+                if not stat.S_ISREG(metadata.st_mode) or not 0 < metadata.st_size <= 65536:
+                    return False
+                raw = stream.read(65537)
+            if len(raw) > 65536:
+                return False
+            lines = raw.decode("utf-8").splitlines()
+            if not lines or lines[0].strip() != "#EXTM3U":
+                return False
+            references = []
+            for index, line in enumerate(lines):
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                name = line.strip()
+                if not re.fullmatch(r"segment-[0-9]{9}\.ts", name):
+                    return False
+                if index == 0 or not lines[index - 1].startswith("#EXTINF:"):
+                    return False
+                references.append(name)
+            if not references or len(references) > 30:
+                return False
+            for name in references:
+                media = (output / name).lstat()
+                if not stat.S_ISREG(media.st_mode) or media.st_size <= 0:
+                    return False
+            return True
+        except (OSError, UnicodeError):
+            return False
+
+    def _assert_start_intent(self) -> None:
+        # Only the run-loop-owned startup has an active intent to check.
+        # The broker owns this atomic desired-state file; never mutate it.
+        generation = getattr(self, "_startup_generation", None)
+        if generation is None:
+            return
+        try:
+            desired = self._read_json(DESIRED_PATH)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise CaptureIntentChanged("Livestream intent could not be verified") from exc
+        if desired.get("desired") != "running" or desired.get("generation_id") != generation:
+            raise CaptureIntentChanged("Livestream startup intent was superseded")
+
     def _wait_ready(self, output: Path, timeout: float = 25.0) -> None:
         # A first segment can land on the nominal deadline (Viborg1:
         # 25.05s). Allow one bounded second for the playlist/segment pair
@@ -328,14 +415,14 @@ class Producer:
         # for a dead child or indefinite wait for a zero-frame source.
         deadline = time.monotonic() + timeout + 1.0
         while True:
+            self._assert_start_intent()
             process = self.process
             if process is None:
                 raise RuntimeError("Wayland capture-processen forsvandt")
             code = process.poll()
             if code is not None:
                 raise RuntimeError(f"Wayland capture-processen stoppede med exit code {code}")
-            playlist = output / "index.m3u8"
-            if playlist.is_file() and any(output.glob("segment-*.ts")):
+            if self._has_ready_media(output):
                 return
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -380,8 +467,14 @@ class Producer:
         # /started. Do a single bounded fallback *within* this claim/lease;
         # deferring it to the next retry would fail the backend command first.
         retries = getattr(self, "_retry_attempts", 0)
-        modes = ("normal", "bounded") if retries == 0 else ("bounded",)
+        self._dmabuf_candidate = mutter_dmabuf_candidate()
+        fallback = "dmabuf" if self._dmabuf_candidate else "bounded"
+        modes = (
+            ("normal", fallback) if retries == 0
+            else (capture_source_mode(retries, dmabuf_candidate=self._dmabuf_candidate),)
+        )
         for source_mode in modes:
+            self._assert_start_intent()
             output = self._prepare_output(generation_id, username, uid)
             command = [
                 str(SETPRIV),
@@ -403,6 +496,7 @@ class Producer:
             continuous_attempt = continuous and retries == 0 and source_mode == "normal"
             if continuous_attempt:
                 command.append("--continuous")
+            self._assert_start_intent()
             self.generation_id = generation_id
             self.process = subprocess.Popen(
                 command,
@@ -424,16 +518,21 @@ class Producer:
                 segment_seconds=segment_seconds,
                 playlist_size=playlist_size,
             )
-            # A first cold boot should usually yield the first 2s segment
-            # quickly; reserve time for the bounded-mode attempt under the
-            # agent's command timeout and its existing 60s lease keeper.
-            timeout = 12.0 if source_mode == "normal" else (14.0 if len(modes) == 2 else 25.0)
+            # Keep the 12s fast path, but give the first bounded attempt
+            # the same 25s opportunity as later retries. Physical 1255
+            # diagnostics observed a real first segment at 19.04s in
+            # bounded mode, beyond the former 14s cutoff. This does not
+            # claim to repair a persistent zero-buffer PipeWire source.
+            timeout = 12.0 if source_mode == "normal" else 25.0
             try:
                 self._wait_ready(output, timeout=timeout)
+                self._assert_start_intent()
             except Exception as exc:
                 # Terminate the child and close the previous Mutter session
                 # before starting a second one; never overlap captures.
                 self._stop()
+                if isinstance(exc, CaptureIntentChanged):
+                    raise
                 self.generation_id = generation_id
                 if (
                     source_mode == "normal"
@@ -441,8 +540,8 @@ class Producer:
                     and (continuous_attempt or str(exc).startswith("Wayland capture blev ikke HLS-klar inden for"))
                 ):
                     self.logger.warning(
-                        "capture_startup_bounded_fallback",
-                        extra={"event": "capture_fallback", "source_mode": "bounded"},
+                        f"capture_startup_{fallback}_fallback",
+                        extra={"event": "capture_fallback", "source_mode": fallback},
                     )
                     continue
                 raise
@@ -498,9 +597,15 @@ class Producer:
                     if self.process is None and now >= getattr(self, "_retry_deadline", 0.0):
                         self._last_start_attempt = now
                         self._stop()
+                        self._startup_generation = generation
                         try:
                             self._start(generation)
                             self._healthy_since = time.monotonic()
+                        except CaptureIntentChanged:
+                            if self.process is not None or self.generation_id is not None:
+                                self._stop()
+                            self._reset_retry(None)
+                            self.logger.warning("capture_startup_cancelled_by_intent")
                         except Exception as exc:
                             self.logger.exception("producer_start_failed")
                             self.generation_id = generation
@@ -510,6 +615,8 @@ class Producer:
                             )
                             self._healthy_since = None
                             self._schedule_retry("startup_failed")
+                        finally:
+                            self._startup_generation = None
                 else:
                     if self.process is not None or self.generation_id is not None:
                         self._stop()

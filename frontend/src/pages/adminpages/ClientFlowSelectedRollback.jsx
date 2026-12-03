@@ -2,7 +2,7 @@ import * as React from "react";
 import {Alert,Button,Checkbox,FormControlLabel,MenuItem,Stack,TextField,Typography} from "@mui/material";
 import client from "../../api/client";
 import {getAuthSessionSignal,assertActiveAuthSession} from "../../api";
-import {selectedRollbackPath,validateSelectedInventory,sourceLabel,readSelectedLocator,
+import {selectedRollbackPath,validateSelectedInventory,sourceLabel,rollbackBlockerMessage,readSelectedLocator,
   saveSelectedLocator,clearSelectedLocator,verifySelectedReceipt,selectedReceiptKey} from "./clientflowSelectedRollback.mjs";
 
 const delay=(ms,signal)=>new Promise((resolve,reject)=>{
@@ -160,7 +160,7 @@ export default function ClientFlowSelectedRollback({selected,actorId,revision,av
               {target.preferred_source==="server"?"Hentes fra Server.":target.preferred_source==="local"?
                 "Installeres fra klientens lokale lager.":"Installationskilden er ikke verificeret."}
             </Typography>}
-            {target&&!target.order_available&&<Alert severity="info">Denne rollbackvej er endnu ikke frigivet til klienten.</Alert>}
+            {target&&!target.order_available&&<Alert severity="info">{rollbackBlockerMessage(target)}</Alert>}
             {target?.order_available&&<>
               <TextField label="Begrundelse" size="small" value={reason} disabled={busy} onChange={e=>{setReason(e.target.value.slice(0,500));setConfirmed(false);}}/>
               <TextField label="Genbekræft adgangskode" type="password" autoComplete="current-password" size="small" value={password} disabled={busy} onChange={e=>setPassword(e.target.value)}/>

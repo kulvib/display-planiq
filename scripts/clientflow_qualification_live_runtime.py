@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 import math
 from uuid import UUID
 
+from sqlmodel import select
+
 from service1 import clientflow_managed_rollout as managed
 from service1.client_domain_models import DisplayDesiredConfiguration
 from service1.client_presence import load_client_presence, PRESENCE_TIMEOUT_SECONDS
@@ -19,6 +21,14 @@ from service1.display_control import (
     DISPLAY_CONFIGURATION_V1_SCHEMA, display_agent_supports_configuration_v2,
 )
 from service1.models import Client
+from service1.livestream_v2_models import (
+    LivestreamV2AgentStatus, LivestreamV2Credential, LivestreamV2Generation,
+    LIVESTREAM_STATUS_BINDING, livestream_status_binding,
+)
+from service1.remote_desktop_v2_models import (
+    RemoteDesktopAgentStatus, RemoteDesktopClient, RemoteDesktopCredential,
+)
+from service1.terminal_v2_models import TerminalAgentStatus, TerminalClient, TerminalCredential
 
 CHECKS = (
     "live_domains_same_boot",
@@ -237,6 +247,97 @@ def evaluate_live_runtime(presence, policy, desired, now, completed_at):
     return [identity] + [_check(name, verify) for name, verify in zip(CHECKS[1:], verifiers, strict=True)]
 
 
+def _isolated_identity(domain, row, credentials, *, client_id, boot, version, now, completed_at, approved):
+    """Report only server-stamped identity, never functional PASS evidence."""
+    managed.require(approved is True and row is not None and len(credentials) == 1,
+                    "Isolated domain identity missing")
+    credential = credentials[0]
+    managed.require(credential.client_id == client_id and credential.revoked_at is None
+                    and row.client_id == client_id and row.observed_state == "online"
+                    and _canonical_boot(boot) and row.boot_id == boot and row.agent_version == version,
+                    "Isolated domain identity differs")
+    stamp = row.updated_at if domain == "livestream" else row.reported_at
+    managed.require(fresh(stamp, now, PRESENCE_TIMEOUT_SECONDS, not_before=completed_at)
+                    and utc(stamp) >= utc(credential.created_at),
+                    "Isolated domain status stale or precedes credential")
+    if domain == "livestream":
+        managed.require(credential.domain == "livestream"
+                        and type(credential.token_version) is int and credential.token_version >= 1
+                        and _mapping(row.status_payload).get(LIVESTREAM_STATUS_BINDING)
+                        == livestream_status_binding(credential),
+                        "Livestream report lacks exact current server credential binding")
+        binding = "exact_active_credential_version"
+    else:
+        managed.require(row.schema_version == 1 and row.credential_id == credential.id,
+                        "Isolated domain credential differs")
+        binding = "exact_active_credential"
+    _mapping(row.status_payload)
+    return {"domain": domain, "state": "PASS", "status_reported_at": utc(stamp).isoformat(),
+            "binding": binding, "functional_test_verified": False}
+
+
+def _livestream_publication(row, generations, *, client_id, now, completed_at):
+    """Observe real server-accepted manifest progress, not decoded video."""
+    managed.require(len(generations) == 1, "Current generation absent or ambiguous")
+    generation = generations[0]
+    identity = generation.id
+    managed.require(_canonical_boot(identity) and generation.client_id == client_id
+                    and generation.state == "running" and generation.error_code is None
+                    and fresh(generation.created_at, now, float("inf"), not_before=completed_at)
+                    and utc(generation.created_at) <= utc(generation.started_at) <= utc(now)
+                    and fresh(generation.last_manifest_at, now, 45, not_before=generation.created_at)
+                    and fresh(generation.last_upload_at, now, 45, not_before=generation.last_manifest_at)
+                    and _count(generation.last_sequence), "Generation media evidence incomplete")
+    payload = _mapping(row.status_payload)
+    producer, uploader = _mapping(payload.get("producer")), _mapping(payload.get("uploader"))
+    first, last = uploader.get("manifest_first_sequence"), uploader.get("manifest_last_sequence")
+    managed.require(producer.get("state") == "running" and producer.get("generation_id") == identity
+                    and uploader.get("state") == "uploading"
+                    and uploader.get("manifest_generation_id") == identity
+                    and _count(first) and _count(last) and first < last <= generation.last_sequence,
+                    "Producer and uploader do not corroborate published media")
+    return {"state": "OBSERVED", "generation_id": identity,
+            "manifest_reported_at": utc(generation.last_manifest_at).isoformat(),
+            "observed_sequence_range": [first, last],
+            "actual_browser_frames_verified": False, "native_proportions_verified": False}
+
+
+def _observe_isolated_domains(session, client_id, policy, now, completed_at, boot):
+    result = []
+    for domain, status_model, credential_model, client_model in (
+        ("livestream", LivestreamV2AgentStatus, LivestreamV2Credential, None),
+        ("remote_desktop", RemoteDesktopAgentStatus, RemoteDesktopCredential, RemoteDesktopClient),
+        ("terminal", TerminalAgentStatus, TerminalCredential, TerminalClient),
+    ):
+        try:
+            approved = True
+            if client_model is not None:
+                client = session.get(client_model, client_id)
+                approved = client is not None and client.status == "approved"
+            row = session.exec(select(status_model).where(status_model.client_id == client_id)).one_or_none()
+            credentials = session.exec(select(credential_model).where(
+                credential_model.client_id == client_id, credential_model.revoked_at.is_(None)
+            ).limit(2)).all()
+            evidence = _isolated_identity(domain, row, credentials, client_id=client_id,
+                boot=boot, version=policy.target["target_version"], now=now,
+                completed_at=completed_at, approved=approved)
+            if domain == "livestream":
+                generations = session.exec(select(LivestreamV2Generation).where(
+                    LivestreamV2Generation.client_id == client_id,
+                    LivestreamV2Generation.state.in_(("starting", "running", "stopping")),
+                ).limit(2)).all()
+                try:
+                    evidence["media_publication"] = _livestream_publication(row, generations,
+                        client_id=client_id, now=now, completed_at=completed_at)
+                except DENIED:
+                    evidence["media_publication"] = {"state": "NOT_OBSERVED",
+                        "actual_browser_frames_verified": False, "native_proportions_verified": False}
+            result.append(evidence)
+        except DENIED:
+            result.append({"domain": domain, "state": "FAIL", "functional_test_verified": False})
+    return result
+
+
 def observe_live_runtime(session, client_id, policy, now):
     """Use existing credential-bound presence and desired configuration only."""
     try:
@@ -252,7 +353,18 @@ def observe_live_runtime(session, client_id, policy, now):
                         "Completed deployment missing")
         presence = load_client_presence(session, client, now=now)
         desired = session.get(DisplayDesiredConfiguration, client_id)
-        return evaluate_live_runtime(presence, policy, desired, now, latest.completed_at)
+        checks = evaluate_live_runtime(presence, policy, desired, now, latest.completed_at)
+        # Keep the canonical 32-check inventory. Expand the existing same-boot
+        # gate rather than conflating isolated agents with functional tests.
+        if checks[0]["state"] == "PASS":
+            isolated = _observe_isolated_domains(session, client_id, policy, now,
+                latest.completed_at, checks[0]["evidence"]["boot_id"])
+            evidence = checks[0]["evidence"]
+            evidence["isolated_domains"] = isolated
+            evidence["domains"].extend(row["domain"] for row in isolated if row["state"] == "PASS")
+            if any(row["state"] != "PASS" for row in isolated):
+                checks[0]["state"] = "FAIL"
+        return checks
     except DENIED:
         return [{"check": name, "state": "NOT_OBSERVED", "source": "authenticated_live_runtime"}
                 for name in CHECKS]

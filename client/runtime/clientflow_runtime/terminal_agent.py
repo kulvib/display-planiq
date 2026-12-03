@@ -18,7 +18,7 @@ from .config import DomainCredential
 from .constants import Domain
 from .logging_utils import configure_logging
 from .terminal_net import DomainTransport, backoff_seconds
-from .status import report_status
+from .status import report_status, report_status_periodically
 
 STANDARD_SOCKET = os.getenv("CLIENTFLOW_STANDARD_TERMINAL_SOCKET", "/run/clientflow/standard-terminal.sock")
 ROOT_SOCKET = os.getenv("CLIENTFLOW_ROOT_TERMINAL_SOCKET", "/run/clientflow/root-terminal.sock")
@@ -422,7 +422,28 @@ class TerminalAgent:
         finally:
             self.websocket = None
 
+    def _checkpoint_payload(self) -> dict[str, Any]:
+        payload = {
+            "standard_terminal": True,
+            "standard_broker_socket": os.path.exists(STANDARD_SOCKET),
+            "root_broker_socket": os.path.exists(ROOT_SOCKET),
+        }
+        if isinstance(self.websocket, _HttpRelaySocket):
+            payload["transport"] = "https_long_poll"
+        return payload
+
     async def run_forever(self) -> None:
+        checkpoint = asyncio.create_task(
+            report_status_periodically(self.transport, self._checkpoint_payload, self.logger)
+        )
+        try:
+            await self._run_relay_forever()
+        finally:
+            checkpoint.cancel()
+            with suppress(asyncio.CancelledError):
+                await checkpoint
+
+    async def _run_relay_forever(self) -> None:
         attempt = 0
         while True:
             try:

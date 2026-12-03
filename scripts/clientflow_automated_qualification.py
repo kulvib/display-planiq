@@ -145,7 +145,12 @@ def observe_machine_qualification(session, client_id, *, expected_runtime_commit
         _verify("authenticated_recovery", "credential_bound_recovery_journal",
                 lambda: _recovery(session, client_id, policy)),
     ]
-    checks.extend(observe_live_runtime(session, client_id, policy, now))
+    live = observe_live_runtime(session, client_id, policy, now)
+    checks.extend(live)
+    # This supporting evidence can never satisfy the browser/frame requirement.
+    isolated = live[0].get("evidence", {}).get("isolated_domains", [])
+    publication = next((row.get("media_publication") for row in isolated
+                        if row.get("domain") == "livestream" and row.get("state") == "PASS"), None)
     # No generic import/boolean setter: connect each trusted producer in
     # code. In particular neither CI nor a matching agent version is proof
     # of actual remote input, decoded pixels, or a terminal round-trip.
@@ -169,6 +174,9 @@ def observe_machine_qualification(session, client_id, *, expected_runtime_commit
             matches = [row for row in cycles if kind is None or row["installation_source"] == kind]
             checks.append(_entry(name, "PASS" if matches else cycle_state,
                 "authenticated_closed_rollback_and_reinstall_journal", **({"proofs": matches} if matches else {})))
+        elif name == "livestream_actual_frames_and_proportions" and publication is not None:
+            checks.append(_entry(name, "NOT_OBSERVED", "server_media_publication_only",
+                                 supporting_evidence=publication))
         else:
             checks.append(_entry(name, "NOT_OBSERVED", "no_authenticated_functional_producer"))
     managed.require(tuple(row["check"] for row in checks) == MACHINE_REQUIRED + FUNCTIONAL_REQUIRED,

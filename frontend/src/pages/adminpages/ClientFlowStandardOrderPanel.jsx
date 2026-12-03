@@ -3,7 +3,7 @@ import { Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Chec
 import client from "../../api/client";
 import { releasePanelSx, releaseColors, releaseFieldSx } from "./clientflowReleaseSurface.mjs";
 import { getAuthSessionSignal } from "../../api";
-import { BASELINE_ID, BASELINE_VERSION, MAX_ORDER_CLIENTS, eligibleOrderClients, prepareOrderTargets, validateOrderAvailability, verifyOrderResult, orderClientReadiness, requireUnchangedOrderDestination, receiptStorageKey, pendingOrderLocator, readPendingOrder, rememberPendingOrder, clearPendingOrder } from "./clientflowStandardOrders.mjs";
+import { BASELINE_ID, BASELINE_VERSION, MAX_ORDER_CLIENTS, eligibleOrderClients, prepareOrderTargets, validateOrderAvailability, verifyOrderResult, orderClientReadiness, requireUnchangedOrderDestination, receiptStorageKey, pendingOrderLocator, readPendingOrder, rememberPendingOrder, clearPendingOrder, updateBlockerMessage } from "./clientflowStandardOrders.mjs";
 
 import { organizationOptions, organizationScope, filterRolloutClients, visibleSelection, bindOrganizationTargets } from "./clientflowRolloutSelection.mjs";
 
@@ -235,7 +235,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
           }}>Afslut kun lokal afstemning</Button>
         </Stack>
       </Alert>}
-      {!allowed && !receiptState.locator && !busy && <Alert severity="info">{status.active_deployments_complete !== true ? "Opdateringsstatus er ufuldstændig. Ingen bestilling kan oprettes." : managed && !statusAvailable ? "Afventer verificeret live-status. Ingen ny bestilling kan oprettes." : !receiptState.ready && managed ? "Bestillingsstatus kunne ikke verificeres." : managed && status.stable_release_id === targetId && policy?.review_available === false ? "Ingen nyere release er frigivet til opdatering." : "Opdatering er ikke frigivet i øjeblikket."}</Alert>}
+      {!allowed && !receiptState.locator && !busy && <Alert severity="info">{status.active_deployments_complete !== true ? "Opdateringsstatus er ufuldstændig. Ingen bestilling kan oprettes." : managed && !statusAvailable ? "Afventer verificeret live-status. Ingen ny bestilling kan oprettes." : !receiptState.ready && managed ? "Bestillingsstatus kunne ikke verificeres." : managed ? updateBlockerMessage(policy, status.stable_release_id) : "Opdatering er ikke frigivet i øjeblikket."}</Alert>}
       {busy && operation === "review" && <Alert severity="info" role="status" aria-live="polite">
         <Stack spacing={1}><Typography>Kontrollerer opdatering og releasefiler …</Typography><LinearProgress aria-label="Kontrollerer opdatering" /></Stack>
       </Alert>}

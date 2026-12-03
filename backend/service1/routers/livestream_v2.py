@@ -361,10 +361,11 @@ def agent_status(
     if body.schema_version != 1:
         raise HTTPException(status_code=400, detail="Ukendt Livestream status schema_version")
     with Session(engine) as session:
-        require_agent_token(session, authorization, client_id=client_id)
+        credential = require_agent_token(session, authorization, client_id=client_id)
         update_agent_status(
             session,
             client_id=client_id,
+            credential=credential,
             observed_state=body.observed_state,
             status_payload=body.status_payload,
             agent_version=body.agent_version,

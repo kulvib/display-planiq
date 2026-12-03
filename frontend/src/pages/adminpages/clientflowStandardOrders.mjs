@@ -15,6 +15,19 @@ function sourceVersions(policy) {
   return versions;
 }
 
+const UPDATE_BLOCKERS = new Set(["standard_binding_pending", "no_newer_release", "transition_closed", "control_not_verified"]);
+
+export function updateBlockerMessage(policy, stableReleaseId) {
+  switch (policy?.review_blocker) {
+    case "standard_binding_pending": return "Opdatering er ikke frigivet i øjeblikket. Standardreleasens binding afventer afslutning.";
+    case "no_newer_release": return "Ingen nyere release er frigivet til opdatering.";
+    case "transition_closed": return "Opdatering er ikke frigivet i øjeblikket. Den registrerede releaseovergang er lukket for nye bestillinger.";
+    case "control_not_verified": return "Opdatering er ikke frigivet i øjeblikket. Releasekontrollen kunne ikke verificeres.";
+    default: return policy?.review_available === false && stableReleaseId === policy.target_release_id
+      ? "Ingen nyere release er frigivet til opdatering." : "Opdatering er ikke frigivet i øjeblikket.";
+  }
+}
+
 /** Validate a display-only registration projection against the existing policy. */
 export function validateCompatibilityProjection(value, policy) {
   const versions = sourceVersions(policy);
@@ -76,6 +89,9 @@ export function validateStandardBaselineResponse(data) {
   }
   if (p != null) {
     sourceVersions(p);
+    if (p.review_blocker !== undefined &&
+        (p.review_available ? p.review_blocker !== null : !UPDATE_BLOCKERS.has(p.review_blocker)))
+      throw new Error("Ugyldig spærringsårsag for opdatering");
     // Previous backend snapshots remain readable during coordinated deployment.
     if (p.compatibility !== undefined) validateCompatibilityProjection(p.compatibility, p);
   }
