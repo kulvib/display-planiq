@@ -45,9 +45,35 @@ def retry_delay_seconds(attempt: int) -> int:
     return min(RETRY_BASE_SECONDS * (2 ** min(max(attempt - 1, 0), 5)), RETRY_MAX_SECONDS)
 
 
-def capture_source_mode(retries: int) -> str:
-    """Keep the fast path; change PipeWire negotiation only after a failed attempt."""
-    return "normal" if retries <= 0 else "bounded"
+# Only the exact installed Ubuntu package demonstrated in 69F-I39R/T is
+# admitted initially. Newer/backported versions are not inferred from a
+# major/minor string. Expanding this set requires actual platform evidence.
+DMABUF_COMPAT_MUTTER_VERSIONS = frozenset({"50.1-0ubuntu2.5"})
+
+
+def mutter_dmabuf_candidate() -> bool:
+    """Read the installed package, never install or modify it."""
+    try:
+        result = subprocess.run(
+            ["/usr/bin/dpkg-query", "-W", "-f=${db:Status-Abbrev}\\t${Version}", "libmutter-18-0"],
+            capture_output=True, text=True, timeout=2, check=False,
+        )
+        fields = result.stdout.split()
+        return (
+            result.returncode == 0 and len(fields) == 2 and fields[0] == "ii"
+            and fields[1] in DMABUF_COMPAT_MUTTER_VERSIONS
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def capture_source_mode(retries: int, *, dmabuf_candidate: bool = False) -> str:
+    """Keep normal first; alternate bounded and DMA-BUF on qualified versions."""
+    if retries <= 0:
+        return "normal"
+    if dmabuf_candidate and retries % 2 == 0:
+        return "dmabuf"
+    return "bounded"
 
 
 class CaptureIntentChanged(RuntimeError):
@@ -65,6 +91,7 @@ class Producer:
         self._retry_deadline = 0.0
         self._healthy_since: float | None = None
         self._startup_generation: str | None = None
+        self._dmabuf_candidate = False
 
     def _reset_retry(self, generation_id: str | None) -> None:
         self._retry_generation = generation_id
@@ -89,7 +116,7 @@ class Producer:
         self._status(
             "retrying", reason=reason, attempt=self._retry_attempts,
             retry_after_seconds=delay, next_retry_at=next_retry_at,
-            next_source_mode=capture_source_mode(self._retry_attempts),
+            next_source_mode=capture_source_mode(self._retry_attempts, dmabuf_candidate=getattr(self, "_dmabuf_candidate", False)),
         )
 
     def _read_json(self, path: Path) -> dict[str, Any]:
@@ -440,7 +467,12 @@ class Producer:
         # /started. Do a single bounded fallback *within* this claim/lease;
         # deferring it to the next retry would fail the backend command first.
         retries = getattr(self, "_retry_attempts", 0)
-        modes = ("normal", "bounded") if retries == 0 else ("bounded",)
+        self._dmabuf_candidate = mutter_dmabuf_candidate()
+        fallback = "dmabuf" if self._dmabuf_candidate else "bounded"
+        modes = (
+            ("normal", fallback) if retries == 0
+            else (capture_source_mode(retries, dmabuf_candidate=self._dmabuf_candidate),)
+        )
         for source_mode in modes:
             self._assert_start_intent()
             output = self._prepare_output(generation_id, username, uid)
@@ -508,8 +540,8 @@ class Producer:
                     and (continuous_attempt or str(exc).startswith("Wayland capture blev ikke HLS-klar inden for"))
                 ):
                     self.logger.warning(
-                        "capture_startup_bounded_fallback",
-                        extra={"event": "capture_fallback", "source_mode": "bounded"},
+                        f"capture_startup_{fallback}_fallback",
+                        extra={"event": "capture_fallback", "source_mode": fallback},
                     )
                     continue
                 raise

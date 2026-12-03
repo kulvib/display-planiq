@@ -77,6 +77,7 @@ def test_producer_fallback_only_after_first_failed_attempt_and_generation_reset(
 
 def test_producer_only_passes_fixed_mode_argument_to_unprivileged_child(monkeypatch, tmp_path):
     import uuid
+    monkeypatch.setattr(livestream_producer, "mutter_dmabuf_candidate", lambda: False)
     producer = livestream_producer.Producer.__new__(livestream_producer.Producer)
     producer.generation_id = None
     producer.process = None
@@ -232,8 +233,9 @@ def test_phase63d13_update_coordinator_fix_is_still_in_source():
     assert "expected_update_deployment_id=snapshot.deployment_id" in controller
 
 
-def _fake_livestream_start(monkeypatch, tmp_path, *, first_error, second_error=None):
+def _fake_livestream_start(monkeypatch, tmp_path, *, first_error, second_error=None, dmabuf=False):
     import uuid
+    monkeypatch.setattr(livestream_producer, "mutter_dmabuf_candidate", lambda: dmabuf)
     producer = livestream_producer.Producer.__new__(livestream_producer.Producer)
     producer._retry_attempts = 0
     producer.generation_id = None
@@ -499,3 +501,77 @@ def test_start_intent_change_never_launches_alternative_capture(monkeypatch, tmp
     assert states == ["starting", "stopped"]
     assert producer.process is None
     assert producer.generation_id is None
+
+
+@pytest.mark.parametrize("status,version,rc,expected", [
+    ("ii", "50.1-0ubuntu2.5", 0, True),
+    ("ii", "50.1-0ubuntu2.6", 0, False),
+    ("ii", "50.5-0ubuntu1", 0, False),
+    ("rc", "50.1-0ubuntu2.5", 0, False),
+    ("ii", "50.1-0ubuntu2.5", 1, False),
+])
+def test_dmabuf_package_admission_is_exact(monkeypatch, status, version, rc, expected):
+    def run(command, **kwargs):
+        assert command[0] == "/usr/bin/dpkg-query"
+        assert command[-1] == "libmutter-18-0"
+        assert kwargs["timeout"] == 2
+        return SimpleNamespace(stdout=f"{status} \\t{version}", returncode=rc)
+    monkeypatch.setattr(livestream_producer.subprocess, "run", run)
+    assert livestream_producer.mutter_dmabuf_candidate() is expected
+
+
+def test_dmabuf_candidate_probe_failure_is_not_admission(monkeypatch):
+    def run(*args, **kwargs):
+        raise OSError("no dpkg")
+    monkeypatch.setattr(livestream_producer.subprocess, "run", run)
+    assert livestream_producer.mutter_dmabuf_candidate() is False
+
+
+def test_dmabuf_alternative_matches_physically_observed_pipeline():
+    class Pipe:
+        pass
+    descriptions = []
+    Gst = SimpleNamespace(Pipeline=Pipe, parse_launch=lambda desc: (descriptions.append(desc), Pipe())[1])
+    scope = {"Gst": Gst}
+    exec(compile(ast.Module(body=[_ast_entry(LIVESTREAM, "_build_pipeline")], type_ignores=[]), str(LIVESTREAM), "exec"), scope)
+    for mode in ("normal", "bounded", "dmabuf"):
+        scope["_build_pipeline"](70, Path("/tmp/test"), 10, 12000, "veryfast", 1, 8, source_mode=mode)
+    normal, bounded, dma = descriptions
+    assert "glupload" not in normal and "glupload" not in bounded
+    assert "video/x-raw(memory:DMABuf),format=DMA_DRM ! glupload ! glcolorconvert" in dma
+    assert "video/x-raw(memory:GLMemory),format=RGBA,texture-target=2D ! gldownload ! video/x-raw,format=RGBA" in dma
+    assert "width=" not in dma and "height=" not in dma and "videoscale" not in dma
+    assert "x264enc name=h264_encoder" in dma and "hlssink target-duration=1 playlist-length=8" in dma
+
+
+def test_qualified_dmabuf_fallback_after_normal_timeout(monkeypatch, tmp_path):
+    producer, modes, timeouts, states, generation = _fake_livestream_start(
+        monkeypatch, tmp_path, first_error="Wayland capture blev ikke HLS-klar inden for 12 sekunder", dmabuf=True,
+    )
+    producer._start(generation)
+    assert modes == ["normal", "dmabuf"]
+    assert timeouts == [12.0, 25.0]
+    assert states == ["starting", "stopped", "starting", "running"]
+
+
+def test_dmabuf_failure_preserves_bounded_retry(monkeypatch, tmp_path):
+    producer, modes, timeouts, states, generation = _fake_livestream_start(
+        monkeypatch, tmp_path, first_error="Wayland capture blev ikke HLS-klar inden for 12 sekunder",
+        second_error="Wayland capture-processen stoppede med exit code 1", dmabuf=True,
+    )
+    with pytest.raises(RuntimeError, match="exit code 1"):
+        producer._start(generation)
+    assert modes == ["normal", "dmabuf"]
+    assert "running" not in states
+    assert [livestream_producer.capture_source_mode(n, dmabuf_candidate=True) for n in range(1, 5)] == [
+        "bounded", "dmabuf", "bounded", "dmabuf",
+    ]
+
+
+def test_qualified_normal_success_does_not_use_gl(monkeypatch, tmp_path):
+    producer, modes, _, states, generation = _fake_livestream_start(
+        monkeypatch, tmp_path, first_error=None, dmabuf=True,
+    )
+    producer._start(generation)
+    assert modes == ["normal"]
+    assert states == ["starting", "running"]

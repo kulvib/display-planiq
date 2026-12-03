@@ -266,11 +266,20 @@ def _build_pipeline(
     # The first attempt preserves the established fast path. When a verified
     # zero-buffer startup times out, the producer may try a bounded, non-pool
     # PipeWire negotiation on its next attempt. Do not copy pixels by default.
-    if source_mode not in {"normal", "bounded"}:
+    if source_mode not in {"normal", "bounded", "dmabuf"}:
         raise ValueError("Unknown PipeWire source mode")
     source_options = (
         " min-buffers=2 max-buffers=4 use-bufferpool=false"
         if source_mode == "bounded" else ""
+    )
+    # Exact format/import path observed on Viborg1. Force DMA-BUF at the
+    # source; download to the established CPU encoder without resizing.
+    gpu_import = (
+        "! video/x-raw(memory:DMABuf),format=DMA_DRM "
+        "! glupload ! glcolorconvert "
+        "! video/x-raw(memory:GLMemory),format=RGBA,texture-target=2D "
+        "! gldownload ! video/x-raw,format=RGBA "
+        if source_mode == "dmabuf" else ""
     )
     location = str(output / "segment-%09d.ts").replace('"', '\\"')
     playlist = str(output / "index.m3u8").replace('"', '\\"')
@@ -286,6 +295,7 @@ def _build_pipeline(
     description = (
         f"pipewiresrc name=capture_source path={node_id} do-timestamp=true on-disconnect=error "
         f"keepalive-time={keepalive_ms}{source_options} "
+        f"{gpu_import}"
         "! queue max-size-buffers=8 leaky=downstream "
         "! videoconvert ! videorate "
         f"! video/x-raw,format=I420,framerate={fps}/1 "
@@ -526,6 +536,22 @@ def _run_pipeline(pipeline: Gst.Pipeline, output: Path) -> None:
         )
 
 
+def _prepare_dmabuf_environment() -> None:
+    """Configure only this capture child, not GNOME or the host."""
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    sockets = sorted(path.name for path in runtime.glob("wayland-*") if path.is_socket())
+    if "wayland-0" in sockets:
+        display = "wayland-0"
+    elif len(sockets) == 1:
+        display = sockets[0]
+    else:
+        raise RuntimeError("DMA-BUF requires an unambiguous Wayland socket")
+    os.environ["WAYLAND_DISPLAY"] = display
+    os.environ["GST_GL_PLATFORM"] = "egl"
+    os.environ["GST_GL_WINDOW"] = "wayland"
+    os.environ["MESA_SHADER_CACHE_DISABLE"] = "true"
+
+
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True)
@@ -534,7 +560,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--preset", required=True)
     parser.add_argument("--segment-seconds", type=int, required=True)
     parser.add_argument("--playlist-size", type=int, required=True)
-    parser.add_argument("--source-mode", choices=("normal", "bounded"), default="normal")
+    parser.add_argument("--source-mode", choices=("normal", "bounded", "dmabuf"), default="normal")
     parser.add_argument("--continuous", action="store_true")
     return parser.parse_args()
 
@@ -559,8 +585,15 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, _handle_stop)
     signal.signal(signal.SIGINT, _handle_stop)
+    if args.source_mode == "dmabuf":
+        _prepare_dmabuf_environment()
     Gst.init(None)
     _require_elements()
+    if args.source_mode == "dmabuf":
+        missing = [name for name in ("glupload", "glcolorconvert", "gldownload")
+                   if Gst.ElementFactory.find(name) is None]
+        if missing:
+            raise RuntimeError("DMA-BUF capture elements unavailable: " + ", ".join(missing))
     output.mkdir(parents=True, exist_ok=True)
 
     capture = MutterScreenCast()
