@@ -162,6 +162,9 @@ def _verify_pair(doc, proof, rows):
 
 
 def grant(session, *, client_id, credential_id, report):
+    from . import clientflow_machine_rollback as machine
+    prep.require(delivery_enabled() or machine.client_protocol_enabled(client_id),
+        "Managed rollback delivery disabled")
     _,row,body,proof,approval,fence=_binding(session,client_id,report.operation_id,credential_id)
     prep.require(operation_delivery_enabled(body["request"]), "Managed rollback delivery disabled")
     prep.require(proof is not None and approval is not None

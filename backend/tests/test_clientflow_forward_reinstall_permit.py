@@ -345,7 +345,8 @@ def test_central_exact_reinstall_issuance_is_bound_and_retryable(tmp_path, monke
         "highest_release_sequence", "manifest_sha256", "source_tree_sha256", "update_credential_id")}
     binding["original_deployment_id"] = str(uuid.uuid4())
     row = SimpleNamespace(id=value["deployment_id"], client_id=value["client_id"],
-        state="staged" if case == "wrong_state" else "activating", completed_at=None, allow_downgrade=False)
+        state="staged" if case == "wrong_state" else "activating", completed_at=None,
+        allow_downgrade=False, requested_by_user_id=1)
     cid, cred = row.client_id, value["update_credential_id"]
     order = SimpleNamespace(credential_id=None, payload={central.ORDER_FIELD:binding})
     start = SimpleNamespace(credential_id=cred if case != "wrong_activation" else str(uuid.uuid4()),
@@ -423,3 +424,24 @@ def test_machine_signing_scope_rejects_other_client_and_other_pair(monkeypatch):
     monkeypatch.delenv(install.PROOF_ENV)
     with pytest.raises(signing.RollbackSigningUnavailable):
         signing._require_machine_payload(value,reinstall=True)
+
+
+def test_machine_early_reinstall_gate_is_not_generic_authority(monkeypatch):
+    from service1 import clientflow_machine_install as install
+    from service1 import clientflow_machine_rollback as machine
+    from service1 import system_control
+    monkeypatch.setattr(central,"REINSTALL_PROTOCOL_RELEASED",False)
+    monkeypatch.setenv(install.PROOF_ENV,install.PLAN)
+    monkeypatch.setenv("DATABASE_URL",install.DB_URL)
+    monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED","false")
+    monkeypatch.setenv("CLIENTFLOW_MANAGED_ROLLBACK_SIGNING_ENABLED","false")
+    assert machine.client_protocol_enabled(3)
+    assert not machine.client_protocol_enabled(4)
+    assert not machine.client_protocol_enabled(True)
+    monkeypatch.setattr(system_control,"lock_system_client",lambda *a:pytest.fail("wrong client reached DB"))
+    for cid in (4,True):
+        with pytest.raises(central.managed.ManagedRolloutDenied,match="not released"):
+            central.issue_for_deployment(None,client_id=cid,credential_id="unused",deployment_id="unused")
+    monkeypatch.delenv(install.PROOF_ENV)
+    with pytest.raises(central.managed.ManagedRolloutDenied,match="not released"):
+        central.issue_for_deployment(None,client_id=3,credential_id="unused",deployment_id="unused")

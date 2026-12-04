@@ -84,11 +84,13 @@ def _validate_authority_marker(event, kind, doc=None):
 
 
 def _context(session, *, client_id, operation_id, request_sha256, proof_sha256, credential_id=None):
+    from . import clientflow_machine_rollback as machine
+    prep.require(machine.client_protocol_enabled(client_id) or
+        (prep.enabled() and signing.managed_signing_enabled()), "Managed rollback signing disabled")
     lock_system_client(session, client_id)
     client, credential = prep._identity(session, client_id, credential_id)
     row, body = prep._get(session, client_id, operation_id)
     doc = body["request"]
-    from . import clientflow_machine_rollback as machine
     machine_scope = machine.is_machine(doc)
     prep.require(machine.operation_enabled(doc) if machine_scope else
         (prep.enabled() and signing.managed_signing_enabled()), "Managed rollback signing disabled")

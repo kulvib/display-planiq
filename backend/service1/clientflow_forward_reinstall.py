@@ -249,6 +249,9 @@ def issue_for_deployment(session, *, client_id, credential_id, deployment_id):
     """
     from .clientflow_deployments import append_event, deployment_for_update
     from .system_control import lock_system_client
+    from . import clientflow_machine_rollback as machine
+    if not machine.client_protocol_enabled(client_id):
+        require_released()
     lock_system_client(session, client_id)
     deployment = deployment_for_update(session, deployment_id)
     session.refresh(deployment)

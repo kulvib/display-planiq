@@ -37,6 +37,11 @@ def protocol_enabled():
         and signing.machine_signing_enabled())
 
 
+def client_protocol_enabled(client_id):
+    """Cheap denial before touching DB; never an operation authorization."""
+    return type(client_id) is int and client_id == install.CLIENT_ID and protocol_enabled()
+
+
 def operation_enabled(doc):
     if not is_machine(doc):
         return False

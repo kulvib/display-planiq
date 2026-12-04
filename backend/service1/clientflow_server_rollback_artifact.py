@@ -38,11 +38,13 @@ def open_download(session, *, client_id, credential_id, operation_id, request_sh
     No legacy deployment token or arbitrary release URL can enter this path.
     Authentication/replay consumption occurs separately in the updater router.
     """
+    from . import clientflow_machine_rollback as machine
+    prep.require(enabled() or machine.client_protocol_enabled(client_id),
+        "Server rollback protocol not released")
     lock_system_client(session, client_id)
     client, credential = prep._identity(session, client_id, credential_id)
     row, body = prep._get(session, client_id, operation_id)
     doc = body["request"]
-    from . import clientflow_machine_rollback as machine
     machine_scope = machine.is_machine(doc)
     prep.require(machine.operation_enabled(doc) if machine_scope else enabled(),
         "Server rollback protocol not released")
