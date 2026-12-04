@@ -226,6 +226,26 @@ def _closed_observation_binding(active, control):
                 and control.revision == active["revision"] + 1))
 
 
+def release_changed_since_survey(session, client_id, requested_at):
+    """A closed rollback can change installation without a new deployment row."""
+    from .clientflow_update_models import ClientFlowDeployment, ClientFlowDeploymentEvent
+    if session.exec(select(ClientFlowDeployment.id).where(
+            ClientFlowDeployment.client_id == client_id,
+            ClientFlowDeployment.requested_at >= requested_at).limit(1)).first() is not None:
+        return True
+    # Ignore ordinary heartbeat/diagnostic observations; invalidate on any
+    # rollback order, terminal update or rollback installation/cleanup result.
+    return session.exec(select(ClientFlowDeploymentEvent.id).join(ClientFlowDeployment,
+        ClientFlowDeployment.id == ClientFlowDeploymentEvent.deployment_id).where(
+        ClientFlowDeployment.client_id == client_id,
+        ClientFlowDeploymentEvent.received_at >= requested_at,
+        ClientFlowDeploymentEvent.event_type.in_((
+            "succeeded", "failed", "cancelled", "rolled_back", "recovery_failed",
+            "managed_rollback_preparation_requested", "managed_rollback_execution_closed",
+            "managed_rollback_cancellation_acknowledged",
+        ))).limit(1)).first() is not None
+
+
 def maintain_automatic_surveys(session):
     """Server-owned observation only. No human actor or execution authority.
 
@@ -237,7 +257,6 @@ def maintain_automatic_surveys(session):
     """
     from . import clientflow_managed_rollout as managed
     from .clientflow_release_admin_models import ClientFlowReleaseControl
-    from .clientflow_update_models import ClientFlowDeployment
     registry = load_registry()
     active = registry["active"]
     if active["enabled"] is not False:
@@ -271,10 +290,8 @@ def maintain_automatic_surveys(session):
         if (not rows or not _public_batch(survey_id, rows, now=now)["all_reported"]
                 or _aware(now) - max(_aware(row.requested_at) for row in rows.values()) < AUTO_RETRY_AFTER):
             return None
-        due = any(session.exec(select(ClientFlowDeployment.id).where(
-            ClientFlowDeployment.client_id == cid,
-            ClientFlowDeployment.requested_at >= row.requested_at).limit(1)).first() is not None
-            for cid, row in rows.items())
+        due = any(release_changed_since_survey(session, cid, row.requested_at)
+                  for cid, row in rows.items())
     if not due:
         return None
     return _queue_locked_surveys(session, survey_id=str(uuid.uuid4()),
@@ -445,10 +462,16 @@ def latest_survey_id(session, *, source_registry_fingerprint):
     return _uuid(row.payload.get("survey_id"))
 
 
-def collect_authenticated_surveys(session, registry, database, *, survey_id,
-                                  source_registry_fingerprint, now):
-    """Call under the existing database authority lock, not from a browser."""
-    from .clientflow_update_models import ClientFlowDeployment
+def collect_authenticated_survey_reports(session, registry, database, *, survey_id,
+                                         source_registry_fingerprint, now):
+    """Return exact authenticated root reports and their reconciliation.
+
+    Call under authority locks for mutation, or in one read-only consistent
+    transaction for observation. Never accept reports supplied by a browser.
+    """
+    require(survey_id == latest_survey_id(session,
+        source_registry_fingerprint=source_registry_fingerprint),
+        "Latest authenticated rotation survey required")
     _hash(source_registry_fingerprint)
     clients = _fleet(session)
     rows = _rows(session, survey_id)
@@ -473,9 +496,14 @@ def collect_authenticated_surveys(session, registry, database, *, survey_id,
                 "Rotation survey receipt is missing, stale or no longer authenticated")
         # A newer deployment may have raised the monotonic floor even when
         # it failed and the active version is unchanged. Never reuse that survey.
-        require(session.exec(select(ClientFlowDeployment.id).where(
-            ClientFlowDeployment.client_id == cid,
-            ClientFlowDeployment.requested_at >= row.requested_at).limit(1)).first() is None,
+        require(not release_changed_since_survey(session, cid, row.requested_at),
             "Deployment history changed after rotation survey request")
         surveys[cid] = _validated_report(registry, row, result["survey"], now=now)
-    return reconcile_rotation_surveys(registry, database, surveys, now=_aware(now))
+    return reconcile_rotation_surveys(registry, database, surveys, now=_aware(now)), surveys
+
+
+def collect_authenticated_surveys(session, registry, database, *, survey_id,
+                                  source_registry_fingerprint, now):
+    result, _ = collect_authenticated_survey_reports(session, registry, database,
+        survey_id=survey_id, source_registry_fingerprint=source_registry_fingerprint, now=now)
+    return result
