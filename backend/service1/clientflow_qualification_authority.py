@@ -184,6 +184,10 @@ def armed(session, deployment, policy):
 def visible_to_updater(session, deployment, credential_id):
     if not managed.is_managed(deployment):
         return True
+    if deployment.requested_by_user_id is None:
+        from .clientflow_machine_install import visible_to_updater as machine_visible
+        managed.require_credential(session, deployment, credential_id)
+        return machine_visible(session, deployment, credential_id)
     policy = marker(session, deployment)
     if policy is None:
         return True
