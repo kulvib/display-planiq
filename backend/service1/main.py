@@ -299,6 +299,36 @@ async def operational_incident_loop() -> None:
             log_safe_exception(logger, exc, event="operational_incident_loop_failed")
 
 
+def maintain_release_inventory_once() -> None:
+    """Bounded server maintenance; the browser is not a survey producer."""
+    from .clientflow_rotation_inventory import maintain_automatic_surveys
+    with Session(engine) as session:
+        try:
+            result = maintain_automatic_surveys(session)
+            if result is None:
+                session.rollback()
+            else:
+                session.commit()
+        except (ValueError, RuntimeError, OSError):
+            # Expected fail-closed eligibility/busy/offline states. Retry on
+            # the next maintenance tick without opening any release authority.
+            session.rollback()
+        except Exception as exc:
+            session.rollback()
+            log_safe_exception(logger, exc, event="release_inventory_maintenance_failed")
+
+
+async def release_inventory_maintenance_loop() -> None:
+    while True:
+        try:
+            await asyncio.sleep(60)
+            await asyncio.to_thread(maintain_release_inventory_once)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log_safe_exception(logger, exc, event="release_inventory_loop_failed")
+
+
 async def refresh_token_cleanup_loop() -> None:
     """Kør refresh-token-oprydning periodisk uden at blokere event loopet."""
     while True:
@@ -333,13 +363,15 @@ async def lifespan(app: FastAPI):
     cleanup_task = asyncio.create_task(refresh_token_cleanup_loop())
     season_task = asyncio.create_task(season_maintenance_loop())
     incident_task = asyncio.create_task(operational_incident_loop())
+    release_inventory_task = asyncio.create_task(release_inventory_maintenance_loop())
     try:
         yield
     finally:
         cleanup_task.cancel()
         season_task.cancel()
         incident_task.cancel()
-        for task in (cleanup_task, season_task, incident_task):
+        release_inventory_task.cancel()
+        for task in (cleanup_task, season_task, incident_task, release_inventory_task):
             try:
                 await task
             except asyncio.CancelledError:

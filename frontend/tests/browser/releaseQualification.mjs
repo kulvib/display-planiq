@@ -159,9 +159,8 @@ async function run(){
   result.dataset.stage="rollback_inventory";
   render(ClientFlowSelectedRollback,{selected:{id:9003,organization_id:31,reported_version:"9.8.7"},
     actorId:808,revision:7,available:true,onChanged:()=>{}});
-  const inventory=await until(()=>{const el=button("Hent rollbackversioner");return el&&!el.disabled&&el;},"Rollback inventory not ready");
-  inventory.click();
-  await until(()=>text().includes("Rollbackversion"),"Rollback inventory missing");
+  await until(()=>text().includes("Rollbackversion"),"Automatic rollback inventory missing");
+  require(!button("Hent rollbackversioner"),"Manual rollback inventory must not be required");
   await choose(rootNode,"Rollbackversion",/^9\.8\.6 · Server \+ Lokal$/);
   await until(()=>text().includes("Hentes fra Server."),"Server-first rule not rendered");
   require(button("Rollback")?.disabled===true,"Rollback without confirmation enabled");
