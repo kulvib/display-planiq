@@ -59,7 +59,7 @@ export default function ClientFlowRotationInventoryPanel({clients,refreshSignal}
             </Stack>)}
           </Stack>
         </>}
-        <Typography variant="caption" color="text.secondary">Systemet indsamler automatisk. Ingen handling kræves her.</Typography>
+        <Typography variant="caption" color="text.secondary">Systemet indsamler automatisk. Ingen release- eller sletningstilladelse. Ingen handling kræves her.</Typography>
       </Stack>
     </AccordionDetails>
   </Accordion>;

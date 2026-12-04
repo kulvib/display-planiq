@@ -318,11 +318,44 @@ def maintain_release_inventory_once() -> None:
             log_safe_exception(logger, exc, event="release_inventory_maintenance_failed")
 
 
+def observe_next_rotation_once() -> bool:
+    """One bounded read-only preflight per running server after evidence is fresh."""
+    import json
+    import re
+    import subprocess
+    import sys
+    script = Path("/opt/display/scripts/clientflow_next_rotation_review.py")
+    deployed = os.environ.get("RENDER_GIT_COMMIT", "")
+    if not script.is_file() or not re.fullmatch(r"[a-f0-9]{40}", deployed):
+        return False
+    try:
+        result = subprocess.run([sys.executable, "-B", str(script), "--observe-runtime"],
+            capture_output=True, text=True, timeout=180, check=False)
+        if result.returncode != 0 or len(result.stdout) > 16000:
+            return False
+        report = json.loads(result.stdout)
+        if (report.get("mode") != "automatic_read_only_next_rotation_observation"
+                or report.get("runtime_commit") != deployed
+                or report.get("activation_authorized") is not False
+                or report.get("authenticated_inventory_verified") is not True):
+            return False
+        logger.info("next_rotation_observation_ready plan=%s runtime=%s activation_authorized=false",
+                    report["plan_sha256"], deployed)
+        return True
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+        return False
+
+
 async def release_inventory_maintenance_loop() -> None:
+    scans = 0
+    observed = False
     while True:
         try:
             await asyncio.sleep(60)
             await asyncio.to_thread(maintain_release_inventory_once)
+            scans += 1
+            if not observed and (scans == 2 or scans % 5 == 0):
+                observed = await asyncio.to_thread(observe_next_rotation_once)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
