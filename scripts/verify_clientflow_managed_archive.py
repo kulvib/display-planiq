@@ -114,7 +114,7 @@ def download(asset_id, destination, expected_size):
     require(destination.stat().st_size == expected_size, "Downloaded asset size differs")
 
 
-def verify_download(path, row):
+def verify_download(path, row, *, inspect=None):
     snap, approval = row["snapshot"], row["approval"]
     manifest, payload, size, digest, handle = open_verified_bundle_structure(
         path, require_deployable=True, required_install_mode=INSTALL_MODE_UPDATE)
@@ -132,16 +132,20 @@ def verify_download(path, row):
         source_digest = payload_source_tree_sha256(payload, expected_root=manifest["payload"]["root"])
         manifest_digest = hashlib.sha256(json.dumps(manifest, sort_keys=True,
             separators=(",", ":")).encode()).hexdigest()
+        if inspect is not None:
+            inspect(row, manifest, payload)
+            payload.assert_unchanged()
         return {"source_tree_sha256": source_digest, "manifest_sha256": manifest_digest}
 
 
-def verify_one(row, directory, *, get=api, fetch=download):
+def verify_one(row, directory, *, get=api, fetch=download, inspect=None):
     before = metadata(row, get)
     snap = row["snapshot"]
     path = directory / (snap["target_release_id"] + ".tar")
     try:
         fetch(before["asset_id"], path, snap["bundle_size"])
-        evidence = verify_download(path, row)
+        evidence = (verify_download(path,row) if inspect is None
+                    else verify_download(path,row,inspect=inspect))
         require(metadata(row, get) == before, "Archive identity changed during verification")
         return {**before, **evidence, "snapshot": dict(snap), "downloaded_bytes_verified": True}
     finally:
@@ -168,7 +172,7 @@ def inventory(registry, get=api):
     raise ArchiveDenied("Archive pagination bound exceeded")
 
 
-def audit(registry, *, release_ids=None, get=api, fetch=download):
+def audit(registry, *, release_ids=None, get=api, fetch=download, inspect=None):
     rows = {r["snapshot"]["target_release_id"]: r for r in registry["releases"]}
     if release_ids is None:
         selected = list(registry["retained_release_ids"])
@@ -186,7 +190,10 @@ def audit(registry, *, release_ids=None, get=api, fetch=download):
         for rid in selected:
             require(rows[rid]["approval"]["github_release_tag"] in listing["registered_archive_tags"],
                     "Selected archive not present in listing")
-            evidence.append(verify_one(rows[rid], Path(stage), get=get, fetch=fetch))
+            kwargs = {"get":get,"fetch":fetch}
+            if inspect is not None:
+                kwargs["inspect"] = inspect
+            evidence.append(verify_one(rows[rid], Path(stage), **kwargs))
     # Bind the evidence to the exact reviewed registry, without calling this a
     # reusable execution token. A subsequent operation must revalidate live state.
     fingerprint = hashlib.sha256(json.dumps(registry, sort_keys=True,
@@ -388,12 +395,25 @@ def next_review_registry_pair(root=ROOT):
     return current, proposed
 
 
-def review_next_candidate(root=ROOT, *, get=api, fetch=download):
+def review_next_candidate(root=ROOT, *, get=api, fetch=download, dispatch_inputs=None):
     """Verify rotation and archived qualification identities; no live authority or cutover."""
     current, proposed = next_review_registry_pair(root)
     ids = sorted(set(current["retained_release_ids"]) | set(proposed["retained_release_ids"])
                  | set(proposed.get("archived_qualification_ids", [])))
-    report = audit(proposed, release_ids=ids, get=get, fetch=fetch)
+    if dispatch_inputs is None:
+        report = audit(proposed, release_ids=ids, get=get, fetch=fetch)
+    else:
+        from scripts.verify_clientflow_rollback_dispatch import capture, ordinary_ids
+        from service1.clientflow_rollback_archive_reference import verify_audit_rows
+        require(load_registry() == proposed, "Dispatch review requires registered exact 1256")
+        selected = sorted(set(ids) | set(ordinary_ids(proposed)))
+        dispatch_inputs.mkdir(mode=0o700,parents=False,exist_ok=False)
+        report = audit(proposed,release_ids=selected,get=get,fetch=fetch,
+            inspect=lambda row,manifest,payload:capture(dispatch_inputs,row,manifest,payload))
+        verify_audit_rows(proposed,report,expected_ids=set(selected))
+        # Keep the established rotation proof schema and exact historical scope.
+        report["verified"] = [row for row in report["verified"]
+                              if row["snapshot"]["target_release_id"] in ids]
     verified = report["verified"]
     require(len(verified) == len(ids)
         and {row["snapshot"]["target_release_id"] for row in verified} == set(ids)
@@ -490,15 +510,19 @@ def main():
                         help="Verify 1256 and all exact rotation archives; derive a closed proposal only")
     parser.add_argument("--review-historical-inventory", action="store_true",
                         help="Verify legacy local manifests against approved GitHub archives")
+    parser.add_argument("--dispatch-input-directory",type=Path,
+                        help="Capture bounded dispatch inputs from the same verified archives")
     args = parser.parse_args()
     try:
+        require(args.dispatch_input_directory is None or args.review_next_candidate,
+                "Dispatch inputs require exact next-candidate archive review")
         require(sum(bool(v) for v in (args.review_successor, args.review_ordinary_candidate,
                                       args.review_next_candidate, args.review_historical_inventory, args.release_id)) <= 1,
                 "Choose one audit mode")
         if args.review_historical_inventory:
             result = review_historical_inventory()
         elif args.review_next_candidate:
-            result = review_next_candidate()
+            result = review_next_candidate(dispatch_inputs=args.dispatch_input_directory)
             result["staged_rotation_review"] = verify_next_rotation_draft_archive(result)
         elif args.review_ordinary_candidate:
             result = review_ordinary_candidate()

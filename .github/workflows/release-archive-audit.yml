@@ -7,6 +7,8 @@ name: ClientFlow managed archive byte audit
     paths:
       - '.github/workflows/release-archive-audit.yml'
       - 'scripts/verify_clientflow_managed_archive.py'
+      - 'scripts/verify_clientflow_rollback_dispatch.py'
+      - 'scripts/tests/test_clientflow_rollback_dispatch_archive.py'
       - 'scripts/verify_clientflow_github_archive_metadata.py'
       - 'backend/service1/clientflow_managed_release_registry.*'
       - 'backend/service1/clientflow_1254_successor_approval.json'
@@ -92,4 +94,6 @@ jobs:
       - name: Verify rotation archive bytes and derive closed successor proposal
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/verify_clientflow_managed_archive.py --review-next-candidate
+        run: python3 scripts/verify_clientflow_managed_archive.py --review-next-candidate --dispatch-input-directory "$RUNNER_TEMP/clientflow-dispatch-inputs"
+      - name: Execute the approved stable dispatcher against every older ordinary release identity
+        run: python3 scripts/verify_clientflow_rollback_dispatch.py --directory "$RUNNER_TEMP/clientflow-dispatch-inputs"

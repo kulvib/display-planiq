@@ -710,3 +710,30 @@ raw data, credentials or signing material.
 
 No general human flags, no pilot, no backup gate, no new client bundle.
 The actual rollback and reinstallation must be observed before any PASS.
+
+
+### 69F-I42I: independent cross-version stable dispatcher verification
+
+The 1256 source commit contains the stable selected-rollback dispatcher and
+exact high-water reinstallation helper. Older ordinary 1250/1251/1252/1254
+source commits do not themselves contain the newer helper. Never infer a
+direct update edge from a version number, a retained directory or the fact
+that a historical chain exists.
+
+Extend the existing independent next-rotation archive audit: download each
+required approved archive once in that job, verify metadata, bytes, manifest
+and source tree against the immutable reference, and capture only bounded
+controller inputs from the same pinned inode. Include ordinary 1250/1251
+in the dispatch review while preserving the original rotation proof scope.
+Execute the pinned 1256 dispatcher in a separate unprivileged credential-free
+step, with the actual approved manifests, exact snapshots, synthetic journal
+and interpreter fixture. Exercise rollback activation, closure, forward
+controller selection and activation resume for Server 1255/1254 and local
+1252/1251/1250; deny changed closure. Qualification-only 1253 is excluded.
+
+This is executable offline dispatcher evidence, not actual activation,
+native runtime compatibility certification, direct forward edge, permission
+or physical acceptance. No registry/candidate/source release mutation,
+no new client package, no runtime changes, no frontend changes. The live
+1256/1255 cycle proceeds independently. Use the resulting archive evidence
+to decide the next necessary compatibility and qualification work.
