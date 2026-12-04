@@ -71,6 +71,10 @@ RETIREMENT_REVIEW_SHA256 = None
 # a source scope, NOT a stored approval or a reusable survey assertion.
 AUTO_RETIREMENT_PLAN = "c9bec64661df14cc3ec43efba2e81b475f78e066b8036a1168c7107f7ac06622"
 AUTO_RETIREMENT_OBSERVED_SOURCE = "fdd8908dfc94a0f0528ccad9862bdac1ae784496"
+# Deploy this journal-aware server baseline before the first deletion. The
+# earlier image rejects even a valid retirement intent. A subsequent source
+# change can enable execution only after this baseline is verified LIVE.
+AUTO_RETIREMENT_EXECUTION_ENABLED = False
 OLD = "480bda3606b2670f8dab1e333de963fda917793da0ec0d6db9311f7d97c58fb6"
 NEW = "81d07459041120d1364b7cdaf1536165ed13e93e19dd5e366f4c5ce6c9796602"
 # Exact non-authorizing append-only registration observed by the live
@@ -431,7 +435,7 @@ def automatic_retirement_review(data, plan):
             or data.get("activation_enabled") is not True):
         return None
     require_rotation_safety(data, plan)
-    return {"schema_version": 3, "execution_enabled": True,
+    return {"schema_version": 3, "execution_enabled": AUTO_RETIREMENT_EXECUTION_ENABLED,
             "rotation_plan_sha256": fingerprint(plan),
             "deployed_source": AUTO_RETIREMENT_OBSERVED_SOURCE,
             "post_rotation": expected_post_rotation(plan)}
@@ -448,7 +452,7 @@ def validate_retirement_review(review, data, plan):
     if isinstance(review, dict) and review.get("schema_version") == 3:
         expected = automatic_retirement_review(data, plan)
         require(artifact_only and expected is not None and review == expected
-                and type(review["schema_version"]) is int and review["execution_enabled"] is True,
+                and type(review["schema_version"]) is int and type(review["execution_enabled"]) is bool,
                 "Automatic retirement scope differs")
         return review
     fields = {"schema_version", "execution_enabled", "rotation_plan_sha256",
@@ -1121,6 +1125,9 @@ def retire_if_ready(fd):
                          retirement=review) == "ordinary", "Closed completed rotation required")
     if verify_retirement_completion(fd, data, plan, review, artifact_owner=owner):
         print("DISPLAY_NEXT_RETIREMENT=COMPLETE")
+        return
+    if not review["execution_enabled"]:
+        print("DISPLAY_NEXT_RETIREMENT=JOURNAL_AWARE_BASELINE")
         return
     require(binding == plan["proposed_registry_fingerprint"]
             and os.environ.get("CLIENTFLOW_QUALIFICATION_ENABLED", "0") == "0",
