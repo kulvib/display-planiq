@@ -1,0 +1,144 @@
+{
+  "schema_version": 1,
+  "repository": "kulvib/display-planiq",
+  "source_commit": "27b6fa9b45b0e3c3abcd77020ac78de285e4b609",
+  "workflow_run_id": 47360427529,
+  "workflow_job_id": 145136142038,
+  "observed_at": "2026-12-04T15:03:14.989205+00:00",
+  "observed_registry_sha256": "541392831becfc15c55d4d68abdb9c8872a1ad8b5ae835dd443c8e7232985f72",
+  "verified": [
+    {
+      "approval_run_id": 45867523387,
+      "asset_id": 796966550,
+      "downloaded_bytes_verified": true,
+      "github_release_id": 459718949,
+      "manifest_sha256": "94fcb581f5162fdf46eb2783af8988d5c05d5b40f3f6d2766b6b519749c93a79",
+      "snapshot": {
+        "bundle_sha256": "cf4a3077975b9740ef7d1e34a58731a83f2f4b1e43f4ab0f2fad54772e35b446",
+        "bundle_size": 223897600,
+        "release_approval_reference": "ClientFlow-1.4.0-1250-PR428-build56",
+        "release_candidate_sha256": "681c43bc8e07822a3a4d340d73f9566b9a9df717f66e36801b99ef1e8bf668ff",
+        "source_commit": "6d7e16c4cf6857c50cdd6d88899ef988e2e739a5",
+        "target_release_id": "clientflow-1.4.0-seq-1250",
+        "target_release_sequence": 1250,
+        "target_version": "1.4.0"
+      },
+      "source_tree_sha256": "5b42c6662185acf266853d1a2a1c0d2df0c35c39b5fea11a571e9a72acbcdd72",
+      "tag": "clientflow-1.4.0-1250-approved-transport"
+    },
+    {
+      "approval_run_id": 46039991574,
+      "asset_id": 801363592,
+      "downloaded_bytes_verified": true,
+      "github_release_id": 460880736,
+      "manifest_sha256": "dddccaf470c31785cbe9d62a02a0b239e59d6ed18665f18d5e5b2d80225e8697",
+      "snapshot": {
+        "bundle_sha256": "835610b0a59510b2119601468ad47c0aa1fb418b96c4cfaaa8cdd81042dc1ab6",
+        "bundle_size": 223897600,
+        "release_approval_reference": "ClientFlow-1.4.1-1251-PR444-build57",
+        "release_candidate_sha256": "908b48060d2e8e82d912e3f85107b1aa81b64074c71be11cad19e6985b4cd31f",
+        "source_commit": "16bfb850aea148894b6d1cb28a09c7e6e188323c",
+        "target_release_id": "clientflow-1.4.1-seq-1251",
+        "target_release_sequence": 1251,
+        "target_version": "1.4.1"
+      },
+      "source_tree_sha256": "14713e9fdd19b1bbb76b820cbae8b871bc68e8be00f438c101d60c14dbdb4f38",
+      "tag": "clientflow-1.4.1-1251-approved-transport"
+    },
+    {
+      "approval_run_id": 46139639652,
+      "asset_id": 804314409,
+      "downloaded_bytes_verified": true,
+      "github_release_id": 461507645,
+      "manifest_sha256": "ac3f65e6b63a3dfcc2988a4304502bc2f6446cef840f97d45567e014a7e1974a",
+      "snapshot": {
+        "bundle_sha256": "8ddabdb5429f116b93a4b3ee7433c09572bcc8d8cbeda18160ececb5dde130a1",
+        "bundle_size": 223897600,
+        "release_approval_reference": "ClientFlow-1.4.2-1252-PR452-build59",
+        "release_candidate_sha256": "cd4efe0d10a6154a93f1b09fdfd20ced21f8e8b58a46442ac110516a7748b590",
+        "source_commit": "d2f3516e8322720f8bf3aad8325db3a2bfd03a70",
+        "target_release_id": "clientflow-1.4.2-seq-1252",
+        "target_release_sequence": 1252,
+        "target_version": "1.4.2"
+      },
+      "source_tree_sha256": "60405315eeb71351ddf73c6a4454b854dea46b9f90fa32cfc1f2836180c7f933",
+      "tag": "clientflow-1.4.2-1252-approved-transport"
+    },
+    {
+      "approval_run_id": 46189519678,
+      "asset_id": 805999789,
+      "downloaded_bytes_verified": true,
+      "github_release_id": 461859406,
+      "manifest_sha256": "00e464bdbe1e7c2743907af10e593aefc68d6736df9bacd75f5bf963eebad011",
+      "snapshot": {
+        "bundle_sha256": "d7d63a8dedba9ac36b86c4a39e1d2ab9641e862c413213dbabfc471ccce1c3bc",
+        "bundle_size": 223907840,
+        "release_approval_reference": "ClientFlow-1.4.3-1253-PR462-build60",
+        "release_candidate_sha256": "423e04b7f7832f815aa31f5a6bea099acfade1b87e44c9a7917d8fd679d0b76c",
+        "source_commit": "1cb6253f75c1098f69f01bd77bc2380a64b922ef",
+        "target_release_id": "clientflow-1.4.3-seq-1253",
+        "target_release_sequence": 1253,
+        "target_version": "1.4.3"
+      },
+      "source_tree_sha256": "0a9c04a588598e4e579fcff8923796275c6f33cba257f9d1d972bdd19993220e",
+      "tag": "clientflow-1.4.3-1253-approved-transport"
+    },
+    {
+      "approval_run_id": 46286997846,
+      "asset_id": 809150615,
+      "downloaded_bytes_verified": true,
+      "github_release_id": 462512639,
+      "manifest_sha256": "a860aef7b602500d2eda12aa472272798a11491a43d40b78872b817f5784c924",
+      "snapshot": {
+        "bundle_sha256": "47506835d899e7e6f826c80281862adff20056174721e182c81126042fb18637",
+        "bundle_size": 223928320,
+        "release_approval_reference": "ClientFlow-1.4.4-1254-PR470-build61",
+        "release_candidate_sha256": "d9023d69e9e5ed0a717f1def977c0dfa2537881fefe996513c95eab694b02072",
+        "source_commit": "7722ace739a382cff3ccb5707f768cb8c3cb62d4",
+        "target_release_id": "clientflow-1.4.4-seq-1254",
+        "target_release_sequence": 1254,
+        "target_version": "1.4.4"
+      },
+      "source_tree_sha256": "d305922c410e70530dea3fb2448a0bfe99bc4ae9303362f285be5b98b7bde5b7",
+      "tag": "clientflow-1.4.4-1254-approved-transport"
+    },
+    {
+      "approval_run_id": 46700198417,
+      "asset_id": 818414629,
+      "downloaded_bytes_verified": true,
+      "github_release_id": 465114307,
+      "manifest_sha256": "afef45d8a014c960537b493de337a11a6efa1b6e079be573ea4af5cdbf4bbc67",
+      "snapshot": {
+        "bundle_sha256": "2b00fdeae09e28fd216f114a6dba53ec02607c63c8af9040e06124b7b2baa57a",
+        "bundle_size": 224215040,
+        "release_approval_reference": "ClientFlow-1.4.5-1255-PR479-build62",
+        "release_candidate_sha256": "1e4d957c7e3c89ca5e1399c0adcd4d7ae510e224ac9f401eb84fedeb3c6b3ced",
+        "source_commit": "806d3fc2aee7e6ca5b857102abf8012c0965027d",
+        "target_release_id": "clientflow-1.4.5-seq-1255",
+        "target_release_sequence": 1255,
+        "target_version": "1.4.5"
+      },
+      "source_tree_sha256": "d772966d313645fc9b3bbbbd2e76836b1f9cfada5e70a8ec9393b027d61d5a47",
+      "tag": "clientflow-1.4.5-1255-approved-transport"
+    },
+    {
+      "approval_run_id": 47202563199,
+      "asset_id": 829044615,
+      "downloaded_bytes_verified": true,
+      "github_release_id": 468349514,
+      "manifest_sha256": "c775ca39eb8c484376e831a208e7ea4358a467de8fe4ac4641c832132d6cd815",
+      "snapshot": {
+        "bundle_sha256": "0b80f61cff95e27f656db86dbcf843340747c0ec3589f61f62abdcfbde593046",
+        "bundle_size": 224286720,
+        "release_approval_reference": "ClientFlow-1.4.6-1256-PR508-build63",
+        "release_candidate_sha256": "3c2c7dbb43a16b425ae92e8c36372e9760bbf56cf6b9272065375081f880da25",
+        "source_commit": "56f9a530db506ad7186373cd81df1ec99e8253e3",
+        "target_release_id": "clientflow-1.4.6-seq-1256",
+        "target_release_sequence": 1256,
+        "target_version": "1.4.6"
+      },
+      "source_tree_sha256": "04b3c9c6d36b8205f85934d17d6e8b6912ee734ec1450617934dc83c32a23415",
+      "tag": "clientflow-1.4.6-1256-approved-transport"
+    }
+  ]
+}

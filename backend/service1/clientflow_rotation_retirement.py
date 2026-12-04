@@ -22,10 +22,16 @@ from .clientflow_rotation_transaction import DIR_FLAGS, RECEIPT_SCHEMA, WORKSPAC
 
 
 def expected_post_rotation(plan):
-    return {"registry_fingerprint": plan["proposed_registry_fingerprint"],
+    base = {"registry_fingerprint": plan["proposed_registry_fingerprint"],
             "active_release_ids": sorted(plan["after"]),
-            "stable_release_id": plan["stable_release_id"], "control_revision": plan["control_revision"],
-            "backend_verified": True, "backup_restore_verified": True,
+            "stable_release_id": plan["stable_release_id"], "control_revision": plan["control_revision"]}
+    if plan.get("rotation_safety_mode") == "artifact_transaction_v1":
+        # These fields describe the required machine contract; execution verifies
+        # the actual completion, active bytes, archive and locked authority.
+        return {**base, "completed_rotation_receipt_required": True,
+                "fresh_archive_bytes_required": True,
+                "locked_release_authority_required": True}
+    return {**base, "backend_verified": True, "backup_restore_verified": True,
             "historical_recovery_verified": True, "operator_retirement_approved": True}
 
 
@@ -62,9 +68,7 @@ def retirement_records(plan, previous, proposed, *, verified_archive, post_rotat
     qualifier = next(iter(archived), None)
     archived_snapshot = release_record(proposed, qualifier)["snapshot"] if qualifier else None
     expected_review = expected_post_rotation(plan)
-    require(post_rotation == expected_review and type(post_rotation["control_revision"]) is int
-            and all(post_rotation[k] is True for k in ("backend_verified", "backup_restore_verified",
-                "historical_recovery_verified", "operator_retirement_approved")),
+    require(post_rotation == expected_review and type(post_rotation["control_revision"]) is int,
             "Separate post-rotation review required")
     expected_control = {"stable_release_id": plan["stable_release_id"],
         "stable_bundle_sha256": snapshots[plan["stable_release_id"]]["bundle_sha256"],

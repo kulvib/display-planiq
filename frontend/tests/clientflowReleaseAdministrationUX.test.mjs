@@ -348,6 +348,10 @@ test("release inventory frontend validates receipts but never grants rotation",(
   assert.match(panel,/getAuthSessionSignal/);
   assert.match(panel,/refreshSignal/);
   assert.match(panel,/Ingen release- eller sletningstilladelse/);
+  assert.doesNotMatch(panel,/client\.post\(|Indsaml releaseinventar|<Button/);
+  const selectedRollback=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowSelectedRollback.jsx",import.meta.url),"utf8");
+  assert.doesNotMatch(selectedRollback,/Hent rollbackversioner/);
+  assert.match(selectedRollback,/inventoryAttempt\.current/);
 });
 
 

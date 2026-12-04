@@ -3,7 +3,8 @@
 Reuse the shared System command claim and completion protocol. A report can
 support a reviewed rotation only if the exact fleet, source registry, boot,
 credential version and durable installation evidence still match under lock.
-No periodic poll, new credential domain, migration or deletion endpoint.
+No browser-driven fleet polling, new credential domain, migration or deletion endpoint.
+The server maintains bounded fresh evidence only during a closed promoted standard.
 """
 from __future__ import annotations
 
@@ -26,6 +27,8 @@ ACTION = "rotation_inventory"
 NAMESPACE = uuid.UUID("c8de9804-9ac7-448b-ac46-ef685c410f93")
 MAX_CLIENTS = 1000
 TTL_SECONDS = 300
+AUTO_REFRESH_AFTER = timedelta(minutes=8)
+AUTO_RETRY_AFTER = timedelta(minutes=2)
 ROTATION_PREFIX = "rotation-inventory:"
 ROLLBACK_PREFIX = "rollback-inventory:"
 PAYLOAD_FIELDS = {"survey_id", "registry_fingerprint", "credential_id",
@@ -148,14 +151,20 @@ def _public_batch(survey_id, rows, *, now):
 
 def queue_surveys(session, *, survey_id, expected_registry_fingerprint, actor_user_id):
     from .clientflow_managed_rollback_preparation import _actor
-    from .clientflow_managed_rollout import require_quiescent_release_authority
     _actor(session, actor_user_id)
     registry = load_registry()
     require(fingerprint(registry) == _hash(expected_registry_fingerprint)
             and registry["active"]["enabled"] is False, "Closed reviewed registry required")
     clients = _fleet(session, lock=True)
     credentials = _credential_map(session, clients)
-    now = utcnow()
+    return _queue_locked_surveys(session, survey_id=survey_id,
+        expected_registry_fingerprint=expected_registry_fingerprint,
+        actor_user_id=actor_user_id, clients=clients, credentials=credentials, now=utcnow())
+
+
+def _queue_locked_surveys(session, *, survey_id, expected_registry_fingerprint,
+                          actor_user_id, clients, credentials, now):
+    from .clientflow_managed_rollout import require_quiescent_release_authority
     existing = _rows(session, survey_id)
     if existing:
         require(set(existing) == set(clients)
@@ -184,6 +193,83 @@ def queue_surveys(session, *, survey_id, expected_registry_fingerprint, actor_us
     session.flush()
     queue_release_admin_wakeup(session)
     return _public_batch(survey_id, existing, now=now)
+
+
+def _automatic_refresh_due(rows, clients, credentials, *, registry_fingerprint, now):
+    """Bound refreshes and retries; a still-running batch is never superseded."""
+    if not rows:
+        return True
+    batch = _public_batch(next(iter(rows.values())).payload["survey_id"], rows, now=now)
+    if any(row["state"] in {"queued", "claimed"} for row in batch["clients"]):
+        return False
+    last_request = max(_aware(row.requested_at) for row in rows.values())
+    if _aware(now) - last_request < AUTO_RETRY_AFTER:
+        return False
+    if not batch["all_reported"] or set(rows) != set(clients):
+        return True
+    if not all(_request_matches(row, credentials[cid], clients[cid],
+                               registry_fingerprint=registry_fingerprint)
+               for cid, row in rows.items()):
+        return True
+    oldest = min(min(_aware(row.completed_at), _aware(datetime.fromisoformat(
+        row.result["survey"]["report"]["observed_at"]))) for row in rows.values())
+    return _aware(now) - oldest >= AUTO_REFRESH_AFTER
+
+
+def maintain_automatic_surveys(session):
+    """Server-owned observation only. No human actor or execution authority.
+
+    All client locks precede the control lock, matching promotion ordering.
+    Recheck the latest batch under those locks across concurrent workers.
+    Never schedule on an open policy, an unpromoted target, or a busy fleet.
+    A transaction rollback on any denial leaves no partial survey.
+    """
+    from . import clientflow_managed_rollout as managed
+    from .clientflow_release_admin_models import ClientFlowReleaseControl
+    from .clientflow_update_models import ClientFlowDeployment
+    registry = load_registry()
+    active = registry["active"]
+    if active["enabled"] is not False:
+        return None
+    control = session.get(ClientFlowReleaseControl, 1)
+    if (control is None or control.stable_release_id != active["target_release_id"]
+            or control.revision != active["revision"] + 1):
+        return None
+    clients = _fleet(session, lock=True)
+    control = session.exec(select(ClientFlowReleaseControl).where(
+        ClientFlowReleaseControl.id == 1).execution_options(populate_existing=True)
+        .with_for_update()).one_or_none()
+    require(control is not None, "Release control missing")
+    snapshot = managed.require_managed_binding(managed.load_catalog(), control)
+    require(snapshot["target_release_id"] == active["target_release_id"]
+            and control.revision == active["revision"] + 1,
+            "Promoted closed standard required")
+    pin = fingerprint(registry)
+    credentials = _credential_map(session, clients)
+    now = utcnow()
+    try:
+        survey_id = latest_survey_id(session, source_registry_fingerprint=pin)
+    except ValueError:
+        rows = {}
+    else:
+        rows = _rows(session, survey_id)
+        require(bool(rows), "Latest survey batch missing")
+    due = _automatic_refresh_due(rows, clients, credentials, registry_fingerprint=pin, now=now)
+    if not due:
+        # A newer deployment invalidates even a young successful receipt.
+        # Respect the retry interval and never replace a pending batch.
+        if (not rows or not _public_batch(survey_id, rows, now=now)["all_reported"]
+                or _aware(now) - max(_aware(row.requested_at) for row in rows.values()) < AUTO_RETRY_AFTER):
+            return None
+        due = any(session.exec(select(ClientFlowDeployment.id).where(
+            ClientFlowDeployment.client_id == cid,
+            ClientFlowDeployment.requested_at >= row.requested_at).limit(1)).first() is not None
+            for cid, row in rows.items())
+    if not due:
+        return None
+    return _queue_locked_surveys(session, survey_id=str(uuid.uuid4()),
+        expected_registry_fingerprint=pin, actor_user_id=None,
+        clients=clients, credentials=credentials, now=now)
 
 
 def batch_status(session, survey_id):

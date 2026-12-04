@@ -24,6 +24,7 @@ export default function ClientFlowSelectedRollback({selected,actorId,revision,av
   const [error,setError]=React.useState("");
   const [retry,setRetry]=React.useState(0);
   const controller=React.useRef(null);
+  const inventoryAttempt=React.useRef(null);
   const clientId=selected?.id, organizationId=selected?.organization_id??null, version=selected?.reported_version;
   const scope=clientId+"|"+organizationId+"|"+version+"|"+revision;
   const availableInventory=inventory?.scope===scope?inventory.value:null;
@@ -40,6 +41,7 @@ export default function ClientFlowSelectedRollback({selected,actorId,revision,av
   React.useEffect(()=>{
     controller.current?.abort();
     controller.current=null;
+    inventoryAttempt.current=null;
     setBusy(false);setInventory(null);setTargetId("");setPassword("");setReason("");setConfirmed(false);
     setError("");setMessage("");
   },[scope]);
@@ -75,7 +77,7 @@ export default function ClientFlowSelectedRollback({selected,actorId,revision,av
     return ()=>{abort();auth?.removeEventListener("abort",abort);
       window.removeEventListener("online",wake);window.removeEventListener("storage",wake);};
   },[actorId,retry,busy,onChanged]);
-  const run=async fn=>{
+  const run=React.useCallback(async fn=>{
     if(controller.current)return;
     const c=new AbortController();const auth=getAuthSessionSignal();
     if(auth?.aborted)return;
@@ -86,8 +88,8 @@ export default function ClientFlowSelectedRollback({selected,actorId,revision,av
     finally{auth?.removeEventListener("abort",abort);
       if(controller.current===c){controller.current=null;setBusy(false);}
     }
-  };
-  const load=()=>void run(async signal=>{
+  },[]);
+  const load=React.useCallback(()=>void run(async signal=>{
     if(!available||!receipt.ready||receipt.locator||!clientId)return;
     setInventory(null);setTargetId("");setConfirmed(false);setPassword("");setReason("");
     const surveyId=globalThis.crypto.randomUUID(),base=selectedRollbackPath(clientId)+"/inventory";
@@ -103,7 +105,22 @@ export default function ClientFlowSelectedRollback({selected,actorId,revision,av
       await delay(3000,signal);
     }
     throw new Error("Inventar udløbet");
-  });
+  }),[run,available,receipt.ready,receipt.locator,clientId,version,scope]);
+  // Selecting a client is sufficient; do not make the user order an inventory.
+  // At most two automatic attempts per stable scope; selection/auth changes
+  // abort the old request. Existing receipt and authority gates remain intact.
+  React.useEffect(()=>{
+    if(!available||!receipt.ready||receipt.locator||!clientId||availableInventory||busy)return undefined;
+    if(inventoryAttempt.current?.scope!==scope)inventoryAttempt.current={scope,count:0};
+    const attempt=inventoryAttempt.current;
+    if(attempt.count>=2)return undefined;
+    const timer=setTimeout(()=>{
+      if(inventoryAttempt.current!==attempt||controller.current)return;
+      attempt.count+=1;
+      load();
+    },attempt.count===0?0:15000);
+    return ()=>clearTimeout(timer);
+  },[available,receipt.ready,receipt.locator,clientId,scope,availableInventory,busy,load]);
   const submit=event=>{
     event.preventDefault();
     if(!canSubmit)return;
@@ -143,9 +160,9 @@ export default function ClientFlowSelectedRollback({selected,actorId,revision,av
     {message&&<Alert severity="info">{message}</Alert>}
     {selected&&<>
       <Typography variant="body2">Installeret version: {version||"Ikke verificeret"}</Typography>
-      <Button variant="outlined" disabled={!available||!receipt.ready||!!receipt.locator||busy} onClick={load}>
-        {busy?"Afventer verificering …":"Hent rollbackversioner"}
-      </Button>
+      {!availableInventory&&!receipt.locator&&<Typography variant="body2" color="text.secondary">
+        {busy?"Henter og verificerer rollbackversioner automatisk …":"Rollbackversioner afventer automatisk verificering."}
+      </Typography>}
       {availableInventory&&<>
         {availableInventory.versions.length===0?<Alert severity="info">Ingen tidligere godkendte releases fundet.</Alert>:
           <Stack component="form" spacing={1} onSubmit={submit}>

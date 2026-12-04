@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Automatically re-observe the staged next rotation; never activate it."""
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import datetime, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "backend"))
+
+from scripts.verify_clientflow_managed_archive import load_next_rotation_draft
+from scripts.clientflow_rotation_startup import reviewed_generalized_transition, require
+from service1.clientflow_rotation_planning import fingerprint
+
+
+def compile_observation(draft, *, database, promotion, survey, security, available_bytes,
+                        deployed_source):
+    """Compile fresh dependencies; all inputs must originate in the live observer.
+
+    This pure compiler grants no authority. The startup worker still verifies
+    every dependency under its own filesystem/DB locks and independently
+    downloads the exact archives. No caller-supplied PASS is persisted.
+    """
+    require(isinstance(deployed_source, str) and re.fullmatch(r"[a-f0-9]{40}", deployed_source),
+            "Exact deployed source required")
+    require(database["database_snapshot_complete"] is True and not database["blockers"]
+            and database["stable_release_id"] == draft["expected_control"]["stable_release_id"]
+            and database["control_revision"] == draft["expected_control"]["revision"]
+            and set(database["required_artifacts"]) == {database["stable_release_id"]}
+            and set(database["retained_contract"]) == set(draft["old_registry"]["retained_release_ids"]),
+            "Database dependencies changed")
+    require(promotion["mode"] == "bound" and promotion["database_dependencies_verified"] is True
+            and promotion["verified_artifact_store"] is True
+            and promotion["control"] == draft["expected_control"]
+            and promotion["physical_acceptance_id"] == draft["production_preflight"]["acceptance_id"]
+            and promotion["machine_recovery"] == draft["production_preflight"]["machine_recovery"],
+            "Promoted acceptance or recovery changed")
+    expected = draft["expected_installations"]
+    installed = {str(cid): rid for cid, rid in survey["installed"].items()}
+    floor = {str(cid): sequence for cid, sequence in survey["installed_high_water"].items()}
+    require(installed == expected and floor == draft["expected_high_water"]
+            and set(database["clients"]) == set(survey["installed"])
+            and all(row["release_id"] == survey["installed"][cid]
+                    and row["evidence"] == "durable_installation" and row["online"] is True
+                    for cid, row in database["clients"].items()),
+            "Authenticated fleet evidence changed")
+    require(security == draft["security_policy"], "Release security policy changed")
+    from service1.clientflow_rotation_transaction import RESERVE
+    incoming = draft["new_registry"]["active"]["target_release_id"]
+    size = next(row["snapshot"]["bundle_size"] for row in draft["new_registry"]["releases"]
+                if row["snapshot"]["target_release_id"] == incoming)
+    require(type(available_bytes) is int and available_bytes >= size + RESERVE,
+            "Insufficient staging capacity")
+    observed = deepcopy(draft)
+    observed["production_preflight"]["deployed_source"] = deployed_source
+    _, plan, _, _ = reviewed_generalized_transition(observed)
+    _, original_plan, _, _ = reviewed_generalized_transition(draft)
+    require(plan == original_plan, "Rotation plan changed")
+    return {"mode": "automatic_read_only_next_rotation_observation",
+            "runtime_commit": deployed_source,
+            "plan_sha256": fingerprint(plan),
+            "current_registry_sha256": plan["current_registry_fingerprint"],
+            "proposed_registry_sha256": plan["proposed_registry_fingerprint"],
+            "stable_release_id": plan["stable_release_id"], "incoming_release_id": incoming,
+            "active_store_verified": True, "authenticated_inventory_verified": True,
+            "available_bytes": available_bytes, "required_staging_bytes": size + RESERVE,
+            "rotation_safety_mode": plan["rotation_safety_mode"], "fresh_archive_revalidated": False,
+            "activation_authorized": False, "deployment_authorized": False,
+            "database_mutated": False, "artifact_store_mutated": False}
+
+
+def observe_runtime():
+    from sqlalchemy import text
+    from sqlmodel import Session
+    from service1.db import engine, IS_PRODUCTION
+    from service1 import clientflow_managed_rollout as managed
+    from service1.clientflow_release_artifacts import _artifact_root
+    from service1.clientflow_release_security_policy import read_release_security_policy
+    from service1.clientflow_rotation_inventory import latest_survey_id, collect_authenticated_surveys
+    from scripts.publish_clientflow_release import _open_secure_directory
+    from scripts.audit_clientflow_release_retention import inspect_store
+    from scripts.audit_clientflow_managed_retention import collect_database, registered_store_observations
+
+    deployed = os.environ.get("RENDER_GIT_COMMIT", "")
+    require(ROOT == Path("/opt/display") and IS_PRODUCTION and engine.dialect.name == "postgresql"
+            and Path("/run/display-postgres").is_dir()
+            and re.fullmatch(r"[a-f0-9]{40}", deployed), "Expected deployed single-node runtime")
+    draft, _ = load_next_rotation_draft()
+    registry = managed.load_registry()
+    root = _artifact_root()
+    require(root == Path("/var/data/clientflow-release-artifacts/store"), "Unexpected active store")
+    fd = _open_secure_directory(root)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        verified = registered_store_observations(inspect_store(root, require_three=True), registry)
+        require(set(verified) == set(registry["retained_release_ids"]), "Active store differs")
+        with engine.connect() as conn:
+            with conn.begin():
+                conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                conn.execute(text("SET LOCAL statement_timeout = '30s'"))
+                conn.execute(text("SET LOCAL lock_timeout = '2s'"))
+                require(conn.execute(text("SHOW transaction_read_only")).scalar_one() == "on",
+                        "Read-only transaction required")
+                with Session(bind=conn, autoflush=False) as session:
+                    now = datetime.now(timezone.utc)
+                    database = collect_database(session, registry, now=now)
+                    promotion = managed.review_promotion(session, now=now, lock=False)
+                    survey_id = latest_survey_id(session, source_registry_fingerprint=fingerprint(registry))
+                    survey = collect_authenticated_surveys(session, registry, database, survey_id=survey_id,
+                        source_registry_fingerprint=fingerprint(registry), now=datetime.now(timezone.utc))
+                    space = os.fstatvfs(fd)
+                    result = compile_observation(draft, database=database, promotion=promotion, survey=survey,
+                        security=read_release_security_policy(), available_bytes=space.f_bavail * space.f_frsize,
+                        deployed_source=deployed)
+        first, after = os.fstat(fd), root.stat(follow_symlinks=False)
+        require((first.st_dev, first.st_ino) == (after.st_dev, after.st_ino), "Store changed during observation")
+        return result
+    finally:
+        os.close(fd)
+
+
+def main():
+    if sys.argv[1:] != ["--observe-runtime"]:
+        return 2
+    try:
+        result = observe_runtime()
+        print(json.dumps(result, sort_keys=True))
+        return 0
+    except Exception as exc:
+        print("NEXT_ROTATION_OBSERVATION=STOP:" + type(exc).__name__, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

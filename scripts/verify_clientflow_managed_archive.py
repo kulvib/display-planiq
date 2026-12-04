@@ -33,6 +33,10 @@ ORDINARY_CANDIDATE_ID = "clientflow-1.4.5-seq-1255"
 NEXT_CANDIDATE_FILE = "backend/service1/clientflow_1256_successor_approval.json"
 NEXT_CANDIDATE_SHA256 = "21ac908949617914876a3b2bfd005439e1026cc4f5d346dd8a20649bcb60555b"
 NEXT_CANDIDATE_ID = "clientflow-1.4.6-seq-1256"
+NEXT_ROTATION_DRAFT_FILE = "backend/service1/clientflow_1256_rotation_review.stage.json"
+NEXT_ROTATION_DRAFT_SHA256 = "eea05acf3a79545a8957274e2dd4fba182a1503c5d21f7ff53ed88976c23a005"
+NEXT_ROLLBACK_REFERENCE_FILE = "backend/service1/clientflow_1256_rollback_archive_reference.stage.json"
+NEXT_ROLLBACK_REFERENCE_SHA256 = "c37e0fb1750c5867cb93da8f834ef368788b4d50273da8d55c8a775f721d7307"
 SUCCESSOR_FILE = "backend/service1/clientflow_1254_successor_approval.json"
 SUCCESSOR_SHA256 = "60bdbee5048af890443d3a26e20c436803bb9c5e2ed0f2cc8338ef44adddc055"
 CURRENT_REGISTRY_SHA256 = "607576b7fa1a10392e7f80886faf9509ead9862210092609b7dc9d52de58b6fa"
@@ -396,6 +400,54 @@ def review_next_candidate(root=ROOT, *, get=api, fetch=download):
             "deployment_authorized": False, "fresh_install_authorized": False}
 
 
+def load_next_rotation_draft(root=ROOT):
+    """The staged plan contains observed history, never a live activation pin."""
+    from service1.clientflow_rotation_planning import fingerprint
+    from service1.clientflow_retention_archive_reference import verified_rows
+    from service1.clientflow_rollback_archive_reference import load_reference
+    draft = pinned_json(root, NEXT_ROTATION_DRAFT_FILE, NEXT_ROTATION_DRAFT_SHA256)
+    current = load_registry()
+    proposed = propose_next_registry(root, registry=current)
+    require(draft["old_registry"] == current and draft["new_registry"] == proposed
+            and draft["activation_enabled"] is False
+            and draft.get("rotation_safety_mode") == "artifact_transaction_v1"
+            and "activation_backup_review" not in draft, "Next rotation draft must be closed")
+    reference = pinned_json(root, NEXT_ROLLBACK_REFERENCE_FILE, NEXT_ROLLBACK_REFERENCE_SHA256)
+    expected = verified_rows(proposed, reference["verified"])
+    prior = verified_rows(current, load_reference(current)["verified"])
+    require(all(expected[rid] == row for rid, row in prior.items())
+            and set(expected) - set(prior) == {NEXT_CANDIDATE_ID}
+            and reference["repository"] == REPOSITORY
+            and reference["observed_registry_sha256"] == fingerprint(proposed)
+            and reference["workflow_run_id"] == draft["archive_evidence"]["run_id"]
+            and reference["source_commit"] == draft["archive_evidence"]["source_commit"],
+            "Next archive reference must preserve every historical row")
+    scope = set(current["retained_release_ids"]) | set(proposed["retained_release_ids"]) | set(proposed.get("archived_qualification_ids", []))
+    compact = lambda row: {k: v for k, v in row.items() if k not in {"manifest_sha256", "source_tree_sha256"}}
+    require({row["snapshot"]["target_release_id"]: row for row in draft["archive_evidence"]["verified"]}
+            == {rid: compact(expected[rid]) for rid in scope},
+            "Next draft archive rows differ")
+    return draft, reference
+
+
+def verify_next_rotation_draft_archive(audit_result, root=ROOT):
+    """Compare exact independent CI downloads to the staged review/reference."""
+    draft, reference = load_next_rotation_draft(root)
+    expected = {row["snapshot"]["target_release_id"]: row for row in reference["verified"]}
+    ids = {row["snapshot"]["target_release_id"] for row in draft["archive_evidence"]["verified"]}
+    rows = audit_result["verified"]
+    require(audit_result["repository"] == REPOSITORY
+            and audit_result["independent_github_bytes_observed"] is True
+            and audit_result["rotation_authorized"] is False
+            and audit_result["proposed_registry"] == draft["new_registry"]
+            and len(rows) == len(ids)
+            and {row["snapshot"]["target_release_id"]: row for row in rows}
+                == {rid: expected[rid] for rid in ids},
+            "Fresh next rotation archive bytes differ from staged review")
+    return {"draft_verified": True, "archive_reference_verified": True,
+            "activation_authorized": False}
+
+
 def review_historical_inventory(root=ROOT, *, get=api, fetch=download):
     """Match the four old local manifests to actual approved archive bytes."""
     from service1.clientflow_historical_inventory import load_historical_inventory
@@ -436,6 +488,7 @@ def main():
             result = review_historical_inventory()
         elif args.review_next_candidate:
             result = review_next_candidate()
+            result["staged_rotation_review"] = verify_next_rotation_draft_archive(result)
         elif args.review_ordinary_candidate:
             result = review_ordinary_candidate()
         elif args.review_successor:
