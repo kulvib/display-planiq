@@ -1,4 +1,5 @@
 name: Canonical ClientFlow release candidate build
+run-name: ClientFlow build ${{ inputs.automatic_release_id || inputs.expected_source_sha }}
 
 "on":
   workflow_dispatch:
@@ -15,6 +16,11 @@ name: Canonical ClientFlow release candidate build
         description: SHA-256 of the runtime-input transport tar
         required: true
         type: string
+      automatic_release_id:
+        description: Optional exact release identity for automatic build admission
+        required: false
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -51,12 +57,25 @@ jobs:
         shell: bash
         env:
           EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
+          AUTOMATIC_RELEASE_ID: ${{ inputs.automatic_release_id }}
         run: |
           set -euo pipefail
           [[ "$EXPECTED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"
           test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          if [[ -n "$AUTOMATIC_RELEASE_ID" ]]; then
+            test "$GITHUB_REF_NAME" = main
+            python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          version = Path("client/VERSION").read_text(encoding="ascii").strip()
+          sequence = json.loads(Path("client/release/release-input.json").read_bytes())["release_sequence"]
+          if os.environ["AUTOMATIC_RELEASE_ID"] != f"clientflow-{version}-seq-{sequence}":
+              raise SystemExit("automatic release identity mismatch")
+          PY
+          fi
           SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
           [[ "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]]
           echo "source_date_epoch=$SOURCE_DATE_EPOCH" >> "$GITHUB_OUTPUT"

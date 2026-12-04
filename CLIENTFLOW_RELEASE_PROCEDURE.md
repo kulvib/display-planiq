@@ -34,7 +34,7 @@ Source/build identity and runtime selection are intentionally separate release g
 
 ## 2. Build one canonical reproducible release candidate
 
-Release candidates are produced by `.github/workflows/release-build.yml`, not on a ClientFlow kiosk and not from an arbitrary developer worktree. The manual workflow is a **build-only** authority: it can produce an unapproved candidate but cannot approve or publish a release.
+Release candidates are produced by `.github/workflows/release-build.yml`, not on a ClientFlow kiosk and not from an arbitrary developer worktree. The workflow is a **build-only** authority: it can produce an unapproved candidate but cannot approve or publish a release. The automatic dispatcher starts this same workflow after green canonical main CI; explicit dispatch remains an engineering recovery mechanism.
 
 The dispatch requires:
 
@@ -54,7 +54,7 @@ python scripts/build_clientflow_runtime_input_transport.py \
 
 The input directory must contain exactly `python-runtime-amd64.tar` and the locked third-party wheels under `wheelhouse/`. The builder opens each source artifact with no-follow semantics, verifies size/SHA-256 against the repo lock, writes a deterministic USTAR archive with normalized ownership/mode/mtime metadata, re-verifies every member in the completed TAR, and uses no-replace publication for the output path. Two builds from the same locked bytes must therefore produce the same transport SHA-256. The resulting TAR may be hosted on any ordinary public HTTPS asset service (for example a repository release asset); the hosting location is transport only because the workflow independently requires both the exact outer TAR SHA-256 and every repo-locked inner artifact hash/size.
 
-The canonical transport workflow also binds its published transport identity to the exact source authority. Its no-replace prerelease tag is `runtime-inputs-<SEQUENCE>-<FULL_SOURCE_SHA>-transport`, and the asset filename carries the same full source SHA. A source re-freeze can therefore publish a new auditable transport for the same staged sequence without deleting, replacing or ambiguously reusing an older transport. Only the URL and SHA-256 emitted by the transport run for the exact green `expected_source_sha` may be supplied to the release-build workflow.
+The canonical transport workflow also binds its published transport identity to the exact source authority. Its no-replace prerelease tag is `runtime-inputs-<SEQUENCE>-<FULL_SOURCE_SHA>-transport`, and the asset filename carries the same full source SHA. A source re-freeze can therefore publish a new auditable transport for the same staged sequence without deleting, replacing or ambiguously reusing an older transport. Use an exact recorded transport URL and SHA-256. A previously verified transport may be reused when its source-independent platform lock is byte-identical; the build still downloads and independently verifies every locked byte. Automatic reuse is restricted to the repository-owned `client/release/automatic-build-transport.json` binding. If the lock changes, stop until a new independently verified transport binding is reviewed.
 
 Before building, the workflow:
 
@@ -814,3 +814,23 @@ still pass the required artifact compatibility and functional evidence gates.
 The live 1256 rollback transaction must be reconciled via authenticated
 receipts; do not bypass the pending operation or alter its sealed runtime.
 No pilot, backup dependency or private staging is introduced.
+
+
+### 69F-I42Q: automatic canonical unsigned build admission
+
+After successful canonical CI on the current main push, the build dispatcher
+verifies the triggering workflow identity, same repository, exact current main
+SHA, clean checkout, source gate, handoff gate, immutable release inventory and
+transport lock before dispatching only the existing release-build workflow.
+The dispatch adds the exact source identity to its run title; the build itself
+rechecks that identity and all original source/CI/byte checks. A serialized
+admission checks the existing workflow run inventory and suppresses a second
+automatic dispatch for the same release identity or an existing build of the
+same source. A failed or ambiguous dispatch is not retried blindly. Historical
+manual builds retain their original contract; deliberate engineering recovery
+remains explicit. No untrusted PR checkout, artifact or cache is consumed by
+the dispatcher. No new secret, Render setting, approval, signing, archive
+publication, catalog mutation, installation, promotion or pilot is authorized.
+The transport is pinned to the exact platform lock already used by successful
+1256 build #63; both independent builders reverify its bytes. Direct artifact
+compatibility and automatic technical approval remain separate gates.
