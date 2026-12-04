@@ -688,3 +688,25 @@ reconciliation routes remain independent of new creation.
 The coordinator's two new-creation flags remain false until this complete
 protocol dispatch is deployed and verified. No Render environment changes,
 no client package rebuild, no human rollback flags or reviewed pair entries.
+
+
+### 69F-I42H: enable the exact automatic Server rollback/reinstall transaction
+
+PR 522 passed CI #2603, PostgreSQL #966, independent archive byte audit #169
+and main CI #2604. Render deployed c24e54a4ec2645ffb614c3a14101c9c7699ceb4a
+at 2026-12-04T19:28:30Z. Actual authenticated first installation was still
+succeeded at 19:30:35Z, the compatible coordinator observed at 19:30:38Z,
+and authenticated rollback inventory at 19:30:48Z.
+
+Enable both one-attempt creation flags together. The locked rollback admission
+now requires the pinned verified store and original release CI, checks the
+authenticated source manifest, both retained artifact identities, the exact
+registered return edge, and signer floors for BOTH 1255 and 1256 before
+creating any rollback journal. Reinstall still needs actual closed rollback
+and new root inventory, with immutable binding and issuance receipt. The
+terminal coordinator state additionally verifies the complete chronological
+selected rollback/reinstall chain. Bounded failure phases do not expose
+raw data, credentials or signing material.
+
+No general human flags, no pilot, no backup gate, no new client bundle.
+The actual rollback and reinstallation must be observed before any PASS.

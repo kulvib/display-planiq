@@ -240,6 +240,8 @@ def test_rollback_cycle_history_compatible_baseline_no_mutation(monkeypatch):
     monkeypatch.setattr(cycle.install,"installation_rows",lambda s:[first])
     monkeypatch.setattr(cycle.install,"observe_existing_attempt",lambda s:{"state":"already_attempted"})
     session = SimpleNamespace(exec=lambda q:SimpleNamespace(all=lambda:[]))
+    monkeypatch.setattr(cycle.rollback,"CREATION_ENABLED",False)
+    monkeypatch.setattr(cycle.install,"REINSTALL_CREATION_ENABLED",False)
     assert cycle.observe(session) == "history_compatible_baseline"
     monkeypatch.setattr(cycle.rollback,"CREATION_ENABLED",True)
     assert cycle.observe(session) == "history_compatible_baseline"
@@ -247,3 +249,24 @@ def test_rollback_cycle_history_compatible_baseline_no_mutation(monkeypatch):
     assert cycle.observe(session) == "rollback_ready"
     first.state = "failed"
     assert cycle.observe(session) == "waiting_installation"
+
+
+def test_machine_cycle_pending_log_has_bounded_phase(monkeypatch,caplog):
+    import logging
+    import subprocess
+    from types import SimpleNamespace
+    from service1 import clientflow_machine_install as install
+    monkeypatch.setenv("DATABASE_URL",install.DB_URL)
+    monkeypatch.setenv("RENDER_GIT_COMMIT","a"*40)
+    monkeypatch.setattr(main.Path,"is_file",lambda self:True)
+    with caplog.at_level(logging.INFO,logger="uvicorn.error"):
+        monkeypatch.setattr(subprocess,"run",lambda *a,**k:SimpleNamespace(
+            returncode=1,stdout="",stderr="MACHINE_ROLLBACK_CYCLE=WAIT:rollback_admission:PreparationDenied"))
+        main.attempt_machine_rollback_cycle_once()
+        assert "reason=rollback_admission:PreparationDenied" in caplog.text
+        caplog.clear()
+        monkeypatch.setattr(subprocess,"run",lambda *a,**k:SimpleNamespace(
+            returncode=1,stdout="",stderr="MACHINE_ROLLBACK_CYCLE=WAIT:rollback_admission:untrusted text"))
+        main.attempt_machine_rollback_cycle_once()
+        assert "reason=unverified" in caplog.text
+        assert "untrusted text" not in caplog.text
