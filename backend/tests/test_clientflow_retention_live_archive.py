@@ -141,7 +141,9 @@ def test_pending_registration_does_not_inherit_historical_archive_or_runtime_aut
 
     from scripts.tests.qualification_registry_fixture import reviewed_1255_transition
     registry, rotated = reviewed_1255_transition()
-    assert load_registry() == rotated
+    live_registry = load_registry()
+    assert live_registry["releases"][:-1] == rotated["releases"]
+    assert live_registry["transitions"][:-1] == rotated["transitions"]
     source, target, revision = registered_qualification(registry)
     assert source["snapshot"]["target_release_sequence"] == 1254
     assert target["snapshot"]["target_release_sequence"] == 1255
@@ -159,7 +161,7 @@ def test_pending_registration_does_not_inherit_historical_archive_or_runtime_aut
 
 def test_rotated_1255_does_not_inherit_historical_archive_or_runtime_authority():
     registry = load_registry()
-    assert registry["active"]["revision"] == 5 and registry["active"]["enabled"] is False
+    assert registry["active"]["revision"] == 6 and registry["active"]["enabled"] is False
     with pytest.raises(ArchiveReferenceDenied, match="Archive reference registry differs"):
         load_reference(registry)
     with pytest.raises(ArchiveReferenceDenied, match="Archive reference registry differs"):

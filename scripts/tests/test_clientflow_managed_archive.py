@@ -147,8 +147,8 @@ def test_actual_1254_successor_review_uses_all_five_verified_snapshots(monkeypat
     assert actual["active"]["enabled"] is False
     from scripts.tests.qualification_registry_fixture import pre_1255_registration_registry
     assert pre_1255_registration_registry() == result["proposal"]["registry"]
-    assert actual["releases"][:-1] == result["proposal"]["registry"]["releases"]
-    assert actual["transitions"][:-1] == result["proposal"]["registry"]["transitions"]
+    assert actual["releases"][:-2] == result["proposal"]["registry"]["releases"]
+    assert actual["transitions"][:-2] == result["proposal"]["registry"]["transitions"]
     assert not any(result[k] for k in ("live_control_verified", "live_store_verified",
         "physical_successor_accepted", "rotation_authorized", "deletion_authorized", "deployment_authorized"))
     def missing(row, directory, **kwargs):
@@ -270,7 +270,10 @@ def test_historical_archive_scope_requires_exact_live_append(monkeypatch):
 
     historical = pre_1255_registration_registry()
     assert audit.reviewed_1254_archive_registry() == historical
-    live = audit.load_registry()
+    actual = audit.load_registry()
+    from scripts.tests.qualification_registry_fixture import reviewed_1255_transition
+    _, live = reviewed_1255_transition()
+    assert actual == audit.propose_next_registry(registry=live)
     assert live["active"]["enabled"] is False
     opened = {**live, "active": {**live["active"], "enabled": True}}
     monkeypatch.setattr(audit, "load_registry", lambda: opened)
@@ -295,10 +298,12 @@ def test_promoted_catalog_preserves_exact_historical_archive_input():
 
 
 def test_next_candidate_rotation_proposal_preserves_closed_standard_and_history():
-    current = audit.load_registry()
+    from scripts.tests.qualification_registry_fixture import reviewed_1255_transition
+    _, current = reviewed_1255_transition()
     before = deepcopy(current)
     proposed = audit.propose_next_registry(registry=current)
     assert current == before
+    assert audit.load_registry() == proposed
     assert proposed["active"] == {"source_release_id": audit.ORDINARY_CANDIDATE_ID,
         "target_release_id": audit.NEXT_CANDIDATE_ID, "revision": 6, "enabled": False}
     assert proposed["retained_release_ids"] == [audit.INCOMING, audit.ORDINARY_CANDIDATE_ID,
@@ -313,7 +318,8 @@ def test_next_candidate_rotation_proposal_preserves_closed_standard_and_history(
 
 
 def test_next_candidate_review_verifies_all_required_archives_without_authority(monkeypatch):
-    current = audit.load_registry()
+    from scripts.tests.qualification_registry_fixture import reviewed_1255_transition
+    _, current = reviewed_1255_transition()
     before = deepcopy(current)
     monkeypatch.setattr(audit, "load_registry", lambda: current)
     def verify(registry, *, release_ids, **kwargs):
@@ -327,13 +333,17 @@ def test_next_candidate_review_verifies_all_required_archives_without_authority(
     assert current == before
     assert result["candidate_registered"] is False
     assert not any(v for k, v in result.items() if k.endswith("_authorized"))
+    successor = audit.propose_next_registry(registry=current)
+    monkeypatch.setattr(audit, "load_registry", lambda: successor)
+    assert audit.review_next_candidate()["candidate_registered"] is True
     monkeypatch.setattr(audit, "audit", lambda *a, **k: {"verified": []})
     with pytest.raises(audit.ArchiveDenied, match="Incomplete next rotation"):
         audit.review_next_candidate()
 
 
 def test_next_candidate_rejects_open_or_changed_predecessor_and_modified_record(tmp_path):
-    current = audit.load_registry()
+    from scripts.tests.qualification_registry_fixture import reviewed_1255_transition
+    _, current = reviewed_1255_transition()
     current["active"]["enabled"] = True
     with pytest.raises(audit.ArchiveDenied, match="Exact closed 1255"):
         audit.propose_next_registry(registry=current)

@@ -46,3 +46,16 @@ def test_automatic_inventory_never_orders_open_or_unpromoted_policy(monkeypatch)
         "active":{"enabled":False,"target_release_id":"target","revision":5}})
     session=SimpleNamespace(get=lambda *a:SimpleNamespace(stable_release_id="source",revision=5))
     assert inventory.maintain_automatic_surveys(session) is None
+
+
+def test_automatic_inventory_recognizes_exact_closed_source_and_promoted_target():
+    active = {"source_release_id": "source", "target_release_id": "target",
+              "revision": 6, "enabled": False}
+    for release_id, revision in (("source", 6), ("target", 7)):
+        assert inventory._closed_observation_binding(
+            active, SimpleNamespace(stable_release_id=release_id, revision=revision))
+    for release_id, revision in (("source", 7), ("target", 6), ("unknown", 6)):
+        assert not inventory._closed_observation_binding(
+            active, SimpleNamespace(stable_release_id=release_id, revision=revision))
+    assert not inventory._closed_observation_binding(
+        {**active, "enabled": True}, SimpleNamespace(stable_release_id="source", revision=6))
