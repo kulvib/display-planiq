@@ -104,3 +104,71 @@ def test_installation_anchor_uses_last_closed_installation_not_global_stable(mon
     with pytest.raises(prep.PreparationDenied, match="history differs"):
         selected.require_anchor(None, deployment, {**doc, "source":target["snapshot"],
             "highest_release_sequence":target["snapshot"]["target_release_sequence"]})
+
+
+def _machine_document():
+    from service1 import clientflow_machine_rollback as machine
+    from service1 import clientflow_machine_install as install
+    registry = load_registry()
+    src = release_record(registry,install.TARGET_ID)["snapshot"]
+    dst = release_record(registry,install.SOURCE_ID)["snapshot"]
+    did, sid, opid, cred = (str(uuid4()) for _ in range(4))
+    return {"schema_version":2,"operation_id":opid,"client_id":3,"actor_user_id":None,
+        "organization_id":None,"deployment_id":did,"credential_id":cred,
+        "source":src,"target":dst,"control_revision":install.REVISION,"registry_sha256":install.REGISTRY,
+        "security_policy_sha256":"a"*64,"inventory_sha256":"b"*64,"survey_id":sid,
+        "installation_source":"server","highest_release_sequence":1256,
+        "reason":machine.REASON,"reason_sha256":reason_hash(machine.REASON),
+        "authorization_at":100,"authorization_expires_at":100+authority.APPROVAL_TTL,
+        "target_manifest_sha256":"c"*64,"target_source_tree_sha256":"d"*64,
+        machine.FIELD:{"authority":machine.AUTHORITY,"rotation_plan_sha256":install.PLAN,
+                       "first_installation_id":did,"survey_id":sid}}
+
+
+def test_machine_rollback_history_is_exact_and_creation_closed():
+    from service1 import clientflow_machine_rollback as machine
+    doc = _machine_document()
+    assert machine.CREATION_ENABLED is False
+    with pytest.raises(prep.PreparationDenied,match="compatible runtime"):
+        machine.create(None)
+    assert machine.validate_document(doc) == doc[machine.FIELD]
+    selected.verify_authorization(doc,actor_user_id=None,reason=machine.REASON,now=100)
+    for changes in ({"client_id":4},{"actor_user_id":7},{"installation_source":"local"},
+                    {"highest_release_sequence":1257},{"control_revision":7},
+                    {"deployment_id":str(uuid4())},{"survey_id":str(uuid4())},
+                    {"target":doc["source"]},{"registry_sha256":"0"*64}):
+        with pytest.raises(prep.PreparationDenied):
+            machine.validate_document({**doc,**changes})
+    del doc[machine.FIELD]
+    with pytest.raises(prep.PreparationDenied):
+        selected.verify_authorization(doc,actor_user_id=None,reason=machine.REASON,now=100)
+
+
+def test_machine_approval_requires_matching_bound_order_and_never_uses_human_actor():
+    from service1 import clientflow_machine_rollback as machine
+    doc = _machine_document()
+    data = {"operation_id":doc["operation_id"],"request_sha256":"a"*64,"proof_sha256":"b"*64,
+            "actor_user_id":None,"reason":machine.REASON,"reason_sha256":reason_hash(machine.REASON),
+            "approved_at":101,"expires_at":101+authority.APPROVAL_TTL,"rollback_authorized":False,
+            machine.FIELD:doc[machine.FIELD]}
+    event = SimpleNamespace(payload=data)
+    assert authority._validate_authority_marker(event,authority.APPROVED,doc) is event
+    with pytest.raises(prep.PreparationDenied):
+        authority._validate_authority_marker(event,authority.APPROVED)
+    for changed in ({**data,"actor_user_id":7},{**data,machine.FIELD:{**doc[machine.FIELD],"survey_id":str(uuid4())}}):
+        with pytest.raises(prep.PreparationDenied):
+            authority._validate_authority_marker(SimpleNamespace(payload=changed),authority.APPROVED,doc)
+    with pytest.raises(prep.PreparationDenied):
+        machine.require_actor(None,SimpleNamespace(deployment_id=doc["deployment_id"],
+            credential_id=doc["credential_id"]),doc,7)
+
+
+def test_human_selected_order_cannot_use_machine_null_actor(monkeypatch):
+    monkeypatch.setattr(selected,"lock_system_client",lambda *a:None)
+    monkeypatch.setattr(prep,"_identity",lambda *a:(object(),object()))
+    monkeypatch.setattr(prep,"_control",lambda *a:(object(),object()))
+    with pytest.raises(prep.PreparationDenied,match="requires a user"):
+        selected.create(None,client_id=3,actor_user_id=None,request_id=str(uuid4()),
+            survey_id=str(uuid4()),source_id="source",target_id="target",
+            expected_organization_id=None,expected_revision=6,reason="fixture",
+            reauthenticate=lambda:pytest.fail("null actor must not reauthenticate"))

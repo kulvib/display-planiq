@@ -625,3 +625,23 @@ No new order is retried once a target attempt exists. Neither a successful insta
 The immutable 1256 source contains server-stage, selected-local rollback and signed forward-reinstall code. Those protocol flags and reviewed pair sets remain closed: the existence of source code is not actual compatibility or execution evidence. The active revision 6 registry currently certifies only 1255 -> 1256. Rolling back to any other earlier retained/local release would require independently reviewed direct forward compatibility before an equal-high-water reinstall, not an assumption.
 
 The periodic read-only qualifier now consumes the latest authenticated root survey for the actual installed 1256, after exact durable machine success, a quiescent complete fleet and retained-byte verification. It distinguishes Server-first candidates from local-only candidates, source trust and configured signer, reviewed pair, protocol gates and exact direct reentry. Missing local payload proof stays explicitly unverified until the existing privileged preparation protocol checks it. No human actor, new survey click, signer secret disclosure, order, permit, promotion, or frontend change. Survey receipts are invalidated by newer deployment and rollback journal activity, including closure on an older deployment; automatic survey refresh uses the same rule. The existing reconciliation result remains backward compatible. Tests cover server preference, older local source, missing direct edge, modified source manifest, wrong retained store, pre-install waiting, latest-batch denial and journal invalidation.
+
+
+### 69F-I42E: history-compatible machine-owned selected Server rollback
+
+PR 519 passed PR CI #2595 and main CI #2596. The actual first installation
+of 1256 on the designated test client was authenticated as succeeded.
+Add a separate internal machine request format to the existing selected-v2
+preparation, approval, Server download and signing boundaries. Null actor
+alone never grants authority: validate the exact immutable original machine
+installation, client, credential, registry, rotation plan, 1256/1255 bundle
+identities, current closed policy and expiry. The signer and local preparation
+still use all existing proof gates. The human path retains a positive
+authenticated user. Historical machine approval validation does not depend
+on the new-creation flag. No new API or client bundle.
+
+The new internal create path is intentionally closed in this compatibility
+baseline. It reuses the authenticated latest root survey and one-attempt
+journal; no actual rollback is ordered before exact signed machine
+reinstallation admission, the approved pair and runtime recovery compatibility
+are independently verified. Existing selected protocol flags remain unchanged.

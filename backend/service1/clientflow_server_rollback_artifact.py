@@ -61,7 +61,8 @@ def open_download(session, *, client_id, credential_id, operation_id, request_sh
         and digest(policy) == doc["security_policy_sha256"] and latest is not None
         and latest.id == row.deployment_id and latest.state == "succeeded",
         "Server rollback authority changed")
-    prep._actor(session, doc["actor_user_id"])
+    from . import clientflow_machine_rollback as machine
+    machine.require_actor(session, row, doc, doc["actor_user_id"])
     selected.require_anchor(session, latest, doc, exclude_operation_id=row.id)
     from .clientflow_managed_release_registry import release_record
     from .clientflow_release_security_policy import require_centrally_eligible_release

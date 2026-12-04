@@ -59,19 +59,23 @@ def _marker(session, row, body, kind):
     event = prep._marker(session, row, body, kind)
     if event is None:
         return None
-    return _validate_authority_marker(event, kind)
+    return _validate_authority_marker(event, kind, body["request"])
 
 
-def _validate_authority_marker(event, kind):
+def _validate_authority_marker(event, kind, doc=None):
     data = event.payload
     if kind == APPROVED:
-        prep.require(set(data) == {"operation_id", "request_sha256", "proof_sha256", "actor_user_id",
-                                  "reason", "reason_sha256", "approved_at", "expires_at", "rollback_authorized"}
+        from . import clientflow_machine_rollback as machine
+        fields = {"operation_id", "request_sha256", "proof_sha256", "actor_user_id",
+                  "reason", "reason_sha256", "approved_at", "expires_at", "rollback_authorized"}
+        if doc is not None and machine.is_machine(doc):
+            fields.add(machine.FIELD)
+        prep.require(set(data) == fields
                      and data["rollback_authorized"] is False
-                     and type(data["actor_user_id"]) is int and data["actor_user_id"] > 0
                      and type(data["approved_at"]) is int and type(data["expires_at"]) is int
                      and data["expires_at"] == data["approved_at"] + APPROVAL_TTL
                      and reason_hash(data["reason"]) == data["reason_sha256"], "Rollback approval differs")
+        machine.require_approval_identity(doc or {}, data)
     elif kind == ISSUED:
         prep.require(set(data) == {"operation_id", "request_sha256", "proof_sha256",
                                   "approval_sha256", "envelope_sha256", "rollback_authorized"}
@@ -166,7 +170,8 @@ def _context(session, *, client_id, operation_id, request_sha256, proof_sha256, 
 def approve(session, *, client_id, operation_id, request_sha256, proof_sha256, actor_user_id, reason):
     row, body, _, _ = _context(session, client_id=client_id, operation_id=operation_id,
                                request_sha256=request_sha256, proof_sha256=proof_sha256)
-    prep._actor(session, actor_user_id)
+    from . import clientflow_machine_rollback as machine
+    machine.require_actor(session, row, body["request"], actor_user_id)
     reason = reason.strip()
     reason_digest = reason_hash(reason)
     if body["request"].get("schema_version") == 2:
@@ -184,6 +189,9 @@ def approve(session, *, client_id, operation_id, request_sha256, proof_sha256, a
     data = {"operation_id": row.id, "request_sha256": request_sha256, "proof_sha256": proof_sha256,
             "actor_user_id": actor_user_id, "reason": reason, "reason_sha256": reason_digest,
             "approved_at": now, "expires_at": now + APPROVAL_TTL, "rollback_authorized": False}
+    if machine.is_machine(body["request"]):
+        data[machine.FIELD] = body["request"][machine.FIELD]
+    machine.require_approval_identity(body["request"], data)
     append_event(session, deployment_id=row.deployment_id, credential_id=row.credential_id,
                  event_type=APPROVED, event_id=prep.event_id(APPROVED, row.id), payload=data)
     session.flush()
@@ -228,7 +236,8 @@ def fence_and_sign(session, *, client_id, credential_id, operation_id, request_s
     prep.require(approval is not None and digest(approval.payload) == approval_sha256
                  and approval.payload["proof_sha256"] == proof_sha256, "Rollback approval differs")
     data = approval.payload
-    prep._actor(session, data["actor_user_id"])
+    from . import clientflow_machine_rollback as machine
+    machine.require_actor(session, row, doc, data["actor_user_id"])
     now = _now()
     prep.require(data["approved_at"] <= now < data["expires_at"], "Rollback approval expired")
     if doc.get("schema_version") == 2:

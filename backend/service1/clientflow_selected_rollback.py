@@ -116,6 +116,8 @@ def create(session, *, client_id, actor_user_id, request_id, survey_id, source_i
     lock_system_client(session, client_id)
     client, credential = prep._identity(session, client_id)
     control, _stable = prep._control(session)
+    prep.require(type(actor_user_id) is int and actor_user_id > 0,
+                 "Human selected rollback requires a user")
     reauthenticate()
     prior = session.get(ClientFlowDeploymentEvent, request_id)
     if prior is not None:
@@ -185,6 +187,13 @@ def create(session, *, client_id, actor_user_id, request_id, survey_id, source_i
 
 def verify_authorization(doc, *, actor_user_id, reason, now):
     from .clientflow_managed_rollback_authority import APPROVAL_TTL
+    from . import clientflow_machine_rollback as machine
+    if machine.is_machine(doc):
+        machine.validate_document(doc)
+        prep.require(actor_user_id is None, "Machine rollback cannot impersonate a user")
+    else:
+        prep.require(type(actor_user_id) is int and actor_user_id > 0,
+                     "Selected rollback requires a human actor")
     prep.require(doc.get("schema_version") == 2 and doc.get("installation_source") in {"local", "server"}
                  and type(doc.get("authorization_at")) is int
                  and type(doc.get("authorization_expires_at")) is int
