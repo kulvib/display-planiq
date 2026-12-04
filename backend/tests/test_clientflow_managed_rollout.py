@@ -896,3 +896,73 @@ def test_client_purge_preserves_unresolved_sibling_receipt(creation_session, kin
     session.commit()
     _require_batch_receipt_purge_safe(session, client_id=7)
     assert session.get(ClientFlowDeploymentEvent, receipt_id) is not None
+
+
+def _machine_binding(policy):
+    from service1 import clientflow_machine_install as machine
+    return {"authority": machine.AUTHORITY, "registry_sha256": machine.REGISTRY,
+        "rotation_plan_sha256": machine.PLAN, "client_id": machine.CLIENT_ID,
+        "organization_id": None, "credential_id": "00000000-0000-4000-8000-000000000001",
+        "survey_id": "00000000-0000-4000-8000-000000000002",
+        "source_commit": policy.target["source_commit"], "ci_run_id": 1, "ci_run_attempt": 1}
+
+
+def test_machine_first_installation_history_cannot_be_forged_as_human_or_reinstall():
+    from service1 import clientflow_machine_install as machine
+    policy = managed.current_policy()
+    binding = _machine_binding(policy)
+    row = SimpleNamespace(**policy.target, id="machine-fixture", client_id=3,
+                          requested_by_user_id=None, allow_downgrade=False)
+    event = SimpleNamespace(credential_id=None, payload={
+        **managed.authorization_payload(policy), machine.ORDER_FIELD: binding})
+    session = SimpleNamespace(exec=lambda query: SimpleNamespace(all=lambda: [event]))
+    managed.require_order_evidence(session, row, policy)
+    for field, value in (("client_id", 7), ("ci_run_id", True), ("survey_id", "fake"),
+                         ("registry_sha256", "0"*64), ("source_commit", "0"*40)):
+        event.payload[machine.ORDER_FIELD] = {**binding, field: value}
+        with pytest.raises(managed.ManagedRolloutDenied):
+            managed.require_order_evidence(session, row, policy)
+    event.payload[machine.ORDER_FIELD] = binding
+    row.requested_by_user_id = 1
+    with pytest.raises(managed.ManagedRolloutDenied):
+        managed.require_order_evidence(session, row, policy)
+    row.requested_by_user_id = None
+    event.payload.pop(machine.ORDER_FIELD)
+    with pytest.raises(managed.ManagedRolloutDenied):
+        managed.require_order_evidence(session, row, policy)
+
+
+def test_machine_current_scope_requires_verified_startup_proof_and_closed_policy(monkeypatch):
+    from service1 import clientflow_machine_install as machine
+    policy = managed.current_policy()
+    monkeypatch.delenv(machine.PROOF_ENV, raising=False)
+    monkeypatch.setenv("DATABASE_URL", machine.DB_URL)
+    with pytest.raises(managed.ManagedRolloutDenied):
+        machine.require_current_scope(policy)
+    monkeypatch.setenv(machine.PROOF_ENV, machine.PLAN)
+    machine.require_current_scope(policy)
+    with pytest.raises(managed.ManagedRolloutDenied):
+        machine.require_current_scope(replace(policy, enabled=True))
+    with pytest.raises(managed.ManagedRolloutDenied):
+        machine.require_current_scope(replace(policy, revision=policy.revision+1))
+    # Historical order evidence remains valid even when current proof is gone.
+    binding = _machine_binding(policy)
+    row = SimpleNamespace(client_id=3, requested_by_user_id=None)
+    monkeypatch.delenv(machine.PROOF_ENV)
+    assert machine.validate_binding(binding, row, policy) == binding
+
+
+def test_machine_visibility_keeps_active_recovery_independent_of_current_admission(monkeypatch):
+    from service1 import clientflow_machine_install as machine
+    checks = []
+    monkeypatch.setattr(machine, "require_bound_credential", lambda s, d, c: checks.append(("credential", c)))
+    monkeypatch.setattr(machine, "require_access", lambda s, d: checks.append(("access", d.state)))
+    row = SimpleNamespace(state="authorized", completed_at=None)
+    assert machine.visible_to_updater(None, row, "credential")
+    assert checks == [("credential", "credential"), ("access", "authorized")]
+    checks.clear()
+    row.state = "rolling_back"
+    assert machine.visible_to_updater(None, row, "credential")
+    assert checks == [("credential", "credential")]
+    row.completed_at = object()
+    assert not machine.visible_to_updater(None, row, "credential")

@@ -157,7 +157,7 @@ def authenticate_artifact_request(
     try:
         require_access(session, deployment)
         from .clientflow_qualification_authority import marker
-        if marker(session, deployment) is not None:
+        if deployment.requested_by_user_id is None or marker(session, deployment) is not None:
             from .clientflow_managed_rollout import require_credential
             require_credential(session, deployment, credential.id)
     except (ValueError, RuntimeError) as exc:

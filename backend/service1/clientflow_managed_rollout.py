@@ -633,7 +633,14 @@ def authorization_payload(policy):
 
 
 def authorize_creation(session, *, snapshot, client_id, requested_by_user_id, allow_downgrade, authority,
-                       expected_source_version=None, expected_organization_id=None):
+                       expected_source_version=None, expected_organization_id=None, machine_context=None):
+    from . import clientflow_machine_install as machine
+    if authority == machine.AUTHORITY:
+        return machine.require_creation(session, snapshot=snapshot, client_id=client_id,
+            requested_by_user_id=requested_by_user_id, allow_downgrade=allow_downgrade,
+            expected_source_version=expected_source_version,
+            expected_organization_id=expected_organization_id, machine_context=machine_context)
+    require(machine_context is None, "Machine context cannot authorize a human order")
     from .clientflow_qualification_planning import QUALIFICATION_AUTHORITY
     if authority == QUALIFICATION_AUTHORITY:
         from .clientflow_qualification_authority import require_creation
@@ -667,9 +674,7 @@ def authorize_creation(session, *, snapshot, client_id, requested_by_user_id, al
 
 
 def require_order_evidence(session, deployment, policy):
-    require(deployment.allow_downgrade is False and type(deployment.requested_by_user_id) is int
-            and deployment.requested_by_user_id > 0,
-            "Ugyldig managed bestilling")
+    require(deployment.allow_downgrade is False, "Ugyldig managed bestilling")
     require_snapshot(policy, {key: getattr(deployment, key, None) for key in policy.target})
     events = session.exec(select(ClientFlowDeploymentEvent).where(
         ClientFlowDeploymentEvent.deployment_id == deployment.id,
@@ -678,6 +683,13 @@ def require_order_evidence(session, deployment, policy):
             and isinstance(events[0].payload, dict), "Managed autorisationsbevis mangler")
     from . import clientflow_forward_reinstall as reinstall
     payload = dict(events[0].payload)
+    from . import clientflow_machine_install as machine
+    if machine.ORDER_FIELD in payload:
+        require(reinstall.ORDER_FIELD not in payload, "Machine first installation cannot reinstall")
+        machine.validate_binding(payload.pop(machine.ORDER_FIELD), deployment, policy)
+    else:
+        require(type(deployment.requested_by_user_id) is int and deployment.requested_by_user_id > 0,
+                "Ugyldig managed bestilling")
     if reinstall.ORDER_FIELD in payload:
         reinstall.validate_order_binding(payload.pop(reinstall.ORDER_FIELD), policy)
     require(payload == authorization_payload(policy), "Managed autorisationsbevis mangler")
@@ -776,6 +788,10 @@ def admit_queued_deployment(session, deployment, credential_id):
     policy = current_policy()
     if not is_managed(deployment, policy):
         return True
+    if deployment.requested_by_user_id is None:
+        from .clientflow_machine_install import visible_to_updater
+        require_credential(session, deployment, credential_id)
+        return visible_to_updater(session, deployment, credential_id)
     from .clientflow_qualification_authority import marker, visible_to_updater
     if marker(session, deployment) is not None:
         require_credential(session, deployment, credential_id)
@@ -825,6 +841,10 @@ def require_access(session, deployment):
     policy = current_policy()
     if not is_managed(deployment, policy):
         return
+    if deployment.requested_by_user_id is None:
+        from .clientflow_machine_install import require_access as machine_access
+        machine_access(session, deployment)
+        return
     from .clientflow_qualification_authority import marker, require_access as qualification_access
     qualified = marker(session, deployment)
     if qualified is not None:
@@ -843,6 +863,10 @@ def require_credential(session, deployment, credential_id):
     credential = session.get(ClientFlowUpdateCredential, credential_id) if credential_id is not None else None
     require(credential is not None and credential.client_id == deployment.client_id
             and credential.revoked_at is None, "Aktiv Update-identitet matcher ikke deployment")
+    if is_managed(deployment) and deployment.requested_by_user_id is None:
+        from .clientflow_machine_install import require_bound_credential
+        require_bound_credential(session, deployment, credential_id)
+        return
     from .clientflow_qualification_authority import marker, credential_binding
     if marker(session, deployment) is not None:
         credential_binding(session, deployment, credential_id)

@@ -129,9 +129,11 @@ def test_qualification_observation_is_independent_of_historical_postcheck(monkey
     monkeypatch.setattr(main.asyncio, "to_thread", thread)
     monkeypatch.setattr(main, "maintain_release_inventory_once", lambda: events.append(("inventory", scans)))
     monkeypatch.setattr(main, "observe_next_rotation_once", lambda: events.append(("postcheck", scans)) or False)
+    monkeypatch.setattr(main, "attempt_machine_install_once", lambda: events.append(("installation", scans)))
     monkeypatch.setattr(main, "observe_machine_qualification_once", lambda: events.append(("qualification", scans)))
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(main.release_inventory_maintenance_loop())
     assert [scan for kind, scan in events if kind == "inventory"] == [1, 2, 3, 4, 5]
     assert [scan for kind, scan in events if kind == "postcheck"] == [2, 5]
+    assert [scan for kind, scan in events if kind == "installation"] == [2, 5]
     assert [scan for kind, scan in events if kind == "qualification"] == [2, 5]

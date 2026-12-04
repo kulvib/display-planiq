@@ -403,6 +403,42 @@ def observe_machine_qualification_once() -> None:
         release_logger.info("machine_qualification_observation_pending runtime=%s", deployed)
 
 
+def attempt_machine_install_once() -> None:
+    """Only the verified root-startup proof enables this internal coordinator."""
+    import json
+    import re
+    import subprocess
+    import sys
+    from . import clientflow_machine_install as machine
+    if not machine.runtime_ready():
+        return
+    release_logger = logging.getLogger("uvicorn.error")
+    script = Path("/opt/display/scripts/clientflow_machine_install_runtime.py")
+    deployed = os.environ.get("RENDER_GIT_COMMIT", "")
+    if not script.is_file() or not re.fullmatch(r"[a-f0-9]{40}", deployed):
+        return
+    try:
+        result = subprocess.run([sys.executable, "-B", str(script), "--attempt-runtime"],
+            capture_output=True, text=True, timeout=180, check=False)
+        if result.returncode == 0 and len(result.stdout) <= 1024:
+            report = json.loads(result.stdout)
+            if report == {"state": "already_attempted"}:
+                return
+            if (isinstance(report, dict) and set(report) == {"state", "deployment_id"}
+                    and report["state"] == "ordered"
+                    and isinstance(report["deployment_id"], str)
+                    and re.fullmatch(r"[a-f0-9-]{36}", report["deployment_id"])):
+                release_logger.info("machine_installation_ordered runtime=%s release=%s deployment=%s",
+                    deployed, machine.TARGET_ID, report["deployment_id"])
+                return
+        marker = result.stderr.strip()
+        reason = marker.split(":")[-1] if re.fullmatch(
+            r"MACHINE_INSTALLATION=WAIT:[A-Za-z_][A-Za-z0-9_]{0,80}", marker) else "unverified"
+        release_logger.info("machine_installation_pending runtime=%s reason=%s", deployed, reason)
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+        release_logger.info("machine_installation_pending runtime=%s reason=coordinator_unavailable", deployed)
+
+
 async def release_inventory_maintenance_loop() -> None:
     scans = 0
     observed = False
@@ -417,6 +453,7 @@ async def release_inventory_maintenance_loop() -> None:
             # installation or recovery. The independent read-only qualifier must
             # still observe the new actual state after an API restart.
             if scans == 2 or scans % 5 == 0:
+                await asyncio.to_thread(attempt_machine_install_once)
                 await asyncio.to_thread(observe_machine_qualification_once)
         except asyncio.CancelledError:
             raise

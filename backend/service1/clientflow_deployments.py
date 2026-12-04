@@ -181,6 +181,7 @@ def create_authorized_deployment(
     managed_authority: str | None = None,
     managed_expected_source_version: str | None = None,
     managed_expected_organization_id: int | None = None,
+    machine_context: dict | None = None,
 ) -> ClientFlowDeployment:
     # Keep historical paths unchanged; a managed target must have its
     # own reviewed authority and exact durable source/target binding.
@@ -198,7 +199,7 @@ def create_authorized_deployment(
         }, client_id=client_id, requested_by_user_id=requested_by_user_id,
             allow_downgrade=allow_downgrade, authority=managed_authority,
             expected_source_version=managed_expected_source_version,
-            expected_organization_id=managed_expected_organization_id)
+            expected_organization_id=managed_expected_organization_id, machine_context=machine_context)
     except (ValueError, RuntimeError) as exc:
         raise ClientFlowDeploymentConflict(str(exc)) from exc
     if active_deployment(session, client_id=client_id, for_update=True) is not None:
@@ -253,6 +254,11 @@ def create_authorized_deployment(
         if managed_authority == QUALIFICATION_AUTHORITY:
             from .clientflow_qualification_authority import record_authority
             record_authority(session, deployment, managed_evidence)
+        from . import clientflow_machine_install as machine
+        if managed_authority == machine.AUTHORITY:
+            from .clientflow_managed_rollout import SLOT_EVENT, MANAGED_AUTHORITY
+            append_event(session, deployment_id=deployment.id, event_type=SLOT_EVENT,
+                         payload={"authority": MANAGED_AUTHORITY})
     try:
         session.flush()
     except IntegrityError as exc:

@@ -487,13 +487,14 @@ def authorize_clientflow_artifact_download(
             raise ClientFlowArtifactAuthorizationError(str(exc)) from exc
         from ..clientflow_qualification_authority import marker
         qualified = marker(session, deployment)
-        if qualified is not None:
+        if qualified is not None or deployment.requested_by_user_id is None:
             from ..clientflow_managed_rollout import require_credential
-            from ..clientflow_qualification_artifact import open_qualification_artifact
             try:
                 require_credential(session, deployment, principal.credential.id)
             except (ValueError, RuntimeError) as exc:
                 raise ClientFlowArtifactAuthorizationError(str(exc)) from exc
+        if qualified is not None:
+            from ..clientflow_qualification_artifact import open_qualification_artifact
             _, handle = open_qualification_artifact(qualified.target)
             handle.close()
         else:

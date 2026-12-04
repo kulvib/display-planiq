@@ -125,8 +125,17 @@ fi
 # Exact completed artifact-only rotations may retire their redundant copies
 # automatically. The executor checks fresh archive bytes, the latest
 # authenticated successor survey and the locked authority independently.
+# This process-local proof is never taken from Render configuration.
+# The root coordinator verifies the actual durable retirement completion.
+unset DISPLAY_RUNTIME_MACHINE_INSTALL_RETIREMENT_PROOF
 if [[ "$fresh_cluster" -eq 0 ]]; then
-  python /opt/display/scripts/clientflow_rotation_startup.py --retire-if-ready 9
+  retirement_status="$(python /opt/display/scripts/clientflow_rotation_startup.py --retire-if-ready 9)"
+  if [[ -n "$retirement_status" ]]; then
+    printf '%s\n' "$retirement_status"
+  fi
+  if [[ "$retirement_status" == "DISPLAY_NEXT_RETIREMENT=COMPLETE" ]]; then
+    export DISPLAY_RUNTIME_MACHINE_INSTALL_RETIREMENT_PROOF="c9bec64661df14cc3ec43efba2e81b475f78e066b8036a1168c7107f7ac06622"
+  fi
 fi
 
 cd /opt/display/backend
