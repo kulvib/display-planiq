@@ -374,10 +374,11 @@ def propose_next_registry(root=ROOT, *, registry=None):
 
 
 def review_next_candidate(root=ROOT, *, get=api, fetch=download):
-    """Verify all four rotation archive identities; no live authority or cutover."""
+    """Verify rotation and archived qualification identities; no live authority or cutover."""
     current = load_registry()
     proposed = propose_next_registry(root, registry=current)
-    ids = sorted(set(current["retained_release_ids"]) | set(proposed["retained_release_ids"]))
+    ids = sorted(set(current["retained_release_ids"]) | set(proposed["retained_release_ids"])
+                 | set(proposed.get("archived_qualification_ids", [])))
     report = audit(proposed, release_ids=ids, get=get, fetch=fetch)
     verified = report["verified"]
     require(len(verified) == len(ids)

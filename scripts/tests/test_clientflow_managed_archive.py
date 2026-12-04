@@ -312,14 +312,14 @@ def test_next_candidate_rotation_proposal_preserves_closed_standard_and_history(
     assert candidate["release"]["min_current_version"] == candidate["release"]["max_current_version"] == "1.4.5"
 
 
-def test_next_candidate_review_verifies_all_four_archives_without_authority(monkeypatch):
+def test_next_candidate_review_verifies_all_required_archives_without_authority(monkeypatch):
     current = audit.load_registry()
     before = deepcopy(current)
     monkeypatch.setattr(audit, "load_registry", lambda: current)
     def verify(registry, *, release_ids, **kwargs):
-        assert len(release_ids) == 4
+        assert len(release_ids) == 5
         assert set(release_ids) == {audit.STABLE, audit.INCOMING, audit.ORDINARY_CANDIDATE_ID,
-                                   audit.NEXT_CANDIDATE_ID}
+                                   audit.NEXT_CANDIDATE_ID, audit.QUALIFICATION}
         return {"verified": [{"snapshot": audit.release_record(registry, rid)["snapshot"],
                                "downloaded_bytes_verified": True} for rid in release_ids]}
     monkeypatch.setattr(audit, "audit", verify)

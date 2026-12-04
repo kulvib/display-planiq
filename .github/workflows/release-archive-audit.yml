@@ -78,7 +78,7 @@ jobs:
         run: python3 scripts/verify_clientflow_live_archive.py --historical-1254-review
 
   verify-next-rotation:
-    name: Verify exact 1256 successor and all four rotation archives
+    name: Verify exact 1256 successor and all required rotation and historical qualification archives
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

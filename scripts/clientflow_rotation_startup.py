@@ -54,6 +54,10 @@ REVIEW_SHA256 = "b9c3200d4307e4564264d41666b2963f53c975b05a746f288ec171b15bb1516
 # introduce both the exact review document and its SHA-256 pin. No env toggle.
 GENERAL_REVIEW = ROOT / "backend/service1/clientflow_general_rotation_review.json"
 GENERAL_REVIEW_SHA256 = "b55a3529a9397f79c7250780983a1e76f24eb4f8967c8fc52c9ada0801d095f5"
+# Preserve the completed prior rotation and its original receipt. A later
+# source-reviewed successor has a separate pin; no file/flag can enable it.
+NEXT_REVIEW = ROOT / "backend/service1/clientflow_next_rotation_review.json"
+NEXT_REVIEW_SHA256 = None
 # Restore-only source baseline for the exact forthcoming 1255 transition.
 # The live registry remains unchanged. This pin cannot start a forward
 # rotation; a separate source-reviewed general activation is required.
@@ -195,6 +199,54 @@ def reviewed_transition():
     return reviewed_historical_transition()
 
 
+def next_predecessor_review(data, plan):
+    """Bind the next transaction to the exact completed generalized predecessor."""
+    if NEXT_REVIEW_SHA256 is None:
+        return None
+    previous, prior_plan, _, _ = reviewed_transition()
+    require(previous["schema_version"] == 2 and previous["activation_enabled"] is True
+            and data["schema_version"] == 2 and data["old_registry"] == previous["new_registry"]
+            and plan["current_registry_fingerprint"] == prior_plan["proposed_registry_fingerprint"]
+            and plan["control_revision"] == prior_plan["control_revision"] + 1
+            and plan["stable_release_id"] == prior_plan["incoming"]
+            and "inventory_protocol" not in plan,
+            "Next rotation must extend the exact completed generalized predecessor")
+    return previous, prior_plan
+
+
+def reviewed_next_transition():
+    if NEXT_REVIEW_SHA256 is None:
+        require(not NEXT_REVIEW.exists() and not NEXT_REVIEW.is_symlink(),
+                "Unpinned next rotation review")
+        return None
+    require(isinstance(NEXT_REVIEW_SHA256, str) and re.fullmatch(r"[a-f0-9]{64}", NEXT_REVIEW_SHA256)
+            and not NEXT_REVIEW.is_symlink() and NEXT_REVIEW.is_file()
+            and NEXT_REVIEW.stat().st_size <= MAX_MESSAGE, "Invalid next rotation review pin")
+    raw = NEXT_REVIEW.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == NEXT_REVIEW_SHA256, "Next rotation review changed")
+    result = reviewed_generalized_transition(json.loads(raw))
+    data, plan, _, _ = result
+    next_predecessor_review(data, plan)
+    return result
+
+
+def verify_next_predecessor(fd, data, plan):
+    predecessor = next_predecessor_review(data, plan)
+    if predecessor is None:
+        return None
+    previous, prior_plan = predecessor
+    require(completion_present(fd, prior_plan), "Next rotation requires completed predecessor")
+    verify_completion_receipt(fd, prior_plan, previous["expected_control"],
+                              prior_plan["proposed_registry_fingerprint"])
+    return predecessor
+
+
+def require_next_worker_scope(data, plan, binding, *, restoring):
+    if next_predecessor_review(data, plan) is not None:
+        require(binding != plan["current_registry_fingerprint"] or restoring is True,
+                "Next rotation predecessor is restore-only")
+
+
 def runtime_reviewed_transition():
     """Choose the deployed review without granting forward authority.
 
@@ -203,6 +255,13 @@ def runtime_reviewed_transition():
     rollback to this image with an existing valid new rotation intent.
     """
     binding = fingerprint(load_registry())
+    next_review = reviewed_next_transition()
+    if next_review is not None:
+        data, plan, _, _ = next_review
+        require(binding in (plan["current_registry_fingerprint"],
+                            plan["proposed_registry_fingerprint"],
+                            enabled_successor_fingerprint(data)), "Unreviewed next runtime registry")
+        return next_review
     if GENERAL_REVIEW_SHA256 is None and binding == ORDINARY_1255_REGISTRATION:
         require(not GENERAL_REVIEW.exists() and not GENERAL_REVIEW.is_symlink(),
                 "Unpinned generalized startup review")
@@ -565,6 +624,13 @@ def startup_mode(mount, fd, data, plan, binding, *, artifact_owner=None, retirem
     old, new = plan["current_registry_fingerprint"], plan["proposed_registry_fingerprint"]
     if data["schema_version"] == 2:
         verify_retirement_journals(fd, plan, retirement)
+    next_predecessor = verify_next_predecessor(fd, data, plan)
+    if next_predecessor is not None and not present(fd) and not completion_present(fd, plan):
+        previous, prior_plan = next_predecessor
+        require(artifact_owner is not None, "Artifact owner required")
+        verify_completed_store(fd, prior_plan, previous["expected_control"],
+                               prior_plan["proposed_registry_fingerprint"],
+                               artifact_owner=artifact_owner)
     predecessor = legacy_1255_historical_review(data, plan)
     if predecessor is not None:
         historical, prior_plan = predecessor
@@ -770,6 +836,7 @@ def worker():
             "Unexpected authority request")
     if GENERAL_REVIEW_SHA256 is None and binding == ORDINARY_1255_REGISTRATION:
         require(restoring, "1255 baseline is restore-only")
+    require_next_worker_scope(data, plan, binding, restoring=restoring)
     extra = {"restore_only": True} if restoring else {}
     if data["schema_version"] == 2 and not restoring:
         # Fresh authenticated reports are selected under the live database lock,
@@ -919,6 +986,17 @@ def execute_startup(fd):
 
 def require_preflight_cluster(mount, fd, data, plan, binding):
     """Reject missing cluster/receipt before mount normalization or DB startup."""
+    if next_predecessor_review(data, plan) is not None:
+        require(binding in (plan["current_registry_fingerprint"], plan["proposed_registry_fingerprint"],
+                            enabled_successor_fingerprint(data)), "Unreviewed next runtime registry")
+        version = mount / "postgres/data/PG_VERSION"
+        require(version.is_file() and not version.is_symlink(),
+                "Next rotation requires existing PostgreSQL cluster")
+        verify_mount_lock(mount, fd)
+        verify_next_predecessor(fd, data, plan)
+        if data["activation_enabled"]:
+            require_activation_backup(data)
+        return
     predecessor = legacy_1255_historical_review(data, plan)
     if predecessor is not None:
         require(binding in (plan["current_registry_fingerprint"], plan["proposed_registry_fingerprint"],
