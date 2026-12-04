@@ -479,6 +479,11 @@ def _credential_event(session, deployment, event_type):
     credential = session.get(ClientFlowUpdateCredential, rows[0].credential_id)
     require(credential is not None and credential.client_id == deployment.client_id,
             "Updater-bevis matcher ikke klient")
+    # For machine orders, historical evidence must also match the immutable
+    # order-time identity. Revocation after completion does not erase history.
+    if isinstance(deployment, ClientFlowDeployment) and deployment.requested_by_user_id is None and is_managed(deployment):
+        from .clientflow_machine_install import require_bound_credential
+        require_bound_credential(session, deployment, rows[0].credential_id)
     return rows[0]
 
 

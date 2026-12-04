@@ -606,3 +606,15 @@ The same current Update credential is required for delivery, artifact authorizat
 
 
 **Backend rollback compatibility gate:** new machine-order creation is intentionally source-disabled in the first machine-history-compatible server. This source implements the complete execution path and can interpret and recover such orders, without authorizing one yet. Once the actual baseline is verified LIVE, enable new creation in a subsequent source change; a failed enabling deployment can then return to this compatible backend. The creation flag is never consulted for an already-persisted order's access, authenticated reporting, historical verification or recovery. No Render environment flag or operator release approval is introduced.
+
+
+### Activate the verified machine-owned first installation (69F-I42C)
+
+Direct runtime verification: PR 517 CI #2588, PostgreSQL #956 and archive audit #166 passed; main 3fcad5db7df4fb7bb1601943f168e9ef11ce2cfa CI #2589 passed. Render deployment dep-dc9fg4ivcj2c739pldqg was LIVE at 2026-12-04T17:29:12Z; durable retirement COMPLETE at 17:29:03Z and exact machine_installation_history_compatible_baseline at 17:31:20Z. The compatible predecessor may now read existing machine orders even if a subsequent enabling deployment rolls back. Enable creation in code, not environment. Original 1256 bytes remain unchanged.
+
+Observe the actual durable machine order after commit and on later maintenance ticks, distinguishing a previous non-machine attempt, verified success, verified rollback and unresolved recovery. Bounded phases distinguish source CI, store, lock, admission, commit and receipt failures. Historical machine success and rollback evidence must match the immutable order-time Update credential. Do not turn natural recovery into proof of a deliberately exercised recovery. DB-backed tests exercise actual order creation, bad high-water/source CI, credential denial, updater admission, activation, success, rollback, recovery failure and recovery after removal of the new-creation permission. External CI, actual machine inventory and installed source observations are isolated fixtures for these tests; real runtime/physical evidence remains required.
+
+No new order is retried once a target attempt exists. Neither a successful installation nor these CI tests is automatic release promotion or functional acceptance. No frontend or client bytes changed.
+
+
+**I42C admission regression and observation continuity:** CI #2590 rejected the three new test cases because their expected diagnostic text did not match the actual fail-closed original release CI rejection. Match the exact existing denial, and extend transaction tests for no residual rejected order, wrong activation credential and immutable authenticated replay. A missing startup retirement proof now suppresses only new creation: the single-node internal runtime may still read and report existing machine-order outcomes. Regression tests exercise the actual caller dispatch and denial before external CI or order creation. No relaxation of release admission, recovery evidence or promotion gates.

@@ -137,3 +137,66 @@ def test_qualification_observation_is_independent_of_historical_postcheck(monkey
     assert [scan for kind, scan in events if kind == "postcheck"] == [2, 5]
     assert [scan for kind, scan in events if kind == "installation"] == [2, 5]
     assert [scan for kind, scan in events if kind == "qualification"] == [2, 5]
+
+
+def test_machine_outcome_observer_remains_visible_without_new_creation_proof(monkeypatch, caplog):
+    """Missing startup proof must not conceal an already committed outcome."""
+    import logging
+    import json
+    import subprocess
+    from types import SimpleNamespace
+    from service1 import clientflow_machine_install as machine
+
+    monkeypatch.setenv("DATABASE_URL", machine.DB_URL)
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "a" * 40)
+    monkeypatch.delenv(machine.PROOF_ENV, raising=False)
+    monkeypatch.setattr(main.Path, "is_file", lambda self: True)
+    calls = []
+    deployment_id = "00000000-0000-4000-8000-000000000003"
+
+    def run(args, **kwargs):
+        calls.append(args)
+        return SimpleNamespace(returncode=0, stdout=json.dumps({
+            "state": "already_attempted", "deployment_id": deployment_id,
+            "deployment_state": "rolled_back"}), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with caplog.at_level(logging.INFO, logger="uvicorn.error"):
+        main.attempt_machine_install_once()
+    assert len(calls) == 1
+    assert "machine_installation_state" in caplog.text
+    assert "state=rolled_back" in caplog.text
+    monkeypatch.setenv("DATABASE_URL", "sqlite://")
+    main.attempt_machine_install_once()
+    assert len(calls) == 1
+
+
+def test_machine_runtime_without_retirement_proof_is_history_only(monkeypatch):
+    from contextlib import nullcontext
+    from pathlib import Path
+    from types import SimpleNamespace
+    import pytest
+    from scripts import clientflow_machine_install_runtime as runtime
+    from service1 import clientflow_machine_install as machine
+
+    monkeypatch.setattr(runtime, "ROOT", Path("/opt/display"))
+    monkeypatch.setattr(runtime, "IS_PRODUCTION", True)
+    monkeypatch.setattr(runtime, "engine", SimpleNamespace(
+        dialect=SimpleNamespace(name="postgresql")))
+    monkeypatch.setenv("DATABASE_URL", machine.DB_URL)
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "a" * 40)
+    monkeypatch.delenv(machine.PROOF_ENV, raising=False)
+    monkeypatch.setattr(runtime, "Session", lambda *a, **k: nullcontext(object()))
+    monkeypatch.setattr(runtime, "collect_source_ci",
+                        lambda *a: pytest.fail("unproven creation attempted source CI"))
+    monkeypatch.setattr(runtime, "create_authorized_deployment",
+                        lambda *a, **k: pytest.fail("unproven creation attempted an order"))
+    observed = {"state": "already_attempted",
+                "deployment_id": "00000000-0000-4000-8000-000000000003",
+                "deployment_state": "rolled_back"}
+    monkeypatch.setattr(machine, "observe_existing_attempt", lambda *a: observed)
+    assert runtime.attempt() == observed
+    monkeypatch.setattr(machine, "observe_existing_attempt", lambda *a: None)
+    with pytest.raises(runtime.AttemptPending) as exc:
+        runtime.attempt()
+    assert exc.value.phase == "runtime"
