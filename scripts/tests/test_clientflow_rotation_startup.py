@@ -519,3 +519,123 @@ def test_ordinary_registration_preflight_requires_cluster_and_receipt_before_mut
         assert tmp_path.stat().st_mode == original_mode
     finally:
         os.close(fd)
+
+
+def _next_review_fixture():
+    """Synthetic test-only evidence; never a source-pinned operator review."""
+    from scripts.verify_clientflow_managed_archive import propose_next_registry
+    previous, _, _, _ = startup.reviewed_transition()
+    data = deepcopy(previous)
+    data["old_registry"] = deepcopy(previous["new_registry"])
+    data["new_registry"] = propose_next_registry(registry=data["old_registry"])
+    target = data["new_registry"]["active"]["target_release_id"]
+    stable = data["new_registry"]["active"]["source_release_id"]
+    row = startup.release_record(data["new_registry"], target)
+    data["archive_evidence"]["verified"].append({
+        "snapshot": row["snapshot"], "downloaded_bytes_verified": True,
+        "approval_run_id": row["approval"]["approval_run_id"], "asset_id": 1,
+        "github_release_id": 1, "tag": row["approval"]["github_release_tag"]})
+    data["expected_control"].update(stable_release_id=stable, revision=6,
+        stable_bundle_sha256=startup.release_record(data["old_registry"], stable)["snapshot"]["bundle_sha256"])
+    data["expected_installations"] = {"3": stable}
+    data["expected_high_water"] = {"3": 1255}
+    data["production_preflight"].pop("inventory_protocol", None)
+    data["production_preflight"]["machine_recovery"] = {"client_id": 3, "kind": "incoming_failed_update"}
+    data["activation_backup_review"].update(stable_release_id=stable, control_revision=6,
+        retained_release_ids=data["old_registry"]["retained_release_ids"])
+    return data
+
+
+def _pin_next_test_review(tmp_path, monkeypatch, data):
+    import json, hashlib
+    path = tmp_path / "next.json"
+    path.write_text(json.dumps(data))
+    monkeypatch.setattr(startup, "NEXT_REVIEW", path)
+    monkeypatch.setattr(startup, "NEXT_REVIEW_SHA256", hashlib.sha256(path.read_bytes()).hexdigest())
+    return path
+
+
+def test_next_review_requires_independent_pin_and_exact_predecessor(tmp_path, monkeypatch):
+    data = _next_review_fixture()
+    path = tmp_path / "next.json"
+    path.write_text("{}")
+    monkeypatch.setattr(startup, "NEXT_REVIEW", path)
+    monkeypatch.setattr(startup, "NEXT_REVIEW_SHA256", None)
+    with pytest.raises(RuntimeError, match="Unpinned next"):
+        startup.reviewed_next_transition()
+    path = _pin_next_test_review(tmp_path, monkeypatch, data)
+    expected = startup.reviewed_generalized_transition(data)
+    assert startup.reviewed_next_transition() == expected
+    monkeypatch.setattr(startup, "load_registry", lambda: data["old_registry"])
+    assert startup.runtime_reviewed_transition() == expected
+    monkeypatch.setattr(startup, "load_registry", lambda: data["new_registry"])
+    assert startup.runtime_reviewed_transition() == expected
+    monkeypatch.setattr(startup, "load_registry", lambda: startup.reviewed_transition()[0]["old_registry"])
+    with pytest.raises(RuntimeError, match="Unreviewed next runtime registry"):
+        startup.runtime_reviewed_transition()
+    with pytest.raises(RuntimeError, match="exact completed generalized predecessor"):
+        startup.next_predecessor_review({**data, "old_registry": data["new_registry"]}, expected[1])
+    path.write_text("{}")
+    with pytest.raises(RuntimeError, match="Next rotation review changed"):
+        startup.reviewed_next_transition()
+
+
+def test_next_rotation_preserves_predecessor_receipt_and_requires_exact_recovery(tmp_path, monkeypatch):
+    data = _next_review_fixture()
+    _pin_next_test_review(tmp_path, monkeypatch, data)
+    _, plan, _, _ = startup.reviewed_next_transition()
+    previous, prior, _, _ = startup.reviewed_transition()
+    old, new = plan["current_registry_fingerprint"], plan["proposed_registry_fingerprint"]
+    assert old == prior["proposed_registry_fingerprint"]
+    monkeypatch.setattr(startup, "verify_inherited_mount", lambda *a, **k: None)
+    monkeypatch.setattr(startup, "verify_retirement_journals", lambda *a: None)
+    state = {"prior": False, "pending": False, "completed": False}
+    monkeypatch.setattr(startup, "completion_present",
+        lambda fd, p: state["prior"] if p == prior else state["completed"])
+    monkeypatch.setattr(startup, "present", lambda fd: state["pending"])
+    calls = []
+    monkeypatch.setattr(startup, "verify_completion_receipt",
+        lambda fd, p, control, binding: calls.append(("receipt", p, control, binding)))
+    monkeypatch.setattr(startup, "verify_completed_store",
+        lambda fd, p, control, binding, **kw: calls.append(("store", p, control, binding)))
+    monkeypatch.setattr(startup, "read_exact", lambda fd, expected: calls.append(("intent", expected)))
+    with pytest.raises(RuntimeError, match="completed predecessor"):
+        startup.startup_mode(tmp_path, 9, data, plan, old, artifact_owner=0)
+    state["prior"] = True
+    assert startup.startup_mode(tmp_path, 9, data, plan, old, artifact_owner=0) == "ordinary"
+    assert calls[-1] == ("store", prior, previous["expected_control"], old)
+    assert startup.startup_mode(tmp_path, 9, data, plan, new, artifact_owner=0) == "rotation"
+    assert calls[-1] == ("store", prior, previous["expected_control"], old)
+    disabled = {**data, "activation_enabled": False}
+    with pytest.raises(RuntimeError, match="explicit source activation"):
+        startup.startup_mode(tmp_path, 9, disabled, plan, new, artifact_owner=0)
+    state["pending"] = True
+    assert startup.startup_mode(tmp_path, 9, data, plan, old, artifact_owner=0) == "rotation"
+    assert calls[-1][0] == "intent"
+    assert startup.startup_mode(tmp_path, 9, data, plan, new, artifact_owner=0) == "rotation"
+    state["pending"] = False
+    state["completed"] = True
+    assert startup.startup_mode(tmp_path, 9, data, plan, new, artifact_owner=0) == "ordinary"
+    assert calls[-1] == ("store", plan, data["expected_control"], new)
+    with pytest.raises(RuntimeError, match="pinned completed retirement"):
+        startup.startup_mode(tmp_path, 9, data, plan, startup.enabled_successor_fingerprint(data), artifact_owner=0)
+    with pytest.raises(RuntimeError, match="restore-only"):
+        startup.require_next_worker_scope(data, plan, old, restoring=False)
+    startup.require_next_worker_scope(data, plan, old, restoring=True)
+    startup.require_next_worker_scope(data, plan, new, restoring=False)
+
+
+def test_next_preflight_denies_missing_cluster_or_receipt(tmp_path, monkeypatch):
+    data = _next_review_fixture()
+    _pin_next_test_review(tmp_path, monkeypatch, data)
+    _, plan, _, _ = startup.reviewed_next_transition()
+    old = plan["current_registry_fingerprint"]
+    monkeypatch.setattr(startup, "verify_mount_lock", lambda *a: None)
+    with pytest.raises(RuntimeError, match="existing PostgreSQL cluster"):
+        startup.require_preflight_cluster(tmp_path, 9, data, plan, old)
+    pg = tmp_path / "postgres/data/PG_VERSION"
+    pg.parent.mkdir(parents=True)
+    pg.write_text("17")
+    monkeypatch.setattr(startup, "completion_present", lambda *a: False)
+    with pytest.raises(RuntimeError, match="completed predecessor"):
+        startup.require_preflight_cluster(tmp_path, 9, data, plan, old)
