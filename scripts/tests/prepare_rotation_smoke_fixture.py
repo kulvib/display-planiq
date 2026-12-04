@@ -55,7 +55,11 @@ def main():
     general_data = json.loads(general_raw)
     assert general_data["old_registry"] == expected
     closed = general_data["new_registry"]
-    assert deployed == closed
+    next_review = "backend/service1/clientflow_next_rotation_review.json"
+    next_raw = (root / next_review).read_bytes()
+    next_data = json.loads(next_raw)
+    assert next_data["old_registry"] == closed
+    assert next_data["new_registry"] == deployed
     assert general_data["activation_enabled"] is True
     assert deployed["active"]["enabled"] is False
     def replace_once(raw, before, after):
@@ -81,10 +85,7 @@ def main():
             b"GENERAL_REVIEW_SHA256 = None"),
     }
     # The next restore-only pin is absent in this historical-only image.
-    next_review = "backend/service1/clientflow_next_rotation_review.json"
-    next_raw = (root / next_review).read_bytes()
-    assert json.loads(next_raw)["old_registry"] == deployed
-    assert json.loads(next_raw)["activation_enabled"] is True
+    assert next_data["activation_enabled"] is True
     contents[startup] = replace_once(contents[startup],
         ('NEXT_REVIEW_SHA256 = "' + sha(next_raw) + '"').encode(),
         b"NEXT_REVIEW_SHA256 = None")

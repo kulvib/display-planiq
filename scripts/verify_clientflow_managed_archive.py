@@ -232,7 +232,8 @@ def reviewed_1254_archive_registry(root=ROOT):
     from service1.clientflow_managed_release_registry import validate_successor_registry
     validate_successor_registry(expected, closed)
     opened = {**closed, "active": {**closed["active"], "enabled": True}}
-    require(load_registry() in (expected, closed, opened),
+    next_closed = propose_next_registry(root, registry=closed)
+    require(load_registry() in (expected, closed, opened, next_closed),
             "Ordinary registration changed historical successor")
     return historical
 
@@ -263,7 +264,7 @@ def review_successor(root=ROOT, *, get=api, fetch=download):
     # Permit the exact later closed 1255 selector only with the already
     # independently reviewed 1255 append/rotation registry, never an open edge.
     deployed = load_registry()
-    if (deployed["active"]["target_release_id"] == ORDINARY_CANDIDATE_ID
+    if (deployed["active"]["target_release_id"] in (ORDINARY_CANDIDATE_ID, NEXT_CANDIDATE_ID)
             and deployed["active"]["enabled"] is False):
         promoted = pinned_json(root, "backend/service1/clientflow_release_catalog_1255_closed.stage.json", "12a014761926a19b844c4b8f6541cb2b6fd3731ee2517ec38fee5102b006abf4")
         require(promoted == closed_managed_catalog(deployed, ORDINARY_CANDIDATE_ID),
@@ -377,10 +378,19 @@ def propose_next_registry(root=ROOT, *, registry=None):
     return proposed
 
 
+def next_review_registry_pair(root=ROOT):
+    """The immutable predecessor remains a review input after register cutover."""
+    draft = pinned_json(root, NEXT_ROTATION_DRAFT_FILE, NEXT_ROTATION_DRAFT_SHA256)
+    current = draft["old_registry"]
+    proposed = propose_next_registry(root, registry=current)
+    require(draft["new_registry"] == proposed and load_registry() in (current, proposed),
+            "Runtime registry is outside the exact 1256 review")
+    return current, proposed
+
+
 def review_next_candidate(root=ROOT, *, get=api, fetch=download):
     """Verify rotation and archived qualification identities; no live authority or cutover."""
-    current = load_registry()
-    proposed = propose_next_registry(root, registry=current)
+    current, proposed = next_review_registry_pair(root)
     ids = sorted(set(current["retained_release_ids"]) | set(proposed["retained_release_ids"])
                  | set(proposed.get("archived_qualification_ids", [])))
     report = audit(proposed, release_ids=ids, get=get, fetch=fetch)
@@ -391,7 +401,7 @@ def review_next_candidate(root=ROOT, *, get=api, fetch=download):
                 and row["snapshot"] == release_record(proposed, row["snapshot"]["target_release_id"])["snapshot"]
                 for row in verified), "Incomplete next rotation archive evidence")
     return {**report, "mode": "read_only_1256_rotation_archive_review",
-            "candidate_registered": False, "candidate_record_sha256": NEXT_CANDIDATE_SHA256,
+            "candidate_registered": load_registry() == proposed, "candidate_record_sha256": NEXT_CANDIDATE_SHA256,
             "proposed_registry": proposed, "before": current["retained_release_ids"],
             "after": proposed["retained_release_ids"],
             "registry_write_authorized": False, "rotation_authorized": False,
@@ -404,17 +414,18 @@ def load_next_rotation_draft(root=ROOT):
     """The staged plan contains observed history, never a live activation pin."""
     from service1.clientflow_rotation_planning import fingerprint
     from service1.clientflow_retention_archive_reference import verified_rows
-    from service1.clientflow_rollback_archive_reference import load_reference
+    from service1.clientflow_rollback_archive_reference import load_prior_1255_reference, load_reference
     draft = pinned_json(root, NEXT_ROTATION_DRAFT_FILE, NEXT_ROTATION_DRAFT_SHA256)
-    current = load_registry()
-    proposed = propose_next_registry(root, registry=current)
+    current, proposed = next_review_registry_pair(root)
     require(draft["old_registry"] == current and draft["new_registry"] == proposed
             and draft["activation_enabled"] is False
             and draft.get("rotation_safety_mode") == "artifact_transaction_v1"
             and "activation_backup_review" not in draft, "Next rotation draft must be closed")
     reference = pinned_json(root, NEXT_ROLLBACK_REFERENCE_FILE, NEXT_ROLLBACK_REFERENCE_SHA256)
     expected = verified_rows(proposed, reference["verified"])
-    prior = verified_rows(current, load_reference(current)["verified"])
+    prior = verified_rows(current, load_prior_1255_reference(current)["verified"])
+    if load_registry() == proposed:
+        require(load_reference(proposed) == reference, "Active rollback archive reference differs")
     require(all(expected[rid] == row for rid, row in prior.items())
             and set(expected) - set(prior) == {NEXT_CANDIDATE_ID}
             and reference["repository"] == REPOSITORY

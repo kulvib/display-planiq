@@ -10,7 +10,9 @@ from scripts import clientflow_rotation_startup as startup
 def test_1255_review_only_proposal_preserves_exact_history_and_retry():
     raw = json.loads((startup.ROOT / "docs/CLIENTFLOW_1255_ROTATION_REVIEW.json").read_text())
     assert raw["activation_enabled"] is False
-    assert raw["new_registry"] == startup.load_registry()
+    live = startup.load_registry()
+    assert live["releases"][:-1] == raw["new_registry"]["releases"]
+    assert live["transitions"][:-1] == raw["new_registry"]["transitions"]
     _, plan, archive, installed = startup.reviewed_generalized_transition(raw)
     assert installed == {3: "clientflow-1.4.4-seq-1254"}
     assert raw["expected_high_water"] == {"3": 1255}
@@ -147,9 +149,9 @@ def test_actual_1255_closed_orders_preserve_restore_plan_and_allow_pending_stand
     # This contract concerns the completed historical 1255 review, not the
     # currently selected 1256 interrupted-rotation recovery review.
     data, plan, archive, installed = startup.reviewed_transition()
-    live = startup.load_registry()
+    live = data["new_registry"]
     assert data["activation_enabled"] is True
-    assert live == data["new_registry"]
+    assert startup.load_registry()["releases"][:-1] == live["releases"]
     assert live["active"] == {"source_release_id": "clientflow-1.4.4-seq-1254",
         "target_release_id": "clientflow-1.4.5-seq-1255", "revision": 5, "enabled": False}
     assert startup.fingerprint(live) == plan["proposed_registry_fingerprint"]

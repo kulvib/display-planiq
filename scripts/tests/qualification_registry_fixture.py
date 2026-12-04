@@ -126,3 +126,12 @@ def historical_1255_controller_bytes():
     raw = (Path(__file__).parent / "fixtures/clientflow_1255_update_controller.py.txt").read_bytes()
     assert hashlib.sha256(raw).hexdigest() == "25e51130267c9b5b7c0328c63cd1cbcaba2b8e19e7647b8cf589a7385f307f4b"
     return raw
+
+
+# Exact registry bytes from the approved 1256 source commit
+# 56f9a530db506ad7186373cd81df1ec99e8253e3. Test-only build inputs.
+def historical_1256_registry_bytes():
+    raw = (Path(__file__).parent / "fixtures/clientflow_1256_original_registry.json").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == "d65b7c949babdf5fe659439f355859383d0e91136cffc6d5abc80483a9f4a527"
+    assert json.loads(raw) == reviewed_1255_transition()[1]
+    return raw

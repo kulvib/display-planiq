@@ -31,19 +31,21 @@ def creation_session():
         engine.dispose()
 
 
-def target(client_id, version="1.4.4"):
+def target(client_id, version=None):
+    if version is None:
+        version = managed.current_policy().source["target_version"]
     return SimpleNamespace(client_id=client_id, expected_source_version=version)
 
 
 def test_current_registration_is_exact_and_reviewed():
     policy = managed.current_policy()
     assert policy.enabled is False
-    assert policy.target["target_release_sequence"] == 1255
-    assert policy.source["target_release_sequence"] == 1254
-    assert policy.revision == 5
-    assert policy.source["bundle_sha256"] == "47506835d899e7e6f826c80281862adff20056174721e182c81126042fb18637"
-    assert policy.target["bundle_sha256"] == "2b00fdeae09e28fd216f114a6dba53ec02607c63c8af9040e06124b7b2baa57a"
-    assert managed.source_versions(policy) == ["1.4.4"]
+    assert policy.target["target_release_sequence"] == 1256
+    assert policy.source["target_release_sequence"] == 1255
+    assert policy.revision == 6
+    assert policy.source["bundle_sha256"] == "2b00fdeae09e28fd216f114a6dba53ec02607c63c8af9040e06124b7b2baa57a"
+    assert policy.target["bundle_sha256"] == "0b80f61cff95e27f656db86dbcf843340747c0ec3589f61f62abdcfbde593046"
+    assert managed.source_versions(policy) == ["1.4.5"]
     with pytest.raises(managed.ManagedRolloutDenied):
         managed.require_control(None, replace(policy, enabled=False))
 
@@ -235,11 +237,11 @@ def test_creation_cannot_substitute_a_different_reviewed_source_or_scope(monkeyp
     monkeypatch.setattr(managed, "require_client", lambda *a, **k: SimpleNamespace(organization_id=70))
     args = dict(snapshot=policy.target, client_id=7, requested_by_user_id=1,
         allow_downgrade=False, authority=managed.MANAGED_AUTHORITY)
-    for version, organization in ((None,70), ("1.4.0",70), ("1.4.2",70), ("1.4.4",80), ("1.4.4",True)):
+    for version, organization in ((None,70), ("1.4.0",70), ("1.4.2",70), ("1.4.5",80), ("1.4.5",True)):
         with pytest.raises(managed.ManagedRolloutDenied):
             managed.authorize_creation(None, **args, expected_source_version=version,
                                        expected_organization_id=organization)
-    assert managed.authorize_creation(None, **args, expected_source_version="1.4.4",
+    assert managed.authorize_creation(None, **args, expected_source_version=policy.source["target_version"],
         expected_organization_id=70) == managed.authorization_payload(policy)
 
 

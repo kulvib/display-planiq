@@ -1,9 +1,9 @@
 {
   "active": {
-    "source_release_id": "clientflow-1.4.4-seq-1254",
-    "target_release_id": "clientflow-1.4.5-seq-1255",
-    "revision": 5,
-    "enabled": false
+    "enabled": false,
+    "revision": 6,
+    "source_release_id": "clientflow-1.4.5-seq-1255",
+    "target_release_id": "clientflow-1.4.6-seq-1256"
   },
   "archived_qualification_ids": [
     "clientflow-1.4.3-seq-1253"
@@ -290,12 +290,59 @@
         "target_release_sequence": 1255,
         "target_version": "1.4.5"
       }
+    },
+    {
+      "approval": {
+        "approval_run_id": 47202563199,
+        "github_release_tag": "clientflow-1.4.6-1256-approved-transport",
+        "installer_sha256": "f7ce94a9093a37f03427f3e160c5e579c837742fc5d56433a662f1869009c2ca"
+      },
+      "release": {
+        "artifact_type": "runtime_release",
+        "install_modes": [
+          "in_place_update"
+        ],
+        "installable": false,
+        "max_current_version": "1.4.5",
+        "min_current_version": "1.4.5",
+        "release_id": "clientflow-1.4.6-seq-1256",
+        "release_sequence": 1256,
+        "requires_explicit_downgrade": false,
+        "requires_reboot": true,
+        "revision": "clientflow-1.4.6-seq-1256",
+        "rollback_allowed": false,
+        "status": "supported",
+        "ubuntu_compatibility": {
+          "architecture": "amd64",
+          "certified_versions": [
+            "26.04"
+          ],
+          "desktop": "gnome",
+          "display_stack": "wayland",
+          "maximum_certified_version": "26.04",
+          "minimum_lts_version": "26.04",
+          "policy": "ubuntu-desktop-lts-minimum",
+          "requires_platform_preflight": true
+        },
+        "update_allowed": true,
+        "version": "1.4.6"
+      },
+      "snapshot": {
+        "bundle_sha256": "0b80f61cff95e27f656db86dbcf843340747c0ec3589f61f62abdcfbde593046",
+        "bundle_size": 224286720,
+        "release_approval_reference": "ClientFlow-1.4.6-1256-PR508-build63",
+        "release_candidate_sha256": "3c2c7dbb43a16b425ae92e8c36372e9760bbf56cf6b9272065375081f880da25",
+        "source_commit": "56f9a530db506ad7186373cd81df1ec99e8253e3",
+        "target_release_id": "clientflow-1.4.6-seq-1256",
+        "target_release_sequence": 1256,
+        "target_version": "1.4.6"
+      }
     }
   ],
   "retained_release_ids": [
-    "clientflow-1.4.2-seq-1252",
     "clientflow-1.4.4-seq-1254",
-    "clientflow-1.4.5-seq-1255"
+    "clientflow-1.4.5-seq-1255",
+    "clientflow-1.4.6-seq-1256"
   ],
   "schema_version": 1,
   "transitions": [
@@ -318,6 +365,11 @@
       "revision": 5,
       "source_release_id": "clientflow-1.4.4-seq-1254",
       "target_release_id": "clientflow-1.4.5-seq-1255"
+    },
+    {
+      "revision": 6,
+      "source_release_id": "clientflow-1.4.5-seq-1255",
+      "target_release_id": "clientflow-1.4.6-seq-1256"
     }
   ]
 }

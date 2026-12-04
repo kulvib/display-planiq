@@ -5,7 +5,8 @@ import pytest
 
 from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog, RegistryDenied
 from service1.clientflow_release_security_policy import read_release_security_policy
-from service1.clientflow_rollback_archive_reference import load_reference
+from service1.clientflow_rollback_archive_reference import load_prior_1255_reference
+from scripts.tests.qualification_registry_fixture import reviewed_1255_transition
 from service1.clientflow_rollback_reentry import review_next_general_release, require_proposed_general_successor
 from service1.clientflow_local_retention_review import LocalRetentionReviewRequest, review_inventory
 from service1 import clientflow_managed_rollout as managed
@@ -13,9 +14,9 @@ from service1 import clientflow_managed_rollout as managed
 
 @pytest.fixture
 def base():
-    registry = load_registry()
+    _, registry = reviewed_1255_transition()
     policy = read_release_security_policy()
-    archive = load_reference(registry)["verified"]
+    archive = load_prior_1255_reference(registry)["verified"]
     return registry, policy, archive
 
 
@@ -141,8 +142,8 @@ def test_successor_registration_exact_edges_and_historical_immutability(base,cas
             require_proposed_general_successor(previous,proposed,catalog,**args)
 
 
-def test_retention_cannot_remove_higher_release_after_rollback(base):
-    registry, _, _ = base
+def test_retention_cannot_remove_higher_release_after_rollback():
+    registry = load_registry()
     policy = managed.current_policy()
     old, new = policy.source, policy.target
     report = LocalRetentionReviewRequest(active_release_id=old["target_release_id"],

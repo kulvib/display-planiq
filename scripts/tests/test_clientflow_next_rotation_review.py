@@ -23,7 +23,7 @@ def test_actual_draft_and_next_archive_reference_are_closed_and_complete(monkeyp
     pinned, pinned_plan, _, _ = startup.reviewed_next_transition()
     assert pinned == {**draft, "activation_enabled": True}
     assert pinned_plan == plan
-    assert startup.fingerprint(startup.load_registry()) == plan["current_registry_fingerprint"]
+    assert startup.fingerprint(startup.load_registry()) == plan["proposed_registry_fingerprint"]
     assert not any(plan[k] for k in ("rotation_authorized", "deletion_authorized", "deployment_authorized"))
     assert len(reference["verified"]) == len(draft["new_registry"]["releases"])
     monkeypatch.setattr(startup, "NEXT_REVIEW", tmp_path / "absent.json")
@@ -120,7 +120,7 @@ def test_actual_pinned_old_image_is_ordinary_or_restore_only(monkeypatch, tmp_pa
     data, plan, _, _ = startup.runtime_reviewed_transition()
     old = plan["current_registry_fingerprint"]
     new = plan["proposed_registry_fingerprint"]
-    assert startup.fingerprint(startup.load_registry()) == old
+    assert startup.fingerprint(startup.load_registry()) == new
     assert data["rotation_safety_mode"] == "artifact_transaction_v1"
     monkeypatch.setattr(startup, "verify_inherited_mount", lambda *a, **k: None)
     monkeypatch.setattr(startup, "verify_retirement_journals", lambda *a: None)
@@ -167,3 +167,32 @@ def test_runtime_observer_emits_only_stage_not_sensitive_failure(monkeypatch, ca
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == "NEXT_ROTATION_OBSERVATION=WAIT:authenticated_inventory\n"
+
+
+def test_automatic_postrotation_checks_actual_store_and_fresh_inventory_without_qualification():
+    draft, _ = archive.load_next_rotation_draft()
+    values = observed_inputs(draft)
+    database = deepcopy(values["database"])
+    database["retained_contract"] = draft["new_registry"]["retained_release_ids"]
+    _, plan, _, _ = startup.reviewed_generalized_transition(draft)
+    args = {"database": database, "control": draft["expected_control"],
+            "recovery": draft["production_preflight"]["machine_recovery"],
+            "survey": values["survey"], "security": values["security"],
+            "verified_store": {rid: plan["rotation_snapshots"][rid] for rid in plan["after"]},
+            "deployed_source": "a"*40}
+    result = observer.compile_post_rotation_observation(draft, **args)
+    assert result["mode"] == "automatic_read_only_post_rotation_observation"
+    assert result["registry_sha256"] == plan["proposed_registry_fingerprint"]
+    assert result["active_store_verified"] and result["authenticated_inventory_verified"]
+    assert not result["successor_qualified"] and not result["deployment_authorized"]
+    for field, update in (
+        ("database", {"retained_contract": plan["before"]}),
+        ("control", {"revision": 7}),
+        ("survey", {"installed_high_water": {3: 1256}}),
+        ("recovery", {"deployment_id": "wrong"}),
+        ("verified_store", {plan["outgoing"]: plan["rotation_snapshots"][plan["outgoing"]]}),
+    ):
+        changed = deepcopy(args)
+        changed[field].update(update)
+        with pytest.raises(RuntimeError):
+            observer.compile_post_rotation_observation(draft, **changed)

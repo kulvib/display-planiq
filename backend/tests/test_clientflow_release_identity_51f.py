@@ -57,7 +57,18 @@ def test_51f_source_build_identity_is_monotonic_and_catalog_never_leads_it() -> 
         registry = json.loads((ROOT / "backend/service1/clientflow_managed_release_registry.json").read_text())
         from scripts.tests.qualification_registry_fixture import reviewed_1255_transition
         before, after = reviewed_1255_transition()
-        assert registry == after
+        from service1.clientflow_managed_release_registry import validate_successor_registry
+        from scripts.tests.qualification_registry_fixture import historical_1256_registry_bytes
+        assert after == json.loads(historical_1256_registry_bytes())
+        assert validate_successor_registry(after, registry) == registry
+        assert registry["releases"][:-1] == after["releases"]
+        assert registry["transitions"][:-1] == after["transitions"]
+        assert registry["active"] == {"source_release_id": "clientflow-1.4.5-seq-1255",
+            "target_release_id": "clientflow-1.4.6-seq-1256", "revision": 6, "enabled": False}
+        assert registry["retained_release_ids"] == [
+            "clientflow-1.4.4-seq-1254", "clientflow-1.4.5-seq-1255", "clientflow-1.4.6-seq-1256"]
+        # The rest of the 1255 assertions are about the original build base.
+        registry = after
         assert before["active"] == {
             "source_release_id": "clientflow-1.4.2-seq-1252",
             "target_release_id": "clientflow-1.4.4-seq-1254",
