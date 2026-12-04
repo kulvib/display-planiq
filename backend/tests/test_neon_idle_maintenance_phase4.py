@@ -106,3 +106,32 @@ def test_refresh_cleanup_failed_commit_rolls_back_deletion() -> None:
     with Session(engine) as session:
         assert len(session.exec(select(RefreshToken)).all()) == 1
     engine.dispose()
+
+
+def test_qualification_observation_is_independent_of_historical_postcheck(monkeypatch):
+    """A failed historical inventory match must not starve live observations."""
+    import asyncio
+    import pytest
+    events = []
+    scans = 0
+
+    async def sleep(seconds):
+        nonlocal scans
+        assert seconds == 60
+        scans += 1
+        if scans == 6:
+            raise asyncio.CancelledError
+
+    async def thread(fn):
+        return fn()
+
+    monkeypatch.setattr(main.asyncio, "sleep", sleep)
+    monkeypatch.setattr(main.asyncio, "to_thread", thread)
+    monkeypatch.setattr(main, "maintain_release_inventory_once", lambda: events.append(("inventory", scans)))
+    monkeypatch.setattr(main, "observe_next_rotation_once", lambda: events.append(("postcheck", scans)) or False)
+    monkeypatch.setattr(main, "observe_machine_qualification_once", lambda: events.append(("qualification", scans)))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(main.release_inventory_maintenance_loop())
+    assert [scan for kind, scan in events if kind == "inventory"] == [1, 2, 3, 4, 5]
+    assert [scan for kind, scan in events if kind == "postcheck"] == [2, 5]
+    assert [scan for kind, scan in events if kind == "qualification"] == [2, 5]
