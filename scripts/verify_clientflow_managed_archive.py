@@ -22,6 +22,7 @@ from clientflow_release_format.constants import INSTALL_MODE_UPDATE, MAX_BUNDLE_
 from scripts.verify_clientflow_github_archive_metadata import verify_release  # noqa: E402
 from service1.clientflow_managed_release_registry import (  # noqa: E402
     load_registry, validate_registry, release_record, closed_managed_catalog,
+    validate_successor_registry,
 )
 from service1.clientflow_successor_planning import propose_successor  # noqa: E402
 from copy import deepcopy
@@ -29,6 +30,9 @@ from copy import deepcopy
 ORDINARY_CANDIDATE_FILE = "backend/service1/clientflow_1255_successor_approval.json"
 ORDINARY_CANDIDATE_SHA256 = "18d8cf2183add881b11aadff55adff0db460f73514234cc3b78425cc5f702689"
 ORDINARY_CANDIDATE_ID = "clientflow-1.4.5-seq-1255"
+NEXT_CANDIDATE_FILE = "backend/service1/clientflow_1256_successor_approval.json"
+NEXT_CANDIDATE_SHA256 = "21ac908949617914876a3b2bfd005439e1026cc4f5d346dd8a20649bcb60555b"
+NEXT_CANDIDATE_ID = "clientflow-1.4.6-seq-1256"
 SUCCESSOR_FILE = "backend/service1/clientflow_1254_successor_approval.json"
 SUCCESSOR_SHA256 = "60bdbee5048af890443d3a26e20c436803bb9c5e2ed0f2cc8338ef44adddc055"
 CURRENT_REGISTRY_SHA256 = "607576b7fa1a10392e7f80886faf9509ead9862210092609b7dc9d52de58b6fa"
@@ -339,6 +343,58 @@ def review_ordinary_candidate(root=ROOT, *, get=api, fetch=download):
             "rotation_authorized": False}
 
 
+def propose_next_registry(root=ROOT, *, registry=None):
+    """Derive a closed successor proposal without changing the live registry."""
+    current = load_registry() if registry is None else deepcopy(registry)
+    validate_registry(current)
+    predecessor = pinned_json(root, ORDINARY_CANDIDATE_FILE, ORDINARY_CANDIDATE_SHA256)
+    candidate = pinned_json(root, NEXT_CANDIDATE_FILE, NEXT_CANDIDATE_SHA256)
+    require(current["active"] == {"source_release_id": INCOMING,
+        "target_release_id": ORDINARY_CANDIDATE_ID, "revision": 5, "enabled": False}
+        and current["retained_release_ids"] == [STABLE, INCOMING, ORDINARY_CANDIDATE_ID]
+        and release_record(current, ORDINARY_CANDIDATE_ID) == predecessor,
+        "Exact closed 1255 predecessor required")
+    require(candidate["snapshot"]["target_release_id"] == NEXT_CANDIDATE_ID
+        and candidate["release"]["min_current_version"] ==
+            candidate["release"]["max_current_version"] == predecessor["snapshot"]["target_version"]
+        and not any(row["snapshot"]["target_release_id"] == NEXT_CANDIDATE_ID
+                    for row in current["releases"]), "Unexpected successor identity or scope")
+    proposed = deepcopy(current)
+    proposed["releases"].append(candidate)
+    edge = {"source_release_id": ORDINARY_CANDIDATE_ID,
+            "target_release_id": NEXT_CANDIDATE_ID, "revision": 6}
+    proposed["transitions"].append(edge)
+    proposed["active"] = {**edge, "enabled": False}
+    proposed["retained_release_ids"] = [INCOMING, ORDINARY_CANDIDATE_ID, NEXT_CANDIDATE_ID]
+    validate_successor_registry(current, proposed)
+    require(closed_managed_catalog(current, ORDINARY_CANDIDATE_ID) ==
+        closed_managed_catalog(proposed, ORDINARY_CANDIDATE_ID),
+        "Closed standard selector must remain unchanged")
+    return proposed
+
+
+def review_next_candidate(root=ROOT, *, get=api, fetch=download):
+    """Verify all four rotation archive identities; no live authority or cutover."""
+    current = load_registry()
+    proposed = propose_next_registry(root, registry=current)
+    ids = sorted(set(current["retained_release_ids"]) | set(proposed["retained_release_ids"]))
+    report = audit(proposed, release_ids=ids, get=get, fetch=fetch)
+    verified = report["verified"]
+    require(len(verified) == len(ids)
+        and {row["snapshot"]["target_release_id"] for row in verified} == set(ids)
+        and all(row["downloaded_bytes_verified"] is True
+                and row["snapshot"] == release_record(proposed, row["snapshot"]["target_release_id"])["snapshot"]
+                for row in verified), "Incomplete next rotation archive evidence")
+    return {**report, "mode": "read_only_1256_rotation_archive_review",
+            "candidate_registered": False, "candidate_record_sha256": NEXT_CANDIDATE_SHA256,
+            "proposed_registry": proposed, "before": current["retained_release_ids"],
+            "after": proposed["retained_release_ids"],
+            "registry_write_authorized": False, "rotation_authorized": False,
+            "recovery_authorized": False, "deletion_authorized": False,
+            "publication_authorized": False, "promotion_authorized": False,
+            "deployment_authorized": False, "fresh_install_authorized": False}
+
+
 def review_historical_inventory(root=ROOT, *, get=api, fetch=download):
     """Match the four old local manifests to actual approved archive bytes."""
     from service1.clientflow_historical_inventory import load_historical_inventory
@@ -366,15 +422,19 @@ def main():
                         help="Verify actual 1254 and all predecessor archives; derive closed proposal only")
     parser.add_argument("--review-ordinary-candidate", action="store_true",
                         help="Independently verify approved 1255 archive without registering or deploying it")
+    parser.add_argument("--review-next-candidate", action="store_true",
+                        help="Verify 1256 and all exact rotation archives; derive a closed proposal only")
     parser.add_argument("--review-historical-inventory", action="store_true",
                         help="Verify legacy local manifests against approved GitHub archives")
     args = parser.parse_args()
     try:
         require(sum(bool(v) for v in (args.review_successor, args.review_ordinary_candidate,
-                                      args.review_historical_inventory, args.release_id)) <= 1,
+                                      args.review_next_candidate, args.review_historical_inventory, args.release_id)) <= 1,
                 "Choose one audit mode")
         if args.review_historical_inventory:
             result = review_historical_inventory()
+        elif args.review_next_candidate:
+            result = review_next_candidate()
         elif args.review_ordinary_candidate:
             result = review_ordinary_candidate()
         elif args.review_successor:
