@@ -283,7 +283,10 @@ def run_once(transport, config, *, layout=txn.Layout(), start=False, checkpoint=
 
 
 def maybe_start(transport,config,*,layout):
-    if os.environ.get(AUTO_FLAG,"false").strip().lower()!="true":
+    # Poll the authenticated, centrally gated status endpoint by default.
+    # An explicit host override can pause new discovery; existing journals
+    # always resume independently. Polling grants no local execution authority.
+    if os.environ.get(AUTO_FLAG,"true").strip().lower()!="true":
         return None
     if not layout.state_file.is_file() or install_coordinator.snapshot(root=_root(layout)) is not None:
         return None

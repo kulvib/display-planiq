@@ -486,6 +486,9 @@ def attempt_machine_rollback_cycle_once() -> None:
             if (isinstance(report,dict) and set(report) == {"state"}
                     and report["state"] in ("waiting_installation","history_compatible_baseline",
                     "rollback_ready","rollback_pending","rollback_cancelled","rollback_failed",
+                    "rollback_wait_client","rollback_wait_expired_client","rollback_wait_cancel_ack",
+                    "rollback_prepared","rollback_approved","rollback_fenced","rollback_result_recorded",
+                    "rollback_cleanup_granted","rollback_expired_permit",
                     "reinstall_ready","reinstall_pending","reinstall_failed","cycle_complete","unverified")):
                 release_logger.info("machine_rollback_cycle runtime=%s release=%s state=%s",
                     deployed, machine.TARGET_ID, report["state"])

@@ -297,3 +297,15 @@ def test_selected_local_preparation_preserves_non_predecessor_and_matches_backen
     assert prep.run_once(central, config, layout=layout)["status"] == "rollback_preparation_cancelled"
     assert txn.load_state(layout) == state
     assert install_coordinator.snapshot(root=prep._root(layout)) is None
+
+
+def test_authenticated_idle_rollback_discovery_default_on_explicit_opt_out(tmp_path,monkeypatch):
+    layout,_,config,central=setup(tmp_path,monkeypatch)
+    calls=[]
+    monkeypatch.setattr(prep,"run_once",lambda *a,**k:calls.append(k) or {"status":"fixture"})
+    monkeypatch.delenv(prep.AUTO_FLAG,raising=False)
+    assert prep.maybe_start(central,config,layout=layout)=={"status":"fixture"}
+    assert calls==[{"layout":layout,"start":True}]
+    monkeypatch.setenv(prep.AUTO_FLAG,"false")
+    assert prep.maybe_start(central,config,layout=layout) is None
+    assert len(calls)==1

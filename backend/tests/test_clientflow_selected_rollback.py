@@ -254,3 +254,52 @@ def test_machine_reentry_preflight_verifies_both_retained_bytes_and_signer_floor
     with pytest.raises(prep.PreparationDenied,match="manifest differs"):
         machine.require_reentry_preflight(registry,policy,src,dst,refs,report)
     assert not calls
+
+
+@pytest.mark.parametrize("blocked",["none","no_ack","prepared","approved","fenced","permit","result","closure","other_cancel"])
+def test_machine_retry_requires_unstarted_expiry_and_authenticated_cleanup(monkeypatch,blocked):
+    from service1 import clientflow_machine_rollback as machine
+    from service1 import clientflow_managed_rollback_delivery as delivery
+    from service1 import clientflow_managed_rollback_closure as closure
+    doc = _machine_document()
+    row = SimpleNamespace(id=doc["operation_id"])
+    cancelled = SimpleNamespace(payload={"operation_id":row.id,"request_sha256":"a"*64,
+        "reason":"selected_authorization_expired",
+        "authorization_expires_at":doc["authorization_expires_at"]})
+    if blocked == "other_cancel":
+        cancelled.payload["reason"] = "different"
+    ack = object()
+    monkeypatch.setattr(prep,"_marker",lambda s,r,b,k:
+        cancelled if k==prep.CANCELLED else object() if k==prep.PREPARED and blocked=="prepared" else None)
+    monkeypatch.setattr(authority,"_marker",lambda s,r,b,k:
+        object() if (k==authority.APPROVED and blocked=="approved") or
+                    (k==authority.ISSUED and blocked=="fenced") else None)
+    monkeypatch.setattr(delivery,"_result",lambda *a:object() if blocked=="result" else None)
+    monkeypatch.setattr(closure,"_closed_marker",lambda *a:object() if blocked=="closure" else None)
+    monkeypatch.setattr(prep,"cancellation_ack",lambda *a:None if blocked=="no_ack" else ack)
+    session=SimpleNamespace(get=lambda *a:object() if blocked=="permit" else None)
+    assert machine.retry_ack(session,row,{"request":doc}) is (ack if blocked=="none" else None)
+
+
+def test_machine_history_refuses_unacknowledged_retry_or_reused_survey(monkeypatch):
+    from service1 import clientflow_machine_rollback as machine
+    doc = _machine_document()
+    first=SimpleNamespace(id=doc["deployment_id"])
+    older=SimpleNamespace(id=doc["operation_id"],deployment_id=first.id,
+        credential_id=doc["credential_id"],received_at=1)
+    newer=SimpleNamespace(id=str(uuid4()),deployment_id=first.id,
+        credential_id=doc["credential_id"],received_at=3)
+    second=deepcopy(doc)
+    second["operation_id"]=newer.id
+    bodies={older.id:{"request":doc},newer.id:{"request":second}}
+    session=SimpleNamespace(exec=lambda q:SimpleNamespace(all=lambda:[older,newer]))
+    monkeypatch.setattr(prep,"_view",lambda row:bodies[row.id])
+    monkeypatch.setattr(machine,"retry_ack",lambda *a:None)
+    with pytest.raises(prep.PreparationDenied,match="authenticated cleanup"):
+        machine.operation_history(session,first)
+    monkeypatch.setattr(machine,"retry_ack",lambda *a:SimpleNamespace(received_at=2))
+    with pytest.raises(prep.PreparationDenied,match="new survey"):
+        machine.operation_history(session,first)
+    second["survey_id"]=str(uuid4())
+    second[machine.FIELD]["survey_id"]=second["survey_id"]
+    assert machine.operation_history(session,first)==[(older,bodies[older.id]),(newer,bodies[newer.id])]

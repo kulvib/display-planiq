@@ -270,3 +270,21 @@ def test_machine_cycle_pending_log_has_bounded_phase(monkeypatch,caplog):
         main.attempt_machine_rollback_cycle_once()
         assert "reason=unverified" in caplog.text
         assert "untrusted text" not in caplog.text
+
+
+def test_machine_cycle_reports_requested_expiry_and_issued_phases(monkeypatch):
+    from scripts import clientflow_machine_rollback_cycle as cycle
+    from service1 import clientflow_managed_rollback_authority as authority
+    body={"request":{"authorization_expires_at":600}}
+    monkeypatch.setattr(authority,"_now",lambda:599)
+    monkeypatch.setattr(cycle.prep,"_status",lambda *a:{"state":"requested"})
+    assert cycle.pending_phase(None,None,body)=="rollback_wait_client"
+    monkeypatch.setattr(authority,"_now",lambda:600)
+    assert cycle.pending_phase(None,None,body)=="rollback_wait_expired_client"
+    monkeypatch.setattr(cycle.prep,"_status",lambda *a:{"state":"cancelled"})
+    assert cycle.pending_phase(None,None,body)=="rollback_wait_cancel_ack"
+    monkeypatch.setattr(cycle.prep,"_status",lambda *a:{"state":"cancelled","cancellation_ack":{"fixture":True}})
+    assert cycle.pending_phase(None,None,body)=="rollback_cancelled"
+    for phase in ("approved","fenced","result_recorded","cleanup_granted"):
+        monkeypatch.setattr(cycle.prep,"_status",lambda *a:{"state":"prepared","execution":{"state":phase}})
+        assert cycle.pending_phase(None,None,body)=="rollback_"+phase
