@@ -334,12 +334,12 @@ def test_ordinary_1255_rejects_rehashed_reviewed_source_changes(tmp_path, name):
     assert not report['candidate_identity_advanced']
     assert not report['deployment_authorized']
 
-def test_actual_general_candidate_is_not_rebuildable_after_closed_standard_promotion():
+def test_actual_corrected_candidate_is_build_eligible_only():
     report = gate.inspect(REPO)
     assert report['source_verified'], report['checks']
-    assert (report['version'], report['release_sequence']) == ('1.4.6', 1256)
-    assert report['candidate_identity_advanced'] is False
-    assert report['result'] == 'STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE'
+    assert (report['version'], report['release_sequence']) == ('1.4.7', 1257)
+    assert report['candidate_identity_advanced'] is True
+    assert report['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
     for name in ('release_approved', 'deployment_authorized', 'signature_verified',
                  'pilot_accepted', 'fresh_install_concurrency_proven'):
         assert report[name] is False
@@ -354,6 +354,14 @@ def _stage_general_source(root):
         raw = historical_1256_registry_bytes() if name == 'backend/service1/clientflow_managed_release_registry.json' else (REPO / source).read_bytes()
         (root / name).write_bytes(raw)
         _rehash(root, name)
+    # Reconstruct the exact historical identity, not today's source identity.
+    (root / 'client/VERSION').write_text('1.4.6\n')
+    _rehash(root, 'client/VERSION')
+    input_path = root / 'client/release/release-input.json'
+    inputs = json.loads(input_path.read_bytes())
+    inputs['release_sequence'] = 1256
+    input_path.write_text(json.dumps(inputs) + '\n')
+    _rehash(root, 'client/release/release-input.json')
 
 
 def test_registered_1255_cannot_be_rebuilt_from_new_source(tmp_path):
@@ -395,3 +403,54 @@ def test_original_1256_build_base_remains_verifiable_only_in_historical_fixture(
     assert report['source_verified'] and report['candidate_identity_advanced']
     assert report['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
     assert not report['release_approved'] and not report['deployment_authorized']
+
+
+def _stage_corrected_source(root):
+    from clientflow_69f_candidate_contract import CORRECTED_PINS
+    for name in (*CORRECTED_PINS, 'client/VERSION', 'client/release/release-input.json'):
+        (root / name).write_bytes((REPO / name).read_bytes())
+        _rehash(root, name)
+
+
+def test_registered_1256_cannot_be_rebuilt_from_corrected_source(tmp_path):
+    root = _copy_repository(tmp_path)
+    _stage_corrected_source(root)
+    (root / 'client/VERSION').write_text('1.4.6\n')
+    _rehash(root, 'client/VERSION')
+    input_path = root / 'client/release/release-input.json'
+    inputs = json.loads(input_path.read_bytes())
+    inputs['release_sequence'] = 1256
+    input_path.write_text(json.dumps(inputs) + '\n')
+    _rehash(root, 'client/release/release-input.json')
+    report = gate.inspect(root)
+    assert report['source_verified'] and not report['candidate_identity_advanced']
+    assert not report['release_approved'] and not report['deployment_authorized']
+
+
+@pytest.mark.parametrize('name', [
+    'backend/service1/clientflow_managed_release_registry.json',
+    'backend/service1/clientflow_1256_successor_approval.json',
+    'client/release/lib/clientflow_release/runtime_prepare.py',
+    'client/release/lib/clientflow_release/runtime_record_evidence.py',
+    'client/release/lib/clientflow_release/managed_rollback_preparation.py',
+    'client/release/rollback-trust.json',
+])
+def test_corrected_candidate_rejects_rehashed_pin_changes(tmp_path, name):
+    root = _copy_repository(tmp_path)
+    _stage_corrected_source(root)
+    assert gate.inspect(root)['candidate_identity_advanced']
+    path = root / name
+    path.write_bytes(path.read_bytes() + b'\n')
+    _rehash(root, name)
+    report = gate.inspect(root)
+    assert report['checks']['complete_sha256_manifest']['pass']
+    assert not report['candidate_identity_advanced']
+    assert not report['deployment_authorized']
+
+
+def test_corrected_candidate_rejects_existing_approval_lock(tmp_path):
+    root = _copy_repository(tmp_path)
+    _stage_corrected_source(root)
+    assert gate.inspect(root)['candidate_identity_advanced']
+    (root / 'backend/service1/clientflow_1257_successor_approval.json').write_text('{}')
+    assert not gate.inspect(root)['candidate_identity_advanced']

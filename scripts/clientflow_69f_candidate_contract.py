@@ -151,9 +151,9 @@ def verify_ordinary_base(repo: Path):
 
 # General successor build from the exact registered, closed 1255 transition.
 # The current stable catalog remains 1254. This is build eligibility only.
-GENERAL_VERSION = "1.4.6"
-GENERAL_SEQUENCE = 1256
-GENERAL_ID = "clientflow-1.4.6-seq-1256"
+HISTORICAL_GENERAL_VERSION = "1.4.6"
+HISTORICAL_GENERAL_SEQUENCE = 1256
+HISTORICAL_GENERAL_ID = "clientflow-1.4.6-seq-1256"
 GENERAL_PINS = {
     "backend/service1/clientflow_release_catalog.json":
         "cb3785ea4e347f023f169207496b39f34babb09556880947a8294b11eb108757",
@@ -187,8 +187,8 @@ def verify_general_base(repo: Path):
             raise ValueError("general_base_changed")
     version = (repo / "client/VERSION").read_text(encoding="ascii").strip()
     inputs = json.loads((repo / "client/release/release-input.json").read_bytes())
-    if version != GENERAL_VERSION or inputs != {
-        "schema_version": 1, "release_sequence": GENERAL_SEQUENCE,
+    if version != HISTORICAL_GENERAL_VERSION or inputs != {
+        "schema_version": 1, "release_sequence": HISTORICAL_GENERAL_SEQUENCE,
         "minimum_ubuntu_lts": "26.04", "architecture": "amd64",
         "runtime_python": "3.13.14",
     } or type(inputs["release_sequence"]) is not int or type(inputs["schema_version"]) is not int:
@@ -208,3 +208,78 @@ def verify_general_base(repo: Path):
     if [row for row in registry["releases"] if row["snapshot"]["target_release_sequence"] == 1255] != [approval]:
         raise ValueError("general_predecessor_approval_changed")
     return "exact_closed_1254_standard_registered_1255_for_unapproved_1256"
+
+
+# Corrected ordinary candidate: build eligibility only, over the exact closed
+# 1255 selector and registered 1256. Historical 1256 build pins stay unchanged.
+# GENERAL_VERSION/SEQUENCE are the shared current source-stage test identity.
+GENERAL_VERSION = "1.4.7"
+GENERAL_SEQUENCE = 1257
+GENERAL_ID = "clientflow-1.4.7-seq-1257"
+CORRECTED_PINS = {
+    "backend/service1/clientflow_release_catalog.json":
+        "12a014761926a19b844c4b8f6541cb2b6fd3731ee2517ec38fee5102b006abf4",
+    "backend/service1/clientflow_managed_release_registry.json":
+        "86169c5b4d152a1ef50d914db77f317a8d2bd84cac73372bf6e19cc932fb9cb2",
+    "backend/service1/clientflow_1254_successor_approval.json":
+        "60bdbee5048af890443d3a26e20c436803bb9c5e2ed0f2cc8338ef44adddc055",
+    "backend/service1/clientflow_1255_successor_approval.json":
+        "18d8cf2183add881b11aadff55adff0db460f73514234cc3b78425cc5f702689",
+    "backend/service1/clientflow_1256_successor_approval.json":
+        "21ac908949617914876a3b2bfd005439e1026cc4f5d346dd8a20649bcb60555b",
+    "backend/service1/clientflow_release_security_policy.json":
+        "62a61611734242b6b81ccec25d6027c93545c5ffe95bb18ca6cf431e2d250d90",
+    "client/release/rollback-trust.next.json":
+        "7b3a3810344e33978b90427702c7fd7e367e062ca943c215679606791c5551cc",
+    "client/release/rollback-trust.json":
+        "7b3a3810344e33978b90427702c7fd7e367e062ca943c215679606791c5551cc",
+    "client/release/lib/clientflow_release/update_controller.py":
+        "5b832373451f8d9791c8f8d2300ce6142b8058946e0045bd93850b605a98f800",
+    "client/release/lib/clientflow_release/transaction.py":
+        "37a17c2c2074bb28b10ceb20066714cc5d675cbb328dc16881272b9b47149f71",
+    "client/runtime/clientflow_runtime/stable_system_runtime.py":
+        "5acbca0173bdb389086ace3a36bb135be33363756a30ceed2a60d282ce2f189b",
+    "client/release/lib/clientflow_release/managed_rollback_preparation.py":
+        "0f8128c24530848101fdb0a6bd22eef585e79fff496470841cb5f7a412f1970f",
+    "client/release/lib/clientflow_release/runtime_prepare.py":
+        "e96adc36b356d1e34d5d9dd55271b38a8ce6208b6ea030fb1faeb8d6a87615ab",
+    "client/release/lib/clientflow_release/runtime_record_evidence.py":
+        "4a671c62bd16374019f9a1a534ddd9e892633f4721195351e8a23cf841ee08f7",
+    "client/release/lib/clientflow_release/local_retention.py":
+        "897030970d7713dc1f947873fe10d485fae2b33b895b3dbe7774ec50ee733379",
+}
+
+
+def verify_corrected_base(repo: Path):
+    for name, digest in CORRECTED_PINS.items():
+        path = repo / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
+            raise ValueError("corrected_base_missing")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError("corrected_base_changed")
+    version = (repo / "client/VERSION").read_text(encoding="ascii").strip()
+    inputs = json.loads((repo / "client/release/release-input.json").read_bytes())
+    if version != GENERAL_VERSION or inputs != {
+        "schema_version": 1, "release_sequence": GENERAL_SEQUENCE,
+        "minimum_ubuntu_lts": "26.04", "architecture": "amd64",
+        "runtime_python": "3.13.14",
+    } or type(inputs["release_sequence"]) is not int or type(inputs["schema_version"]) is not int:
+        raise ValueError("corrected_source_identity_changed")
+    registry = json.loads((repo / "backend/service1/clientflow_managed_release_registry.json").read_bytes())
+    if registry["active"] != {
+        "source_release_id": "clientflow-1.4.5-seq-1255",
+        "target_release_id": "clientflow-1.4.6-seq-1256",
+        "revision": 6, "enabled": False,
+    } or registry["retained_release_ids"] != [
+        "clientflow-1.4.4-seq-1254", "clientflow-1.4.5-seq-1255", "clientflow-1.4.6-seq-1256",
+    ] or registry["archived_qualification_ids"] != ["clientflow-1.4.3-seq-1253"]:
+        raise ValueError("corrected_registry_changed")
+    if max(row["snapshot"]["target_release_sequence"] for row in registry["releases"]) != 1256:
+        raise ValueError("corrected_high_water_changed")
+    approval = json.loads((repo / "backend/service1/clientflow_1256_successor_approval.json").read_bytes())
+    if [row for row in registry["releases"] if row["snapshot"]["target_release_sequence"] == 1256] != [approval]:
+        raise ValueError("corrected_predecessor_approval_changed")
+    lock = repo / "backend/service1/clientflow_1257_successor_approval.json"
+    if lock.exists() or lock.is_symlink():
+        raise ValueError("corrected_identity_already_registered")
+    return "exact_closed_1255_standard_registered_1256_for_unapproved_1257"
