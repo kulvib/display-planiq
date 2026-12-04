@@ -96,7 +96,15 @@ def test_generalized_1255_startup_preserves_predecessor_and_handles_pending(tmp_
         startup.startup_mode(tmp_path, 9, raw, plan, opened, artifact_owner=0)
 
 
+def _historical_1255_runtime(tmp_path, monkeypatch):
+    # Recreate the actual earlier image, which had neither later review pin.
+    # This is test-only isolation, not a production fallback for unknown pins.
+    monkeypatch.setattr(startup, "NEXT_REVIEW_SHA256", None)
+    monkeypatch.setattr(startup, "NEXT_REVIEW", tmp_path / "absent-next.json")
+
+
 def test_runtime_restore_review_is_pinned_and_matches_future_plan(tmp_path, monkeypatch):
+    _historical_1255_runtime(tmp_path, monkeypatch)
     raw = json.loads((startup.ROOT / "docs/CLIENTFLOW_1255_ROTATION_REVIEW.json").read_text())
     monkeypatch.setattr(startup, "GENERAL_REVIEW_SHA256", None)
     monkeypatch.setattr(startup, "GENERAL_REVIEW", tmp_path / "absent-general.json")
@@ -116,6 +124,7 @@ def test_runtime_restore_review_is_pinned_and_matches_future_plan(tmp_path, monk
 
 
 def test_restore_baseline_runtime_cannot_admit_new_registry(tmp_path, monkeypatch):
+    _historical_1255_runtime(tmp_path, monkeypatch)
     raw = json.loads(startup.RESTORE_1255_REVIEW.read_bytes())
     monkeypatch.setattr(startup, "GENERAL_REVIEW_SHA256", None)
     monkeypatch.setattr(startup, "GENERAL_REVIEW", tmp_path / "absent-general.json")
@@ -135,7 +144,9 @@ def test_actual_1255_closed_orders_preserve_restore_plan_and_allow_pending_stand
     from service1.clientflow_managed_release_registry import require_closed_managed_binding, closed_promotion_mode
     from service1.clientflow_releases import load_catalog
     from service1.clientflow_qualification_planning import qualification_pending
-    data, plan, archive, installed = startup.runtime_reviewed_transition()
+    # This contract concerns the completed historical 1255 review, not the
+    # currently selected 1256 interrupted-rotation recovery review.
+    data, plan, archive, installed = startup.reviewed_transition()
     live = startup.load_registry()
     assert data["activation_enabled"] is True
     assert live == data["new_registry"]

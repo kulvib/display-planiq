@@ -79,6 +79,7 @@ jobs:
             backend/service1/clientflow_managed_release_registry.py \
             backend/service1/clientflow_1254_rotation_review.json \
             backend/service1/clientflow_general_rotation_review.json \
+            backend/service1/clientflow_next_rotation_review.json \
             scripts/clientflow_rotation_startup.py SHA256SUMS.txt
           git -C "$fixture" -c user.name='CI historical fixture' -c user.email='ci@example.invalid' \
             commit -qm 'Disposable historical pre-rotation smoke fixture'

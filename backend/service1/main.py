@@ -324,6 +324,9 @@ def observe_next_rotation_once() -> bool:
     import re
     import subprocess
     import sys
+    # Uvicorn configures this logger at INFO even when the application root
+    # logger retains Python's default WARNING level.
+    release_logger = logging.getLogger("uvicorn.error")
     script = Path("/opt/display/scripts/clientflow_next_rotation_review.py")
     deployed = os.environ.get("RENDER_GIT_COMMIT", "")
     if not script.is_file() or not re.fullmatch(r"[a-f0-9]{40}", deployed):
@@ -332,17 +335,27 @@ def observe_next_rotation_once() -> bool:
         result = subprocess.run([sys.executable, "-B", str(script), "--observe-runtime"],
             capture_output=True, text=True, timeout=180, check=False)
         if result.returncode != 0 or len(result.stdout) > 16000:
+            # Do not log subprocess output (may contain paths, DB details or
+            # credentials). Accept only the observer's bounded exception type.
+            marker = result.stderr.strip()
+            failure = marker.split(":")[-1] if re.fullmatch(
+                r"NEXT_ROTATION_OBSERVATION=(?:STOP|WAIT):[A-Za-z_][A-Za-z0-9_]{0,80}", marker) else "unverified"
+            release_logger.info("next_rotation_observation_pending runtime=%s reason=%s", deployed, failure)
             return False
         report = json.loads(result.stdout)
-        if (report.get("mode") != "automatic_read_only_next_rotation_observation"
+        if (not isinstance(report, dict)
+                or report.get("mode") != "automatic_read_only_next_rotation_observation"
                 or report.get("runtime_commit") != deployed
                 or report.get("activation_authorized") is not False
                 or report.get("authenticated_inventory_verified") is not True):
             return False
-        logger.info("next_rotation_observation_ready plan=%s runtime=%s activation_authorized=false",
+        if not isinstance(report.get("plan_sha256"), str) or not re.fullmatch(r"[a-f0-9]{64}", report["plan_sha256"]):
+            return False
+        release_logger.info("next_rotation_observation_ready plan=%s runtime=%s activation_authorized=false",
                     report["plan_sha256"], deployed)
         return True
     except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+        release_logger.info("next_rotation_observation_pending runtime=%s reason=observer_unavailable", deployed)
         return False
 
 

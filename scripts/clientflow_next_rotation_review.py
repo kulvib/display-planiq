@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "backend"))
 
 from scripts.verify_clientflow_managed_archive import load_next_rotation_draft
-from scripts.clientflow_rotation_startup import reviewed_generalized_transition, require
+from scripts.clientflow_rotation_startup import reviewed_generalized_transition, reviewed_next_transition, require
 from service1.clientflow_rotation_planning import fingerprint
 
 
@@ -76,6 +76,14 @@ def compile_observation(draft, *, database, promotion, survey, security, availab
             "database_mutated": False, "artifact_store_mutated": False}
 
 
+class RotationObservationPending(RuntimeError):
+    """Non-sensitive machine stage; do not include evidence or exception text."""
+
+    def __init__(self, stage):
+        self.stage = stage
+        super().__init__(stage)
+
+
 def observe_runtime():
     from sqlalchemy import text
     from sqlmodel import Session
@@ -92,15 +100,26 @@ def observe_runtime():
     require(ROOT == Path("/opt/display") and IS_PRODUCTION and engine.dialect.name == "postgresql"
             and Path("/run/display-postgres").is_dir()
             and re.fullmatch(r"[a-f0-9]{40}", deployed), "Expected deployed single-node runtime")
-    draft, _ = load_next_rotation_draft()
-    registry = managed.load_registry()
-    root = _artifact_root()
-    require(root == Path("/var/data/clientflow-release-artifacts/store"), "Unexpected active store")
-    fd = _open_secure_directory(root)
+    try:
+        draft, _ = load_next_rotation_draft()
+        pinned, _, _, _ = reviewed_next_transition()
+        require(pinned == {**draft, "activation_enabled": True}, "Restore-only startup pin differs")
+        registry = managed.load_registry()
+    except Exception as exc:
+        raise RotationObservationPending("source_pin") from exc
+    try:
+        root = _artifact_root()
+        require(root == Path("/var/data/clientflow-release-artifacts/store"), "Unexpected active store")
+        fd = _open_secure_directory(root)
+    except Exception as exc:
+        raise RotationObservationPending("store_open") from exc
+    stage = "store_lock"
     try:
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        stage = "store_bytes"
         verified = registered_store_observations(inspect_store(root, require_three=True), registry)
         require(set(verified) == set(registry["retained_release_ids"]), "Active store differs")
+        stage = "database_snapshot"
         with engine.connect() as conn:
             with conn.begin():
                 conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
@@ -111,17 +130,23 @@ def observe_runtime():
                 with Session(bind=conn, autoflush=False) as session:
                     now = datetime.now(timezone.utc)
                     database = collect_database(session, registry, now=now)
+                    stage = "promotion_history"
                     promotion = managed.review_promotion(session, now=now, lock=False)
+                    stage = "authenticated_inventory"
                     survey_id = latest_survey_id(session, source_registry_fingerprint=fingerprint(registry))
                     survey = collect_authenticated_surveys(session, registry, database, survey_id=survey_id,
                         source_registry_fingerprint=fingerprint(registry), now=datetime.now(timezone.utc))
+                    stage = "rotation_dependencies"
                     space = os.fstatvfs(fd)
                     result = compile_observation(draft, database=database, promotion=promotion, survey=survey,
                         security=read_release_security_policy(), available_bytes=space.f_bavail * space.f_frsize,
                         deployed_source=deployed)
+        stage = "store_identity"
         first, after = os.fstat(fd), root.stat(follow_symlinks=False)
         require((first.st_dev, first.st_ino) == (after.st_dev, after.st_ino), "Store changed during observation")
         return result
+    except Exception as exc:
+        raise RotationObservationPending(stage) from exc
     finally:
         os.close(fd)
 
@@ -133,6 +158,9 @@ def main():
         result = observe_runtime()
         print(json.dumps(result, sort_keys=True))
         return 0
+    except RotationObservationPending as exc:
+        print("NEXT_ROTATION_OBSERVATION=WAIT:" + exc.stage, file=sys.stderr)
+        return 1
     except Exception as exc:
         print("NEXT_ROTATION_OBSERVATION=STOP:" + type(exc).__name__, file=sys.stderr)
         return 1
