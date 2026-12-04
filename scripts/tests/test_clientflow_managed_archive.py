@@ -289,6 +289,6 @@ def test_promoted_catalog_preserves_exact_historical_archive_input():
                                    audit.CLOSED_CATALOG_SHA256)
     registry = audit.load_registry()
     assert historical == closed_managed_catalog(audit.reviewed_1254_archive_registry(), audit.STABLE)
-    assert load_catalog() == closed_managed_catalog(registry, audit.INCOMING)
+    assert load_catalog() == closed_managed_catalog(registry, audit.ORDINARY_CANDIDATE_ID)
     assert load_catalog()["releases"][0]["installable"] is False
     assert load_catalog()["releases"][0]["update_allowed"] is False

@@ -150,7 +150,7 @@ def verified_mode(repo: Path) -> str:
         ):
             raise ActiveCatalogDenied("Active 1248 differs from exact pinned update-only stage")
         return "update_only_1248_pilot_catalog"
-    if active.get("catalog_sequence") in {1250, 1251, 1252, 1254}:
+    if active.get("catalog_sequence") in {1250, 1251, 1252, 1254, 1255}:
         closed, closed_sha = _strict_json(repo, "backend/service1/clientflow_release_catalog_1250_closed.stage.json")
         historical, historical_sha = _strict_json(repo, STAGE_1248_PATH)
         _, historical_approval_sha = _strict_json(repo, APPROVAL_1248_PATH, max_size=4096)
@@ -173,7 +173,7 @@ def verified_mode(repo: Path) -> str:
                     or active_sha != successor_sha or active != successor):
                 raise ActiveCatalogDenied("Closed 1251 differs from exact stage")
             return "closed_1251_standard"
-        if active.get("catalog_sequence") in {1252, 1254}:
+        if active.get("catalog_sequence") in {1252, 1254, 1255}:
             _, successor_sha = _strict_json(repo, "backend/service1/clientflow_release_catalog_1251_closed.stage.json")
             approval, approval_sha = _strict_json(repo, "backend/service1/clientflow_pilot_1252_approval.json", max_size=4096)
             if (successor_sha != "c3c98d8e30791483d1f5e5ade7a70dc96a732b8b69f7dc7440740c025c2d10a5"
@@ -190,8 +190,18 @@ def verified_mode(repo: Path) -> str:
             _, approval_1254_sha = _strict_json(repo, "backend/service1/clientflow_1254_successor_approval.json")
             if (historic_sha != "5637e0c5de50c0310da4a2b4a3af150156a3903c452acdd5da2883e26e968c9c"
                     or approval_1254_sha != "60bdbee5048af890443d3a26e20c436803bb9c5e2ed0f2cc8338ef44adddc055"
-                    or active_sha != "cb3785ea4e347f023f169207496b39f34babb09556880947a8294b11eb108757"):
+                    or (active.get("catalog_sequence") == 1254 and active_sha != "cb3785ea4e347f023f169207496b39f34babb09556880947a8294b11eb108757")):
                 raise ActiveCatalogDenied("Closed 1254 differs from exact reviewed catalog or immutable approval")
+            if active.get("catalog_sequence") == 1255:
+                _, old_sha = _strict_json(repo, "backend/service1/clientflow_release_catalog_1254_closed.stage.json")
+                _, approval_sha = _strict_json(repo, "backend/service1/clientflow_1255_successor_approval.json")
+                staged, staged_sha = _strict_json(repo, "backend/service1/clientflow_release_catalog_1255_closed.stage.json")
+                if (old_sha != "cb3785ea4e347f023f169207496b39f34babb09556880947a8294b11eb108757"
+                        or approval_sha != "18d8cf2183add881b11aadff55adff0db460f73514234cc3b78425cc5f702689"
+                        or staged_sha != "12a014761926a19b844c4b8f6541cb2b6fd3731ee2517ec38fee5102b006abf4"
+                        or active_sha != staged_sha or active != staged):
+                    raise ActiveCatalogDenied("Closed 1255 differs from exact reviewed catalog or immutable approval")
+                return "closed_1255_standard"
             return "closed_1254_standard"
         return "closed_1250_baseline"
     raise ActiveCatalogDenied("Active catalog differs from pinned baseline/pilot")
@@ -200,5 +210,5 @@ def verified_mode(repo: Path) -> str:
 def projected_stable_1245(repo: Path) -> dict[str, Any]:
     """A historical baseline projection, never an active deployment catalog."""
     mode = verified_mode(repo)
-    active, _ = _strict_json(repo, STAGE_1248_PATH if mode in {"closed_1250_baseline", "closed_1251_standard", "closed_1252_standard", "closed_1254_standard"} else ACTIVE_PATH)
+    active, _ = _strict_json(repo, STAGE_1248_PATH if mode in {"closed_1250_baseline", "closed_1251_standard", "closed_1252_standard", "closed_1254_standard", "closed_1255_standard"} else ACTIVE_PATH)
     return {**active, "catalog_sequence": 1245, "releases": [active["releases"][0]]}

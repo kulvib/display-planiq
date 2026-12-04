@@ -58,8 +58,8 @@ def test_active_standard_is_exact_and_historical_catalog_remains_closed():
     assert catalog["releases"][0]["min_current_version"] == catalog["releases"][0]["max_current_version"] == "1.4.0"
     assert catalog["releases"][0]["rollback_allowed"] is False
     from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog
-    assert releases.load_catalog() == closed_managed_catalog(load_registry(), "clientflow-1.4.4-seq-1254")
-    assert source.verified_mode(ROOT) == "closed_1254_standard"
+    assert releases.load_catalog() == closed_managed_catalog(load_registry(), "clientflow-1.4.5-seq-1255")
+    assert source.verified_mode(ROOT) == "closed_1255_standard"
     assert source.projected_stable_1245(ROOT)["catalog_sequence"] == 1245
     with pytest.raises(pilot.Pilot1251Denied):
         standard.validate_closed_standard_catalog(pilot.closed_baseline_catalog())
@@ -214,10 +214,10 @@ def test_closed_1252_source_gate_preserves_history_and_rejects_modified_catalog(
     active.write_bytes(active.read_bytes() + b"\n")
     with pytest.raises(source.ActiveCatalogDenied):
         source.verified_mode(tmp_path)
-    # The current reviewed catalogue is independently pinned and fail-closed.
+    # Historical 1254 remains byte-exact, independently of today's selector.
     for path in ("backend/service1/clientflow_release_catalog_1252_closed.stage.json",
                  "backend/service1/clientflow_1254_successor_approval.json", source.ACTIVE_PATH):
-        shutil.copy2(ROOT / path, tmp_path / path)
+        shutil.copy2(ROOT / ("backend/service1/clientflow_release_catalog_1254_closed.stage.json" if path == source.ACTIVE_PATH else path), tmp_path / path)
     assert source.verified_mode(tmp_path) == "closed_1254_standard"
     assert source.projected_stable_1245(tmp_path)["catalog_sequence"] == 1245
     for path in (source.ACTIVE_PATH, "backend/service1/clientflow_release_catalog_1252_closed.stage.json",
@@ -228,3 +228,16 @@ def test_closed_1252_source_gate_preserves_history_and_rejects_modified_catalog(
         with pytest.raises(source.ActiveCatalogDenied):
             source.verified_mode(tmp_path)
         changed.write_bytes(original)
+
+
+def test_closed_1255_source_gate_pins_current_selector_and_history(tmp_path):
+    shutil.copytree(ROOT / "backend/service1", tmp_path / "backend/service1")
+    assert source.verified_mode(tmp_path) == "closed_1255_standard"
+    for name in (source.ACTIVE_PATH, "backend/service1/clientflow_release_catalog_1254_closed.stage.json",
+                 "backend/service1/clientflow_release_catalog_1255_closed.stage.json", "backend/service1/clientflow_1255_successor_approval.json"):
+        path = tmp_path / name
+        raw = path.read_bytes()
+        path.write_bytes(raw + b"\n")
+        with pytest.raises(source.ActiveCatalogDenied):
+            source.verified_mode(tmp_path)
+        path.write_bytes(raw)

@@ -251,8 +251,17 @@ def review_successor(root=ROOT, *, get=api, fetch=download):
             and live_catalog_path.stat().st_size <= 2_000_000, "Missing live catalogue")
     live_catalog = json.loads(live_catalog_path.read_bytes())
     reviewed_registry = reviewed_1254_archive_registry(root)
-    require(live_catalog in (catalog, closed_managed_catalog(reviewed_registry, INCOMING)),
-            "Live catalogue differs from reviewed closed standards")
+    allowed_catalogs = [catalog, closed_managed_catalog(reviewed_registry, INCOMING)]
+    # Permit the exact later closed 1255 selector only with the already
+    # independently reviewed 1255 append/rotation registry, never an open edge.
+    deployed = load_registry()
+    if (deployed["active"]["target_release_id"] == ORDINARY_CANDIDATE_ID
+            and deployed["active"]["enabled"] is False):
+        promoted = pinned_json(root, "backend/service1/clientflow_release_catalog_1255_closed.stage.json", "12a014761926a19b844c4b8f6541cb2b6fd3731ee2517ec38fee5102b006abf4")
+        require(promoted == closed_managed_catalog(deployed, ORDINARY_CANDIDATE_ID),
+                "Closed 1255 catalogue differs from reviewed registry")
+        allowed_catalogs.append(promoted)
+    require(live_catalog in allowed_catalogs, "Live catalogue differs from reviewed closed standards")
     # Catalog and compatibility remain closed; independently verify the
     # candidate plus every prior registration before using any snapshot.
     inventory_registry = deepcopy(current)

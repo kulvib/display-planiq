@@ -341,10 +341,9 @@ def test_full_unsigned_1248_handoff_with_exact_active_1248_catalog(scenario):
     assert verified['deployment_authorized'] is False
 
 
-def test_actual_general_source_is_build_only():
-    result = handoff_gate.source_preflight(ROOT)
-    assert result["release_id"] == "clientflow-1.4.6-seq-1256"
-    assert not result["release_approved"] and not result["deployment_authorized"]
+def test_actual_general_source_cannot_rebuild_after_closed_standard_promotion():
+    with pytest.raises(handoff_gate.HandoffError, match='stable_catalog_changed'):
+        handoff_gate.source_preflight(ROOT)
     with pytest.raises(handoff_gate.HandoffError, match='stable_catalog_changed'):
         handoff_gate._verify_original_catalog(ROOT, "clientflow-1.4.5-seq-1255", 1255)
 
@@ -429,7 +428,8 @@ def _scenario_closed(scenario, version, seq):
                      'backend/service1/clientflow_release_catalog_1252_closed.stage.json'):
             destination = repo / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / name, destination)
+            source = 'backend/service1/clientflow_release_catalog_1254_closed.stage.json' if name == 'backend/service1/clientflow_release_catalog.json' else name
+            shutil.copy2(ROOT / source, destination)
         shutil.copy2(ROOT / 'client/release/release-input.json', input_path)
     rid = f'clientflow-{version}-seq-{seq}'
     candidate = rid + '-candidate.tar'

@@ -68,7 +68,8 @@ def main():
     catalog = "backend/service1/clientflow_release_catalog.json"
     historic_catalog = (root / "backend/service1/clientflow_release_catalog_1252_closed.stage.json").read_bytes()
     assert sha(historic_catalog) == "5637e0c5de50c0310da4a2b4a3af150156a3903c452acdd5da2883e26e968c9c"
-    assert sha((root / catalog).read_bytes()) == "cb3785ea4e347f023f169207496b39f34babb09556880947a8294b11eb108757"
+    assert sha((root / "backend/service1/clientflow_release_catalog_1254_closed.stage.json").read_bytes()) == "cb3785ea4e347f023f169207496b39f34babb09556880947a8294b11eb108757"
+    assert sha((root / catalog).read_bytes()) == "12a014761926a19b844c4b8f6541cb2b6fd3731ee2517ec38fee5102b006abf4"
     contents = {
         catalog: historic_catalog,
         registry: old,

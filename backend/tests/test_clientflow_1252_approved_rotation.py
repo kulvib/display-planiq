@@ -35,8 +35,8 @@ def test_exact_approved_source_and_candidate_are_separate_from_active_catalog():
     )
     assert json.loads(closed_1252_catalog_bytes()) == closed_managed_catalog(
         pre_1255_registration_registry(), CANDIDATE_ID)
-    assert load_catalog() == closed_managed_catalog(load_registry(), "clientflow-1.4.4-seq-1254")
-    assert load_catalog()["catalog_sequence"] == 1254
+    assert load_catalog() == closed_managed_catalog(load_registry(), "clientflow-1.4.5-seq-1255")
+    assert load_catalog()["catalog_sequence"] == 1255
     assert load_catalog()["releases"][0]["update_allowed"] is False
     assert load_catalog()["default_install_version"] is None
     release = pilot.candidate_release()

@@ -25,8 +25,8 @@ def test_closed_active_catalog_and_historical_projection():
     from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog
     assert closed_baseline_catalog()["catalog_sequence"] == 1250
     assert closed_standard_catalog()["catalog_sequence"] == 1251
-    assert load_catalog() == closed_managed_catalog(load_registry(), "clientflow-1.4.4-seq-1254")
-    assert verified_mode(root) == "closed_1254_standard"
+    assert load_catalog() == closed_managed_catalog(load_registry(), "clientflow-1.4.5-seq-1255")
+    assert verified_mode(root) == "closed_1255_standard"
     assert projected_stable_1245(root)["releases"][0]["release_id"] == REMOVE[0]
 
 
