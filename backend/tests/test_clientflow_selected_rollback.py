@@ -175,6 +175,7 @@ def test_human_selected_order_cannot_use_machine_null_actor(monkeypatch):
 
 
 def test_machine_protocol_does_not_open_human_rollback_gates(monkeypatch):
+    from service1 import clientflow_managed_rollout as managed
     from service1 import clientflow_machine_install as install
     from service1 import clientflow_machine_rollback as machine
     from service1 import clientflow_managed_rollback_delivery as delivery
