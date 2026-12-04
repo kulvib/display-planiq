@@ -292,3 +292,55 @@ def test_promoted_catalog_preserves_exact_historical_archive_input():
     assert load_catalog() == closed_managed_catalog(registry, audit.ORDINARY_CANDIDATE_ID)
     assert load_catalog()["releases"][0]["installable"] is False
     assert load_catalog()["releases"][0]["update_allowed"] is False
+
+
+def test_next_candidate_rotation_proposal_preserves_closed_standard_and_history():
+    current = audit.load_registry()
+    before = deepcopy(current)
+    proposed = audit.propose_next_registry(registry=current)
+    assert current == before
+    assert proposed["active"] == {"source_release_id": audit.ORDINARY_CANDIDATE_ID,
+        "target_release_id": audit.NEXT_CANDIDATE_ID, "revision": 6, "enabled": False}
+    assert proposed["retained_release_ids"] == [audit.INCOMING, audit.ORDINARY_CANDIDATE_ID,
+        audit.NEXT_CANDIDATE_ID]
+    assert proposed["releases"][:-1] == before["releases"]
+    assert proposed["transitions"][:-1] == before["transitions"]
+    assert audit.closed_managed_catalog(proposed, audit.ORDINARY_CANDIDATE_ID) == (
+        audit.closed_managed_catalog(before, audit.ORDINARY_CANDIDATE_ID))
+    candidate = audit.release_record(proposed, audit.NEXT_CANDIDATE_ID)
+    assert candidate["snapshot"]["source_commit"] == "56f9a530db506ad7186373cd81df1ec99e8253e3"
+    assert candidate["release"]["min_current_version"] == candidate["release"]["max_current_version"] == "1.4.5"
+
+
+def test_next_candidate_review_verifies_all_four_archives_without_authority(monkeypatch):
+    current = audit.load_registry()
+    before = deepcopy(current)
+    monkeypatch.setattr(audit, "load_registry", lambda: current)
+    def verify(registry, *, release_ids, **kwargs):
+        assert len(release_ids) == 4
+        assert set(release_ids) == {audit.STABLE, audit.INCOMING, audit.ORDINARY_CANDIDATE_ID,
+                                   audit.NEXT_CANDIDATE_ID}
+        return {"verified": [{"snapshot": audit.release_record(registry, rid)["snapshot"],
+                               "downloaded_bytes_verified": True} for rid in release_ids]}
+    monkeypatch.setattr(audit, "audit", verify)
+    result = audit.review_next_candidate()
+    assert current == before
+    assert result["candidate_registered"] is False
+    assert not any(v for k, v in result.items() if k.endswith("_authorized"))
+    monkeypatch.setattr(audit, "audit", lambda *a, **k: {"verified": []})
+    with pytest.raises(audit.ArchiveDenied, match="Incomplete next rotation"):
+        audit.review_next_candidate()
+
+
+def test_next_candidate_rejects_open_or_changed_predecessor_and_modified_record(tmp_path):
+    current = audit.load_registry()
+    current["active"]["enabled"] = True
+    with pytest.raises(audit.ArchiveDenied, match="Exact closed 1255"):
+        audit.propose_next_registry(registry=current)
+    for path in (audit.ORDINARY_CANDIDATE_FILE, audit.NEXT_CANDIDATE_FILE):
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((audit.ROOT / path).read_bytes() +
+                           (b"\n" if path == audit.NEXT_CANDIDATE_FILE else b""))
+    with pytest.raises(audit.ArchiveDenied, match="Reviewed input digest changed"):
+        audit.propose_next_registry(tmp_path)

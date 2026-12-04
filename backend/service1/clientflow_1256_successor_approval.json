@@ -1,0 +1,47 @@
+{
+  "snapshot": {
+    "target_release_id": "clientflow-1.4.6-seq-1256",
+    "target_version": "1.4.6",
+    "target_release_sequence": 1256,
+    "bundle_sha256": "0b80f61cff95e27f656db86dbcf843340747c0ec3589f61f62abdcfbde593046",
+    "bundle_size": 224286720,
+    "release_approval_reference": "ClientFlow-1.4.6-1256-PR508-build63",
+    "release_candidate_sha256": "3c2c7dbb43a16b425ae92e8c36372e9760bbf56cf6b9272065375081f880da25",
+    "source_commit": "56f9a530db506ad7186373cd81df1ec99e8253e3"
+  },
+  "release": {
+    "release_id": "clientflow-1.4.6-seq-1256",
+    "revision": "clientflow-1.4.6-seq-1256",
+    "version": "1.4.6",
+    "release_sequence": 1256,
+    "status": "supported",
+    "installable": false,
+    "update_allowed": true,
+    "rollback_allowed": false,
+    "requires_reboot": true,
+    "requires_explicit_downgrade": false,
+    "install_modes": [
+      "in_place_update"
+    ],
+    "artifact_type": "runtime_release",
+    "min_current_version": "1.4.5",
+    "max_current_version": "1.4.5",
+    "ubuntu_compatibility": {
+      "policy": "ubuntu-desktop-lts-minimum",
+      "minimum_lts_version": "26.04",
+      "maximum_certified_version": "26.04",
+      "certified_versions": [
+        "26.04"
+      ],
+      "architecture": "amd64",
+      "desktop": "gnome",
+      "display_stack": "wayland",
+      "requires_platform_preflight": true
+    }
+  },
+  "approval": {
+    "approval_run_id": 47202563199,
+    "github_release_tag": "clientflow-1.4.6-1256-approved-transport",
+    "installer_sha256": "f7ce94a9093a37f03427f3e160c5e579c837742fc5d56433a662f1869009c2ca"
+  }
+}
