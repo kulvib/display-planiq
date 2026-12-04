@@ -50,6 +50,7 @@ def observe_runtime():
     from scripts.publish_clientflow_release import _open_secure_directory
     from scripts.audit_clientflow_release_retention import inspect_store
     from scripts.audit_clientflow_managed_retention import registered_store_observations
+    from scripts.clientflow_machine_rollback_observation import observe as observe_rollback
 
     deployed = os.environ.get("RENDER_GIT_COMMIT", "")
     if (ROOT != Path("/opt/display") or not IS_PRODUCTION or engine.dialect.name != "postgresql"
@@ -87,6 +88,11 @@ def observe_runtime():
                         expected_runtime_commit=deployed, store_verified=True,
                         now=datetime.now(timezone.utc), source_ci=ci),
                         runtime_commit=deployed, release=policy.target) for cid in sorted(clients)]
+                    # The rollback exercise is restricted to the designated test
+                    # client and is independent of historical rotation completion.
+                    rollback = (observe_rollback(session, next(iter(clients)), policy, registry,
+                        verified_store=verified, now=datetime.now(timezone.utc))
+                        if len(clients) == 1 else None)
         original, current = os.fstat(fd), root.stat(follow_symlinks=False)
         if (original.st_dev, original.st_ino) != (current.st_dev, current.st_ino):
             raise ValueError("Store changed")
@@ -98,6 +104,7 @@ def observe_runtime():
                                    "not_observed": sum(r["checks"][check] == "NOT_OBSERVED" for r in reports)}
                            for check in MACHINE_REQUIRED + FUNCTIONAL_REQUIRED},
                 "blockers": sorted({b for r in reports for b in r["blockers"]}),
+                "rollback_observation": rollback,
                 "all_required_checks_passed": bool(reports) and all(r["all_required_checks_passed"] for r in reports),
                 "promotion_authorized": False, "deployment_authorized": False}
     finally:

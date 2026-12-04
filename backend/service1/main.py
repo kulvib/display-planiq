@@ -399,6 +399,15 @@ def observe_machine_qualification_once() -> None:
             return
         release_logger.info("machine_qualification_observation runtime=%s release=%s blockers=%s promotion_authorized=false",
                             deployed, rid, ",".join(blockers) or "none")
+        rollback = report.get("rollback_observation")
+        if rollback is not None:
+            from .clientflow_machine_rollback_summary import log_summary
+            try:
+                candidates = log_summary(rollback)
+            except (ValueError, TypeError, KeyError):
+                return
+            release_logger.info("machine_rollback_observation runtime=%s release=%s state=%s candidates=%s rollback_authorized=false",
+                                deployed, rid, rollback["state"], candidates)
     except (ValueError, KeyError, OSError, subprocess.SubprocessError):
         release_logger.info("machine_qualification_observation_pending runtime=%s", deployed)
 

@@ -200,3 +200,32 @@ def test_machine_runtime_without_retirement_proof_is_history_only(monkeypatch):
     with pytest.raises(runtime.AttemptPending) as exc:
         runtime.attempt()
     assert exc.value.phase == "runtime"
+
+
+def test_qualification_logs_bounded_rollback_candidates_without_script_import(monkeypatch, caplog):
+    import json
+    import logging
+    import subprocess
+    from types import SimpleNamespace
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "a" * 40)
+    monkeypatch.setattr(main.Path, "is_file", lambda self: True)
+    report = {"mode":"automatic_machine_qualification_observation",
+        "runtime_commit":"a"*40, "release_id":"clientflow-1.4.6-seq-1256",
+        "promotion_authorized":False,"deployment_authorized":False,
+        "blockers":["selected_server_rollback"],
+        "rollback_observation":{"state":"observed","rollback_authorized":False,
+            "reinstall_authorized":False,"candidates":[{"sequence":1255,
+            "source":"server","local_reported":True,"blockers":["source_protocol_closed"]}]}}
+    monkeypatch.setattr(subprocess,"run",lambda *a,**k:SimpleNamespace(
+        returncode=0,stdout=json.dumps(report),stderr=""))
+    with caplog.at_level(logging.INFO,logger="uvicorn.error"):
+        main.observe_machine_qualification_once()
+        assert "machine_qualification_observation" in caplog.text
+        assert "machine_rollback_observation" in caplog.text
+        assert "1255:server:source_protocol_closed" in caplog.text
+        caplog.clear()
+        report["rollback_observation"]["candidates"][0]["blockers"] = ["untrusted text"]
+        main.observe_machine_qualification_once()
+        assert "machine_qualification_observation" in caplog.text
+        assert "machine_rollback_observation" not in caplog.text
+        assert "untrusted text" not in caplog.text
