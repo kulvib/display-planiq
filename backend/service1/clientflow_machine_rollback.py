@@ -83,7 +83,8 @@ def require_actor(session, row, doc, actor_user_id):
         and first.requested_by_user_id is None, "Original machine installation missing")
     historical = managed.historical_order_policy(session, first)
     installed = install.bound_order(session, first)
-    prep.require(installed["credential_id"] == doc["credential_id"]
+    prep.require(installed["authority"] == install.AUTHORITY
+        and installed["credential_id"] == doc["credential_id"]
         and installed["organization_id"] == doc["organization_id"],
         "Machine rollback installation identity changed")
     managed.require_success_evidence(session, first, historical)
@@ -124,6 +125,8 @@ def create(session):
     policy = managed.current_policy()
     install.require_current_scope(policy)
     reinstall.require_released()
+    prep.require(install.REINSTALL_CREATION_ENABLED is True,
+        "Machine reinstall admission must be released before rollback")
     prep.require(selected.source_enabled("server"), "Selected Server protocol closed")
     prep.lock_system_client(session, install.CLIENT_ID)
     client, credential = prep._identity(session, install.CLIENT_ID)

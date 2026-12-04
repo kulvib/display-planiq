@@ -24,6 +24,9 @@ from .clientflow_update_models import ClientFlowDeployment, ClientFlowUpdateCred
 # under the same exact closed scope. Do not gate existing order recovery on this flag.
 MACHINE_INSTALL_EXECUTION_ENABLED = True
 AUTHORITY = "machine_general_release_install_v1"
+REINSTALL_AUTHORITY = "machine_general_release_reinstall_v1"
+# New authority must be understood by the deployed backend before enabling.
+REINSTALL_CREATION_ENABLED = False
 ORDER_FIELD = "machine_installation"
 PROOF_ENV = "DISPLAY_RUNTIME_MACHINE_INSTALL_RETIREMENT_PROOF"
 DB_URL = "postgresql:///display?host=/run/display-postgres"
@@ -74,14 +77,14 @@ def require_current_scope(policy):
         "Exact closed runtime retirement proof required")
 
 
-def validate_binding(binding, deployment, policy):
+def validate_binding(binding, deployment, policy, *, reinstall_binding=None):
     _scope(policy, deployment.client_id)
     managed.require(deployment.requested_by_user_id is None
         and isinstance(binding, dict) and set(binding) == {
             "authority", "registry_sha256", "rotation_plan_sha256", "client_id",
             "organization_id", "credential_id", "survey_id", "source_commit",
             "ci_run_id", "ci_run_attempt"}
-        and binding["authority"] == AUTHORITY
+        and binding["authority"] == (AUTHORITY if reinstall_binding is None else REINSTALL_AUTHORITY)
         and binding["registry_sha256"] == REGISTRY and binding["rotation_plan_sha256"] == PLAN
         and type(binding["client_id"]) is int and binding["client_id"] == deployment.client_id
         and (binding["organization_id"] is None or _positive(binding["organization_id"]))
@@ -89,6 +92,12 @@ def validate_binding(binding, deployment, policy):
         and binding["source_commit"] == policy.target["source_commit"]
         and _positive(binding["ci_run_id"]) and _positive(binding["ci_run_attempt"]),
         "Invalid immutable machine installation binding")
+    if reinstall_binding is not None:
+        from . import clientflow_forward_reinstall as reinstall
+        exact = reinstall.validate_order_binding(reinstall_binding, policy)
+        managed.require(exact["update_credential_id"] == binding["credential_id"]
+            and exact["original_deployment_id"] != deployment.id,
+            "Machine reinstallation binding differs")
     return binding
 
 
@@ -99,25 +108,44 @@ def existing_attempt(session):
         ClientFlowDeployment.target_release_id == TARGET_ID).limit(1)).first()
 
 
-def observe_existing_attempt(session):
-    """Report the actual durable result, not a new order or functional PASS."""
-    rows = session.exec(select(ClientFlowDeployment).where(
+def installation_rows(session):
+    return session.exec(select(ClientFlowDeployment).where(
         ClientFlowDeployment.client_id == CLIENT_ID,
         ClientFlowDeployment.target_release_id == TARGET_ID
-    ).order_by(ClientFlowDeployment.requested_at.desc(),
-               ClientFlowDeployment.id.desc()).limit(2)).all()
+    ).order_by(ClientFlowDeployment.requested_at.asc(),
+               ClientFlowDeployment.id.asc()).limit(3)).all()
+
+
+def observe_existing_attempt(session):
+    """Report durable history, distinguishing one exact reinstall from retries."""
+    from . import clientflow_forward_reinstall as reinstall
+    rows = installation_rows(session)
     if not rows:
         return None
-    if len(rows) != 1 or rows[0].requested_by_user_id is not None:
+    if len(rows) > 2 or any(row.requested_by_user_id is not None for row in rows):
         return {"state": "previous_attempt"}
-    row = rows[0]
-    bound_order(session, row)
+    first = rows[0]
+    original = bound_order(session, first)
+    managed.require(original["authority"] == AUTHORITY, "Original machine installation missing")
+    row = rows[-1]
+    if len(rows) == 2:
+        binding = bound_order(session, row)
+        exact = reinstall.order_binding(session, row)
+        managed.require(first.state == "succeeded" and first.completed_at is not None
+            and binding["authority"] == REINSTALL_AUTHORITY and exact is not None
+            and exact["original_deployment_id"] == first.id
+            and binding["credential_id"] == original["credential_id"]
+            and binding["organization_id"] == original["organization_id"],
+            "Machine reinstallation history differs")
+        managed.require_success_evidence(session, first, managed.historical_order_policy(session, first))
     managed.require(_uuid(row.id) and row.state in OBSERVED_STATES,
         "Machine installation state differs")
     if row.state in {"succeeded", "rolled_back"}:
         policy = managed.historical_order_policy(session, row)
         if row.state == "succeeded":
             managed.require_success_evidence(session, row, policy)
+            if len(rows) == 2:
+                reinstall.require_issued(session, row, bound_order(session, row)["credential_id"])
         else:
             managed.require_restored_source(session, row, policy)
     return {"state": "already_attempted", "deployment_id": row.id,
@@ -195,11 +223,90 @@ def require_creation(session, *, snapshot, client_id, requested_by_user_id,
     return {**managed.authorization_payload(policy), ORDER_FIELD: binding}
 
 
+def require_reinstall_creation(session, *, snapshot, client_id, requested_by_user_id,
+                              allow_downgrade, expected_source_version,
+                              expected_organization_id, machine_context):
+    """One exact equal-high-water reinstall, anchored to the closed machine rollback."""
+    from . import clientflow_forward_reinstall as reinstall
+    from . import clientflow_machine_rollback as rollback
+    from . import clientflow_managed_rollback_preparation as prep
+    from .clientflow_release_artifacts import _artifact_root
+    from .clientflow_managed_release_registry import release_record
+    from .clientflow_rotation_inventory import latest_survey_id, collect_authenticated_surveys
+    from scripts.audit_clientflow_managed_retention import collect_database
+    from scripts.clientflow_qualification_source_ci import matches_source_observation
+
+    managed.require(REINSTALL_CREATION_ENABLED is True, "Machine reinstall creation awaits compatible runtime")
+    policy = managed.current_policy()
+    require_current_scope(policy)
+    _scope(policy, client_id)
+    reinstall.require_released()
+    managed.require(requested_by_user_id is None and allow_downgrade is False
+        and expected_source_version == policy.source["target_version"],
+        "Machine reinstall cannot impersonate a human or downgrade")
+    managed.require_snapshot(policy, snapshot)
+    registry = managed.load_registry()
+    managed.require(isinstance(machine_context, dict) and set(machine_context) == {
+        "store_fd", "verified_store", "source_ci"}, "Internal machine context required")
+    root = _artifact_root()
+    fd = machine_context["store_fd"]
+    managed.require(type(fd) is int and fd >= 0, "Invalid verified store handle")
+    original, current = os.fstat(fd), root.stat(follow_symlinks=False)
+    managed.require((original.st_dev, original.st_ino) == (current.st_dev, current.st_ino)
+        and machine_context["verified_store"] == {
+            rid: release_record(registry, rid)["snapshot"] for rid in registry["retained_release_ids"]},
+        "Exact retained store observation differs")
+    ci = machine_context["source_ci"]
+    managed.require(matches_source_observation(ci, policy.target["source_commit"]),
+        "Exact original release CI required")
+    managed.lock_system_client(session, client_id)
+    managed.require_control_binding(session, policy, lock=True)
+    managed.require_managed_interlocks()
+    managed.require(os.environ.get("CLIENTFLOW_QUALIFICATION_ENABLED", "0") == "0",
+        "Historical fault injection authority must remain closed")
+    now = datetime.now(timezone.utc)
+    managed.require_quiescent_release_authority(session, now=now)
+    rows = installation_rows(session)
+    managed.require(len(rows) == 1 and rows[0].state == "succeeded"
+        and rows[0].completed_at is not None, "Exactly one original machine installation required")
+    first = rows[0]
+    original_order = bound_order(session, first)
+    managed.require(original_order["authority"] == AUTHORITY, "Original machine installation differs")
+    client = managed.require_client(session, client_id, policy)
+    managed.require(client.organization_id == expected_organization_id == original_order["organization_id"],
+        "Machine reinstall organization changed")
+    exact = reinstall.review_order(session, client, first, policy)
+    rollback_row, body = prep._get(session, client_id, exact["rollback_operation_id"])
+    doc = body["request"]
+    rollback.validate_document(doc)
+    managed.require(rollback_row.deployment_id == first.id == exact["original_deployment_id"]
+        and doc["credential_id"] == original_order["credential_id"] == exact["update_credential_id"],
+        "Exact original machine rollback identity required")
+    database = collect_database(session, registry, now=now)
+    managed.require(database["database_snapshot_complete"] is True and not database["blockers"]
+        and database["stable_release_id"] == SOURCE_ID and database["control_revision"] == REVISION
+        and database["clients"] == {CLIENT_ID: {
+            "release_id": SOURCE_ID, "evidence": "durable_installation", "online": True}},
+        "Exact restored test client inventory required")
+    survey_id = latest_survey_id(session, source_registry_fingerprint=REGISTRY)
+    survey = collect_authenticated_surveys(session, registry, database, survey_id=survey_id,
+        source_registry_fingerprint=REGISTRY, now=now)
+    managed.require(survey["installed"] == {CLIENT_ID: SOURCE_ID}
+        and survey["installed_high_water"] == {CLIENT_ID: policy.target["target_release_sequence"]},
+        "Reinstall source or preserved high-water differs")
+    binding = {**original_order, "authority": REINSTALL_AUTHORITY, "survey_id": survey_id,
+        "ci_run_id": ci["run_id"], "ci_run_attempt": ci["run_attempt"]}
+    return {**managed.authorization_payload(policy), ORDER_FIELD: binding,
+            reinstall.ORDER_FIELD: exact}
+
+
 def bound_order(session, deployment):
     """Historical validation is independent of the runtime retirement gate."""
     policy = managed.historical_order_policy(session, deployment)
     rows = managed._events(session, deployment.id, "managed_forward_authorized")
-    return validate_binding(rows[0].payload.get(ORDER_FIELD), deployment, policy)
+    from . import clientflow_forward_reinstall as reinstall
+    return validate_binding(rows[0].payload.get(ORDER_FIELD), deployment, policy,
+        reinstall_binding=rows[0].payload.get(reinstall.ORDER_FIELD))
 
 
 def require_bound_credential(session, deployment, credential_id):
@@ -212,9 +319,12 @@ def require_access(session, deployment):
     policy = managed.historical_order_policy(session, deployment)
     binding = bound_order(session, deployment)
     require_current_scope(managed.current_policy())
+    from . import clientflow_forward_reinstall as reinstall
+    exact = reinstall.order_binding(session, deployment, policy)
+    allowed_states = PREACTIVATION if exact is None else PREACTIVATION | {"activating"}
     managed.require(policy == managed.current_policy()
-        and deployment.completed_at is None and deployment.state in PREACTIVATION,
-        "Machine installation is not an active first installation")
+        and deployment.completed_at is None and deployment.state in allowed_states,
+        "Machine installation is not an active authorized installation")
     managed.require_control_binding(session, policy)
     managed.require_managed_interlocks()
     managed.require_slot(session, deployment)
@@ -225,8 +335,13 @@ def require_access(session, deployment):
     credential = session.get(ClientFlowUpdateCredential, binding["credential_id"])
     managed.require(credential is not None and credential.client_id == deployment.client_id
         and credential.revoked_at is None, "Machine installation credential revoked")
-    managed.require(managed.require_source_evidence(session, client, policy,
-        exclude_deployment_id=deployment.id) is None, "Machine installation source changed")
+    evidence = managed.require_source_evidence(session, client, policy,
+        exclude_deployment_id=deployment.id)
+    if exact is None:
+        managed.require(evidence is None, "Machine installation source changed")
+    else:
+        reinstall.require_bound_source(session, deployment, policy, client=client,
+            credential_id=binding["credential_id"], evidence=evidence)
     managed.require(os.environ.get("CLIENTFLOW_QUALIFICATION_ENABLED", "0") == "0",
         "Historical fault injection authority must remain closed")
 

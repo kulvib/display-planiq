@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Internal periodic one-attempt rollback/reinstall transaction coordinator.
+
+No API, no synthetic recovery, no human actor. Existing journals determine
+the next action. Reconciliation remains available when new creation closes.
+"""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "backend"))
+
+from sqlmodel import Session, select
+from service1 import clientflow_machine_install as install
+from service1 import clientflow_machine_rollback as rollback
+from service1 import clientflow_managed_rollout as managed
+from service1 import clientflow_managed_rollback_preparation as prep
+from service1 import clientflow_managed_rollback_closure as closure
+from service1 import clientflow_managed_rollback_delivery as delivery
+from service1 import clientflow_forward_reinstall as reinstall
+from service1.clientflow_update_models import ClientFlowDeploymentEvent
+from service1.clientflow_deployments import create_authorized_deployment
+from service1.clientflow_release_artifacts import _artifact_root
+from service1.db import engine, IS_PRODUCTION
+from scripts.audit_clientflow_managed_retention import registered_store_observations
+from scripts.audit_clientflow_release_retention import inspect_store
+from scripts.clientflow_qualification_source_ci import collect_source_ci
+from scripts.clientflow_rotation_lock_review import lock_authority
+from scripts.publish_clientflow_release import _open_secure_directory
+
+STATES = frozenset({"waiting_installation","history_compatible_baseline",
+    "rollback_ready","rollback_pending","rollback_cancelled","rollback_failed",
+    "reinstall_ready","reinstall_pending","reinstall_failed","cycle_complete","unverified"})
+
+
+def observe(session):
+    rows = install.installation_rows(session)
+    if not rows:
+        return "waiting_installation"
+    observed = install.observe_existing_attempt(session)
+    if observed is None or observed.get("state") != "already_attempted":
+        return "unverified"
+    first = rows[0]
+    if first.state != "succeeded" or first.completed_at is None:
+        return "waiting_installation"
+    operations = session.exec(select(ClientFlowDeploymentEvent).where(
+        ClientFlowDeploymentEvent.deployment_id == first.id,
+        ClientFlowDeploymentEvent.event_type == prep.REQUESTED).limit(2)).all()
+    if not operations:
+        if len(rows) != 1:
+            return "unverified"
+        return "rollback_ready" if rollback.CREATION_ENABLED and install.REINSTALL_CREATION_ENABLED else "history_compatible_baseline"
+    if len(operations) != 1:
+        return "unverified"
+    row = operations[0]
+    body = prep._view(row)
+    doc = body["request"]
+    rollback.validate_document(doc)
+    managed.require(row.deployment_id == first.id and row.credential_id == doc["credential_id"],
+        "Rollback operation differs")
+    cancelled = prep._marker(session,row,body,prep.CANCELLED)
+    if cancelled is not None:
+        managed.require(len(rows) == 1, "Cancelled rollback cannot reinstall")
+        return "rollback_cancelled"
+    closed = closure._closed_marker(session,row,body)
+    if closed is None:
+        managed.require(len(rows) == 1, "Unclosed rollback cannot reinstall")
+        return "rollback_pending"
+    result = delivery._result(session,row,body)
+    if result.payload["result"]["receipt"]["outcome"] != "succeeded":
+        managed.require(len(rows) == 1, "Failed rollback cannot reinstall")
+        return "rollback_failed"
+    managed.require(closed.payload["installation"]["snapshot"] == doc["target"]
+        and closed.payload["installation"]["highest_release_sequence"] == 1256,
+        "Closed rollback high-water differs")
+    if len(rows) == 1:
+        return "reinstall_ready"
+    latest = rows[-1]
+    exact = reinstall.order_binding(session, latest)
+    managed.require(exact is not None and exact["rollback_operation_id"] == row.id
+        and exact["original_deployment_id"] == first.id,
+        "Reinstallation anchor differs")
+    if latest.completed_at is None:
+        return "reinstall_pending"
+    return "cycle_complete" if latest.state == "succeeded" else "reinstall_failed"
+
+
+def attempt():
+    fd = None
+    try:
+        managed.require(ROOT == Path("/opt/display") and IS_PRODUCTION
+            and engine.dialect.name == "postgresql"
+            and os.environ.get("DATABASE_URL") == install.DB_URL
+            and re.fullmatch(r"[a-f0-9]{40}", os.environ.get("RENDER_GIT_COMMIT", "")),
+            "Verified single-node runtime required")
+        with Session(engine) as session:
+            state = observe(session)
+        if state not in {"rollback_ready","reinstall_ready"}:
+            return state
+        if not install.REINSTALL_CREATION_ENABLED:
+            return state
+        policy = managed.current_policy()
+        install.require_current_scope(policy)
+        ci = collect_source_ci(policy.target["source_commit"])
+        from scripts.clientflow_qualification_source_ci import matches_source_observation
+        managed.require(matches_source_observation(ci, policy.target["source_commit"]),
+            "Exact source CI required")
+        registry = managed.load_registry()
+        root = _artifact_root()
+        managed.require(root == Path("/var/data/clientflow-release-artifacts/store"), "Unexpected store")
+        fd = _open_secure_directory(root)
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        verified = registered_store_observations(inspect_store(root, require_three=True), registry)
+        managed.require(verified == {rid:managed.release_record(registry,rid)["snapshot"]
+            for rid in registry["retained_release_ids"]}, "Exact retained store required")
+        with engine.begin() as conn:
+            lock_authority(conn)
+            with Session(bind=conn, autoflush=False) as session:
+                if observe(session) != state:
+                    return observe(session)
+                if state == "rollback_ready":
+                    rollback.create(session)
+                else:
+                    client = session.get(managed.Client, install.CLIENT_ID)
+                    managed.require(client is not None, "Test client missing")
+                    create_authorized_deployment(session, client_id=install.CLIENT_ID,
+                        requested_by_user_id=None, **policy.target, allow_downgrade=False,
+                        reason="Automatisk signeret geninstallation efter Server rollback",
+                        managed_authority=install.REINSTALL_AUTHORITY,
+                        managed_expected_source_version=policy.source["target_version"],
+                        managed_expected_organization_id=client.organization_id,
+                        machine_context={"store_fd":fd,"verified_store":verified,"source_ci":ci})
+                session.flush()
+        # Independent transaction: no retry of an already committed operation.
+        with Session(engine) as session:
+            return observe(session)
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def main():
+    if sys.argv[1:] != ["--attempt-runtime"]:
+        return 2
+    try:
+        state = attempt()
+        managed.require(state in STATES, "Unexpected coordinator state")
+        print(json.dumps({"state":state},sort_keys=True))
+        return 0
+    except Exception as exc:
+        print("MACHINE_ROLLBACK_CYCLE=WAIT:" + type(exc).__name__,file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

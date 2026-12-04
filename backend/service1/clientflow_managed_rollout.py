@@ -645,6 +645,11 @@ def authorize_creation(session, *, snapshot, client_id, requested_by_user_id, al
             requested_by_user_id=requested_by_user_id, allow_downgrade=allow_downgrade,
             expected_source_version=expected_source_version,
             expected_organization_id=expected_organization_id, machine_context=machine_context)
+    if authority == machine.REINSTALL_AUTHORITY:
+        return machine.require_reinstall_creation(session, snapshot=snapshot, client_id=client_id,
+            requested_by_user_id=requested_by_user_id, allow_downgrade=allow_downgrade,
+            expected_source_version=expected_source_version,
+            expected_organization_id=expected_organization_id, machine_context=machine_context)
     require(machine_context is None, "Machine context cannot authorize a human order")
     from .clientflow_qualification_planning import QUALIFICATION_AUTHORITY
     if authority == QUALIFICATION_AUTHORITY:
@@ -690,8 +695,8 @@ def require_order_evidence(session, deployment, policy):
     payload = dict(events[0].payload)
     from . import clientflow_machine_install as machine
     if machine.ORDER_FIELD in payload:
-        require(reinstall.ORDER_FIELD not in payload, "Machine first installation cannot reinstall")
-        machine.validate_binding(payload.pop(machine.ORDER_FIELD), deployment, policy)
+        machine.validate_binding(payload.pop(machine.ORDER_FIELD), deployment, policy,
+            reinstall_binding=payload.get(reinstall.ORDER_FIELD))
     else:
         require(type(deployment.requested_by_user_id) is int and deployment.requested_by_user_id > 0,
                 "Ugyldig managed bestilling")

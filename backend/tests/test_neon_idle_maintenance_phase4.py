@@ -130,12 +130,14 @@ def test_qualification_observation_is_independent_of_historical_postcheck(monkey
     monkeypatch.setattr(main, "maintain_release_inventory_once", lambda: events.append(("inventory", scans)))
     monkeypatch.setattr(main, "observe_next_rotation_once", lambda: events.append(("postcheck", scans)) or False)
     monkeypatch.setattr(main, "attempt_machine_install_once", lambda: events.append(("installation", scans)))
+    monkeypatch.setattr(main, "attempt_machine_rollback_cycle_once", lambda: events.append(("rollback_cycle", scans)))
     monkeypatch.setattr(main, "observe_machine_qualification_once", lambda: events.append(("qualification", scans)))
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(main.release_inventory_maintenance_loop())
     assert [scan for kind, scan in events if kind == "inventory"] == [1, 2, 3, 4, 5]
     assert [scan for kind, scan in events if kind == "postcheck"] == [2, 5]
     assert [scan for kind, scan in events if kind == "installation"] == [2, 5]
+    assert [scan for kind, scan in events if kind == "rollback_cycle"] == [2, 5]
     assert [scan for kind, scan in events if kind == "qualification"] == [2, 5]
 
 
@@ -229,3 +231,19 @@ def test_qualification_logs_bounded_rollback_candidates_without_script_import(mo
         assert "machine_qualification_observation" in caplog.text
         assert "machine_rollback_observation" not in caplog.text
         assert "untrusted text" not in caplog.text
+
+
+def test_rollback_cycle_history_compatible_baseline_no_mutation(monkeypatch):
+    from types import SimpleNamespace
+    from scripts import clientflow_machine_rollback_cycle as cycle
+    first = SimpleNamespace(id="fixture",state="succeeded",completed_at=object())
+    monkeypatch.setattr(cycle.install,"installation_rows",lambda s:[first])
+    monkeypatch.setattr(cycle.install,"observe_existing_attempt",lambda s:{"state":"already_attempted"})
+    session = SimpleNamespace(exec=lambda q:SimpleNamespace(all=lambda:[]))
+    assert cycle.observe(session) == "history_compatible_baseline"
+    monkeypatch.setattr(cycle.rollback,"CREATION_ENABLED",True)
+    assert cycle.observe(session) == "history_compatible_baseline"
+    monkeypatch.setattr(cycle.install,"REINSTALL_CREATION_ENABLED",True)
+    assert cycle.observe(session) == "rollback_ready"
+    first.state = "failed"
+    assert cycle.observe(session) == "waiting_installation"
