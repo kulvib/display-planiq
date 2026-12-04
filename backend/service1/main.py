@@ -401,7 +401,7 @@ def observe_machine_qualification_once() -> None:
                             deployed, rid, ",".join(blockers) or "none")
         rollback = report.get("rollback_observation")
         if rollback is not None:
-            from scripts.clientflow_machine_rollback_observation import log_summary
+            from .clientflow_machine_rollback_summary import log_summary
             try:
                 candidates = log_summary(rollback)
             except (ValueError, TypeError, KeyError):
