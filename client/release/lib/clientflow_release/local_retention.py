@@ -435,7 +435,7 @@ def _idle_preflight(layout):
 
 
 def reconstruct_runtime_reference(bundle, archive_row, *, include_file_inventory=False,
-                                  include_relocation_evidence=False):
+                                  include_relocation_evidence=False, workspace_parent=None):
     """Prepare a separate runtime from exact independently approved bytes.
 
     The caller must obtain archive_row from authenticated central authority
@@ -463,7 +463,7 @@ def reconstruct_runtime_reference(bundle, archive_row, *, include_file_inventory
                     {key: snap.get(key) for key in ("bundle_size", "bundle_sha256",
                         "release_approval_reference", "release_candidate_sha256", "source_commit")},
                 "Reconstruction bundle differs from approved archive")
-        with tempfile.TemporaryDirectory(prefix="cfr-") as work:
+        with tempfile.TemporaryDirectory(prefix="cfr-", dir=workspace_parent) as work:
             root = txn.extract_verified_payload(payload, Path(work) / "payload",
                                                 expected_root=manifest["payload"]["root"])
             payload.assert_unchanged()

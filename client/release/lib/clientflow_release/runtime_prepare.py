@@ -103,6 +103,21 @@ def _validate_systemd_entrypoint_inventory(release_root: Path) -> None:
         )
 
 
+def generated_entrypoint_headers(python: Path | str) -> tuple[bytes, ...]:
+    """Accept only the exact bundled interpreter's generated pip/distlib headers."""
+    executable = os.fsencode(python)
+    if (not executable.startswith(b"/") or not executable.endswith(b"/runtime/bin/python")
+            or len(executable) > 4096
+            or any(byte < 32 or byte == 127 for byte in executable)
+            or any(mark in executable for mark in (b'"', b"'", b"\\", bytes([96]), b"$"))):
+        raise RuntimePreparationError("Invalid generated runtime interpreter path")
+    direct = b"#!" + executable + b"\n"
+    quoted = b'"' + executable + b'"' if b" " in executable else executable
+    wrapper = b"#!/bin/sh\n'''exec' " + quoted + b" \"$0\" \"$@\"\n' '''\n"
+    # The long-path wrapper is matched as literal bytes, never executed.
+    return (wrapper,) if b" " in executable else (direct, wrapper)
+
+
 def _rewrite_clientflow_entrypoints(runtime: Path) -> None:
     fixed_shebang = f"#!{ACTIVE_RUNTIME_PYTHON}\n".encode("utf-8")
     for name in CLIENTFLOW_ENTRYPOINTS:
@@ -113,21 +128,18 @@ def _rewrite_clientflow_entrypoints(runtime: Path) -> None:
             raise RuntimePreparationError(f"Installeret runtime mangler entrypoint: {name}") from exc
         if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
             raise RuntimePreparationError(f"Installeret runtime-entrypoint er ugyldigt: {name}")
+        if metadata.st_size > 64 * 1024:
+            raise RuntimePreparationError(f"Installeret runtime-entrypoint er for stort: {name}")
         data = path.read_bytes()
-        line_end = data.find(b"\n")
-        if line_end < 0 or not data.startswith(b"#!"):
-            raise RuntimePreparationError(f"Installeret runtime-entrypoint mangler shebang: {name}")
-        try:
-            interpreter = data[2:line_end].decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise RuntimePreparationError(f"Installeret runtime-entrypoint har ugyldig shebang: {name}") from exc
-        if not interpreter.endswith("/runtime/bin/python"):
+        headers = [header for header in generated_entrypoint_headers(runtime / "bin/python")
+                   if data.startswith(header)]
+        if len(headers) != 1 or len(data) <= len(headers[0]):
             raise RuntimePreparationError(
                 f"Installeret runtime-entrypoint peger på uventet Python: {name}"
             )
         atomic_write_bytes(
             path,
-            fixed_shebang + data[line_end + 1 :],
+            fixed_shebang + data[len(headers[0]):],
             mode=stat.S_IMODE(metadata.st_mode),
         )
 

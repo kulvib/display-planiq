@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "backend"), str(ROOT / "client/release/lib")]
@@ -29,15 +30,28 @@ def main():
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--historical-1254-review", action="store_true",
                         help="Measure the exact pinned historical review, not live registry authority")
+    parser.add_argument("--server-rollback-path-review",action="store_true",
+                        help="Measure the exact retained 1255/1256 long-path reconstruction")
     parser.add_argument("mode", choices=["download", "compare"])
     args = parser.parse_args()
     require(os.geteuid() != 0, "Runtime proof must run unprivileged")
     registry = reviewed_1254_archive_registry() if args.historical_1254_review else load_registry()
-    reference = load_reference(registry)
+    require(not (args.historical_1254_review and args.server_rollback_path_review),
+            "Choose exactly one reconstruction scope")
+    if args.server_rollback_path_review:
+        from service1.clientflow_rollback_archive_reference import load_reference as rollback_reference
+        reference = rollback_reference(registry)
+    else:
+        reference = load_reference(registry)
     if args.historical_1254_review:
         print("RUNTIME_REFERENCE_SCOPE=HISTORICAL_1254_NOT_LIVE_AUTHORITY")
     references = verified_rows(registry, reference["verified"])
     selected = sorted(registry["releases"], key=lambda row: row["snapshot"]["target_release_sequence"])
+    if args.server_rollback_path_review:
+        require(registry["active"]["target_release_id"] == "clientflow-1.4.6-seq-1256",
+                "Exact long-path review scope required")
+        selected = [row for row in selected if row["snapshot"]["target_release_sequence"] in (1255,1256)]
+        require(len(selected)==2,"Incomplete long-path review scope")
     require(1 <= len(selected) <= 12, "Invalid reconstruction selection")
     if args.mode == "download":
         args.directory.mkdir(mode=0o700, parents=False, exist_ok=False)
@@ -64,8 +78,17 @@ def main():
         path = args.directory / (rid + ".tar")
         first = reconstruct_runtime_reference(path, references[rid], include_file_inventory=True,
                                               include_relocation_evidence=True)
-        second = reconstruct_runtime_reference(path, references[rid], include_file_inventory=True,
-                                               include_relocation_evidence=True)
+        if args.server_rollback_path_review:
+            # Exercise the actual distlib long-shebang branch using approved
+            # wheel/runtime bytes, without mutating their source payload.
+            with tempfile.TemporaryDirectory(prefix="clientflow-deep-rollback-"+("x"*140)+"-") as deep:
+                require(len(os.fsencode(deep))>127,"Long-path proof did not exercise the boundary")
+                second = reconstruct_runtime_reference(path,references[rid],
+                    include_file_inventory=True,include_relocation_evidence=True,
+                    workspace_parent=Path(deep))
+        else:
+            second = reconstruct_runtime_reference(path, references[rid], include_file_inventory=True,
+                                                   include_relocation_evidence=True)
         comparison = compare_reconstructed_runtimes(first, second)
         comparisons.append(comparison)
         print(json.dumps(comparison, sort_keys=True), flush=True)
@@ -76,8 +99,11 @@ def main():
         "historical_client_runtime_verified": False, "deletion_authorized": False}, sort_keys=True))
     require(all(row["relocation_equivalent"] for row in comparisons),
             "Unexpected runtime difference beyond verified relocated metadata")
-    require_fresh_runtime_match(registry, comparisons)
-    print("RUNTIME_PINNED_REFERENCE_MATCH=PASS_NOT_AUTHORIZED")
+    if args.server_rollback_path_review:
+        print("SERVER_ROLLBACK_LONG_PATH_RECONSTRUCTION=PASS_NOT_AUTHORIZED")
+    else:
+        require_fresh_runtime_match(registry, comparisons)
+        print("RUNTIME_PINNED_REFERENCE_MATCH=PASS_NOT_AUTHORIZED")
     print("RUNTIME_RELOCATION_EQUIVALENCE=PASS_NOT_AUTHORIZED")
     print("RUNTIME_RECONSTRUCTION_MEASUREMENT=COMPLETE_NOT_AUTHORIZED")
 

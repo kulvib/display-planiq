@@ -211,7 +211,7 @@ def test_systemd_runtime_entrypoints_are_all_in_relocation_inventory(tmp_path):
     (runtime / "bin").mkdir(parents=True)
     for name in runtime_prepare.CLIENTFLOW_ENTRYPOINTS:
         path = runtime / "bin" / name
-        path.write_text("#!/tmp/stage/runtime/bin/python\nprint('ok')\n", encoding="utf-8")
+        path.write_text(f"#!{runtime / 'bin/python'}\nprint('ok')\n", encoding="utf-8")
         path.chmod(0o755)
     runtime_prepare._rewrite_clientflow_entrypoints(runtime)
     for name in expected:
