@@ -175,7 +175,9 @@ def locked_rotation_authority(engine, current, proposed, plan, *, verified_archi
             if type(retirement_only) is not bool or (retirement_only and (
                     restore_only or binding != plan["proposed_registry_fingerprint"]
                     or plan.get("mode") != "review_only_generalized_rotation"
-                    or authenticated_survey_id is None or require_authenticated_survey is not True)):
+                    or require_authenticated_survey is not True
+                    or (authenticated_survey_id is None
+                        and plan.get("rotation_safety_mode") != "artifact_transaction_v1"))):
                 raise RuntimeError("Retirement-only requires successor and fresh authenticated survey")
             with Session(bind=conn, autoflush=False) as session:
                 database = collect_database(session, registry, now=datetime.now(timezone.utc))

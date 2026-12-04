@@ -113,13 +113,20 @@ else
 fi
 
 # Rotation must finish under the inherited mount fence before migrations
-# or any API worker. Source review and fresh backup are required at preflight.
+# or any API worker. Historical reviews retain their original contract.
 if [[ "$ROTATION_MODE" == rotation ]]; then
   python /opt/display/scripts/clientflow_rotation_startup.py --execute 9
   if [[ -e "$ROTATION_JOURNAL" || -L "$ROTATION_JOURNAL" ]]; then
     echo 'DISPLAY_RUNTIME_FENCE=PENDING_ROTATION' >&2
     exit 1
   fi
+fi
+
+# Exact completed artifact-only rotations may retire their redundant copies
+# automatically. The executor checks fresh archive bytes, the latest
+# authenticated successor survey and the locked authority independently.
+if [[ "$fresh_cluster" -eq 0 ]]; then
+  python /opt/display/scripts/clientflow_rotation_startup.py --retire-if-ready 9
 fi
 
 cd /opt/display/backend

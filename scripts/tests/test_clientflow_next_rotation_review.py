@@ -196,3 +196,31 @@ def test_automatic_postrotation_checks_actual_store_and_fresh_inventory_without_
         changed[field].update(update)
         with pytest.raises(RuntimeError):
             observer.compile_post_rotation_observation(draft, **changed)
+
+
+def test_automatic_retirement_is_exact_machine_scope_without_survey_id(monkeypatch, tmp_path):
+    data, plan, _, _ = startup.runtime_reviewed_transition()
+    review = startup.automatic_retirement_review(data, plan)
+    assert review["schema_version"] == 3
+    assert "survey_id" not in review and "backup_review" not in review
+    assert startup.validate_retirement_review(review, data, plan) == review
+    for changes in ({"survey_id": "untrusted"}, {"execution_enabled": False},
+                    {"rotation_plan_sha256": "0"*64}, {"deployed_source": "0"*40}):
+        with pytest.raises(RuntimeError, match="Automatic retirement scope"):
+            startup.validate_retirement_review({**review, **changes}, data, plan)
+    assert startup.automatic_retirement_review(data, {**plan, "control_revision": 7}) is None
+    monkeypatch.setattr(startup, "present", lambda fd: False)
+    monkeypatch.setattr(startup, "completion_present", lambda fd, p: True)
+    assert startup.startup_retirement_review(9, data, plan) == review
+    monkeypatch.setattr(startup, "verify_inherited_mount", lambda *a, **k: None)
+    monkeypatch.setattr(startup, "verify_retirement_journals", lambda *a: None)
+    monkeypatch.setattr(startup, "verify_next_predecessor", lambda *a: None)
+    monkeypatch.setattr(startup, "verify_completed_store", lambda *a, **k: None)
+    monkeypatch.setattr(startup, "verify_retirement_completion", lambda *a, **k: False)
+    new = plan["proposed_registry_fingerprint"]
+    assert startup.startup_mode(tmp_path, 9, data, plan, new, artifact_owner=0, retirement=review) == "ordinary"
+    with pytest.raises(RuntimeError, match="completed retirement"):
+        startup.startup_mode(tmp_path, 9, data, plan, startup.enabled_successor_fingerprint(data),
+                             artifact_owner=0, retirement=review)
+    monkeypatch.setattr(startup, "completion_present", lambda fd, p: False)
+    assert startup.startup_retirement_review(9, data, plan) is None

@@ -366,6 +366,40 @@ def observe_next_rotation_once() -> bool:
         return False
 
 
+def observe_machine_qualification_once() -> None:
+    """Bounded independent observation; do not turn an observer into authority."""
+    import json
+    import re
+    import subprocess
+    import sys
+    release_logger = logging.getLogger("uvicorn.error")
+    script = Path("/opt/display/scripts/clientflow_qualification_runtime_observer.py")
+    deployed = os.environ.get("RENDER_GIT_COMMIT", "")
+    if not script.is_file() or not re.fullmatch(r"[a-f0-9]{40}", deployed):
+        return
+    try:
+        result = subprocess.run([sys.executable, "-B", str(script), "--observe-runtime"],
+            capture_output=True, text=True, timeout=180, check=False)
+        if result.returncode != 0 or len(result.stdout) > 16000:
+            release_logger.info("machine_qualification_observation_pending runtime=%s", deployed)
+            return
+        report = json.loads(result.stdout)
+        if (not isinstance(report, dict) or report.get("mode") != "automatic_machine_qualification_observation"
+                or report.get("runtime_commit") != deployed or report.get("promotion_authorized") is not False
+                or report.get("deployment_authorized") is not False):
+            return
+        blockers = report.get("blockers")
+        rid = report.get("release_id")
+        if (not isinstance(rid, str) or not re.fullmatch(r"clientflow-\d+\.\d+\.\d+-seq-\d+", rid)
+                or not isinstance(blockers, list) or len(blockers) > 100
+                or any(not isinstance(b, str) or not re.fullmatch(r"[a-z0-9_]{1,100}", b) for b in blockers)):
+            return
+        release_logger.info("machine_qualification_observation runtime=%s release=%s blockers=%s promotion_authorized=false",
+                            deployed, rid, ",".join(blockers) or "none")
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+        release_logger.info("machine_qualification_observation_pending runtime=%s", deployed)
+
+
 async def release_inventory_maintenance_loop() -> None:
     scans = 0
     observed = False
@@ -376,6 +410,8 @@ async def release_inventory_maintenance_loop() -> None:
             scans += 1
             if not observed and (scans == 2 or scans % 5 == 0):
                 observed = await asyncio.to_thread(observe_next_rotation_once)
+            if observed and (scans == 2 or scans % 5 == 0):
+                await asyncio.to_thread(observe_machine_qualification_once)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
