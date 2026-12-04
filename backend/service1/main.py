@@ -381,7 +381,10 @@ def observe_machine_qualification_once() -> None:
         result = subprocess.run([sys.executable, "-B", str(script), "--observe-runtime"],
             capture_output=True, text=True, timeout=180, check=False)
         if result.returncode != 0 or len(result.stdout) > 16000:
-            release_logger.info("machine_qualification_observation_pending runtime=%s", deployed)
+            marker = result.stderr.strip()
+            failure = marker.split(":")[-1] if re.fullmatch(
+                r"MACHINE_QUALIFICATION_OBSERVATION=WAIT:[A-Za-z_][A-Za-z0-9_]{0,80}", marker) else "unverified"
+            release_logger.info("machine_qualification_observation_pending runtime=%s reason=%s", deployed, failure)
             return
         report = json.loads(result.stdout)
         if (not isinstance(report, dict) or report.get("mode") != "automatic_machine_qualification_observation"
@@ -410,7 +413,10 @@ async def release_inventory_maintenance_loop() -> None:
             scans += 1
             if not observed and (scans == 2 or scans % 5 == 0):
                 observed = await asyncio.to_thread(observe_next_rotation_once)
-            if observed and (scans == 2 or scans % 5 == 0):
+            # The historical post-rotation inventory may no longer match after
+            # installation or recovery. The independent read-only qualifier must
+            # still observe the new actual state after an API restart.
+            if scans == 2 or scans % 5 == 0:
                 await asyncio.to_thread(observe_machine_qualification_once)
         except asyncio.CancelledError:
             raise

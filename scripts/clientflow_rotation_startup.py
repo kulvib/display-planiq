@@ -71,10 +71,10 @@ RETIREMENT_REVIEW_SHA256 = None
 # a source scope, NOT a stored approval or a reusable survey assertion.
 AUTO_RETIREMENT_PLAN = "c9bec64661df14cc3ec43efba2e81b475f78e066b8036a1168c7107f7ac06622"
 AUTO_RETIREMENT_OBSERVED_SOURCE = "fdd8908dfc94a0f0528ccad9862bdac1ae784496"
-# Deploy this journal-aware server baseline before the first deletion. The
-# earlier image rejects even a valid retirement intent. A subsequent source
-# change can enable execution only after this baseline is verified LIVE.
-AUTO_RETIREMENT_EXECUTION_ENABLED = False
+# The journal-aware baseline 8824def7f4ffd91a55295263fbe2b107a8894aa4
+# was verified LIVE on Render at 2026-12-04T16:56:14Z, with the
+# JOURNAL_AWARE_BASELINE receipt at 16:56:03Z. Keep immutable journal bindings.
+AUTO_RETIREMENT_EXECUTION_ENABLED = True
 OLD = "480bda3606b2670f8dab1e333de963fda917793da0ec0d6db9311f7d97c58fb6"
 NEW = "81d07459041120d1364b7cdaf1536165ed13e93e19dd5e366f4c5ce6c9796602"
 # Exact non-authorizing append-only registration observed by the live
@@ -1134,10 +1134,12 @@ def retire_if_ready(fd):
             "Automatic retirement requires closed successor")
     require(Path("/tmp").stat().st_dev != MOUNT.stat().st_dev, "Archive staging must be off mount")
     started = False
+    phase = "archive"
     try:
         with tempfile.TemporaryDirectory(prefix="clientflow-auto-retirement-", dir="/tmp") as tmp:
             verified = verify_fresh_archives(data, Path(tmp))
             require(verified == expected, "Fresh independent archive bytes differ")
+            phase = "locked_authority"
             request = {"plan_sha256": fingerprint(plan), "verified_archive": verified,
                        "retirement_review_sha256": fingerprint(review)}
             command = ["gosu", "display_app", sys.executable, "-u", str(Path(__file__)), "--authority-worker"]
@@ -1157,7 +1159,7 @@ def retire_if_ready(fd):
         # leave untouched while the closed active store serves fresh surveys.
         require(startup_mode(MOUNT, fd, data, plan, binding, artifact_owner=owner,
                              retirement=review) == "ordinary", "Deferred store not verified")
-        print("DISPLAY_NEXT_RETIREMENT=DEFERRED_FRESH_EVIDENCE", file=sys.stderr)
+        print("DISPLAY_NEXT_RETIREMENT=DEFERRED_FRESH_EVIDENCE phase=" + phase, file=sys.stderr)
         return
     verify_completed_store(fd, plan, data["expected_control"], binding, artifact_owner=owner)
     require(verify_retirement_completion(fd, data, plan, review, artifact_owner=owner),

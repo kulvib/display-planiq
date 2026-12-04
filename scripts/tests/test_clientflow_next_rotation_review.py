@@ -202,10 +202,10 @@ def test_automatic_retirement_is_exact_machine_scope_without_survey_id(monkeypat
     data, plan, _, _ = startup.runtime_reviewed_transition()
     review = startup.automatic_retirement_review(data, plan)
     assert review["schema_version"] == 3
-    assert review["execution_enabled"] is False
+    assert review["execution_enabled"] is True
     assert "survey_id" not in review and "backup_review" not in review
     assert startup.validate_retirement_review(review, data, plan) == review
-    for changes in ({"survey_id": "untrusted"}, {"execution_enabled": True},
+    for changes in ({"survey_id": "untrusted"}, {"execution_enabled": False},
                     {"rotation_plan_sha256": "0"*64}, {"deployed_source": "0"*40}):
         with pytest.raises(RuntimeError, match="Automatic retirement scope"):
             startup.validate_retirement_review({**review, **changes}, data, plan)
@@ -222,10 +222,15 @@ def test_automatic_retirement_is_exact_machine_scope_without_survey_id(monkeypat
     assert startup.startup_mode(tmp_path, 9, data, plan, new, artifact_owner=0, retirement=review) == "ordinary"
     # The same immutable retirement records are recognized by the preceding
     # non-deleting image if a later deployment is interrupted.
+    monkeypatch.setattr(startup, "AUTO_RETIREMENT_EXECUTION_ENABLED", False)
+    paused_review = startup.automatic_retirement_review(data, plan)
+    assert paused_review["execution_enabled"] is False
+    assert paused_review["post_rotation"] == review["post_rotation"]
+    assert startup.startup_mode(tmp_path, 9, data, plan, new, artifact_owner=0,
+                                retirement=paused_review) == "ordinary"
     monkeypatch.setattr(startup, "AUTO_RETIREMENT_EXECUTION_ENABLED", True)
     enabled_review = startup.automatic_retirement_review(data, plan)
-    assert enabled_review["execution_enabled"] is True
-    assert enabled_review["post_rotation"] == review["post_rotation"]
+    assert enabled_review == review
     assert startup.startup_mode(tmp_path, 9, data, plan, new, artifact_owner=0,
                                 retirement=enabled_review) == "ordinary"
     with pytest.raises(RuntimeError, match="completed retirement"):
@@ -233,3 +238,83 @@ def test_automatic_retirement_is_exact_machine_scope_without_survey_id(monkeypat
                              artifact_owner=0, retirement=enabled_review)
     monkeypatch.setattr(startup, "completion_present", lambda fd, p: False)
     assert startup.startup_retirement_review(9, data, plan) is None
+
+
+@pytest.mark.parametrize("failure", [None, "archive", "authority", "removal"])
+def test_enabled_startup_retirement_rechecks_authority_and_fails_closed(monkeypatch, capsys, failure):
+    """Exercise the actual startup dispatch. Filesystem interruption tests live
+    in test_clientflow_rotation_retirement; no real release/client is mutated."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from pathlib import Path
+
+    data, plan, archive_map, _ = startup.runtime_reviewed_transition()
+    review = startup.automatic_retirement_review(data, plan)
+    assert review["execution_enabled"] is True
+    events = []
+    completed = False
+    monkeypatch.setattr(startup, "ROOT", Path("/opt/display"))
+    monkeypatch.setattr(startup.os, "geteuid", lambda: 0)
+    monkeypatch.setenv("DATABASE_URL", startup.DB_URL)
+    monkeypatch.setenv("CLIENTFLOW_QUALIFICATION_ENABLED", "0")
+    monkeypatch.setattr(startup, "require_startup_parent", lambda fd: events.append(("parent", fd)))
+    monkeypatch.setattr(startup, "runtime_reviewed_transition", lambda: (data, plan, archive_map, {}))
+    monkeypatch.setattr(startup, "startup_retirement_review", lambda fd, d, p: review)
+    monkeypatch.setattr(startup, "MOUNT", SimpleNamespace(stat=lambda: SimpleNamespace(st_dev=-1)))
+    monkeypatch.setattr(startup.pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid=1000))
+    monkeypatch.setattr(startup, "startup_mode", lambda *a, **k: "ordinary")
+    monkeypatch.setattr(startup, "verify_retirement_completion", lambda *a, **k: completed)
+    monkeypatch.setattr(startup, "verify_completed_store", lambda *a, **k: events.append("verified_store"))
+
+    def verify_archive(d, stage):
+        events.append("archive")
+        if failure == "archive":
+            raise OSError("test archive failure")
+        return archive_map
+
+    class Rotation:
+        def _assert_authority(self, binding):
+            assert binding == plan["proposed_registry_fingerprint"]
+            events.append("authority")
+            if failure == "authority":
+                raise RuntimeError("test authority denial")
+
+    @contextmanager
+    def rotation(mount, actual_plan, *, authority_scope, artifact_owner, inherited_mount_fd):
+        assert actual_plan == plan and inherited_mount_fd == 9 and artifact_owner == 1000
+        assert callable(authority_scope)
+        yield Rotation()
+
+    def retire(engine, old, new, *, verified_archive, post_rotation):
+        nonlocal completed
+        events.append("retire")
+        assert verified_archive == archive_map and post_rotation == review["post_rotation"]
+        if failure == "removal":
+            raise OSError("test interrupted retirement")
+        completed = True
+        return {"github_archive_mutated": False, "database_mutated": False,
+                "deployment_authorized": False}
+
+    monkeypatch.setattr(startup, "verify_fresh_archives", verify_archive)
+    monkeypatch.setattr(startup, "PersistentRotation", rotation)
+    monkeypatch.setattr(startup, "retire_completed", retire)
+
+    if failure == "removal":
+        with pytest.raises(OSError, match="interrupted retirement"):
+            startup.retire_if_ready(9)
+        assert events == [("parent", 9), "archive", "authority", "retire"]
+        assert not completed and "COMPLETE" not in capsys.readouterr().out
+    else:
+        startup.retire_if_ready(9)
+        output = capsys.readouterr()
+        if failure:
+            assert not completed and "retire" not in events
+            assert "DEFERRED_FRESH_EVIDENCE phase=" + (
+                "archive" if failure == "archive" else "locked_authority") in output.err
+            assert "COMPLETE" not in output.out
+        else:
+            assert completed and events == [("parent", 9), "archive", "authority", "retire", "verified_store"]
+            assert "DISPLAY_NEXT_RETIREMENT=COMPLETE" in output.out
+            events.clear()
+            startup.retire_if_ready(9)
+            assert events == [("parent", 9)]  # durable receipt: no network or new mutation

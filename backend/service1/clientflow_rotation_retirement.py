@@ -1,10 +1,10 @@
 """Post-completion retirement of exact redundant local release copies.
 
-No API, command-line entrypoint, or automatic startup deletion. A future
-operator-reviewed integration must supply independently verified fresh archive
-bytes and post-rotation acceptance evidence, and hold the existing mount,
-store and database authority context throughout. Never delete GitHub assets,
-database records, history, active release names or unknown files.
+No API or standalone deletion authority. The source-pinned startup coordinator
+supplies independently verified fresh archive bytes, the completed rotation
+and current authenticated inventory under the existing mount, store and DB
+authority fences. Historical review contracts remain unchanged. Never delete
+GitHub assets, database records, history, active release names or unknown files.
 """
 from __future__ import annotations
 
