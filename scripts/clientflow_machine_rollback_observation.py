@@ -22,8 +22,6 @@ from service1.clientflow_rollback_readiness import approved_source_trust, requir
 from service1.clientflow_rollback_archive_reference import load_reference
 from scripts.audit_clientflow_managed_retention import collect_database
 
-from service1.clientflow_machine_rollback_summary import log_summary
-
 
 def _empty(state):
     return {"state": state, "candidates": [], "rollback_authorized": False,

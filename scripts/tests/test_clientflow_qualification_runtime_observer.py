@@ -3,6 +3,7 @@ from copy import deepcopy
 import pytest
 
 from scripts import clientflow_qualification_runtime_observer as observer
+from service1.clientflow_machine_rollback_summary import log_summary
 
 
 def sample():
@@ -67,9 +68,9 @@ def test_machine_rollback_candidates_distinguish_server_local_and_forward_edge(m
     assert all("source_protocol_closed" in row["blockers"] and
                "exact_pair_not_reviewed" in row["blockers"] for row in rows.values())
     assert result["rollback_authorized"] is False and result["reinstall_authorized"] is False
-    assert "1252:local:" in rollback.log_summary(result)
+    assert "1252:local:" in log_summary(result)
     with pytest.raises(ValueError):
-        rollback.log_summary({**result,"rollback_authorized":True})
+        log_summary({**result,"rollback_authorized":True})
     with pytest.raises(ValueError):
         rollback.project(registry,policy,**{**kwargs,"verified_store":{}})
     inventory["records"][-1]["manifest_sha256"] = "0"*64
@@ -86,4 +87,4 @@ def test_machine_rollback_waits_for_real_machine_installation(monkeypatch):
     report = rollback.observe(None,3,managed.current_policy(),managed.load_registry(),
         verified_store={},now=datetime.now(timezone.utc))
     assert report["state"] == "waiting_installation"
-    assert rollback.log_summary(report) == "none"
+    assert log_summary(report) == "none"
