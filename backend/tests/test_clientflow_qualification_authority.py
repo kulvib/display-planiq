@@ -19,7 +19,8 @@ def fixture(monkeypatch):
                  "target_release_sequence":1253,"bundle_sha256":"b"*64}
     historical = replace(policy, source=policy.target, target=candidate, revision=policy.revision+1)
     row = SimpleNamespace(id=str(uuid4()), client_id=19, requested_at=datetime(2026, 11, 28, 12),
-                          bundle_sha256="b"*64, completed_at=None, state="authorized")
+                          bundle_sha256="b"*64, completed_at=None, state="authorized",
+                          requested_by_user_id=1)
     events = {authority.WINDOW_EVENT:[SimpleNamespace(credential_id=None,
         payload=authority._window_payload(row, "credential-1"))], authority.ARM_EVENT:[]}
     monkeypatch.setattr(managed, "_events", lambda session, deployment, kind: events.get(kind, []))
@@ -179,3 +180,32 @@ def test_live_rotated_1255_ordinary_policy_excludes_qualification(monkeypatch):
     monkeypatch.setenv(authority.ENABLE_FLAG, "0")
     with pytest.raises(managed.ManagedRolloutDenied, match="Releasekvalificering er lukket"):
         authority.require_enabled_control(None)
+
+
+def test_machine_visibility_dispatch_requires_credential_and_never_uses_human_arm(monkeypatch):
+    from service1 import clientflow_machine_install as machine
+
+    row = SimpleNamespace(requested_by_user_id=None)
+    calls = []
+    monkeypatch.setattr(managed, "is_managed", lambda *a: True)
+    monkeypatch.setattr(authority, "marker",
+                        lambda *a: pytest.fail("machine order entered human qualification"))
+
+    def require_credential(session, deployment, credential_id):
+        assert deployment is row
+        calls.append(("credential", credential_id))
+        managed.require(credential_id == "bound", "credential mismatch")
+
+    def machine_visible(session, deployment, credential_id):
+        assert deployment is row
+        calls.append(("machine", credential_id))
+        return False
+
+    monkeypatch.setattr(managed, "require_credential", require_credential)
+    monkeypatch.setattr(machine, "visible_to_updater", machine_visible)
+    assert authority.visible_to_updater(None, row, "bound") is False
+    assert calls == [("credential", "bound"), ("machine", "bound")]
+    calls.clear()
+    with pytest.raises(managed.ManagedRolloutDenied, match="credential mismatch"):
+        authority.visible_to_updater(None, row, "wrong")
+    assert calls == [("credential", "wrong")]
