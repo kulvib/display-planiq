@@ -53,3 +53,16 @@ For every new release or affecting backend/frontend change, update the affected 
 ## 6. Implementation boundary
 
 The above is binding for future development. Current transitional source-pinned release controls remain in effect. As of this policy, 1254 promotion preparation has passed main CI, and 1255 retains its original narrow approval. No live database change, rotation, new release, deployment authority or compatibility expansion is performed by this document. The general automatic approval/selection/rotation and multi-source executable certification gates are still required before declaring the permanent workflow complete.
+
+
+### Exact archived-source preparation evidence (69F-I42R)
+
+The new independent preparation matrix is an engineering evidence producer,
+not the full release-readiness gate. Its explicit current scope is the six
+registered ordinary source releases 1250, 1251, 1252, 1254, 1255 and 1256;
+1253 remains qualification-only. It uses exact archived source code and
+bundled Python against an exact reproducible unsigned candidate, separately
+checking ordinary deployable denial and test-only format/runtime preparation.
+It does not certify actual activation, recovery, authenticated protocol,
+mixed-version data/health or any release approval. A complete independently
+verified support and activation matrix remains mandatory.

@@ -1,0 +1,97 @@
+name: ClientFlow exact archive candidate preparation matrix
+
+"on":
+  workflow_run:
+    workflows: [Canonical ClientFlow release candidate build]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Exact successful canonical build run ID (engineering recovery only)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: clientflow-candidate-preparation-${{ github.event.workflow_run.id || inputs.build_run_id }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'workflow_dispatch' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout trusted audit source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Resolve exact successful canonical build provenance
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.build_run_id }}
+          EVENT_SHA: ${{ github.event.workflow_run.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          args=(--run-id "$RUN_ID")
+          if [[ -n "$EVENT_SHA" ]]; then args+=(--source-sha "$EVENT_SHA"); fi
+          python3 scripts/verify_clientflow_direct_candidate.py resolve "${args[@]}"
+
+      - name: Checkout exact candidate source for data verification only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ steps.build.outputs.sha }}
+          path: candidate-source
+          persist-credentials: false
+
+      - name: Download exact reproducible unapproved handoff
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: clientflow-reproducible-unapproved-${{ steps.build.outputs.sha }}
+          path: ${{ runner.temp }}/candidate-handoff
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.build.outputs.run_id }}
+
+      - name: Download and independently verify approved source archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/verify_clientflow_direct_candidate.py download --directory "$RUNNER_TEMP/direct-source-archives"
+
+      - name: Exercise actual historical updater code without credentials
+        env:
+          SOURCE_SHA: ${{ steps.build.outputs.sha }}
+          BUILD_RUN: ${{ steps.build.outputs.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/verify_clientflow_direct_candidate.py compare \
+            --directory "$RUNNER_TEMP/direct-source-archives" \
+            --candidate-repo "$GITHUB_WORKSPACE/candidate-source" \
+            --handoff "$RUNNER_TEMP/candidate-handoff" \
+            --source-sha "$SOURCE_SHA" --run-id "$BUILD_RUN" \
+            --output "$RUNNER_TEMP/CANDIDATE_PREPARATION_MATRIX.json"
+
+      - name: Preserve non-authorizing preparation evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clientflow-candidate-preparation-${{ steps.build.outputs.sha }}
+          path: ${{ runner.temp }}/CANDIDATE_PREPARATION_MATRIX.json
+          if-no-files-found: warn
+          retention-days: 30

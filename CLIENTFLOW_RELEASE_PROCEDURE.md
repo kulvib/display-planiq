@@ -834,3 +834,29 @@ publication, catalog mutation, installation, promotion or pilot is authorized.
 The transport is pinned to the exact platform lock already used by successful
 1256 build #63; both independent builders reverify its bytes. Direct artifact
 compatibility and automatic technical approval remain separate gates.
+
+
+### 69F-I42R: exact archived-source candidate preparation matrix
+
+The independent read-only workflow resolves the successful canonical main
+build run, verifies the exact unapproved handoff against its source checkout,
+and independently downloads the six ordinary registered approved source
+archives (1250, 1251, 1252, 1254, 1255, 1256), including the older local-only
+identities. Qualification-only 1253 is excluded. It rechecks archive metadata,
+bytes, manifest and source-tree evidence against the pinned references.
+On an unprivileged Ubuntu 26.04 runner without API credentials, reconstruct
+each approved runtime and execute the archived release-format and runtime
+preparation implementation under that source's bundled Python. Verify that
+the ordinary deployable gate still denies the unsigned candidate, then
+exercise its format, embedded runtime artifacts and preparation separately
+without staging or activating a client. Bind the report to source bundle
+hashes, candidate SHA-256, canonical build run, source commit, audit commit
+and security policy. A failed or missing result is not certification.
+
+This measures package acceptance in explicit non-deployable test mode and
+ordinary-path runtime preparation only. It does not certify direct activation,
+wire/DB compatibility, persistent state migration, functional health,
+failure recovery or the entire supported fleet. No approval, promotion,
+rollback or deployment authority is produced. Any changed registered source
+scope requires review; the matrix does not silently drop unsupported pairs
+or imply that registered history is the complete support policy.
