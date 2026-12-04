@@ -1049,6 +1049,10 @@ def execute_startup(fd):
                 "Retirement completion not verified")
         print("DISPLAY_ROTATION_STARTUP_RETIREMENT=COMPLETE")
     else:
+        if data.get("rotation_safety_mode") == "artifact_transaction_v1":
+            verify_completed_store(fd, plan, data["expected_control"], binding, artifact_owner=owner)
+            print("DISPLAY_NEXT_ROTATION_COMPLETE plan=" + fingerprint(plan)
+                  + " registry=" + binding + " active_count=3")
         print("DISPLAY_ROTATION_STARTUP_FILESYSTEM=COMPLETE")
 
 

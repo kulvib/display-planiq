@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 
 REGISTRY_PATH = Path(__file__).with_name("clientflow_managed_release_registry.json")
-REGISTRY_SHA256 = "d65b7c949babdf5fe659439f355859383d0e91136cffc6d5abc80483a9f4a527"
+REGISTRY_SHA256 = "86169c5b4d152a1ef50d914db77f317a8d2bd84cac73372bf6e19cc932fb9cb2"
 _SHA = re.compile(r"[0-9a-f]{64}")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _VERSION = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")

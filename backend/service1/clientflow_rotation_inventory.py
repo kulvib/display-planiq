@@ -216,12 +216,23 @@ def _automatic_refresh_due(rows, clients, credentials, *, registry_fingerprint, 
     return _aware(now) - oldest >= AUTO_REFRESH_AFTER
 
 
+def _closed_observation_binding(active, control):
+    """Either exact closed source or exact closed promoted target; observation only."""
+    if control is None or active["enabled"] is not False:
+        return False
+    return ((control.stable_release_id == active.get("source_release_id")
+             and control.revision == active["revision"])
+            or (control.stable_release_id == active["target_release_id"]
+                and control.revision == active["revision"] + 1))
+
+
 def maintain_automatic_surveys(session):
     """Server-owned observation only. No human actor or execution authority.
 
     All client locks precede the control lock, matching promotion ordering.
     Recheck the latest batch under those locks across concurrent workers.
-    Never schedule on an open policy, an unpromoted target, or a busy fleet.
+    Both exact closed source and promoted target may be observed.
+    Never schedule on an open policy, an unbound selector, or a busy fleet.
     A transaction rollback on any denial leaves no partial survey.
     """
     from . import clientflow_managed_rollout as managed
@@ -232,8 +243,7 @@ def maintain_automatic_surveys(session):
     if active["enabled"] is not False:
         return None
     control = session.get(ClientFlowReleaseControl, 1)
-    if (control is None or control.stable_release_id != active["target_release_id"]
-            or control.revision != active["revision"] + 1):
+    if not _closed_observation_binding(active, control):
         return None
     clients = _fleet(session, lock=True)
     control = session.exec(select(ClientFlowReleaseControl).where(
@@ -241,9 +251,9 @@ def maintain_automatic_surveys(session):
         .with_for_update()).one_or_none()
     require(control is not None, "Release control missing")
     snapshot = managed.require_managed_binding(managed.load_catalog(), control)
-    require(snapshot["target_release_id"] == active["target_release_id"]
-            and control.revision == active["revision"] + 1,
-            "Promoted closed standard required")
+    require(_closed_observation_binding(active, control)
+            and snapshot["target_release_id"] == control.stable_release_id,
+            "Exact closed standard required")
     pin = fingerprint(registry)
     credentials = _credential_map(session, clients)
     now = utcnow()

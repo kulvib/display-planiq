@@ -16,7 +16,9 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "backend"))
 
 from scripts.verify_clientflow_managed_archive import load_next_rotation_draft
-from scripts.clientflow_rotation_startup import reviewed_generalized_transition, reviewed_next_transition, require
+from scripts.clientflow_rotation_startup import (
+    reviewed_generalized_transition, reviewed_next_transition, require, verify_reviewed_recovery,
+)
 from service1.clientflow_rotation_planning import fingerprint
 
 
@@ -76,6 +78,40 @@ def compile_observation(draft, *, database, promotion, survey, security, availab
             "database_mutated": False, "artifact_store_mutated": False}
 
 
+def compile_post_rotation_observation(draft, *, database, control, recovery, survey,
+                                      security, verified_store, deployed_source):
+    """Observe the completed closed successor without treating it as qualified."""
+    require(isinstance(deployed_source, str) and re.fullmatch(r"[a-f0-9]{40}", deployed_source),
+            "Exact deployed source required")
+    _, plan, _, _ = reviewed_generalized_transition(draft)
+    registry = draft["new_registry"]
+    require(database["database_snapshot_complete"] is True and not database["blockers"]
+            and database["stable_release_id"] == plan["stable_release_id"]
+            and database["control_revision"] == plan["control_revision"]
+            and control == draft["expected_control"]
+            and set(database["required_artifacts"]) == {plan["stable_release_id"]}
+            and set(database["retained_contract"]) == set(plan["after"])
+            and verified_store == {rid: plan["rotation_snapshots"][rid] for rid in plan["after"]},
+            "Post-rotation store or database differs")
+    require(recovery == draft["production_preflight"]["machine_recovery"]
+            and security == draft["security_policy"], "Post-rotation history or security differs")
+    require({str(cid): rid for cid, rid in survey["installed"].items()} == draft["expected_installations"]
+            and {str(cid): floor for cid, floor in survey["installed_high_water"].items()}
+                == draft["expected_high_water"]
+            and set(database["clients"]) == set(survey["installed"])
+            and all(row["release_id"] == survey["installed"][cid]
+                    and row["evidence"] == "durable_installation" and row["online"] is True
+                    for cid, row in database["clients"].items()),
+            "Post-rotation authenticated inventory differs")
+    return {"mode": "automatic_read_only_post_rotation_observation",
+            "runtime_commit": deployed_source, "plan_sha256": fingerprint(plan),
+            "registry_sha256": fingerprint(registry), "stable_release_id": plan["stable_release_id"],
+            "incoming_release_id": plan["incoming"], "active_store_verified": True,
+            "authenticated_inventory_verified": True, "activation_authorized": False,
+            "deployment_authorized": False, "successor_qualified": False,
+            "database_mutated": False, "artifact_store_mutated": False}
+
+
 class RotationObservationPending(RuntimeError):
     """Non-sensitive machine stage; do not include evidence or exception text."""
 
@@ -105,6 +141,7 @@ def observe_runtime():
         pinned, _, _, _ = reviewed_next_transition()
         require(pinned == {**draft, "activation_enabled": True}, "Restore-only startup pin differs")
         registry = managed.load_registry()
+        post_rotation = registry == draft["new_registry"]
     except Exception as exc:
         raise RotationObservationPending("source_pin") from exc
     try:
@@ -131,16 +168,28 @@ def observe_runtime():
                     now = datetime.now(timezone.utc)
                     database = collect_database(session, registry, now=now)
                     stage = "promotion_history"
-                    promotion = managed.review_promotion(session, now=now, lock=False)
+                    if post_rotation:
+                        from service1.clientflow_release_admin_models import ClientFlowReleaseControl
+                        row = session.get(ClientFlowReleaseControl, 1)
+                        require(row is not None, "Missing closed control")
+                        control = {key: getattr(row, key) for key in draft["expected_control"]}
+                        recovery = verify_reviewed_recovery(session, pinned)
+                    else:
+                        promotion = managed.review_promotion(session, now=now, lock=False)
                     stage = "authenticated_inventory"
                     survey_id = latest_survey_id(session, source_registry_fingerprint=fingerprint(registry))
                     survey = collect_authenticated_surveys(session, registry, database, survey_id=survey_id,
                         source_registry_fingerprint=fingerprint(registry), now=datetime.now(timezone.utc))
                     stage = "rotation_dependencies"
                     space = os.fstatvfs(fd)
-                    result = compile_observation(draft, database=database, promotion=promotion, survey=survey,
-                        security=read_release_security_policy(), available_bytes=space.f_bavail * space.f_frsize,
-                        deployed_source=deployed)
+                    if post_rotation:
+                        result = compile_post_rotation_observation(draft, database=database,
+                            control=control, recovery=recovery, survey=survey, security=read_release_security_policy(),
+                            verified_store=verified, deployed_source=deployed)
+                    else:
+                        result = compile_observation(draft, database=database, promotion=promotion, survey=survey,
+                            security=read_release_security_policy(), available_bytes=space.f_bavail * space.f_frsize,
+                            deployed_source=deployed)
         stage = "store_identity"
         first, after = os.fstat(fd), root.stat(follow_symlinks=False)
         require((first.st_dev, first.st_ino) == (after.st_dev, after.st_ino), "Store changed during observation")

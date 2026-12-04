@@ -15,14 +15,16 @@ import re
 from .clientflow_retention_archive_reference import require, verified_rows
 
 REFERENCE_PATH = Path(__file__).with_name("clientflow_rollback_archive_reference.json")
-REFERENCE_SHA256 = "bee7dfd3b300cfe675bc64e146a90f973f451bfcd101cd144f098f5e885e0a88"
+REFERENCE_SHA256 = "c37e0fb1750c5867cb93da8f834ef368788b4d50273da8d55c8a775f721d7307"
+PRIOR_REFERENCE_PATH = Path(__file__).with_name("clientflow_1255_rollback_archive_reference.stage.json")
+PRIOR_REFERENCE_SHA256 = "bee7dfd3b300cfe675bc64e146a90f973f451bfcd101cd144f098f5e885e0a88"
 
 
-def load_reference(registry):
-    require(not REFERENCE_PATH.is_symlink() and REFERENCE_PATH.is_file()
-            and REFERENCE_PATH.stat().st_size <= 2_000_000, "Rollback archive reference missing")
-    raw = REFERENCE_PATH.read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == REFERENCE_SHA256,
+def _load_reference(registry, path, digest):
+    require(not path.is_symlink() and path.is_file()
+            and path.stat().st_size <= 2_000_000, "Rollback archive reference missing")
+    raw = path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == digest,
             "Rollback archive reference digest differs")
     document = json.loads(raw)
     require(isinstance(document, dict) and set(document) == {
@@ -41,6 +43,15 @@ def load_reference(registry):
     # registry, not merely a historical registry digest or a client's claim.
     verified_rows(registry, document["verified"])
     return document
+
+
+def load_reference(registry):
+    return _load_reference(registry, REFERENCE_PATH, REFERENCE_SHA256)
+
+
+def load_prior_1255_reference(registry):
+    """Explicit historical comparison only; never fallback from a live error."""
+    return _load_reference(registry, PRIOR_REFERENCE_PATH, PRIOR_REFERENCE_SHA256)
 
 
 def verify_audit_rows(registry, audit, *, expected_ids):

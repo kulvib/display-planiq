@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repository": "kulvib/display-planiq",
-  "source_commit": "dfef1616777f5c42506fb405e3049198260d547c",
-  "workflow_run_id": 46940114377,
-  "workflow_job_id": 143672284900,
-  "observed_at": "2026-12-02T18:27:28.330704+00:00",
-  "observed_registry_sha256": "997291fa4de8d5dfd13d69c1d01422442517cca46ac8fd0ff48825a5e8dcf34f",
+  "source_commit": "27b6fa9b45b0e3c3abcd77020ac78de285e4b609",
+  "workflow_run_id": 47360427529,
+  "workflow_job_id": 145136142038,
+  "observed_at": "2026-12-04T15:03:14.989205+00:00",
+  "observed_registry_sha256": "541392831becfc15c55d4d68abdb9c8872a1ad8b5ae835dd443c8e7232985f72",
   "verified": [
     {
       "approval_run_id": 45867523387,
@@ -120,6 +120,25 @@
       },
       "source_tree_sha256": "d772966d313645fc9b3bbbbd2e76836b1f9cfada5e70a8ec9393b027d61d5a47",
       "tag": "clientflow-1.4.5-1255-approved-transport"
+    },
+    {
+      "approval_run_id": 47202563199,
+      "asset_id": 829044615,
+      "downloaded_bytes_verified": true,
+      "github_release_id": 468349514,
+      "manifest_sha256": "c775ca39eb8c484376e831a208e7ea4358a467de8fe4ac4641c832132d6cd815",
+      "snapshot": {
+        "bundle_sha256": "0b80f61cff95e27f656db86dbcf843340747c0ec3589f61f62abdcfbde593046",
+        "bundle_size": 224286720,
+        "release_approval_reference": "ClientFlow-1.4.6-1256-PR508-build63",
+        "release_candidate_sha256": "3c2c7dbb43a16b425ae92e8c36372e9760bbf56cf6b9272065375081f880da25",
+        "source_commit": "56f9a530db506ad7186373cd81df1ec99e8253e3",
+        "target_release_id": "clientflow-1.4.6-seq-1256",
+        "target_release_sequence": 1256,
+        "target_version": "1.4.6"
+      },
+      "source_tree_sha256": "04b3c9c6d36b8205f85934d17d6e8b6912ee734ec1450617934dc83c32a23415",
+      "tag": "clientflow-1.4.6-1256-approved-transport"
     }
   ]
 }

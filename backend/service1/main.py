@@ -344,15 +344,22 @@ def observe_next_rotation_once() -> bool:
             return False
         report = json.loads(result.stdout)
         if (not isinstance(report, dict)
-                or report.get("mode") != "automatic_read_only_next_rotation_observation"
+                or report.get("mode") not in ("automatic_read_only_next_rotation_observation",
+                                               "automatic_read_only_post_rotation_observation")
                 or report.get("runtime_commit") != deployed
                 or report.get("activation_authorized") is not False
                 or report.get("authenticated_inventory_verified") is not True):
             return False
         if not isinstance(report.get("plan_sha256"), str) or not re.fullmatch(r"[a-f0-9]{64}", report["plan_sha256"]):
             return False
-        release_logger.info("next_rotation_observation_ready plan=%s runtime=%s activation_authorized=false",
-                    report["plan_sha256"], deployed)
+        if report["mode"] == "automatic_read_only_post_rotation_observation":
+            if report.get("active_store_verified") is not True or report.get("successor_qualified") is not False:
+                return False
+            release_logger.info("next_rotation_postcheck_ready plan=%s runtime=%s successor_qualified=false",
+                        report["plan_sha256"], deployed)
+        else:
+            release_logger.info("next_rotation_observation_ready plan=%s runtime=%s activation_authorized=false",
+                        report["plan_sha256"], deployed)
         return True
     except (ValueError, KeyError, OSError, subprocess.SubprocessError):
         release_logger.info("next_rotation_observation_pending runtime=%s reason=observer_unavailable", deployed)
