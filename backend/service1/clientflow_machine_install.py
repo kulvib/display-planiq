@@ -240,7 +240,7 @@ def require_reinstall_creation(session, *, snapshot, client_id, requested_by_use
     policy = managed.current_policy()
     require_current_scope(policy)
     _scope(policy, client_id)
-    reinstall.require_released()
+    reinstall.require_released(machine_scope=True)
     managed.require(requested_by_user_id is None and allow_downgrade is False
         and expected_source_version == policy.source["target_version"],
         "Machine reinstall cannot impersonate a human or downgrade")

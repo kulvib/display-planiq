@@ -24,8 +24,47 @@ REASON = "Automatisk kvalifikation af Server rollback og geninstallation"
 # History-compatible baseline: no new operations until runtime, exact pair
 # and machine reinstallation admission have been independently verified.
 CREATION_ENABLED = False
+# Distinct capability: do not activate any ordinary human rollback flag.
+# Only the fixed, authenticated test transaction is eligible.
+PROTOCOL_RELEASED = True
 SOURCE_SHA = "0b80f61cff95e27f656db86dbcf843340747c0ec3589f61f62abdcfbde593046"
 TARGET_SHA = "2b00fdeae09e28fd216f114a6dba53ec02607c63c8af9040e06124b7b2baa57a"
+
+
+def protocol_enabled():
+    from . import clientflow_rollback_signing as signing
+    return (PROTOCOL_RELEASED is True and install.runtime_ready()
+        and signing.machine_signing_enabled())
+
+
+def client_protocol_enabled(client_id):
+    """Cheap denial before touching DB; never an operation authorization."""
+    return type(client_id) is int and client_id == install.CLIENT_ID and protocol_enabled()
+
+
+def operation_enabled(doc):
+    if not is_machine(doc):
+        return False
+    validate_document(doc)
+    return protocol_enabled()
+
+
+def qualification_pair(registry, *, source_id, target_id, ubuntu_version):
+    """Review candidate, not an ordinary released pair or a physical PASS."""
+    from .clientflow_rollback_readiness import registered_reverse_edge
+    from .clientflow_rollback_archive_reference import load_reference
+    prep.require(protocol_enabled() and source_id == install.TARGET_ID
+        and target_id == install.SOURCE_ID, "Exact machine Server pair required")
+    install.require_current_scope(managed.current_policy())
+    source, target = registered_reverse_edge(registry, source_id=source_id, target_id=target_id)
+    prep.require(source["snapshot"]["bundle_sha256"] == SOURCE_SHA
+        and target["snapshot"]["bundle_sha256"] == TARGET_SHA
+        and all(ubuntu_version in r["release"]["ubuntu_compatibility"]["certified_versions"]
+                for r in (source,target)), "Machine Server pair differs")
+    refs = {r["snapshot"]["target_release_id"]:r for r in load_reference(registry)["verified"]}
+    prep.require(all(refs[r["snapshot"]["target_release_id"]]["snapshot"] == r["snapshot"]
+        for r in (source,target)), "Machine rollback archive differs")
+    return source, target, refs
 
 
 def is_machine(doc):
@@ -76,6 +115,7 @@ def require_actor(session, row, doc, actor_user_id):
     binding = validate_document(doc)
     prep.require(actor_user_id is None and row.deployment_id == binding["first_installation_id"]
         and row.credential_id == doc["credential_id"], "Machine rollback actor or order differs")
+    prep.require(operation_enabled(doc), "Machine rollback protocol closed")
     install.require_current_scope(managed.current_policy())
     first = session.get(ClientFlowDeployment, row.deployment_id)
     prep.require(first is not None and first.client_id == install.CLIENT_ID
@@ -124,10 +164,10 @@ def create(session):
     prep.require(CREATION_ENABLED is True, "Machine rollback creation awaits compatible runtime")
     policy = managed.current_policy()
     install.require_current_scope(policy)
-    reinstall.require_released()
+    reinstall.require_released(machine_scope=True)
     prep.require(install.REINSTALL_CREATION_ENABLED is True,
         "Machine reinstall admission must be released before rollback")
-    prep.require(selected.source_enabled("server"), "Selected Server protocol closed")
+    prep.require(protocol_enabled(), "Machine Server protocol closed")
     prep.lock_system_client(session, install.CLIENT_ID)
     client, credential = prep._identity(session, install.CLIENT_ID)
     control, stable = prep._control(session)
@@ -158,8 +198,8 @@ def create(session):
         and observed_inventory["installed_high_water"] == {client.id:1256},
         "Exact rollback high-water required")
     report = reports[client.id]
-    source, target, refs = selected.select_pair(registry, source_id=install.TARGET_ID,
-        target_id=install.SOURCE_ID, ubuntu_version=client.ubuntu_version, installation_source="server")
+    source, target, refs = qualification_pair(registry, source_id=install.TARGET_ID,
+        target_id=install.SOURCE_ID, ubuntu_version=client.ubuntu_version)
     selected.require_source(registry, target, "server")
     security = read_release_security_policy()
     trust = approved_source_trust(source, expected_manifest_sha256=refs[install.TARGET_ID]["manifest_sha256"])

@@ -84,11 +84,16 @@ def _validate_authority_marker(event, kind, doc=None):
 
 
 def _context(session, *, client_id, operation_id, request_sha256, proof_sha256, credential_id=None):
-    prep.require(prep.enabled() and signing.managed_signing_enabled(), "Managed rollback signing disabled")
+    from . import clientflow_machine_rollback as machine
+    prep.require(machine.client_protocol_enabled(client_id) or
+        (prep.enabled() and signing.managed_signing_enabled()), "Managed rollback signing disabled")
     lock_system_client(session, client_id)
     client, credential = prep._identity(session, client_id, credential_id)
     row, body = prep._get(session, client_id, operation_id)
     doc = body["request"]
+    machine_scope = machine.is_machine(doc)
+    prep.require(machine.operation_enabled(doc) if machine_scope else
+        (prep.enabled() and signing.managed_signing_enabled()), "Managed rollback signing disabled")
     prep.require(row.credential_id == credential.id and doc["organization_id"] == client.organization_id
                  and body["request_sha256"] == request_sha256
                  and prep.pending(session, client_id=client_id) == row.id
@@ -118,11 +123,16 @@ def _context(session, *, client_id, operation_id, request_sha256, proof_sha256, 
     managed.require_success_evidence(session, latest, historical)
     if selected:
         from . import clientflow_selected_rollback as selected_rollback
-        prep.require(selected_rollback.source_enabled(doc["installation_source"]), "Selected rollback protocol is not released")
         selected_rollback.require_anchor(session, latest, doc, exclude_operation_id=row.id)
-        source, target, reference = selected_rollback.select_pair(registry,
-            source_id=doc["source"]["target_release_id"], target_id=doc["target"]["target_release_id"],
-            ubuntu_version=client.ubuntu_version, installation_source=doc["installation_source"])
+        pair_args = {"source_id":doc["source"]["target_release_id"],
+            "target_id":doc["target"]["target_release_id"],"ubuntu_version":client.ubuntu_version}
+        if machine_scope:
+            source, target, reference = machine.qualification_pair(registry, **pair_args)
+        else:
+            prep.require(selected_rollback.source_enabled(doc["installation_source"]),
+                "Selected rollback protocol is not released")
+            source, target, reference = selected_rollback.select_pair(registry,
+                **pair_args, installation_source=doc["installation_source"])
         prep.require(source["snapshot"] == doc["source"] and target["snapshot"] == doc["target"],
                      "Selected rollback edge differs")
         selected_rollback.require_source(registry, target, doc["installation_source"])
@@ -219,7 +229,12 @@ def _validate_permit(permit, doc, approval, policy):
         and permit.bundle_sha256 == dst["bundle_sha256"] and permit.reason == approval["reason"]
         and permit.reason_sha256 == approval["reason_sha256"] and permit.policy_revision == policy["revision"],
         "Persisted rollback permit differs")
-    signing.verify_managed_signature(payload, signature)
+    from . import clientflow_machine_rollback as machine
+    if machine.is_machine(doc):
+        prep.require(machine.operation_enabled(doc), "Machine rollback protocol closed")
+        signing.verify_managed_signature(payload, signature, machine_scope=True)
+    else:
+        signing.verify_managed_signature(payload, signature)
 
 
 def fence_and_sign(session, *, client_id, credential_id, operation_id, request_sha256,
@@ -264,7 +279,10 @@ def fence_and_sign(session, *, client_id, credential_id, operation_id, request_s
             "reason_sha256":data["reason_sha256"],"policy_revision":policy["revision"],
             "minimum_safe_release_sequence":policy["minimum_safe_release_sequence"],
             "issued_at":now,"not_before":now,"expires_at":expires}
-        envelope, key_id = signing.sign_managed_permit(payload, trust=trust)
+        if machine.is_machine(doc):
+            envelope, key_id = signing.sign_managed_permit(payload, trust=trust, machine_scope=True)
+        else:
+            envelope, key_id = signing.sign_managed_permit(payload, trust=trust)
         existing = ClientFlowRollbackPermit(id=row.id,client_id=client_id,credential_id=credential_id,
             admin_id=data["actor_user_id"],from_release_id=src["target_release_id"],from_sequence=src["target_release_sequence"],
             to_release_id=dst["target_release_id"],to_sequence=dst["target_release_sequence"],

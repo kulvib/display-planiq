@@ -97,3 +97,19 @@ def test_expiry_requests_cancellation_but_never_clears_signed_or_local_claim(mon
     assert len(events)==1 and events[0]["event_type"]==prep.CANCELLED
     assert selected.valid_expiry_cancellation(doc,events[0]["payload"])
     assert "local_claim_released" not in events[0]["payload"]
+
+
+def test_server_machine_preflight_denies_other_clients_before_db(monkeypatch):
+    from service1 import clientflow_machine_install as install
+    monkeypatch.setenv(install.PROOF_ENV,install.PLAN)
+    monkeypatch.setenv("DATABASE_URL",install.DB_URL)
+    monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED","false")
+    monkeypatch.setattr(server,"lock_system_client",lambda *a:pytest.fail("wrong client reached DB"))
+    for cid in (4,True):
+        with pytest.raises(prep.PreparationDenied,match="not released"):
+            server.open_download(None,client_id=cid,credential_id="unused",operation_id="unused",
+                                 request_sha256="unused")
+    monkeypatch.delenv(install.PROOF_ENV)
+    with pytest.raises(prep.PreparationDenied,match="not released"):
+        server.open_download(None,client_id=3,credential_id="unused",operation_id="unused",
+                             request_sha256="unused")

@@ -213,7 +213,10 @@ def approve_observation(session, row, body, proof_sha256):
         return
     # The original operator's confirmation is the only approval. No later
     # operator password or replacement reason is accepted by the issuer.
-    if not source_enabled(doc.get("installation_source", "local")) or authority._now() >= doc["authorization_expires_at"]:
+    from . import clientflow_machine_rollback as machine
+    released = (machine.operation_enabled(doc) if machine.is_machine(doc)
+                else source_enabled(doc.get("installation_source", "local")))
+    if not released or authority._now() >= doc["authorization_expires_at"]:
         return
     authority.approve(session, client_id=doc["client_id"], operation_id=row.id,
         request_sha256=body["request_sha256"], proof_sha256=proof_sha256,

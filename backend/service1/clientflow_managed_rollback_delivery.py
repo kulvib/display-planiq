@@ -75,6 +75,11 @@ def delivery_enabled():
             and prep.enabled() and signing.managed_signing_enabled())
 
 
+def operation_delivery_enabled(doc):
+    from . import clientflow_machine_rollback as machine
+    return machine.operation_enabled(doc) if machine.is_machine(doc) else delivery_enabled()
+
+
 def _binding(session, client_id, operation_id, credential_id=None, *, reconcile_only=False):
     lock_system_client(session, client_id)
     client, credential = prep._identity(session, client_id, credential_id)
@@ -133,7 +138,7 @@ def projection(session,row,body):
                     "closure_authorized":False}
     return {"state":"fenced" if fence else "approved",
             "approval_sha256":digest(approval.payload),
-            "expires_at":approval.payload["expires_at"],"delivery_enabled":delivery_enabled(),
+            "expires_at":approval.payload["expires_at"],"delivery_enabled":operation_delivery_enabled(body["request"]),
             "closure_authorized":False}
 
 
@@ -157,8 +162,11 @@ def _verify_pair(doc, proof, rows):
 
 
 def grant(session, *, client_id, credential_id, report):
-    prep.require(delivery_enabled(), "Managed rollback delivery disabled")
+    from . import clientflow_machine_rollback as machine
+    prep.require(delivery_enabled() or machine.client_protocol_enabled(client_id),
+        "Managed rollback delivery disabled")
     _,row,body,proof,approval,fence=_binding(session,client_id,report.operation_id,credential_id)
+    prep.require(operation_delivery_enabled(body["request"]), "Managed rollback delivery disabled")
     prep.require(proof is not None and approval is not None
                  and body["request_sha256"]==report.request_sha256
                  and proof.payload["proof_sha256"]==report.proof_sha256

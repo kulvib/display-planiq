@@ -38,11 +38,16 @@ def open_download(session, *, client_id, credential_id, operation_id, request_sh
     No legacy deployment token or arbitrary release URL can enter this path.
     Authentication/replay consumption occurs separately in the updater router.
     """
-    prep.require(enabled(), "Server rollback protocol not released")
+    from . import clientflow_machine_rollback as machine
+    prep.require(enabled() or machine.client_protocol_enabled(client_id),
+        "Server rollback protocol not released")
     lock_system_client(session, client_id)
     client, credential = prep._identity(session, client_id, credential_id)
     row, body = prep._get(session, client_id, operation_id)
     doc = body["request"]
+    machine_scope = machine.is_machine(doc)
+    prep.require(machine.operation_enabled(doc) if machine_scope else enabled(),
+        "Server rollback protocol not released")
     prep.require(doc.get("schema_version") == 2 and doc.get("installation_source") == "server"
         and body["request_sha256"] == request_sha256
         and row.credential_id == credential.id and doc["organization_id"] == client.organization_id
@@ -61,7 +66,6 @@ def open_download(session, *, client_id, credential_id, operation_id, request_sh
         and digest(policy) == doc["security_policy_sha256"] and latest is not None
         and latest.id == row.deployment_id and latest.state == "succeeded",
         "Server rollback authority changed")
-    from . import clientflow_machine_rollback as machine
     machine.require_actor(session, row, doc, doc["actor_user_id"])
     selected.require_anchor(session, latest, doc, exclude_operation_id=row.id)
     from .clientflow_managed_release_registry import release_record
@@ -73,11 +77,14 @@ def open_download(session, *, client_id, credential_id, operation_id, request_sh
     source, target = (release_record(registry, snap["target_release_id"]) for snap in (src, dst))
     prep.require(source["snapshot"] == src and target["snapshot"] == dst
         and src["target_release_sequence"] > dst["target_release_sequence"]
-        and (src["bundle_sha256"], dst["bundle_sha256"]) in pair_policy.REVIEWED_SERVER_PAIRS
+        and (machine_scope or (src["bundle_sha256"], dst["bundle_sha256"]) in pair_policy.REVIEWED_SERVER_PAIRS)
         and dst["target_release_id"] in registry["retained_release_ids"]
         and not {src["target_release_id"], dst["target_release_id"]} & set(registry.get("archived_qualification_ids", []))
         and all(client.ubuntu_version in r["release"]["ubuntu_compatibility"]["certified_versions"] for r in (source, target)),
         "Server rollback pair is not reviewed or retained")
+    if machine_scope:
+        machine.qualification_pair(registry,source_id=src["target_release_id"],
+            target_id=dst["target_release_id"],ubuntu_version=client.ubuntu_version)
     for snap in (src, dst):
         require_centrally_eligible_release(release_id=snap["target_release_id"],
                                           release_sequence=snap["target_release_sequence"])

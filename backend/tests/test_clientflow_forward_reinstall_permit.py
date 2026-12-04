@@ -345,7 +345,8 @@ def test_central_exact_reinstall_issuance_is_bound_and_retryable(tmp_path, monke
         "highest_release_sequence", "manifest_sha256", "source_tree_sha256", "update_credential_id")}
     binding["original_deployment_id"] = str(uuid.uuid4())
     row = SimpleNamespace(id=value["deployment_id"], client_id=value["client_id"],
-        state="staged" if case == "wrong_state" else "activating", completed_at=None, allow_downgrade=False)
+        state="staged" if case == "wrong_state" else "activating", completed_at=None,
+        allow_downgrade=False, requested_by_user_id=1)
     cid, cred = row.client_id, value["update_credential_id"]
     order = SimpleNamespace(credential_id=None, payload={central.ORDER_FIELD:binding})
     start = SimpleNamespace(credential_id=cred if case != "wrong_activation" else str(uuid.uuid4()),
@@ -401,3 +402,46 @@ def test_central_exact_reinstall_issuance_is_bound_and_retryable(tmp_path, monke
         assert second["issued_at"] == clock[0] and len(issued) == 1
         assert {k:v for k,v in first.items() if k not in {"issued_at","not_before","expires_at"}} == {
             k:v for k,v in second.items() if k not in {"issued_at","not_before","expires_at"}}
+
+
+def test_machine_signing_scope_rejects_other_client_and_other_pair(monkeypatch):
+    from service1 import clientflow_machine_install as install
+    from service1 import clientflow_machine_rollback as machine
+    monkeypatch.setenv(install.PROOF_ENV,install.PLAN)
+    monkeypatch.setenv("DATABASE_URL",install.DB_URL)
+    monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED","false")
+    monkeypatch.setenv("CLIENTFLOW_MANAGED_ROLLBACK_SIGNING_ENABLED","false")
+    value = {"client_id":install.CLIENT_ID,"from_release_id":install.SOURCE_ID,
+        "from_sequence":1255,"to_release_id":install.TARGET_ID,"to_sequence":1256,
+        "bundle_sha256":machine.SOURCE_SHA}
+    signing._require_machine_payload(value,reinstall=True)
+    for delta in ({"client_id":4},{"to_sequence":1257},{"bundle_sha256":"a"*64},
+                  {"from_release_id":install.TARGET_ID}):
+        with pytest.raises(signing.RollbackSigningUnavailable):
+            signing._require_machine_payload({**value,**delta},reinstall=True)
+    with pytest.raises(signing.RollbackSigningUnavailable):
+        signing._require_machine_payload(value)
+    monkeypatch.delenv(install.PROOF_ENV)
+    with pytest.raises(signing.RollbackSigningUnavailable):
+        signing._require_machine_payload(value,reinstall=True)
+
+
+def test_machine_early_reinstall_gate_is_not_generic_authority(monkeypatch):
+    from service1 import clientflow_machine_install as install
+    from service1 import clientflow_machine_rollback as machine
+    from service1 import system_control
+    monkeypatch.setattr(central,"REINSTALL_PROTOCOL_RELEASED",False)
+    monkeypatch.setenv(install.PROOF_ENV,install.PLAN)
+    monkeypatch.setenv("DATABASE_URL",install.DB_URL)
+    monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED","false")
+    monkeypatch.setenv("CLIENTFLOW_MANAGED_ROLLBACK_SIGNING_ENABLED","false")
+    assert machine.client_protocol_enabled(3)
+    assert not machine.client_protocol_enabled(4)
+    assert not machine.client_protocol_enabled(True)
+    monkeypatch.setattr(system_control,"lock_system_client",lambda *a:pytest.fail("wrong client reached DB"))
+    for cid in (4,True):
+        with pytest.raises(central.managed.ManagedRolloutDenied,match="not released"):
+            central.issue_for_deployment(None,client_id=cid,credential_id="unused",deployment_id="unused")
+    monkeypatch.delenv(install.PROOF_ENV)
+    with pytest.raises(central.managed.ManagedRolloutDenied,match="not released"):
+        central.issue_for_deployment(None,client_id=3,credential_id="unused",deployment_id="unused")

@@ -172,3 +172,40 @@ def test_human_selected_order_cannot_use_machine_null_actor(monkeypatch):
             survey_id=str(uuid4()),source_id="source",target_id="target",
             expected_organization_id=None,expected_revision=6,reason="fixture",
             reauthenticate=lambda:pytest.fail("null actor must not reauthenticate"))
+
+
+def test_machine_protocol_does_not_open_human_rollback_gates(monkeypatch):
+    from service1 import clientflow_managed_rollout as managed
+    from service1 import clientflow_machine_install as install
+    from service1 import clientflow_machine_rollback as machine
+    from service1 import clientflow_managed_rollback_delivery as delivery
+    from service1 import clientflow_server_rollback_artifact as server
+    from service1 import clientflow_rollback_signing as signing
+    from service1 import clientflow_forward_reinstall as reinstall
+    monkeypatch.setenv(install.PROOF_ENV,install.PLAN)
+    monkeypatch.setenv("DATABASE_URL",install.DB_URL)
+    monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED","false")
+    monkeypatch.setenv("CLIENTFLOW_MANAGED_ROLLBACK_SIGNING_ENABLED","false")
+    monkeypatch.setenv(prep.FLAG,"false")
+    monkeypatch.setenv(delivery.DELIVERY_FLAG,"false")
+    doc = _machine_document()
+    assert machine.operation_enabled(doc)
+    assert delivery.operation_delivery_enabled(doc)
+    assert not prep.enabled() and not delivery.delivery_enabled() and not server.enabled()
+    assert not signing.managed_signing_enabled()
+    assert not selected.source_enabled("server")
+    reinstall.require_released(machine_scope=True)
+    with pytest.raises(managed.ManagedRolloutDenied):
+        reinstall.require_released()
+    registry = load_registry()
+    src,dst,_ = machine.qualification_pair(registry,source_id=install.TARGET_ID,
+        target_id=install.SOURCE_ID,ubuntu_version="26.04")
+    assert src["snapshot"] == doc["source"] and dst["snapshot"] == doc["target"]
+    with pytest.raises(prep.PreparationDenied):
+        machine.qualification_pair(registry,source_id=install.TARGET_ID,
+            target_id="clientflow-1.4.4-seq-1254",ubuntu_version="26.04")
+    with pytest.raises(prep.PreparationDenied):
+        selected.select_pair(registry,source_id=install.TARGET_ID,
+            target_id=install.SOURCE_ID,ubuntu_version="26.04",installation_source="server")
+    monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED","true")
+    assert not machine.operation_enabled(doc)
