@@ -1178,10 +1178,11 @@ def test_machine_reinstallation_order_requires_separate_authority_and_exact_cred
         managed.require_order_evidence(session,row,policy)
 
 
-def test_machine_reinstall_creation_is_closed_without_affecting_history():
+def test_machine_reinstall_creation_is_closed_without_affecting_history(monkeypatch):
     from service1 import clientflow_machine_install as machine
     policy = managed.current_policy()
-    assert machine.REINSTALL_CREATION_ENABLED is False
+    assert machine.REINSTALL_CREATION_ENABLED is True
+    monkeypatch.setattr(machine,"REINSTALL_CREATION_ENABLED",False)
     with pytest.raises(managed.ManagedRolloutDenied,match="compatible runtime"):
         machine.require_reinstall_creation(None,snapshot=policy.target,client_id=3,
             requested_by_user_id=None,allow_downgrade=False,

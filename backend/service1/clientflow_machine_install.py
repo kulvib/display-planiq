@@ -25,8 +25,9 @@ from .clientflow_update_models import ClientFlowDeployment, ClientFlowUpdateCred
 MACHINE_INSTALL_EXECUTION_ENABLED = True
 AUTHORITY = "machine_general_release_install_v1"
 REINSTALL_AUTHORITY = "machine_general_release_reinstall_v1"
-# New authority must be understood by the deployed backend before enabling.
-REINSTALL_CREATION_ENABLED = False
+# The history-compatible signed protocol predecessor was verified live:
+# c24e54a4ec2645ffb614c3a14101c9c7699ceb4a, 2026-12-04T19:30:38Z.
+REINSTALL_CREATION_ENABLED = True
 ORDER_FIELD = "machine_installation"
 PROOF_ENV = "DISPLAY_RUNTIME_MACHINE_INSTALL_RETIREMENT_PROOF"
 DB_URL = "postgresql:///display?host=/run/display-postgres"

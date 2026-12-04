@@ -125,10 +125,11 @@ def _machine_document():
                        "first_installation_id":did,"survey_id":sid}}
 
 
-def test_machine_rollback_history_is_exact_and_creation_closed():
+def test_machine_rollback_history_is_exact_and_creation_closed(monkeypatch):
     from service1 import clientflow_machine_rollback as machine
     doc = _machine_document()
-    assert machine.CREATION_ENABLED is False
+    assert machine.CREATION_ENABLED is True
+    monkeypatch.setattr(machine,"CREATION_ENABLED",False)
     with pytest.raises(prep.PreparationDenied,match="compatible runtime"):
         machine.create(None)
     assert machine.validate_document(doc) == doc[machine.FIELD]
@@ -209,3 +210,47 @@ def test_machine_protocol_does_not_open_human_rollback_gates(monkeypatch):
             target_id=install.SOURCE_ID,ubuntu_version="26.04",installation_source="server")
     monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED","true")
     assert not machine.operation_enabled(doc)
+
+
+def test_machine_rollback_creation_requires_verified_locked_context_before_db(monkeypatch):
+    from service1 import clientflow_machine_install as install
+    from service1 import clientflow_machine_rollback as machine
+    monkeypatch.setenv(install.PROOF_ENV,install.PLAN)
+    monkeypatch.setenv("DATABASE_URL",install.DB_URL)
+    monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED","false")
+    monkeypatch.setattr(prep,"lock_system_client",lambda *a:pytest.fail("unverified context reached DB"))
+    with pytest.raises(prep.PreparationDenied,match="Internal verified rollback context"):
+        machine.create(None)
+
+
+def test_machine_reentry_preflight_verifies_both_retained_bytes_and_signer_floors(monkeypatch):
+    from service1 import clientflow_machine_rollback as machine
+    from service1 import clientflow_machine_install as install
+    from service1 import clientflow_managed_rollout as managed
+    from service1 import clientflow_rollback_readiness as readiness
+    from service1 import clientflow_rollback_signing as signing
+    from service1.clientflow_rollback_archive_reference import load_reference
+    registry = load_registry()
+    policy = managed.current_policy()
+    src = release_record(registry,install.TARGET_ID)
+    dst = release_record(registry,install.SOURCE_ID)
+    refs = {r["snapshot"]["target_release_id"]:r for r in load_reference(registry)["verified"]}
+    report = {"inventory":{"records":[{**policy.target,
+        "manifest_sha256":refs[install.TARGET_ID]["manifest_sha256"]}]}}
+    calls = []
+    monkeypatch.setattr(selected,"require_source",lambda reg,row,kind:
+        calls.append(("artifact",row["snapshot"]["target_release_sequence"],kind)))
+    monkeypatch.setattr(readiness,"approved_source_trust",lambda *a,**k:{"fixture":True})
+    monkeypatch.setattr(signing,"configured_public_identity",lambda:{"key_id":"fixture","public_key_b64":"fixture"})
+    def verify(trust,**kw):
+        assert trust == {"fixture":True}
+        calls.append(("signer",kw["target_sequence"]))
+    monkeypatch.setattr(readiness,"require_matching_signer",verify)
+    machine.require_reentry_preflight(registry,policy,src,dst,refs,report)
+    assert calls == [("artifact",1255,"server"),("artifact",1256,"server"),
+                     ("signer",1255),("signer",1256)]
+    report["inventory"]["records"][0]["manifest_sha256"] = "0"*64
+    calls.clear()
+    with pytest.raises(prep.PreparationDenied,match="manifest differs"):
+        machine.require_reentry_preflight(registry,policy,src,dst,refs,report)
+    assert not calls

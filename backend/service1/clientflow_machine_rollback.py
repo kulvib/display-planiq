@@ -21,9 +21,11 @@ from .clientflow_update_models import ClientFlowDeployment, ClientFlowDeployment
 AUTHORITY = "machine_general_release_rollback_v1"
 FIELD = "machine_rollback"
 REASON = "Automatisk kvalifikation af Server rollback og geninstallation"
-# History-compatible baseline: no new operations until runtime, exact pair
-# and machine reinstallation admission have been independently verified.
-CREATION_ENABLED = False
+# PR 522 was verified LIVE at c24e54a4ec2645ffb614c3a14101c9c7699ceb4a,
+# including its real history-compatible coordinator receipt at
+# 2026-12-04T19:30:38Z and authenticated 1256 inventory at 19:30:48Z.
+# Enable one exact machine transaction, not general rollback authority.
+CREATION_ENABLED = True
 # Distinct capability: do not activate any ordinary human rollback flag.
 # Only the fixed, authenticated test transaction is eligible.
 PROTOCOL_RELEASED = True
@@ -144,18 +146,61 @@ def require_approval_identity(doc, approval):
             and approval["actor_user_id"] > 0, "Human rollback approval identity differs")
 
 
-def create(session):
+def require_verified_context(registry, policy, context):
+    """The same pinned store and exact CI proof are required in both directions."""
+    import os
+    from .clientflow_release_artifacts import _artifact_root
+    from .clientflow_managed_release_registry import release_record
+    from scripts.clientflow_qualification_source_ci import matches_source_observation
+    prep.require(isinstance(context,dict) and set(context) == {
+        "store_fd","verified_store","source_ci"}, "Internal verified rollback context required")
+    fd = context["store_fd"]
+    prep.require(type(fd) is int and fd >= 0, "Invalid rollback store handle")
+    original, current = os.fstat(fd), _artifact_root().stat(follow_symlinks=False)
+    prep.require((original.st_dev,original.st_ino) == (current.st_dev,current.st_ino)
+        and context["verified_store"] == {
+            rid:release_record(registry,rid)["snapshot"] for rid in registry["retained_release_ids"]},
+        "Exact retained rollback store differs")
+    prep.require(matches_source_observation(context["source_ci"],policy.target["source_commit"]),
+        "Exact original release CI required before rollback")
+
+
+def require_reentry_preflight(registry, policy, source, target, refs, report):
+    """Before any downgrade, verify the registered return edge and both signer floors."""
+    from .clientflow_rollback_readiness import approved_source_trust, require_matching_signer
+    from .clientflow_rollback_signing import configured_public_identity
+    from .clientflow_release_security_policy import read_release_security_policy
+    from . import clientflow_selected_rollback as selected
+    prep.require(source["snapshot"] == policy.target and target["snapshot"] == policy.source
+        and policy in managed.active_policies()
+        and {install.SOURCE_ID,install.TARGET_ID} <= set(registry["retained_release_ids"]),
+        "Exact registered reinstallation edge required")
+    records = {r["target_release_id"]:r for r in report["inventory"]["records"]}
+    observed = records.get(install.TARGET_ID)
+    prep.require(observed is not None
+        and {k:v for k,v in observed.items() if k != "manifest_sha256"} == policy.target
+        and observed["manifest_sha256"] == refs[install.TARGET_ID]["manifest_sha256"],
+        "Authenticated installed source manifest differs from archive")
+    selected.require_source(registry,target,"server")
+    selected.require_source(registry,source,"server")
+    security = read_release_security_policy()
+    trust = approved_source_trust(source,expected_manifest_sha256=refs[install.TARGET_ID]["manifest_sha256"])
+    identity = configured_public_identity()
+    for sequence in (1255,1256):
+        require_matching_signer(trust,**identity,policy_revision=security["revision"],
+            minimum_safe_release_sequence=security["minimum_safe_release_sequence"],target_sequence=sequence)
+    return security
+
+
+def create(session, *, machine_context=None):
     """Internal one-attempt admission; caller holds locked store and DB authority.
 
-    The exact old pair remains closed until both sides of the transaction
-    have been qualified. There is deliberately no HTTP entrypoint.
+    There is deliberately no HTTP entrypoint. Both directions must be
+    admitted by the same immutable store, policy and authenticated history.
     """
     from . import clientflow_selected_rollback as selected
     from . import clientflow_forward_reinstall as reinstall
     from .clientflow_managed_rollback_authority import APPROVAL_TTL, _now
-    from .clientflow_release_security_policy import read_release_security_policy
-    from .clientflow_rollback_readiness import approved_source_trust, require_matching_signer
-    from .clientflow_rollback_signing import configured_public_identity
     from .clientflow_rotation_inventory import latest_survey_id, collect_authenticated_survey_reports
     from .clientflow_deployments import append_event
     from .clientflow_retention_reservation import require_no_pending
@@ -168,6 +213,9 @@ def create(session):
     prep.require(install.REINSTALL_CREATION_ENABLED is True,
         "Machine reinstall admission must be released before rollback")
     prep.require(protocol_enabled(), "Machine Server protocol closed")
+    registry = managed.load_registry()
+    require_verified_context(registry,policy,machine_context)
+    managed.require_managed_interlocks()
     prep.lock_system_client(session, install.CLIENT_ID)
     client, credential = prep._identity(session, install.CLIENT_ID)
     control, stable = prep._control(session)
@@ -176,7 +224,6 @@ def create(session):
     require_no_pending(session, client_id=client.id)
     now = datetime.now(timezone.utc)
     managed.require_quiescent_release_authority(session, now=now)
-    registry = managed.load_registry()
     database = collect_database(session, registry, now=now)
     prep.require(database["database_snapshot_complete"] is True and not database["blockers"]
         and database["clients"] == {client.id: {"release_id":install.TARGET_ID,
@@ -200,11 +247,7 @@ def create(session):
     report = reports[client.id]
     source, target, refs = qualification_pair(registry, source_id=install.TARGET_ID,
         target_id=install.SOURCE_ID, ubuntu_version=client.ubuntu_version)
-    selected.require_source(registry, target, "server")
-    security = read_release_security_policy()
-    trust = approved_source_trust(source, expected_manifest_sha256=refs[install.TARGET_ID]["manifest_sha256"])
-    require_matching_signer(trust, **configured_public_identity(), policy_revision=security["revision"],
-        minimum_safe_release_sequence=security["minimum_safe_release_sequence"], target_sequence=1255)
+    security = require_reentry_preflight(registry,policy,source,target,refs,report)
     opid = str(uuid.uuid4())
     stamp = _now()
     doc = {"schema_version":2, "operation_id":opid, "client_id":client.id,

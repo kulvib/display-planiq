@@ -89,29 +89,51 @@ def observe(session):
         "Reinstallation anchor differs")
     if latest.completed_at is None:
         return "reinstall_pending"
-    return "cycle_complete" if latest.state == "succeeded" else "reinstall_failed"
+    if latest.state != "succeeded":
+        return "reinstall_failed"
+    from service1.clientflow_rollback_archive_reference import load_reference
+    from scripts.clientflow_qualification_reentry import verify_cycle
+    policy = managed.historical_order_policy(session,latest)
+    archive = next(r for r in load_reference(managed.load_registry())["verified"]
+                   if r["snapshot"] == policy.target)
+    client = session.get(managed.Client,install.CLIENT_ID)
+    managed.require(client is not None and verify_cycle(session,client,latest,policy,archive) is not None,
+        "Completed machine cycle requires full chronological evidence")
+    return "cycle_complete"
+
+
+class CyclePending(RuntimeError):
+    def __init__(self,phase,cause):
+        super().__init__("Machine rollback cycle pending")
+        self.phase = phase
+        self.cause = type(cause).__name__
 
 
 def attempt():
     fd = None
+    phase = "runtime"
     try:
         managed.require(ROOT == Path("/opt/display") and IS_PRODUCTION
             and engine.dialect.name == "postgresql"
             and os.environ.get("DATABASE_URL") == install.DB_URL
             and re.fullmatch(r"[a-f0-9]{40}", os.environ.get("RENDER_GIT_COMMIT", "")),
             "Verified single-node runtime required")
+        phase = "history"
         with Session(engine) as session:
             state = observe(session)
         if state not in {"rollback_ready","reinstall_ready"}:
             return state
         if not install.REINSTALL_CREATION_ENABLED:
             return state
+        phase = "runtime"
         policy = managed.current_policy()
         install.require_current_scope(policy)
+        phase = "source_ci"
         ci = collect_source_ci(policy.target["source_commit"])
         from scripts.clientflow_qualification_source_ci import matches_source_observation
         managed.require(matches_source_observation(ci, policy.target["source_commit"]),
             "Exact source CI required")
+        phase = "store"
         registry = managed.load_registry()
         root = _artifact_root()
         managed.require(root == Path("/var/data/clientflow-release-artifacts/store"), "Unexpected store")
@@ -120,14 +142,18 @@ def attempt():
         verified = registered_store_observations(inspect_store(root, require_three=True), registry)
         managed.require(verified == {rid:managed.release_record(registry,rid)["snapshot"]
             for rid in registry["retained_release_ids"]}, "Exact retained store required")
+        phase = "authority_lock"
         with engine.begin() as conn:
             lock_authority(conn)
             with Session(bind=conn, autoflush=False) as session:
                 if observe(session) != state:
                     return observe(session)
                 if state == "rollback_ready":
-                    rollback.create(session)
+                    phase = "rollback_admission"
+                    rollback.create(session,machine_context={"store_fd":fd,
+                        "verified_store":verified,"source_ci":ci})
                 else:
+                    phase = "reinstall_admission"
                     client = session.get(managed.Client, install.CLIENT_ID)
                     managed.require(client is not None, "Test client missing")
                     create_authorized_deployment(session, client_id=install.CLIENT_ID,
@@ -138,9 +164,13 @@ def attempt():
                         managed_expected_organization_id=client.organization_id,
                         machine_context={"store_fd":fd,"verified_store":verified,"source_ci":ci})
                 session.flush()
+            phase = "commit"
         # Independent transaction: no retry of an already committed operation.
+        phase = "durable_receipt"
         with Session(engine) as session:
             return observe(session)
+    except Exception as exc:
+        raise CyclePending(phase,exc) from exc
     finally:
         if fd is not None:
             os.close(fd)
@@ -154,8 +184,8 @@ def main():
         managed.require(state in STATES, "Unexpected coordinator state")
         print(json.dumps({"state":state},sort_keys=True))
         return 0
-    except Exception as exc:
-        print("MACHINE_ROLLBACK_CYCLE=WAIT:" + type(exc).__name__,file=sys.stderr)
+    except CyclePending as exc:
+        print("MACHINE_ROLLBACK_CYCLE=WAIT:" + exc.phase + ":" + exc.cause,file=sys.stderr)
         return 1
 
 
