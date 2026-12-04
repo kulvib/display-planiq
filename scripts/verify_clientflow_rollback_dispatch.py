@@ -22,9 +22,9 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT),str(ROOT / "backend")]
 
-from service1.clientflow_managed_release_registry import load_registry, release_record
-from service1.clientflow_rollback_archive_reference import load_reference
-from scripts.verify_clientflow_managed_archive import require
+from service1.clientflow_managed_release_registry import load_registry  # noqa: E402
+from service1.clientflow_rollback_archive_reference import load_reference  # noqa: E402
+from scripts.verify_clientflow_managed_archive import require  # noqa: E402
 
 SOURCE = "clientflow-1.4.6-seq-1256"
 ORDINARY = frozenset({1250,1251,1252,1254,1255,1256})
