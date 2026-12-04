@@ -166,7 +166,9 @@ def test_release_build_workflow_is_manual_ci_gated_reproducible_and_non_publishi
     assert set(workflow["on"]) == {"workflow_dispatch"}
     assert workflow["permissions"] == {}
     inputs = workflow["on"]["workflow_dispatch"]["inputs"]
-    assert set(inputs) == {"expected_source_sha", "runtime_inputs_url", "runtime_inputs_sha256"}
+    assert set(inputs) == {"expected_source_sha", "runtime_inputs_url", "runtime_inputs_sha256", "automatic_release_id"}
+    assert inputs["automatic_release_id"]["required"] is False
+    assert "automatic release identity mismatch" in source
     assert "verify_github_ci_run.py" in source
     assert 'test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"' in source
     assert "matrix:" in source and "replica: [a, b]" in source
