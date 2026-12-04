@@ -67,7 +67,12 @@ def postgres(monkeypatch):
         # Simulate the reviewed open 1255 transition in this isolated CI database.
         # The checked-in live policy remains closed for physical acceptance.
         from service1 import clientflow_managed_release_registry as registry_module
-        registry = registry_module.load_registry()
+        from scripts.tests.qualification_registry_fixture import reviewed_1255_transition
+        from service1 import clientflow_rollback_archive_reference as archive_reference
+        _, registry = reviewed_1255_transition()
+        # Preserve the actual historical archive loader and digest checks.
+        monkeypatch.setattr(archive_reference, "REFERENCE_PATH", archive_reference.PRIOR_REFERENCE_PATH)
+        monkeypatch.setattr(archive_reference, "REFERENCE_SHA256", archive_reference.PRIOR_REFERENCE_SHA256)
         # This test exercises the former open 1254 -> 1255 transition, not
         # the current promoted catalogue. Keep the actual authorization gate.
         from pathlib import Path

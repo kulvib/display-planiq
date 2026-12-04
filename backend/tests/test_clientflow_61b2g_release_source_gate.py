@@ -348,9 +348,11 @@ def test_actual_general_candidate_is_not_rebuildable_after_closed_standard_promo
 
 def _stage_general_source(root):
     from clientflow_69f_candidate_contract import GENERAL_PINS
+    from scripts.tests.qualification_registry_fixture import historical_1256_registry_bytes
     for name in (*GENERAL_PINS, 'client/VERSION', 'client/release/release-input.json'):
         source = 'backend/service1/clientflow_release_catalog_1254_closed.stage.json' if name == 'backend/service1/clientflow_release_catalog.json' else name
-        (root / name).write_bytes((REPO / source).read_bytes())
+        raw = historical_1256_registry_bytes() if name == 'backend/service1/clientflow_managed_release_registry.json' else (REPO / source).read_bytes()
+        (root / name).write_bytes(raw)
         _rehash(root, name)
 
 

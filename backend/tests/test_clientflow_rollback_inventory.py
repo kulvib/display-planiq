@@ -27,16 +27,16 @@ def test_server_preferred_and_older_local_release_not_limited_to_retention(monke
     def server(row):
         seq = row["snapshot"]["target_release_sequence"]
         calls.append(seq)
-        return "verified" if seq == 1254 else "absent"
+        return "verified" if seq in {1254, 1255} else "absent"
     monkeypatch.setattr(inventory, "_server_status", server)
     result = inventory.project_versions(registry, source=source,
         records=[local(1250), local(1252), local(1253), local(1254), local(1255)],
         ubuntu_version="26.04")
-    assert [r["release_sequence"] for r in result] == [1254, 1252, 1250]
-    assert [r["preferred_source"] for r in result] == ["server", "local", "local"]
-    assert result[0]["server_status"] == "verified" and result[0]["local_reported"]
-    assert result[-1]["server_status"] == "not_retained"
-    assert set(calls) == {1252, 1254}
+    assert [r["release_sequence"] for r in result] == [1255, 1254, 1252, 1250]
+    assert [r["preferred_source"] for r in result] == ["server", "server", "local", "local"]
+    assert all(r["server_status"] == "verified" and r["local_reported"] for r in result[:2])
+    assert all(r["server_status"] == "not_retained" for r in result[2:])
+    assert set(calls) == {1254, 1255}
     assert all(not r["rollback_authorized"] and not r["local_payload_verified"] for r in result)
 
 

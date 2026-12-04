@@ -202,7 +202,8 @@ def test_archived_qualification_registry_denies_reactivation_and_history_rewrite
 def test_general_successor_preserves_forward_reentry_from_reviewed_rollback_targets(monkeypatch):
     from service1 import clientflow_rollback_reentry as reentry
     from service1.clientflow_managed_release_registry import validate_registry
-    current = load_registry()
+    from scripts.tests.qualification_registry_fixture import reviewed_1255_transition
+    _, current = reviewed_1255_transition()
     current["active"]["enabled"] = False
     stable = current["active"]["target_release_id"]
     source = release_record(current, stable)

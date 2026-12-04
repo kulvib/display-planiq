@@ -430,6 +430,9 @@ def _scenario_closed(scenario, version, seq):
             destination.parent.mkdir(parents=True, exist_ok=True)
             source = 'backend/service1/clientflow_release_catalog_1254_closed.stage.json' if name == 'backend/service1/clientflow_release_catalog.json' else name
             shutil.copy2(ROOT / source, destination)
+        from scripts.tests.qualification_registry_fixture import historical_1256_registry_bytes
+        (repo / 'backend/service1/clientflow_managed_release_registry.json').write_bytes(
+            historical_1256_registry_bytes())
         shutil.copy2(ROOT / 'client/release/release-input.json', input_path)
     rid = f'clientflow-{version}-seq-{seq}'
     candidate = rid + '-candidate.tar'
