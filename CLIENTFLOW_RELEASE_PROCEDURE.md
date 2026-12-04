@@ -792,3 +792,25 @@ or force-release its claim. A corrected ordinary release and verified
 admission path are needed unless a separately reviewed existing mechanism
 can safely recover the client. The pending order must close through its
 authenticated expiry/cleanup protocol first.
+
+
+### 69F-I42O: corrected general 1257 source/build eligibility
+
+PR 526 and main CI #2614 passed for 8551a121dbcf3952664707ffbb74f7e28d07ec26.
+The immutable 1256 package does not contain the corrected runtime relocation
+or default authenticated rollback discovery. Advance the source/build identity
+to 1.4.7 / 1257 and extend the exact offline build and unsigned handoff gates
+over the closed 1255 standard and registered 1256. Pin the retained registry,
+catalog, approved predecessor, rollback trust and corrected client code.
+Preserve the historical 1256 preflight and its immutable approval. The source
+gate rejects altered pins, old identity reuse, or a pre-existing 1257 approval
+record. The remote inventory gate still rejects duplicate release assets.
+
+This stage authorizes only an unsigned reproducible candidate build after
+exact-source green CI. It does not certify any direct update edge, grant
+installation or signing permission, approve or register 1257, promote a
+standard, retire artifacts, or change the frontend. The exact candidate must
+still pass the required artifact compatibility and functional evidence gates.
+The live 1256 rollback transaction must be reconciled via authenticated
+receipts; do not bypass the pending operation or alter its sealed runtime.
+No pilot, backup dependency or private staging is introduced.

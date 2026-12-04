@@ -17,7 +17,10 @@ from clientflow_63d6_active_catalog_contract import projected_stable_1245, verif
 
 BASELINE_VERSION = (1, 3, 44)
 BASELINE_SEQUENCE = 1245
-from clientflow_69f_candidate_contract import verify_candidate_base, verify_general_base, verify_ordinary_base, verify_successor_base
+from clientflow_69f_candidate_contract import (
+    verify_candidate_base, verify_corrected_base, verify_general_base,
+    verify_ordinary_base, verify_successor_base,
+)
 
 EXPECTED_CANDIDATE_VERSION = (1, 4, 3)
 EXPECTED_CANDIDATE_SEQUENCE = 1253
@@ -275,7 +278,10 @@ def inspect(root: Path) -> dict:
     source_ok = all(row['pass'] for row in checks.values())
     candidate_base_ok = False
     try:
-        if identity == ('1.4.6', 1256):
+        if identity == ('1.4.7', 1257):
+            verify_corrected_base(root)
+            candidate_base_ok = True
+        elif identity == ('1.4.6', 1256):
             verify_general_base(root)
             candidate_base_ok = True
         elif identity == ('1.4.5', 1255):
