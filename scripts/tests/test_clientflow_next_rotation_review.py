@@ -152,3 +152,18 @@ def test_actual_pinned_old_image_is_ordinary_or_restore_only(monkeypatch, tmp_pa
     # rotation executor; old image cannot grant forward authority.
     state["pending"] = False
     assert startup.startup_mode(tmp_path, 9, data, plan, new, artifact_owner=0) == "rotation"
+
+
+def test_runtime_observer_emits_only_stage_not_sensitive_failure(monkeypatch, capsys):
+    import sys
+    monkeypatch.setattr(sys, "argv", ["observer", "--observe-runtime"])
+    def fail():
+        try:
+            raise RuntimeError("private diagnostic detail")
+        except RuntimeError as exc:
+            raise observer.RotationObservationPending("authenticated_inventory") from exc
+    monkeypatch.setattr(observer, "observe_runtime", fail)
+    assert observer.main() == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "NEXT_ROTATION_OBSERVATION=WAIT:authenticated_inventory\n"
