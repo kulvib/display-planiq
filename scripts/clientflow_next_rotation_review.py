@@ -71,7 +71,7 @@ def compile_observation(draft, *, database, promotion, survey, security, availab
             "stable_release_id": plan["stable_release_id"], "incoming_release_id": incoming,
             "active_store_verified": True, "authenticated_inventory_verified": True,
             "available_bytes": available_bytes, "required_staging_bytes": size + RESERVE,
-            "independent_restore_verified": False, "fresh_archive_revalidated": False,
+            "rotation_safety_mode": plan["rotation_safety_mode"], "fresh_archive_revalidated": False,
             "activation_authorized": False, "deployment_authorized": False,
             "database_mutated": False, "artifact_store_mutated": False}
 

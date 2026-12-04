@@ -34,7 +34,7 @@ NEXT_CANDIDATE_FILE = "backend/service1/clientflow_1256_successor_approval.json"
 NEXT_CANDIDATE_SHA256 = "21ac908949617914876a3b2bfd005439e1026cc4f5d346dd8a20649bcb60555b"
 NEXT_CANDIDATE_ID = "clientflow-1.4.6-seq-1256"
 NEXT_ROTATION_DRAFT_FILE = "backend/service1/clientflow_1256_rotation_review.stage.json"
-NEXT_ROTATION_DRAFT_SHA256 = "399421037353a4bcf6a5a8de745a27ccec8d300c0c19dbc396006e4cac73a2e3"
+NEXT_ROTATION_DRAFT_SHA256 = "eea05acf3a79545a8957274e2dd4fba182a1503c5d21f7ff53ed88976c23a005"
 NEXT_ROLLBACK_REFERENCE_FILE = "backend/service1/clientflow_1256_rollback_archive_reference.stage.json"
 NEXT_ROLLBACK_REFERENCE_SHA256 = "c37e0fb1750c5867cb93da8f834ef368788b4d50273da8d55c8a775f721d7307"
 SUCCESSOR_FILE = "backend/service1/clientflow_1254_successor_approval.json"
@@ -410,7 +410,8 @@ def load_next_rotation_draft(root=ROOT):
     proposed = propose_next_registry(root, registry=current)
     require(draft["old_registry"] == current and draft["new_registry"] == proposed
             and draft["activation_enabled"] is False
-            and draft["activation_backup_review"] is None, "Next rotation draft must be closed")
+            and draft.get("rotation_safety_mode") == "artifact_transaction_v1"
+            and "activation_backup_review" not in draft, "Next rotation draft must be closed")
     reference = pinned_json(root, NEXT_ROLLBACK_REFERENCE_FILE, NEXT_ROLLBACK_REFERENCE_SHA256)
     expected = verified_rows(proposed, reference["verified"])
     prior = verified_rows(current, load_reference(current)["verified"])

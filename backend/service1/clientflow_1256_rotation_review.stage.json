@@ -840,5 +840,5 @@
     "quiescent_authority_verified": true,
     "client_inventory_verified": true
   },
-  "activation_backup_review": null
+  "rotation_safety_mode": "artifact_transaction_v1"
 }

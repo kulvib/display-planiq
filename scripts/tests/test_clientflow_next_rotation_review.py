@@ -17,11 +17,13 @@ def test_actual_draft_and_next_archive_reference_are_closed_and_complete():
     assert plan["incoming"] == archive.NEXT_CANDIDATE_ID
     assert plan["outgoing"] == archive.STABLE
     assert len(plan["before"]) == len(plan["after"]) == 3
-    assert draft["activation_enabled"] is False and draft["activation_backup_review"] is None
+    assert draft["activation_enabled"] is False and "activation_backup_review" not in draft
+    assert plan["rotation_safety_mode"] == "artifact_transaction_v1"
+    assert "independent_restore_verified" not in plan["execution_gates_outstanding"]
     assert startup.NEXT_REVIEW_SHA256 is None
     assert not any(plan[k] for k in ("rotation_authorized", "deletion_authorized", "deployment_authorized"))
     assert len(reference["verified"]) == len(draft["new_registry"]["releases"])
-    with pytest.raises(RuntimeError, match="Fresh activation backup review missing"):
+    with pytest.raises(RuntimeError, match="exact pinned successor"):
         startup.reviewed_generalized_transition({**draft, "activation_enabled": True})
 
 
@@ -63,7 +65,8 @@ def test_automatic_live_observation_is_non_authorizing_and_refuses_changed_depen
     assert report["authenticated_inventory_verified"] is True
     assert report["required_staging_bytes"] == 291395584
     assert not any(report[k] for k in ("activation_authorized", "deployment_authorized",
-        "independent_restore_verified", "fresh_archive_revalidated", "database_mutated", "artifact_store_mutated"))
+        "fresh_archive_revalidated", "database_mutated", "artifact_store_mutated"))
+    assert report["rotation_safety_mode"] == "artifact_transaction_v1"
     for field, update in (("database", {"blockers": ["busy"]}),
                           ("promotion", {"physical_acceptance_id": "wrong"}),
                           ("survey", {"installed_high_water": {3: 1256}}),
@@ -74,3 +77,35 @@ def test_automatic_live_observation_is_non_authorizing_and_refuses_changed_depen
             observer.compile_observation(draft, **modified)
     with pytest.raises(RuntimeError, match="Insufficient staging"):
         observer.compile_observation(draft, **{**values, "available_bytes": 0})
+
+
+def test_new_rotation_and_retirement_use_artifact_contract_not_backup(monkeypatch, tmp_path):
+    import hashlib
+    import json
+    from service1.clientflow_rotation_retirement import expected_post_rotation
+    draft, _ = archive.load_next_rotation_draft()
+    data = {**draft, "activation_enabled": True}
+    path = tmp_path / "next.json"
+    path.write_text(json.dumps(data))
+    monkeypatch.setattr(startup, "NEXT_REVIEW", path)
+    monkeypatch.setattr(startup, "NEXT_REVIEW_SHA256", hashlib.sha256(path.read_bytes()).hexdigest())
+    _, plan, _, _ = startup.reviewed_next_transition()
+    assert startup.require_rotation_safety(data, plan) == {"rotation_safety_mode":"artifact_transaction_v1"}
+    post = expected_post_rotation(plan)
+    assert post["completed_rotation_receipt_required"] and post["fresh_archive_bytes_required"]
+    assert "backup_restore_verified" not in post and "operator_retirement_approved" not in post
+    review = {"schema_version":2, "execution_enabled":True,
+        "rotation_plan_sha256":startup.fingerprint(plan), "deployed_source":"a"*40,
+        "survey_id":"11111111-1111-4111-8111-111111111111", "post_rotation":post}
+    assert startup.validate_retirement_review(review, data, plan) == review
+    with pytest.raises(RuntimeError, match="Retirement review binding differs"):
+        startup.validate_retirement_review({**review, "backup_review":{}}, data, plan)
+    with pytest.raises(RuntimeError, match="Separate post-rotation review"):
+        startup.validate_retirement_review({**review, "post_rotation":{**post,"fresh_archive_bytes_required":False}}, data, plan)
+    with pytest.raises(RuntimeError, match="Invalid generalized startup review"):
+        startup.reviewed_generalized_transition({**data, "activation_backup_review":None})
+    with pytest.raises(RuntimeError, match="Unknown release artifact safety"):
+        startup.reviewed_generalized_transition({**data, "rotation_safety_mode":"unknown"})
+    old, old_plan, _, _ = startup.reviewed_transition()
+    assert "rotation_safety_mode" not in old_plan
+    assert startup.require_rotation_safety(old, old_plan) == old["activation_backup_review"]

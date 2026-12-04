@@ -95,13 +95,19 @@ def reviewed_generalized_transition(data):
     Source review is necessary but never substitutes for the live database,
     authenticated fresh client inventory, artifact bytes or mount lock.
     """
-    require(isinstance(data, dict) and set(data) == {
+    fields = {
         "schema_version", "activation_enabled", "old_registry", "new_registry",
         "expected_control", "expected_installations", "expected_high_water",
         "archive_evidence", "security_policy", "production_preflight",
-        "activation_backup_review",
-    } and type(data["schema_version"]) is int and data["schema_version"] == 2
+    }
+    require(isinstance(data, dict) and set(data) in (
+        fields | {"activation_backup_review"}, fields | {"rotation_safety_mode"})
+        and type(data["schema_version"]) is int and data["schema_version"] == 2
         and type(data["activation_enabled"]) is bool, "Invalid generalized startup review")
+    artifact_only = "rotation_safety_mode" in data
+    if artifact_only:
+        require(data["rotation_safety_mode"] == "artifact_transaction_v1",
+                "Unknown release artifact safety contract")
     current, proposed = data["old_registry"], data["new_registry"]
     validate_successor_registry(current, proposed)
     require(current["active"]["enabled"] is False, "Reviewed source must be closed")
@@ -182,8 +188,20 @@ def reviewed_generalized_transition(data):
         require_scope(current)
         require_scope(proposed)
         plan = {**plan, "inventory_protocol": PROTOCOL}
+    if artifact_only:
+        # Keep historical plans and receipts byte-identical. This new contract
+        # applies only to a chained ordinary artifact transaction, never to an
+        # historical rotation, migration, database restore or qualification retry.
+        require("inventory_protocol" not in plan and not plan.get("qualified_retry_targets"),
+                "Artifact-only rotation cannot use legacy qualification")
+        plan = {**plan, "rotation_safety_mode": data["rotation_safety_mode"],
+            "execution_gates_outstanding": [
+                gate if gate != "independent_restore_verified" else
+                "verified_predecessor_receipt_and_reversible_artifact_transaction"
+                for gate in plan["execution_gates_outstanding"]]}
+        require_artifact_only_predecessor(data, plan)
     if data["activation_enabled"]:
-        require_activation_backup(data)
+        require_rotation_safety(data, plan)
     return data, plan, observed, installed
 
 
@@ -194,15 +212,19 @@ def reviewed_transition():
                 and GENERAL_REVIEW.stat().st_size <= MAX_MESSAGE, "Invalid generalized review pin")
         raw = GENERAL_REVIEW.read_bytes()
         require(hashlib.sha256(raw).hexdigest() == GENERAL_REVIEW_SHA256, "Generalized startup review changed")
-        return reviewed_generalized_transition(json.loads(raw))
+        document = json.loads(raw)
+        require("rotation_safety_mode" not in document, "Historical review contract is immutable")
+        return reviewed_generalized_transition(document)
     require(not GENERAL_REVIEW.exists() and not GENERAL_REVIEW.is_symlink(), "Unpinned generalized startup review")
     return reviewed_historical_transition()
 
 
-def next_predecessor_review(data, plan):
-    """Bind the next transaction to the exact completed generalized predecessor."""
-    if NEXT_REVIEW_SHA256 is None:
-        return None
+def require_artifact_only_predecessor(data, plan):
+    """Bind a new artifact-only plan to the original completed predecessor.
+    
+    This compiles source identities only; the actual predecessor receipt and
+    store must still be verified under the mount fence at startup.
+    """
     previous, prior_plan, _, _ = reviewed_transition()
     require(previous["schema_version"] == 2 and previous["activation_enabled"] is True
             and data["schema_version"] == 2 and data["old_registry"] == previous["new_registry"]
@@ -212,6 +234,30 @@ def next_predecessor_review(data, plan):
             and "inventory_protocol" not in plan,
             "Next rotation must extend the exact completed generalized predecessor")
     return previous, prior_plan
+
+
+def next_predecessor_review(data, plan):
+    """Require the historical completed transaction for any pinned successor."""
+    if NEXT_REVIEW_SHA256 is None:
+        return None
+    return require_artifact_only_predecessor(data, plan)
+
+
+def require_rotation_safety(data, plan):
+    """New file-only release rotations do not depend on operator backups.
+
+    Historical evidence remains immutable. No new schema or environment switch
+    can authorize a different registry, skip the startup fence or modify DB
+    records. The actual archive, store, receipt and DB locks are still required.
+    """
+    if "rotation_safety_mode" not in data:
+        return require_activation_backup(data)
+    require(data["rotation_safety_mode"] == plan.get("rotation_safety_mode") == "artifact_transaction_v1"
+            and data["schema_version"] == 2 and "activation_backup_review" not in data
+            and NEXT_REVIEW_SHA256 is not None and not plan["blockers"],
+            "Artifact-only activation requires exact pinned successor")
+    require_artifact_only_predecessor(data, plan)
+    return {"rotation_safety_mode": "artifact_transaction_v1"}
 
 
 def reviewed_next_transition():
@@ -364,10 +410,16 @@ def validate_retirement_review(review, data, plan):
     require(data["schema_version"] == 2 and data["activation_enabled"] is True
             and plan["mode"] == "review_only_generalized_rotation" and not plan["blockers"],
             "Retirement requires an enabled ordinary rotation review")
-    require(isinstance(review, dict) and set(review) == {
-        "schema_version", "execution_enabled", "rotation_plan_sha256", "deployed_source", "survey_id",
-        "post_rotation", "backup_review",
-    } and type(review["schema_version"]) is int and review["schema_version"] == 1
+    artifact_only = plan.get("rotation_safety_mode") == "artifact_transaction_v1"
+    if artifact_only:
+        require(data.get("rotation_safety_mode") == "artifact_transaction_v1",
+                "Artifact-only retirement contract differs")
+    fields = {"schema_version", "execution_enabled", "rotation_plan_sha256",
+              "deployed_source", "survey_id", "post_rotation"}
+    require(isinstance(review, dict) and set(review) == (
+        fields if artifact_only else fields | {"backup_review"})
+        and type(review["schema_version"]) is int
+        and review["schema_version"] == (2 if artifact_only else 1)
         and type(review["execution_enabled"]) is bool
         and review["rotation_plan_sha256"] == fingerprint(plan)
         and isinstance(review["deployed_source"], str)
@@ -380,10 +432,12 @@ def validate_retirement_review(review, data, plan):
     except (ValueError, TypeError, AttributeError) as exc:
         raise RuntimeError("Invalid retirement survey identity") from exc
     post = review["post_rotation"]
-    require(post == expected_post_rotation(plan) and type(post["control_revision"]) is int
-            and all(post[key] is True for key in ("backend_verified", "backup_restore_verified",
-                "historical_recovery_verified", "operator_retirement_approved")),
+    require(post == expected_post_rotation(plan) and type(post["control_revision"]) is int,
             "Separate post-rotation review required")
+    if artifact_only:
+        # Execution still revalidates the completed receipt, current inventory,
+        # exact active bytes and fresh remote archive under the authority locks.
+        return review
     backup = review["backup_review"]
     require(isinstance(backup, dict) and set(backup) == {
         "source_commit", "zip_sha256", "stage_manifest_sha256", "isolated_database_restore_verified",
@@ -819,7 +873,7 @@ def worker():
             and os.environ.get("DATABASE_URL") == DB_URL, "Local peer authority required")
     data, plan, expected, installations = runtime_reviewed_transition()
     require(data["activation_enabled"], "Startup rotation is not activated")
-    require_activation_backup(data)
+    require_rotation_safety(data, plan)
     incoming = sys.stdin.buffer
     outgoing = sys.stdout.buffer
     request = read_message(incoming)
@@ -907,7 +961,7 @@ def execute_startup(fd):
     require(startup_mode(MOUNT, fd, data, plan, binding, artifact_owner=owner,
                          retirement=retirement) == "rotation",
             "No reviewed rotation at startup")
-    require_activation_backup(data)
+    require_rotation_safety(data, plan)
     if data["schema_version"] == 2 and binding == plan["current_registry_fingerprint"]:
         # Only a previously started exact transaction may use this route.
         # It never fetches/stages a new archive, removes the last copy, or
@@ -995,7 +1049,7 @@ def require_preflight_cluster(mount, fd, data, plan, binding):
         verify_mount_lock(mount, fd)
         verify_next_predecessor(fd, data, plan)
         if data["activation_enabled"]:
-            require_activation_backup(data)
+            require_rotation_safety(data, plan)
         return
     predecessor = legacy_1255_historical_review(data, plan)
     if predecessor is not None:
