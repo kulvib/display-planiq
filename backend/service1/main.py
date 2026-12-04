@@ -422,7 +422,18 @@ def attempt_machine_install_once() -> None:
             capture_output=True, text=True, timeout=180, check=False)
         if result.returncode == 0 and len(result.stdout) <= 1024:
             report = json.loads(result.stdout)
-            if report == {"state": "already_attempted"}:
+            if report == {"state": "previous_attempt"}:
+                release_logger.info("machine_installation_previous_attempt runtime=%s release=%s",
+                    deployed, machine.TARGET_ID)
+                return
+            if (isinstance(report, dict) and set(report) == {"state", "deployment_id", "deployment_state"}
+                    and report["state"] == "already_attempted"
+                    and isinstance(report["deployment_id"], str)
+                    and re.fullmatch(r"[a-f0-9-]{36}", report["deployment_id"])
+                    and isinstance(report["deployment_state"], str)
+                    and report["deployment_state"] in machine.OBSERVED_STATES):
+                release_logger.info("machine_installation_state runtime=%s release=%s deployment=%s state=%s",
+                    deployed, machine.TARGET_ID, report["deployment_id"], report["deployment_state"])
                 return
             if report == {"state": "history_compatible_baseline"}:
                 release_logger.info("machine_installation_history_compatible_baseline runtime=%s release=%s",
@@ -436,8 +447,9 @@ def attempt_machine_install_once() -> None:
                     deployed, machine.TARGET_ID, report["deployment_id"])
                 return
         marker = result.stderr.strip()
-        reason = marker.split(":")[-1] if re.fullmatch(
-            r"MACHINE_INSTALLATION=WAIT:[A-Za-z_][A-Za-z0-9_]{0,80}", marker) else "unverified"
+        reason = marker.removeprefix("MACHINE_INSTALLATION=WAIT:") if re.fullmatch(
+            r"MACHINE_INSTALLATION=WAIT:(runtime|history|source_ci|store|authority_lock|admission|commit|durable_receipt):[A-Za-z_][A-Za-z0-9_]{0,80}",
+            marker) else "unverified"
         release_logger.info("machine_installation_pending runtime=%s reason=%s", deployed, reason)
     except (ValueError, KeyError, OSError, subprocess.SubprocessError):
         release_logger.info("machine_installation_pending runtime=%s reason=coordinator_unavailable", deployed)

@@ -971,7 +971,8 @@ def test_machine_visibility_keeps_active_recovery_independent_of_current_admissi
 def test_machine_history_compatible_baseline_denies_new_creation_but_preserves_history(monkeypatch):
     from service1 import clientflow_machine_install as machine
     policy = managed.current_policy()
-    assert machine.MACHINE_INSTALL_EXECUTION_ENABLED is False
+    assert machine.MACHINE_INSTALL_EXECUTION_ENABLED is True
+    monkeypatch.setattr(machine, "MACHINE_INSTALL_EXECUTION_ENABLED", False)
     with pytest.raises(managed.ManagedRolloutDenied, match="history-compatible backend"):
         machine.require_creation(None, snapshot=policy.target, client_id=3,
             requested_by_user_id=None, allow_downgrade=False,
@@ -1010,3 +1011,117 @@ def test_machine_order_persists_null_actor_credential_binding_and_slot(creation_
     machine.require_bound_credential(creation_session, row, binding["credential_id"])
     with pytest.raises(managed.ManagedRolloutDenied, match="identity changed"):
         machine.require_bound_credential(creation_session, row, binding["survey_id"])
+
+
+@pytest.mark.parametrize("outcome", ["succeeded", "rolled_back", "recovery_failed"])
+def test_machine_admission_installation_and_terminal_evidence(creation_session, monkeypatch, tmp_path, outcome):
+    """Real DB order and updater transitions; external preflight data is isolated."""
+    from datetime import datetime, timezone
+    import os
+    from uuid import uuid4
+    from service1 import clientflow_machine_install as machine
+    from service1 import clientflow_rotation_inventory as inventory
+    from service1 import clientflow_release_artifacts as artifacts
+    from service1.clientflow_deployments import authorize_activation, report_updater_event
+    from scripts import audit_clientflow_managed_retention as retention
+    from scripts import clientflow_qualification_source_ci as source_ci
+
+    s = creation_session
+    policy = managed.current_policy()
+    binding = _machine_binding(policy)
+    s.delete(s.get(Client, 7))
+    client = Client(id=3, name="machine-fixture", status="approved", ubuntu_version="26.04")
+    s.add(client)
+    s.flush()
+    s.add(ClientFlowUpdateCredential(id=binding["credential_id"], client_id=3,
+        key_id="a"*64, public_key_pem="fixture", created_at=datetime.now(timezone.utc).replace(tzinfo=None)))
+    s.commit()
+    monkeypatch.setenv(machine.PROOF_ENV, machine.PLAN)
+    monkeypatch.setenv("DATABASE_URL", machine.DB_URL)
+    monkeypatch.setenv("CLIENTFLOW_FRESH_INSTALL_SUSPENDED", "1")
+    monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED", "false")
+    monkeypatch.setenv("CLIENTFLOW_QUALIFICATION_ENABLED", "0")
+    monkeypatch.setattr(artifacts, "_artifact_root", lambda: tmp_path)
+    monkeypatch.setattr(managed, "require_control_binding", lambda *a, **k: None)
+    monkeypatch.setattr(managed, "require_quiescent_release_authority", lambda *a, **k: None)
+    monkeypatch.setattr(managed, "require_client", lambda *a, **k: client)
+    monkeypatch.setattr(managed, "require_source_evidence", lambda *a, **k: None)
+    database = {"database_snapshot_complete": True, "blockers": [],
+        "stable_release_id": machine.SOURCE_ID, "control_revision": machine.REVISION,
+        "clients": {3: {"release_id": machine.SOURCE_ID, "evidence": "durable_installation", "online": True}}}
+    monkeypatch.setattr(retention, "collect_database", lambda *a, **k: database)
+    monkeypatch.setattr(inventory, "latest_survey_id", lambda *a, **k: binding["survey_id"])
+    survey = {"installed": {3: machine.SOURCE_ID}, "installed_high_water": {3: 1255}}
+    monkeypatch.setattr(inventory, "collect_authenticated_surveys", lambda *a, **k: survey)
+    ci = {"repository": source_ci.REPOSITORY, "source_commit": policy.target["source_commit"],
+        "run_id": 1, "run_attempt": 1,
+        "jobs": [{"id": i+1, "name": name, "conclusion": "success" if name in source_ci.CORE else "skipped"}
+                 for i, name in enumerate(sorted(source_ci.CORE | source_ci.SCOPED))]}
+    registry = managed.load_registry()
+    store = {rid: managed.release_record(registry, rid)["snapshot"] for rid in registry["retained_release_ids"]}
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        context = {"store_fd": fd, "verified_store": store, "source_ci": ci}
+        args = dict(client_id=3, requested_by_user_id=None, **policy.target,
+            allow_downgrade=False, reason="fixture", managed_authority=machine.AUTHORITY,
+            managed_expected_source_version=policy.source["target_version"],
+            managed_expected_organization_id=None, machine_context=context)
+        # A newer high-water and altered source CI must fail before any order.
+        survey["installed_high_water"][3] = 1256
+        with pytest.raises(ClientFlowDeploymentConflict, match="high-water"):
+            create_authorized_deployment(s, **args)
+        s.rollback()
+        survey["installed_high_water"][3] = 1255
+        ci["source_commit"] = "0"*40
+        with pytest.raises(ClientFlowDeploymentConflict, match="source CI"):
+            create_authorized_deployment(s, **args)
+        s.rollback()
+        ci["source_commit"] = policy.target["source_commit"]
+        row = create_authorized_deployment(s, **args)
+        s.commit()
+        did = row.id
+        assert machine.observe_existing_attempt(s) == {
+            "state": "already_attempted", "deployment_id": did, "deployment_state": "authorized"}
+        with pytest.raises(ClientFlowDeploymentConflict, match="already attempted"):
+            create_authorized_deployment(s, **args)
+        s.rollback()
+        row = s.get(ClientFlowDeployment, did)
+        assert managed.admit_queued_deployment(s, row, binding["credential_id"])
+        with pytest.raises(managed.ManagedRolloutDenied):
+            managed.admit_queued_deployment(s, row, binding["survey_id"])
+
+        def event(kind, payload=None):
+            result, _, replay = report_updater_event(s, deployment_id=did,
+                credential_id=binding["credential_id"], event_id=str(uuid4()),
+                event_type=kind, payload=payload or {})
+            assert not replay
+            s.commit()
+            return result
+
+        for kind in ("download_started", "bundle_verified", "staged"):
+            event(kind)
+        activation_id = str(uuid4())
+        authorize_activation(s, deployment_id=did, credential_id=binding["credential_id"],
+                             event_id=activation_id)
+        s.commit()
+        # A rollback to a compatible backend must not block already-activated
+        # recovery/terminal reports even if startup proof or creation is gone.
+        monkeypatch.setattr(machine, "MACHINE_INSTALL_EXECUTION_ENABLED", False)
+        monkeypatch.delenv(machine.PROOF_ENV)
+        assert managed.admit_queued_deployment(s, s.get(ClientFlowDeployment, did), binding["credential_id"])
+        event("health_check_started", {"release_id": machine.TARGET_ID})
+        if outcome == "succeeded":
+            event("succeeded", {"observed_release_id": machine.TARGET_ID,
+                "observed_release_sequence": 1256, "observed_previous_release_id": machine.SOURCE_ID})
+        elif outcome == "rolled_back":
+            recovery = {"failed_release_id": machine.TARGET_ID, "restored_release_id": machine.SOURCE_ID}
+            event("rollback_started", recovery)
+            event("rolled_back", recovery)
+        else:
+            event("recovery_failed", {"failure_code": "fixture_recovery_failed"})
+        assert machine.observe_existing_attempt(s) == {
+            "state": "already_attempted", "deployment_id": did, "deployment_state": outcome}
+        assert machine.existing_attempt(s) == did
+        assert not managed.admit_queued_deployment(s, s.get(ClientFlowDeployment, did), binding["credential_id"])
+    finally:
+        os.close(fd)

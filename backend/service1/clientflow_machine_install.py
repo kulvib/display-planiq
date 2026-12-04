@@ -18,9 +18,11 @@ from .clientflow_update_models import ClientFlowDeployment, ClientFlowUpdateCred
 
 # A failed enabling deployment must be able to fall back to a server that
 # already understands machine-owned orders, including their recovery reports.
-# Enable new order creation in source only after this baseline is verified LIVE.
-# Do NOT use this flag for existing order access, reporting or recovery.
-MACHINE_INSTALL_EXECUTION_ENABLED = False
+# The exact history-compatible predecessor 3fcad5db7df4fb7bb1601943f168e9ef11ce2cfa
+# was verified LIVE on Render, including the actual history-compatible
+# coordinator receipt at 2026-12-04T17:31:20Z. New orders may now be created
+# under the same exact closed scope. Do not gate existing order recovery on this flag.
+MACHINE_INSTALL_EXECUTION_ENABLED = True
 AUTHORITY = "machine_general_release_install_v1"
 ORDER_FIELD = "machine_installation"
 PROOF_ENV = "DISPLAY_RUNTIME_MACHINE_INSTALL_RETIREMENT_PROOF"
@@ -34,6 +36,10 @@ REVISION = 6
 PLAN = "c9bec64661df14cc3ec43efba2e81b475f78e066b8036a1168c7107f7ac06622"
 REGISTRY = "541392831becfc15c55d4d68abdb9c8872a1ad8b5ae835dd443c8e7232985f72"
 PREACTIVATION = frozenset({"authorized", "downloading", "verified", "staged"})
+OBSERVED_STATES = PREACTIVATION | frozenset({
+    "activating", "health_check", "rolling_back", "succeeded", "failed",
+    "cancelled", "rolled_back", "recovery_failed",
+})
 
 
 def runtime_ready():
@@ -91,6 +97,31 @@ def existing_attempt(session):
     return session.exec(select(ClientFlowDeployment.id).where(
         ClientFlowDeployment.client_id == CLIENT_ID,
         ClientFlowDeployment.target_release_id == TARGET_ID).limit(1)).first()
+
+
+def observe_existing_attempt(session):
+    """Report the actual durable result, not a new order or functional PASS."""
+    rows = session.exec(select(ClientFlowDeployment).where(
+        ClientFlowDeployment.client_id == CLIENT_ID,
+        ClientFlowDeployment.target_release_id == TARGET_ID
+    ).order_by(ClientFlowDeployment.requested_at.desc(),
+               ClientFlowDeployment.id.desc()).limit(2)).all()
+    if not rows:
+        return None
+    if len(rows) != 1 or rows[0].requested_by_user_id is not None:
+        return {"state": "previous_attempt"}
+    row = rows[0]
+    bound_order(session, row)
+    managed.require(_uuid(row.id) and row.state in OBSERVED_STATES,
+        "Machine installation state differs")
+    if row.state in {"succeeded", "rolled_back"}:
+        policy = managed.historical_order_policy(session, row)
+        if row.state == "succeeded":
+            managed.require_success_evidence(session, row, policy)
+        else:
+            managed.require_restored_source(session, row, policy)
+    return {"state": "already_attempted", "deployment_id": row.id,
+            "deployment_state": row.state}
 
 
 def require_creation(session, *, snapshot, client_id, requested_by_user_id,

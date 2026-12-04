@@ -31,32 +31,48 @@ from scripts.clientflow_rotation_lock_review import lock_authority
 from scripts.publish_clientflow_release import _open_secure_directory
 
 
+class AttemptPending(RuntimeError):
+    def __init__(self, phase, cause):
+        super().__init__("Machine installation pending")
+        self.phase = phase
+        self.cause = type(cause).__name__
+
+
 def attempt():
-    managed.require(ROOT == Path("/opt/display") and IS_PRODUCTION
-        and engine.dialect.name == "postgresql" and machine.runtime_ready()
-        and re.fullmatch(r"[a-f0-9]{40}", os.environ.get("RENDER_GIT_COMMIT", "")),
-        "Machine installation requires the verified single-node runtime")
-    policy = managed.current_policy()
-    machine.require_current_scope(policy)
-    if not machine.MACHINE_INSTALL_EXECUTION_ENABLED:
-        return {"state": "history_compatible_baseline"}
-    with Session(engine) as session:
-        if machine.existing_attempt(session) is not None:
-            return {"state": "already_attempted"}
-    ci = collect_source_ci(policy.target["source_commit"])
-    managed.require(ci is not None, "Original source CI unavailable")
-    registry = managed.load_registry()
-    root = _artifact_root()
-    managed.require(root == Path("/var/data/clientflow-release-artifacts/store"), "Unexpected store")
-    fd = _open_secure_directory(root)
+    phase = "runtime"
+    fd = None
     try:
+        managed.require(ROOT == Path("/opt/display") and IS_PRODUCTION
+            and engine.dialect.name == "postgresql" and machine.runtime_ready()
+            and re.fullmatch(r"[a-f0-9]{40}", os.environ.get("RENDER_GIT_COMMIT", "")),
+            "Machine installation requires the verified single-node runtime")
+        policy = managed.current_policy()
+        machine.require_current_scope(policy)
+        phase = "history"
+        with Session(engine) as session:
+            previous = machine.observe_existing_attempt(session)
+            if previous is not None:
+                return previous
+        if not machine.MACHINE_INSTALL_EXECUTION_ENABLED:
+            return {"state": "history_compatible_baseline"}
+        phase = "source_ci"
+        ci = collect_source_ci(policy.target["source_commit"])
+        managed.require(ci is not None, "Original source CI unavailable")
+        phase = "store"
+        registry = managed.load_registry()
+        root = _artifact_root()
+        managed.require(root == Path("/var/data/clientflow-release-artifacts/store"), "Unexpected store")
+        fd = _open_secure_directory(root)
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         verified = registered_store_observations(inspect_store(root, require_three=True), registry)
+        phase = "authority_lock"
         with engine.begin() as conn:
             lock_authority(conn)
+            phase = "admission"
             with Session(bind=conn, autoflush=False) as session:
-                if machine.existing_attempt(session) is not None:
-                    return {"state": "already_attempted"}
+                previous = machine.observe_existing_attempt(session)
+                if previous is not None:
+                    return previous
                 client = session.get(managed.Client, machine.CLIENT_ID)
                 managed.require(client is not None, "Designated physical test client missing")
                 deployment = create_authorized_deployment(session, client_id=machine.CLIENT_ID,
@@ -70,9 +86,24 @@ def attempt():
                 managed.require_slot(session, deployment)
                 machine.bound_order(session, deployment)
                 result = {"state": "ordered", "deployment_id": deployment.id}
+            phase = "commit"
+        # Separate connection verifies durability, never retry if the first
+        # commit response was lost. The next tick reads the actual order.
+        phase = "durable_receipt"
+        with Session(engine) as session:
+            observed = machine.observe_existing_attempt(session)
+            managed.require(observed == {"state": "already_attempted",
+                "deployment_id": result["deployment_id"], "deployment_state": "authorized"}
+                or (isinstance(observed, dict) and observed.get("state") == "already_attempted"
+                    and observed.get("deployment_id") == result["deployment_id"]
+                    and observed.get("deployment_state") in machine.OBSERVED_STATES),
+                "Committed machine order missing")
         return result
+    except Exception as exc:
+        raise AttemptPending(phase, exc) from exc
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
 
 
 def main():
@@ -81,9 +112,9 @@ def main():
     try:
         print(json.dumps(attempt(), sort_keys=True))
         return 0
-    except Exception as exc:
-        # Never export exception text or raw client/credential records.
-        print("MACHINE_INSTALLATION=WAIT:" + type(exc).__name__, file=sys.stderr)
+    except AttemptPending as exc:
+        # Only bounded internal phase and exception class, never exception text.
+        print("MACHINE_INSTALLATION=WAIT:" + exc.phase + ":" + exc.cause, file=sys.stderr)
         return 1
 
 
