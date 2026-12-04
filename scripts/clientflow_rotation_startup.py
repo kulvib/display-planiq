@@ -67,6 +67,14 @@ RESTORE_1255_REVIEW_SHA256 = "b55a3529a9397f79c7250780983a1e76f24eb4f8967c8fc52c
 # flag or previously successful rotation grants permission to retire bytes.
 RETIREMENT_REVIEW = ROOT / "backend/service1/clientflow_general_retirement_review.json"
 RETIREMENT_REVIEW_SHA256 = None
+# The completed, independently observed artifact-only transaction. This is
+# a source scope, NOT a stored approval or a reusable survey assertion.
+AUTO_RETIREMENT_PLAN = "c9bec64661df14cc3ec43efba2e81b475f78e066b8036a1168c7107f7ac06622"
+AUTO_RETIREMENT_OBSERVED_SOURCE = "fdd8908dfc94a0f0528ccad9862bdac1ae784496"
+# Deploy this journal-aware server baseline before the first deletion. The
+# earlier image rejects even a valid retirement intent. A subsequent source
+# change can enable execution only after this baseline is verified LIVE.
+AUTO_RETIREMENT_EXECUTION_ENABLED = False
 OLD = "480bda3606b2670f8dab1e333de963fda917793da0ec0d6db9311f7d97c58fb6"
 NEW = "81d07459041120d1364b7cdaf1536165ed13e93e19dd5e366f4c5ce6c9796602"
 # Exact non-authorizing append-only registration observed by the live
@@ -420,6 +428,19 @@ def require_activation_backup(data):
     return backup
 
 
+def automatic_retirement_review(data, plan):
+    """Compile the exact machine contract; execution must obtain fresh evidence."""
+    if (fingerprint(plan) != AUTO_RETIREMENT_PLAN
+            or data.get("rotation_safety_mode") != "artifact_transaction_v1"
+            or data.get("activation_enabled") is not True):
+        return None
+    require_rotation_safety(data, plan)
+    return {"schema_version": 3, "execution_enabled": AUTO_RETIREMENT_EXECUTION_ENABLED,
+            "rotation_plan_sha256": fingerprint(plan),
+            "deployed_source": AUTO_RETIREMENT_OBSERVED_SOURCE,
+            "post_rotation": expected_post_rotation(plan)}
+
+
 def validate_retirement_review(review, data, plan):
     require(data["schema_version"] == 2 and data["activation_enabled"] is True
             and plan["mode"] == "review_only_generalized_rotation" and not plan["blockers"],
@@ -428,6 +449,12 @@ def validate_retirement_review(review, data, plan):
     if artifact_only:
         require(data.get("rotation_safety_mode") == "artifact_transaction_v1",
                 "Artifact-only retirement contract differs")
+    if isinstance(review, dict) and review.get("schema_version") == 3:
+        expected = automatic_retirement_review(data, plan)
+        require(artifact_only and expected is not None and review == expected
+                and type(review["schema_version"]) is int and type(review["execution_enabled"]) is bool,
+                "Automatic retirement scope differs")
+        return review
     fields = {"schema_version", "execution_enabled", "rotation_plan_sha256",
               "deployed_source", "survey_id", "post_rotation"}
     require(isinstance(review, dict) and set(review) == (
@@ -482,6 +509,19 @@ def reviewed_retirement(data, plan):
     raw = RETIREMENT_REVIEW.read_bytes()
     require(hashlib.sha256(raw).hexdigest() == RETIREMENT_REVIEW_SHA256, "Retirement review changed")
     return validate_retirement_review(json.loads(raw), data, plan)
+
+
+def startup_retirement_review(fd, data, plan):
+    """Select the automatic contract only after exact forward completion."""
+    explicit = reviewed_retirement(data, plan)
+    if explicit is not None:
+        return explicit
+    automatic = automatic_retirement_review(data, plan)
+    if (automatic is not None and not present(fd) and completion_present(fd, plan)
+            and fingerprint(load_registry()) in (plan["proposed_registry_fingerprint"],
+                                                  enabled_successor_fingerprint(data))):
+        return automatic
+    return None
 
 
 def reviewed_archive_map(data):
@@ -727,7 +767,10 @@ def startup_mode(mount, fd, data, plan, binding, *, artifact_owner=None, retirem
         # active store without deleting anything. This permits a fresh survey
         # after an expired report or interruption; no freshness bypass is
         # permitted for the retirement executor itself.
-        return "ordinary" if complete or not retirement["execution_enabled"] else "rotation"
+        # Automatic retirement is optional maintenance before the API starts.
+        # A stale survey may defer it, but enabled ordering still needs its receipt.
+        return "ordinary" if (complete or not retirement["execution_enabled"]
+                              or retirement["schema_version"] == 3) else "rotation"
     # The next private candidate registration is not a rotation. Admit only
     # the exact reviewed append on top of the completed historical receipt;
     # never call its executor with the new registry or accept a pending journal.
@@ -893,6 +936,11 @@ def worker():
     request = read_message(incoming)
     standard_request = {"plan_sha256": fingerprint(plan), "verified_archive": expected}
     retirement = reviewed_retirement(data, plan)
+    if retirement is None:
+        automatic = automatic_retirement_review(data, plan)
+        if automatic is not None and request == {
+                **standard_request, "retirement_review_sha256": fingerprint(automatic)}:
+            retirement = automatic
     binding = fingerprint(load_registry())
     retiring = (retirement is not None and retirement["execution_enabled"] is True
                 and request == {**standard_request, "retirement_review_sha256": fingerprint(retirement)}
@@ -912,7 +960,7 @@ def worker():
         extra = {"external_high_water": _survey_map(data["expected_high_water"]),
                  "require_authenticated_survey": True}
         if retiring:
-            extra.update(retirement_only=True, authenticated_survey_id=retirement["survey_id"])
+            extra.update(retirement_only=True, authenticated_survey_id=retirement.get("survey_id"))
     serve_authority(locked_rotation_authority(engine, data["old_registry"], data["new_registry"], plan,
         verified_archive=expected if restoring else request["verified_archive"], external_installations=installations,
         verify_history=lambda session: verify_reviewed_recovery(session, data), **extra), incoming, outgoing)
@@ -1056,6 +1104,67 @@ def execute_startup(fd):
         print("DISPLAY_ROTATION_STARTUP_FILESYSTEM=COMPLETE")
 
 
+def retire_if_ready(fd):
+    """Attempt exact artifact cleanup before API startup, with no operator survey.
+
+    A denied network/authority admission before any retirement write safely
+    defers maintenance on the closed verified store. A failure during removal
+    leaves the durable journal intact and fails startup; subsequent attempts
+    may resume the exact transaction. Never swallow a changed receipt/store.
+    """
+    require(ROOT == Path("/opt/display") and os.geteuid() == 0
+            and os.environ.get("DATABASE_URL") == DB_URL, "Single-node startup context required")
+    require_startup_parent(fd)
+    data, plan, expected, _ = runtime_reviewed_transition()
+    review = startup_retirement_review(fd, data, plan)
+    if review is None or review["schema_version"] != 3:
+        return
+    binding = fingerprint(load_registry())
+    owner = pwd.getpwnam("display_app").pw_uid
+    require(startup_mode(MOUNT, fd, data, plan, binding, artifact_owner=owner,
+                         retirement=review) == "ordinary", "Closed completed rotation required")
+    if verify_retirement_completion(fd, data, plan, review, artifact_owner=owner):
+        print("DISPLAY_NEXT_RETIREMENT=COMPLETE")
+        return
+    if not review["execution_enabled"]:
+        print("DISPLAY_NEXT_RETIREMENT=JOURNAL_AWARE_BASELINE")
+        return
+    require(binding == plan["proposed_registry_fingerprint"]
+            and os.environ.get("CLIENTFLOW_QUALIFICATION_ENABLED", "0") == "0",
+            "Automatic retirement requires closed successor")
+    require(Path("/tmp").stat().st_dev != MOUNT.stat().st_dev, "Archive staging must be off mount")
+    started = False
+    try:
+        with tempfile.TemporaryDirectory(prefix="clientflow-auto-retirement-", dir="/tmp") as tmp:
+            verified = verify_fresh_archives(data, Path(tmp))
+            require(verified == expected, "Fresh independent archive bytes differ")
+            request = {"plan_sha256": fingerprint(plan), "verified_archive": verified,
+                       "retirement_review_sha256": fingerprint(review)}
+            command = ["gosu", "display_app", sys.executable, "-u", str(Path(__file__)), "--authority-worker"]
+            with PersistentRotation(MOUNT, plan, authority_scope=lambda: peer_scope(command, request),
+                    artifact_owner=owner, inherited_mount_fd=fd) as rotation:
+                rotation._assert_authority(binding)
+                started = True
+                result = retire_completed(rotation, data["old_registry"], data["new_registry"],
+                    verified_archive=verified, post_rotation=review["post_rotation"])
+                require(result["github_archive_mutated"] is False
+                        and result["database_mutated"] is False
+                        and result["deployment_authorized"] is False, "Retirement exceeded exact scope")
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+        if started:
+            raise
+        # A pending exact intent from a previous interruption is safe to
+        # leave untouched while the closed active store serves fresh surveys.
+        require(startup_mode(MOUNT, fd, data, plan, binding, artifact_owner=owner,
+                             retirement=review) == "ordinary", "Deferred store not verified")
+        print("DISPLAY_NEXT_RETIREMENT=DEFERRED_FRESH_EVIDENCE", file=sys.stderr)
+        return
+    verify_completed_store(fd, plan, data["expected_control"], binding, artifact_owner=owner)
+    require(verify_retirement_completion(fd, data, plan, review, artifact_owner=owner),
+            "Automatic retirement receipt missing")
+    print("DISPLAY_NEXT_RETIREMENT=COMPLETE")
+
+
 def require_preflight_cluster(mount, fd, data, plan, binding):
     """Reject missing cluster/receipt before mount normalization or DB startup."""
     if next_predecessor_review(data, plan) is not None:
@@ -1107,7 +1216,7 @@ def main():
         if sys.argv[1] == "--preflight":
             data, plan, _, _ = runtime_reviewed_transition()
             binding = fingerprint(load_registry())
-            retirement = reviewed_retirement(data, plan)
+            retirement = startup_retirement_review(fd, data, plan)
             require_preflight_cluster(MOUNT, fd, data, plan, binding)
             if prepare_render_mount(MOUNT, fd, data):
                 print("DISPLAY_ROTATION_MOUNT_NORMALIZED=PASS", file=sys.stderr)
@@ -1120,6 +1229,8 @@ def main():
             print(mode)
         elif sys.argv[1] == "--execute":
             execute_startup(fd)
+        elif sys.argv[1] == "--retire-if-ready":
+            retire_if_ready(fd)
         else:
             raise RuntimeError("Unknown startup mode")
         return 0
