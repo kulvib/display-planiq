@@ -8,7 +8,7 @@ from scripts import clientflow_rotation_startup as startup
 from scripts import verify_clientflow_managed_archive as archive
 
 
-def test_actual_draft_and_next_archive_reference_are_closed_and_complete():
+def test_actual_draft_and_next_archive_reference_are_closed_and_complete(monkeypatch, tmp_path):
     draft, reference = archive.load_next_rotation_draft()
     _, plan, _, installed = startup.reviewed_generalized_transition(draft)
     assert installed == {3: "clientflow-1.4.5-seq-1255"}
@@ -20,9 +20,14 @@ def test_actual_draft_and_next_archive_reference_are_closed_and_complete():
     assert draft["activation_enabled"] is False and "activation_backup_review" not in draft
     assert plan["rotation_safety_mode"] == "artifact_transaction_v1"
     assert "independent_restore_verified" not in plan["execution_gates_outstanding"]
-    assert startup.NEXT_REVIEW_SHA256 is None
+    pinned, pinned_plan, _, _ = startup.reviewed_next_transition()
+    assert pinned == {**draft, "activation_enabled": True}
+    assert pinned_plan == plan
+    assert startup.fingerprint(startup.load_registry()) == plan["current_registry_fingerprint"]
     assert not any(plan[k] for k in ("rotation_authorized", "deletion_authorized", "deployment_authorized"))
     assert len(reference["verified"]) == len(draft["new_registry"]["releases"])
+    monkeypatch.setattr(startup, "NEXT_REVIEW", tmp_path / "absent.json")
+    monkeypatch.setattr(startup, "NEXT_REVIEW_SHA256", None)
     with pytest.raises(RuntimeError, match="exact pinned successor"):
         startup.reviewed_generalized_transition({**draft, "activation_enabled": True})
 
@@ -109,3 +114,41 @@ def test_new_rotation_and_retirement_use_artifact_contract_not_backup(monkeypatc
     old, old_plan, _, _ = startup.reviewed_transition()
     assert "rotation_safety_mode" not in old_plan
     assert startup.require_rotation_safety(old, old_plan) == old["activation_backup_review"]
+
+
+def test_actual_pinned_old_image_is_ordinary_or_restore_only(monkeypatch, tmp_path):
+    data, plan, _, _ = startup.runtime_reviewed_transition()
+    old = plan["current_registry_fingerprint"]
+    new = plan["proposed_registry_fingerprint"]
+    assert startup.fingerprint(startup.load_registry()) == old
+    assert data["rotation_safety_mode"] == "artifact_transaction_v1"
+    monkeypatch.setattr(startup, "verify_inherited_mount", lambda *a, **k: None)
+    monkeypatch.setattr(startup, "verify_retirement_journals", lambda *a: None)
+    previous, prior, _, _ = startup.reviewed_transition()
+    calls = []
+    state = {"pending":False, "completed":False}
+    monkeypatch.setattr(startup, "completion_present",
+        lambda fd, p: True if p == prior else state["completed"])
+    monkeypatch.setattr(startup, "present", lambda fd: state["pending"])
+    monkeypatch.setattr(startup, "verify_completion_receipt", lambda *a: calls.append("receipt"))
+    monkeypatch.setattr(startup, "verify_completed_store", lambda *a, **k: calls.append("store"))
+    monkeypatch.setattr(startup, "read_exact", lambda *a: calls.append("intent"))
+    assert startup.startup_mode(tmp_path, 9, data, plan, old, artifact_owner=0) == "ordinary"
+    assert calls == ["receipt","store"]
+    with pytest.raises(RuntimeError, match="restore-only"):
+        startup.require_next_worker_scope(data, plan, old, restoring=False)
+    state["pending"] = True
+    assert startup.startup_mode(tmp_path, 9, data, plan, old, artifact_owner=0) == "rotation"
+    assert calls[-1] == "intent"
+    startup.require_next_worker_scope(data, plan, old, restoring=True)
+    with pytest.raises(RuntimeError, match="Pending or completed"):
+        startup.startup_mode(tmp_path, 9, {**data,"activation_enabled":False}, plan, old, artifact_owner=0)
+    # A different valid-looking proof cannot use the existing pin.
+    changed = deepcopy(data)
+    changed["production_preflight"]["deployed_source"] = "0"*40
+    with pytest.raises(RuntimeError, match="differs from exact pinned successor"):
+        startup.reviewed_generalized_transition(changed)
+    # A source change that selects the new registry must still run the real
+    # rotation executor; old image cannot grant forward authority.
+    state["pending"] = False
+    assert startup.startup_mode(tmp_path, 9, data, plan, new, artifact_owner=0) == "rotation"

@@ -57,7 +57,7 @@ GENERAL_REVIEW_SHA256 = "b55a3529a9397f79c7250780983a1e76f24eb4f8967c8fc52c9ada0
 # Preserve the completed prior rotation and its original receipt. A later
 # source-reviewed successor has a separate pin; no file/flag can enable it.
 NEXT_REVIEW = ROOT / "backend/service1/clientflow_next_rotation_review.json"
-NEXT_REVIEW_SHA256 = None
+NEXT_REVIEW_SHA256 = "5e179672eb6867bb81b36e5a8c092377532bed071a9a53e7897a16a18891a4a3"
 # Restore-only source baseline for the exact forthcoming 1255 transition.
 # The live registry remains unchanged. This pin cannot start a forward
 # rotation; a separate source-reviewed general activation is required.
@@ -240,6 +240,12 @@ def next_predecessor_review(data, plan):
     """Require the historical completed transaction for any pinned successor."""
     if NEXT_REVIEW_SHA256 is None:
         return None
+    # Historical contracts and tests remain valid after adding a new pin.
+    # Only the next edge (or its explicit safety mode) needs the chained proof.
+    previous, prior_plan, _, _ = reviewed_transition()
+    if (data.get("rotation_safety_mode") != "artifact_transaction_v1"
+            and plan["current_registry_fingerprint"] != prior_plan["proposed_registry_fingerprint"]):
+        return None
     return require_artifact_only_predecessor(data, plan)
 
 
@@ -257,10 +263,12 @@ def require_rotation_safety(data, plan):
             and NEXT_REVIEW_SHA256 is not None and not plan["blockers"],
             "Artifact-only activation requires exact pinned successor")
     require_artifact_only_predecessor(data, plan)
+    require(data == read_pinned_next_review(),
+            "Artifact-only activation differs from exact pinned successor")
     return {"rotation_safety_mode": "artifact_transaction_v1"}
 
 
-def reviewed_next_transition():
+def read_pinned_next_review():
     if NEXT_REVIEW_SHA256 is None:
         require(not NEXT_REVIEW.exists() and not NEXT_REVIEW.is_symlink(),
                 "Unpinned next rotation review")
@@ -270,9 +278,15 @@ def reviewed_next_transition():
             and NEXT_REVIEW.stat().st_size <= MAX_MESSAGE, "Invalid next rotation review pin")
     raw = NEXT_REVIEW.read_bytes()
     require(hashlib.sha256(raw).hexdigest() == NEXT_REVIEW_SHA256, "Next rotation review changed")
-    result = reviewed_generalized_transition(json.loads(raw))
-    data, plan, _, _ = result
-    next_predecessor_review(data, plan)
+    return json.loads(raw)
+
+
+def reviewed_next_transition():
+    data = read_pinned_next_review()
+    if data is None:
+        return None
+    result = reviewed_generalized_transition(data)
+    require_artifact_only_predecessor(data, result[1])
     return result
 
 
@@ -755,7 +769,7 @@ def startup_mode(mount, fd, data, plan, binding, *, artifact_owner=None, retirem
     require(binding in (old, new), "Unreviewed deployed registry")
     if not data["activation_enabled"]:
         require(binding == old, "New registry requires explicit source activation")
-        if predecessor is not None:
+        if predecessor is not None or next_predecessor is not None:
             require(not present(fd) and not completion_present(fd, plan),
                     "Pending or completed generalized rotation requires its active review")
         return "ordinary"
@@ -1093,9 +1107,13 @@ def main():
             require_preflight_cluster(MOUNT, fd, data, plan, binding)
             if prepare_render_mount(MOUNT, fd, data):
                 print("DISPLAY_ROTATION_MOUNT_NORMALIZED=PASS", file=sys.stderr)
-            print(startup_mode(MOUNT, fd, data, plan, binding,
-                               artifact_owner=pwd.getpwnam("display_app").pw_uid,
-                               retirement=retirement))
+            mode = startup_mode(MOUNT, fd, data, plan, binding,
+                                artifact_owner=pwd.getpwnam("display_app").pw_uid,
+                                retirement=retirement)
+            if data.get("rotation_safety_mode") == "artifact_transaction_v1":
+                print("DISPLAY_NEXT_ROTATION_STARTUP=" + mode.upper()
+                      + " plan=" + fingerprint(plan) + " registry=" + binding, file=sys.stderr)
+            print(mode)
         elif sys.argv[1] == "--execute":
             execute_startup(fd)
         else:

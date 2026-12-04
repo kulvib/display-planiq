@@ -80,6 +80,14 @@ def main():
             ('GENERAL_REVIEW_SHA256 = "' + sha(general_raw) + '"').encode(),
             b"GENERAL_REVIEW_SHA256 = None"),
     }
+    # The next restore-only pin is absent in this historical-only image.
+    next_review = "backend/service1/clientflow_next_rotation_review.json"
+    next_raw = (root / next_review).read_bytes()
+    assert json.loads(next_raw)["old_registry"] == deployed
+    assert json.loads(next_raw)["activation_enabled"] is True
+    contents[startup] = replace_once(contents[startup],
+        ('NEXT_REVIEW_SHA256 = "' + sha(next_raw) + '"').encode(),
+        b"NEXT_REVIEW_SHA256 = None")
     manifest_path = root / "SHA256SUMS.txt"
     manifest = manifest_path.read_bytes()
     for name, new in contents.items():
@@ -90,6 +98,8 @@ def main():
         path.write_bytes(new)
     manifest = replace_once(manifest, (sha(general_raw) + "  " + general + "\n").encode(), b"")
     (root / general).unlink()
+    manifest = replace_once(manifest, (sha(next_raw) + "  " + next_review + "\n").encode(), b"")
+    (root / next_review).unlink()
     manifest_path.write_bytes(manifest)
     print("DISPLAY_HISTORICAL_SMOKE_SOURCE_FIXTURE=READY")
 

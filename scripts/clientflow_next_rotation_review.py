@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "backend"))
 
 from scripts.verify_clientflow_managed_archive import load_next_rotation_draft
-from scripts.clientflow_rotation_startup import reviewed_generalized_transition, require
+from scripts.clientflow_rotation_startup import reviewed_generalized_transition, reviewed_next_transition, require
 from service1.clientflow_rotation_planning import fingerprint
 
 
@@ -93,6 +93,8 @@ def observe_runtime():
             and Path("/run/display-postgres").is_dir()
             and re.fullmatch(r"[a-f0-9]{40}", deployed), "Expected deployed single-node runtime")
     draft, _ = load_next_rotation_draft()
+    pinned, _, _, _ = reviewed_next_transition()
+    require(pinned == {**draft, "activation_enabled": True}, "Restore-only startup pin differs")
     registry = managed.load_registry()
     root = _artifact_root()
     require(root == Path("/var/data/clientflow-release-artifacts/store"), "Unexpected active store")

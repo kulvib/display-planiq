@@ -332,6 +332,12 @@ def observe_next_rotation_once() -> bool:
         result = subprocess.run([sys.executable, "-B", str(script), "--observe-runtime"],
             capture_output=True, text=True, timeout=180, check=False)
         if result.returncode != 0 or len(result.stdout) > 16000:
+            # Do not log subprocess output (may contain paths, DB details or
+            # credentials). Accept only the observer's bounded exception type.
+            marker = result.stderr.strip()
+            failure = marker.split(":")[-1] if re.fullmatch(
+                r"NEXT_ROTATION_OBSERVATION=STOP:[A-Za-z_][A-Za-z0-9_]{0,80}", marker) else "unverified"
+            logger.info("next_rotation_observation_pending runtime=%s reason=%s", deployed, failure)
             return False
         report = json.loads(result.stdout)
         if (report.get("mode") != "automatic_read_only_next_rotation_observation"
