@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "backend"))
 
-from sqlmodel import Session, select
+from sqlmodel import Session
 from service1 import clientflow_machine_install as install
 from service1 import clientflow_machine_rollback as rollback
 from service1 import clientflow_managed_rollout as managed
@@ -25,7 +25,6 @@ from service1 import clientflow_managed_rollback_preparation as prep
 from service1 import clientflow_managed_rollback_closure as closure
 from service1 import clientflow_managed_rollback_delivery as delivery
 from service1 import clientflow_forward_reinstall as reinstall
-from service1.clientflow_update_models import ClientFlowDeploymentEvent
 from service1.clientflow_deployments import create_authorized_deployment
 from service1.clientflow_release_artifacts import _artifact_root
 from service1.db import engine, IS_PRODUCTION
@@ -37,7 +36,27 @@ from scripts.publish_clientflow_release import _open_secure_directory
 
 STATES = frozenset({"waiting_installation","history_compatible_baseline",
     "rollback_ready","rollback_pending","rollback_cancelled","rollback_failed",
+    "rollback_wait_client","rollback_wait_expired_client","rollback_wait_cancel_ack",
+    "rollback_prepared","rollback_approved","rollback_fenced","rollback_result_recorded",
+    "rollback_cleanup_granted","rollback_expired_permit",
     "reinstall_ready","reinstall_pending","reinstall_failed","cycle_complete","unverified"})
+
+
+def pending_phase(session,row,body):
+    """Bounded, non-authorizing substate derived from existing durable markers."""
+    from service1.clientflow_managed_rollback_authority import _now
+    view = prep._status(session,row,body)
+    if view["state"] == "requested":
+        return ("rollback_wait_expired_client" if
+            _now() >= body["request"]["authorization_expires_at"] else "rollback_wait_client")
+    if view["state"] == "cancelled":
+        return "rollback_cancelled" if view.get("cancellation_ack") else "rollback_wait_cancel_ack"
+    managed.require(view["state"] == "prepared","Unexpected rollback state")
+    execution = view.get("execution") or {}
+    return {"approved":"rollback_approved","fenced":"rollback_fenced",
+        "result_recorded":"rollback_result_recorded","cleanup_granted":"rollback_cleanup_granted",
+        "expired_unstarted_review":"rollback_expired_permit"}.get(
+        execution.get("state"),"rollback_prepared")
 
 
 def observe(session):
@@ -50,29 +69,24 @@ def observe(session):
     first = rows[0]
     if first.state != "succeeded" or first.completed_at is None:
         return "waiting_installation"
-    operations = session.exec(select(ClientFlowDeploymentEvent).where(
-        ClientFlowDeploymentEvent.deployment_id == first.id,
-        ClientFlowDeploymentEvent.event_type == prep.REQUESTED).limit(2)).all()
+    operations = rollback.operation_history(session,first)
     if not operations:
         if len(rows) != 1:
             return "unverified"
         return "rollback_ready" if rollback.CREATION_ENABLED and install.REINSTALL_CREATION_ENABLED else "history_compatible_baseline"
-    if len(operations) != 1:
-        return "unverified"
-    row = operations[0]
-    body = prep._view(row)
+    row,body = operations[-1]
     doc = body["request"]
-    rollback.validate_document(doc)
-    managed.require(row.deployment_id == first.id and row.credential_id == doc["credential_id"],
-        "Rollback operation differs")
     cancelled = prep._marker(session,row,body,prep.CANCELLED)
     if cancelled is not None:
         managed.require(len(rows) == 1, "Cancelled rollback cannot reinstall")
-        return "rollback_cancelled"
+        if (len(operations)==1 and rollback.CREATION_ENABLED and install.REINSTALL_CREATION_ENABLED
+                and rollback.retry_ack(session,row,body) is not None):
+            return "rollback_ready"
+        return pending_phase(session,row,body)
     closed = closure._closed_marker(session,row,body)
     if closed is None:
         managed.require(len(rows) == 1, "Unclosed rollback cannot reinstall")
-        return "rollback_pending"
+        return pending_phase(session,row,body)
     result = delivery._result(session,row,body)
     if result.payload["result"]["receipt"]["outcome"] != "succeeded":
         managed.require(len(rows) == 1, "Failed rollback cannot reinstall")

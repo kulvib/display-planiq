@@ -192,6 +192,61 @@ def require_reentry_preflight(registry, policy, source, target, refs, report):
     return security
 
 
+MAX_REQUESTS = 2
+
+
+def retry_ack(session,row,body):
+    """Only an unstarted, expired request with authenticated cleanup can retry.
+
+    A prepared, approved, signed, fenced or executed attempt is deliberately
+    ineligible. Expiry alone is not proof of local cleanup.
+    """
+    from . import clientflow_managed_rollback_authority as authority
+    from . import clientflow_managed_rollback_delivery as delivery
+    from . import clientflow_managed_rollback_closure as closure
+    from . import clientflow_selected_rollback as selected
+    from .clientflow_rollback_models import ClientFlowRollbackPermit
+    doc = body["request"]
+    validate_document(doc)
+    cancelled = prep._marker(session,row,body,prep.CANCELLED)
+    if cancelled is None or not selected.valid_expiry_cancellation(doc,cancelled.payload):
+        return None
+    if (prep._marker(session,row,body,prep.PREPARED) is not None
+            or authority._marker(session,row,body,authority.APPROVED) is not None
+            or authority._marker(session,row,body,authority.ISSUED) is not None
+            or session.get(ClientFlowRollbackPermit,row.id) is not None
+            or delivery._result(session,row,body) is not None
+            or closure._closed_marker(session,row,body) is not None):
+        return None
+    return prep.cancellation_ack(session,row,body,cancelled)
+
+
+def operation_history(session,first):
+    """Bounded, exact chronological history; no other actor or rollback pair."""
+    rows = session.exec(select(ClientFlowDeploymentEvent).where(
+        ClientFlowDeploymentEvent.deployment_id == first.id,
+        ClientFlowDeploymentEvent.event_type == prep.REQUESTED).order_by(
+        ClientFlowDeploymentEvent.received_at.asc(),ClientFlowDeploymentEvent.id.asc()
+        ).limit(MAX_REQUESTS+1)).all()
+    prep.require(len(rows)<=MAX_REQUESTS,"Machine rollback retry bound exceeded")
+    history = [(row,prep._view(row)) for row in rows]
+    for row,body in history:
+        doc = body["request"]
+        validate_document(doc)
+        prep.require(row.deployment_id == first.id and row.credential_id == doc["credential_id"],
+                     "Machine rollback operation differs")
+    if len(history)==2:
+        older,old_body = history[0]
+        newer,new_body = history[1]
+        ack = retry_ack(session,older,old_body)
+        prep.require(ack is not None and ack.received_at <= newer.received_at
+            and older.credential_id == newer.credential_id
+            and old_body["request"]["organization_id"] == new_body["request"]["organization_id"]
+            and old_body["request"]["survey_id"] != new_body["request"]["survey_id"],
+            "Machine retry requires prior unstarted authenticated cleanup and new survey")
+    return history
+
+
 def create(session, *, machine_context=None):
     """Internal one-attempt admission; caller holds locked store and DB authority.
 
@@ -233,12 +288,17 @@ def create(session, *, machine_context=None):
     prep.require(latest is not None and observed is not None
         and observed.get("deployment_id") == latest.id
         and observed.get("deployment_state") == "succeeded", "Original machine success required")
-    prep.require(session.exec(select(ClientFlowDeploymentEvent.id).where(
-        ClientFlowDeploymentEvent.deployment_id == latest.id,
-        ClientFlowDeploymentEvent.event_type == prep.REQUESTED).limit(1)).first() is None,
-        "Rollback already attempted")
+    history = operation_history(session,latest)
+    prep.require(not history or (len(history)==1 and retry_ack(session,*history[0]) is not None),
+        "Rollback already attempted or not safely retryable")
     pin = install.REGISTRY
     sid = latest_survey_id(session, source_registry_fingerprint=pin)
+    if history:
+        prior_row,prior_body = history[0]
+        prep.require(sid != prior_body["request"]["survey_id"]
+            and prior_row.credential_id == credential.id
+            and prior_body["request"]["organization_id"] == client.organization_id,
+            "Machine retry requires fresh survey and original Update identity")
     observed_inventory, reports = collect_authenticated_survey_reports(session, registry, database,
         survey_id=sid, source_registry_fingerprint=pin, now=now)
     prep.require(observed_inventory["installed"] == {client.id:install.TARGET_ID}

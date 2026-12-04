@@ -737,3 +737,29 @@ or physical acceptance. No registry/candidate/source release mutation,
 no new client package, no runtime changes, no frontend changes. The live
 1256/1255 cycle proceeds independently. Use the resulting archive evidence
 to decide the next necessary compatibility and qualification work.
+
+
+### 69F-I42J: authenticated rollback discovery and bounded unstarted expiry recovery
+
+Runtime c76bc2ea and d24841e0 recorded the original machine rollback as
+pending from 2026-12-04T19:45:34Z through 19:58:50Z. Server access logs
+showed repeated authenticated token requests but no managed rollback status
+polls in that interval. The immutable 1256 source requires the host
+CLIENTFLOW_MANAGED_ROLLBACK_PREPARATION_AUTO_START flag; its standard
+controller service does not set it. Live host override has not been read.
+
+For future approved client bytes, discovery on the authenticated centrally
+gated endpoint is default-on, with explicit false override and no change to
+existing journal recovery, server admission or signature validation.
+Existing approved 1256 bytes are not rebuilt or altered by this source PR.
+A one-time, exact host-service bootstrap may be needed on the test client.
+
+The coordinator distinguishes waiting for client, expired request awaiting
+client, cancellation awaiting acknowledgement, prepared, approved, fenced,
+result and cleanup. Permit expiry does not release a reservation. Allow
+only one new request on the exact original machine deployment after the
+previous unstarted request's authenticated selected-expiry cleanup receipt.
+No prepared/approved/fenced/signed/executed attempt can use this retry path.
+Revalidate fresh survey, same Update identity and organization, retained
+bytes, CI, return edge, signer and all original interlocks. Never retry
+blindly or rewrite a prior journal. No generic human rollback flags change.
