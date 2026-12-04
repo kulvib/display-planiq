@@ -1073,10 +1073,11 @@ def test_machine_admission_installation_and_terminal_evidence(creation_session, 
         s.rollback()
         survey["installed_high_water"][3] = 1255
         ci["source_commit"] = "0"*40
-        with pytest.raises(ClientFlowDeploymentConflict, match="source CI"):
+        with pytest.raises(ClientFlowDeploymentConflict, match="Exact original release CI required"):
             create_authorized_deployment(s, **args)
         s.rollback()
         ci["source_commit"] = policy.target["source_commit"]
+        assert machine.existing_attempt(s) is None
         row = create_authorized_deployment(s, **args)
         s.commit()
         did = row.id
@@ -1101,6 +1102,11 @@ def test_machine_admission_installation_and_terminal_evidence(creation_session, 
         for kind in ("download_started", "bundle_verified", "staged"):
             event(kind)
         activation_id = str(uuid4())
+        with pytest.raises(ClientFlowDeploymentConflict):
+            authorize_activation(s, deployment_id=did, credential_id=binding["survey_id"],
+                                 event_id=str(uuid4()))
+        s.rollback()
+        assert s.get(ClientFlowDeployment, did).state == "staged"
         authorize_activation(s, deployment_id=did, credential_id=binding["credential_id"],
                              event_id=activation_id)
         s.commit()
@@ -1109,7 +1115,19 @@ def test_machine_admission_installation_and_terminal_evidence(creation_session, 
         monkeypatch.setattr(machine, "MACHINE_INSTALL_EXECUTION_ENABLED", False)
         monkeypatch.delenv(machine.PROOF_ENV)
         assert managed.admit_queued_deployment(s, s.get(ClientFlowDeployment, did), binding["credential_id"])
-        event("health_check_started", {"release_id": machine.TARGET_ID})
+        health_event = str(uuid4())
+        health_payload = {"release_id": machine.TARGET_ID}
+        for expected_replay in (False, True):
+            _, _, replay = report_updater_event(s, deployment_id=did,
+                credential_id=binding["credential_id"], event_id=health_event,
+                event_type="health_check_started", payload=health_payload)
+            assert replay is expected_replay
+            s.commit()
+        with pytest.raises(ClientFlowDeploymentConflict, match="replay"):
+            report_updater_event(s, deployment_id=did,
+                credential_id=binding["credential_id"], event_id=health_event,
+                event_type="health_check_started", payload={**health_payload, "changed": True})
+        s.rollback()
         if outcome == "succeeded":
             event("succeeded", {"observed_release_id": machine.TARGET_ID,
                 "observed_release_sequence": 1256, "observed_previous_release_id": machine.SOURCE_ID})

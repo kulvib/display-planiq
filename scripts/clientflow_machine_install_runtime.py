@@ -43,16 +43,20 @@ def attempt():
     fd = None
     try:
         managed.require(ROOT == Path("/opt/display") and IS_PRODUCTION
-            and engine.dialect.name == "postgresql" and machine.runtime_ready()
+            and engine.dialect.name == "postgresql"
+            and os.environ.get("DATABASE_URL") == machine.DB_URL
             and re.fullmatch(r"[a-f0-9]{40}", os.environ.get("RENDER_GIT_COMMIT", "")),
             "Machine installation requires the verified single-node runtime")
-        policy = managed.current_policy()
-        machine.require_current_scope(policy)
+        # Existing order observation is read-only and independent of a fresh
+        # retirement receipt. Creation still requires the exact startup proof.
         phase = "history"
         with Session(engine) as session:
             previous = machine.observe_existing_attempt(session)
             if previous is not None:
                 return previous
+        phase = "runtime"
+        policy = managed.current_policy()
+        machine.require_current_scope(policy)
         if not machine.MACHINE_INSTALL_EXECUTION_ENABLED:
             return {"state": "history_compatible_baseline"}
         phase = "source_ci"

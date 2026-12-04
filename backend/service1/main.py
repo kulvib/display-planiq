@@ -404,13 +404,13 @@ def observe_machine_qualification_once() -> None:
 
 
 def attempt_machine_install_once() -> None:
-    """Only the verified root-startup proof enables this internal coordinator."""
+    """Observe durable outcomes; only the root-startup proof permits creation."""
     import json
     import re
     import subprocess
     import sys
     from . import clientflow_machine_install as machine
-    if not machine.runtime_ready():
+    if os.environ.get("DATABASE_URL") != machine.DB_URL:
         return
     release_logger = logging.getLogger("uvicorn.error")
     script = Path("/opt/display/scripts/clientflow_machine_install_runtime.py")
