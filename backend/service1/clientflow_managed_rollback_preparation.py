@@ -221,7 +221,7 @@ def _queue_projection(session, rows, *, complete):
                     if marker is not None:
                         _validate_marker(session, row, body, kind, marker)
                         if kind in (authority.APPROVED, authority.ISSUED):
-                            authority._validate_authority_marker(marker, kind)
+                            authority._validate_authority_marker(marker, kind, body["request"])
                     found[kind] = marker
                 proof, approval = found[PREPARED], found[authority.APPROVED]
                 fence, cancellation = found[authority.ISSUED], found[CANCELLED]
@@ -288,6 +288,12 @@ def _view(row):
             and doc.get("coordination_id") == coordination_id(row.id)
             and doc.get("rollback_authorized") is False
             and body["request_sha256"] == digest(doc), "Rollback request binding differs")
+    from . import clientflow_machine_rollback as machine
+    if machine.is_machine(doc):
+        machine.validate_document(doc)
+    elif "actor_user_id" in doc:
+        require(type(doc["actor_user_id"]) is int and doc["actor_user_id"] > 0,
+                "Rollback request actor differs")
     return deepcopy(body)
 
 
