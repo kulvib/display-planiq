@@ -966,3 +966,47 @@ def test_machine_visibility_keeps_active_recovery_independent_of_current_admissi
     assert checks == [("credential", "credential")]
     row.completed_at = object()
     assert not machine.visible_to_updater(None, row, "credential")
+
+
+def test_machine_history_compatible_baseline_denies_new_creation_but_preserves_history(monkeypatch):
+    from service1 import clientflow_machine_install as machine
+    policy = managed.current_policy()
+    assert machine.MACHINE_INSTALL_EXECUTION_ENABLED is False
+    with pytest.raises(managed.ManagedRolloutDenied, match="history-compatible backend"):
+        machine.require_creation(None, snapshot=policy.target, client_id=3,
+            requested_by_user_id=None, allow_downgrade=False,
+            expected_source_version=policy.source["target_version"],
+            expected_organization_id=None, machine_context=None)
+    row = SimpleNamespace(client_id=3, requested_by_user_id=None)
+    assert machine.validate_binding(_machine_binding(policy), row, policy) == _machine_binding(policy)
+
+
+def test_machine_order_persists_null_actor_credential_binding_and_slot(creation_session, monkeypatch):
+    """Database-backed order creation and historical validation; no real client."""
+    from service1 import clientflow_machine_install as machine
+    policy = managed.current_policy()
+    binding = _machine_binding(policy)
+    creation_session.add(Client(id=3, name="machine-fixture", status="approved", ubuntu_version="26.04"))
+    creation_session.commit()
+    observed = []
+
+    def fixture_admission(session, **kwargs):
+        observed.append(kwargs)
+        return {**managed.authorization_payload(policy), machine.ORDER_FIELD: binding}
+
+    monkeypatch.setattr(machine, "require_creation", fixture_admission)
+    row = create_authorized_deployment(creation_session, client_id=3,
+        requested_by_user_id=None, **policy.target, allow_downgrade=False, reason="fixture",
+        managed_authority=machine.AUTHORITY, managed_expected_source_version=policy.source["target_version"],
+        managed_expected_organization_id=None, machine_context={"fixture_only": True})
+    creation_session.commit()
+    creation_session.refresh(row)
+    assert row.requested_by_user_id is None and row.state == "authorized"
+    assert observed[0]["requested_by_user_id"] is None
+    assert managed.has_slot(creation_session, row)
+    assert managed.historical_order_policy(creation_session, row) == policy
+    assert machine.bound_order(creation_session, row) == binding
+    assert machine.existing_attempt(creation_session) == row.id
+    machine.require_bound_credential(creation_session, row, binding["credential_id"])
+    with pytest.raises(managed.ManagedRolloutDenied, match="identity changed"):
+        machine.require_bound_credential(creation_session, row, binding["survey_id"])

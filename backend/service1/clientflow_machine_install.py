@@ -16,6 +16,11 @@ from . import clientflow_managed_rollout as managed
 from .clientflow_rotation_planning import fingerprint
 from .clientflow_update_models import ClientFlowDeployment, ClientFlowUpdateCredential
 
+# A failed enabling deployment must be able to fall back to a server that
+# already understands machine-owned orders, including their recovery reports.
+# Enable new order creation in source only after this baseline is verified LIVE.
+# Do NOT use this flag for existing order access, reporting or recovery.
+MACHINE_INSTALL_EXECUTION_ENABLED = False
 AUTHORITY = "machine_general_release_install_v1"
 ORDER_FIELD = "machine_installation"
 PROOF_ENV = "DISPLAY_RUNTIME_MACHINE_INSTALL_RETIREMENT_PROOF"
@@ -98,6 +103,8 @@ def require_creation(session, *, snapshot, client_id, requested_by_user_id,
     from scripts.audit_clientflow_managed_retention import collect_database
     from scripts.clientflow_qualification_source_ci import matches_source_observation
 
+    managed.require(MACHINE_INSTALL_EXECUTION_ENABLED is True,
+        "Machine order creation awaits live history-compatible backend")
     policy = managed.current_policy()
     require_current_scope(policy)
     _scope(policy, client_id)

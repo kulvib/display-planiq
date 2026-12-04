@@ -424,6 +424,10 @@ def attempt_machine_install_once() -> None:
             report = json.loads(result.stdout)
             if report == {"state": "already_attempted"}:
                 return
+            if report == {"state": "history_compatible_baseline"}:
+                release_logger.info("machine_installation_history_compatible_baseline runtime=%s release=%s",
+                    deployed, machine.TARGET_ID)
+                return
             if (isinstance(report, dict) and set(report) == {"state", "deployment_id"}
                     and report["state"] == "ordered"
                     and isinstance(report["deployment_id"], str)

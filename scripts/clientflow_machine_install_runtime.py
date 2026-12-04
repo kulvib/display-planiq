@@ -38,6 +38,8 @@ def attempt():
         "Machine installation requires the verified single-node runtime")
     policy = managed.current_policy()
     machine.require_current_scope(policy)
+    if not machine.MACHINE_INSTALL_EXECUTION_ENABLED:
+        return {"state": "history_compatible_baseline"}
     with Session(engine) as session:
         if machine.existing_attempt(session) is not None:
             return {"state": "already_attempted"}
