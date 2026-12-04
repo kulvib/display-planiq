@@ -72,11 +72,13 @@ def review_exact_reentry(session, client, deployment, policy):
             "deployment_authorized": False}
 
 
-def sign_reinstall_envelope(payload, *, trust):
+def sign_reinstall_envelope(payload, *, trust, machine_scope=False):
     """Separate purpose, fail closed. The bound issuer supplies exact evidence."""
     from . import clientflow_rollback_signing as signing
     from .clientflow_rollback_readiness import require_matching_signer
-    if REINSTALL_PROTOCOL_RELEASED is not True or not signing.managed_signing_enabled():
+    if machine_scope:
+        signing._require_machine_payload(payload, reinstall=True)
+    elif REINSTALL_PROTOCOL_RELEASED is not True or not signing.managed_signing_enabled():
         raise signing.RollbackSigningUnavailable("Exact reinstallation protocol not released")
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
     key, key_id = signing._configured_key()
@@ -91,10 +93,12 @@ def sign_reinstall_envelope(payload, *, trust):
 
 
 
-def require_released():
+def require_released(*, machine_scope=False):
     from . import clientflow_rollback_signing as signing
-    managed.require(REINSTALL_PROTOCOL_RELEASED is True and signing.managed_signing_enabled(),
-                    "Exact high-water reinstallation protocol not released")
+    from . import clientflow_machine_rollback as machine
+    managed.require(machine.protocol_enabled() if machine_scope else
+        (REINSTALL_PROTOCOL_RELEASED is True and signing.managed_signing_enabled()),
+        "Exact high-water reinstallation protocol not released")
 
 
 def _uuid(value):
@@ -120,8 +124,20 @@ def validate_order_binding(binding, policy):
 def review_order(session, client, original, policy):
     """Called only for equal high-water, never for a lower target."""
     from .clientflow_update_models import ClientFlowUpdateCredential
-    require_released()
+    from . import clientflow_machine_install as install
+    from . import clientflow_machine_rollback as machine
+    from . import clientflow_managed_rollback_preparation as prep
+    machine_scope = getattr(original,"requested_by_user_id",1) is None
+    if not machine_scope:
+        require_released()
     evidence = review_exact_reentry(session, client, original, policy)
+    if machine_scope:
+        row, body = prep._get(session,client.id,evidence["rollback_operation_id"])
+        machine.validate_document(body["request"])
+        managed.require(row.deployment_id == original.id and
+            install.bound_order(session,original)["authority"] == install.AUTHORITY,
+            "Machine reinstallation requires original bound rollback")
+        require_released(machine_scope=True)
     credentials = session.exec(select(ClientFlowUpdateCredential.id).where(
         ClientFlowUpdateCredential.client_id == client.id,
         ClientFlowUpdateCredential.revoked_at.is_(None)).limit(2)).all()
@@ -148,7 +164,13 @@ def require_bound_source(session, deployment, policy, *, client, credential_id, 
     binding = order_binding(session, deployment, policy)
     managed.require(binding == evidence, "Exact reinstallation source changed since order")
     if binding is not None:
-        require_released()
+        if getattr(deployment,"requested_by_user_id",1) is None:
+            from . import clientflow_machine_install as install
+            managed.require(install.bound_order(session,deployment)["authority"] == install.REINSTALL_AUTHORITY,
+                "Exact machine reinstallation order required")
+            require_released(machine_scope=True)
+        else:
+            require_released()
         managed.require(binding["update_credential_id"] == credential_id
                         and binding["original_deployment_id"] != deployment.id,
                         "Exact reinstallation credential or deployment differs")
@@ -159,7 +181,13 @@ def _context(session, deployment, credential_id):
     """Revalidate the same source under the existing client/deployment locks."""
     from .models import Client
     from .clientflow_release_security_policy import read_release_security_policy
-    require_released()
+    if getattr(deployment,"requested_by_user_id",1) is None:
+        from . import clientflow_machine_install as install
+        managed.require(install.bound_order(session,deployment)["authority"] == install.REINSTALL_AUTHORITY,
+            "Exact machine reinstallation order required")
+        require_released(machine_scope=True)
+    else:
+        require_released()
     policy = managed.historical_order_policy(session, deployment)
     policy = managed.policy_for_source(policy.source["target_version"])
     managed.require_order_evidence(session, deployment, policy)
@@ -221,7 +249,6 @@ def issue_for_deployment(session, *, client_id, credential_id, deployment_id):
     """
     from .clientflow_deployments import append_event, deployment_for_update
     from .system_control import lock_system_client
-    require_released()
     lock_system_client(session, client_id)
     deployment = deployment_for_update(session, deployment_id)
     session.refresh(deployment)
@@ -250,7 +277,10 @@ def issue_for_deployment(session, *, client_id, credential_id, deployment_id):
         "policy_revision": security["revision"],
         "minimum_safe_release_sequence": security["minimum_safe_release_sequence"],
         "issued_at": now, "not_before": now, "expires_at": now + 300}
-    envelope = sign_reinstall_envelope(value, trust=trust)
+    if deployment.requested_by_user_id is None:
+        envelope = sign_reinstall_envelope(value, trust=trust, machine_scope=True)
+    else:
+        envelope = sign_reinstall_envelope(value, trust=trust)
     rows = managed._events(session, deployment.id, ISSUANCE_EVENT)
     if rows:
         require_issued(session, deployment, credential_id)

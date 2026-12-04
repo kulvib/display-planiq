@@ -429,7 +429,9 @@ def client_status(session, *, client_id, credential_id, operation_id=None, expir
         operation_id = pending(session, client_id=client_id)
         if operation_id is not None and not enabled():
             pending_row,pending_body=_get(session,client_id,operation_id)
-            if _marker(session,pending_row,pending_body,CANCELLED) is None:
+            from . import clientflow_machine_rollback as machine
+            if (not machine.operation_enabled(pending_body["request"])
+                    and _marker(session,pending_row,pending_body,CANCELLED) is None):
                 operation_id=None
         if operation_id is None:
             return {"operation": None, "rollback_authorized": False}
@@ -523,7 +525,9 @@ def observe(session, *, client_id, credential_id, report):
     from .clientflow_selected_rollback import expire_unissued_order
     if expire_unissued_order(session, row, body):
         return _status(session, row, body)
-    require(enabled(), "New rollback preparation observations disabled")
+    from . import clientflow_machine_rollback as machine
+    require(machine.operation_enabled(doc) if machine.is_machine(doc) else enabled(),
+            "New rollback preparation observations disabled")
     control, stable = _control(session)
     latest = managed.latest_order(session, client_id)
     require(control.revision == doc["control_revision"]

@@ -66,9 +66,31 @@ def managed_signing_enabled() -> bool:
     return value == "true" and not enabled()
 
 
-def sign_managed_permit(payload: dict, *, trust: dict) -> tuple[str, str]:
+def machine_signing_enabled() -> bool:
+    # Keep the legacy issuer closed; only internal exact machine callers use
+    # the configured signer when the ordinary managed protocol is closed.
+    return not enabled()
+
+
+def _require_machine_payload(payload, *, reinstall=False):
+    from . import clientflow_machine_rollback as machine
+    from . import clientflow_machine_install as install
+    if not machine.protocol_enabled():
+        raise RollbackSigningUnavailable("Exact machine signing protocol not released")
+    expected = ((install.SOURCE_ID,1255,install.TARGET_ID,1256,machine.SOURCE_SHA)
+                if reinstall else (install.TARGET_ID,1256,install.SOURCE_ID,1255,machine.TARGET_SHA))
+    actual = (payload.get("from_release_id"),payload.get("from_sequence"),
+        payload.get("to_release_id"),payload.get("to_sequence"),payload.get("bundle_sha256"))
+    if (type(payload.get("client_id")) is not int or payload["client_id"] != install.CLIENT_ID
+            or actual != expected):
+        raise RollbackSigningUnavailable("Exact machine signing scope differs")
+
+
+def sign_managed_permit(payload: dict, *, trust: dict, machine_scope=False) -> tuple[str, str]:
     from .clientflow_rollback_readiness import require_matching_signer
-    if not managed_signing_enabled():
+    if machine_scope:
+        _require_machine_payload(payload)
+    elif not managed_signing_enabled():
         raise RollbackSigningUnavailable("Managed rollback-signering er ikke aktiveret")
     key, key_id = _configured_key()
     raw = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
@@ -82,9 +104,11 @@ def sign_managed_permit(payload: dict, *, trust: dict) -> tuple[str, str]:
     return canonical_bytes({"payload":payload,"signature_b64":b64_encode(signature)}).decode("ascii"), key_id
 
 
-def verify_managed_signature(payload: dict, signature: bytes) -> None:
+def verify_managed_signature(payload: dict, signature: bytes, *, machine_scope=False) -> None:
     from cryptography.exceptions import InvalidSignature
-    if not managed_signing_enabled():
+    if machine_scope:
+        _require_machine_payload(payload)
+    elif not managed_signing_enabled():
         raise RollbackSigningUnavailable("Managed rollback-signering er ikke aktiveret")
     key, key_id = _configured_key()
     if payload["issuer_key_id"] != key_id:

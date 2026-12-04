@@ -670,3 +670,21 @@ order, and commits under existing store/database locks. New rollback and
 reinstall creation remain closed in this history-compatible baseline; no
 generic signing flags, reviewed pair sets or frontend/client bytes changed.
 Tests exercise separate authority, persistent bindings and baseline dispatch.
+
+
+### 69F-I42G: scope the existing signed protocols to the exact machine transaction
+
+Keep ordinary user preparation, signing, selected local/Server and exact
+reinstall gates closed. A separate machine-only capability routes the already
+bound selected-v2 operation through preparation, Server transfer, approval,
+fencing, delivery and the exact signed reinstall. It never grants authority
+from a null actor alone: the immutable machine order, original credential,
+closed runtime proof, registered reverse edge, archive and trust checks remain
+mandatory. The signing boundary additionally rejects any other client,
+release identity, sequence or bundle hash. The fixed pair is a qualification
+candidate, not a released human rollback pair or physical PASS. Existing
+reconciliation routes remain independent of new creation.
+
+The coordinator's two new-creation flags remain false until this complete
+protocol dispatch is deployed and verified. No Render environment changes,
+no client package rebuild, no human rollback flags or reviewed pair entries.

@@ -401,3 +401,25 @@ def test_central_exact_reinstall_issuance_is_bound_and_retryable(tmp_path, monke
         assert second["issued_at"] == clock[0] and len(issued) == 1
         assert {k:v for k,v in first.items() if k not in {"issued_at","not_before","expires_at"}} == {
             k:v for k,v in second.items() if k not in {"issued_at","not_before","expires_at"}}
+
+
+def test_machine_signing_scope_rejects_other_client_and_other_pair(monkeypatch):
+    from service1 import clientflow_machine_install as install
+    from service1 import clientflow_machine_rollback as machine
+    monkeypatch.setenv(install.PROOF_ENV,install.PLAN)
+    monkeypatch.setenv("DATABASE_URL",install.DB_URL)
+    monkeypatch.setenv("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED","false")
+    monkeypatch.setenv("CLIENTFLOW_MANAGED_ROLLBACK_SIGNING_ENABLED","false")
+    value = {"client_id":install.CLIENT_ID,"from_release_id":install.SOURCE_ID,
+        "from_sequence":1255,"to_release_id":install.TARGET_ID,"to_sequence":1256,
+        "bundle_sha256":machine.SOURCE_SHA}
+    signing._require_machine_payload(value,reinstall=True)
+    for delta in ({"client_id":4},{"to_sequence":1257},{"bundle_sha256":"a"*64},
+                  {"from_release_id":install.TARGET_ID}):
+        with pytest.raises(signing.RollbackSigningUnavailable):
+            signing._require_machine_payload({**value,**delta},reinstall=True)
+    with pytest.raises(signing.RollbackSigningUnavailable):
+        signing._require_machine_payload(value)
+    monkeypatch.delenv(install.PROOF_ENV)
+    with pytest.raises(signing.RollbackSigningUnavailable):
+        signing._require_machine_payload(value,reinstall=True)
