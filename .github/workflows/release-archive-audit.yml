@@ -97,3 +97,20 @@ jobs:
         run: python3 scripts/verify_clientflow_managed_archive.py --review-next-candidate --dispatch-input-directory "$RUNNER_TEMP/clientflow-dispatch-inputs"
       - name: Execute the approved stable dispatcher against every older ordinary release identity
         run: python3 scripts/verify_clientflow_rollback_dispatch.py --directory "$RUNNER_TEMP/clientflow-dispatch-inputs"
+
+
+  verify-server-rollback-runtime:
+    name: Reconstruct approved 1255 and 1256 runtimes across the long shebang boundary
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout reviewed candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Download independently verified rollback inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/verify_clientflow_runtime_reconstruction.py --server-rollback-path-review --directory "$RUNNER_TEMP/clientflow-rollback-runtime" download
+      - name: Compare exact approved runtimes without credentials
+        run: python3 scripts/verify_clientflow_runtime_reconstruction.py --server-rollback-path-review --directory "$RUNNER_TEMP/clientflow-rollback-runtime" compare

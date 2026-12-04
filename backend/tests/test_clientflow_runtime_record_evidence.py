@@ -2,7 +2,9 @@
 import pytest
 
 from clientflow_release import transaction as txn
-from clientflow_release.runtime_prepare import ACTIVE_RUNTIME_PYTHON, CLIENTFLOW_ENTRYPOINTS
+from clientflow_release.runtime_prepare import (
+    ACTIVE_RUNTIME_PYTHON, CLIENTFLOW_ENTRYPOINTS, generated_entrypoint_headers,
+)
 from clientflow_release.runtime_record_evidence import (
     _hash, _record_bytes, normalize_record, relocation_evidence,
 )
@@ -12,7 +14,7 @@ DIST = "clientflow_runtime-1.4.4.dist-info/RECORD"
 SITE = "lib/python3.13/site-packages"
 
 
-def fixture(root, old_python, *, change=None):
+def fixture(root, old_python, *, change=None, wrapper=False):
     runtime = root / "runtime"
     (runtime / "bin").mkdir(parents=True)
     record = runtime / SITE / DIST
@@ -23,7 +25,7 @@ def fixture(root, old_python, *, change=None):
     rows = [[DIST, "", ""], ["module.py", _hash(data), str(len(data))]]
     for name in CLIENTFLOW_ENTRYPOINTS:
         body = b"print('fixture')\n"
-        old = ("#!" + old_python + "\n").encode() + body
+        old = generated_entrypoint_headers(old_python)[-1 if wrapper else 0] + body
         script = ("#!" + ACTIVE_RUNTIME_PYTHON + "\n").encode() + body
         path = runtime / "bin" / name
         path.write_bytes(script)
@@ -82,3 +84,18 @@ def test_relocation_never_masks_other_file_or_metadata(tmp_path, change):
     x = relocation_evidence(a, MANIFEST, original_python=original)
     y = relocation_evidence(b, MANIFEST, original_python=original)
     assert x["relocated_runtime_sha256"] != y["relocated_runtime_sha256"]
+
+
+def test_long_path_wrapper_record_matches_short_direct_record(tmp_path):
+    a,b=tmp_path/"a",tmp_path/"b"
+    short="/tmp/staging/runtime/bin/python"
+    long="/opt/clientflow/.server-rollback-"+("a"*36)+"/server-rollback-abcdefgh/payload/"+("x"*70)+"/runtime/bin/python"
+    fixture(a,short)
+    fixture(b,long,wrapper=True)
+    x=relocation_evidence(a,MANIFEST,original_python=short)
+    y=relocation_evidence(b,MANIFEST,original_python=long)
+    assert x["relocated_runtime_sha256"]==y["relocated_runtime_sha256"]
+    assert x["pre_relocation_hashes_verified"] and y["pre_relocation_hashes_verified"]
+    assert x["original_runtime_sha256"]!=y["original_runtime_sha256"]
+    with pytest.raises(txn.TransactionError,match="pre-relocation bytes"):
+        normalize_record(b/"runtime",MANIFEST,original_python=short)

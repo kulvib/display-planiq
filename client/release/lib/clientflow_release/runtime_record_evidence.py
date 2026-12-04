@@ -19,7 +19,9 @@ import re
 import stat
 
 from . import transaction as txn
-from .runtime_prepare import ACTIVE_RUNTIME_PYTHON, CLIENTFLOW_ENTRYPOINTS
+from .runtime_prepare import (
+    ACTIVE_RUNTIME_PYTHON, CLIENTFLOW_ENTRYPOINTS, generated_entrypoint_headers,
+)
 
 SCHEMA = "clientflow-relocated-record-v1"
 MAX_RECORD_BYTES = 2 * 1024 * 1024
@@ -118,13 +120,14 @@ def normalize_record(runtime, manifest, *, original_python=None):
         script = _read(runtime / "bin" / expected[path], MAX_SCRIPT_BYTES, 0o555)
         require(script.startswith(fixed), "Relocated script shebang differs")
         body = script[len(fixed):]
-        original_length = int(size) - len(body) - 3  # '#!' plus newline
-        require(len("/runtime/bin/python") < original_length <= 4096,
-                "Invalid original interpreter length")
-        lengths.add(original_length)
+        original_header_length = int(size) - len(body)
+        require(len("/runtime/bin/python") + 3 < original_header_length <= 4160,
+                "Invalid original interpreter header length")
+        lengths.add(original_header_length)
         if original_python is not None:
-            original = ("#!" + str(original_python) + "\n").encode("utf-8") + body
-            require(digest == _hash(original) and int(size) == len(original),
+            originals = [header + body for header in generated_entrypoint_headers(original_python)]
+            require(sum(digest == _hash(original) and int(size) == len(original)
+                        for original in originals) == 1,
                     "Fresh generated script RECORD differs from pre-relocation bytes")
         normalized.append([path, _hash(script), str(len(script))])
     require(len(lengths) == 1, "Inconsistent original generated script interpreter lengths")

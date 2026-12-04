@@ -763,3 +763,32 @@ No prepared/approved/fenced/signed/executed attempt can use this retry path.
 Revalidate fresh survey, same Update identity and organization, retained
 bytes, CI, return edge, signer and all original interlocks. Never retry
 blindly or rewrite a prior journal. No generic human rollback flags change.
+
+
+### 69F-I42M: runtime console-script long-path correction
+
+Actual Viborg1 controller journal on 2026-12-04 from 20:14:35Z through
+20:21:10Z repeatedly reported "Installeret runtime-entrypoint peger på
+uventet Python: clientflow-status-agent". The active 1256 remained unchanged,
+with 415 GB free and 1% inodes in use. Render observed full-size Server
+artifact transfers but no successful preparation receipt. The source
+rejects the exact pip/distlib three-line shell/Python header generated for
+long interpreter paths. The deeply nested private Server candidate path
+crosses the portable shebang length limit.
+
+Normalize only the exact bundled staging interpreter's direct shebang or
+canonical distlib wrapper; preserve the Python body, validate all console
+entrypoint imports, retain immutable source-tree and runtime seals. Reject
+other interpreters, flags, arbitrary shell content and malformed headers.
+Verify the original RECORD hash and size against the two exact generated
+headers during fresh reconstruction, preserving all other metadata and
+historic comparison semantics. CI independently downloads verified approved
+1255/1256 archives and compares short and intentionally long reconstruction
+paths without GitHub credentials. This is not a live client acceptance.
+
+The installed 1256 executable is immutable and does not inherit this source
+fix. Never patch its sealed files, skip signature checks, forge cancellation
+or force-release its claim. A corrected ordinary release and verified
+admission path are needed unless a separately reviewed existing mechanism
+can safely recover the client. The pending order must close through its
+authenticated expiry/cleanup protocol first.
