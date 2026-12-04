@@ -1143,3 +1143,72 @@ def test_machine_admission_installation_and_terminal_evidence(creation_session, 
         assert not managed.admit_queued_deployment(s, s.get(ClientFlowDeployment, did), binding["credential_id"])
     finally:
         os.close(fd)
+
+
+def test_machine_reinstallation_order_requires_separate_authority_and_exact_credential():
+    from service1 import clientflow_machine_install as machine
+    from service1 import clientflow_forward_reinstall as reinstall
+    from uuid import uuid4
+    policy = managed.current_policy()
+    row = SimpleNamespace(**policy.target,id=str(uuid4()),client_id=3,
+        requested_by_user_id=None,allow_downgrade=False)
+    binding = _machine_binding(policy)
+    exact = {"original_deployment_id":str(uuid4()),"rollback_operation_id":str(uuid4()),
+        "rollback_closure_sha256":"a"*64,"highest_release_sequence":1256,
+        "manifest_sha256":"b"*64,"source_tree_sha256":"c"*64,
+        "update_credential_id":binding["credential_id"]}
+    event = SimpleNamespace(credential_id=None,payload={**managed.authorization_payload(policy),
+        machine.ORDER_FIELD:{**binding,"authority":machine.REINSTALL_AUTHORITY},
+        reinstall.ORDER_FIELD:exact})
+    session = SimpleNamespace(exec=lambda query:SimpleNamespace(all=lambda:[event]))
+    managed.require_order_evidence(session,row,policy)
+    for altered in ({**exact,"update_credential_id":str(uuid4())},
+                    {**exact,"original_deployment_id":row.id},
+                    {**exact,"highest_release_sequence":1255}):
+        event.payload[reinstall.ORDER_FIELD] = altered
+        with pytest.raises(managed.ManagedRolloutDenied):
+            managed.require_order_evidence(session,row,policy)
+    event.payload[reinstall.ORDER_FIELD] = exact
+    event.payload[machine.ORDER_FIELD] = binding
+    with pytest.raises(managed.ManagedRolloutDenied):
+        managed.require_order_evidence(session,row,policy)
+    event.payload[machine.ORDER_FIELD] = {**binding,"authority":machine.REINSTALL_AUTHORITY}
+    event.payload.pop(reinstall.ORDER_FIELD)
+    with pytest.raises(managed.ManagedRolloutDenied):
+        managed.require_order_evidence(session,row,policy)
+
+
+def test_machine_reinstall_creation_is_closed_without_affecting_history():
+    from service1 import clientflow_machine_install as machine
+    policy = managed.current_policy()
+    assert machine.REINSTALL_CREATION_ENABLED is False
+    with pytest.raises(managed.ManagedRolloutDenied,match="compatible runtime"):
+        machine.require_reinstall_creation(None,snapshot=policy.target,client_id=3,
+            requested_by_user_id=None,allow_downgrade=False,
+            expected_source_version=policy.source["target_version"],
+            expected_organization_id=None,machine_context=None)
+
+
+def test_machine_reinstall_requires_both_authority_fields_in_persisted_order(creation_session,monkeypatch):
+    from service1 import clientflow_machine_install as machine
+    from service1 import clientflow_forward_reinstall as reinstall
+    from uuid import uuid4
+    policy = managed.current_policy()
+    binding = {**_machine_binding(policy),"authority":machine.REINSTALL_AUTHORITY}
+    exact = {"original_deployment_id":str(uuid4()),"rollback_operation_id":str(uuid4()),
+        "rollback_closure_sha256":"a"*64,"highest_release_sequence":1256,
+        "manifest_sha256":"b"*64,"source_tree_sha256":"c"*64,
+        "update_credential_id":binding["credential_id"]}
+    creation_session.add(Client(id=3,name="machine-reinstall-fixture",status="approved",ubuntu_version="26.04"))
+    creation_session.commit()
+    monkeypatch.setattr(machine,"require_reinstall_creation",lambda *a,**k:{
+        **managed.authorization_payload(policy),machine.ORDER_FIELD:binding,reinstall.ORDER_FIELD:exact})
+    row = create_authorized_deployment(creation_session,client_id=3,requested_by_user_id=None,
+        **policy.target,allow_downgrade=False,reason="fixture",managed_authority=machine.REINSTALL_AUTHORITY,
+        managed_expected_source_version=policy.source["target_version"],
+        managed_expected_organization_id=None,machine_context={"fixture_only":True})
+    creation_session.commit()
+    assert row.requested_by_user_id is None
+    assert managed.has_slot(creation_session,row)
+    assert machine.bound_order(creation_session,row) == binding
+    assert reinstall.order_binding(creation_session,row) == exact

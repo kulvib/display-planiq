@@ -255,7 +255,7 @@ def create_authorized_deployment(
             from .clientflow_qualification_authority import record_authority
             record_authority(session, deployment, managed_evidence)
         from . import clientflow_machine_install as machine
-        if managed_authority == machine.AUTHORITY:
+        if managed_authority in {machine.AUTHORITY, machine.REINSTALL_AUTHORITY}:
             from .clientflow_managed_rollout import SLOT_EVENT, MANAGED_AUTHORITY
             append_event(session, deployment_id=deployment.id, event_type=SLOT_EVENT,
                          payload={"authority": MANAGED_AUTHORITY})

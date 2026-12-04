@@ -645,3 +645,28 @@ baseline. It reuses the authenticated latest root survey and one-attempt
 journal; no actual rollback is ordered before exact signed machine
 reinstallation admission, the approved pair and runtime recovery compatibility
 are independently verified. Existing selected protocol flags remain unchanged.
+
+
+### 69F-I42F: machine-owned signed reinstall and durable cycle coordinator
+
+PR 520 passed CI #2597 and PostgreSQL #962. Live 519 observations confirmed
+1256 and its exact authenticated inventory: Server 1255/1254, local-only
+1252/1251/1250; only 1255 has the registered revision-6 direct reentry.
+The configured signer matched the approved source trust. No physical
+rollback has occurred.
+
+Extend the immutable managed deployment format with a separate machine
+reinstall authority and existing signed forward-reinstall binding. Reuse
+the exact rollback closure, high-water, original installation, same Update
+credential, actual latest root inventory, closed control, retained bytes,
+source CI and durable slot. Existing first-installation history is kept
+intact; two orders are permitted only as one first install and its distinct
+bound reinstall. Permit issuance from ACTIVATING uses the exact bound
+reinstall evidence; ordinary first-installation access remains preactivation.
+
+The periodic coordinator reads the actual rollback and reinstallation
+journals, stops on cancellation/failure/ambiguity, never repeats a committed
+order, and commits under existing store/database locks. New rollback and
+reinstall creation remain closed in this history-compatible baseline; no
+generic signing flags, reviewed pair sets or frontend/client bytes changed.
+Tests exercise separate authority, persistent bindings and baseline dispatch.

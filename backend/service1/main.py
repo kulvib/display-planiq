@@ -464,6 +464,40 @@ def attempt_machine_install_once() -> None:
         release_logger.info("machine_installation_pending runtime=%s reason=coordinator_unavailable", deployed)
 
 
+def attempt_machine_rollback_cycle_once() -> None:
+    """Bounded internal coordinator; history observation independent of new orders."""
+    import json
+    import re
+    import subprocess
+    import sys
+    from . import clientflow_machine_install as machine
+    if os.environ.get("DATABASE_URL") != machine.DB_URL:
+        return
+    release_logger = logging.getLogger("uvicorn.error")
+    script = Path("/opt/display/scripts/clientflow_machine_rollback_cycle.py")
+    deployed = os.environ.get("RENDER_GIT_COMMIT", "")
+    if not script.is_file() or not re.fullmatch(r"[a-f0-9]{40}", deployed):
+        return
+    try:
+        result = subprocess.run([sys.executable, "-B", str(script), "--attempt-runtime"],
+            capture_output=True, text=True, timeout=180, check=False)
+        if result.returncode == 0 and len(result.stdout) <= 256:
+            report = json.loads(result.stdout)
+            if (isinstance(report,dict) and set(report) == {"state"}
+                    and report["state"] in ("waiting_installation","history_compatible_baseline",
+                    "rollback_ready","rollback_pending","rollback_cancelled","rollback_failed",
+                    "reinstall_ready","reinstall_pending","reinstall_failed","cycle_complete","unverified")):
+                release_logger.info("machine_rollback_cycle runtime=%s release=%s state=%s",
+                    deployed, machine.TARGET_ID, report["state"])
+                return
+        marker = result.stderr.strip()
+        reason = marker.split(":")[-1] if re.fullmatch(
+            r"MACHINE_ROLLBACK_CYCLE=WAIT:[A-Za-z_][A-Za-z0-9_]{0,80}", marker) else "unverified"
+        release_logger.info("machine_rollback_cycle_pending runtime=%s reason=%s", deployed, reason)
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+        release_logger.info("machine_rollback_cycle_pending runtime=%s reason=coordinator_unavailable", deployed)
+
+
 async def release_inventory_maintenance_loop() -> None:
     scans = 0
     observed = False
@@ -479,6 +513,7 @@ async def release_inventory_maintenance_loop() -> None:
             # still observe the new actual state after an API restart.
             if scans == 2 or scans % 5 == 0:
                 await asyncio.to_thread(attempt_machine_install_once)
+                await asyncio.to_thread(attempt_machine_rollback_cycle_once)
                 await asyncio.to_thread(observe_machine_qualification_once)
         except asyncio.CancelledError:
             raise
