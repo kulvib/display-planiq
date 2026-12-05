@@ -87,7 +87,8 @@ def verify_provenance(get=api):
 
 
 def scope():
-    registry = load_registry()
+    from scripts.review_clientflow_1257_correction import reviewed_1256_registry
+    registry = reviewed_1256_registry(load_registry())
     require(registry["active"] == {"enabled": False, "revision": 6,
         "source_release_id": "clientflow-1.4.5-seq-1255",
         "target_release_id": "clientflow-1.4.6-seq-1256"}, "Closed baseline changed; review required")

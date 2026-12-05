@@ -107,10 +107,13 @@ def project(registry, policy, *, inventory, archive, verified_store,
 
 def observe(session, client_id, policy, registry, *, verified_store, now):
     """Run inside the existing read-only transaction and shared store lock."""
-    if client_id != machine.CLIENT_ID or policy.target["target_release_id"] != machine.TARGET_ID:
+    if client_id != machine.CLIENT_ID:
         return _empty("unverified")
     try:
-        actual = machine.observe_existing_attempt(session)
+        scope = machine._scope(policy, client_id)
+        target_id = scope["target"]
+        actual = (machine.observe_existing_attempt(session, target_id=target_id)
+                  if scope["correction"] else machine.observe_existing_attempt(session))
         if actual is None or actual.get("deployment_state") != "succeeded":
             return _empty("waiting_installation")
         database = collect_database(session, registry, now=now)
@@ -119,7 +122,7 @@ def observe(session, client_id, policy, registry, *, verified_store, now):
         if database["blockers"]:
             return _empty("waiting_quiescence")
         if database["clients"][client_id] != {
-                "release_id":machine.TARGET_ID,"evidence":"durable_installation","online":True}:
+                "release_id":target_id,"evidence":"durable_installation","online":True}:
             return _empty("waiting_installation")
         pin = survey.fingerprint(registry)
         try:
@@ -128,12 +131,12 @@ def observe(session, client_id, policy, registry, *, verified_store, now):
                 survey_id=survey_id, source_registry_fingerprint=pin, now=now)
         except (ValueError, RuntimeError, OSError):
             return _empty("waiting_inventory")
-        managed.require(reconciled["installed"] == {client_id:machine.TARGET_ID}
+        managed.require(reconciled["installed"] == {client_id:target_id}
             and reconciled["installed_high_water"] == {client_id:policy.target["target_release_sequence"]},
             "Target inventory differs")
         archive = load_reference(registry)
         reference = next(row for row in archive["verified"] if row["snapshot"] == policy.target)
-        record = managed.release_record(registry, machine.TARGET_ID)
+        record = managed.release_record(registry, target_id)
         trust = signer = None
         try:
             trust = approved_source_trust(record, expected_manifest_sha256=reference["manifest_sha256"])
