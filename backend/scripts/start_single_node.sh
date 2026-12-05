@@ -6,6 +6,9 @@ MOUNT=/var/data/clientflow-release-artifacts
 PGDATA="$MOUNT/postgres/data"
 SOCKET_DIR=/run/display-postgres
 APP_USER=display_app
+# Use the same immutable source imports for root, peer and API workers.
+# The API runs from backend/, not the repository root like the CLI.
+export PYTHONPATH="/opt/display:/opt/display/backend"
 DATABASE_NAME=display
 ARTIFACT_DIR="$MOUNT/store"
 APP_PID=""

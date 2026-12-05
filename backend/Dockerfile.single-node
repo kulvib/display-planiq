@@ -31,6 +31,7 @@ COPY SHA256SUMS.txt ./SHA256SUMS.txt
 COPY --from=backup-source /backup-source /opt/display-backup-source
 RUN chmod 0755 /opt/display/backend/scripts/start_single_node.sh
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/opt/display:/opt/display/backend \
     PGDATA=/var/data/clientflow-release-artifacts/postgres/data \
     CLIENTFLOW_RELEASE_ARTIFACT_DIR=/var/data/clientflow-release-artifacts/store \
     ENVIRONMENT=production

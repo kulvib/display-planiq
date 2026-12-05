@@ -20,6 +20,9 @@ def test_postgresql_kept_and_runtime_built_with_locked_dependencies():
     assert 'usermod -aG display_app postgres' in DOCKERFILE
     assert '--require-hashes --no-cache-dir' in DOCKERFILE
     assert 'COPY backend/' in DOCKERFILE
+    assert 'PYTHONPATH=/opt/display:/opt/display/backend' in DOCKERFILE
+    assert 'export PYTHONPATH="/opt/display:/opt/display/backend"' in START
+    assert 'DISPLAY_SUCCESSOR_API_MACHINE_RECEIPT=PASS' in WORKFLOW
     assert 'ENTRYPOINT ["/opt/display/backend/scripts/start_single_node.sh"]' in DOCKERFILE
 
 
