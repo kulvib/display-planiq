@@ -145,3 +145,65 @@ assert callable(propose_successor) and callable(compile_closed_successor)
         ROOT / "backend", ROOT / "client/release/lib", ROOT))
     subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT, env=env,
                    check=True, timeout=30)
+
+
+def live_inputs():
+    from service1.clientflow_managed_release_registry import release_record
+    registry, evidence, refs = inputs()
+    plan = compile(registry, evidence, refs)
+    obs = evidence["preflight"]
+    sources = [p["source_release_id"] for p in evidence["matrix_pairs"]]
+    installed = {1000+i: sources[i % len(sources)] for i in range(100)}
+    db = deepcopy(obs["database"])
+    db["clients"] = {cid: {"evidence": "durable_installation", "release_id": rid,
+                          "online": cid % 4 != 0} for cid, rid in installed.items()}
+    survey = {"installed": installed, "installed_high_water": {
+        cid: release_record(registry, rid)["snapshot"]["target_release_sequence"]
+        for cid, rid in installed.items()}, "trusted_collection_required": True,
+        "rotation_authorized": False, "deletion_authorized": False}
+    archive = {row["snapshot"]["target_release_id"]: row["snapshot"]
+               for row in evidence["archive_report"]["verified"]}
+    return registry, plan, dict(database=db, survey=survey, verified_archive=archive,
+        security_policy=obs["security_policy"], available_bytes=obs["available_bytes"])
+
+
+def test_fresh_fleet_dependencies_allow_changed_complete_authenticated_inventory():
+    from service1.clientflow_fleet_successor_planning import validate_live_fleet_dependencies
+    registry, plan, kw = live_inputs()
+    assert plan["fleet_count"] == 1
+    result = validate_live_fleet_dependencies(registry, plan, **kw)
+    assert result["fleet_count"] == 100
+    assert result["fresh_dependencies_verified"] is True
+    assert result["retained_ids"] == plan["after"]
+    assert result["rotation_authorized"] is result["deployment_authorized"] is False
+
+
+@pytest.mark.parametrize("fault", ["incomplete", "missing_report", "stale_revision",
+    "dependency", "digest", "high_water", "unknown_source", "revoked", "capacity", "authority"])
+def test_fresh_fleet_dependency_changes_fail_closed(fault):
+    from service1.clientflow_fleet_successor_planning import validate_live_fleet_dependencies
+    registry, plan, kw = live_inputs()
+    if fault == "incomplete":
+        kw["database"]["database_snapshot_complete"] = False
+    elif fault == "missing_report":
+        kw["survey"]["installed"].pop(1000)
+    elif fault == "stale_revision":
+        kw["database"]["control_revision"] -= 1
+    elif fault == "dependency":
+        kw["database"]["required_artifacts"].append(plan["outgoing"])
+    elif fault == "digest":
+        kw["verified_archive"][plan["outgoing"]] = {**kw["verified_archive"][plan["outgoing"]],
+                                                  "bundle_sha256": "0"*64}
+    elif fault == "high_water":
+        kw["survey"]["installed_high_water"][1000] = plan["incoming"]["target_release_sequence"]
+    elif fault == "unknown_source":
+        kw["database"]["clients"][1000]["release_id"] = "unknown"
+        kw["survey"]["installed"][1000] = "unknown"
+    elif fault == "revoked":
+        kw["security_policy"]["revoked_release_ids"] = [kw["survey"]["installed"][1000]]
+    elif fault == "capacity":
+        kw["available_bytes"] = plan["required_staging_bytes"] - 1
+    elif fault == "authority":
+        plan["rotation_authorized"] = True
+    with pytest.raises(ValueError):
+        validate_live_fleet_dependencies(registry, plan, **kw)

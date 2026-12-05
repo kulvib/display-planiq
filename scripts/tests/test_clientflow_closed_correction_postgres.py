@@ -10,10 +10,11 @@ from sqlalchemy.engine import make_url
 from service1.clientflow_closed_correction_transaction import (
     ClosedCorrectionRotation, _control_row, rebind_locked_control,
 )
-from test_clientflow_closed_correction_transaction import fixture
+from test_clientflow_closed_correction_transaction import fixture, fleet_fixture
 
 
-def test_correction_control_cas_survives_rollback_and_commit(tmp_path):
+@pytest.mark.parametrize("factory", [fixture, fleet_fixture], ids=["historical", "fleet-100"])
+def test_correction_control_cas_survives_rollback_and_commit(tmp_path, factory):
     if os.environ.get("GITHUB_ACTIONS") != "true":
         pytest.skip("Disposable GitHub CI PostgreSQL only")
     raw = os.environ.get("DATABASE_URL", "")
@@ -21,7 +22,7 @@ def test_correction_control_cas_survives_rollback_and_commit(tmp_path):
     assert (url.get_backend_name() == "postgresql" and url.host in ("127.0.0.1", "localhost")
             and url.port == 5432 and url.database == "planiq_ci"
             and os.environ.get("ENVIRONMENT") == "development")
-    current, review, mount, source, state = fixture(tmp_path)
+    current, review, mount, source, state = factory(tmp_path)
     engine = create_engine(raw)
     try:
         with engine.connect() as conn:
@@ -89,7 +90,8 @@ def rotation_tx(conn, factory):
             tx.rollback()
 
 
-def test_peer_protocol_real_postgres_commit_and_disconnect(tmp_path):
+@pytest.mark.parametrize("factory", [fixture, fleet_fixture], ids=["historical", "fleet-100"])
+def test_peer_protocol_real_postgres_commit_and_disconnect(tmp_path, factory):
     from scripts import clientflow_closed_correction_startup as correction
     from service1.clientflow_closed_correction_transaction import expected_forward_receipt
     if os.environ.get("GITHUB_ACTIONS") != "true":
@@ -99,7 +101,7 @@ def test_peer_protocol_real_postgres_commit_and_disconnect(tmp_path):
     assert (url.get_backend_name() == "postgresql" and url.host in ("127.0.0.1", "localhost")
             and url.port == 5432 and url.database == "planiq_ci"
             and os.environ.get("ENVIRONMENT") == "development")
-    current, review, mount, source, state = fixture(tmp_path)
+    current, review, mount, source, state = factory(tmp_path)
     engine = create_engine(raw)
     try:
         with engine.connect() as conn:

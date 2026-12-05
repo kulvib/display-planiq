@@ -15,7 +15,8 @@ from datetime import datetime
 
 from sqlalchemy import select, update
 
-from .clientflow_closed_correction_planning import AUTHORITY_FLAGS, MODE, classify_binding
+from .clientflow_closed_correction_planning import AUTHORITY_FLAGS, MODE, classify_binding as classify_historical_binding
+from .clientflow_fleet_successor_planning import MODE as FLEET_MODE, classify_fleet_binding
 from .clientflow_managed_release_registry import (
     validate_successor_registry, release_record, require_closed_managed_binding,
 )
@@ -29,10 +30,82 @@ from .clientflow_rotation_transaction import PersistentRotation, RECEIPT_SCHEMA
 from .clientflow_release_admin_models import ClientFlowReleaseControl
 
 FILESYSTEM_MODE = "review_only_closed_correction_filesystem_v1"
+FLEET_FILESYSTEM_MODE = "review_only_closed_fleet_successor_filesystem_v1"
+
+
+def classify_binding(review, binding, control):
+    if review.get("mode") == FLEET_MODE:
+        return classify_fleet_binding(review, binding, control)
+    return classify_historical_binding(review, binding, control)
+
+
+def fleet_filesystem_plan(current, review):
+    """Compile the shared transaction contract without changing old receipts."""
+    require(review.get("mode") == FLEET_MODE
+            and all(review.get(k) is False for k in AUTHORITY_FLAGS)
+            and review.get("direct_forward_certified") is False
+            and review.get("actual_client_rollback_verified") is False
+            and review.get("ordinary_certified_sources") == []
+            and review.get("projected_retention_only") is True,
+            "Expected closed non-authorizing fleet review")
+    draft = review["registry_draft"]
+    validate_successor_registry(current, draft)
+    require(fingerprint(current) == review["old_registry_fingerprint"]
+            and fingerprint(draft) == review["draft_registry_fingerprint"],
+            "Fleet registry fingerprint differs")
+    before, after = set(current["retained_release_ids"]), set(draft["retained_release_ids"])
+    outgoing, incoming = review["outgoing"], review["incoming"]["target_release_id"]
+    require(len(before) == len(after) == 3 and before - after == {outgoing}
+            and after - before == {incoming}
+            and review["before"] == current["retained_release_ids"]
+            and review["after"] == draft["retained_release_ids"],
+            "Fleet retained inventory differs")
+    prior, next_ = review["current_control"], review["proposed_control"]
+    stable = prior["stable_release_id"]
+    predecessor = current["active"]["target_release_id"]
+    require(current["active"]["enabled"] is False
+            and {stable, predecessor} <= before & after
+            and next_ == {**prior, "revision": prior["revision"] + 1}
+            and draft["active"] == {"source_release_id": stable, "target_release_id": incoming,
+                                    "revision": next_["revision"], "enabled": False}
+            and review["incoming"] == release_record(draft, incoming)["snapshot"],
+            "Fleet control or protected package differs")
+    require_closed_managed_binding(current, review["catalog_unchanged"], prior)
+    require_closed_managed_binding(draft, review["catalog_unchanged"], next_)
+    # No extra registration, edge rewrite or unstated compatibility edge.
+    require(draft["releases"][:-1] == current["releases"]
+            and draft["releases"][-1]["snapshot"] == review["incoming"]
+            and draft["transitions"] == current["transitions"] + review["provisional_closed_edges"]
+            and all(edge["target_release_id"] == incoming
+                    and edge["revision"] == next_["revision"]
+                    for edge in review["provisional_closed_edges"]),
+            "Fleet successor history or edge scope differs")
+    retention = review["projected_retention"]
+    require(retention["blockers"] == [] and retention["proposed_render_ids"] == review["after"]
+            and retention["target_release_id"] == incoming
+            and all(retention[key] is False for key in (
+                "publication_authorized", "deployment_authorized", "deletion_authorized", "promotion_authorized")),
+            "Fleet retention projection differs")
+    archive = verified_rows(draft, review["archive_reference_draft"])
+    require(before | after <= set(archive)
+            and review["archive_preserve_ids"] == sorted(archive),
+            "Fleet archive coverage differs")
+    snapshots = {rid: release_record(draft, rid)["snapshot"] for rid in sorted(before | after)}
+    return {"mode": FLEET_FILESYSTEM_MODE, "correction_review_sha256": fingerprint(review),
+            "current_registry_fingerprint": fingerprint(current),
+            "proposed_registry_fingerprint": fingerprint(draft),
+            "stable_release_id": stable, "control_revision": prior["revision"],
+            "before": sorted(before), "after": sorted(after), "outgoing": outgoing,
+            "incoming": incoming, "rotation_snapshots": snapshots,
+            "outgoing_snapshot": snapshots[outgoing], "incoming_snapshot": snapshots[incoming],
+            "blockers": [], "rotation_authorized": False, "deletion_authorized": False,
+            "deployment_authorized": False}
 
 
 def filesystem_plan(current, review):
-    """Derive a distinct filesystem plan; never feed it to ordinary rotation."""
+    """Derive a closed filesystem plan; preserve exact historical format."""
+    if review.get("mode") == FLEET_MODE:
+        return fleet_filesystem_plan(current, review)
     require(review.get("mode") == MODE and all(review.get(k) is False for k in AUTHORITY_FLAGS)
             and review.get("direct_forward_certified") is False
             and review.get("ordinary_certified_sources") == [],

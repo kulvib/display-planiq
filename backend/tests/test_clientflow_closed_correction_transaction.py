@@ -42,6 +42,46 @@ def fixture(tmp_path):
     return current, review, mount, source, state
 
 
+def fleet_fixture(tmp_path):
+    """Same disposable bytes as the historical test, using shared fleet plan."""
+    from service1.clientflow_fleet_successor_planning import compile_closed_successor, MATRIX_PASS
+    from service1.clientflow_managed_release_registry import release_record
+    current, historical, mount, source, state = fixture(tmp_path)
+    candidate = historical["registry_draft"]["releases"][-1]
+    sources = [historical["current_control"]["stable_release_id"],
+               current["active"]["target_release_id"]]
+    installed = {1000+i: sources[i % len(sources)] for i in range(100)}
+    pairs = []
+    for rid in sources:
+        snap = release_record(current, rid)["snapshot"]
+        pairs.append({"source_release_id": rid, "source_bundle_sha256": snap["bundle_sha256"],
+            "source_commit": snap["source_commit"], "candidate_id": candidate["snapshot"]["target_release_id"],
+            "candidate_sha256": candidate["snapshot"]["release_candidate_sha256"], "status": "PASS",
+            "activation_verified": False, "direct_forward_certified": False,
+            **dict.fromkeys(MATRIX_PASS, True)})
+    control = historical["current_control"]
+    database = {"database_snapshot_complete": True, "blockers": [],
+        "stable_release_id": control["stable_release_id"], "control_revision": control["revision"],
+        "retained_contract": current["retained_release_ids"],
+        "required_artifacts": [control["stable_release_id"]],
+        "clients": {cid: {"evidence": "durable_installation", "release_id": rid,
+                          "online": cid % 4 != 0} for cid, rid in installed.items()}}
+    survey = {"installed": installed, "installed_high_water": {
+        cid: release_record(current, rid)["snapshot"]["target_release_sequence"]
+        for cid, rid in installed.items()}, "trusted_collection_required": True,
+        "rotation_authorized": False, "deletion_authorized": False}
+    review = compile_closed_successor(current, catalog=historical["catalog_unchanged"],
+        control=control, candidate=candidate, archive_rows=historical["archive_reference_draft"],
+        database=database, verified_render={rid: release_record(current, rid)["snapshot"]
+                                          for rid in current["retained_release_ids"]},
+        survey=survey, security_policy={"minimum_safe_release_sequence": 1239,
+                                       "revoked_release_ids": []},
+        available_bytes=1024**3, preparation_pairs=pairs)
+    assert review["fleet_count"] == 100
+    state["registry_fingerprint"] = review["draft_registry_fingerprint"]
+    return current, review, mount, source, state
+
+
 def open_rotation(current, review, mount, state):
     @contextmanager
     def scope():
@@ -56,8 +96,9 @@ def active(mount):
 @pytest.mark.parametrize("cut", ["intent_durable", "outgoing_parked", "active_slot_empty",
     "published_pending_registry", "completion_receipt_durable", "pending_intent_cleared"])
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX kill")
-def test_corrective_files_resume_after_process_death(tmp_path, cut):
-    current, review, mount, source, state = fixture(tmp_path)
+@pytest.mark.parametrize("factory", [fixture, fleet_fixture], ids=["historical", "fleet-100"])
+def test_corrective_files_resume_after_process_death(tmp_path, cut, factory):
+    current, review, mount, source, state = factory(tmp_path)
     pid = os.fork()
     if pid == 0:
         try:
@@ -85,8 +126,9 @@ def test_corrective_files_resume_after_process_death(tmp_path, cut):
 
 @pytest.mark.parametrize("cut", ["intent_durable", "outgoing_parked",
                                  "active_slot_empty", "published_pending_registry"])
-def test_original_binding_restores_without_promoting_old_target(tmp_path, cut):
-    current, review, mount, source, state = fixture(tmp_path)
+@pytest.mark.parametrize("factory", [fixture, fleet_fixture], ids=["historical", "fleet-100"])
+def test_original_binding_restores_without_promoting_old_target(tmp_path, cut, factory):
+    current, review, mount, source, state = factory(tmp_path)
     with open_rotation(current, review, mount, state) as rotation:
         def checkpoint(label):
             if label == cut:
@@ -100,8 +142,9 @@ def test_original_binding_restores_without_promoting_old_target(tmp_path, cut):
     assert state["control"] == review["current_control"]
 
 
-def test_rebound_receipt_is_read_only_and_tampering_denied(tmp_path):
-    current, review, mount, source, state = fixture(tmp_path)
+@pytest.mark.parametrize("factory", [fixture, fleet_fixture], ids=["historical", "fleet-100"])
+def test_rebound_receipt_is_read_only_and_tampering_denied(tmp_path, factory):
+    current, review, mount, source, state = factory(tmp_path)
     with open_rotation(current, review, mount, state) as rotation:
         receipt = rotation.complete_files(source)
     state["control"] = deepcopy(review["proposed_control"])
@@ -115,8 +158,9 @@ def test_rebound_receipt_is_read_only_and_tampering_denied(tmp_path):
             rotation.complete_files(source)
 
 
-def test_control_rebind_without_receipt_and_old_registry_new_control_denied(tmp_path):
-    current, review, mount, source, state = fixture(tmp_path)
+@pytest.mark.parametrize("factory", [fixture, fleet_fixture], ids=["historical", "fleet-100"])
+def test_control_rebind_without_receipt_and_old_registry_new_control_denied(tmp_path, factory):
+    current, review, mount, source, state = factory(tmp_path)
     state["control"] = deepcopy(review["proposed_control"])
     with open_rotation(current, review, mount, state) as rotation:
         with pytest.raises(ValueError, match="Durable forward completion"):
@@ -128,8 +172,9 @@ def test_control_rebind_without_receipt_and_old_registry_new_control_denied(tmp_
     assert active(mount) == set(review["before"])
 
 
-def test_changed_draft_and_open_control_rejected(tmp_path):
-    current, review, mount, source, state = fixture(tmp_path)
+@pytest.mark.parametrize("factory", [fixture, fleet_fixture], ids=["historical", "fleet-100"])
+def test_changed_draft_and_open_control_rejected(tmp_path, factory):
+    current, review, mount, source, state = factory(tmp_path)
     altered = deepcopy(review)
     altered["registry_draft"]["active"]["enabled"] = True
     with pytest.raises(ValueError):
