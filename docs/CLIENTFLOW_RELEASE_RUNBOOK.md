@@ -463,3 +463,25 @@ do not infer the expected SHA from the live response or relax checks.
 After green correction CI, dispatch the compatibility matrix on current main
 with the original build run ID. Do not rerun the old failed workflow at its
 old audit commit or rebuild 1258. No release authorization changes.
+
+### 69F-I45D — approved 1258 archive and protected correction planning
+
+Build 47550490076, seven-source matrix 47555214196, approval 47555895826
+and archive 47556213611 passed. The immutable 1258 asset 837833025
+(224296960 bytes, SHA-256
+d87969671a26e9be1d9144060717d288bad8a7fc76c86a40860e95141392c824)
+is a technical archive only. Independently download it and the exact
+retained 1255/1256/1257 archives, recheck dispatch and byte identities,
+and reconstruct under the approved 1258 runtime source in both ordinary
+and long-path workspaces. Record actual CI evidence before registration.
+
+The closed correction planner must preserve the stable 1255 and the
+installed 1257 while staging 1258, so the proposed outgoing active-store
+package is 1256, not 1255. This exception is limited to a closed
+correction with exact authenticated inventory, high-water and protected
+dependencies. Ordinary latest-three planning remains unchanged. Keep
+the approved 1256 archive; do not delete parked or local bytes manually.
+The synthetic planning test is not a current Render observation.
+A fresh authenticated preflight and reviewed history-compatible execution
+binding are still required; no registry, control, rotation, or installation
+authority is opened by this change.

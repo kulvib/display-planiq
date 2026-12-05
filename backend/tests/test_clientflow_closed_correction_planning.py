@@ -130,3 +130,45 @@ def test_fresh_independent_report_must_match_reviewed_archive_and_runtime():
     changed["rotation_authorized"] = True
     with pytest.raises(ValueError):
         review.compile_review(fresh_report=changed)
+
+def test_second_closed_correction_preserves_standard_and_installed_source():
+    # Synthetic planning fixture only, never current Render observations.
+    from scripts.verify_clientflow_1258_archive import TARGET, RID
+    from service1.clientflow_managed_release_registry import release_record
+    from service1.clientflow_closed_correction_transaction import filesystem_plan
+    registry = load_registry()
+    previous = review.compile_review()
+    assert registry == previous["registry_draft"]
+    _, kw = inputs()
+    source = registry["active"]["target_release_id"]
+    stable = registry["active"]["source_release_id"]
+    candidate = deepcopy(TARGET)
+    candidate["release"] = {**release_record(registry, source)["release"],
+        "release_id": RID, "revision": RID, "version": "1.4.8",
+        "release_sequence": 1258, "min_current_version": "1.4.5",
+        "max_current_version": "1.4.7"}
+    kw.update(control=previous["proposed_control"], candidate=candidate,
+        archive_rows=load_reference(registry)["verified"] + [{
+            "snapshot": TARGET["snapshot"], "github_release_id": 470576195,
+            "asset_id": 837833025, "tag": TARGET["approval"]["github_release_tag"],
+            "approval_run_id": TARGET["approval"]["approval_run_id"],
+            "manifest_sha256": "a" * 64, "source_tree_sha256": "b" * 64,
+            "downloaded_bytes_verified": True}],
+        verified_render={rid: release_record(registry, rid)["snapshot"]
+                         for rid in registry["retained_release_ids"]},
+        available_bytes=1024 * 1024 * 1024)
+    kw["database"].update(control_revision=7,
+        retained_contract=registry["retained_release_ids"],
+        clients={3: {"evidence": "durable_installation", "online": True, "release_id": source}})
+    kw["survey"].update(installed={3: source}, installed_high_water={3: 1257})
+    plan = compile_closed_correction(registry, **kw)
+    assert plan["outgoing"] == "clientflow-1.4.6-seq-1256"
+    assert plan["after"] == [stable, source, RID]
+    assert plan["proposed_control"]["revision"] == 8
+    assert plan["projected_retention"]["blockers"] == []
+    assert plan["projected_retention"]["client_paths"][3]["path"] == [source, RID]
+    assert all(plan[key] is False for key in AUTHORITY_FLAGS)
+    assert filesystem_plan(registry, plan)["outgoing"] == plan["outgoing"]
+    kw["database"]["required_artifacts"].append(plan["outgoing"])
+    with pytest.raises(ValueError, match="Protected artifact"):
+        compile_closed_correction(registry, **kw)

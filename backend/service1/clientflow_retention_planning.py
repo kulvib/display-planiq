@@ -14,7 +14,7 @@ from .clientflow_managed_release_registry import validate_registry, require
 
 def plan_retention(document, *, installed, verified_render, verified_archive,
                    required_artifacts, security_policy, inventory_complete, installed_high_water=None,
-                   qualified_retry_targets=None):
+                   qualified_retry_targets=None, closed_correction_source=None):
     """Plan a steady-state inventory and explain blockers; never mutate.
 
     The registry's current retained list is the actual runtime contract, not
@@ -82,6 +82,23 @@ def plan_retention(document, *, installed, verified_render, verified_archive,
                     for cid, snapshot in retry.items()), "Invalid exact qualification retry")
     keep_render = set(sorted((rid for rid in rows if safe(rid)),
                              key=sequence, reverse=True)[:3])
+    if closed_correction_source is not None:
+        # A reviewed correction is not an ordinary latest-three rotation:
+        # preserve the closed standard and exact installed source.
+        source = closed_correction_source
+        protected = {stable, source, target}
+        require(document["active"]["enabled"] is False
+                and len(protected) == 3 and all(safe(rid) for rid in protected)
+                and sequence(stable) < sequence(source) < sequence(target)
+                and set(document["retained_release_ids"]) == protected
+                and len(installed) == 1 and set(installed.values()) == {source}
+                and installed_high_water is not None
+                and set(installed_high_water.values()) == {sequence(source)}
+                and any(edge == {"source_release_id": source, "target_release_id": target,
+                    "revision": document["active"]["revision"]} for edge in document["transitions"])
+                and required <= protected,
+                "Invalid protected closed correction retention")
+        keep_render = protected
     # Never choose a different target or silently remove a protected artifact.
     blockers = []
     if not inventory_complete:

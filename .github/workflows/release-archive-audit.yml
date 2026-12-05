@@ -8,6 +8,8 @@ name: ClientFlow managed archive byte audit
       - '.github/workflows/release-archive-audit.yml'
       - 'scripts/verify_clientflow_managed_archive.py'
       - 'scripts/verify_clientflow_1257_archive.py'
+      - 'scripts/verify_clientflow_1258_archive.py'
+      - 'scripts/tests/test_clientflow_1258_archive.py'
       - 'scripts/review_clientflow_1257_correction.py'
       - 'backend/service1/clientflow_closed_correction_planning.py'
       - 'backend/service1/clientflow_1257_correction_evidence.stage.json'
@@ -155,5 +157,29 @@ jobs:
         with:
           name: clientflow-closed-correction-1257-review
           path: ${{ runner.temp }}/CLOSED_CORRECTION_1257_REVIEW.json
+          if-no-files-found: error
+          retention-days: 30
+
+  verify-approved-1258:
+    name: Verify approved 1258 and the three retained predecessor archives
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout reviewed source with ancestry
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Independently download exact approved archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/verify_clientflow_1258_archive.py download --directory "$RUNNER_TEMP/approved-1258"
+      - name: Verify approved runtime reconstruction without API credentials
+        run: python3 scripts/verify_clientflow_1258_archive.py compare --directory "$RUNNER_TEMP/approved-1258" --output "$RUNNER_TEMP/APPROVED_1258_ARCHIVE_EVIDENCE.json"
+      - name: Upload non-authorizing archive evidence only
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clientflow-approved-1258-archive-evidence
+          path: ${{ runner.temp }}/APPROVED_1258_ARCHIVE_EVIDENCE.json
           if-no-files-found: error
           retention-days: 30
