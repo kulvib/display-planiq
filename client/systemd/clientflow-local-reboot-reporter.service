@@ -5,6 +5,7 @@ Before=reboot.target
 ConditionPathExists=/opt/clientflow/active/runtime/bin/clientflow-power-event-marker
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=oneshot
 User=root
 Group=root

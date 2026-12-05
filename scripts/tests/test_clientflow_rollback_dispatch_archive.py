@@ -1,9 +1,8 @@
 """Synthetic state using the pinned dispatcher code and exact registered identities."""
-from pathlib import Path
-
 import pytest
 
 from scripts import verify_clientflow_rollback_dispatch as review
+from scripts.tests.qualification_registry_fixture import historical_1256_dispatcher_bytes
 from service1.clientflow_managed_release_registry import load_registry, release_record
 
 
@@ -17,8 +16,7 @@ def test_exact_registered_pair_dispatch_survives_switch_and_reentry(tmp_path,seq
               "release_sequence":1256}
     original={"snapshot":source,"manifest_sha256":review.digest(manifest)}
     lower={"snapshot":target,"manifest_sha256":"b"*64}
-    root=Path(__file__).resolve().parents[2]
-    raw=(root/"client/libexec/managed-rollback-controller.py").read_bytes()
+    raw=historical_1256_dispatcher_bytes()
     dispatch=review.load_dispatch(raw)
     files={path:b"synthetic sealed helper" for path in review.SOURCE_FILES}
     files[review.DISPATCH]=raw

@@ -39,7 +39,7 @@ def test_controller_pins_active_release_and_uses_isolated_runtime():
     assert '[ "$ACTIVE_PARENT" != "/opt/clientflow/releases" ]' in helper
     assert 'RUNTIME_PYTHON="$ACTIVE_ROOT/runtime/bin/python"' in helper
     assert 'RELEASE_LIB="$ACTIVE_ROOT/release/lib"' in helper
-    assert 'exec "$RUNTIME_PYTHON" -I -c' in helper
+    assert 'exec "$RUNTIME_PYTHON" -I -B -c' in helper
     assert "clientflow_release.update_controller_entrypoint" in helper
 
 
