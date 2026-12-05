@@ -979,3 +979,9 @@ is a separate exact receipt-bound request following root re-verification.
 No process-local environment proof can enable the source-disabled correction.
 Predecessor restore and already committed restart are distinct. See runbook
 for the outstanding extended-outage and machine scope admission gates.
+
+The first machine installation now selects the exact installed-source policy
+and preserves separate immutable historical bindings. No new correction order
+can be created while its source flag is false. Do not reuse the original
+1256 rollback or reinstall scope for 1257. Both the correction startup and
+first-install creation gates remain explicitly disabled.

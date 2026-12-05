@@ -284,6 +284,10 @@ Forward correction remains source-disabled; the current registry is unchanged.
 A stale survey before revision commit stops forward startup; do not bypass it
 or reinterpret an immutable forward receipt as an old-registry restore receipt.
 This remaining extended-outage recovery path requires explicit engineering
-review before activation. A separate machine-order history/admission binding,
-rollback/reinstall scope, archive reference update and final activation source
-review are still needed. Do not deploy merely for the CI changes.
+review before activation. The first machine-installation path now recognizes separate immutable 1256 and
+1257 bindings, selects the installed 1256 engineering source rather than the
+primary stable 1255 source, and scopes attempt deduplication to the exact target.
+Creation of 1257 orders is separately source-disabled. Historical 1256 receipts
+remain unchanged and validate without a current readiness gate. Correction
+rollback/reinstall scope, archive reference update, extended-outage recovery and
+final activation source review are still needed. Do not deploy merely for the CI changes.
