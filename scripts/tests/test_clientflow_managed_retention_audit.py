@@ -175,3 +175,25 @@ def test_reconcile_surveys_preserves_high_water_above_active_and_denies_incomple
                 {3:{**report(inv),"client_id":4}}, {3:{**report(inv),"inventory_sha256":"b"*64}}):
         with pytest.raises(ValueError):
             reconcile_rotation_surveys(registry,database,bad,now=now)
+
+@pytest.mark.parametrize("reason", ["Uafsluttet rollbackforberedelse", "Uafsluttet lokal retentionreservation"])
+def test_pending_reservation_is_a_read_only_blocker_not_an_observer_crash(monkeypatch, reason):
+    registry = audit.load_registry()
+    stable = registry["active"]["source_release_id"]
+    control = SimpleNamespace(stable_release_id=stable, revision=registry["active"]["revision"])
+    monkeypatch.setattr(audit, "review_stable_control", lambda *a: control)
+    monkeypatch.setattr(audit, "load_catalog", lambda: {"releases": [{"release_id": stable}]})
+    def deny(*a, **k):
+        raise audit.RetentionReservationDenied(reason)
+    monkeypatch.setattr(audit.managed, "require_quiescent_release_authority", deny)
+    session = SimpleNamespace(exec=lambda q: SimpleNamespace(all=lambda: []))
+    result = audit.collect_database(session, registry, now=datetime.now(timezone.utc))
+    assert result["database_snapshot_complete"] is True
+    assert result["blockers"] == ["outstanding_release_or_system_authority"]
+    report = audit.build_report(registry, result, {}, {}, {"revision": 1,
+        "minimum_safe_release_sequence": 1, "revoked_release_ids": []})
+    assert not any(report[k] for k in ("deletion_authorized", "publication_authorized",
+                                       "deployment_authorized", "promotion_authorized"))
+    assert not report["plan"]["render_removal_candidates"]
+    with pytest.raises(audit.RetentionReservationDenied):
+        audit.managed.require_quiescent_release_authority(session, now=datetime.now(timezone.utc))

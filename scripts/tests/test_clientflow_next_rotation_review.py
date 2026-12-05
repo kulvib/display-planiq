@@ -318,3 +318,19 @@ def test_enabled_startup_retirement_rechecks_authority_and_fails_closed(monkeypa
             events.clear()
             startup.retire_if_ready(9)
             assert events == [("parent", 9)]  # durable receipt: no network or new mutation
+
+def test_exact_corrective_runtime_marks_only_historical_observer_superseded():
+    from scripts import clientflow_closed_correction_startup as correction
+    old, review, _ = correction.reviewed_scope()
+    registry = review["registry_draft"]
+    assert observer.superseded_observation(old, runtime_commit="a"*40, proof=correction.NEW) is None
+    report = observer.superseded_observation(registry, runtime_commit="a"*40, proof=correction.NEW)
+    assert report == {"mode": "historical_next_rotation_superseded", "runtime_commit": "a"*40,
+        "registry_sha256": correction.NEW, "superseded_release_id": "clientflow-1.4.6-seq-1256",
+        "current_release_id": "clientflow-1.4.7-seq-1257",
+        "activation_authorized": False, "deployment_authorized": False}
+    for proof in (None, correction.OLD):
+        with pytest.raises(RuntimeError):
+            observer.superseded_observation(registry, runtime_commit="a"*40, proof=proof)
+    with pytest.raises(RuntimeError):
+        observer.superseded_observation(registry, runtime_commit="main", proof=correction.NEW)

@@ -343,6 +343,17 @@ def observe_next_rotation_once() -> bool:
             release_logger.info("next_rotation_observation_pending runtime=%s reason=%s", deployed, failure)
             return False
         report = json.loads(result.stdout)
+        if isinstance(report, dict) and report.get("mode") == "historical_next_rotation_superseded":
+            from scripts import clientflow_closed_correction_startup as correction
+            from .clientflow_managed_release_registry import load_registry
+            from scripts.clientflow_next_rotation_review import superseded_observation
+            expected = superseded_observation(load_registry(), runtime_commit=deployed,
+                proof=os.environ.get(correction.PROOF_ENV))
+            if expected is None or report != expected:
+                return False
+            release_logger.info("next_rotation_observation_superseded runtime=%s previous=%s current=%s",
+                deployed, report["superseded_release_id"], report["current_release_id"])
+            return True
         if (not isinstance(report, dict)
                 or report.get("mode") not in ("automatic_read_only_next_rotation_observation",
                                                "automatic_read_only_post_rotation_observation")

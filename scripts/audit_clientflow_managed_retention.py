@@ -30,6 +30,7 @@ from service1.clientflow_release_security_policy import (  # noqa: E402
 )
 from service1.clientflow_releases import load_catalog  # noqa: E402
 from service1.clientflow_retention_planning import plan_retention  # noqa: E402
+from service1.clientflow_retention_reservation import RetentionReservationDenied  # noqa: E402
 from service1.clientflow_update_models import ClientFlowDeployment  # noqa: E402
 from service1.clientflow_managed_rollback_preparation import PreparationDenied  # noqa: E402
 from service1.clientflow_managed_rollback_closure import installation_after  # noqa: E402
@@ -152,7 +153,7 @@ def collect_database(session, registry, *, now):
         blockers.append("release_control_unverified")
     try:
         managed.require_quiescent_release_authority(session, now=now)
-    except EVIDENCE_DENIED:
+    except (*EVIDENCE_DENIED, RetentionReservationDenied):
         blockers.append("outstanding_release_or_system_authority")
     catalog = load_catalog()
     # Protect all catalog entries, not just the current active release.
