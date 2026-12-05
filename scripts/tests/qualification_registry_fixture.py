@@ -157,3 +157,10 @@ def historical_1256_dispatcher_bytes():
     raw = (Path(__file__).parent / "fixtures/clientflow_1256_rollback_dispatcher.py.txt").read_bytes()
     assert hashlib.sha256(raw).hexdigest() == "8554c02ed1bd02edd867a73b687a442fececf8488ba596e0e0c9eb31b1e80b8d"
     return raw
+
+def historical_1258_build_registry_bytes():
+    """Exact revision-7 build input; never use the registered successor to rebuild it."""
+    raw = (Path(__file__).resolve().parents[2] /
+           "backend/service1/clientflow_fleet_review_base.json").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == "c67bfeb3b7bb4f6271476eb6737bd1d9dcf7193b4a4529e6a35e9f3ede204468"
+    return raw

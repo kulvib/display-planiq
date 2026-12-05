@@ -64,6 +64,10 @@ def test_51f_source_build_identity_is_monotonic_and_catalog_never_leads_it() -> 
         assert after == json.loads(historical_1256_registry_bytes())
         from scripts.review_clientflow_1257_correction import pinned_1256_registry, compile_review
         original = pinned_1256_registry()
+        from service1.clientflow_fleet_review_chain import reviewed_chain, base_registry
+        assert registry == reviewed_chain()[-1]["review"]["registry_draft"]
+        assert validate_successor_registry(base_registry(), registry) == registry
+        registry = base_registry()
         assert registry == compile_review(registry=original)["registry_draft"]
         assert validate_successor_registry(original, registry) == registry
         assert registry["releases"][:-1] == original["releases"]

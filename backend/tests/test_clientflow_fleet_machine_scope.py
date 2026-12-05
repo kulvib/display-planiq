@@ -114,3 +114,32 @@ def test_historical_audits_only_accept_exact_closed_chain():
     changed["active"]["enabled"] = True
     with pytest.raises(ValueError):
         historical_base_for(changed)
+
+
+def test_actual_registered_fleet_scope_uses_reviewed_successor_and_no_open_authority(monkeypatch):
+    from service1.clientflow_managed_release_registry import load_registry, require_closed_managed_binding
+    from service1.clientflow_rollback_archive_reference import load_reference
+    from service1.clientflow_rotation_planning import fingerprint
+    entry, edges = policies()
+    review = entry["review"]
+    registry = load_registry()
+    assert registry == review["registry_draft"]
+    assert fingerprint(registry) == review["draft_registry_fingerprint"]
+    assert registry["active"]["revision"] == review["proposed_control"]["revision"]
+    assert registry["active"]["enabled"] is False
+    assert require_closed_managed_binding(registry, managed.load_catalog(),
+                                          review["proposed_control"])
+    assert load_reference(registry) == entry["reference"]
+    assert all(policy in managed.active_policies() for policy in edges)
+    for policy in edges:
+        assert install.current_install_policy(policy.source["target_version"]) == policy
+        assert install.execution_enabled(policy)
+        assert install._scope(policy, 1000)["fleet"] is True
+    monkeypatch.setenv("DATABASE_URL", install.DB_URL)
+    monkeypatch.delenv(PROOF_ENV, raising=False)
+    with pytest.raises(ValueError):
+        install.require_current_scope(edges[-1])
+    monkeypatch.setenv(PROOF_ENV, review["draft_registry_fingerprint"])
+    install.require_current_scope(edges[-1])
+    assert not any(review["proposed_control"][k] for k in (
+        "fresh_install_open", "fleet_open", "cutover_enabled"))

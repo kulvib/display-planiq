@@ -21,9 +21,10 @@ from service1.clientflow_rotation_planning import fingerprint
 def test_chain_is_exact_and_preserves_historical_receipt():
     old, historical, prior_plan = legacy.reviewed_scope()
     assert fingerprint(base_registry()) == legacy.NEW
-    assert historical["registry_draft"] == base_registry() == load_registry()
+    assert historical["registry_draft"] == base_registry()
     entries = reviewed_chain()
     assert len(entries) >= 1
+    assert load_registry() == entries[-1]["review"]["registry_draft"]
     entry = entries[0]
     review = entry["review"]
     assert entry["predecessor"] == historical["registry_draft"]

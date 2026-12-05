@@ -31,7 +31,18 @@ def compile_review(*, evidence=None, registry=None, archive_reference=None, cata
                 "archive_run_id", "archive_job_id", "matrix_run_id", "matrix_job_id")),
             "Invalid non-authorizing review evidence")
     obs, report = doc["preflight"], doc["archive_report"]
-    registry = load_registry() if registry is None else deepcopy(registry)
+    if registry is None:
+        registry = load_registry()
+        if fingerprint(registry) != obs["registry_fingerprint"]:
+            # Replay only an exact immutable predecessor from the reviewed
+            # chain. Never use a later live registry as historical evidence.
+            from service1.clientflow_fleet_review_chain import reviewed_chain
+            matches = [entry["predecessor"] for entry in reviewed_chain()
+                       if fingerprint(entry["predecessor"]) == obs["registry_fingerprint"]]
+            require(len(matches) == 1, "Unknown historical successor predecessor")
+            registry = matches[0]
+    else:
+        registry = deepcopy(registry)
     require(fingerprint(registry) == obs["registry_fingerprint"]
             and all(obs[k] is False for k in (
                 "rotation_authorized", "deployment_authorized", "deletion_authorized")),

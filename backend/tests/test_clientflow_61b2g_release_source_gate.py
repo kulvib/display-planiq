@@ -334,10 +334,16 @@ def test_ordinary_1255_rejects_rehashed_reviewed_source_changes(tmp_path, name):
     assert not report['candidate_identity_advanced']
     assert not report['deployment_authorized']
 
-def test_actual_cache_fixed_candidate_build_eligible_only():
+def test_actual_registered_candidate_not_build_eligible_and_historical_source_still_is(tmp_path):
     report = gate.inspect(REPO)
     assert report['source_verified'], report['checks']
     assert (report['version'], report['release_sequence']) == ('1.4.8', 1258)
+    assert report['candidate_identity_advanced'] is False
+    assert report['result'] == 'STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE'
+    root = _copy_repository(tmp_path)
+    _stage_cache_fixed_source(root)
+    report = gate.inspect(root)
+    assert report['source_verified'], report['checks']
     assert report['candidate_identity_advanced'] is True
     assert report['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
     for name in ('release_approved', 'deployment_authorized', 'signature_verified',
@@ -489,7 +495,11 @@ def test_corrected_candidate_rejects_existing_approval_lock(tmp_path):
 def _stage_cache_fixed_source(root):
     from clientflow_69f_candidate_contract import CACHE_FIXED_PINS
     for name in (*CACHE_FIXED_PINS, 'client/VERSION', 'client/release/release-input.json'):
-        (root / name).write_bytes((REPO / name).read_bytes())
+        from scripts.tests.qualification_registry_fixture import historical_1258_build_registry_bytes
+        raw = (historical_1258_build_registry_bytes()
+               if name == 'backend/service1/clientflow_managed_release_registry.json'
+               else (REPO / name).read_bytes())
+        (root / name).write_bytes(raw)
         _rehash(root, name)
 
 

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from scripts import review_clientflow_successor as review
-from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog
+from service1.clientflow_managed_release_registry import closed_managed_catalog
 from service1.clientflow_rollback_archive_reference import load_reference
 from service1.clientflow_closed_correction_planning import AUTHORITY_FLAGS
 
@@ -14,7 +14,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def inputs():
-    registry = load_registry()
+    from service1.clientflow_fleet_review_chain import base_registry
+    registry = base_registry()
     evidence = json.loads(review.EVIDENCE.read_bytes())
     return registry, evidence, load_reference(registry)
 

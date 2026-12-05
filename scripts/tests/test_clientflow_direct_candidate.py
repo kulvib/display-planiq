@@ -1,6 +1,7 @@
 """Contract tests for the non-authorizing historical artifact preparation matrix."""
 from pathlib import Path
 from copy import deepcopy
+import shutil
 
 import pytest
 import yaml
@@ -9,6 +10,22 @@ from scripts import verify_clientflow_direct_candidate as matrix
 
 ROOT = Path(__file__).resolve().parents[2]
 SHA = "a" * 40
+
+
+@pytest.fixture
+def historical_candidate_source(tmp_path):
+    from scripts.clientflow_69f_candidate_contract import CACHE_FIXED_PINS
+    from scripts.tests.qualification_registry_fixture import historical_1258_build_registry_bytes
+    repo = tmp_path / "historical-candidate"
+    name = "backend/service1/clientflow_managed_release_registry.json"
+    for relative in (*CACHE_FIXED_PINS, "client/VERSION", "client/release/release-input.json"):
+        target = repo / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if relative == name:
+            target.write_bytes(historical_1258_build_registry_bytes())
+        else:
+            shutil.copy2(ROOT / relative, target)
+    return repo
 
 
 def build_run():
@@ -32,7 +49,7 @@ def test_untrusted_candidate_run_denied(key, value):
 
 def test_registered_ordinary_scope_excludes_qualification_only_and_includes_archived_storage():
     registry, rows, refs = matrix.scope()
-    assert matrix.load_registry()["active"]["target_release_id"] == "clientflow-1.4.7-seq-1257"
+    assert matrix.load_registry()["active"]["target_release_id"] == "clientflow-1.4.8-seq-1258"
     assert all(row["snapshot"]["target_release_id"] in refs for row in rows)
     # This historical matrix must not silently expand to the registered target.
     with pytest.raises(ValueError, match="scope changed"):
@@ -135,9 +152,12 @@ def test_exact_historical_health_failure_contract(sequence):
     assert "original_health(value, release_id, timeout=timeout)" in matrix.STAGING_CODE
     assert "historical_failure_journal_contract" in matrix.STAGING_CODE
 
-def test_cache_fixed_candidate_scope_includes_actual_registered_1257():
-    registry, rows, refs = matrix.scope(ROOT)
-    assert registry == matrix.load_registry()
+def test_cache_fixed_candidate_scope_includes_actual_registered_1257(historical_candidate_source):
+    from service1.clientflow_fleet_review_chain import base_registry
+    registry, rows, refs = matrix.scope(historical_candidate_source)
+    assert registry == base_registry()
+    with pytest.raises(ValueError):
+        matrix.scope(ROOT)
     assert {row["snapshot"]["target_release_sequence"] for row in rows} == matrix.CACHE_FIXED_SCOPE
     assert len(rows) == 7
     assert all(row["snapshot"]["target_release_id"] in refs for row in rows)
@@ -152,17 +172,21 @@ def test_archive_download_is_bound_to_candidate_source():
     assert '--candidate-repo "$GITHUB_WORKSPACE/candidate-source"' in step["run"]
     assert '--source-sha "$SOURCE_SHA"' in step["run"]
 
-def test_matrix_download_reuses_exact_registered_dispatch_before_and_after(tmp_path, monkeypatch):
+def test_matrix_download_reuses_exact_registered_dispatch_before_and_after(tmp_path, monkeypatch, historical_candidate_source):
     from scripts import verify_clientflow_managed_archive as audit
     from scripts import verify_clientflow_1257_archive as review
     from scripts.tests.test_clientflow_managed_archive import fixture
 
-    registry, rows, refs = matrix.scope(ROOT)
+    registry, rows, refs = matrix.scope(historical_candidate_source)
     row = rows[-1]
-    _, fixture_row, endpoints = fixture()
-    assert row == fixture_row
     rid = row["snapshot"]["target_release_id"]
     assert rid == review.RID
+    # Compare the historical build input against the same immutable identity
+    # in the current register, not whichever release was registered last.
+    _, fixture_row, endpoints = fixture(release_id=review.RID)
+    assert row == fixture_row
+    assert row["snapshot"] == review.TARGET["snapshot"]
+    assert row["approval"] == review.TARGET["approval"]
     endpoint = next(k for k in endpoints if "/actions/runs/" in k)
     endpoints[endpoint]["head_sha"] = review.APPROVAL_SHA
     endpoints[endpoint]["head_branch"] = "main"

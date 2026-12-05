@@ -597,3 +597,31 @@ registry, selects the actual approved DB client inventory (bounded at
 200), and uses each client's historical order edge for recovery evidence.
 It continues to report aggregate machine/functional checks without
 creating a human attestation or authorizing promotion.
+
+
+### 69F-I45I — select the reviewed closed fleet successor
+
+The source-controlled register selects the exact immutable review draft
+for 1258, revision 8, fingerprint `e9b28d56bd02e66b1540e48e781f697fba9788fcebe9742738523b6e48633615`.
+The standard catalog remains closed on 1255; retained active store
+projection is 1255/1257/1258, with 1256 permanently archived. All seven
+matrix-prepared edges remain provisional and no ordinary update, selected
+local rollback, fresh-install or promotion authority is opened. Do not
+rebuild or approve 1258 again; historical build and handoff tests use
+the exact revision-7 bytes from the immutable fleet base.
+
+Before deploying this source, verify the history-compatible predecessor
+runtime from main (#551) is live on Render and its automatic authenticated
+survey is current. Do not merge or deploy this activation source until
+all required PR workflows pass and the predecessor runtime is verified.
+Root startup must repeat fresh independent archive, inventory, security,
+capacity and quiescence checks under existing execution fences. If an
+initial admission denies before a durable intent, return to the verified
+history-compatible predecessor and obtain fresh evidence; after a durable
+forward completion, resume only the exact successor runtime. No manual
+database edits, archive replacement, new signer, pilot or private staging.
+
+A source registration is not proof of actual rotation, installation,
+rollback, recovery or a repaired physical 1257 integrity seal. Verify
+the real durable receipt, control revision, active store and authenticated
+client state before any functional acceptance or ordinary authority.

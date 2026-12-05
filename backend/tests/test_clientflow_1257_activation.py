@@ -1,5 +1,6 @@
 """Real source-controlled 1257 activation contract, no synthetic live proof."""
 from copy import deepcopy
+from pathlib import Path
 import pytest
 
 from scripts import clientflow_closed_correction_startup as correction
@@ -11,7 +12,21 @@ from service1.clientflow_rollback_archive_reference import load_reference
 from service1.clientflow_rotation_planning import fingerprint
 
 
-def test_actual_registry_and_both_reviewed_activation_gates():
+@pytest.fixture(autouse=True)
+def exact_historical_1257_registry(monkeypatch):
+    from service1 import clientflow_managed_release_registry as registry
+    from service1.clientflow_fleet_review_chain import BASE, BASE_SHA256
+    registry._load.cache_clear()
+    monkeypatch.setattr(registry, "REGISTRY_PATH", Path(registry.__file__).with_name(BASE))
+    monkeypatch.setattr(registry, "REGISTRY_SHA256", BASE_SHA256)
+    try:
+        assert fingerprint(load_registry()) == correction.NEW
+        yield
+    finally:
+        registry._load.cache_clear()
+
+
+def test_historical_registry_and_both_reviewed_activation_gates():
     old, review, plan = correction.reviewed_scope()
     actual = load_registry()
     assert fingerprint(actual) == correction.NEW
