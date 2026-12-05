@@ -60,3 +60,32 @@ def test_audit_has_no_write_authority_and_uses_actual_archived_code():
     assert '"direct_forward_certified": False' in matrix.OLD_CODE
     assert "stage_bundle(" not in matrix.OLD_CODE
     assert "activate_release(" not in matrix.OLD_CODE
+
+
+def test_real_staging_uses_historical_transaction_without_activation():
+    source = matrix.STAGING_CODE
+    compile(source, "<historical-staging-proof>", "exec")
+    assert "transaction.stage_bundle(" in source
+    assert "transaction.Layout(Path(root))" in source
+    assert 'os.geteuid() == 0' in source
+    assert 'reject(candidate, tid, target["candidate_sha256"])' in source
+    assert 'reject(test_bundle, tid, "0" * 64)' in source
+    assert 'repeated["status"] == "already_staged"' in source
+    assert 'state["installed"][sid] == predecessor' in source
+    assert 'seq in (1255, 1256)' in source
+    assert "activate_release(" not in source
+    assert "systemctl" not in source
+    assert '"activation_verified": False' in source
+    assert '"direct_forward_certified": False' in source
+
+
+def test_ephemeral_envelope_never_becomes_a_workflow_artifact():
+    source = (ROOT / "scripts/verify_clientflow_direct_candidate.py").read_text()
+    assert 'CI-TEST-ONLY/{run_id}/{rid}' in source
+    assert "approve_bundle(candidate, test_bundle" in source
+    assert 'require(not test_bundle.exists()' in source
+    assert '"approval_authorized": False' in source
+    workflow = yaml.safe_load((ROOT / ".github/workflows/release-candidate-compatibility.yml").read_text())
+    uploads = [s for s in workflow["jobs"]["verify"]["steps"] if "upload-artifact" in s.get("uses", "")]
+    assert len(uploads) == 1
+    assert uploads[0]["with"]["path"] == "${{ runner.temp }}/CANDIDATE_PREPARATION_MATRIX.json"

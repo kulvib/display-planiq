@@ -66,3 +66,14 @@ checking ordinary deployable denial and test-only format/runtime preparation.
 It does not certify actual activation, recovery, authenticated protocol,
 mixed-version data/health or any release approval. A complete independently
 verified support and activation matrix remains mandatory.
+
+
+### Historical staging evidence (69F-I42U)
+
+Extend the independent preparation matrix with real historical staging
+transactions in a disposable unprivileged filesystem, using an ephemeral
+test-only candidate envelope and exact approved predecessor archive. Test
+unsigned and wrong-hash denial, durable staging, unchanged predecessor,
+high-water and idempotent re-stage. The predecessor's active state is a
+fixture; the temporary envelope is never published. This is not a full
+direct activation, recovery or ordinary approval result.
