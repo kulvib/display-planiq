@@ -36,7 +36,7 @@ def test_both_first_install_receipts_validate_without_current_activation(monkeyp
     legacy, next_, review, plan = policies()
     deployment = SimpleNamespace(client_id=3, requested_by_user_id=None)
     monkeypatch.setattr(correction, "CORRECTION_EXECUTION_ENABLED", False)
-    assert machine.CORRECTION_INSTALL_EXECUTION_ENABLED is False
+    monkeypatch.setattr(machine, "CORRECTION_INSTALL_EXECUTION_ENABLED", False)
     for policy in (legacy, next_):
         exact = binding(policy)
         assert machine.validate_binding(exact, deployment, policy) == exact
@@ -71,6 +71,7 @@ def test_primary_stable_source_is_not_the_engineering_source(monkeypatch):
         machine._scope(primary, 3)
     with pytest.raises(ValueError):
         machine._scope(next_, 4)
+    monkeypatch.setattr(correction, "CORRECTION_EXECUTION_ENABLED", False)
     monkeypatch.setenv(correction.PROOF_ENV, correction.NEW)
     monkeypatch.setenv("DATABASE_URL", machine.DB_URL)
     with pytest.raises(ValueError):

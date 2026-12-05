@@ -16,7 +16,7 @@ def test_frozen_scope_matches_freshly_compiled_original():
     assert fingerprint(old) == correction.OLD
     assert review == compile_review()
     assert plan["proposed_registry_fingerprint"] == correction.NEW
-    assert correction.CORRECTION_EXECUTION_ENABLED is False
+    assert correction.CORRECTION_EXECUTION_ENABLED is True
     assert plan["control_revision"] == 6
     assert review["proposed_control"]["revision"] == 7
     rows, expected = correction.archive_subset(review, plan)
@@ -30,6 +30,7 @@ def test_predecessor_ordinary_and_successor_disabled(tmp_path, monkeypatch):
         monkeypatch.setattr(correction, "load_registry", lambda: old)
         assert correction.entry_mode(tmp_path, fd, artifact_owner=os.geteuid()) is None
         monkeypatch.setattr(correction, "load_registry", lambda: review["registry_draft"])
+        monkeypatch.setattr(correction, "CORRECTION_EXECUTION_ENABLED", False)
         monkeypatch.setenv(correction.PROOF_ENV, correction.NEW)
         with pytest.raises(RuntimeError, match="activation not reviewed"):
             correction.entry_mode(tmp_path, fd, artifact_owner=os.geteuid())

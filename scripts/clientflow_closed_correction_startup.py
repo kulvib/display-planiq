@@ -1,7 +1,8 @@
 """Closed correction startup: root file locks plus display_app peer transaction.
 
-Source-reviewed activation remains disabled. No environment flag or API can
-activate it. The predecessor can restore only its exact interrupted intent.
+Source-reviewed activation is restricted to the exact closed correction.
+No environment flag or API can activate it. The predecessor can restore
+only its exact interrupted intent.
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ from service1.clientflow_rotation_journal import (
 from service1.clientflow_rotation_planning import fingerprint
 from service1.clientflow_rotation_transaction import verify_inherited_mount
 
-CORRECTION_EXECUTION_ENABLED = False
+CORRECTION_EXECUTION_ENABLED = True
 OLD = "541392831becfc15c55d4d68abdb9c8872a1ad8b5ae835dd443c8e7232985f72"
 NEW = "08feda652ea665a5ab50cbe4b4709e3aba674b57210e63aaca2434ecf7be2b2b"
 PROOF_ENV = "DISPLAY_RUNTIME_CLOSED_CORRECTION_PROOF"

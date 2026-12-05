@@ -59,7 +59,15 @@ def main():
     next_raw = (root / next_review).read_bytes()
     next_data = json.loads(next_raw)
     assert next_data["old_registry"] == closed
-    assert next_data["new_registry"] == deployed
+    # The current release is the exact reviewed closed correction. Keep
+    # the historical Docker fixture bound to its original predecessor.
+    previous = next_data["new_registry"]
+    def fingerprint(value):
+        return sha(json.dumps(value, sort_keys=True, separators=(",", ":")).encode())
+    assert fingerprint(previous) == "541392831becfc15c55d4d68abdb9c8872a1ad8b5ae835dd443c8e7232985f72"
+    assert fingerprint(deployed) == "08feda652ea665a5ab50cbe4b4709e3aba674b57210e63aaca2434ecf7be2b2b"
+    assert deployed["releases"][:-1] == previous["releases"]
+    assert deployed["transitions"][:-2] == previous["transitions"]
     assert general_data["activation_enabled"] is True
     assert deployed["active"]["enabled"] is False
     def replace_once(raw, before, after):

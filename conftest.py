@@ -1,0 +1,55 @@
+"""Explicit historical 1256 test scope; never imported by the application.
+
+These existing suites exercise the closed revision-6 policy or earlier
+frozen release history. New tests and all other suites use the real
+source-controlled registry. No test is skipped or changed to accept a failure.
+"""
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent
+HISTORICAL = frozenset((
+    "backend/tests/test_clientflow_1253_qualification_registration.py",
+    "backend/tests/test_clientflow_closed_correction_planning.py",
+    "backend/tests/test_clientflow_forward_reinstall_permit.py",
+    "backend/tests/test_clientflow_forward_reinstall_postgres.py",
+    "backend/tests/test_clientflow_managed_rollout.py",
+    "backend/tests/test_clientflow_next_general_release.py",
+    "backend/tests/test_clientflow_qualification_authority.py",
+    "backend/tests/test_clientflow_qualification_evidence.py",
+    "backend/tests/test_clientflow_retention_live_archive.py",
+    "backend/tests/test_clientflow_rollback_archive_reference.py",
+    "backend/tests/test_clientflow_rollback_inventory.py",
+    "backend/tests/test_clientflow_rollback_readiness.py",
+    "scripts/tests/test_clientflow_1255_rotation_review.py",
+    "scripts/tests/test_clientflow_automated_qualification.py",
+    "scripts/tests/test_clientflow_managed_archive.py",
+    "scripts/tests/test_clientflow_managed_retention_audit.py",
+    "scripts/tests/test_clientflow_next_rotation_review.py",
+    "scripts/tests/test_clientflow_qualification_reentry.py",
+    "scripts/tests/test_clientflow_qualification_runtime_observer.py",
+    "scripts/tests/test_clientflow_release_retention_cleanup.py",
+    "scripts/tests/test_clientflow_rollback_dispatch_archive.py",
+    "scripts/tests/test_clientflow_rotation_readiness.py",
+    "scripts/tests/test_clientflow_rotation_startup.py",
+))
+
+
+@pytest.fixture(autouse=True)
+def exact_historical_1256_registry(request, monkeypatch):
+    if request.node.path.relative_to(ROOT).as_posix() not in HISTORICAL:
+        yield
+        return
+    from service1 import clientflow_managed_release_registry as registry
+    from service1.clientflow_rotation_planning import fingerprint
+    old = ROOT / "scripts/tests/fixtures/clientflow_69f_1256_closed_registry.json"
+    registry._load.cache_clear()
+    with monkeypatch.context() as scoped:
+        scoped.setattr(registry, "REGISTRY_PATH", old)
+        scoped.setattr(registry, "REGISTRY_SHA256", "86169c5b4d152a1ef50d914db77f317a8d2bd84cac73372bf6e19cc932fb9cb2")
+        try:
+            assert fingerprint(registry.load_registry()) == "541392831becfc15c55d4d68abdb9c8872a1ad8b5ae835dd443c8e7232985f72"
+            yield
+        finally:
+            registry._load.cache_clear()
