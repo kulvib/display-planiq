@@ -58,7 +58,7 @@ if [[ "$ROTATION_MODE" == ordinary ]]; then
     echo 'DISPLAY_RUNTIME_FENCE=PENDING_ROTATION' >&2
     exit 1
   fi
-elif [[ "$ROTATION_MODE" != rotation && "$ROTATION_MODE" != correction && "$ROTATION_MODE" != correction-restore ]]; then
+elif [[ "$ROTATION_MODE" != rotation && "$ROTATION_MODE" != correction && "$ROTATION_MODE" != correction-restore && "$ROTATION_MODE" != fleet-successor && "$ROTATION_MODE" != fleet-successor-restore ]]; then
   echo 'DISPLAY_RUNTIME_FENCE=UNKNOWN_ROTATION_MODE' >&2
   exit 1
 fi
@@ -140,13 +140,34 @@ if [[ "$ROTATION_MODE" == correction || "$ROTATION_MODE" == correction-restore ]
   fi
 fi
 
+# The generic proof is emitted only after the root/peer durable transaction.
+# Never use a configured proof or permit a pending journal to reach the API.
+unset DISPLAY_RUNTIME_FLEET_SUCCESSOR_PROOF
+if [[ "$ROTATION_MODE" == fleet-successor || "$ROTATION_MODE" == fleet-successor-restore ]]; then
+  fleet_status="$(python /opt/display/scripts/clientflow_rotation_startup.py --execute 9)"
+  printf '%s\n' "$fleet_status"
+  if [[ -e "$ROTATION_JOURNAL" || -L "$ROTATION_JOURNAL" ]]; then
+    echo 'DISPLAY_RUNTIME_FENCE=PENDING_FLEET_SUCCESSOR' >&2
+    exit 1
+  fi
+  if [[ "$ROTATION_MODE" == fleet-successor && "$fleet_status" =~ ^DISPLAY_FLEET_SUCCESSOR=COMPLETE:([a-f0-9]{64})$ ]]; then
+    export DISPLAY_RUNTIME_FLEET_SUCCESSOR_PROOF="${BASH_REMATCH[1]}"
+  elif [[ "$ROTATION_MODE" == fleet-successor-restore && "$fleet_status" =~ ^DISPLAY_FLEET_SUCCESSOR=RESTORED:([a-f0-9]{64})$ ]]; then
+    # Restoring the previous binding grants no new order authority.
+    :
+  else
+    echo 'DISPLAY_RUNTIME_FENCE=FLEET_SUCCESSOR_PROOF_MISSING' >&2
+    exit 1
+  fi
+fi
+
 # Exact completed artifact-only rotations may retire their redundant copies
 # automatically. The executor checks fresh archive bytes, the latest
 # authenticated successor survey and the locked authority independently.
 # This process-local proof is never taken from Render configuration.
 # The root coordinator verifies the actual durable retirement completion.
 unset DISPLAY_RUNTIME_MACHINE_INSTALL_RETIREMENT_PROOF
-if [[ "$fresh_cluster" -eq 0 && "$ROTATION_MODE" != correction && "$ROTATION_MODE" != correction-restore ]]; then
+if [[ "$fresh_cluster" -eq 0 && "$ROTATION_MODE" != correction && "$ROTATION_MODE" != correction-restore && "$ROTATION_MODE" != fleet-successor && "$ROTATION_MODE" != fleet-successor-restore ]]; then
   retirement_status="$(python /opt/display/scripts/clientflow_rotation_startup.py --retire-if-ready 9)"
   if [[ -n "$retirement_status" ]]; then
     printf '%s\n' "$retirement_status"

@@ -1213,13 +1213,28 @@ def main():
             worker()
             return 0
         from scripts import clientflow_closed_correction_startup as correction
+        from scripts import clientflow_fleet_successor_startup as fleet
+        if sys.argv[1:] == [fleet.WORKER]:
+            fleet.worker()
+            return 0
         if sys.argv[1:] == ["--closed-correction-worker"]:
             correction.worker()
             return 0
         require(len(sys.argv) == 3 and sys.argv[2] == "9", "Invalid startup invocation")
         require(os.geteuid() == 0 and ROOT == Path("/opt/display"), "Root entrypoint required")
         fd = int(sys.argv[2])
-        mode = correction.entry_mode(MOUNT, fd, artifact_owner=pwd.getpwnam("display_app").pw_uid)
+        owner = pwd.getpwnam("display_app").pw_uid
+        selected = fleet.entry_scope(MOUNT, fd, artifact_owner=owner)
+        if selected is not None:
+            mode = selected[0]
+            if sys.argv[1] == "--preflight":
+                print(mode)
+            elif sys.argv[1] == "--execute":
+                fleet.execute(fd, mode=mode)
+            elif sys.argv[1] != "--retire-if-ready":
+                raise RuntimeError("Unknown fleet startup mode")
+            return 0
+        mode = correction.entry_mode(MOUNT, fd, artifact_owner=owner)
         if mode in correction.MODES:
             if sys.argv[1] == "--preflight":
                 print(mode)
