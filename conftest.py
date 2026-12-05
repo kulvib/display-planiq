@@ -13,7 +13,6 @@ HISTORICAL = frozenset((
     "backend/tests/test_clientflow_1253_qualification_registration.py",
     "backend/tests/test_clientflow_closed_correction_planning.py",
     "backend/tests/test_clientflow_forward_reinstall_permit.py",
-    "backend/tests/test_clientflow_forward_reinstall_postgres.py",
     "backend/tests/test_clientflow_managed_rollout.py",
     "backend/tests/test_clientflow_next_general_release.py",
     "backend/tests/test_clientflow_qualification_authority.py",
@@ -22,6 +21,8 @@ HISTORICAL = frozenset((
     "backend/tests/test_clientflow_rollback_archive_reference.py",
     "backend/tests/test_clientflow_rollback_inventory.py",
     "backend/tests/test_clientflow_rollback_readiness.py",
+    "backend/tests/test_clientflow_selected_rollback.py",
+    "backend/tests/test_neon_idle_maintenance_phase4.py",
     "scripts/tests/test_clientflow_1255_rotation_review.py",
     "scripts/tests/test_clientflow_automated_qualification.py",
     "scripts/tests/test_clientflow_managed_archive.py",
@@ -44,7 +45,8 @@ def exact_historical_1256_registry(request, monkeypatch):
     from service1 import clientflow_managed_release_registry as registry
     from service1.clientflow_rotation_planning import fingerprint
     old = ROOT / "scripts/tests/fixtures/clientflow_69f_1256_closed_registry.json"
-    registry._load.cache_clear()
+    cached_loader = registry._load
+    cached_loader.cache_clear()
     with monkeypatch.context() as scoped:
         scoped.setattr(registry, "REGISTRY_PATH", old)
         scoped.setattr(registry, "REGISTRY_SHA256", "86169c5b4d152a1ef50d914db77f317a8d2bd84cac73372bf6e19cc932fb9cb2")
@@ -52,4 +54,4 @@ def exact_historical_1256_registry(request, monkeypatch):
             assert fingerprint(registry.load_registry()) == "541392831becfc15c55d4d68abdb9c8872a1ad8b5ae835dd443c8e7232985f72"
             yield
         finally:
-            registry._load.cache_clear()
+            cached_loader.cache_clear()

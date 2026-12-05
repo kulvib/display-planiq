@@ -380,7 +380,10 @@ def source_rows(registry):
 
 
 def scope():
-    registry = load_registry()
+    # Build-64 tested these exact historical source archives before 1257 was
+    # registered. Do not reinterpret the successor as another candidate input.
+    from scripts.review_clientflow_1257_correction import reviewed_1256_registry
+    registry = reviewed_1256_registry(load_registry())
     rows = source_rows(registry)
     refs = {r["snapshot"]["target_release_id"]: r for r in load_reference(registry)["verified"]}
     require(all(row["snapshot"]["target_release_id"] in refs for row in rows),

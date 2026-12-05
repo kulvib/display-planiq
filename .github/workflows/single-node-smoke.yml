@@ -59,7 +59,7 @@ jobs:
           # Only the bounded exception-type marker is safe to expose.
           grep -E '^DISPLAY_ROTATION_STARTUP=STOP:[A-Za-z_][A-Za-z0-9_]*$' "$RUNNER_TEMP/rotation-empty-denial.log" || true
           test "$rc" -eq 1
-          grep -Fx 'DISPLAY_ROTATION_STARTUP=STOP:RuntimeError' "$RUNNER_TEMP/rotation-empty-denial.log"
+          grep -Fx 'DISPLAY_ROTATION_STARTUP=STOP:RotationStop' "$RUNNER_TEMP/rotation-empty-denial.log"
           test -z "$(ls -A "$blocked")"
           test "$(stat -c '%d:%i:%u:%g:%a' "$blocked")" = "$before"
           echo 'DISPLAY_ACTIVATION_EMPTY_DISK_FAIL_CLOSED=PASS'

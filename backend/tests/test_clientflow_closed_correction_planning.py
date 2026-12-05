@@ -15,7 +15,7 @@ def inputs():
     doc = review.reviewed_inputs()
     obs = doc["preflight"]
     plan = review.compile_review()
-    registry = load_registry()
+    registry = review.pinned_1256_registry()
     db = deepcopy(obs["database"])
     db["clients"] = {int(cid): row for cid, row in db["clients"].items()}
     survey = deepcopy(obs["survey"])
