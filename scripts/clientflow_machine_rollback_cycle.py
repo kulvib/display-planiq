@@ -60,10 +60,14 @@ def pending_phase(session,row,body):
 
 
 def observe(session):
-    rows = install.installation_rows(session)
+    policy = install.current_install_policy()
+    scope = install._scope(policy, install.CLIENT_ID)
+    rows = (install.installation_rows(session, target_id=scope["target"])
+            if scope["correction"] else install.installation_rows(session))
     if not rows:
         return "waiting_installation"
-    observed = install.observe_existing_attempt(session)
+    observed = (install.observe_existing_attempt(session, target_id=scope["target"])
+                if scope["correction"] else install.observe_existing_attempt(session))
     if observed is None or observed.get("state") != "already_attempted":
         return "unverified"
     first = rows[0]
@@ -73,14 +77,14 @@ def observe(session):
     if not operations:
         if len(rows) != 1:
             return "unverified"
-        return "rollback_ready" if rollback.CREATION_ENABLED and install.REINSTALL_CREATION_ENABLED else "history_compatible_baseline"
+        return "rollback_ready" if rollback.CREATION_ENABLED and install.REINSTALL_CREATION_ENABLED and install.execution_enabled(policy) else "history_compatible_baseline"
     row,body = operations[-1]
     doc = body["request"]
     cancelled = prep._marker(session,row,body,prep.CANCELLED)
     if cancelled is not None:
         managed.require(len(rows) == 1, "Cancelled rollback cannot reinstall")
         if (len(operations)==1 and rollback.CREATION_ENABLED and install.REINSTALL_CREATION_ENABLED
-                and rollback.retry_ack(session,row,body) is not None):
+                and install.execution_enabled(policy) and rollback.retry_ack(session,row,body) is not None):
             return "rollback_ready"
         return pending_phase(session,row,body)
     closed = closure._closed_marker(session,row,body)
@@ -92,7 +96,7 @@ def observe(session):
         managed.require(len(rows) == 1, "Failed rollback cannot reinstall")
         return "rollback_failed"
     managed.require(closed.payload["installation"]["snapshot"] == doc["target"]
-        and closed.payload["installation"]["highest_release_sequence"] == 1256,
+        and closed.payload["installation"]["highest_release_sequence"] == policy.target["target_release_sequence"],
         "Closed rollback high-water differs")
     if len(rows) == 1:
         return "reinstall_ready"
@@ -140,7 +144,7 @@ def attempt():
         if not install.REINSTALL_CREATION_ENABLED:
             return state
         phase = "runtime"
-        policy = managed.current_policy()
+        policy = install.current_install_policy()
         install.require_current_scope(policy)
         phase = "source_ci"
         ci = collect_source_ci(policy.target["source_commit"])

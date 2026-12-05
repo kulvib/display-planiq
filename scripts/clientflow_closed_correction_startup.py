@@ -67,6 +67,23 @@ def pending_is_correction(fd, plan):
     return True
 
 
+def durable_resume_state(fd, review, plan):
+    """Recognize only the exact root-owned journal or forward receipt.
+
+    Staging alone is not evidence of previous admission. The journal was
+    published after the locked fresh inventory gate; a forward receipt
+    additionally proves completion of that journal's filesystem operation.
+    """
+    pending = present(fd)
+    completed = completion_present(fd, plan)
+    if pending:
+        read_exact(fd, intent_document(plan, plan["rotation_snapshots"]))
+    if completed:
+        from scripts import clientflow_rotation_startup as startup
+        startup.verify_completion_receipt(fd, plan, review["current_control"], NEW)
+    return "pending" if pending else "completed" if completed else "new"
+
+
 def entry_mode(mount, fd, *, artifact_owner):
     """Return None for unchanged legacy startup; recognize only exact correction."""
     from scripts import clientflow_rotation_startup as startup
@@ -108,7 +125,7 @@ def archive_subset(review, plan):
     return rows, {row["snapshot"]["target_release_id"]: row["snapshot"] for row in rows}
 
 
-def verify_live_authority(conn, old, review, plan, *, restoring, completed, verified_archive):
+def verify_live_authority(conn, old, review, plan, *, restoring, completed, verified_archive, resuming=False):
     """Observe actual PostgreSQL under held relation locks, not historical fixture."""
     from sqlmodel import Session, select
     from service1 import clientflow_managed_rollout as managed
@@ -120,11 +137,12 @@ def verify_live_authority(conn, old, review, plan, *, restoring, completed, veri
     state = classify_binding(review, binding, control)["state"]
     require(type(restoring) is bool and type(completed) is bool
             and restoring == (binding == OLD)
-            and not (restoring and completed)
+            and type(resuming) is bool and not (restoring and (completed or resuming))
+            and not (completed and resuming)
             and (restoring or CORRECTION_EXECUTION_ENABLED is True),
             "Invalid correction execution scope")
     expected = archive_subset(review, plan)[1]
-    require(verified_archive == ({} if restoring or completed else expected),
+    require(verified_archive == ({} if restoring or completed or resuming else expected),
             "Independent archive scope differs")
     managed.require_managed_interlocks()
     require(os.environ.get("CLIENTFLOW_QUALIFICATION_ENABLED", "0") == "0",
@@ -150,8 +168,10 @@ def verify_live_authority(conn, old, review, plan, *, restoring, completed, veri
         require(installed["release_id"] == source["target_release_id"]
                 and installed["evidence"] == "durable_installation",
                 "Durable installed predecessor differs")
-        if restoring:
-            return  # no new admission; do not require a fresh online report
+        if restoring or completed or resuming:
+            # Resume the root-verified durable intent/receipt, not a new order.
+            # Security, quiescence and durable installed identity still apply.
+            return
         require(installed["online"] is True, "Fresh online installed predecessor required")
         database = {"database_snapshot_complete": True, "blockers": [],
             "clients": {cid: installed}, "required_artifacts": [control["stable_release_id"]],
@@ -228,14 +248,15 @@ def worker():
     old, review, plan = reviewed_scope()
     request = startup.read_message(sys.stdin.buffer)
     require(isinstance(request, dict) and set(request) == {
-        "plan_sha256", "restoring", "completed", "verified_archive"}
+        "plan_sha256", "restoring", "completed", "resuming", "verified_archive"}
         and request["plan_sha256"] == fingerprint(plan), "Correction peer request differs")
     with engine.connect() as conn:
         transaction = conn.begin()
         try:
             lock_authority(conn)
             verify_live_authority(conn, old, review, plan, restoring=request["restoring"],
-                completed=request["completed"], verified_archive=request["verified_archive"])
+                completed=request["completed"], verified_archive=request["verified_archive"],
+                resuming=request["resuming"])
             binding = fingerprint(load_registry())
 
             def observe():
@@ -308,18 +329,20 @@ def execute(fd, *, mode):
             "Correction preflight changed")
     old, review, plan = reviewed_scope()
     restoring = mode == "correction-restore"
-    completed = not restoring and completion_present(fd, plan) and not present(fd)
+    resume_state = "new" if restoring else durable_resume_state(fd, review, plan)
+    completed = resume_state == "completed"
+    resuming = resume_state == "pending"
     with tempfile.TemporaryDirectory(prefix="clientflow-correction-archive-", dir="/tmp") as tmp:
         stage = Path(tmp)
         require(stage.stat().st_dev != startup.MOUNT.stat().st_dev, "Archive staging must be off mount")
         verified = {}
-        if not restoring and not completed:
+        if not restoring and not completed and not resuming:
             rows, expected = archive_subset(review, plan)
             verified = startup.verify_fresh_archives(
                 {"new_registry": review["registry_draft"], "archive_evidence": {"verified": rows}}, stage)
             require(verified == expected, "Fresh correction archive bytes differ")
         request = {"plan_sha256": fingerprint(plan), "restoring": restoring,
-                   "completed": completed, "verified_archive": verified}
+                   "completed": completed, "resuming": resuming, "verified_archive": verified}
         command = ["gosu", "display_app", sys.executable, "-u",
                    str(startup.ROOT / "scripts/clientflow_rotation_startup.py"), "--closed-correction-worker"]
         with ClosedCorrectionRotation(startup.MOUNT, old, review, inherited_mount_fd=fd,

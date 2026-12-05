@@ -77,8 +77,11 @@ def _require_machine_payload(payload, *, reinstall=False):
     from . import clientflow_machine_install as install
     if not machine.protocol_enabled():
         raise RollbackSigningUnavailable("Exact machine signing protocol not released")
-    expected = ((install.SOURCE_ID,1255,install.TARGET_ID,1256,machine.SOURCE_SHA)
-                if reinstall else (install.TARGET_ID,1256,install.SOURCE_ID,1255,machine.TARGET_SHA))
+    policy = install.current_install_policy()
+    install._scope(policy, install.CLIENT_ID)
+    source, target = (policy.source, policy.target) if reinstall else (policy.target, policy.source)
+    expected = (source["target_release_id"], source["target_release_sequence"],
+                target["target_release_id"], target["target_release_sequence"], target["bundle_sha256"])
     actual = (payload.get("from_release_id"),payload.get("from_sequence"),
         payload.get("to_release_id"),payload.get("to_sequence"),payload.get("bundle_sha256"))
     if (type(payload.get("client_id")) is not int or payload["client_id"] != install.CLIENT_ID

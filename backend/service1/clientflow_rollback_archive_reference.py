@@ -16,6 +16,9 @@ from .clientflow_retention_archive_reference import require, verified_rows
 
 REFERENCE_PATH = Path(__file__).with_name("clientflow_rollback_archive_reference.json")
 REFERENCE_SHA256 = "c37e0fb1750c5867cb93da8f834ef368788b4d50273da8d55c8a775f721d7307"
+CORRECTION_REFERENCE_PATH = Path(__file__).with_name("clientflow_1257_rollback_archive_reference.stage.json")
+CORRECTION_REFERENCE_SHA256 = "5666445987d8a4e0472ec61c11907a47f0600588b6e7a6b8f70b76ad23ec7f15"
+CORRECTION_REGISTRY_SHA256 = "08feda652ea665a5ab50cbe4b4709e3aba674b57210e63aaca2434ecf7be2b2b"
 PRIOR_REFERENCE_PATH = Path(__file__).with_name("clientflow_1255_rollback_archive_reference.stage.json")
 PRIOR_REFERENCE_SHA256 = "bee7dfd3b300cfe675bc64e146a90f973f451bfcd101cd144f098f5e885e0a88"
 
@@ -46,6 +49,10 @@ def _load_reference(registry, path, digest):
 
 
 def load_reference(registry):
+    from .clientflow_rotation_planning import fingerprint
+    if fingerprint(registry) == CORRECTION_REGISTRY_SHA256:
+        # Never fallback from a missing/corrupt correction reference.
+        return _load_reference(registry, CORRECTION_REFERENCE_PATH, CORRECTION_REFERENCE_SHA256)
     return _load_reference(registry, REFERENCE_PATH, REFERENCE_SHA256)
 
 

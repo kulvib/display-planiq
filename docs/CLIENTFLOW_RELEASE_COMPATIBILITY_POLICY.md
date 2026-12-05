@@ -97,3 +97,26 @@ The 69F-I42X correction preserves the historical health exception contract
 must verify the exact injected cause and durable failure record, not accept
 an arbitrary activation error as successful recovery. Actual host health
 remains unverified by this test.
+
+## 69F-I43F — closed correction recovery and rollback/reinstallation scope
+
+The existing root-owned exact rotation intent or forward completion receipt
+distinguishes restart recovery from new admission. Resume revalidates the
+actual staged, parked and active bytes and exact closed control under the
+existing filesystem and PostgreSQL locks; current security policy,
+quiescence and durable installed identity remain required. Only a genuinely
+new transaction requires a fresh online authenticated survey and independent
+archive download. An absent, conflicting or invalid journal/receipt never
+authorizes offline initial admission; a stage-only interruption without a
+journal must obtain fresh evidence before continuing.
+
+The machine-owned Server rollback and equal-high-water reinstallation use
+the exact 1256 -> 1257 engineering edge, not the structural 1255 -> 1257
+stable edge. The original 1255 -> 1256 order identity remains valid for
+historical reconciliation. The distinct 1257 archive reference adds the
+verified asset from independent archive audit 47516737122, job 145663848159,
+without modifying historic rows. All ordinary human rollback/update gates,
+the current registry, and both source-disabled corrective activation and
+first-install flags remain unchanged pending live verification. This is
+implementation awaiting CI and live proof, not physical qualification or
+permission to open ordinary release authority.

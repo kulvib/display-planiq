@@ -75,3 +75,57 @@ def test_primary_stable_source_is_not_the_engineering_source(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", machine.DB_URL)
     with pytest.raises(ValueError):
         machine.require_current_scope(next_)
+
+
+def test_corrective_server_rollback_and_reinstall_history_without_live_gate(monkeypatch):
+    from clientflow_release_format.rollback_permit import reason_hash
+    from service1 import clientflow_machine_rollback as rollback
+    from service1 import clientflow_managed_rollback_authority as authority
+    from service1 import clientflow_rollback_archive_reference as archive
+    legacy, policy, review, _ = policies()
+    old, _, _ = correction.reviewed_scope()
+    draft = review["registry_draft"]
+    prior = archive.load_reference(old)
+    new = archive.load_reference(draft)
+    assert new["verified"][:-1] == prior["verified"]
+    assert new["verified"][-1]["asset_id"] == 836339001
+    monkeypatch.setattr(managed, "load_registry", lambda: deepcopy(draft))
+    refs = {row["snapshot"]["target_release_id"]: row for row in new["verified"]}
+    for p in (legacy, policy):
+        scope = machine._scope(p, 3)
+        did, sid, opid, cred = (str(uuid4()) for _ in range(4))
+        ref = refs[scope["source"]]
+        doc = {"schema_version": 2, "operation_id": opid, "client_id": 3,
+               "actor_user_id": None, "organization_id": 1, "deployment_id": did,
+               "credential_id": cred, "source": p.target, "target": p.source,
+               "control_revision": scope["revision"], "registry_sha256": scope["registry"],
+               "security_policy_sha256": "a"*64, "inventory_sha256": "b"*64,
+               "survey_id": sid, "installation_source": "server",
+               "highest_release_sequence": p.target["target_release_sequence"],
+               "reason": rollback.REASON, "reason_sha256": reason_hash(rollback.REASON),
+               "authorization_at": 100, "authorization_expires_at": 100+authority.APPROVAL_TTL,
+               "target_manifest_sha256": ref["manifest_sha256"],
+               "target_source_tree_sha256": ref["source_tree_sha256"],
+               rollback.FIELD: {"authority": rollback.AUTHORITY, "rotation_plan_sha256": scope["plan"],
+                                "first_installation_id": did, "survey_id": sid}}
+        assert rollback.validate_document(doc) == doc[rollback.FIELD]
+        assert rollback.historical_policy(doc) == p
+        for changes in ({"control_revision": 8}, {"registry_sha256": "0"*64},
+                        {"highest_release_sequence": 1254}, {"installation_source": "local"}):
+            with pytest.raises(ValueError):
+                rollback.validate_document({**doc, **changes})
+        exact = binding(p)
+        exact["authority"] = machine.REINSTALL_AUTHORITY
+        ref = refs[scope["target"]]
+        reentry = {"original_deployment_id": did, "rollback_operation_id": opid,
+                   "rollback_closure_sha256": "a"*64,
+                   "highest_release_sequence": p.target["target_release_sequence"],
+                   "manifest_sha256": ref["manifest_sha256"],
+                   "source_tree_sha256": ref["source_tree_sha256"],
+                   "update_credential_id": exact["credential_id"]}
+        deployment = SimpleNamespace(id=str(uuid4()), client_id=3, requested_by_user_id=None)
+        assert machine.validate_binding(exact, deployment, p, reinstall_binding=reentry) == exact
+        if scope["correction"]:
+            with pytest.raises(ValueError, match="archive identity"):
+                machine.validate_binding(exact, deployment, p,
+                    reinstall_binding={**reentry, "manifest_sha256": "0"*64})
