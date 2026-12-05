@@ -115,7 +115,7 @@ def controller_command(root=Path("/"), *, owner=None, rollback_recovery=False):
         pinned = forward_controller(root,owner=owner)
         if pinned is not None:
             return pinned
-        return ["/bin/sh", str(root / "opt/clientflow/active/client-runtime/libexec/update-controller")]
+        return idle_controller(root, owner=owner)
     data = read_json(root,journal,owner=owner,limit=1024*1024,private=True)
     require(set(data) == {"operation","inventory","state_sha256","cancellation"})
     operation = data["operation"]
@@ -162,6 +162,38 @@ def controller_command(root=Path("/"), *, owner=None, rollback_recovery=False):
     require(len(rows)==1 and rows[0].get("manifest_sha256")==record.get("manifest_sha256")
             and isinstance(record.get("manifest_sha256"),str) and SHA.fullmatch(record["manifest_sha256"]))
     return sealed_controller(root,src,record,source,owner=owner,rollback_recovery=rollback_recovery)
+
+
+def idle_controller(root, *, owner):
+    """Launch a sealed active controller directly, also for historical payloads.
+
+    The historical shell launcher used -I without -B. Do not execute it or
+    infer authority from a version string. Keep activation-resume semantics:
+    active can refer to the committed release or the exact durable intent.
+    """
+    state = read_json(root, root / STATE, owner=owner, limit=4*1024*1024, private=True)
+    require(state.get("schema_version") == 2)
+    active = root / "opt/clientflow/active"
+    trusted_parents(root, active, owner=owner)
+    metadata = active.lstat()
+    require(stat.S_ISLNK(metadata.st_mode) and metadata.st_uid == owner)
+    link = os.readlink(active)
+    allowed = {state.get("active_release_id")}
+    intent = state.get("activation_intent")
+    if intent is not None:
+        require(isinstance(intent, dict) and intent.get("previous_release_id") == state.get("active_release_id"))
+        allowed.add(intent.get("release_id"))
+    ids = [rid for rid in allowed if isinstance(rid, str) and RELEASE_ID.fullmatch(rid)
+           and link in {"releases/" + rid, str(root / "opt/clientflow/releases" / rid)}]
+    require(len(ids) == 1)
+    rid = ids[0]
+    record = state["installed"].get(rid)
+    require(isinstance(record, dict) and record.get("version") == rid.split("-seq-")[0][len("clientflow-"):]
+            and record.get("release_sequence") == int(rid.rsplit("-seq-", 1)[1])
+            and isinstance(record.get("manifest_sha256"), str) and SHA.fullmatch(record["manifest_sha256"]))
+    source = {"target_release_id": rid, "target_version": record["version"],
+              "target_release_sequence": record["release_sequence"]}
+    return sealed_controller(root, rid, record, source, owner=owner, rollback_recovery=False)
 
 
 def forward_controller(root,*,owner):

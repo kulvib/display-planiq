@@ -2,6 +2,7 @@
 Description=ClientFlow Remote Desktop fixed-function uinput broker
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=simple
 User=root
 Group=root

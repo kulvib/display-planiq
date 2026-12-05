@@ -4,6 +4,7 @@ After=systemd-timedated.service clientflow-platform-prepare.service
 Requires=clientflow-platform-prepare.service
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=oneshot
 ExecStart=/opt/clientflow/active/runtime/bin/clientflow-time-integrity
 UMask=0022

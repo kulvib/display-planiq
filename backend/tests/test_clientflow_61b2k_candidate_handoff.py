@@ -431,9 +431,13 @@ def _scenario_closed(scenario, version, seq):
             destination.parent.mkdir(parents=True, exist_ok=True)
             source = 'backend/service1/clientflow_release_catalog_1254_closed.stage.json' if name == 'backend/service1/clientflow_release_catalog.json' else name
             shutil.copy2(ROOT / source, destination)
-        from scripts.tests.qualification_registry_fixture import historical_1256_registry_bytes
+        from scripts.tests.qualification_registry_fixture import (
+            historical_1256_registry_bytes, historical_1256_1257_transaction_bytes,
+        )
         (repo / 'backend/service1/clientflow_managed_release_registry.json').write_bytes(
             historical_1256_registry_bytes())
+        (repo / 'client/release/lib/clientflow_release/transaction.py').write_bytes(
+            historical_1256_1257_transaction_bytes())
         inputs = json.loads((ROOT / 'client/release/release-input.json').read_bytes())
         inputs['release_sequence'] = 1256
         _save(input_path, inputs)
@@ -446,9 +450,13 @@ def _scenario_closed(scenario, version, seq):
             destination = repo / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, destination)
-        from scripts.tests.qualification_registry_fixture import historical_1257_build_registry_bytes
+        from scripts.tests.qualification_registry_fixture import (
+            historical_1257_build_registry_bytes, historical_1256_1257_transaction_bytes,
+        )
         (repo / 'backend/service1/clientflow_managed_release_registry.json').write_bytes(
             historical_1257_build_registry_bytes())
+        (repo / 'client/release/lib/clientflow_release/transaction.py').write_bytes(
+            historical_1256_1257_transaction_bytes())
         shutil.copy2(ROOT / 'client/release/release-input.json', input_path)
     rid = f'clientflow-{version}-seq-{seq}'
     candidate = rid + '-candidate.tar'

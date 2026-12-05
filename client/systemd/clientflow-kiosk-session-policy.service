@@ -4,6 +4,7 @@ After=graphical.target clientflow-display-platform-prepare.service
 Requires=clientflow-display-platform-prepare.service
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=oneshot
 ExecStart=/opt/clientflow/active/runtime/bin/clientflow-kiosk-session-policy
 UMask=0022

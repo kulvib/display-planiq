@@ -4,6 +4,7 @@ After=graphical.target clientflow-platform-prepare.service
 Requires=clientflow-platform-prepare.service
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=simple
 User=@CLIENTFLOW_KIOSK_USER@
 Group=@CLIENTFLOW_KIOSK_USER@

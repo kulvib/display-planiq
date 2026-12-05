@@ -9,6 +9,7 @@ StartLimitIntervalSec=300
 StartLimitBurst=18
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=oneshot
 Environment=CLIENTFLOW_CREDENTIAL_FILE=/etc/clientflow/credentials/status.json
 ExecStart=/opt/clientflow/active/runtime/bin/clientflow-post-final-reboot-acceptance

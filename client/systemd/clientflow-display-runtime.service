@@ -5,6 +5,7 @@ Wants=graphical.target
 Requires=clientflow-display-platform-prepare.service
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=simple
 User=@CLIENTFLOW_KIOSK_USER@
 Environment=CLIENTFLOW_CLIENT_ID=@CLIENTFLOW_CLIENT_ID@

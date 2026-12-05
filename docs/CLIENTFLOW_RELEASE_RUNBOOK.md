@@ -387,3 +387,33 @@ the real revision-7 source activation has separate regression tests and
 the real single-node candidate still has its fail-closed startup test.
 No physical acceptance, local rollback, general compatibility certification
 or ordinary Update/Rollback authority is granted by this source change.
+
+### 69F-I44B — Immutable runtime after privileged Python startup
+
+On 5 December 2026 the physical 1257 installation succeeded, then the
+selected Server rollback stopped before signed execution: the idle root
+controller used isolated Python without -B, and the original runtime and
+release library acquired 253 extra cache entries. Exact independent source
+and manifest digests and the locally recorded preparation seals matched
+after projecting out only these entries. The controlled recovery under the
+controller and transaction locks quarantined them, verified both unmodified
+seals and the original dispatcher, and preserved the state, high-water and
+rollback journal. The client subsequently acknowledged expiry cancellation
+over the authenticated endpoint. No rollback success is implied.
+
+Never recursively chmod, overwrite a preparation seal, delete a reservation,
+or mutate approved release bytes to resume an interrupted rollback. Preserve
+any quarantined evidence until a separately reviewed cleanup. Prepared or
+approved expired operations are not automatically retryable under the current
+machine policy; do not broaden that policy merely to bypass this incident.
+
+The successor source explicitly disables bytecode for the isolated controller,
+uses a sealed direct dispatcher on the journal-free path, and provides
+PYTHONDONTWRITEBYTECODE at canonical service launch. Preserve the existing
+helper and generated console-script shebang format for historical staging and
+RECORD reconstruction. Check the original runtime preparation receipt again
+at stable promotion and at live service health (including post-boot health).
+A new release must have a preparation seal; historical records without seals
+are not silently backfilled. The source change is not a new approved artifact:
+a distinct successor identity, exact CI, independent archive qualification,
+and physical verification are required before distribution.

@@ -6,6 +6,7 @@ Wants=network-online.target
 ConditionPathExists=/etc/clientflow/credentials/status.json
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=simple
 User=clientflow-status
 Group=clientflow-status

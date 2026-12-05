@@ -5,6 +5,7 @@ Wants=network-online.target
 ConditionPathExists=/etc/clientflow/credentials/remote_desktop.json
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=simple
 User=clientflow-remote-desktop-agent
 Group=clientflow-remote-desktop-agent

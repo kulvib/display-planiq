@@ -2,6 +2,7 @@
 Description=ClientFlow livestream desired-state broker
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=simple
 User=clientflow-livestream-runtime
 Group=clientflow-livestream-control

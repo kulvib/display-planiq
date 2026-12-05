@@ -5,6 +5,7 @@ Wants=network-online.target
 ConditionPathExists=/etc/clientflow/credentials/terminal.json
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=simple
 User=clientflow-terminal-agent
 Group=clientflow-terminal-agent

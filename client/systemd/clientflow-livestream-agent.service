@@ -5,6 +5,7 @@ Wants=network-online.target
 ConditionPathExists=/etc/clientflow/credentials/livestream.json
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=simple
 User=clientflow-livestream-agent
 Group=clientflow-livestream-agent

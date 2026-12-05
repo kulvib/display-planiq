@@ -348,10 +348,16 @@ def test_actual_registered_corrected_candidate_cannot_be_rebuilt():
 
 def _stage_general_source(root):
     from clientflow_69f_candidate_contract import GENERAL_PINS
-    from scripts.tests.qualification_registry_fixture import historical_1256_registry_bytes
+    from scripts.tests.qualification_registry_fixture import (
+        historical_1256_registry_bytes, historical_1256_1257_transaction_bytes,
+    )
     for name in (*GENERAL_PINS, 'client/VERSION', 'client/release/release-input.json'):
         source = 'backend/service1/clientflow_release_catalog_1254_closed.stage.json' if name == 'backend/service1/clientflow_release_catalog.json' else name
-        raw = historical_1256_registry_bytes() if name == 'backend/service1/clientflow_managed_release_registry.json' else (REPO / source).read_bytes()
+        raw = (historical_1256_registry_bytes()
+               if name == 'backend/service1/clientflow_managed_release_registry.json'
+               else historical_1256_1257_transaction_bytes()
+               if name == 'client/release/lib/clientflow_release/transaction.py'
+               else (REPO / source).read_bytes())
         (root / name).write_bytes(raw)
         _rehash(root, name)
     # Reconstruct the exact historical identity, not today's source identity.
@@ -407,10 +413,14 @@ def test_original_1256_build_base_remains_verifiable_only_in_historical_fixture(
 
 def _stage_corrected_source(root):
     from clientflow_69f_candidate_contract import CORRECTED_PINS
-    from scripts.tests.qualification_registry_fixture import historical_1257_build_registry_bytes
+    from scripts.tests.qualification_registry_fixture import (
+        historical_1257_build_registry_bytes, historical_1256_1257_transaction_bytes,
+    )
     for name in (*CORRECTED_PINS, 'client/VERSION', 'client/release/release-input.json'):
         raw = (historical_1257_build_registry_bytes()
                if name == 'backend/service1/clientflow_managed_release_registry.json'
+               else historical_1256_1257_transaction_bytes()
+               if name == 'client/release/lib/clientflow_release/transaction.py'
                else (REPO / name).read_bytes())
         (root / name).write_bytes(raw)
         _rehash(root, name)

@@ -5,6 +5,7 @@ Wants=network-online.target
 Before=clientflow.target clientflow-livestream-producer.service clientflow-remote-desktop-capture.service
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=oneshot
 User=root
 Group=root

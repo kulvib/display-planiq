@@ -142,3 +142,18 @@ def historical_1257_build_registry_bytes():
     raw = (Path(__file__).parent / "fixtures/clientflow_69f_1256_closed_registry.json").read_bytes()
     assert hashlib.sha256(raw).hexdigest() == "86169c5b4d152a1ef50d914db77f317a8d2bd84cac73372bf6e19cc932fb9cb2"
     return raw
+
+
+# Exact previously reviewed bytes retained as test-only fixtures. Both 1256
+# and 1257 build contracts pin the same transaction implementation. Do not
+# substitute newer source or change historical approval pins.
+def historical_1256_1257_transaction_bytes():
+    raw = (Path(__file__).parent / "fixtures/clientflow_1256_1257_transaction.py.txt").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == "37a17c2c2074bb28b10ceb20066714cc5d675cbb328dc16881272b9b47149f71"
+    return raw
+
+
+def historical_1256_dispatcher_bytes():
+    raw = (Path(__file__).parent / "fixtures/clientflow_1256_rollback_dispatcher.py.txt").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == "8554c02ed1bd02edd867a73b687a442fececf8488ba596e0e0c9eb31b1e80b8d"
+    return raw
