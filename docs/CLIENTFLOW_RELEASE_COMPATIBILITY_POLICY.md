@@ -77,3 +77,14 @@ unsigned and wrong-hash denial, durable staging, unchanged predecessor,
 high-water and idempotent re-stage. The predecessor's active state is a
 fixture; the temporary envelope is never published. This is not a full
 direct activation, recovery or ordinary approval result.
+
+
+### Isolated historical activation and recovery evidence (69F-I42V)
+
+The preparation matrix also executes original activation and recovery state
+transitions on the actual staged predecessor and exact candidate test envelope.
+Real filesystem, approval and coordinator checks remain in force; service-manager
+operations and health are explicitly simulated. Verify denial, failure recovery,
+boot ordering, durable state, high-water and subsequent successful test activation.
+Actual functional health and authenticated backend exchange remain required;
+this isolated evidence cannot grant ordinary release approval or deployment.

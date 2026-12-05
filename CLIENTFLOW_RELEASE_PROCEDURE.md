@@ -878,3 +878,19 @@ later runtime seal; 1255–1256 must record it. Neither historical metadata nor
 actual client state is changed. No activation, real health, authenticated
 backend exchange, recovery, ordinary approval or deployment is claimed.
 Only JSON evidence is uploaded.
+
+
+### 69F-I42V: isolated historical activation and recovery transactions
+
+Extend the existing exact-archive matrix after the six successful real staging
+transactions. Reuse the ephemeral test envelope, historical transaction module,
+real coordinator, manifest approval binding, durable state, active symlink and
+materialized unit definitions. Simulate only the service manager/health boundary
+in an unprivileged disposable filesystem, denying unexpected host commands.
+Verify mismatched approval and coordinator denial before state mutation, inject
+a target health failure, check real predecessor recovery and independent high-water,
+then re-stage idempotently and execute a successful new test transaction. Verify
+boot-enabling occurs only after the corresponding durable simulated-health record,
+and the identity fixture remains unchanged. These results cannot certify actual
+host health, authenticated backend exchange, full activation or direct forward
+compatibility. No client, release, approval authority or frontend is modified.
