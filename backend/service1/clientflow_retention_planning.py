@@ -14,7 +14,8 @@ from .clientflow_managed_release_registry import validate_registry, require
 
 def plan_retention(document, *, installed, verified_render, verified_archive,
                    required_artifacts, security_policy, inventory_complete, installed_high_water=None,
-                   qualified_retry_targets=None, closed_correction_source=None):
+                   qualified_retry_targets=None, closed_correction_source=None,
+                   closed_successor_inventory=None):
     """Plan a steady-state inventory and explain blockers; never mutate.
 
     The registry's current retained list is the actual runtime contract, not
@@ -99,6 +100,20 @@ def plan_retention(document, *, installed, verified_render, verified_archive,
                 and required <= protected,
                 "Invalid protected closed correction retention")
         keep_render = protected
+    if closed_successor_inventory is not None:
+        # A closed successor review may retain a protected stable/predecessor
+        # rather than the newest three historical releases. This is projection
+        # only; the transaction coordinator must independently verify it.
+        require(closed_correction_source is None
+                and document["active"]["enabled"] is False
+                and isinstance(closed_successor_inventory, (list, tuple))
+                and list(closed_successor_inventory) == document["retained_release_ids"]
+                and len(closed_successor_inventory) == 3
+                and len(set(closed_successor_inventory)) == 3
+                and all(safe(rid) for rid in closed_successor_inventory)
+                and required <= set(closed_successor_inventory),
+                "Invalid closed successor retained inventory")
+        keep_render = set(closed_successor_inventory)
     # Never choose a different target or silently remove a protected artifact.
     blockers = []
     if not inventory_complete:
