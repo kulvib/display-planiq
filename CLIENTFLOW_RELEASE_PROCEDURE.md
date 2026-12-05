@@ -968,3 +968,14 @@ An interrupted filesystem operation can restore the original state before
 forward completion. Unknown or inconsistent states fail closed. Runtime
 startup and fresh locked authority integration are not enabled in this commit;
 physical installation, rollback, retirement and promotion remain separate.
+
+
+### 69F-I43E: correction startup and peer transaction
+
+The single-node entrypoint now recognizes a source-pinned correction mode.
+Root verifies real file and receipt evidence under mount/store exclusion;
+the local display_app peer owns relation locks and the revision CAS. Commit
+is a separate exact receipt-bound request following root re-verification.
+No process-local environment proof can enable the source-disabled correction.
+Predecessor restore and already committed restart are distinct. See runbook
+for the outstanding extended-outage and machine scope admission gates.

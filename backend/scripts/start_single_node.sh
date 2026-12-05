@@ -55,7 +55,7 @@ if [[ "$ROTATION_MODE" == ordinary ]]; then
     echo 'DISPLAY_RUNTIME_FENCE=PENDING_ROTATION' >&2
     exit 1
   fi
-elif [[ "$ROTATION_MODE" != rotation ]]; then
+elif [[ "$ROTATION_MODE" != rotation && "$ROTATION_MODE" != correction && "$ROTATION_MODE" != correction-restore ]]; then
   echo 'DISPLAY_RUNTIME_FENCE=UNKNOWN_ROTATION_MODE' >&2
   exit 1
 fi
@@ -79,7 +79,7 @@ export ENVIRONMENT="${ENVIRONMENT:-production}"
 export DISPLAY_PUBLIC_HTTPS_HOST="${DISPLAY_PUBLIC_HTTPS_HOST:-api.display.planiq.dk}"
 
 fresh_cluster=0
-if [[ "$ROTATION_MODE" == rotation && ! -f "$PGDATA/PG_VERSION" ]]; then
+if [[ "$ROTATION_MODE" != ordinary && ! -f "$PGDATA/PG_VERSION" ]]; then
   echo 'DISPLAY_RUNTIME_FENCE=ROTATION_REQUIRES_EXISTING_DATABASE' >&2
   exit 1
 fi
@@ -114,10 +114,26 @@ fi
 
 # Rotation must finish under the inherited mount fence before migrations
 # or any API worker. Historical reviews retain their original contract.
+unset DISPLAY_RUNTIME_CLOSED_CORRECTION_PROOF
 if [[ "$ROTATION_MODE" == rotation ]]; then
   python /opt/display/scripts/clientflow_rotation_startup.py --execute 9
   if [[ -e "$ROTATION_JOURNAL" || -L "$ROTATION_JOURNAL" ]]; then
     echo 'DISPLAY_RUNTIME_FENCE=PENDING_ROTATION' >&2
+    exit 1
+  fi
+fi
+
+if [[ "$ROTATION_MODE" == correction || "$ROTATION_MODE" == correction-restore ]]; then
+  correction_status="$(python /opt/display/scripts/clientflow_rotation_startup.py --execute 9)"
+  printf '%s\n' "$correction_status"
+  if [[ -e "$ROTATION_JOURNAL" || -L "$ROTATION_JOURNAL" ]]; then
+    echo 'DISPLAY_RUNTIME_FENCE=PENDING_CORRECTION' >&2
+    exit 1
+  fi
+  if [[ "$ROTATION_MODE" == correction && "$correction_status" == "DISPLAY_CLOSED_CORRECTION=COMPLETE" ]]; then
+    export DISPLAY_RUNTIME_CLOSED_CORRECTION_PROOF="08feda652ea665a5ab50cbe4b4709e3aba674b57210e63aaca2434ecf7be2b2b"
+  elif [[ "$ROTATION_MODE" != correction-restore || "$correction_status" != "DISPLAY_CLOSED_CORRECTION=RESTORED" ]]; then
+    echo 'DISPLAY_RUNTIME_FENCE=CORRECTION_PROOF_MISSING' >&2
     exit 1
   fi
 fi
@@ -128,7 +144,7 @@ fi
 # This process-local proof is never taken from Render configuration.
 # The root coordinator verifies the actual durable retirement completion.
 unset DISPLAY_RUNTIME_MACHINE_INSTALL_RETIREMENT_PROOF
-if [[ "$fresh_cluster" -eq 0 ]]; then
+if [[ "$fresh_cluster" -eq 0 && "$ROTATION_MODE" != correction && "$ROTATION_MODE" != correction-restore ]]; then
   retirement_status="$(python /opt/display/scripts/clientflow_rotation_startup.py --retire-if-ready 9)"
   if [[ -n "$retirement_status" ]]; then
     printf '%s\n' "$retirement_status"

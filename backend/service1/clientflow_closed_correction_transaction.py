@@ -165,35 +165,56 @@ def _control_row(conn):
         .where(table.c.id == 1).with_for_update(nowait=True)).mappings().one())
 
 
-def rebind_locked_control(conn, rotation, *, now):
-    """Exact revision CAS inside caller's existing PostgreSQL transaction.
+def expected_forward_receipt(review, plan):
+    """Derive the exact receipt independently of the privileged observer."""
+    snapshots = plan["rotation_snapshots"]
+    receipt = terminal_receipt(plan, snapshots,
+        active={rid: snapshots[rid] for rid in plan["after"]},
+        staged={plan["incoming"]: snapshots[plan["incoming"]]},
+        parked={plan["outgoing"]: snapshots[plan["outgoing"]]},
+        registry_fingerprint=plan["proposed_registry_fingerprint"],
+        control=review["current_control"], disposition="forward", schema=RECEIPT_SCHEMA)
+    return {**receipt, "completion_receipt_sha256": fingerprint(receipt),
+            "pending_intent_cleared": True}
 
-    The caller owns the live authority table locks and the outer commit.
-    This function owns no independent transaction and never opens a gate.
-    Hold the rotation context (mount and store locks) through DB commit.
-    On a lost response, retry via the exact observed registry/control/receipt.
+
+def apply_peer_verified_control_revision(conn, review, plan, receipt, *, now):
+    """CAS after the trusted root coordinator verified the actual receipt.
+
+    The peer owns the real DB locks. The root must verify the files again and
+    request commit while still locked. This is not a public admission API.
     """
-    require(isinstance(rotation, ClosedCorrectionRotation)
-            and conn.dialect.name == "postgresql" and conn.in_transaction()
-            and isinstance(now, datetime) and now.tzinfo is not None,
-            "Locked PostgreSQL correction context required")
-    binding, control = rotation._assert_authority(rotation.plan["proposed_registry_fingerprint"])
-    prior, next_ = rotation.review["current_control"], rotation.review["proposed_control"]
-    require(_control_row(conn) == control, "Database/authority control differs")
-    receipt = rotation.verify_forward_receipt()
+    require(conn.dialect.name == "postgresql" and conn.in_transaction()
+            and isinstance(now, datetime) and now.tzinfo is not None
+            and receipt == expected_forward_receipt(review, plan),
+            "Locked PostgreSQL correction and exact forward receipt required")
+    prior, next_ = review["current_control"], review["proposed_control"]
+    control = _control_row(conn)
+    require(control in (prior, next_), "Original or rebound closed revision required")
     if control == next_:
         return {"state": "already_rebound", "receipt_sha256": receipt["completion_receipt_sha256"],
                 "revision": next_["revision"], "ordinary_distribution_authorized": False}
-    require(control == prior, "Original closed revision required")
     table = ClientFlowReleaseControl.__table__
     criteria = [table.c.id == 1, *(table.c[key] == value for key, value in prior.items())]
     result = conn.execute(update(table).where(*criteria).values(
         revision=next_["revision"], updated_at=now, updated_by_user_id=None))
     require(result.rowcount == 1 and _control_row(conn) == next_,
             "Exact correction control compare-and-swap failed")
-    # Read the actual changed control again through the caller's authority
-    # observer. The receipt still binds the old revision, never rewritten.
-    require(rotation._assert_authority(binding)[1] == next_, "Rebound control observation differs")
-    require(rotation.verify_forward_receipt() == receipt, "Correction receipt changed after rebind")
     return {"state": "rebound_in_transaction", "receipt_sha256": receipt["completion_receipt_sha256"],
             "revision": next_["revision"], "ordinary_distribution_authorized": False}
+
+
+def rebind_locked_control(conn, rotation, *, now):
+    """Same-process adapter; caller holds both filesystem locks through commit."""
+    require(isinstance(rotation, ClosedCorrectionRotation)
+            and conn.dialect.name == "postgresql" and conn.in_transaction()
+            and isinstance(now, datetime) and now.tzinfo is not None,
+            "Locked PostgreSQL correction context required")
+    binding, control = rotation._assert_authority(rotation.plan["proposed_registry_fingerprint"])
+    require(_control_row(conn) == control, "Database/authority control differs")
+    receipt = rotation.verify_forward_receipt()
+    result = apply_peer_verified_control_revision(conn, rotation.review, rotation.plan, receipt, now=now)
+    require(rotation._assert_authority(binding)[1] == rotation.review["proposed_control"],
+            "Rebound control observation differs")
+    require(rotation.verify_forward_receipt() == receipt, "Correction receipt changed after rebind")
+    return result
