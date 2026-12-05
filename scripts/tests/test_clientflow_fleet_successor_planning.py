@@ -1,0 +1,147 @@
+"""General closed successor planning with real archived evidence and 100 clients."""
+from copy import deepcopy
+import json
+from pathlib import Path
+
+import pytest
+
+from scripts import review_clientflow_successor as review
+from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog
+from service1.clientflow_rollback_archive_reference import load_reference
+from service1.clientflow_closed_correction_planning import AUTHORITY_FLAGS
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def inputs():
+    registry = load_registry()
+    evidence = json.loads(review.EVIDENCE.read_bytes())
+    return registry, evidence, load_reference(registry)
+
+
+def compile(registry, evidence, refs, **kw):
+    return review.compile_review(evidence=evidence, registry=registry, archive_reference=refs, **kw)
+
+
+def test_actual_closed_successor_observation_and_archive():
+    registry, evidence, refs = inputs()
+    plan = compile(registry, evidence, refs)
+    assert plan["before"] == registry["retained_release_ids"]
+    assert plan["after"] == ["clientflow-1.4.5-seq-1255",
+                            "clientflow-1.4.7-seq-1257", "clientflow-1.4.8-seq-1258"]
+    assert plan["outgoing"] == "clientflow-1.4.6-seq-1256"
+    assert plan["required_staging_bytes"] == 291405824
+    assert plan["proposed_control"]["revision"] == 8
+    assert plan["fleet_count"] == 1
+    assert len(plan["provisional_closed_edges"]) == 7
+    assert plan["registry_draft"]["releases"][:-1] == registry["releases"]
+    assert plan["registry_draft"]["transitions"][:len(registry["transitions"])] == registry["transitions"]
+    assert plan["archive_reference_draft"][:-1] == refs["verified"]
+    assert plan["registry_draft"]["active"]["enabled"] is False
+    assert all(plan[key] is False for key in AUTHORITY_FLAGS)
+    assert plan["ordinary_certified_sources"] == []
+    assert plan["direct_forward_certified"] is False
+    assert plan["projected_retention"]["archive_removal_candidates"] == []
+    assert plan["fresh_live_execution_observation"] is False
+
+
+@pytest.mark.parametrize("count", [1, 25, 50, 100])
+def test_mixed_version_fleet_without_designated_client(count):
+    registry, evidence, refs = inputs()
+    obs = evidence["preflight"]
+    sources = [p["source_release_id"] for p in evidence["matrix_pairs"]]
+    seq = {r["snapshot"]["target_release_id"]: r["snapshot"]["target_release_sequence"]
+           for r in registry["releases"]}
+    # Synthetic arbitrary client IDs, mixed versions and offline status.
+    installed = {str(1000+i): sources[i % len(sources)] for i in range(count)}
+    obs["database"]["clients"] = {cid: {"release_id": rid,
+        "evidence": "durable_installation", "online": int(cid) % 4 != 0}
+        for cid, rid in installed.items()}
+    obs["survey"]["installed"] = installed
+    obs["survey"]["installed_high_water"] = {cid: seq[rid] for cid, rid in installed.items()}
+    plan = compile(registry, evidence, refs)
+    assert plan["fleet_count"] == count
+    assert len(plan["online_client_ids"]) + len(plan["offline_client_ids"]) == count
+    paths = plan["projected_retention"]["client_paths"]
+    assert set(paths) == {int(cid) for cid in installed}
+    assert all(paths[int(cid)]["path"] == [rid, plan["incoming"]["target_release_id"]]
+               and paths[int(cid)]["execution_authorized"] is False for cid, rid in installed.items())
+    assert len(plan["after"]) == 3 and not plan["projected_retention"]["blockers"]
+    assert all(plan[key] is False for key in AUTHORITY_FLAGS)
+
+
+@pytest.mark.parametrize("fault", ["missing_client", "unknown_source", "high_water",
+    "wrong_digest", "matrix_missing", "matrix_duplicate", "archive_changed",
+    "dependency", "capacity", "revoked", "authority"])
+def test_invalid_evidence_never_yields_plan(fault):
+    registry, evidence, refs = inputs()
+    obs = evidence["preflight"]
+    if fault == "missing_client":
+        obs["survey"]["installed"] = {}
+    elif fault == "unknown_source":
+        obs["database"]["clients"]["3"]["release_id"] = "unknown"
+        obs["survey"]["installed"]["3"] = "unknown"
+    elif fault == "high_water":
+        obs["survey"]["installed_high_water"]["3"] = 1258
+    elif fault == "wrong_digest":
+        evidence["matrix_pairs"][-1]["source_bundle_sha256"] = "0"*64
+    elif fault == "matrix_missing":
+        evidence["matrix_pairs"].pop()
+    elif fault == "matrix_duplicate":
+        evidence["matrix_pairs"].append(deepcopy(evidence["matrix_pairs"][-1]))
+    elif fault == "archive_changed":
+        evidence["archive_report"]["verified"][0]["manifest_sha256"] = "0"*64
+    elif fault == "dependency":
+        obs["database"]["required_artifacts"].append("clientflow-1.4.6-seq-1256")
+    elif fault == "capacity":
+        obs["available_bytes"] = 291405823
+    elif fault == "revoked":
+        obs["security_policy"]["revoked_release_ids"] = [obs["control"]["stable_release_id"]]
+    elif fault == "authority":
+        evidence["archive_report"]["deployment_authorized"] = True
+    with pytest.raises(ValueError):
+        compile(registry, evidence, refs)
+
+
+def test_promoted_closed_standard_uses_same_successor_planner():
+    registry, evidence, refs = inputs()
+    obs = evidence["preflight"]
+    stable = registry["active"]["target_release_id"]
+    snap = obs["verified_render"][stable]
+    obs["control"].update(stable_release_id=stable, stable_bundle_sha256=snap["bundle_sha256"],
+                          revision=registry["active"]["revision"] + 1)
+    obs["database"].update(stable_release_id=stable, required_artifacts=[stable],
+                           control_revision=obs["control"]["revision"])
+    plan = compile(registry, evidence, refs, catalog=closed_managed_catalog(registry, stable))
+    assert plan["after"] == ["clientflow-1.4.6-seq-1256", stable, plan["incoming"]["target_release_id"]]
+    assert plan["proposed_control"]["revision"] == obs["control"]["revision"] + 1
+    assert plan["registry_draft"]["active"]["source_release_id"] == stable
+    assert plan["registry_draft"]["active"]["enabled"] is False
+
+
+def test_legacy_and_fleet_planners_coexist_without_database_imports():
+    import subprocess
+    import sys
+
+    # A fresh interpreter blocks SQL/ORM dependencies rather than relying
+    # on the test process's already loaded application modules.
+    code = """
+import sys
+import importlib.abc
+
+class DenyDatabaseImports(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split('.')[0] in {'sqlmodel', 'sqlalchemy'}:
+            raise AssertionError('Pure review imported database dependency: ' + fullname)
+
+sys.meta_path.insert(0, DenyDatabaseImports())
+from service1.clientflow_successor_planning import propose_successor
+from service1.clientflow_fleet_successor_planning import compile_closed_successor
+assert callable(propose_successor) and callable(compile_closed_successor)
+"""
+    import os
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(str(p) for p in (
+        ROOT / "backend", ROOT / "client/release/lib", ROOT))
+    subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT, env=env,
+                   check=True, timeout=30)

@@ -485,3 +485,33 @@ The synthetic planning test is not a current Render observation.
 A fresh authenticated preflight and reviewed history-compatible execution
 binding are still required; no registry, control, rotation, or installation
 authority is opened by this change.
+
+### 69F-I45E — shared closed fleet successor plan
+
+The 2026-12-05 19:19:43 UTC read-only Render preflight passed at
+ee39b10d5d3053d20720f8f5b75b464bab9456b4. It observed closed revision 7,
+durable authenticated installed 1257/high-water 1257, 12 local records,
+no database blocker, no pending rotation, exact retained 1255/1256/1257
+and 859262976 bytes available (291405824 required). It grants no mutation.
+
+Use the version-neutral closed fleet successor planner rather than creating
+another designated-client correction rule. It binds provisional source
+edges to exact independent archive matrix rows; no version-range inference.
+The staged review combines the actual seven PASS rows from matrix
+47555214196 and archive job 145790474074 in run 47557337047 with the
+observed preflight. It retains all approved archives, proposes three
+active server artifacts, preserves the closed standard and active
+predecessor, and works for mixed-version fleet inventories (tested at
+1/25/50/100 synthetic identities). Existing managed order limit and queue
+parallelism remain unchanged. Unknown inventory, high-water conflicts,
+missing archive proof, revoked sources and protected dependencies deny
+the plan. Offline status alone is not proof of installation; the existing
+authenticated collection/freshness rules still apply at execution.
+
+This is a non-authorizing draft; do not treat simulated host health as
+physical acceptance, alter historical machine-order bindings, or enable
+ordinary distribution. The existing runtime transaction and delivery
+admission must consume an independently reviewed generic execution
+binding before a registry cutover. No client runtime, signer, deployment,
+store or database changes are made here. Keep prior review fingerprints
+and receipts unchanged. Run the new review and CI before execution.
