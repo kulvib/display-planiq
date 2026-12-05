@@ -7,9 +7,11 @@ import pytest
 from scripts import verify_clientflow_managed_archive as audit
 
 
-def fixture():
+def fixture(*, release_id=None):
+    """Use the current register, selecting an exact ID for historical tests."""
     registry = audit.load_registry()
-    row = registry["releases"][-1]
+    row = (registry["releases"][-1] if release_id is None
+           else audit.release_record(registry, release_id))
     snap, approval = row["snapshot"], row["approval"]
     tag = approval["github_release_tag"]
     prefix = f"repos/{audit.REPOSITORY}"

@@ -179,10 +179,14 @@ def test_matrix_download_reuses_exact_registered_dispatch_before_and_after(tmp_p
 
     registry, rows, refs = matrix.scope(historical_candidate_source)
     row = rows[-1]
-    _, fixture_row, endpoints = fixture()
-    assert row == fixture_row
     rid = row["snapshot"]["target_release_id"]
     assert rid == review.RID
+    # Compare the historical build input against the same immutable identity
+    # in the current register, not whichever release was registered last.
+    _, fixture_row, endpoints = fixture(release_id=review.RID)
+    assert row == fixture_row
+    assert row["snapshot"] == review.TARGET["snapshot"]
+    assert row["approval"] == review.TARGET["approval"]
     endpoint = next(k for k in endpoints if "/actions/runs/" in k)
     endpoints[endpoint]["head_sha"] = review.APPROVAL_SHA
     endpoints[endpoint]["head_branch"] = "main"
