@@ -417,3 +417,31 @@ A new release must have a preparation seal; historical records without seals
 are not silently backfilled. The source change is not a new approved artifact:
 a distinct successor identity, exact CI, independent archive qualification,
 and physical verification are required before distribution.
+
+### 69F-I45B — prepare the distinct cache-safe 1258 source
+
+Physical read-only re-observation on Viborg1 found 38 source bytecode files
+in two directories and 116 runtime bytecode files in 15 directories under
+1257. Both independently projected digests matched their original references;
+the unprojected source and runtime integrity checks failed. The 1256
+manifest, bundle, source and runtime seal checks passed. Do not treat the
+diagnostic projection as an accepted seal or repeatedly clean the active
+package as routine release management.
+
+Advance only the source identity to 1.4.8 / 1258, retaining the reviewed
+PR 544 launch and health fixes. The unsigned candidate gate pins the actual
+closed revision-7 registry, approved 1257 archive evidence and launch
+definitions. Existing exact 1257 build/handoff and historical matrix
+contracts remain independently verifiable. The 1258 matrix additionally
+downloads and exercises the approved 1257 source using the existing
+credential-free isolated transaction path. All seven ordinary source
+archives must pass; no historical source range implies approval.
+
+The catalog, registry, release authorization, trust files, signer, runtime
+inputs, existing approval bytes and Render configuration remain unchanged.
+An exact green main push may dispatch the unsigned canonical build only.
+Do not publish, authorize installation or change any local state on the
+basis of source eligibility. Independently verify the resulting candidate
+and archive before registering it. Preserve all old receipts and use the
+existing guarded recovery, rollback and retention mechanisms; there is no
+new pilot, backup dependency or private staging environment.

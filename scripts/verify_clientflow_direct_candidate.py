@@ -35,6 +35,7 @@ from scripts.verify_clientflow_candidate_handoff import verify as verify_handoff
 REPOSITORY = "kulvib/display-planiq"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 SCOPE = frozenset({1250, 1251, 1252, 1254, 1255, 1256})
+CACHE_FIXED_SCOPE = SCOPE | {1257}
 REGISTRY = "backend/service1/clientflow_managed_release_registry.json"
 POLICY = "backend/service1/clientflow_release_security_policy.json"
 # Each process imports the actual archive's release lib, not the current repo.
@@ -94,7 +95,7 @@ def historical_health_failure(transaction, sequence):
         if hasattr(transaction, "HealthCheckError"):
             raise RuntimeError("unexpected_legacy_health_error_contract")
         return transaction.TransactionError("Health checks fejlede for: " + unit)
-    if sequence in (1254, 1255, 1256):
+    if sequence in (1254, 1255, 1256, 1257):
         error_type = getattr(transaction, "HealthCheckError", None)
         if not isinstance(error_type, type) or not issubclass(error_type, transaction.TransactionError):
             raise RuntimeError("missing_structured_health_error_contract")
@@ -169,7 +170,7 @@ try:
             and installed["release_approval_reference"] == target["test_reference"]
             and installed["source_commit"] == target["source_commit"], "target_provenance_contract")
     sealed = "prepared_runtime_sha256" in installed
-    require(sealed == (seq in (1255, 1256)), "historical_runtime_seal_contract")
+    require(sealed == (seq in (1255, 1256, 1257)), "historical_runtime_seal_contract")
     require(stat.S_IMODE((layout.releases / tid).stat().st_mode) == 0o555,
             "target_release_not_immutable")
     repeated = stage(test_bundle, tid, target["test_bundle_sha256"])
@@ -305,7 +306,7 @@ try:
             and failure_record["activation_failure"]["step"] == "health_check"
             and failure_record["activation_failure"]["error_type"] == type(injected_failure).__name__,
             "historical_failure_journal_contract")
-    if seq in (1254, 1255, 1256):
+    if seq in (1254, 1255, 1256, 1257):
         require(failure_record["activation_failure"]["failed_units"] == ["clientflow-status-agent.service"],
                 "structured_health_failure_units")
     else:
@@ -368,23 +369,35 @@ def require_build_run(run, *, run_id, expected_sha=None):
     return sha
 
 
-def source_rows(registry):
+def source_rows(registry, *, expected_scope=SCOPE):
     archived = set(registry["archived_qualification_ids"])
     rows = [r for r in registry["releases"]
             if r["snapshot"]["target_release_id"] not in archived]
-    require(len(rows) == len(SCOPE)
-            and {r["snapshot"]["target_release_sequence"] for r in rows} == SCOPE
+    require(len(rows) == len(expected_scope)
+            and {r["snapshot"]["target_release_sequence"] for r in rows} == expected_scope
             and all(r["release"]["status"] == "supported" for r in rows),
             "Registered ordinary source scope changed; review required")
     return sorted(rows, key=lambda r: r["snapshot"]["target_release_sequence"])
 
 
-def scope():
-    # Build-64 tested these exact historical source archives before 1257 was
-    # registered. Do not reinterpret the successor as another candidate input.
+def scope(candidate_repo=None):
+    # Select reviewed scope from the exact candidate source, not a version
+    # range or today's catalog alone. Preserve the historical 1257 matrix.
     from scripts.review_clientflow_1257_correction import reviewed_1256_registry
-    registry = reviewed_1256_registry(load_registry())
-    rows = source_rows(registry)
+    if candidate_repo is not None:
+        identity = ((candidate_repo / "client/VERSION").read_text(encoding="ascii").strip(),
+                    json.loads((candidate_repo / "client/release/release-input.json").read_bytes())["release_sequence"])
+    else:
+        identity = ("1.4.7", 1257)
+    if identity == ("1.4.8", 1258):
+        from scripts.clientflow_69f_candidate_contract import verify_cache_fixed_base
+        verify_cache_fixed_base(candidate_repo)
+        registry = load_registry()
+        rows = source_rows(registry, expected_scope=CACHE_FIXED_SCOPE)
+    else:
+        require(identity == ("1.4.7", 1257), "Unreviewed candidate source scope")
+        registry = reviewed_1256_registry(load_registry())
+        rows = source_rows(registry)
     refs = {r["snapshot"]["target_release_id"]: r for r in load_reference(registry)["verified"]}
     require(all(row["snapshot"]["target_release_id"] in refs for row in rows),
             "Missing approved source archive reference")
@@ -395,8 +408,9 @@ def path_for(directory, row):
     return directory / (row["snapshot"]["target_release_id"] + ".tar")
 
 
-def download_inputs(directory):
-    _, rows, refs = scope()
+def download_inputs(directory, candidate_repo, source_sha):
+    registry, rows, refs = scope(candidate_repo)
+    check_source(candidate_repo, source_sha, registry)
     directory.mkdir(mode=0o700, parents=False, exist_ok=False)
     for row in rows:
         snap = row["snapshot"]
@@ -508,7 +522,7 @@ def evaluate_one(row, ref, archive, candidate, expected_id, expected_sha, *, tes
                 and staging["historical_health_error_type"] == (
                     "TransactionError" if snap["target_release_sequence"] in (1250, 1251, 1252)
                     else "HealthCheckError")
-                and staging["historical_runtime_seal_present"] is (snap["target_release_sequence"] in (1255, 1256))
+                and staging["historical_runtime_seal_present"] is (snap["target_release_sequence"] in (1255, 1256, 1257))
                 and staging["activation_verified"] is False
                 and staging["direct_forward_certified"] is False, "Invalid staging evidence")
         return {"source_release_id": snap["target_release_id"],
@@ -519,7 +533,7 @@ def evaluate_one(row, ref, archive, candidate, expected_id, expected_sha, *, tes
 def compare(directory, candidate_repo, handoff, source_sha, run_id, output):
     require(os.geteuid() != 0 and not os.environ.get("GH_TOKEN")
             and not os.environ.get("GITHUB_TOKEN"), "Require unprivileged credential-free proof")
-    registry, rows, refs = scope()
+    registry, rows, refs = scope(candidate_repo)
     check_source(candidate_repo, source_sha, registry)
     require(not directory.is_symlink() and directory.is_dir()
             and {p.name for p in directory.iterdir()} == {path_for(directory, row).name for row in rows},
@@ -559,7 +573,9 @@ def compare(directory, candidate_repo, handoff, source_sha, run_id, output):
               "candidate_sha256": digest, "canonical_build_run_id": run_id,
               "audit_source_commit": os.environ.get("GITHUB_SHA"),
               "security_policy_sha256": hashlib.sha256((ROOT / POLICY).read_bytes()).hexdigest(),
-              "environment": platform.platform(), "source_scope": "registered_ordinary_1250_through_1256",
+              "environment": platform.platform(), "source_scope": (
+                  "registered_ordinary_1250_through_1257" if len(rows) == len(CACHE_FIXED_SCOPE)
+                  else "registered_ordinary_1250_through_1256"),
               "pairs": pairs, "all_preparation_passed": all(p.get("historical_runtime_prepared") is True for p in pairs),
               "all_staging_passed": all(p.get("staging_transaction_verified") is True for p in pairs),
               "all_isolated_activation_recovery_passed": all(
@@ -596,7 +612,9 @@ def main():
             handle.write(f"sha={sha}\nrun_id={args.run_id}\n")
         return 0
     if args.mode == "download":
-        download_inputs(args.directory)
+        require(args.candidate_repo is not None and args.source_sha is not None,
+                "Exact candidate source required for archive download")
+        download_inputs(args.directory, args.candidate_repo, args.source_sha)
         return 0
     return 0 if compare(args.directory, args.candidate_repo, args.handoff,
                         args.source_sha, args.run_id, args.output) else 1
