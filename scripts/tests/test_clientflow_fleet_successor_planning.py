@@ -117,3 +117,31 @@ def test_promoted_closed_standard_uses_same_successor_planner():
     assert plan["proposed_control"]["revision"] == obs["control"]["revision"] + 1
     assert plan["registry_draft"]["active"]["source_release_id"] == stable
     assert plan["registry_draft"]["active"]["enabled"] is False
+
+
+def test_legacy_and_fleet_planners_coexist_without_database_imports():
+    import subprocess
+    import sys
+
+    # A fresh interpreter blocks SQL/ORM dependencies rather than relying
+    # on the test process's already loaded application modules.
+    code = """
+import sys
+import importlib.abc
+
+class DenyDatabaseImports(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split('.')[0] in {'sqlmodel', 'sqlalchemy'}:
+            raise AssertionError('Pure review imported database dependency: ' + fullname)
+
+sys.meta_path.insert(0, DenyDatabaseImports())
+from service1.clientflow_successor_planning import propose_successor
+from service1.clientflow_fleet_successor_planning import compile_closed_successor
+assert callable(propose_successor) and callable(compile_closed_successor)
+"""
+    import os
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(str(p) for p in (
+        ROOT / "backend", ROOT / "client/release/lib", ROOT))
+    subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT, env=env,
+                   check=True, timeout=30)

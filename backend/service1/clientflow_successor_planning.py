@@ -1,199 +1,111 @@
-"""Version-neutral, non-authorizing successor planning for the managed fleet.
+"""Generate a closed successor proposal from explicit immutable approval inputs.
 
-Historical correction plans/receipts are immutable. This planner uses the
-same registry, archive and retention validators for future closed reviews.
-A successful isolated archive matrix is not physical activation evidence.
+Neither version ranges nor a newer sequence certify a transition. A caller
+must verify the real archive independently; this pure function never admits
+an update or writes a registry, catalogue, database or release store.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
 from copy import deepcopy
 
 from .clientflow_managed_release_registry import (
-    validate_registry, validate_successor_registry, require, release_record,
-    require_closed_managed_binding, closed_managed_catalog,
+    closed_managed_catalog, release_record, require, require_closed_managed_binding,
+    validate_registry, validate_successor_registry,
 )
-from .clientflow_retention_archive_reference import verified_rows
 from .clientflow_rotation_planning import fingerprint
 from .clientflow_retention_planning import plan_retention
-from .clientflow_rotation_transaction import RESERVE
-
-# Match the existing managed order limit; CI exercises the required 100.
-from .clientflow_managed_rollout import MAX_ORDER_CLIENTS
-from .clientflow_closed_correction_planning import AUTHORITY_FLAGS
-
-MODE = "review_only_closed_fleet_successor_v1"
-MATRIX_PASS = (
-    "historical_format_verified", "historical_runtime_prepared",
-    "staging_transaction_verified", "isolated_activation_transaction_verified",
-    "isolated_automatic_recovery_verified", "high_water_verified",
-    "identity_fixture_preserved", "predecessor_preserved", "idempotency_verified",
-    "unsigned_install_denied", "unsigned_stage_denied",
-    "wrong_activation_authority_denied", "wrong_hash_denied",
-)
 
 
-def matrix_sources(current, target, pairs, security_policy):
-    """Bind provisional routes to actual immutable source/candidate identities."""
-    rows = {r["snapshot"]["target_release_id"]: r["snapshot"] for r in current["releases"]}
-    require(isinstance(pairs, list) and 1 <= len(pairs) <= len(rows),
-            "Missing exact preparation evidence")
-    eligible = set()
-    for pair in pairs:
-        require(isinstance(pair, dict), "Invalid preparation row")
-        rid = pair.get("source_release_id")
-        require(isinstance(rid, str) and rid in rows and rid not in eligible,
-                "Unknown or duplicate preparation source")
-        snap = rows[rid]
-        require(rid not in current.get("archived_qualification_ids", [])
-                and rid not in security_policy["revoked_release_ids"]
-                and snap["target_release_sequence"] >= security_policy["minimum_safe_release_sequence"]
-                and snap["target_release_sequence"] < target["target_release_sequence"]
-                and pair.get("source_bundle_sha256") == snap["bundle_sha256"]
-                and pair.get("source_commit") == snap["source_commit"]
-                and pair.get("candidate_id") == target["target_release_id"]
-                and pair.get("candidate_sha256") == target["release_candidate_sha256"]
-                and pair.get("status") == "PASS"
-                and pair.get("activation_verified") is False
-                and pair.get("direct_forward_certified") is False
-                and all(pair.get(k) is True for k in MATRIX_PASS),
-                "Preparation source/candidate evidence differs")
-        eligible.add(rid)
-    return sorted(eligible, key=lambda rid: rows[rid]["target_release_sequence"])
-
-
-def compile_closed_successor(current, *, catalog, control, candidate, archive_rows,
-                             database, verified_render, survey, security_policy,
-                             available_bytes, preparation_pairs):
-    """Plan a closed successor for the complete observed fleet, never execute.
-
-    Supports both an unpromoted predecessor and a promoted closed standard.
-    Known installed versions need exact preparation evidence, not a version
-    range. Offline status is recorded, not silently equated to an online
-    installation. Missing authenticated evidence blocks destructive rotation.
-    """
+def propose_successor(current, *, catalog, control, candidate, certified_sources,
+                      security_policy, verified_archive, archive_pending_qualification=None):
     validate_registry(current)
     active = current["active"]
-    stable = require_closed_managed_binding(current, catalog, control)
-    stable_id = stable["target_release_id"]
-    require(active["enabled"] is False, "Successor requires closed authority")
-    from .clientflow_qualification_planning import qualification_pending
-    require(not qualification_pending(current), "Outstanding historical qualification")
-    old = current["retained_release_ids"]
-    require(len(old) == 3 and stable_id in old
-            and isinstance(verified_render, Mapping) and set(verified_render) == set(old)
-            and all(verified_render[rid] == release_record(current, rid)["snapshot"] for rid in old),
-            "Exact three retained archives required")
-    require(isinstance(database, dict) and database.get("database_snapshot_complete") is True
-            and database.get("blockers") == []
-            and database.get("stable_release_id") == stable_id
-            and database.get("control_revision") == control["revision"]
-            and sorted(database.get("retained_contract", [])) == sorted(old),
-            "Closed database scope differs")
-    clients = database.get("clients")
-    require(isinstance(clients, Mapping) and len(clients) <= MAX_ORDER_CLIENTS
-            and all(type(cid) is int and cid > 0 and isinstance(row, dict)
-                    and row.get("evidence") == "durable_installation"
-                    and type(row.get("online")) is bool
-                    and isinstance(row.get("release_id"), str)
-                    for cid, row in clients.items()), "Incomplete durable fleet inventory")
-    installed = {cid: row["release_id"] for cid, row in clients.items()}
-    require(isinstance(survey, Mapping) and survey.get("installed") == installed
-            and survey.get("trusted_collection_required") is True
-            and survey.get("rotation_authorized") is False
-            and survey.get("deletion_authorized") is False,
-            "Incomplete authenticated fleet inventory")
-    floors = survey.get("installed_high_water")
-    require(isinstance(floors, Mapping) and set(floors) == set(installed),
-            "Incomplete authenticated high-water")
+    stable = active["target_release_id"]
+    require(active["enabled"] is False, "Close current transition first")
+    require(require_closed_managed_binding(current, catalog, control)["target_release_id"] == stable,
+            "Current target must be promoted")
+    require(len(current["retained_release_ids"]) == 3, "Exact three-package baseline required")
     require(isinstance(candidate, dict) and set(candidate) == {"snapshot", "release", "approval"},
-            "Invalid successor record")
-    target = candidate["snapshot"]
-    rid = target["target_release_id"]
-    require(rid not in {r["snapshot"]["target_release_id"] for r in current["releases"]}
-            and type(target["target_release_sequence"]) is int
-            and target["target_release_sequence"] > max(
-                r["snapshot"]["target_release_sequence"] for r in current["releases"]),
-            "Successor must be a new higher immutable identity")
-    require(type(available_bytes) is int and available_bytes >= target["bundle_size"] + RESERVE,
-            "Insufficient staging capacity; no pre-pruning")
-    require(isinstance(security_policy, dict)
-            and type(security_policy.get("minimum_safe_release_sequence")) is int
-            and security_policy["minimum_safe_release_sequence"] > 0
-            and isinstance(security_policy.get("revoked_release_ids"), list),
-            "Invalid security policy")
-    require(target["target_release_sequence"] >= security_policy["minimum_safe_release_sequence"]
-            and rid not in security_policy["revoked_release_ids"], "Successor revoked")
-    sources = matrix_sources(current, target, preparation_pairs, security_policy)
-    require(stable_id in sources and set(installed.values()) <= set(sources),
-            "Fleet source lacks exact preparation evidence")
-    for cid, installed_id in installed.items():
-        sequence = release_record(current, installed_id)["snapshot"]["target_release_sequence"]
-        require(type(floors[cid]) is int and sequence <= floors[cid] < target["target_release_sequence"],
-                "Client high-water blocks successor")
-    dependencies = database.get("required_artifacts")
-    require(isinstance(dependencies, list) and stable_id in dependencies
-            and all(isinstance(item, str) and item in old for item in dependencies),
-            "Unknown active artifact dependency")
-    protected = set(dependencies) | {stable_id, active["target_release_id"], rid}
-    require(len(protected) <= 3, "Protected packages exceed server retention")
-    def safe_old(item):
-        snap = release_record(current, item)["snapshot"]
-        return (item not in security_policy["revoked_release_ids"]
-                and item not in current.get("archived_qualification_ids", [])
-                and snap["target_release_sequence"] >= security_policy["minimum_safe_release_sequence"])
-    require(all(safe_old(item) for item in protected - {rid}), "Protected package is unsafe")
-    keep = set(protected)
-    for item in sorted(old, key=lambda item: release_record(current, item)["snapshot"][
-            "target_release_sequence"], reverse=True):
-        if len(keep) == 3:
-            break
-        if safe_old(item):
-            keep.add(item)
-    require(len(keep) == 3 and len(set(old) - keep) == 1, "Exact successor rotation unavailable")
-    draft = deepcopy(current)
-    draft["releases"].append(deepcopy(candidate))
-    revision = control["revision"] + 1
-    edges = [{"source_release_id": item, "target_release_id": rid, "revision": revision}
-             for item in sources]
-    draft["transitions"].extend(edges)
-    draft["active"] = {"source_release_id": stable_id, "target_release_id": rid,
-                       "revision": revision, "enabled": False}
-    draft["retained_release_ids"] = sorted(keep, key=lambda item:
-        release_record(draft, item)["snapshot"]["target_release_sequence"])
-    validate_successor_registry(current, draft)
-    require(closed_managed_catalog(draft, stable_id) == catalog,
-            "Successor may not change closed standard")
-    next_control = {**control, "revision": revision}
-    require_closed_managed_binding(draft, catalog, next_control)
-    archive = verified_rows(draft, archive_rows)
-    final = {item: release_record(draft, item)["snapshot"] for item in draft["retained_release_ids"]}
-    retention = plan_retention(draft, installed=installed, verified_render=final,
-        verified_archive={item: row["snapshot"] for item, row in archive.items()},
-        required_artifacts=dependencies, security_policy=security_policy,
-        inventory_complete=True, installed_high_water=floors,
-        closed_successor_inventory=draft["retained_release_ids"])
-    require(not retention["blockers"]
-            and retention["proposed_render_ids"] == draft["retained_release_ids"],
-            "Projected retention dependencies block successor")
-    # Keep permanent archive evidence; never propose GitHub deletion as part
-    # of a server store rotation. Final store is a projection, not live proof.
-    retention["archive_removal_candidates"] = []
-    retention["proposed_archive_ids"] = sorted(archive, key=lambda item:
-        release_record(draft, item)["snapshot"]["target_release_sequence"])
-    return {"mode": MODE, "old_registry_fingerprint": fingerprint(current),
-            "draft_registry_fingerprint": fingerprint(draft), "registry_draft": draft,
-            "catalog_unchanged": deepcopy(catalog), "current_control": deepcopy(control),
-            "proposed_control": next_control, "incoming": deepcopy(target),
-            "outgoing": next(iter(set(old) - keep)), "before": list(old),
-            "after": list(draft["retained_release_ids"]),
-            "archive_reference_draft": list(archive.values()),
-            "archive_preserve_ids": sorted(archive), "projected_retention": retention,
-            "projected_retention_only": True, "provisional_closed_edges": edges,
-            "fleet_count": len(clients), "online_client_ids": sorted(
-                cid for cid, row in clients.items() if row["online"]),
-            "offline_client_ids": sorted(cid for cid, row in clients.items() if not row["online"]),
-            "required_staging_bytes": target["bundle_size"] + RESERVE,
-            "observed_available_bytes": available_bytes,
-            "ordinary_certified_sources": [], "direct_forward_certified": False,
-            "actual_client_rollback_verified": False, **dict.fromkeys(AUTHORITY_FLAGS, False)}
+            "Invalid candidate record")
+    require(isinstance(candidate["snapshot"], dict), "Invalid candidate snapshot")
+    incoming = candidate["snapshot"].get("target_release_id")
+    old_ids = {row["snapshot"]["target_release_id"] for row in current["releases"]}
+    require(isinstance(incoming, str), "Invalid candidate identity")
+    archived = set(current.get("archived_qualification_ids", []))
+    require(incoming not in archived, "Archived qualification cannot be reused")
+    from .clientflow_qualification_planning import pending_qualification_edges
+    pending = pending_qualification_edges(current)
+    require(len(pending) <= 1, "Ambiguous pending qualification")
+    pending_id = pending[0]["target_release_id"] if pending else None
+    require(isinstance(verified_archive, dict), "Verified archive inventory required")
+    if pending_id is not None and pending_id != incoming:
+        require(archive_pending_qualification == pending_id
+                and verified_archive.get(pending_id) == release_record(current, pending_id)["snapshot"],
+                "Explicit archived qualification and verified bytes required")
+        archived.add(pending_id)
+    else:
+        require(archive_pending_qualification is None, "Unexpected qualification disposition")
+    preregistered = incoming in old_ids
+    if preregistered:
+        # A reviewed qualification may have appended this exact immutable
+        # record and its future edge before standard promotion. No overwrite.
+        require(release_record(current, incoming) == candidate
+                and incoming not in current["retained_release_ids"]
+                and {"source_release_id": stable, "target_release_id": incoming,
+                     "revision": control["revision"]} in current["transitions"],
+                "Candidate is not the exact preregistered successor")
+    require(type(candidate["snapshot"].get("target_release_sequence")) is int
+            and candidate["snapshot"]["target_release_sequence"] >
+            max(row["snapshot"]["target_release_sequence"] for row in current["releases"]
+                if row["snapshot"]["target_release_id"] != incoming),
+            "Candidate must advance registered sequence")
+    require(isinstance(certified_sources, (list, tuple))
+            and all(isinstance(rid, str) and rid in old_ids for rid in certified_sources)
+            and len(set(certified_sources)) == len(certified_sources)
+            and stable in certified_sources
+            and not set(certified_sources) & archived, "Explicit certified stable source required")
+    proposed = deepcopy(current)
+    if archived:
+        proposed["archived_qualification_ids"] = sorted(archived)
+    if not preregistered:
+        proposed["releases"].append(deepcopy(candidate))
+    revision = control["revision"]
+    for rid in sorted(certified_sources):
+        edge = {"source_release_id": rid, "target_release_id": incoming, "revision": revision}
+        if edge not in proposed["transitions"]:
+            proposed["transitions"].append(edge)
+    proposed["active"] = {"source_release_id": stable, "target_release_id": incoming,
+                          "revision": revision, "enabled": False}
+    oldest = min(current["retained_release_ids"], key=lambda rid:
+                 release_record(current, rid)["snapshot"]["target_release_sequence"])
+    require(oldest != stable, "Stable package must survive")
+    proposed["retained_release_ids"] = sorted(
+        (set(current["retained_release_ids"]) - {oldest}) | {incoming},
+        key=lambda rid: release_record(proposed, rid)["snapshot"]["target_release_sequence"])
+    validate_successor_registry(current, proposed)
+    from .clientflow_rollback_reentry import require_reentry
+    reentry = require_reentry(proposed, security_policy=security_policy)
+    require(isinstance(verified_archive, dict)
+            and verified_archive.get(incoming) == candidate["snapshot"],
+            "Candidate archive bytes not independently observed")
+    # Validate all observed snapshots, eligibility and latest-three policy,
+    # even here where external client and Render observations are unavailable.
+    retention = plan_retention(proposed, installed={}, verified_render={},
+        verified_archive=verified_archive, required_artifacts=[stable],
+        security_policy=security_policy, inventory_complete=False)
+    require(archived <= set(verified_archive)
+            and set(retention["proposed_render_ids"]) == set(proposed["retained_release_ids"])
+            and "target_not_safe" not in retention["blockers"],
+            "Candidate conflicts with safety/retention policy")
+    expected = closed_managed_catalog(proposed, stable)
+    require(expected == catalog, "Successor must preserve the exact stable catalogue")
+    require_closed_managed_binding(proposed, expected, control)
+    return {"mode": "closed_successor_proposal", "current_fingerprint": fingerprint(current),
+            "proposed_fingerprint": fingerprint(proposed), "registry": proposed,
+            "catalog": expected, "outgoing": oldest, "incoming": incoming,
+            "certified_sources": sorted(certified_sources),
+            "rollback_reentry": reentry,
+            "archived_qualification_ids": sorted(archived),
+            "remaining_review": retention["blockers"],
+            "registry_write_authorized": False, "rotation_authorized": False,
+            "deployment_authorized": False, "deletion_authorized": False}

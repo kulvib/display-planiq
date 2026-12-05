@@ -14,7 +14,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "backend")]
 from service1.clientflow_managed_release_registry import load_registry, release_record, require
 from service1.clientflow_rollback_archive_reference import load_reference
 from service1.clientflow_rotation_planning import fingerprint
-from service1.clientflow_successor_planning import compile_closed_successor, matrix_sources
+from service1.clientflow_fleet_successor_planning import compile_closed_successor, matrix_sources
 
 EVIDENCE = ROOT / "backend/service1/clientflow_successor_review.stage.json"
 
