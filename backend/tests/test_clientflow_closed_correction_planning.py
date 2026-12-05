@@ -136,9 +136,14 @@ def test_second_closed_correction_preserves_standard_and_installed_source():
     from scripts.verify_clientflow_1258_archive import TARGET, RID
     from service1.clientflow_managed_release_registry import release_record
     from service1.clientflow_closed_correction_transaction import filesystem_plan
-    registry = load_registry()
+    from service1.clientflow_rotation_planning import fingerprint
+    # This module intentionally runs with the autouse historical revision-6
+    # registry. Derive revision 7 from the exact reviewed predecessor, rather
+    # than treating the historical fixture as the current revision-7 registry.
     previous = review.compile_review()
-    assert registry == previous["registry_draft"]
+    registry = deepcopy(previous["registry_draft"])
+    assert fingerprint(registry) == "08feda652ea665a5ab50cbe4b4709e3aba674b57210e63aaca2434ecf7be2b2b"
+    assert registry["active"]["revision"] == 7
     _, kw = inputs()
     source = registry["active"]["target_release_id"]
     stable = registry["active"]["source_release_id"]
