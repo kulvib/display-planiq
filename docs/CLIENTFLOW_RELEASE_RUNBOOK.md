@@ -515,3 +515,28 @@ admission must consume an independently reviewed generic execution
 binding before a registry cutover. No client runtime, signer, deployment,
 store or database changes are made here. Keep prior review fingerprints
 and receipts unchanged. Run the new review and CI before execution.
+
+### 69F-I45F — common durable successor transaction
+
+The shared fleet review now compiles to the existing persistent rotation
+engine and exact closed control revision compare-and-swap. The historical
+correction plan shape, journal fingerprint and receipt schema are unchanged.
+The fleet plan has a distinct mode and binds the complete immutable
+review. It can restore only against the old binding and resume forward
+only against the reviewed new binding. No control change may be committed
+without an independently verified forward receipt.
+
+A separate fresh dependency gate checks the complete current durable
+client inventory, authenticated high-water, prepared direct edges,
+independently rehashed before/after archive bytes, staging capacity and
+protected dependencies under caller-owned locks. It allows a changed
+fleet only with complete valid evidence. It does not treat an old survey
+or a synthetic test as live authority. All archives remain preserved.
+
+The same interruption, restore, tamper, receipt and disposable PostgreSQL
+CAS/peer tests exercise both historical and 100-client fleet reviews.
+The production startup selector and machine delivery admission are not
+changed by this package. The next integration must bind the current
+reviewed registry/receipt chain and call the live gate under the real
+startup locks before admitting the operation. Ordinary distribution is
+still closed; no release bytes, keys, live database or store are modified.
