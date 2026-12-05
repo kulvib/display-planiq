@@ -120,6 +120,22 @@ class RotationObservationPending(RuntimeError):
         super().__init__(stage)
 
 
+def superseded_observation(registry, *, runtime_commit, proof):
+    """Report applicability, not a new verification or authority grant."""
+    from scripts import clientflow_closed_correction_startup as correction
+    if fingerprint(registry) != correction.NEW:
+        return None
+    _, review, _ = correction.reviewed_scope()
+    require(registry == review["registry_draft"] and proof == correction.NEW,
+            "Exact completed corrective runtime required")
+    require(isinstance(runtime_commit, str) and re.fullmatch(r"[a-f0-9]{40}", runtime_commit),
+            "Exact deployed source required")
+    return {"mode": "historical_next_rotation_superseded", "runtime_commit": runtime_commit,
+            "registry_sha256": correction.NEW, "superseded_release_id": review["engineering_source"]["target_release_id"],
+            "current_release_id": review["incoming"]["target_release_id"],
+            "activation_authorized": False, "deployment_authorized": False}
+
+
 def observe_runtime():
     from sqlalchemy import text
     from sqlmodel import Session
@@ -137,10 +153,15 @@ def observe_runtime():
             and Path("/run/display-postgres").is_dir()
             and re.fullmatch(r"[a-f0-9]{40}", deployed), "Expected deployed single-node runtime")
     try:
+        from scripts import clientflow_closed_correction_startup as correction
+        registry = managed.load_registry()
+        superseded = superseded_observation(registry, runtime_commit=deployed,
+            proof=os.environ.get(correction.PROOF_ENV))
+        if superseded is not None:
+            return superseded
         draft, _ = load_next_rotation_draft()
         pinned, _, _, _ = reviewed_next_transition()
         require(pinned == {**draft, "activation_enabled": True}, "Restore-only startup pin differs")
-        registry = managed.load_registry()
         post_rotation = registry == draft["new_registry"]
     except Exception as exc:
         raise RotationObservationPending("source_pin") from exc
