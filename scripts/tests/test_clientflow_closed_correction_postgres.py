@@ -87,3 +87,56 @@ def rotation_tx(conn, factory):
     finally:
         if tx.is_active:
             tx.rollback()
+
+
+def test_peer_protocol_real_postgres_commit_and_disconnect(tmp_path):
+    from scripts import clientflow_closed_correction_startup as correction
+    from service1.clientflow_closed_correction_transaction import expected_forward_receipt
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        pytest.skip("Disposable GitHub CI PostgreSQL only")
+    raw = os.environ.get("DATABASE_URL", "")
+    url = make_url(raw)
+    assert (url.get_backend_name() == "postgresql" and url.host in ("127.0.0.1", "localhost")
+            and url.port == 5432 and url.database == "planiq_ci"
+            and os.environ.get("ENVIRONMENT") == "development")
+    current, review, mount, source, state = fixture(tmp_path)
+    engine = create_engine(raw)
+    try:
+        with engine.connect() as conn:
+            with conn.begin():
+                conn.execute(text("""CREATE TEMP TABLE clientflow_release_control (
+                    id integer primary key, stable_release_id text not null,
+                    stable_bundle_sha256 text not null, revision integer not null,
+                    cutover_enabled boolean not null, fleet_open boolean not null,
+                    fresh_install_open boolean not null, updated_at timestamptz not null,
+                    updated_by_user_id integer) ON COMMIT PRESERVE ROWS"""))
+                conn.execute(text("""INSERT INTO pg_temp.clientflow_release_control VALUES
+                    (1, :stable_release_id, :stable_bundle_sha256, :revision,
+                     false, false, false, now(), NULL)"""), review["current_control"])
+            @contextmanager
+            def scope():
+                yield lambda: {"registry_fingerprint": state["registry_fingerprint"],
+                               "control": _control_row(conn)}
+            for commit in (False, True, True):
+                tx = conn.begin()
+                with ClosedCorrectionRotation(mount, current, review, authority_scope=scope) as rotation:
+                    receipt = rotation.complete_files(source)
+                    assert receipt == expected_forward_receipt(review, rotation.plan)
+                    def observe():
+                        return {"registry_fingerprint": state["registry_fingerprint"],
+                                "control": _control_row(conn)}
+                    def commands():
+                        yield {"rebind": receipt}
+                        assert rotation.verify_forward_receipt() == receipt
+                        assert observe()["control"] == review["proposed_control"]
+                        yield {"commit": receipt["completion_receipt_sha256"]} if commit else None
+                    output = []
+                    correction.serve_locked(conn, tx, review, rotation.plan, restoring=False,
+                        completed=True, observe=observe, read=iter(commands()).__next__, write=output.append)
+                    assert not tx.is_active
+                    if commit:
+                        assert output[-1] == {"committed": True}
+                with conn.begin():
+                    assert _control_row(conn) == review["proposed_control" if commit else "current_control"]
+    finally:
+        engine.dispose()

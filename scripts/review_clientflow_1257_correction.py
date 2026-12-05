@@ -66,15 +66,17 @@ def compare_archive_evidence(reviewed, observed):
             "Corrected runtime comparison changed")
 
 
-def compile_review(*, fresh_report=None):
+def compile_review(*, fresh_report=None, registry=None, archive_reference=None):
     doc = reviewed_inputs()
     observation = doc["preflight"]
-    registry = load_registry()
+    registry = load_registry() if registry is None else deepcopy(registry)
     require(fingerprint(registry) == observation["registry_fingerprint"],
             "Original reviewed registry changed")
     reviewed = doc["archive_report"]
     compare_archive_evidence(reviewed, reviewed if fresh_report is None else fresh_report)
-    refs = load_reference(registry)["verified"]
+    from service1.clientflow_retention_archive_reference import verified_rows
+    refs = (load_reference(registry) if archive_reference is None else archive_reference)["verified"]
+    verified_rows(registry, refs)
     prior = {row["snapshot"]["target_release_id"]: row for row in refs}
     observed = {row["snapshot"]["target_release_id"]: row for row in reviewed["verified"]}
     require(set(observed) == {STABLE, BASE, RID}

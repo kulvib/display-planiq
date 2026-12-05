@@ -263,3 +263,31 @@ is not yet wired into Render startup, live locked authority collection or the
 new machine installation/rollback scope. Do not deploy the proposed registry,
 advance the DB revision or run this module manually on Render. No changes to
 approved 1257 bytes, ordinary release authority or local inventories.
+
+
+## 10. 69F-I43E — startup and peer authority integration
+
+PR #536, corrected CI #2635 (47519441353), PostgreSQL #984 (47519441311),
+main CI #2636 (47519855123) and build admission #10 passed. The new startup
+coordinator recognizes only the exact old and draft registry fingerprints,
+reuses the pinned predecessor receipt, verifies prior retirement journals,
+downloads independently verified affected archive bytes off the mount, and
+holds the real mount/store fences through the peer PostgreSQL commit response.
+The local display_app worker re-reads the closed control and actual client
+history, checks quiescent release authority and a fresh authenticated old
+registry survey, and accepts only the exact forward receipt before the revision
+CAS. The root re-verifies bytes/receipt/control before requesting commit.
+EOF or a missing commit rolls back the database transaction. A completed
+receipt and rebound control are reverified on restart without new staging.
+An original-binding interrupted intent can only restore original bytes.
+Forward correction remains source-disabled; the current registry is unchanged.
+A stale survey before revision commit stops forward startup; do not bypass it
+or reinterpret an immutable forward receipt as an old-registry restore receipt.
+This remaining extended-outage recovery path requires explicit engineering
+review before activation. The first machine-installation path now recognizes separate immutable 1256 and
+1257 bindings, selects the installed 1256 engineering source rather than the
+primary stable 1255 source, and scopes attempt deduplication to the exact target.
+Creation of 1257 orders is separately source-disabled. Historical 1256 receipts
+remain unchanged and validate without a current readiness gate. Correction
+rollback/reinstall scope, archive reference update, extended-outage recovery and
+final activation source review are still needed. Do not deploy merely for the CI changes.

@@ -50,15 +50,20 @@ def attempt():
         # Existing order observation is read-only and independent of a fresh
         # retirement receipt. Creation still requires the exact startup proof.
         phase = "history"
+        policy = machine.current_install_policy()
+        target_id = policy.target["target_release_id"]
+        def observe(session):
+            if target_id == machine.TARGET_ID:
+                return machine.observe_existing_attempt(session)
+            return machine.observe_existing_attempt(session, target_id=target_id)
         with Session(engine) as session:
-            previous = machine.observe_existing_attempt(session)
+            previous = observe(session)
             if previous is not None:
                 return previous
         phase = "runtime"
-        policy = managed.current_policy()
-        machine.require_current_scope(policy)
-        if not machine.MACHINE_INSTALL_EXECUTION_ENABLED:
+        if not machine.execution_enabled(policy):
             return {"state": "history_compatible_baseline"}
+        machine.require_current_scope(policy)
         phase = "source_ci"
         ci = collect_source_ci(policy.target["source_commit"])
         managed.require(ci is not None, "Original source CI unavailable")
@@ -74,7 +79,7 @@ def attempt():
             lock_authority(conn)
             phase = "admission"
             with Session(bind=conn, autoflush=False) as session:
-                previous = machine.observe_existing_attempt(session)
+                previous = observe(session)
                 if previous is not None:
                     return previous
                 client = session.get(managed.Client, machine.CLIENT_ID)
@@ -95,7 +100,7 @@ def attempt():
         # commit response was lost. The next tick reads the actual order.
         phase = "durable_receipt"
         with Session(engine) as session:
-            observed = machine.observe_existing_attempt(session)
+            observed = observe(session)
             managed.require(observed == {"state": "already_attempted",
                 "deployment_id": result["deployment_id"], "deployment_state": "authorized"}
                 or (isinstance(observed, dict) and observed.get("state") == "already_attempted"
