@@ -84,7 +84,8 @@ def verify_provenance(get=api):
 
 
 def scope():
-    registry = load_registry()
+    from service1.clientflow_fleet_review_chain import historical_base_for
+    registry = historical_base_for(load_registry())
     require(fingerprint(registry) == REGISTRY_SHA and registry["active"] == {
         "enabled": False, "revision": 7, "source_release_id": "clientflow-1.4.5-seq-1255",
         "target_release_id": "clientflow-1.4.7-seq-1257"}, "1258 closed baseline differs")

@@ -86,6 +86,8 @@ def is_exact_corrective_successor(actual, old):
 
 def reviewed_1256_registry(actual):
     """Select historic review bytes, not a live operational registry override."""
+    from service1.clientflow_fleet_review_chain import historical_base_for
+    actual = historical_base_for(actual)
     old = pinned_1256_registry()
     require(actual == old or is_exact_corrective_successor(actual, old),
             "Runtime registry outside exact 1256/1257 review")
@@ -95,7 +97,8 @@ def reviewed_1256_registry(actual):
 def compile_review(*, fresh_report=None, registry=None, archive_reference=None, catalog=None):
     doc = reviewed_inputs()
     observation = doc["preflight"]
-    live = load_registry() if registry is None else None
+    from service1.clientflow_fleet_review_chain import historical_base_for
+    live = historical_base_for(load_registry()) if registry is None else None
     registry = pinned_1256_registry() if registry is None else deepcopy(registry)
     require(fingerprint(registry) == observation["registry_fingerprint"],
             "Original reviewed registry changed")

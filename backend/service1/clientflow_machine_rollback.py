@@ -55,7 +55,7 @@ def historical_policy(doc):
     if (lower_id, rid, doc.get("control_revision")) == (install.SOURCE_ID, install.TARGET_ID, install.REVISION):
         prep.require(source.get("bundle_sha256") == SOURCE_SHA
             and target.get("bundle_sha256") == TARGET_SHA, "Machine rollback exact release pair differs")
-    else:
+    elif rid == "clientflow-1.4.7-seq-1257":
         prep.require((lower_id, rid, doc.get("control_revision")) ==
             (install.TARGET_ID, "clientflow-1.4.7-seq-1257", 7), "Machine rollback exact release pair differs")
     try:
@@ -63,7 +63,7 @@ def historical_policy(doc):
             target=rid, revision=doc["control_revision"])
         policy = managed.ReleasePolicy(lower["snapshot"], upper["snapshot"], upper["release"],
                                        doc["control_revision"], False)
-        install._scope(policy, install.CLIENT_ID)
+        install._scope(policy, doc.get("client_id", install.CLIENT_ID))
     except ValueError as exc:
         raise prep.PreparationDenied("Machine rollback exact release pair differs") from exc
     prep.require(source == policy.target and target == policy.source,
@@ -73,14 +73,20 @@ def historical_policy(doc):
 
 def client_protocol_enabled(client_id):
     """Cheap denial before touching DB; never an operation authorization."""
-    return type(client_id) is int and client_id == install.CLIENT_ID and protocol_enabled()
+    if type(client_id) is not int or client_id <= 0 or not protocol_enabled():
+        return False
+    try:
+        return install.fleet_scope(install.current_install_policy(), client_id) is not None or client_id == install.CLIENT_ID
+    except ValueError:
+        return False
 
 
 def operation_enabled(doc):
     if not is_machine(doc):
         return False
     validate_document(doc)
-    return protocol_enabled() and historical_policy(doc) == install.current_install_policy()
+    policy = historical_policy(doc)
+    return protocol_enabled() and policy == install.policy_for_order(policy)
 
 
 def qualification_pair(registry, *, source_id, target_id, ubuntu_version):
@@ -88,6 +94,9 @@ def qualification_pair(registry, *, source_id, target_id, ubuntu_version):
     from .clientflow_rollback_readiness import registered_reverse_edge
     from .clientflow_rollback_archive_reference import load_reference
     policy = install.current_install_policy()
+    if install.fleet_scope(policy) is not None:
+        from .clientflow_managed_release_registry import release_record
+        policy = install.current_install_policy(release_record(registry, target_id)["snapshot"]["target_version"])
     scope = install._scope(policy, install.CLIENT_ID)
     prep.require(protocol_enabled() and source_id == scope["target"]
         and target_id == scope["source"], "Exact machine Server pair required")
@@ -111,7 +120,7 @@ def validate_document(doc):
     """Pure historical identity check; never infer permission from a null actor."""
     from .clientflow_managed_rollback_authority import APPROVAL_TTL
     policy = historical_policy(doc)
-    scope = install._scope(policy, install.CLIENT_ID)
+    scope = install._scope(policy, doc.get("client_id"))
     binding = doc.get(FIELD)
     prep.require(isinstance(binding, dict) and set(binding) == {
         "authority", "rotation_plan_sha256", "first_installation_id", "survey_id"}
@@ -121,7 +130,8 @@ def validate_document(doc):
         and install._uuid(binding["survey_id"])
         and doc.get("schema_version") == 2 and "actor_user_id" in doc
         and doc["actor_user_id"] is None
-        and type(doc.get("client_id")) is int and doc["client_id"] == install.CLIENT_ID
+        and type(doc.get("client_id")) is int and doc["client_id"] > 0
+        and (scope.get("fleet") or doc["client_id"] == install.CLIENT_ID)
         and install._uuid(doc.get("operation_id")) and install._uuid(doc.get("credential_id"))
         and doc.get("deployment_id") == binding["first_installation_id"]
         and doc.get("survey_id") == binding["survey_id"]
@@ -154,9 +164,9 @@ def require_actor(session, row, doc, actor_user_id):
     prep.require(actor_user_id is None and row.deployment_id == binding["first_installation_id"]
         and row.credential_id == doc["credential_id"], "Machine rollback actor or order differs")
     prep.require(operation_enabled(doc), "Machine rollback protocol closed")
-    install.require_current_scope(install.current_install_policy())
+    install.require_current_scope(install.policy_for_order(historical_policy(doc)))
     first = session.get(ClientFlowDeployment, row.deployment_id)
-    prep.require(first is not None and first.client_id == install.CLIENT_ID
+    prep.require(first is not None and first.client_id == doc["client_id"]
         and first.state == "succeeded" and first.completed_at is not None
         and first.requested_by_user_id is None, "Original machine installation missing")
     historical = managed.historical_order_policy(session, first)
@@ -284,7 +294,7 @@ def operation_history(session,first):
     return history
 
 
-def create(session, *, machine_context=None):
+def create(session, *, machine_context=None, client_id=install.CLIENT_ID, policy=None):
     """Internal one-attempt admission; caller holds locked store and DB authority.
 
     There is deliberately no HTTP entrypoint. Both directions must be
@@ -299,8 +309,8 @@ def create(session, *, machine_context=None):
     from scripts.audit_clientflow_managed_retention import collect_database
 
     prep.require(CREATION_ENABLED is True, "Machine rollback creation awaits compatible runtime")
-    policy = install.current_install_policy()
-    scope = install._scope(policy, install.CLIENT_ID)
+    policy = install.current_install_policy() if policy is None else install.policy_for_order(policy)
+    scope = install._scope(policy, client_id)
     install.require_current_scope(policy)
     prep.require(install.execution_enabled(policy), "Machine rollback creation awaits compatible runtime")
     reinstall.require_released(machine_scope=True)
@@ -310,8 +320,8 @@ def create(session, *, machine_context=None):
     registry = managed.load_registry()
     require_verified_context(registry,policy,machine_context)
     managed.require_managed_interlocks()
-    prep.lock_system_client(session, install.CLIENT_ID)
-    client, credential = prep._identity(session, install.CLIENT_ID)
+    prep.lock_system_client(session, client_id)
+    client, credential = prep._identity(session, client_id)
     control, stable = prep._control(session)
     prep.require(stable["target_release_id"] == scope["stable"] and control.revision == policy.revision,
         "Exact closed release control required")
@@ -320,10 +330,12 @@ def create(session, *, machine_context=None):
     managed.require_quiescent_release_authority(session, now=now)
     database = collect_database(session, registry, now=now)
     prep.require(database["database_snapshot_complete"] is True and not database["blockers"]
-        and database["clients"] == {client.id: {"release_id":scope["target"],
-            "evidence":"durable_installation","online":True}}, "Exact installed test fleet required")
+        and (scope.get("fleet") or set(database["clients"]) == {client.id})
+        and database["clients"].get(client.id) == {"release_id":scope["target"],
+            "evidence":"durable_installation","online":True}, "Exact installed client required")
     latest = managed.latest_order(session, client.id)
-    observed = (install.observe_existing_attempt(session, target_id=scope["target"])
+    observed = (install.observe_existing_attempt(session, target_id=scope["target"], client_id=client_id)
+                if scope.get("fleet") else install.observe_existing_attempt(session, target_id=scope["target"])
                 if scope["correction"] else install.observe_existing_attempt(session))
     prep.require(latest is not None and observed is not None
         and observed.get("deployment_id") == latest.id
@@ -341,8 +353,10 @@ def create(session, *, machine_context=None):
             "Machine retry requires fresh survey and original Update identity")
     observed_inventory, reports = collect_authenticated_survey_reports(session, registry, database,
         survey_id=sid, source_registry_fingerprint=pin, now=now)
-    prep.require(observed_inventory["installed"] == {client.id:scope["target"]}
-        and observed_inventory["installed_high_water"] == {client.id:policy.target["target_release_sequence"]},
+    prep.require(observed_inventory["installed"].get(client.id) == scope["target"]
+        and observed_inventory["installed_high_water"].get(client.id) == policy.target["target_release_sequence"]
+        and (scope.get("fleet") or (set(observed_inventory["installed"]) == {client.id}
+            and set(observed_inventory["installed_high_water"]) == {client.id})),
         "Exact rollback high-water required")
     report = reports[client.id]
     source, target, refs = qualification_pair(registry, source_id=scope["target"],

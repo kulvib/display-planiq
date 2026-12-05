@@ -78,13 +78,26 @@ def _require_machine_payload(payload, *, reinstall=False):
     if not machine.protocol_enabled():
         raise RollbackSigningUnavailable("Exact machine signing protocol not released")
     policy = install.current_install_policy()
-    install._scope(policy, install.CLIENT_ID)
+    client_id = payload.get("client_id")
+    try:
+        if install.fleet_scope(policy) is not None:
+            from .clientflow_managed_release_registry import release_record
+            from . import clientflow_managed_rollout as managed
+            lower_id = payload.get("from_release_id" if reinstall else "to_release_id")
+            lower = release_record(managed.load_registry(), lower_id)["snapshot"]
+            policy = install.current_install_policy(lower["target_version"])
+        scope = install._scope(policy, client_id)
+        if scope.get("fleet"):
+            install.require_current_scope(policy)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise RollbackSigningUnavailable("Exact machine signing scope differs") from exc
     source, target = (policy.source, policy.target) if reinstall else (policy.target, policy.source)
     expected = (source["target_release_id"], source["target_release_sequence"],
                 target["target_release_id"], target["target_release_sequence"], target["bundle_sha256"])
     actual = (payload.get("from_release_id"),payload.get("from_sequence"),
         payload.get("to_release_id"),payload.get("to_sequence"),payload.get("bundle_sha256"))
-    if (type(payload.get("client_id")) is not int or payload["client_id"] != install.CLIENT_ID
+    if (type(client_id) is not int or client_id <= 0
+            or (not scope.get("fleet") and client_id != install.CLIENT_ID)
             or actual != expected):
         raise RollbackSigningUnavailable("Exact machine signing scope differs")
 

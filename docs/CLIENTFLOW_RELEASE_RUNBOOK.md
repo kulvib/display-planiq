@@ -565,3 +565,29 @@ registry until all existing audit selectors and machine install/rollback/
 reinstall history readers understand the general successor and the
 delivery path is reviewed. No deploy or ordinary distribution is
 authorized by this source-only package.
+
+### 69F-I45H — shared machine order and historical archive compatibility
+
+The closed fleet startup receipt now has a version-neutral machine order
+reader. Every order binds the actual client, exact prepared registered
+source edge, target, control revision, review fingerprint and root proof.
+Legacy 1256/1257 bindings remain unchanged. No version-range inference,
+human impersonation or new key is allowed.
+
+The internal closed-install coordinator selects a currently eligible client
+from the actual inventory; no designated ID is used for a reviewed fleet
+successor. Existing attempt, credential, source CI, store, authenticated
+survey and authority-lock requirements remain. Server rollback and exact
+reinstall resolve the original immutable order and its retained return
+edge. A completed verified cycle does not trigger automatic cycles on
+every other client. Historical audits accept only the exact closed
+reviewed chain and use immutable predecessor data and approval dispatches.
+
+These are still closed transition mechanisms, not ordinary release
+authority. The existing complete fresh fleet survey and quiescence
+requirements remain in force for the internal machine path; unavailable
+clients can delay this maintenance step. Ordinary user-selected update
+queue concurrency and Server/Local rollback controls are unchanged.
+No active registry, deployed source, approved archive, signing key or
+live database is changed by this package. The 1257 cache-only physical
+integrity issue is not certified as repaired by these changes.

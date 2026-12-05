@@ -1,0 +1,116 @@
+"""General machine bindings use exact reviewed edges and arbitrary client IDs."""
+from copy import deepcopy
+from dataclasses import replace
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from service1 import clientflow_machine_install as install, clientflow_managed_rollout as managed
+from service1 import clientflow_machine_rollback as rollback
+from service1.clientflow_fleet_review_chain import reviewed_chain, historical_base_for, base_registry
+from service1.clientflow_fleet_machine_scope import PROOF_ENV
+from service1.clientflow_managed_release_registry import transition_record
+from clientflow_release_format.rollback_permit import reason_hash
+from service1.clientflow_managed_rollback_authority import APPROVAL_TTL
+
+
+def policies():
+    entry = reviewed_chain()[0]
+    review = entry["review"]
+    registry = review["registry_draft"]
+    active = registry["active"]
+    result = []
+    for edge in review["provisional_closed_edges"]:
+        source, target = transition_record(registry, source=edge["source_release_id"],
+            target=edge["target_release_id"], revision=edge["revision"])
+        result.append(managed.ReleasePolicy(source["snapshot"], target["snapshot"], target["release"],
+            active["revision"], False))
+    return entry, result
+
+
+def binding(policy, cid):
+    scope = install._scope(policy, cid)
+    return {"authority": install.AUTHORITY, "registry_sha256": scope["registry"],
+            "rotation_plan_sha256": scope["plan"], "client_id": cid, "organization_id": 1,
+            "credential_id": str(uuid4()), "survey_id": str(uuid4()),
+            "source_commit": policy.target["source_commit"], "ci_run_id": 1, "ci_run_attempt": 1}
+
+
+def test_general_machine_history_100_clients_and_all_prepared_edges():
+    entry, edges = policies()
+    assert len(edges) == 7
+    for offset in range(100):
+        cid = 1000 + offset
+        policy = edges[offset % len(edges)]
+        exact = binding(policy, cid)
+        dep = SimpleNamespace(client_id=cid, requested_by_user_id=None)
+        assert install.validate_binding(exact, dep, policy) == exact
+        for changes in ({"client_id": cid+1}, {"registry_sha256": "0"*64},
+                        {"rotation_plan_sha256": "0"*64}):
+            with pytest.raises(ValueError):
+                install.validate_binding({**exact, **changes}, dep, policy)
+    with pytest.raises(ValueError):
+        install._scope(replace(edges[0], revision=999), 1000)
+    with pytest.raises(ValueError):
+        install._scope(replace(edges[0], enabled=True), 1000)
+    with pytest.raises(ValueError):
+        install._scope(edges[0], 0)
+
+
+def test_current_fleet_proof_and_actual_registry_are_required(monkeypatch):
+    entry, edges = policies()
+    policy = edges[-1]
+    registry = entry["review"]["registry_draft"]
+    monkeypatch.setattr(managed, "load_registry", lambda: deepcopy(registry))
+    monkeypatch.setattr(managed, "active_policies", lambda *args: edges)
+    monkeypatch.setenv("DATABASE_URL", install.DB_URL)
+    monkeypatch.delenv(PROOF_ENV, raising=False)
+    with pytest.raises(ValueError):
+        install.require_current_scope(policy)
+    monkeypatch.setenv(PROOF_ENV, entry["review"]["draft_registry_fingerprint"])
+    install.require_current_scope(policy)
+    monkeypatch.setattr(managed, "load_registry", base_registry)
+    with pytest.raises(ValueError):
+        install.require_current_scope(policy)
+
+
+def test_generic_rollback_history_binds_exact_client_and_archive(monkeypatch):
+    entry, edges = policies()
+    registry = entry["review"]["registry_draft"]
+    monkeypatch.setattr(managed, "load_registry", lambda: deepcopy(registry))
+    refs = {row["snapshot"]["target_release_id"]: row for row in entry["reference"]["verified"]}
+    policy = next(p for p in edges if p.source["target_release_id"] in registry["retained_release_ids"])
+    cid = 1042
+    scope = install._scope(policy, cid)
+    did, sid, opid, cred = (str(uuid4()) for _ in range(4))
+    ref = refs[scope["source"]]
+    doc = {"schema_version": 2, "operation_id": opid, "client_id": cid,
+           "actor_user_id": None, "organization_id": 1, "deployment_id": did,
+           "credential_id": cred, "source": policy.target, "target": policy.source,
+           "control_revision": scope["revision"], "registry_sha256": scope["registry"],
+           "security_policy_sha256": "a"*64, "inventory_sha256": "b"*64,
+           "survey_id": sid, "installation_source": "server",
+           "highest_release_sequence": policy.target["target_release_sequence"],
+           "reason": rollback.REASON, "reason_sha256": reason_hash(rollback.REASON),
+           "authorization_at": 100, "authorization_expires_at": 100+APPROVAL_TTL,
+           "target_manifest_sha256": ref["manifest_sha256"],
+           "target_source_tree_sha256": ref["source_tree_sha256"],
+           rollback.FIELD: {"authority": rollback.AUTHORITY, "rotation_plan_sha256": scope["plan"],
+                            "first_installation_id": did, "survey_id": sid}}
+    assert rollback.validate_document(doc) == doc[rollback.FIELD]
+    for changes in ({"client_id": 0}, {"control_revision": 999}, {"registry_sha256": "0"*64},
+                    {"target_manifest_sha256": "0"*64}, {"installation_source": "local"}):
+        with pytest.raises(ValueError):
+            rollback.validate_document({**doc, **changes})
+    assert rollback.historical_policy(doc) == policy
+
+
+def test_historical_audits_only_accept_exact_closed_chain():
+    entry, _ = policies()
+    registry = entry["review"]["registry_draft"]
+    assert historical_base_for(registry) == base_registry()
+    changed = deepcopy(registry)
+    changed["active"]["enabled"] = True
+    with pytest.raises(ValueError):
+        historical_base_for(changed)

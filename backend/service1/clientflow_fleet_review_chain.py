@@ -126,3 +126,13 @@ def approval_dispatch_for(row):
                     "Fleet archive approval differs")
             return entry["approval_workflow_sha"]
     return None
+
+
+def historical_base_for(registry):
+    """Exact closed descendants may be audited using immutable predecessor inputs."""
+    if not is_chain_extension(registry):
+        return registry
+    for entry in _reviewed_chain():
+        if registry == entry["review"]["registry_draft"]:
+            return base_registry()
+    raise ValueError("Unreviewed closed fleet registry")
