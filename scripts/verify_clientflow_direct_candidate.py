@@ -159,6 +159,144 @@ try:
     require(repeated["status"] == "already_staged" and again["installed"] == state["installed"]
             and again["highest_release_sequence"] == target_seq
             and again["active_release_id"] == sid, "idempotent_stage_contract")
+    # Explicit simulated service/health boundary. Keep historical transaction,
+    # durable filesystem, approval checks, coordinator and unit definitions real.
+    from uuid import uuid4
+    identity = layout.path("/etc/clientflow/identity.json")
+    transaction.atomic_write_json(identity, {"client_id": 424242, "kiosk_user": "ci-kiosk"}, mode=0o600)
+    identity_bytes = identity.read_bytes()
+    coordinator = layout.path("/var/lib/clientflow/install-coordinator")
+    operation = str(uuid4())
+    transaction.install_coordinator.claim(owner="update_clientflow", operation_id=operation, root=coordinator)
+    original_apply = transaction._apply_definitions
+    events = []
+    boot_enabled = True
+    fail_target = True
+    healthy = []
+
+    def safe_layout(value):
+        require(value == layout and value.root != Path("/"), "unexpected_live_host_access")
+
+    def unexpected_command(*args, **kwargs):
+        raise RuntimeError("unmodeled_host_command_denied")
+
+    def disable(value):
+        global boot_enabled
+        safe_layout(value)
+        boot_enabled = False
+        events.append("disable")
+
+    def quiesce(value, **kwargs):
+        safe_layout(value)
+        require(not boot_enabled, "quiesce_before_boot_disable")
+        events.append("quiesce")
+
+    def no_host_action(value):
+        safe_layout(value)
+
+    def apply(value, release_root):
+        safe_layout(value)
+        require(not boot_enabled and release_root in (layout.releases / sid, layout.releases / tid),
+                "definition_switch_not_isolated")
+        names = original_apply(value, release_root, kiosk_user="ci-kiosk",
+                               kiosk_uid=424243, client_id=424242)
+        require(bool(names) and all((layout.unit_root / name).is_file() for name in names),
+                "missing_real_rendered_definitions")
+        events.append("definitions:" + release_root.name)
+        return names
+
+    def start(value):
+        safe_layout(value)
+        require(not boot_enabled, "start_before_durable_health")
+        events.append("start:" + transaction._read_active_release_id(layout))
+
+    def health(value, release_id, *, timeout):
+        safe_layout(value)
+        require(not boot_enabled and transaction._read_active_release_id(layout) == release_id
+                and timeout > 0, "invalid_health_boundary")
+        events.append("health:" + release_id)
+        if release_id == tid and fail_target:
+            raise transaction.HealthCheckError(["clientflow-status-agent.service"])
+        healthy.append(release_id)
+
+    def enable(value):
+        global boot_enabled
+        safe_layout(value)
+        active = transaction._read_active_release_id(layout)
+        durable = transaction.load_state(layout)
+        require(not boot_enabled and healthy and healthy[-1] == active, "enable_without_simulated_health")
+        history = durable["history"]
+        if active == tid:
+            require(durable["activation_intent"]["release_id"] == tid
+                    and bool(durable["activation_intent"].get("health_verified_at"))
+                    and history[-1]["event"] == "activation_health_verified", "enable_before_durable_target_health")
+        else:
+            require(active == sid and history[-1]["event"] == "rollback_health_verified",
+                    "enable_before_durable_recovery_health")
+        boot_enabled = True
+        events.append("enable:" + active)
+
+    transaction._run = unexpected_command
+    transaction._disable_target = disable
+    transaction._quiesce_runtime = quiesce
+    transaction._disable_power_lifecycle_reporters = no_host_action
+    transaction._enable_power_lifecycle_reporters = no_host_action
+    transaction._systemd_prepare = no_host_action
+    transaction._apply_definitions = apply
+    transaction._start_target = start
+    transaction._health_check = health
+    transaction._enable_target = enable
+
+    def activate(reference, deployment_id):
+        return transaction.activate_release(tid, expected_release_approval_reference=reference,
+                                            layout=layout, expected_update_deployment_id=deployment_id)
+
+    before = layout.state_file.read_bytes()
+    for reference, deployment_id in ((source["release_approval_reference"], operation),
+                                      (target["test_reference"], str(uuid4()))):
+        try:
+            activate(reference, deployment_id)
+        except transaction.TransactionError:
+            pass
+        else:
+            raise RuntimeError("wrong_activation_authority_accepted")
+        require(layout.state_file.read_bytes() == before and not events
+                and transaction._read_active_release_id(layout) == sid, "denied_activation_mutated_state")
+
+    try:
+        activate(target["test_reference"], operation)
+    except transaction.TransactionError as error:
+        require(isinstance(error.__cause__, transaction.HealthCheckError), "unexpected_activation_failure")
+    else:
+        raise RuntimeError("injected_health_failure_accepted")
+    restored = transaction.load_state(layout)
+    require(restored["active_release_id"] == sid and restored["activation_intent"] is None
+            and restored["highest_release_sequence"] == target_seq
+            and restored["installed"][sid] == predecessor
+            and transaction._read_active_release_id(layout) == sid
+            and restored["history"][-1]["event"] == "automatic_rollback_completed"
+            and boot_enabled and healthy == [sid]
+            and identity.read_bytes() == identity_bytes, "automatic_recovery_state_contract")
+    transaction.install_coordinator.release(owner="update_clientflow", operation_id=operation, root=coordinator)
+    # A new exact test operation, not a bypass of a real backend authorization.
+    require(stage(test_bundle, tid, target["test_bundle_sha256"])["status"] == "already_staged",
+            "retry_stage_not_idempotent")
+    operation = str(uuid4())
+    transaction.install_coordinator.claim(owner="update_clientflow", operation_id=operation, root=coordinator)
+    fail_target = False
+    result = activate(target["test_reference"], operation)
+    committed = transaction.load_state(layout)
+    require(result["status"] == "active" and committed["active_release_id"] == tid
+            and committed["previous_release_id"] == sid and committed["activation_intent"] is None
+            and committed["staged_release_id"] is None and committed["highest_release_sequence"] == target_seq
+            and committed["installed"][sid] == predecessor
+            and committed["installed"][tid]["bundle_sha256"] == target["test_bundle_sha256"]
+            and transaction._read_active_release_id(layout) == tid and boot_enabled
+            and healthy == [sid, tid] and committed["history"][-1]["event"] == "activated"
+            and identity.read_bytes() == identity_bytes, "successful_activation_state_contract")
+    transaction.install_coordinator.release(owner="update_clientflow", operation_id=operation, root=coordinator)
+    require(transaction.install_coordinator.snapshot(root=coordinator) is None,
+            "test_installation_coordinator_not_released")
     print("HISTORICAL_STAGING_EVIDENCE=" + json.dumps({
         "source_release_id": sid, "candidate_sha256": target["candidate_sha256"],
         "test_bundle_sha256": target["test_bundle_sha256"],
@@ -166,6 +304,11 @@ try:
         "unsigned_stage_denied": True, "wrong_hash_denied": True,
         "predecessor_preserved": True, "high_water_verified": True,
         "historical_runtime_seal_present": sealed,
+        "isolated_activation_transaction_verified": True,
+        "isolated_automatic_recovery_verified": True,
+        "wrong_activation_authority_denied": True,
+        "simulated_health_boundary_order_verified": True,
+        "identity_fixture_preserved": True,
         "activation_verified": False, "direct_forward_certified": False,
     }, sort_keys=True))
 finally:
@@ -319,7 +462,10 @@ def evaluate_one(row, ref, archive, candidate, expected_id, expected_sha, *, tes
                 and staging["test_bundle_sha256"] == test_target["test_bundle_sha256"]
                 and all(staging[key] is True for key in ("staging_transaction_verified",
                     "idempotency_verified", "unsigned_stage_denied", "wrong_hash_denied",
-                    "predecessor_preserved", "high_water_verified"))
+                    "predecessor_preserved", "high_water_verified",
+                    "isolated_activation_transaction_verified", "isolated_automatic_recovery_verified",
+                    "wrong_activation_authority_denied", "simulated_health_boundary_order_verified",
+                    "identity_fixture_preserved"))
                 and staging["historical_runtime_seal_present"] is (snap["target_release_sequence"] in (1255, 1256))
                 and staging["activation_verified"] is False
                 and staging["direct_forward_certified"] is False, "Invalid staging evidence")
@@ -374,6 +520,10 @@ def compare(directory, candidate_repo, handoff, source_sha, run_id, output):
               "environment": platform.platform(), "source_scope": "registered_ordinary_1250_through_1256",
               "pairs": pairs, "all_preparation_passed": all(p.get("historical_runtime_prepared") is True for p in pairs),
               "all_staging_passed": all(p.get("staging_transaction_verified") is True for p in pairs),
+              "all_isolated_activation_recovery_passed": all(
+                  p.get("isolated_activation_transaction_verified") is True
+                  and p.get("isolated_automatic_recovery_verified") is True for p in pairs),
+              "host_health_is_simulated": True,
               "test_envelope_destroyed": True,
               "complete_support_scope_certified": False, "direct_forward_certified": False,
               "approval_authorized": False, "deployment_authorized": False,
@@ -381,7 +531,8 @@ def compare(directory, candidate_repo, handoff, source_sha, run_id, output):
     with output.open("x", encoding="utf-8") as handle:
         json.dump(report, handle, sort_keys=True, indent=2)
         handle.write("\n")
-    return report["all_preparation_passed"] and report["all_staging_passed"]
+    return (report["all_preparation_passed"] and report["all_staging_passed"]
+            and report["all_isolated_activation_recovery_passed"])
 
 
 def main():

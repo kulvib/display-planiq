@@ -73,7 +73,12 @@ def test_real_staging_uses_historical_transaction_without_activation():
     assert 'repeated["status"] == "already_staged"' in source
     assert 'state["installed"][sid] == predecessor' in source
     assert 'seq in (1255, 1256)' in source
-    assert "activate_release(" not in source
+    assert "transaction.activate_release(" in source
+    assert "transaction._run = unexpected_command" in source
+    assert "transaction._health_check = health" in source
+    assert "automatic_rollback_completed" in source
+    assert "enable_before_durable_target_health" in source
+    assert "wrong_activation_authority_accepted" in source
     assert "systemctl" not in source
     assert '"activation_verified": False' in source
     assert '"direct_forward_certified": False' in source
