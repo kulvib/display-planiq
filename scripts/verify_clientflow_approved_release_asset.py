@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import tarfile
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -23,6 +24,66 @@ EXPECTED_HANDOFF_FILES = {"APPROVAL.json", "APPROVAL.txt", "clientflow-approved.
 
 class ApprovedArchiveDenied(ValueError):
     """A read-only verification invariant failed."""
+
+
+def verify_successful_main_run(run: dict, *, repository: str, run_id: int,
+                               workflow_path: str, expected_sha: str | None = None) -> str:
+    """Bind the API observation to the exact successful same-repository main run."""
+    if not isinstance(run, dict) or type(run_id) is not int or run_id <= 0:
+        raise ApprovedArchiveDenied("Invalid workflow run identity")
+    sha = run.get("head_sha")
+    expected = {
+        "id": run_id,
+        "path": workflow_path,
+        "event": "workflow_dispatch",
+        "head_branch": "main",
+        "status": "completed",
+        "conclusion": "success",
+    }
+    if (type(run.get("id")) is not int or any(run.get(key) != value for key, value in expected.items())
+            or not isinstance(sha, str) or not COMMIT_RE.fullmatch(sha)
+            or (expected_sha is not None and sha != expected_sha)
+            or not isinstance(repository, str) or repository.count("/") != 1
+            or not isinstance(run.get("head_repository"), dict)
+            or run["head_repository"].get("full_name") != repository):
+        raise ApprovedArchiveDenied("Untrusted canonical workflow run provenance")
+    return sha
+
+
+def verify_approval_run_provenance(run: dict, *, repository: str, run_id: int,
+                                   source_sha: str, publication_sha: str, repo: Path) -> str:
+    """Approval dispatch SHA is not necessarily the immutable candidate source SHA.
+
+    Require source <= approval dispatch <= publishing main in Git ancestry, and
+    the exact same reviewed approval workflow definition. The separate handoff
+    check must still match approved source, reference, TAR and embedded bytes.
+    """
+    if not COMMIT_RE.fullmatch(source_sha) or not COMMIT_RE.fullmatch(publication_sha):
+        raise ApprovedArchiveDenied("Full lowercase source and publishing SHA required")
+    approval_sha = verify_successful_main_run(
+        run, repository=repository, run_id=run_id,
+        workflow_path=".github/workflows/release-approve.yml",
+    )
+
+    def git(*args: str) -> str:
+        result = subprocess.run(
+            ["git", "-C", str(repo), *args], capture_output=True,
+            text=True, timeout=30, check=False,
+        )
+        if result.returncode:
+            raise ApprovedArchiveDenied("Approval workflow ancestry or identity mismatch")
+        return result.stdout.strip()
+
+    if git("rev-parse", "HEAD") != publication_sha:
+        raise ApprovedArchiveDenied("Publishing checkout SHA mismatch")
+    git("merge-base", "--is-ancestor", source_sha, approval_sha)
+    git("merge-base", "--is-ancestor", approval_sha, publication_sha)
+    path = ".github/workflows/release-approve.yml"
+    approved_blob = git("rev-parse", f"{approval_sha}:{path}")
+    if not COMMIT_RE.fullmatch(approved_blob) or approved_blob != git(
+            "rev-parse", f"{publication_sha}:{path}"):
+        raise ApprovedArchiveDenied("Approval workflow definition changed; review required")
+    return approval_sha
 
 
 def _regular_file(path: Path) -> None:
