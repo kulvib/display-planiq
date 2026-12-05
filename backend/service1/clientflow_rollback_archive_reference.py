@@ -53,6 +53,10 @@ def load_reference(registry):
     if fingerprint(registry) == CORRECTION_REGISTRY_SHA256:
         # Never fallback from a missing/corrupt correction reference.
         return _load_reference(registry, CORRECTION_REFERENCE_PATH, CORRECTION_REFERENCE_SHA256)
+    from .clientflow_fleet_review_chain import reference_for
+    reviewed = reference_for(registry)
+    if reviewed is not None:
+        return reviewed
     return _load_reference(registry, REFERENCE_PATH, REFERENCE_SHA256)
 
 

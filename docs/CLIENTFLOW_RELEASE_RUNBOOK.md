@@ -540,3 +540,28 @@ changed by this package. The next integration must bind the current
 reviewed registry/receipt chain and call the live gate under the real
 startup locks before admitting the operation. Ordinary distribution is
 still closed; no release bytes, keys, live database or store are modified.
+
+### 69F-I45G — shared source-reviewed startup integration
+
+The immutable fleet review chain starts from the already deployed closed
+revision-7 registration. It validates each append from its pinned evidence
+bytes, independently of the live registry, and preserves archive identities
+and the exact historical receipt. Future review entries are data, not
+new version or client-ID execution branches.
+
+The startup selector routes only an exact reviewed successor or its exact
+interrupted predecessor. Root verifies the historical completion chain,
+the inherited mount lock and the exact pending intent, downloads and
+rehashes all before/after archives for new work, and uses the existing
+persistent engine and display_app locked PostgreSQL peer. A fresh complete
+authenticated survey and current dependencies must pass before new intent;
+a durable exact journal/receipt allows only its existing recovery. The
+root entrypoint clears inherited fleet proof and exports it only after
+verified forward completion. Restore does not grant new order authority.
+The active registry, catalog, keys and release store remain unchanged.
+
+This is the history-compatible startup baseline. Do not select the new
+registry until all existing audit selectors and machine install/rollback/
+reinstall history readers understand the general successor and the
+delivery path is reviewed. No deploy or ordinary distribution is
+authorized by this source-only package.

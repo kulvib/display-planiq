@@ -92,7 +92,7 @@ def reviewed_1256_registry(actual):
     return old
 
 
-def compile_review(*, fresh_report=None, registry=None, archive_reference=None):
+def compile_review(*, fresh_report=None, registry=None, archive_reference=None, catalog=None):
     doc = reviewed_inputs()
     observation = doc["preflight"]
     live = load_registry() if registry is None else None
@@ -123,7 +123,8 @@ def compile_review(*, fresh_report=None, registry=None, archive_reference=None):
     survey = deepcopy(observation["survey"])
     for key in ("installed", "installed_high_water"):
         survey[key] = {int(cid): value for cid, value in survey[key].items()}
-    catalog = json.loads((ROOT / "backend/service1/clientflow_release_catalog.json").read_bytes())
+    catalog = (json.loads((ROOT / "backend/service1/clientflow_release_catalog.json").read_bytes())
+               if catalog is None else catalog)
     plan = compile_closed_correction(registry, catalog=catalog, control=observation["control"],
         candidate=candidate, archive_rows=refs + [observed[RID]], database=db,
         verified_render=observation["verified_render"], survey=survey,

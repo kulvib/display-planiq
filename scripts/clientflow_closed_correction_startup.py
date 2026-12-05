@@ -52,7 +52,9 @@ def reviewed_scope():
     old = previous["new_registry"]
     reference = _load_reference(old, startup.ROOT /
         "backend/service1/clientflow_1256_rollback_archive_reference.stage.json", PRIOR_ARCHIVE_SHA)
-    review = compile_review(registry=old, archive_reference=reference)
+    from service1.clientflow_managed_release_registry import closed_managed_catalog
+    review = compile_review(registry=old, archive_reference=reference,
+        catalog=closed_managed_catalog(old, old["active"]["source_release_id"]))
     require(review["old_registry_fingerprint"] == OLD and review["draft_registry_fingerprint"] == NEW,
             "Closed correction scope changed")
     return old, review, filesystem_plan(old, review)

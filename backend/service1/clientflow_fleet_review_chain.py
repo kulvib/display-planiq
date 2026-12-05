@@ -1,0 +1,128 @@
+"""Immutable append-only closed fleet review chain, independent of live state.
+
+The base is a frozen historical registration, not a second live registry.
+Each future entry is data (review evidence and its digest), never a
+version-specific execution branch or a client identity rule.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from functools import lru_cache
+import hashlib
+import json
+from pathlib import Path
+import re
+
+from .clientflow_managed_release_registry import (
+    closed_managed_catalog, require, validate_registry,
+)
+from .clientflow_rotation_planning import fingerprint
+from .clientflow_retention_archive_reference import verified_rows
+
+HERE = Path(__file__).resolve().parent
+BASE = "clientflow_fleet_review_base.json"
+BASE_SHA256 = "c67bfeb3b7bb4f6271476eb6737bd1d9dcf7193b4a4529e6a35e9f3ede204468"
+# Append reviewed evidence, never replace an existing entry.
+REVIEW_PINS = (
+    ("clientflow_successor_review.stage.json",
+     "a0e4a6dca5b0abd8becf33b7c6fe3c84402683cf9905791d4230d32ff21d66e0",
+     "2026-12-05T19:06:03Z"),
+)
+
+
+def pinned_document(name, sha):
+    require(isinstance(name, str) and re.fullmatch(r"[a-z0-9_]+(?:\.stage)?\.json", name)
+            and isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha),
+            "Malformed fleet evidence pin")
+    path = HERE / name
+    require(not path.is_symlink() and path.is_file()
+            and 0 < path.stat().st_size <= 2_000_000, "Missing fleet evidence")
+    raw = path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == sha, "Fleet evidence digest differs")
+    return json.loads(raw)
+
+
+@lru_cache(maxsize=1)
+def _base_registry():
+    return validate_registry(pinned_document(BASE, BASE_SHA256))
+
+
+def base_registry():
+    return deepcopy(_base_registry())
+
+
+@lru_cache(maxsize=1)
+def _reviewed_chain():
+    from .clientflow_rollback_archive_reference import (
+        _load_reference, CORRECTION_REFERENCE_PATH, CORRECTION_REFERENCE_SHA256,
+    )
+    from scripts.review_clientflow_successor import compile_review
+    current = base_registry()
+    reference = _load_reference(current, CORRECTION_REFERENCE_PATH, CORRECTION_REFERENCE_SHA256)
+    history = []
+    require(0 < len(REVIEW_PINS) <= 500
+            and len({pin[0] for pin in REVIEW_PINS}) == len(REVIEW_PINS),
+            "Invalid append-only fleet review chain")
+    for name, sha, observed_at in REVIEW_PINS:
+        evidence = pinned_document(name, sha)
+        stable = evidence["preflight"]["control"]["stable_release_id"]
+        catalog = closed_managed_catalog(current, stable)
+        review = compile_review(evidence=evidence, registry=current,
+                                archive_reference=reference, catalog=catalog)
+        draft = review["registry_draft"]
+        require(review["old_registry_fingerprint"] == fingerprint(current)
+                and review["draft_registry_fingerprint"] == fingerprint(draft),
+                "Fleet review chain discontinuity")
+        report = evidence["archive_report"]
+        reference = {"schema_version": 1, "repository": evidence["repository"],
+                     "source_commit": report["audit_source"],
+                     "workflow_run_id": evidence["archive_run_id"],
+                     "workflow_job_id": evidence["archive_job_id"],
+                     "observed_at": observed_at,
+                     "observed_registry_sha256": fingerprint(current),
+                     "verified": review["archive_reference_draft"]}
+        verified_rows(draft, reference["verified"])
+        history.append({"predecessor": current, "review": review, "reference": reference,
+                        "approval_workflow_sha": report["approval_workflow_sha"],
+                        "evidence_sha256": sha})
+        current = draft
+    return tuple(history)
+
+
+def reviewed_chain():
+    return deepcopy(_reviewed_chain())
+
+
+def is_chain_extension(registry):
+    base = _base_registry()
+    rows = registry.get("releases", [])
+    return (len(rows) > len(base["releases"])
+            and rows[:len(base["releases"])] == base["releases"])
+
+
+def reference_for(registry):
+    if not is_chain_extension(registry):
+        return None
+    # Retention/control flags cannot change the approved archive identities.
+    # An unreviewed extra or changed registration must never use a fallback.
+    for entry in _reviewed_chain():
+        if registry["releases"] == entry["review"]["registry_draft"]["releases"]:
+            reference = deepcopy(entry["reference"])
+            verified_rows(registry, reference["verified"])
+            return reference
+    raise ValueError("Unreviewed fleet archive registrations")
+
+
+def approval_dispatch_for(row):
+    """Match exact reviewed registration and return its approval dispatch."""
+    if row["snapshot"]["target_release_sequence"] <= max(
+            x["snapshot"]["target_release_sequence"] for x in _base_registry()["releases"]):
+        return None
+    for entry in _reviewed_chain():
+        candidate = entry["review"]["registry_draft"]["releases"][-1]
+        if candidate["snapshot"]["target_release_id"] == row["snapshot"]["target_release_id"]:
+            require(candidate["snapshot"] == row["snapshot"]
+                    and candidate["approval"] == row["approval"],
+                    "Fleet archive approval differs")
+            return entry["approval_workflow_sha"]
+    return None
