@@ -445,3 +445,21 @@ basis of source eligibility. Independently verify the resulting candidate
 and archive before registering it. Preserve all old receipts and use the
 existing guarded recovery, rollback and retention mechanisms; there is no
 new pilot, backup dependency or private staging environment.
+
+### 69F-I45C — retain the exact 1258 candidate after audit-only correction
+
+Canonical build 47550490076 (source 10d61ed265b985f124aa9b6b7ce3aebb0323c291)
+passed all five jobs. Candidate SHA-256:
+53e4f146fcf27a11cb94a4f05b976e19f8eec029360b3da1f93055f2a6749a4f.
+Installer SHA-256:
+c2dad2d015f618251066e98c04d3b6614c9f0a5e539f0de2c377dc4bae77a5ab.
+Matrix run 47553997083 failed on canonical approval provenance: the
+1257 approval dispatch is the previously reviewed 17ec9ecd666a9a255ec4b5fc11cd64b9ab7f654c,
+not the immutable 1257 source 8e533d46b7698abaef57aab485ff2436fd1da780.
+Reuse the managed archive verifier's exact registered-dispatch binding for
+both metadata observations. Require the exact 1257 snapshot and approval
+row, the pinned dispatch SHA, main branch and successful canonical workflow;
+do not infer the expected SHA from the live response or relax checks.
+After green correction CI, dispatch the compatibility matrix on current main
+with the original build run ID. Do not rerun the old failed workflow at its
+old audit commit or rebuild 1258. No release authorization changes.

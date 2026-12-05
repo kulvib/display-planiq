@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "backend"), str(ROOT / "client/release/lib"), str(ROOT / "scripts")]
 
 from scripts.verify_clientflow_managed_archive import (  # noqa: E402
-    api, download, metadata, require, verify_download,
+    api, download, registered_metadata, require, verify_download,
 )
 from service1.clientflow_managed_release_registry import load_registry  # noqa: E402
 from service1.clientflow_rollback_archive_reference import load_reference  # noqa: E402
@@ -414,13 +414,14 @@ def download_inputs(directory, candidate_repo, source_sha):
     directory.mkdir(mode=0o700, parents=False, exist_ok=False)
     for row in rows:
         snap = row["snapshot"]
-        before = metadata(row)
+        before = registered_metadata(row)
         path = path_for(directory, row)
         download(before["asset_id"], path, snap["bundle_size"])
         observed = {**before, **verify_download(path, row), "snapshot": snap,
                     "downloaded_bytes_verified": True}
-        require(metadata(row) == before and observed == refs[snap["target_release_id"]],
+        require(registered_metadata(row) == before and observed == refs[snap["target_release_id"]],
                 "Source archive differs from immutable reference")
+        print("DIRECT_CANDIDATE_ARCHIVE_VERIFIED=" + snap["target_release_id"], flush=True)
     print("DIRECT_CANDIDATE_ARCHIVES_VERIFIED=PASS")
 
 

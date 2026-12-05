@@ -139,7 +139,8 @@ def verify_download(path, row, *, inspect=None):
         return {"source_tree_sha256": source_digest, "manifest_sha256": manifest_digest}
 
 
-def verify_one(row, directory, *, get=api, fetch=download, inspect=None):
+def registered_metadata(row, get=api):
+    """Use only the exact reviewed dispatch identity for a registered archive."""
     snap = row["snapshot"]
     kwargs = {}
     if snap["target_release_id"] == "clientflow-1.4.7-seq-1257":
@@ -147,13 +148,18 @@ def verify_one(row, directory, *, get=api, fetch=download, inspect=None):
         require(snap == TARGET["snapshot"] and row["approval"] == TARGET["approval"],
                 "Corrected archive approval differs")
         kwargs["approval_workflow_sha"] = APPROVAL_SHA
-    before = metadata(row, get, **kwargs)
+    return metadata(row, get, **kwargs)
+
+
+def verify_one(row, directory, *, get=api, fetch=download, inspect=None):
+    snap = row["snapshot"]
+    before = registered_metadata(row, get)
     path = directory / (snap["target_release_id"] + ".tar")
     try:
         fetch(before["asset_id"], path, snap["bundle_size"])
         evidence = (verify_download(path,row) if inspect is None
                     else verify_download(path,row,inspect=inspect))
-        require(metadata(row, get, **kwargs) == before, "Archive identity changed during verification")
+        require(registered_metadata(row, get) == before, "Archive identity changed during verification")
         return {**before, **evidence, "snapshot": dict(snap), "downloaded_bytes_verified": True}
     finally:
         path.unlink(missing_ok=True)
