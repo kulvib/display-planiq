@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "backend"))
 
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from service1 import clientflow_machine_install as machine, clientflow_managed_rollout as managed
 from service1.clientflow_deployments import create_authorized_deployment
@@ -38,6 +38,31 @@ class AttemptPending(RuntimeError):
         self.cause = type(cause).__name__
 
 
+def select_fleet_install(session, primary):
+    """Select an eligible client, not a designated ID or inferred version range."""
+    from service1.client_presence import load_client_presence
+    from service1.clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
+    clients = session.exec(select(managed.Client).where(
+        managed.Client.status == "approved", managed.Client.deleted_at.is_(None)
+    ).order_by(managed.Client.id).limit(MAX_REVIEW_CLIENTS + 1)).all()
+    managed.require(len(clients) <= MAX_REVIEW_CLIENTS, "Fleet inventory bound exceeded")
+    for client in clients:
+        if machine.existing_attempt(session, target_id=primary.target["target_release_id"],
+                                    client_id=client.id) is not None:
+            continue
+        presence = load_client_presence(session, client).status
+        if not presence.is_online:
+            continue
+        try:
+            policy = machine.current_install_policy(presence.agent_version)
+            machine._scope(policy, client.id)
+            managed.require_client(session, client.id, policy, lock=False)
+        except (ValueError, RuntimeError, OSError):
+            continue
+        return client.id, policy
+    return None
+
+
 def attempt():
     phase = "runtime"
     fd = None
@@ -52,14 +77,24 @@ def attempt():
         phase = "history"
         policy = machine.current_install_policy()
         target_id = policy.target["target_release_id"]
+        fleet = machine.fleet_scope(policy) is not None
+        client_id = machine.CLIENT_ID
         def observe(session):
+            if fleet:
+                return machine.observe_existing_attempt(session, target_id=target_id, client_id=client_id)
             if target_id == machine.TARGET_ID:
                 return machine.observe_existing_attempt(session)
             return machine.observe_existing_attempt(session, target_id=target_id)
         with Session(engine) as session:
-            previous = observe(session)
-            if previous is not None:
-                return previous
+            if fleet:
+                selected = select_fleet_install(session, policy)
+                if selected is None:
+                    return {"state": "history_compatible_baseline"}
+                client_id, policy = selected
+            else:
+                previous = observe(session)
+                if previous is not None:
+                    return previous
         phase = "runtime"
         if not machine.execution_enabled(policy):
             return {"state": "history_compatible_baseline"}
@@ -82,11 +117,14 @@ def attempt():
                 previous = observe(session)
                 if previous is not None:
                     return previous
-                client = session.get(managed.Client, machine.CLIENT_ID)
-                managed.require(client is not None, "Designated physical test client missing")
-                deployment = create_authorized_deployment(session, client_id=machine.CLIENT_ID,
+                if fleet:
+                    selected = select_fleet_install(session, machine.current_install_policy())
+                    managed.require(selected == (client_id, policy), "Fleet installation selection changed")
+                client = session.get(managed.Client, client_id)
+                managed.require(client is not None, "Installation client missing")
+                deployment = create_authorized_deployment(session, client_id=client_id,
                     requested_by_user_id=None, **policy.target, allow_downgrade=False,
-                    reason="Automatisk installation til maskinkvalifikation",
+                    reason="Automatisk installation af registreret release",
                     managed_authority=machine.AUTHORITY,
                     managed_expected_source_version=policy.source["target_version"],
                     managed_expected_organization_id=client.organization_id,

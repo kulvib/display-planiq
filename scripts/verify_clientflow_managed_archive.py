@@ -148,6 +148,11 @@ def registered_metadata(row, get=api):
         require(snap == TARGET["snapshot"] and row["approval"] == TARGET["approval"],
                 "Corrected archive approval differs")
         kwargs["approval_workflow_sha"] = APPROVAL_SHA
+    else:
+        from service1.clientflow_fleet_review_chain import approval_dispatch_for
+        dispatch = approval_dispatch_for(row)
+        if dispatch is not None:
+            kwargs["approval_workflow_sha"] = dispatch
     return metadata(row, get, **kwargs)
 
 
@@ -254,7 +259,8 @@ def reviewed_1254_archive_registry(root=ROOT):
     opened = {**closed, "active": {**closed["active"], "enabled": True}}
     next_closed = propose_next_registry(root, registry=closed)
     from scripts.review_clientflow_1257_correction import is_exact_corrective_successor
-    actual = load_registry()
+    from service1.clientflow_fleet_review_chain import historical_base_for
+    actual = historical_base_for(load_registry())
     require(actual in (expected, closed, opened, next_closed)
             or is_exact_corrective_successor(actual, next_closed),
             "Ordinary registration changed historical successor")
@@ -286,7 +292,8 @@ def review_successor(root=ROOT, *, get=api, fetch=download):
     allowed_catalogs = [catalog, closed_managed_catalog(reviewed_registry, INCOMING)]
     # Permit the exact later closed 1255 selector only with the already
     # independently reviewed 1255 append/rotation registry, never an open edge.
-    deployed = load_registry()
+    from service1.clientflow_fleet_review_chain import historical_base_for
+    deployed = historical_base_for(load_registry())
     if (deployed["active"]["target_release_id"] in (ORDINARY_CANDIDATE_ID, NEXT_CANDIDATE_ID, "clientflow-1.4.7-seq-1257")
             and deployed["active"]["enabled"] is False):
         promoted = pinned_json(root, "backend/service1/clientflow_release_catalog_1255_closed.stage.json", "12a014761926a19b844c4b8f6541cb2b6fd3731ee2517ec38fee5102b006abf4")
@@ -407,7 +414,8 @@ def next_review_registry_pair(root=ROOT):
     current = draft["old_registry"]
     proposed = propose_next_registry(root, registry=current)
     from scripts.review_clientflow_1257_correction import is_exact_corrective_successor
-    actual = load_registry()
+    from service1.clientflow_fleet_review_chain import historical_base_for
+    actual = historical_base_for(load_registry())
     require(draft["new_registry"] == proposed and (actual in (current, proposed)
             or is_exact_corrective_successor(actual, proposed)),
             "Runtime registry is outside the exact 1256 review")
@@ -418,7 +426,8 @@ def review_next_candidate(root=ROOT, *, get=api, fetch=download, dispatch_inputs
     """Verify rotation and archived qualification identities; no live authority or cutover."""
     current, proposed = next_review_registry_pair(root)
     from scripts.review_clientflow_1257_correction import is_exact_corrective_successor
-    actual = load_registry()
+    from service1.clientflow_fleet_review_chain import historical_base_for
+    actual = historical_base_for(load_registry())
     registered = actual == proposed or is_exact_corrective_successor(actual, proposed)
     ids = sorted(set(current["retained_release_ids"]) | set(proposed["retained_release_ids"])
                  | set(proposed.get("archived_qualification_ids", [])))

@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "backend"))
 
-from sqlmodel import Session
+from sqlmodel import Session, select
 from service1 import clientflow_machine_install as install
 from service1 import clientflow_machine_rollback as rollback
 from service1 import clientflow_managed_rollout as managed
@@ -59,14 +59,16 @@ def pending_phase(session,row,body):
         execution.get("state"),"rollback_prepared")
 
 
-def observe(session):
-    policy = install.current_install_policy()
-    scope = install._scope(policy, install.CLIENT_ID)
-    rows = (install.installation_rows(session, target_id=scope["target"])
+def observe(session, *, client_id=install.CLIENT_ID, policy=None):
+    policy = install.current_install_policy() if policy is None else install.policy_for_order(policy)
+    scope = install._scope(policy, client_id)
+    rows = (install.installation_rows(session, target_id=scope["target"], client_id=client_id)
+            if scope.get("fleet") else install.installation_rows(session, target_id=scope["target"])
             if scope["correction"] else install.installation_rows(session))
     if not rows:
         return "waiting_installation"
-    observed = (install.observe_existing_attempt(session, target_id=scope["target"])
+    observed = (install.observe_existing_attempt(session, target_id=scope["target"], client_id=client_id)
+                if scope.get("fleet") else install.observe_existing_attempt(session, target_id=scope["target"])
                 if scope["correction"] else install.observe_existing_attempt(session))
     if observed is None or observed.get("state") != "already_attempted":
         return "unverified"
@@ -114,10 +116,51 @@ def observe(session):
     policy = managed.historical_order_policy(session,latest)
     archive = next(r for r in load_reference(managed.load_registry())["verified"]
                    if r["snapshot"] == policy.target)
-    client = session.get(managed.Client,install.CLIENT_ID)
+    client = session.get(managed.Client,client_id)
     managed.require(client is not None and verify_cycle(session,client,latest,policy,archive) is not None,
         "Completed machine cycle requires full chronological evidence")
     return "cycle_complete"
+
+
+def select_fleet_cycle(session, primary):
+    """Find an existing verified cycle, or an eligible retained return edge.
+
+    This is release verification, not a pilot distribution or a mandatory
+    rollback/reinstall of every client. Never create a different retry behind
+    a pending or failed operation.
+    """
+    from service1.clientflow_update_models import ClientFlowDeployment
+    from service1.clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
+    target = primary.target["target_release_id"]
+    rows = session.exec(select(ClientFlowDeployment).where(
+        ClientFlowDeployment.target_release_id == target,
+        ClientFlowDeployment.requested_by_user_id.is_(None),
+        ClientFlowDeployment.state == "succeeded",
+    ).order_by(ClientFlowDeployment.client_id, ClientFlowDeployment.requested_at,
+               ClientFlowDeployment.id).limit(2 * MAX_REVIEW_CLIENTS + 1)).all()
+    managed.require(len(rows) <= 2 * MAX_REVIEW_CLIENTS, "Fleet cycle history bound exceeded")
+    retained = set(managed.load_registry()["retained_release_ids"])
+    seen = set()
+    options = []
+    for row in rows:
+        if row.client_id in seen:
+            continue
+        seen.add(row.client_id)
+        policy = managed.historical_order_policy(session, row)
+        install._scope(policy, row.client_id)
+        # A non-retained original source remains eligible for ordinary updates,
+        # but do not manufacture a different Server rollback exercise.
+        if policy.source["target_release_id"] not in retained:
+            continue
+        state = observe(session, client_id=row.client_id, policy=policy)
+        if state == "cycle_complete":
+            return row.client_id, policy, state
+        options.append((row.client_id, policy, state))
+    for item in options:
+        if item[2] not in {"rollback_ready", "reinstall_ready", "waiting_installation",
+                          "history_compatible_baseline"}:
+            return item  # preserve an existing attempt instead of starting another
+    return next((item for item in options if item[2] in {"rollback_ready", "reinstall_ready"}), None)
 
 
 class CyclePending(RuntimeError):
@@ -137,14 +180,22 @@ def attempt():
             and re.fullmatch(r"[a-f0-9]{40}", os.environ.get("RENDER_GIT_COMMIT", "")),
             "Verified single-node runtime required")
         phase = "history"
+        primary = install.current_install_policy()
+        fleet = install.fleet_scope(primary) is not None
+        client_id, policy = install.CLIENT_ID, primary
         with Session(engine) as session:
-            state = observe(session)
+            if fleet:
+                selected = select_fleet_cycle(session, primary)
+                if selected is None:
+                    return "waiting_installation"
+                client_id, policy, state = selected
+            else:
+                state = observe(session)
         if state not in {"rollback_ready","reinstall_ready"}:
             return state
         if not install.REINSTALL_CREATION_ENABLED:
             return state
         phase = "runtime"
-        policy = install.current_install_policy()
         install.require_current_scope(policy)
         phase = "source_ci"
         ci = collect_source_ci(policy.target["source_commit"])
@@ -164,17 +215,24 @@ def attempt():
         with engine.begin() as conn:
             lock_authority(conn)
             with Session(bind=conn, autoflush=False) as session:
-                if observe(session) != state:
+                if fleet:
+                    selected = select_fleet_cycle(session, install.current_install_policy())
+                    if selected != (client_id, policy, state):
+                        return selected[2] if selected is not None else "waiting_installation"
+                elif observe(session) != state:
                     return observe(session)
                 if state == "rollback_ready":
                     phase = "rollback_admission"
-                    rollback.create(session,machine_context={"store_fd":fd,
-                        "verified_store":verified,"source_ci":ci})
+                    context = {"store_fd":fd,"verified_store":verified,"source_ci":ci}
+                    if fleet:
+                        rollback.create(session, machine_context=context, client_id=client_id, policy=policy)
+                    else:
+                        rollback.create(session, machine_context=context)
                 else:
                     phase = "reinstall_admission"
-                    client = session.get(managed.Client, install.CLIENT_ID)
-                    managed.require(client is not None, "Test client missing")
-                    create_authorized_deployment(session, client_id=install.CLIENT_ID,
+                    client = session.get(managed.Client, client_id)
+                    managed.require(client is not None, "Reinstallation client missing")
+                    create_authorized_deployment(session, client_id=client_id,
                         requested_by_user_id=None, **policy.target, allow_downgrade=False,
                         reason="Automatisk signeret geninstallation efter Server rollback",
                         managed_authority=install.REINSTALL_AUTHORITY,
@@ -186,7 +244,7 @@ def attempt():
         # Independent transaction: no retry of an already committed operation.
         phase = "durable_receipt"
         with Session(engine) as session:
-            return observe(session)
+            return observe(session, client_id=client_id, policy=policy) if fleet else observe(session)
     except Exception as exc:
         raise CyclePending(phase,exc) from exc
     finally:

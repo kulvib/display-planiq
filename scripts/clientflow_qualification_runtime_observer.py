@@ -42,7 +42,7 @@ def summarize(report, *, runtime_commit, release):
 
 def observe_runtime():
     from sqlalchemy import text
-    from sqlmodel import Session
+    from sqlmodel import Session, select
     from service1.db import engine, IS_PRODUCTION
     from service1 import clientflow_managed_rollout as managed
     from service1 import clientflow_machine_install as machine
@@ -59,7 +59,18 @@ def observe_runtime():
             or not Path("/run/display-postgres").is_dir() or not re.fullmatch(r"[a-f0-9]{40}", deployed)):
         raise ValueError("Unexpected qualification runtime")
     registry = managed.load_registry()
-    if fingerprint(registry) == correction.NEW:
+    from service1.clientflow_fleet_review_chain import reviewed_chain, is_chain_extension
+    from service1.clientflow_closed_correction_transaction import filesystem_plan
+    from service1.clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
+    fleet = is_chain_extension(registry)
+    if fleet:
+        entries = [item for item in reviewed_chain() if item["review"]["registry_draft"] == registry]
+        if len(entries) != 1:
+            raise ValueError("No exact closed fleet review")
+        entry = entries[0]
+        plan = filesystem_plan(entry["predecessor"], entry["review"])
+        clients = None  # actual DB inventory is selected inside the read-only transaction
+    elif fingerprint(registry) == correction.NEW:
         _, review, plan = correction.reviewed_scope()
         if registry != review["registry_draft"]:
             raise ValueError("Corrective registry differs")
@@ -92,12 +103,17 @@ def observe_runtime():
                 if conn.execute(text("SHOW transaction_read_only")).scalar_one() != "on":
                     raise ValueError("Read-only transaction required")
                 with Session(bind=conn, autoflush=False) as session:
+                    if fleet:
+                        clients = set(session.exec(select(managed.Client.id).where(
+                            managed.Client.status == "approved", managed.Client.deleted_at.is_(None)
+                        ).order_by(managed.Client.id).limit(MAX_REVIEW_CLIENTS + 1)).all())
+                        managed.require(len(clients) <= MAX_REVIEW_CLIENTS, "Fleet observation bound exceeded")
                     reports = [summarize(observe_machine_qualification(session, cid,
                         expected_runtime_commit=deployed, store_verified=True,
                         now=datetime.now(timezone.utc), source_ci=ci),
                         runtime_commit=deployed, release=policy.target) for cid in sorted(clients)]
-                    # The rollback exercise is restricted to the designated test
-                    # client and is independent of historical rotation completion.
+                    # A single-client diagnostic remains optional; fleet-wide
+                    # authenticated cycle results are included in the aggregate checks.
                     rollback = (observe_rollback(session, next(iter(clients)), policy, registry,
                         verified_store=verified, now=datetime.now(timezone.utc))
                         if len(clients) == 1 else None)

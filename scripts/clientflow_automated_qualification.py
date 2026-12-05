@@ -116,6 +116,18 @@ def observe_machine_qualification(session, client_id, *, expected_runtime_commit
     managed.require(type(client_id) is int and client_id > 0, "Invalid test client")
     from service1 import clientflow_machine_install as machine
     policy = machine.current_install_policy()
+    if machine.fleet_scope(policy, client_id) is not None:
+        # Use the actual installed order edge, never the global stable source
+        # as a substitute for this client's chronological recovery evidence.
+        try:
+            latest = managed.latest_order(session, client_id)
+            if latest is not None and latest.target_release_id == policy.target["target_release_id"]:
+                historical = managed.historical_order_policy(session, latest)
+                exact = machine.policy_for_order(historical)
+                if exact in managed.active_policies() and exact.target == policy.target:
+                    policy = exact
+        except DENIED:
+            pass  # independent checks below will deny missing historical proof
     registry = managed.load_registry()
     # Do not silently substitute another release, a version string, or main
     # SHA for the immutable bundle source commit.

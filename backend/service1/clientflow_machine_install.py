@@ -65,7 +65,18 @@ def _positive(value):
     return type(value) is int and value > 0
 
 
+def fleet_scope(policy, client_id=CLIENT_ID):
+    # Historical orders retain their exact original path and fingerprint.
+    if policy.target["target_release_id"] in (TARGET_ID, "clientflow-1.4.7-seq-1257"):
+        return None
+    from .clientflow_fleet_machine_scope import scope_for
+    return scope_for(policy, client_id)
+
+
 def _scope(policy, client_id):
+    general = fleet_scope(policy, client_id)
+    if general is not None:
+        return general
     managed.require(type(client_id) is int and client_id == CLIENT_ID,
         "Machine installation client differs")
     if (policy.source["target_release_id"], policy.target["target_release_id"], policy.revision) == (
@@ -88,21 +99,36 @@ def _scope(policy, client_id):
             "registry": correction.NEW, "plan": fingerprint(plan), "correction": True}
 
 
-def current_install_policy():
+def current_install_policy(source_version=None):
     primary = managed.current_policy()
     if primary.target["target_release_id"] == "clientflow-1.4.7-seq-1257":
         return managed.policy_for_source("1.4.6", primary)
+    if source_version is not None and fleet_scope(primary) is not None:
+        return managed.policy_for_source(source_version, primary)
     return primary
+
+
+def policy_for_order(policy):
+    if fleet_scope(policy) is not None:
+        return current_install_policy(policy.source["target_version"])
+    return current_install_policy()
 
 
 def execution_enabled(policy):
     scope = _scope(policy, CLIENT_ID)
+    if scope.get("fleet"):
+        return True  # exact reviewed registry + root receipt still required below
     return CORRECTION_INSTALL_EXECUTION_ENABLED if scope["correction"] else MACHINE_INSTALL_EXECUTION_ENABLED
 
 
 def require_current_scope(policy):
     scope = _scope(policy, CLIENT_ID)
-    if scope["correction"]:
+    if scope.get("fleet"):
+        from .clientflow_fleet_machine_scope import PROOF_ENV as FLEET_PROOF_ENV
+        ready = (os.environ.get(FLEET_PROOF_ENV) == scope["registry"]
+            and os.environ.get("DATABASE_URL") == DB_URL
+            and policy in managed.active_policies())
+    elif scope["correction"]:
         from scripts import clientflow_closed_correction_startup as correction
         ready = (correction.CORRECTION_EXECUTION_ENABLED is True
             and os.environ.get(correction.PROOF_ENV) == scope["registry"]
@@ -133,8 +159,13 @@ def validate_binding(binding, deployment, policy, *, reinstall_binding=None):
         from . import clientflow_forward_reinstall as reinstall
         exact = reinstall.validate_order_binding(reinstall_binding, policy)
         if scope["correction"]:
-            from scripts import clientflow_closed_correction_startup as correction
-            _, review, _ = correction.reviewed_scope()
+            if scope.get("fleet"):
+                from .clientflow_fleet_review_chain import reviewed_chain
+                review = next(entry["review"] for entry in reviewed_chain()
+                              if entry["review"]["draft_registry_fingerprint"] == scope["registry"])
+            else:
+                from scripts import clientflow_closed_correction_startup as correction
+                _, review, _ = correction.reviewed_scope()
             reference = next(row for row in review["archive_reference_draft"]
                              if row["snapshot"] == policy.target)
             managed.require(exact["manifest_sha256"] == reference["manifest_sha256"]
@@ -146,25 +177,28 @@ def validate_binding(binding, deployment, policy, *, reinstall_binding=None):
     return binding
 
 
-def existing_attempt(session, *, target_id=TARGET_ID):
+def existing_attempt(session, *, target_id=TARGET_ID, client_id=CLIENT_ID):
     # No automatic repeat, even if a failed attempt left a higher local floor.
     return session.exec(select(ClientFlowDeployment.id).where(
-        ClientFlowDeployment.client_id == CLIENT_ID,
+        ClientFlowDeployment.client_id == client_id,
         ClientFlowDeployment.target_release_id == target_id).limit(1)).first()
 
 
-def installation_rows(session, *, target_id=TARGET_ID):
+def installation_rows(session, *, target_id=TARGET_ID, client_id=CLIENT_ID):
     return session.exec(select(ClientFlowDeployment).where(
-        ClientFlowDeployment.client_id == CLIENT_ID,
+        ClientFlowDeployment.client_id == client_id,
         ClientFlowDeployment.target_release_id == target_id
     ).order_by(ClientFlowDeployment.requested_at.asc(),
                ClientFlowDeployment.id.asc()).limit(3)).all()
 
 
-def observe_existing_attempt(session, *, target_id=TARGET_ID):
+def observe_existing_attempt(session, *, target_id=TARGET_ID, client_id=CLIENT_ID):
     """Report durable history, distinguishing one exact reinstall from retries."""
     from . import clientflow_forward_reinstall as reinstall
-    rows = installation_rows(session) if target_id == TARGET_ID else installation_rows(session, target_id=target_id)
+    if client_id == CLIENT_ID:
+        rows = installation_rows(session) if target_id == TARGET_ID else installation_rows(session, target_id=target_id)
+    else:
+        rows = installation_rows(session, target_id=target_id, client_id=client_id)
     if not rows:
         return None
     if len(rows) > 2 or any(row.requested_by_user_id is not None for row in rows):
@@ -208,6 +242,8 @@ def require_creation(session, *, snapshot, client_id, requested_by_user_id,
     from scripts.clientflow_qualification_source_ci import matches_source_observation
 
     policy = current_install_policy()
+    if fleet_scope(policy, client_id) is not None:
+        policy = current_install_policy(expected_source_version)
     managed.require(execution_enabled(policy) is True,
         "Machine order creation awaits live history-compatible backend")
     require_current_scope(policy)
@@ -237,7 +273,9 @@ def require_creation(session, *, snapshot, client_id, requested_by_user_id,
         "Historical fault injection authority must remain closed")
     now = datetime.now(timezone.utc)
     managed.require_quiescent_release_authority(session, now=now)
-    previous = existing_attempt(session, target_id=scope["target"]) if scope["correction"] else existing_attempt(session)
+    previous = (existing_attempt(session, target_id=scope["target"], client_id=client_id)
+        if scope.get("fleet") else existing_attempt(session, target_id=scope["target"])
+        if scope["correction"] else existing_attempt(session))
     managed.require(previous is None, "Machine installation already attempted")
     client = managed.require_client(session, client_id, policy)
     managed.require(client.organization_id == expected_organization_id,
@@ -247,15 +285,17 @@ def require_creation(session, *, snapshot, client_id, requested_by_user_id,
     database = collect_database(session, registry, now=now)
     managed.require(database["database_snapshot_complete"] is True and not database["blockers"]
         and database["stable_release_id"] == scope["stable"] and database["control_revision"] == scope["revision"]
-        and set(database["clients"]) == {CLIENT_ID}
-        and database["clients"][CLIENT_ID] == {
+        and (scope.get("fleet") or set(database["clients"]) == {CLIENT_ID})
+        and database["clients"].get(client_id) == {
             "release_id": scope["source"], "evidence": "durable_installation", "online": True},
         "Exact live test client inventory required")
     survey_id = latest_survey_id(session, source_registry_fingerprint=scope["registry"])
     survey = collect_authenticated_surveys(session, registry, database, survey_id=survey_id,
         source_registry_fingerprint=scope["registry"], now=now)
-    managed.require(survey["installed"] == {CLIENT_ID: scope["source"]}
-        and survey["installed_high_water"] == {CLIENT_ID: policy.source["target_release_sequence"]},
+    managed.require(survey["installed"].get(client_id) == scope["source"]
+        and survey["installed_high_water"].get(client_id) == policy.source["target_release_sequence"]
+        and (scope.get("fleet") or (set(survey["installed"]) == {CLIENT_ID}
+            and set(survey["installed_high_water"]) == {CLIENT_ID})),
         "First installation source or high-water differs")
     credentials = session.exec(select(ClientFlowUpdateCredential.id).where(
         ClientFlowUpdateCredential.client_id == client_id,
@@ -284,6 +324,8 @@ def require_reinstall_creation(session, *, snapshot, client_id, requested_by_use
 
     managed.require(REINSTALL_CREATION_ENABLED is True, "Machine reinstall creation awaits compatible runtime")
     policy = current_install_policy()
+    if fleet_scope(policy, client_id) is not None:
+        policy = current_install_policy(expected_source_version)
     require_current_scope(policy)
     scope = _scope(policy, client_id)
     managed.require(execution_enabled(policy), "Machine reinstall creation awaits compatible runtime")
@@ -313,7 +355,9 @@ def require_reinstall_creation(session, *, snapshot, client_id, requested_by_use
         "Historical fault injection authority must remain closed")
     now = datetime.now(timezone.utc)
     managed.require_quiescent_release_authority(session, now=now)
-    rows = installation_rows(session, target_id=scope["target"]) if scope["correction"] else installation_rows(session)
+    rows = (installation_rows(session, target_id=scope["target"], client_id=client_id)
+        if scope.get("fleet") else installation_rows(session, target_id=scope["target"])
+        if scope["correction"] else installation_rows(session))
     managed.require(len(rows) == 1 and rows[0].state == "succeeded"
         and rows[0].completed_at is not None, "Exactly one original machine installation required")
     first = rows[0]
@@ -332,14 +376,17 @@ def require_reinstall_creation(session, *, snapshot, client_id, requested_by_use
     database = collect_database(session, registry, now=now)
     managed.require(database["database_snapshot_complete"] is True and not database["blockers"]
         and database["stable_release_id"] == scope["stable"] and database["control_revision"] == scope["revision"]
-        and database["clients"] == {CLIENT_ID: {
-            "release_id": scope["source"], "evidence": "durable_installation", "online": True}},
+        and (scope.get("fleet") or set(database["clients"]) == {CLIENT_ID})
+        and database["clients"].get(client_id) == {
+            "release_id": scope["source"], "evidence": "durable_installation", "online": True},
         "Exact restored test client inventory required")
     survey_id = latest_survey_id(session, source_registry_fingerprint=scope["registry"])
     survey = collect_authenticated_surveys(session, registry, database, survey_id=survey_id,
         source_registry_fingerprint=scope["registry"], now=now)
-    managed.require(survey["installed"] == {CLIENT_ID: scope["source"]}
-        and survey["installed_high_water"] == {CLIENT_ID: policy.target["target_release_sequence"]},
+    managed.require(survey["installed"].get(client_id) == scope["source"]
+        and survey["installed_high_water"].get(client_id) == policy.target["target_release_sequence"]
+        and (scope.get("fleet") or (set(survey["installed"]) == {CLIENT_ID}
+            and set(survey["installed_high_water"]) == {CLIENT_ID})),
         "Reinstall source or preserved high-water differs")
     binding = {**original_order, "authority": REINSTALL_AUTHORITY, "survey_id": survey_id,
         "ci_run_id": ci["run_id"], "ci_run_attempt": ci["run_attempt"]}
@@ -365,11 +412,12 @@ def require_bound_credential(session, deployment, credential_id):
 def require_access(session, deployment):
     policy = managed.historical_order_policy(session, deployment)
     binding = bound_order(session, deployment)
-    require_current_scope(current_install_policy())
+    current = policy_for_order(policy)
+    require_current_scope(current)
     from . import clientflow_forward_reinstall as reinstall
     exact = reinstall.order_binding(session, deployment, policy)
     allowed_states = PREACTIVATION if exact is None else PREACTIVATION | {"activating"}
-    managed.require(policy == current_install_policy()
+    managed.require(policy == current
         and deployment.completed_at is None and deployment.state in allowed_states,
         "Machine installation is not an active authorized installation")
     managed.require_control_binding(session, policy)
