@@ -210,3 +210,35 @@ until the job runs successfully. No registry record, rotation or client
 installation is authorized. The current generic successor planner requires a
 promoted predecessor; 1256 is not promoted, so a separate reviewed closed
 correction transition is needed. Do not promote it just to satisfy that planner.
+
+
+## 8. 69F-I43C — closed correction review, not promotion of 1256
+
+Independent archive audit #176 (run 47516737122, job 145663848159) passed all
+four jobs. Actual 1257 asset 836339001: manifest SHA256
+2861bdfd31855f09401c77a9fd7d0ab3e4ce363ea40ae7db8a99869bb0888c97,
+source-tree SHA256 832d91b9e49ea058fec2a9c2d32b6019126a096748b43412b2ddb80d1f1ba9a0.
+All 1255/1256/1257 short/deep reconstructions are relocation-equivalent.
+Production smoke run 47517212947 passed. The Render 69F-I43B read-only terminal
+observation on 347f1cfbdef68d6237509c90448c1d31c68550ca reports three exact retained TARs, 1,084,018,688 bytes
+available against 291,395,584 needed, no DB blockers, stable 1255 revision 6,
+and sole online client 3 on 1256 with authenticated floor 1256, previous 1255
+and 11 retained local identities. No writes or authority changes occurred.
+
+The reviewed correction compiler uses that historical observation and the
+actual archive report, checks a fresh CI byte/reconstruction report, preserves
+all historical registry/approval/edge and archive rows, and produces only a
+non-authorizing draft: retained 1255/1256/1257, stable 1255 unchanged, new
+closed control revision 7, proposed engineering source 1256 -> 1257 for
+Viborg1. The primary 1255 -> 1257 edge in the draft is a structural closed
+catalogue binding, NOT ordinary compatibility certification. No old
+release is promoted. No local release is pruned. No registry/catalog
+file is replaced or active control mutated. The existing ordinary rotation
+executor intentionally rejects this different review mode. A separate
+history-compatible machine order scope and crash-safe control rebind,
+startup rotation/recovery integration, fresh locked authority and actual
+physical verification are still required before installation or ordinary
+release. The new registry/old control combination is blocked and must not
+be treated as a completed cutover. Backup is not part of this artifact
+transition. No pilot workflow, no private release channel, no manual
+technical frontend approval.
