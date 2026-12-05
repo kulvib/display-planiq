@@ -341,8 +341,11 @@ def test_full_unsigned_1248_handoff_with_exact_active_1248_catalog(scenario):
     assert verified['deployment_authorized'] is False
 
 
-def test_actual_cache_fixed_source_preflight_does_not_authorize_release():
-    report = handoff_gate.source_preflight(ROOT)
+def test_actual_cache_fixed_source_preflight_does_not_authorize_release(scenario):
+    with pytest.raises(handoff_gate.HandoffError, match='stable_catalog_changed'):
+        handoff_gate.source_preflight(ROOT)
+    repo, _, _, _ = _scenario_closed(scenario, '1.4.8', 1258)
+    report = handoff_gate.source_preflight(repo)
     assert report['release_id'] == 'clientflow-1.4.8-seq-1258'
     assert not report['release_approved'] and not report['deployment_authorized']
     for version, sequence in [('1.4.5', 1255), ('1.4.6', 1256), ('1.4.7', 1257)]:
@@ -469,7 +472,11 @@ def _scenario_closed(scenario, version, seq):
                      'backend/service1/clientflow_release_catalog_1255_closed.stage.json'):
             destination = repo / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / name, destination)
+            if name == 'backend/service1/clientflow_managed_release_registry.json':
+                from scripts.tests.qualification_registry_fixture import historical_1258_build_registry_bytes
+                destination.write_bytes(historical_1258_build_registry_bytes())
+            else:
+                shutil.copy2(ROOT / name, destination)
         shutil.copy2(ROOT / 'client/release/release-input.json', input_path)
     rid = f'clientflow-{version}-seq-{seq}'
     candidate = rid + '-candidate.tar'
