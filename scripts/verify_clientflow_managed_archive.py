@@ -67,7 +67,7 @@ def api(endpoint):
     return json.loads(result.stdout)
 
 
-def metadata(row, get=api):
+def metadata(row, get=api, *, approval_workflow_sha=None):
     snap, approval = row["snapshot"], row["approval"]
     tag = approval["github_release_tag"]
     match = TAG.fullmatch(tag)
@@ -89,7 +89,8 @@ def metadata(row, get=api):
             "Actual Git tag differs from registered source")
     run = get(f"{prefix}/actions/runs/{approval['approval_run_id']}")
     require(run.get("id") == approval["approval_run_id"]
-            and run.get("head_sha") == snap["source_commit"]
+            and run.get("head_sha") == (approval_workflow_sha or snap["source_commit"])
+            and (approval_workflow_sha is None or run.get("head_branch") == "main")
             and run.get("path") == ".github/workflows/release-approve.yml"
             and run.get("event") == "workflow_dispatch"
             and run.get("status") == "completed" and run.get("conclusion") == "success"

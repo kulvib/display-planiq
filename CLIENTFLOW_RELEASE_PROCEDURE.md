@@ -927,3 +927,17 @@ the newer dispatch SHA for the candidate source or rebuild the artifact.
 The runbook records the complete workflow inventory, current evidence,
 conditional and final-checkpoint tests, technical artifact approval versus
 ordinary release readiness, and remaining closed verification/retention gates.
+
+
+### 69F-I43A: independent corrected archive and rollback reconstruction
+
+After the verified 1257 GitHub archive #15, extend the existing archive audit
+with a fourth read-only job for exact 1255/1256/1257 TARs. Bind the distinct
+approval-dispatch SHA, original build and archive run, tag and asset identity,
+revalidate historic reference rows, and derive the 1257 manifest/source-tree
+digests from actual downloaded bytes. Verify runtime library and release-format
+code match the frozen 1257 source before executing independent short/deep
+reconstruction without API credentials. Persist JSON evidence only; no
+registry, catalog, distribution, activation, retention, or approval authority.
+The current unpromoted 1256 predecessor makes the ordinary successor plan
+inapplicable until reviewed closed correction handling is implemented.

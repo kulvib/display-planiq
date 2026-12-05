@@ -177,9 +177,9 @@ implementation has achieved the permanent workflow.
 | Approved TAR SHA-256 | cddf54a983f54337dc450c5ee43b9f9c99f5635e3dc83347ea085aa9202ec68c |
 | Approved TAR size | 224286720 bytes |
 | Approval reference | ClientFlow-1.4.7-1257-build64-matrix5-closed |
-| Archive | Not yet created at this checkpoint |
+| Archive | #15, run 47512393053, PASS; GitHub release 470246139, asset 836339001, exact TAR SHA-256/size verified through GitHub metadata |
 | Runtime authority | Closed; catalog stable 1255, registry edge 1255 -> 1256 revision 6, retained 1254/1255/1256 |
-| Render | Last verified backend live ac129b485c3a03724c66bf1f620c3e08761e5ea1; audit-only main updates not deployed |
+| Render | Verified backend LIVE on 8124e35192bef703d0865ef704d03db550601b8c; no further deployment required for audit-only changes |
 | Physical qualification | 1257 not installed; real rollback/reinstall/recovery and functionality pending |
 
 Special 69F final engineering checkpoint before archiving: after the reviewed archive provenance
@@ -193,3 +193,20 @@ rebuild unless input/recipe changes or the pinned proof fails. Once these four c
 archive the existing exact approved 1257 TAR. Extend the archive audit to 1257 and complete
 the remaining closed engineering and ordinary-readiness gates separately. Do not rerun
 release-build or release-approve simply because the audit implementation/main commit changed.
+
+
+## 7. 69F-I43A — archive and corrected rollback proof
+
+The four final-checkpoint workflows ran on 8124e35192bef703d0865ef704d03db550601b8c:
+CI #2629 (47511826160) 6/6 PASS, PostgreSQL #980 (47511867081) PASS,
+archive audit #174 (47511891019) 3/3 PASS, Livestream MSE #14 (47511904188) PASS.
+Archive #15 then passed. The managed byte audit now adds a fourth job for
+1257. It independently re-downloads exact approved 1255/1256/1257 TARs,
+checks tag, source, approval/dispatch/build/archive run provenance, asset IDs,
+size/hash, manifest and source-tree evidence, and compares short and deep
+runtime reconstruction using release-library code unchanged from 1257's
+source. The JSON report alone is uploaded. All actual results remain pending
+until the job runs successfully. No registry record, rotation or client
+installation is authorized. The current generic successor planner requires a
+promoted predecessor; 1256 is not promoted, so a separate reviewed closed
+correction transition is needed. Do not promote it just to satisfy that planner.
