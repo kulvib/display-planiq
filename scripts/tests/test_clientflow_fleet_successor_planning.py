@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from scripts import review_clientflow_successor as review
-from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog
+from service1.clientflow_managed_release_registry import closed_managed_catalog
 from service1.clientflow_rollback_archive_reference import load_reference
 from service1.clientflow_closed_correction_planning import AUTHORITY_FLAGS
 
