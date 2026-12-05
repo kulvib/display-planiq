@@ -860,3 +860,21 @@ failure recovery or the entire supported fleet. No approval, promotion,
 rollback or deployment authority is produced. Any changed registered source
 scope requires review; the matrix does not silently drop unsupported pairs
 or imply that registered history is the complete support policy.
+
+
+### 69F-I42U: real historical staging transactions
+
+The existing preparation matrix additionally exercises actual historical
+stage_bundle implementations against the exact approved predecessor and a
+transient test-only envelope of the exact unsigned candidate. The canonical
+byte transformation uses a CI-TEST-ONLY reference, with no signing or
+registration; the envelope is destroyed inside the audit process and never
+uploaded. The original candidate remains unsigned. The predecessor's active
+pointer/state is explicitly a fixture. The original historical code checks
+unsigned and wrong-hash rejection without durable state mutation, stages the
+target, checks provenance, immutable target, predecessor preservation and
+high-water, and repeats staging idempotently. 1250–1254 did not record the
+later runtime seal; 1255–1256 must record it. Neither historical metadata nor
+actual client state is changed. No activation, real health, authenticated
+backend exchange, recovery, ordinary approval or deployment is claimed.
+Only JSON evidence is uploaded.

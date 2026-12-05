@@ -2,7 +2,7 @@
 """Independent exact-artifact preparation evidence; NOT direct-update certification.
 
 Run archived release code only in an unprivileged ephemeral runner, without
-credentials. The candidate is never approved, staged into a real client or
+credentials. The candidate is never ordinarily approved, staged into a real client or
 activated. A normal deployable=True check must continue denying the candidate.
 """
 from __future__ import annotations
@@ -28,6 +28,8 @@ from service1.clientflow_managed_release_registry import load_registry  # noqa: 
 from service1.clientflow_rollback_archive_reference import load_reference  # noqa: E402
 from clientflow_release.bundle import open_verified_bundle, extract_verified_payload  # noqa: E402
 from clientflow_release.runtime_prepare import prepare_runtime  # noqa: E402
+from clientflow_release.approval import approve_bundle  # noqa: E402
+from clientflow_release.crypto import sha256_file  # noqa: E402
 from scripts.verify_clientflow_candidate_handoff import verify as verify_handoff  # noqa: E402
 
 REPOSITORY = "kulvib/display-planiq"
@@ -79,6 +81,97 @@ with handle:
         "historical_format_verified": True, "historical_runtime_prepared": True,
         "activation_verified": False, "direct_forward_certified": False,
     }, sort_keys=True))
+"""
+
+
+# This runs the actual historical stage_bundle, never a live activation.
+STAGING_CODE = r"""
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+
+library, archive, candidate, test_bundle, root, source_json, target_json = sys.argv[1:]
+sys.path.insert(0, library)
+from clientflow_release import transaction
+if not Path(transaction.__file__).resolve().is_relative_to(Path(library).resolve()):
+    raise RuntimeError("historical_transaction_not_loaded_from_archive")
+source, target = json.loads(source_json), json.loads(target_json)
+layout = transaction.Layout(Path(root))
+if os.geteuid() == 0 or layout.root == Path("/") or not layout.root.is_absolute():
+    raise RuntimeError("unsafe_transaction_test_root")
+sid, tid = source["target_release_id"], target["release_id"]
+seq, target_seq = source["target_release_sequence"], target["release_sequence"]
+
+def require(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+def stage(path, rid, digest):
+    return transaction.stage_bundle(Path(path), release_id=rid,
+                                    expected_bundle_sha256=digest, layout=layout)
+
+def reject(path, rid, digest):
+    before = layout.state_file.read_bytes()
+    try:
+        stage(path, rid, digest)
+    except transaction.TransactionError:
+        pass
+    else:
+        raise RuntimeError("unexpected_stage_acceptance")
+    require(layout.state_file.read_bytes() == before and not (layout.releases / tid).exists(),
+            "denied_stage_changed_state")
+
+try:
+    result = stage(archive, sid, source["bundle_sha256"])
+    require(result["status"] == "staged", "source_stage_failed")
+    state = transaction.load_state(layout)
+    predecessor = state["installed"][sid].copy()
+    require(predecessor["bundle_sha256"] == source["bundle_sha256"]
+            and state["highest_release_sequence"] == seq, "source_state_identity")
+    # Explicit fixture: predecessor active state, not actual activation.
+    state["active_release_id"] = sid
+    state["staged_release_id"] = None
+    layout.active.symlink_to("releases/" + sid)
+    transaction.save_state(layout, state)
+    reject(candidate, tid, target["candidate_sha256"])
+    reject(test_bundle, tid, "0" * 64)
+    result = stage(test_bundle, tid, target["test_bundle_sha256"])
+    require(result["status"] == "staged" and result["release_sequence"] == target_seq,
+            "target_stage_failed")
+    state = transaction.load_state(layout)
+    installed = state["installed"][tid]
+    require(state["installed"][sid] == predecessor and state["active_release_id"] == sid
+            and layout.active.readlink() == Path("releases/" + sid)
+            and state["staged_release_id"] == tid and state["highest_release_sequence"] == target_seq
+            and state["activation_intent"] is None, "stage_state_contract")
+    require(installed["bundle_sha256"] == target["test_bundle_sha256"]
+            and installed["release_candidate_sha256"] == target["candidate_sha256"]
+            and installed["release_approval_reference"] == target["test_reference"]
+            and installed["source_commit"] == target["source_commit"], "target_provenance_contract")
+    sealed = "prepared_runtime_sha256" in installed
+    require(sealed == (seq in (1255, 1256)), "historical_runtime_seal_contract")
+    require(stat.S_IMODE((layout.releases / tid).stat().st_mode) == 0o555,
+            "target_release_not_immutable")
+    repeated = stage(test_bundle, tid, target["test_bundle_sha256"])
+    again = transaction.load_state(layout)
+    require(repeated["status"] == "already_staged" and again["installed"] == state["installed"]
+            and again["highest_release_sequence"] == target_seq
+            and again["active_release_id"] == sid, "idempotent_stage_contract")
+    print("HISTORICAL_STAGING_EVIDENCE=" + json.dumps({
+        "source_release_id": sid, "candidate_sha256": target["candidate_sha256"],
+        "test_bundle_sha256": target["test_bundle_sha256"],
+        "staging_transaction_verified": True, "idempotency_verified": True,
+        "unsigned_stage_denied": True, "wrong_hash_denied": True,
+        "predecessor_preserved": True, "high_water_verified": True,
+        "historical_runtime_seal_present": sealed,
+        "activation_verified": False, "direct_forward_certified": False,
+    }, sort_keys=True))
+finally:
+    # Only disposable directories; allow cleanup of immutable release roots.
+    for parent, dirs, files in os.walk(layout.root, followlinks=False):
+        os.chmod(parent, 0o700)
 """
 
 
@@ -145,7 +238,7 @@ def check_source(candidate_repo, source_sha, registry):
             "Candidate security policy differs")
 
 
-def evaluate_one(row, ref, archive, candidate, expected_id, expected_sha):
+def evaluate_one(row, ref, archive, candidate, expected_id, expected_sha, *, test_bundle, test_target):
     snap = row["snapshot"]
     require(verify_download(archive, row) == {
         "source_tree_sha256": ref["source_tree_sha256"],
@@ -196,9 +289,43 @@ def evaluate_one(row, ref, archive, candidate, expected_id, expected_sha):
                 and evidence["activation_verified"] is False
                 and evidence["direct_forward_certified"] is False,
                 "Invalid historical execution evidence")
+        isolated = work / "r"
+        probe_path = isolated / "opt/clientflow/releases" / (f".{expected_id}.abcdefgh") / expected_id / "runtime/bin/python"
+        require(len(os.fsencode(probe_path)) <= 127, "Test ordinary path crosses shebang boundary")
+        stage_proc = subprocess.run(
+            [str(python), "-I", "-B", "-c", STAGING_CODE, str(source / "release/lib"),
+             str(archive), str(candidate), str(test_bundle), str(isolated),
+             json.dumps(snap, sort_keys=True), json.dumps(test_target, sort_keys=True)],
+            cwd=work, env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
+                           "PYTHONDONTWRITEBYTECODE": "1", "PIP_CONFIG_FILE": os.devnull,
+                           "PIP_NO_INDEX": "1"},
+            capture_output=True, text=True, timeout=900, check=False)
+        if stage_proc.returncode:
+            last = stage_proc.stderr.strip().splitlines()[-1:] or [""]
+            error_type = last[0].split(":", 1)[0].strip()
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,120}", error_type):
+                error_type = "HistoricalStagingFailed"
+            return {"source_release_id": snap["target_release_id"],
+                    "source_bundle_sha256": snap["bundle_sha256"],
+                    "source_commit": snap["source_commit"], **evidence,
+                    "status": "FAILED", "failure_type": error_type,
+                    "staging_transaction_verified": False}
+        marker = "HISTORICAL_STAGING_EVIDENCE="
+        observed = [line[len(marker):] for line in stage_proc.stdout.splitlines() if line.startswith(marker)]
+        require(len(observed) == 1, "Missing staging transaction evidence")
+        staging = json.loads(observed[0])
+        require(staging["source_release_id"] == snap["target_release_id"]
+                and staging["candidate_sha256"] == expected_sha
+                and staging["test_bundle_sha256"] == test_target["test_bundle_sha256"]
+                and all(staging[key] is True for key in ("staging_transaction_verified",
+                    "idempotency_verified", "unsigned_stage_denied", "wrong_hash_denied",
+                    "predecessor_preserved", "high_water_verified"))
+                and staging["historical_runtime_seal_present"] is (snap["target_release_sequence"] in (1255, 1256))
+                and staging["activation_verified"] is False
+                and staging["direct_forward_certified"] is False, "Invalid staging evidence")
         return {"source_release_id": snap["target_release_id"],
                 "source_bundle_sha256": snap["bundle_sha256"],
-                "source_commit": snap["source_commit"], "status": "PASS", **evidence}
+                "source_commit": snap["source_commit"], "status": "PASS", **evidence, **staging}
 
 
 def compare(directory, candidate_repo, handoff, source_sha, run_id, output):
@@ -215,27 +342,46 @@ def compare(directory, candidate_repo, handoff, source_sha, run_id, output):
     digest = proof["candidate_sha256"]
     require(proof["release_approved"] is False and proof["deployment_authorized"] is False,
             "Unsigned proof required")
-    # Revalidate the actual TAR in each old release's subprocess.
+    # Transient test envelope, never a canonical approval run or registered
+    # artifact. No keys, no publication, no output outside the temp directory.
     pairs = []
-    for row in rows:
-        sid = row["snapshot"]["target_release_id"]
-        result = evaluate_one(row, refs[sid], path_for(directory, row), candidate, rid, digest)
-        pairs.append(result)
-        print(json.dumps(result, sort_keys=True), flush=True)
+    with tempfile.TemporaryDirectory(prefix="cf-test-envelope-", dir="/tmp") as temp:
+        test_bundle = Path(temp) / "CI-TEST-ONLY.tar"
+        reference = f"CI-TEST-ONLY/{run_id}/{rid}"
+        approved = approve_bundle(candidate, test_bundle, approval_reference=reference,
+                                  expected_candidate_sha256=digest,
+                                  expected_installer_sha256=proof["installer_sha256"],
+                                  expected_source_commit=source_sha)
+        _, test_sha = sha256_file(test_bundle)
+        target = {"release_id": rid, "release_sequence": approved["release_sequence"],
+                  "source_commit": source_sha, "candidate_sha256": digest,
+                  "test_bundle_sha256": test_sha, "test_reference": reference}
+        require(approved["release_approval"]["reference"] == reference
+                and approved["release_approval"]["candidate_sha256"] == digest,
+                "Invalid isolated test envelope")
+        for row in rows:
+            sid = row["snapshot"]["target_release_id"]
+            result = evaluate_one(row, refs[sid], path_for(directory, row), candidate, rid, digest,
+                                  test_bundle=test_bundle, test_target=target)
+            pairs.append(result)
+            print(json.dumps(result, sort_keys=True), flush=True)
+    require(not test_bundle.exists(), "Test envelope was not destroyed")
     report = {"schema_version": 1, "kind": "exact_archive_candidate_preparation",
               "candidate_source_commit": source_sha, "candidate_release_id": rid,
               "candidate_sha256": digest, "canonical_build_run_id": run_id,
               "audit_source_commit": os.environ.get("GITHUB_SHA"),
               "security_policy_sha256": hashlib.sha256((ROOT / POLICY).read_bytes()).hexdigest(),
               "environment": platform.platform(), "source_scope": "registered_ordinary_1250_through_1256",
-              "pairs": pairs, "all_preparation_passed": all(p["status"] == "PASS" for p in pairs),
+              "pairs": pairs, "all_preparation_passed": all(p.get("historical_runtime_prepared") is True for p in pairs),
+              "all_staging_passed": all(p.get("staging_transaction_verified") is True for p in pairs),
+              "test_envelope_destroyed": True,
               "complete_support_scope_certified": False, "direct_forward_certified": False,
               "approval_authorized": False, "deployment_authorized": False,
               "promotion_authorized": False}
     with output.open("x", encoding="utf-8") as handle:
         json.dump(report, handle, sort_keys=True, indent=2)
         handle.write("\n")
-    return report["all_preparation_passed"]
+    return report["all_preparation_passed"] and report["all_staging_passed"]
 
 
 def main():
