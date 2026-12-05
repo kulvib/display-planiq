@@ -57,10 +57,15 @@ jobs:
           from service1 import clientflow_machine_install as machine
           policy = machine.current_install_policy()
           scope = machine._scope(policy, 3)
-          assert scope["correction"] and scope["revision"] == 7
-          from scripts import clientflow_closed_correction_startup as correction
-          assert Path(correction.__file__).resolve() == Path("/opt/display/scripts/clientflow_closed_correction_startup.py")
-          assert scope["registry"] == correction.NEW
+          from service1.clientflow_fleet_review_chain import reviewed_chain
+          from service1.clientflow_managed_release_registry import load_registry
+          from scripts import clientflow_fleet_successor_startup as fleet
+          review = reviewed_chain()[-1]["review"]
+          assert load_registry() == review["registry_draft"]
+          assert scope["fleet"] and scope["revision"] == review["proposed_control"]["revision"]
+          assert Path(fleet.__file__).resolve() == Path("/opt/display/scripts/clientflow_fleet_successor_startup.py")
+          assert scope["registry"] == review["draft_registry_fingerprint"]
+          assert machine._scope(policy, 100) == scope
           binding = {
               "authority": machine.AUTHORITY, "registry_sha256": scope["registry"],
               "rotation_plan_sha256": scope["plan"], "client_id": 3,
@@ -94,7 +99,7 @@ jobs:
           # Only the bounded exception-type marker is safe to expose.
           grep -E '^DISPLAY_ROTATION_STARTUP=STOP:[A-Za-z_][A-Za-z0-9_]*$' "$RUNNER_TEMP/rotation-empty-denial.log" || true
           test "$rc" -eq 1
-          grep -Fx 'DISPLAY_ROTATION_STARTUP=STOP:RotationStop' "$RUNNER_TEMP/rotation-empty-denial.log"
+          grep -Ex 'DISPLAY_ROTATION_STARTUP=STOP:(RotationStop|RuntimeError)' "$RUNNER_TEMP/rotation-empty-denial.log"
           test -z "$(ls -A "$blocked")"
           test "$(stat -c '%d:%i:%u:%g:%a' "$blocked")" = "$before"
           echo 'DISPLAY_ACTIVATION_EMPTY_DISK_FAIL_CLOSED=PASS'

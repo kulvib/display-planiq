@@ -14,7 +14,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def inputs():
-    registry = load_registry()
+    from service1.clientflow_fleet_review_chain import base_registry
+    registry = base_registry()
     evidence = json.loads(review.EVIDENCE.read_bytes())
     return registry, evidence, load_reference(registry)
 

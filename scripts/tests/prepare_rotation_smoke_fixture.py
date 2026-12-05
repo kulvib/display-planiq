@@ -65,9 +65,15 @@ def main():
     def fingerprint(value):
         return sha(json.dumps(value, sort_keys=True, separators=(",", ":")).encode())
     assert fingerprint(previous) == "541392831becfc15c55d4d68abdb9c8872a1ad8b5ae835dd443c8e7232985f72"
-    assert fingerprint(deployed) == "08feda652ea665a5ab50cbe4b4709e3aba674b57210e63aaca2434ecf7be2b2b"
-    assert deployed["releases"][:-1] == previous["releases"]
-    assert deployed["transitions"][:-2] == previous["transitions"]
+    # Resolve the current successor from the immutable chain, rather than
+    # changing the historical smoke fixture when a new release is registered.
+    sys.path[:0] = [str(root), str(root / "backend")]
+    from service1.clientflow_fleet_review_chain import base_registry, reviewed_chain
+    base = base_registry()
+    assert fingerprint(base) == "08feda652ea665a5ab50cbe4b4709e3aba674b57210e63aaca2434ecf7be2b2b"
+    assert deployed == reviewed_chain()[-1]["review"]["registry_draft"]
+    assert base["releases"][:-1] == previous["releases"]
+    assert base["transitions"][:-2] == previous["transitions"]
     assert general_data["activation_enabled"] is True
     assert deployed["active"]["enabled"] is False
     def replace_once(raw, before, after):
