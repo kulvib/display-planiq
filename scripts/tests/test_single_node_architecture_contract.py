@@ -21,7 +21,11 @@ def test_postgresql_kept_and_runtime_built_with_locked_dependencies():
     assert '--require-hashes --no-cache-dir' in DOCKERFILE
     assert 'COPY backend/' in DOCKERFILE
     assert 'PYTHONPATH=/opt/display:/opt/display/backend' in DOCKERFILE
-    assert 'export PYTHONPATH="/opt/display:/opt/display/backend"' in START
+    assert [line for line in START.splitlines() if line.startswith("export PYTHONPATH=")] == [
+        'export PYTHONPATH="/opt/display:/opt/display/backend"'
+    ]
+    assert 'DISPLAY_API_RELEASE_IMPORTS=PASS' in WORKFLOW
+    assert 'DISPLAY_API_RELEASE_IMPORTS=PASS' in (ROOT / 'backend/service1/main.py').read_text(encoding='utf-8')
     assert 'DISPLAY_SUCCESSOR_API_MACHINE_RECEIPT=PASS' in WORKFLOW
     assert 'ENTRYPOINT ["/opt/display/backend/scripts/start_single_node.sh"]' in DOCKERFILE
 

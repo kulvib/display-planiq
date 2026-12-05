@@ -151,6 +151,9 @@ jobs:
             fi
             sleep 2
           done
+          # The live Uvicorn lifespan must validate release imports itself.
+          # The historical fixture uses the same entrypoint and module paths.
+          docker logs display-single-node-ci 2>&1 | grep -F 'DISPLAY_API_RELEASE_IMPORTS=PASS'
           # Runtime regression: PostgreSQL must be permitted to own the socket's
           # restricted group. The app role must be able to connect via peer auth.
           docker exec display-single-node-ci sh -ceu '

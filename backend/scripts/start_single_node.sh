@@ -73,7 +73,6 @@ install -d -m 0700 -o display_app -g display_app /tmp/display-hls
 # No accidental connection to Neon, even when Render retains an old secret.
 export DATABASE_URL="postgresql:///$DATABASE_NAME?host=$SOCKET_DIR"
 export HLS_BASE_DIR=/tmp/display-hls
-export PYTHONPATH=/opt/display/backend
 export ENVIRONMENT="${ENVIRONMENT:-production}"
 
 # Render terminates HTTPS at its edge and forwards HTTP to this container.
