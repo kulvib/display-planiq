@@ -151,3 +151,59 @@ def test_archive_download_is_bound_to_candidate_source():
     assert step["env"]["SOURCE_SHA"] == "${{ steps.build.outputs.sha }}"
     assert '--candidate-repo "$GITHUB_WORKSPACE/candidate-source"' in step["run"]
     assert '--source-sha "$SOURCE_SHA"' in step["run"]
+
+def test_matrix_download_reuses_exact_registered_dispatch_before_and_after(tmp_path, monkeypatch):
+    from scripts import verify_clientflow_managed_archive as audit
+    from scripts import verify_clientflow_1257_archive as review
+    from scripts.tests.test_clientflow_managed_archive import fixture
+
+    registry, rows, refs = matrix.scope(ROOT)
+    row = rows[-1]
+    _, fixture_row, endpoints = fixture()
+    assert row == fixture_row
+    rid = row["snapshot"]["target_release_id"]
+    assert rid == review.RID
+    endpoint = next(k for k in endpoints if "/actions/runs/" in k)
+    endpoints[endpoint]["head_sha"] = review.APPROVAL_SHA
+    endpoints[endpoint]["head_branch"] = "main"
+    calls = []
+
+    def get(path):
+        if path == endpoint:
+            calls.append(endpoints[path]["head_sha"])
+        return endpoints[path]
+
+    # The low-level verifier must still deny a source/dispatch mismatch.
+    with pytest.raises(audit.ArchiveDenied, match="provenance mismatch"):
+        audit.metadata(row, endpoints.__getitem__)
+    monkeypatch.setattr(matrix, "scope", lambda repo: (registry, [row], {
+        rid: {**refs[rid], "github_release_id": 100, "asset_id": 101}}))
+    monkeypatch.setattr(matrix, "check_source", lambda *args: None)
+    monkeypatch.setattr(matrix, "registered_metadata", lambda row: audit.registered_metadata(row, get))
+    monkeypatch.setattr(matrix, "verify_download", lambda *args: {
+        "source_tree_sha256": refs[rid]["source_tree_sha256"],
+        "manifest_sha256": refs[rid]["manifest_sha256"]})
+
+    def fetch(asset, destination, size):
+        assert asset == 101 and size == row["snapshot"]["bundle_size"]
+        destination.write_bytes(b"synthetic archive")
+
+    monkeypatch.setattr(matrix, "download", fetch)
+    matrix.download_inputs(tmp_path / "verified", ROOT, SHA)
+    assert calls == [review.APPROVAL_SHA, review.APPROVAL_SHA]
+
+    def change_after_download(asset, destination, size):
+        fetch(asset, destination, size)
+        endpoints[endpoint]["head_sha"] = "f" * 40
+
+    monkeypatch.setattr(matrix, "download", change_after_download)
+    with pytest.raises(audit.ArchiveDenied, match="provenance mismatch"):
+        matrix.download_inputs(tmp_path / "changed", ROOT, SHA)
+    endpoints[endpoint]["head_sha"] = review.APPROVAL_SHA
+    endpoints[endpoint]["head_branch"] = "feature"
+    with pytest.raises(audit.ArchiveDenied, match="provenance mismatch"):
+        audit.registered_metadata(row, endpoints.__getitem__)
+    altered = deepcopy(row)
+    altered["approval"]["approval_run_id"] += 1
+    with pytest.raises(audit.ArchiveDenied, match="Corrected archive approval differs"):
+        audit.registered_metadata(altered, endpoints.__getitem__)
