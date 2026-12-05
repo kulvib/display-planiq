@@ -242,3 +242,24 @@ release. The new registry/old control combination is blocked and must not
 be treated as a completed cutover. Backup is not part of this artifact
 transition. No pilot workflow, no private release channel, no manual
 technical frontend approval.
+
+
+## 9. 69F-I43D — closed correction transaction implementation
+
+PR #535 and CI #2632, PostgreSQL #982, archive audit #177, main CI #2633 and
+automatic build admission #9 passed. The review fingerprint is
+08feda652ea665a5ab50cbe4b4709e3aba674b57210e63aaca2434ecf7be2b2b.
+The correction transaction now has a distinct executable filesystem plan:
+reuse descriptor-bound mount/store locks, exact hash checking, durable intent,
+parking, publication, original-state restore and immutable terminal receipt.
+The receipt records closed revision 6 (stable 1255); only after re-verifying
+all final and recovery bytes may the caller-owned PostgreSQL transaction CAS
+revision 6 -> 7, leaving stable identity and all admission flags unchanged.
+A lost DB commit response is reconciled from the actual control and receipt;
+already-rebound mode is inspection-only. Tests exercise real temporary files,
+SIGKILL at each durable checkpoint, original-state recovery, corrupted bytes,
+and actual disposable PostgreSQL rollback/commit/re-entry. This implementation
+is not yet wired into Render startup, live locked authority collection or the
+new machine installation/rollback scope. Do not deploy the proposed registry,
+advance the DB revision or run this module manually on Render. No changes to
+approved 1257 bytes, ordinary release authority or local inventories.

@@ -955,3 +955,16 @@ reused as an authorization bypass. The distinct correction review checks
 fresh archive evidence in the existing audit workflow; no physical success,
 ordinary compatibility or live execution is claimed. See the runbook for
 remaining crash-safe rebind, rotation and machine-scope gates.
+
+
+### 69F-I43D: closed correction transaction
+
+The correction filesystem transaction uses the reviewed old control revision
+through its immutable terminal receipt. The new revision is bound only by an
+exact PostgreSQL compare-and-swap under the same caller-owned filesystem and
+DB authority scope after the receipt and recovery copies are verified.
+An already rebound state is strictly inspection-only; no journal is rewritten.
+An interrupted filesystem operation can restore the original state before
+forward completion. Unknown or inconsistent states fail closed. Runtime
+startup and fresh locked authority integration are not enabled in this commit;
+physical installation, rollback, retirement and promotion remain separate.
