@@ -8,6 +8,10 @@ name: ClientFlow managed archive byte audit
       - '.github/workflows/release-archive-audit.yml'
       - 'scripts/verify_clientflow_managed_archive.py'
       - 'scripts/verify_clientflow_1257_archive.py'
+      - 'scripts/review_clientflow_1257_correction.py'
+      - 'backend/service1/clientflow_closed_correction_planning.py'
+      - 'backend/service1/clientflow_1257_correction_evidence.stage.json'
+      - 'backend/tests/test_clientflow_closed_correction_planning.py'
       - 'scripts/tests/test_clientflow_1257_archive.py'
       - 'scripts/verify_clientflow_approved_release_asset.py'
       - 'scripts/verify_clientflow_rollback_dispatch.py'
@@ -139,5 +143,15 @@ jobs:
         with:
           name: clientflow-corrected-1257-archive-evidence
           path: ${{ runner.temp }}/CORRECTED_1257_ARCHIVE_EVIDENCE.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Compile non-authorizing closed correction against fresh archive evidence
+        run: python3 scripts/review_clientflow_1257_correction.py --fresh-archive-report "$RUNNER_TEMP/CORRECTED_1257_ARCHIVE_EVIDENCE.json" --output "$RUNNER_TEMP/CLOSED_CORRECTION_1257_REVIEW.json"
+      - name: Upload non-authorizing correction review only
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clientflow-closed-correction-1257-review
+          path: ${{ runner.temp }}/CLOSED_CORRECTION_1257_REVIEW.json
           if-no-files-found: error
           retention-days: 30

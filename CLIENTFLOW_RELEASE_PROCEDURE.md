@@ -941,3 +941,17 @@ reconstruction without API credentials. Persist JSON evidence only; no
 registry, catalog, distribution, activation, retention, or approval authority.
 The current unpromoted 1256 predecessor makes the ordinary successor plan
 inapplicable until reviewed closed correction handling is implemented.
+
+
+### 69F-I43C: closed correction review
+
+The independent 1257 archive evidence and 69F-I43B live preflight are pinned
+as historical review inputs. The closed correction compiler preserves stable
+1255 and installed 1256, proposes the exact three-package 1255/1256/1257
+contract and distinct closed revision 7, and preserves every prior archive
+row. Current registry, catalog and authority remain unchanged. The ordinary
+rotation executor requires a promoted predecessor and is deliberately not
+reused as an authorization bypass. The distinct correction review checks
+fresh archive evidence in the existing audit workflow; no physical success,
+ordinary compatibility or live execution is claimed. See the runbook for
+remaining crash-safe rebind, rotation and machine-scope gates.
