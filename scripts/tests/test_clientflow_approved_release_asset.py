@@ -15,6 +15,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from verify_clientflow_approved_release_asset import (  # noqa: E402
     ApprovedArchiveDenied,
     verify_handoff,
+    verify_approval_run_provenance,
+    verify_successful_main_run,
 )
 
 SOURCE = "b870cf8c3fa90286c6b4dccaae593eb8a0d57565"
@@ -165,8 +167,11 @@ def test_workflow_enforces_no_replace_source_approval_and_digest() -> None:
     assert "default: false" in workflow
     assert 'test "$CONFIRM_ARCHIVE" = true' in workflow
     assert 'test "$GITHUB_REF_NAME" = main' in workflow
-    assert '"path": ".github/workflows/release-approve.yml"' in workflow
-    assert '"conclusion": "success"' in workflow
+    assert "verify_approval_run_provenance" in workflow
+    assert "verify_successful_main_run" in workflow
+    assert "EXACT_SUCCESSFUL_ORIGINAL_BUILD_RUN" in workflow
+    assert "fetch-depth: 0" in workflow
+    assert 'for sha in "$EXPECTED_SOURCE_SHA" "$APPROVAL_WORKFLOW_SHA"' in workflow
     assert "verify_clientflow_approved_release_asset.py" in workflow
     assert "--latest=false" in workflow
     assert "--prerelease" in workflow
@@ -178,3 +183,73 @@ def test_workflow_enforces_no_replace_source_approval_and_digest() -> None:
     assert "APPROVED_GITHUB_RELEASE_ARCHIVE=PASS" in workflow
     assert "publish_clientflow_release" not in workflow
     assert "CLIENTFLOW_1243_PILOT_CLIENT_ID" not in workflow
+
+
+def _run(sha, *, path=".github/workflows/release-approve.yml"):
+    return {"id": 44, "path": path, "event": "workflow_dispatch",
+            "head_branch": "main", "head_sha": sha, "status": "completed",
+            "conclusion": "success", "head_repository": {"full_name": "kulvib/display-planiq"}}
+
+
+@pytest.mark.parametrize("key,value", [
+    ("id", True), ("id", 45), ("path", ".github/workflows/ci.yml"),
+    ("event", "pull_request"), ("head_branch", "feature"),
+    ("head_repository", {"full_name": "other/repo"}), ("head_sha", "bad"),
+    ("status", "in_progress"), ("conclusion", "failure"),
+])
+def test_untrusted_approval_workflow_run_denied(key, value):
+    run = _run("a" * 40)
+    run[key] = value
+    with pytest.raises(ApprovedArchiveDenied):
+        verify_successful_main_run(run, repository="kulvib/display-planiq",
+                                   run_id=44, workflow_path=".github/workflows/release-approve.yml")
+
+
+def test_build_run_requires_original_source_not_approval_dispatch_source():
+    path = ".github/workflows/release-build.yml"
+    run = _run("a" * 40, path=path)
+    kwargs = {"repository": "kulvib/display-planiq", "run_id": 44, "workflow_path": path}
+    assert verify_successful_main_run(run, expected_sha="a" * 40, **kwargs) == "a" * 40
+    with pytest.raises(ApprovedArchiveDenied):
+        verify_successful_main_run(run, expected_sha="b" * 40, **kwargs)
+
+
+def test_archive_approval_ancestry_preserves_exact_source_and_workflow(tmp_path):
+    import subprocess
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.email", "ci@example.invalid")
+    git("config", "user.name", "CI fixture")
+    workflow = tmp_path / ".github/workflows/release-approve.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("reviewed canonical approval definition\n")
+    git("add", ".")
+    git("commit", "-qm", "source")
+    source = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-qm", "later qualification and approval")
+    approval = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-qm", "archive workflow fix")
+    publication = git("rev-parse", "HEAD")
+    kwargs = {"repository": "kulvib/display-planiq", "run_id": 44,
+              "source_sha": source, "publication_sha": publication, "repo": tmp_path}
+    assert verify_approval_run_provenance(_run(approval), **kwargs) == approval
+    assert verify_approval_run_provenance(_run(source), **kwargs) == source
+    with pytest.raises(ApprovedArchiveDenied, match="ancestry"):
+        verify_approval_run_provenance(_run(source), **{**kwargs, "source_sha": approval})
+    with pytest.raises(ApprovedArchiveDenied, match="checkout"):
+        verify_approval_run_provenance(_run(approval), **{**kwargs, "publication_sha": approval})
+    git("checkout", "-q", "--detach", source)
+    git("commit", "--allow-empty", "-qm", "unrelated side commit")
+    side = git("rev-parse", "HEAD")
+    git("checkout", "-q", "--detach", publication)
+    with pytest.raises(ApprovedArchiveDenied, match="ancestry"):
+        verify_approval_run_provenance(_run(side), **kwargs)
+    workflow.write_text("different approval definition\n")
+    git("add", ".")
+    git("commit", "-qm", "changed approval definition")
+    with pytest.raises(ApprovedArchiveDenied, match="definition changed"):
+        verify_approval_run_provenance(_run(approval),
+            **{**kwargs, "publication_sha": git("rev-parse", "HEAD")})

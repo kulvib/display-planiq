@@ -1,0 +1,195 @@
+# ClientFlow release runbook — current operational workflow
+
+Status: 2026-12-05, 69F-I42Z/A. This is the current step-by-step entry point for
+engineering releases; the [mandatory compatibility policy](CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md)
+defines the safety and evidence requirements, and the [canonical procedure](../CLIENTFLOW_RELEASE_PROCEDURE.md)
+describes the underlying build and transaction contracts. Historical phase notes are evidence,
+not instructions to repeat old pins or pilot operations. This runbook does not itself grant authority.
+
+## 1. Operator boundary and release identities
+
+- GitHub main is source of truth; review actual main, exact green CI, Render and installed-client
+  observations. No guessing, no routine pilots, no private staging. The current physical client,
+  Viborg1 (client 3), is a test client. There are no production clients at this checkpoint.
+- Prefer automatic engineering workflows; explicit GitHub or Render upload, approval, test and
+  deployment actions are acceptable. Never require technical approval, physical acceptance,
+  promotion, signing or recovery confirmation in the ordinary frontend. The superadministrator
+  only selects and confirms Update or Rollback and observes automatic per-client status.
+- Treat backup and release as independent lifecycles. Backup/restore test coverage inside the
+  PostgreSQL smoke job is not a request for a backup or a release authorization dependency.
+- Keep source commit, release identity/version/sequence, runtime lock, candidate digest, installer
+  digest, approved TAR digest, approval reference, build run ID, approval run ID and archive
+  metadata distinct. A GitHub Actions ZIP digest is not the approved TAR digest. The source,
+  audit, approval-dispatch, archive-dispatch and deployed backend/frontend commits may differ;
+  preserve their individual provenance. A successful CI on one is not proof of another.
+- A technically approved artifact for closed engineering verification is not an ordinary selectable
+  release. Do not mark an unperformed physical, protocol, rollback or promotion check PASS.
+
+## 2. Workflow inventory and when to run each
+
+These are the 13 workflow files present in reviewed main at the 1257 checkpoint. Use the actual
+file path, not a stale Actions sidebar label. A historical workflow whose YAML is no longer
+present is not a current release gate. GitHub Dependency Graph is not a release workflow.
+Old names containing pilot/prerelease are not authorization for a pilot deployment.
+
+| GitHub Actions workflow | File | Requirement / trigger |
+|---|---|---|
+| CI | ci.yml | Green PR before merge; successful exact main push CI before canonical build, approval provenance and archival. Manual main dispatch forces **both** Ubuntu 26.04 preclaim and platform proofs as well as the normal suites. |
+| Display single-node PostgreSQL smoke | single-node-smoke.yml | Required when backend, release/rotation, database, image or relevant scripts change; real disposable PostgreSQL/image/peer-authority/restart verification. Use fresh main run for the final 69F engineering checkpoint. |
+| Build ClientFlow Python runtime input | python-runtime-input-build.yml | Only for a reviewed change of the bundled Python input; current 1257 stays on locked 3.13.14. A new 3.13.15 input is not automatically authorized. |
+| Prepare ClientFlow runtime-input transport | runtime-input-transport.yml | Only when a new verified transport is needed (changed lock/inputs or unavailable exact transport). Existing pinned transport may be reused with byte-identical lock and full inner/outer verification. |
+| ClientFlow automatic build admission | release-build-automatic.yml | Automatically on green current main push CI; verify actual dispatch or legitimate duplicate/no-new-release skip. Never repeatedly build the same identity. |
+| Canonical ClientFlow release candidate build | release-build.yml | Once per exact new source identity; automatic or explicit engineering dispatch. All five jobs, including actual Ubuntu executable candidate proof and byte-identical independent builders, must pass. |
+| ClientFlow exact archive candidate preparation matrix | release-candidate-compatibility.yml | Required exact candidate evidence across reviewed supported source scope. Automatic after successful build, or manual main dispatch with exact build run ID when the audit implementation changes. Real historical preparation/staging/activation/recovery transactions; service manager and service-health simulation explicitly limited. |
+| FreeRDP 3.33.1 browser WASM reproducible build | freerdp-wasm-pilot.yml | Require pinned WASM/JS, recipe and proof provenance; rebuild on changed inputs/recipe or intentional manual dispatch. Reuse unchanged previously proven bytes; no unnecessary upstream rebuild. Browser-only proof is not physical RDP acceptance. |
+| Livestream real Chromium MSE proof | livestream-mse-chromium.yml | Required after affected media/player/fixture/workflow changes; run fresh if earlier matching proof cannot be established. Proves real Chromium decodes fMP4 fixture, not physical compositor/capture/transport health. |
+| Canonical ClientFlow release approval | release-approve.yml | Exact reproducible candidate and installer digests, green source CI, explicit immutable reference/consent. Technical closed qualification artifact only until ordinary readiness is complete. |
+| Archive exact approved ClientFlow bundle to GitHub Release | release-archive-approved.yml | After approved handoff exists and current main/source/approval provenance is verified. No replace, exact approved TAR and embedded bytes, tag at candidate source, no deployment authority. |
+| ClientFlow managed archive byte audit | release-archive-audit.yml | Before affected registry/retention/rollback changes are merged. Verify approved registered archives and exact dispatch/runtime reconstruction; current jobs explicitly pin 1255/1256, **not 1257**. Extend reviewed inputs/coverage to each new target after its archive exists, then require green before registration/rotation or ordinary selection. |
+| Production smoke test | deployment-smoke.yml | Read-only GET checks of deployed Display URL, frontend/backend exact same expected main SHA, HTTPS, health and identity. Run after actual matching frontend/backend deployment; not an archive prerequisite, not a client production rollout. |
+
+Full CI dispatch is the deliberate release-checkpoint option when a fresh complete Ubuntu proof
+is required; normal PR/push scope classification may legitimately skip unchanged host jobs.
+Never mark a skipped job PASS. Prior executable proof may be reused only after checking exact
+unchanged relevant inputs and proof provenance. Manual CI is supplemental; it does not replace
+the required successful canonical **push** run. The same applies to independently reviewed
+browser and platform evidence. A failed, missing or stale required result blocks the relevant
+next state transition.
+
+## 3. Source and candidate
+
+1. Read actual GitHub main and applicable changes; verify version and sequence, support list
+   independent of server retention, current registry, catalog, security policy and source gate.
+   Review old client wire/API/DPoP, database, identity, configuration, local state, rollback and
+   recovery compatibility. Update affected README, policy, runbook, canonical procedure and
+   installation/rollback docs together; update tracked SHA256SUMS. No version range alone
+   certifies an edge.
+2. Run affected PR CI and specialized jobs. Merge only green, verify exact green main push.
+   Do not deploy merely because documentation or a test changed.
+3. Reuse the exact source-independent runtime lock/transport if unchanged; otherwise qualify
+   and pin new input bytes first. Never silently upgrade Python, Chrome or wheels.
+4. Verify automatic build admission; if manual start is needed, use canonical release-build
+   with exact green main SHA, runtime_inputs_url and runtime_inputs_sha256. Check all jobs and
+   read REPRODUCIBILITY.json and exact hashes. Preserve the unapproved handoff; avoid rebuilding
+   if later commits only alter audit/docs. If candidate bytes must change, use the reviewed
+   source/identity rules, never replace approved bytes under the same identity.
+5. Run exact archive preparation matrix with build_run_id from the actual successful build.
+   Check every individual row and complete scope, not only a green workflow icon. Require
+   preparation, staging, wrong hash/unsigned denial, identity and high-water preservation,
+   idempotency, isolated activation, injected failure/recovery and durable failure evidence.
+   Verify the exact candidate SHA, source archive digests, audit source, policy digest, run and
+   environment. Use the exact historical exception/runtime contracts. The six current ordinary
+   registered sources are 1250/1251/1252/1254/1255/1256; 1253 is historical qualification-only.
+   This list is not proof that every supported installed identity is covered. Verify actual
+   supported inventory separately. Simulated service health is not physical certification.
+6. Apply the full compatibility policy: actual authenticated mixed-version protocol and state
+   compatibility, required functional health, recovery, rollback, capacity and tenant isolation.
+   Existing synthetic CI proves its own contracts, not actual installed historical fleet behavior.
+   Do not infer direct_forward_certified from a passing preparation matrix. Missing actual
+   engineering evidence remains a blocker for ordinary approval/distribution.
+
+## 4. Technical artifact approval and immutable archive
+
+1. Closed engineering verification may require technically approved bytes. On GitHub main,
+   start Canonical ClientFlow release approval with expected_source_sha,
+   expected_candidate_sha256, expected_installer_sha256, approval_reference and
+   approve_release=true. Record the successful approval run ID, exact APPROVAL.json and
+   approved TAR SHA-256/size. Approval transforms the exact reproducible candidate; it
+   does not grant release registry/catalog or deployment authority. Before ordinary approval
+   all mandatory compatibility evidence must be complete.
+2. Verify current main push CI, source CI and approval-dispatch commit CI. The approval
+   workflow dispatch commit can be newer than the candidate source because later reviewed
+   evidence did not rebuild the package. Verify same-repository main run, canonical workflow,
+   successful completion, original successful canonical build, Git ancestry
+   source <= approval dispatch <= publication main and unchanged reviewed approval workflow
+   definition. Reverify the exact handoff metadata, original source, approval reference,
+   TAR bytes and embedded installer/payload independently. A change to the approval workflow
+   definition requires reviewed reconciliation, not a bypass.
+3. Start Archive exact approved ClientFlow bundle to GitHub Release with approval_run_id,
+   expected_source_sha (candidate source, NOT approval dispatch SHA),
+   expected_approved_sha256 (TAR, NOT ZIP), expected_approval_reference and
+   confirm_archive=true. The canonical transport-only tag is
+   clientflow-VERSION-SEQUENCE-approved-transport; archive asset
+   clientflow-approved-VERSION-SEQUENCE.tar. This GitHub prerelease flag is a transport
+   designation, not a pilot. Do not publish a second tag or overwrite mismatching bytes.
+4. Require archive workflow PASS, exact asset ID/tag/size/digest/source and independent
+   approved archive download and byte verification. The existing managed archive byte audit
+   requires reviewed extension for the incoming 1257 target before it can verify 1257.
+   Preserve evidence and keep ordinary authority closed.
+
+## 5. Registry, Render delivery, client transactions and final release
+
+The following are required engineering steps, not assertions that the current transitional
+implementation has achieved the permanent workflow.
+
+1. Reconcile current closed registry/catalog/control, actual authenticated client inventory,
+   pending deployment/rollback/recovery state and exact archive evidence. Do not promote
+   a failed predecessor merely to satisfy a source-pinned planning function. Generate the
+   reviewed successor/closed verification plan, preserving all historical rows and edges.
+   Explicitly certify only proven direct source edges. No ordinary admission or pilot.
+2. Before any mutation, require independent archive audit including the new target, actual
+   Render capacity and safety policy, protected source/rollback dependencies and lock/journal
+   consistency. Central ordinary store maximum three; bounded transient staging/recovery
+   bytes may be required. Do not delete the active client source or last recovery artifact to
+   make room. Block safely on insufficient disk. Do not couple backup to release rotation.
+3. Merge reviewed implementation and registration changes after required CI/byte audit.
+   Deploy Render only when actual runtime code/configuration requires it. Verify exact
+   deployed frontend/backend commit and database health. Use read-only Production smoke
+   after both match, not against an intentionally older running commit.
+4. Use the existing authorized closed engineering update path on Viborg1 (test client 3)
+   without ordinary fleet or fresh-install admission. Verify exact 1257 installation, authenticated
+   outcome, correct identity/configuration, reboot, kiosk auto-login, online presence and
+   retained local/source evidence. No manual frontend technical approval.
+5. Execute authorized Server rollback to the exact older approved package, verifying server
+   download/preparation even if local copy exists, then authenticated forward reinstall.
+   Verify local-only rollback to a compatible retained local release and automatic failure
+   recovery; ensure high-water, secure authorization, journal/reboot, stale/duplicate handling
+   and protected dependencies remain correct. Do not silently substitute local bytes for
+   unavailable Server bytes. Restore the intended active release using approved authority.
+6. Verify all real functionality: System, network, diagnostics, configuration, status updates,
+   native Remote Desktop (auto-connect/login, interaction, zoom/1:1/fullscreen, resolution,
+   inactivity), Livestream (HLS/fMP4, generation, tab timing, resolution, proportions),
+   simultaneous RD/LS, Terminal, files, Shout out, kiosk and reboot/recovery. Review
+   actual evidence, including authenticated backend protocol and persisted state; a synthetic
+   or browser fixture test cannot certify these. Resolve failures before progression.
+7. Only after all mandatory policy evidence is satisfied, verify/review technical promotion
+   authority in GitHub/Render and safely close transition/rotation; allow ordinary Update and
+   Rollback only for verified eligible clients/versions. Verify accurate UI and permissions,
+   automatic progress, recovery and local/server choice. No pilot, backup gate or manual
+   technical frontend approval. Record final exact evidence and close 69F only when complete.
+
+## 6. Current checkpoint: 1257, 2026-12-05
+
+| Evidence | Actual verified result |
+|---|---|
+| Candidate | clientflow-1.4.7-seq-1257; source 8e533d46b7698abaef57aab485ff2436fd1da780 |
+| Reproducible build | #64, run 47425563135, five jobs PASS |
+| Candidate SHA-256 | ec10e40f0462b54a3d695355656b2e64f3c80bbb9d8c8ec352dc707658d511b5 |
+| Installer SHA-256 | 3dda4e7f872c87af474ecb975094d3a4939d5a75f81bb150bcb823fa2e4f0447 |
+| Candidate preparation matrix | #5, run 47508620310, six individual PASS; isolated activation/recovery, actual host health and direct_forward_certified remain false |
+| Source main CI | #2618, run 47424812525, platform PASS; preclaim skipped by scope |
+| Prior full host CI | #2614, run 47420276706, both Ubuntu proofs PASS |
+| Latest reviewed main CI | #2626, run 47507824030, 4 applicable jobs PASS, two host jobs scope-skipped |
+| PostgreSQL smoke | #978, run 47505915149, PASS |
+| Managed archive audit | #173, run 47419545996, three jobs PASS; 1257 not included |
+| FreeRDP pinned proof | run 46016976607, native WASM build and Chromium PASS; reviewed asset/probe Git blobs match current main |
+| Technical approval | #44, run 47509207684, PASS; approval dispatch 17ec9ecd666a9a255ec4b5fc11cd64b9ab7f654c |
+| Approved TAR SHA-256 | cddf54a983f54337dc450c5ee43b9f9c99f5635e3dc83347ea085aa9202ec68c |
+| Approved TAR size | 224286720 bytes |
+| Approval reference | ClientFlow-1.4.7-1257-build64-matrix5-closed |
+| Archive | Not yet created at this checkpoint |
+| Runtime authority | Closed; catalog stable 1255, registry edge 1255 -> 1256 revision 6, retained 1254/1255/1256 |
+| Render | Last verified backend live ac129b485c3a03724c66bf1f620c3e08761e5ea1; audit-only main updates not deployed |
+| Physical qualification | 1257 not installed; real rollback/reinstall/recovery and functionality pending |
+
+Special 69F final engineering checkpoint before archiving: after the reviewed archive provenance
+fix is merged and push CI passes, explicitly run main CI (manual full host proofs), main
+PostgreSQL smoke, managed archive byte audit and Livestream real Chromium MSE proof. These
+are deliberate extra final verification runs; do not make redundant full rebuilds mandatory
+for every unchanged release input. The first three do not qualify 1257 archive bytes that do
+not yet exist. Standalone Livestream proof history was not independently established for this
+checkpoint, so run it fresh. FreeRDP pins and previous proof were verified; no manual upstream
+rebuild unless input/recipe changes or the pinned proof fails. Once these four checks are green,
+archive the existing exact approved 1257 TAR. Extend the archive audit to 1257 and complete
+the remaining closed engineering and ordinary-readiness gates separately. Do not rerun
+release-build or release-approve simply because the audit implementation/main commit changed.

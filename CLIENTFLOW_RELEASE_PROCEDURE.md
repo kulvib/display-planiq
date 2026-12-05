@@ -2,6 +2,8 @@
 
 This procedure records the v2 release contract and historical transition details. For all future releases, the binding [ClientFlow release compatibility and operations policy](docs/CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md) applies. Every new release must prove direct compatibility with all supported installed sources before ordinary release approval; older examples do not grant current authority or override that requirement. Existing executable safety gates remain in force until replaced by reviewed implementation.
 
+For the current ordered engineering workflow, complete workflow inventory, rerun rules, stop criteria and 1257 checkpoint, start with the [ClientFlow release runbook](docs/CLIENTFLOW_RELEASE_RUNBOOK.md). Historical examples below must not override that runbook or the mandatory compatibility policy.
+
 ## 1. Inputs
 
 Canonical source:
@@ -909,3 +911,19 @@ The historical health function also validates the real prepared tree in the
 non-host Layout before the simulated service outcome. Unknown contracts fail
 closed. No release bytes, runtime, registry, approval authority or workflow
 are changed. Rerun the same matrix against build 64; do not rebuild 1257.
+
+
+### 69F-I42Z/A: approval dispatch and source ancestry; complete workflow runbook
+
+The 1257 candidate source is 8e533d46b7698abaef57aab485ff2436fd1da780.
+Technical approval #44 succeeded from reviewed later main 17ec9ecd666a9a255ec4b5fc11cd64b9ab7f654c.
+The archive workflow historically required those two identities to be equal.
+They are distinct: approval uses an exact source checkout and an immutable
+handoff. Require same-repository successful main approval, exact Git ancestry,
+unchanged canonical approval workflow definition, green CI for source,
+approval dispatch and archive main, independent exact original build run,
+and unchanged approval metadata/TAR/member verification. Never substitute
+the newer dispatch SHA for the candidate source or rebuild the artifact.
+The runbook records the complete workflow inventory, current evidence,
+conditional and final-checkpoint tests, technical artifact approval versus
+ordinary release readiness, and remaining closed verification/retention gates.

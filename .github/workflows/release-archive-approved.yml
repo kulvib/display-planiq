@@ -45,7 +45,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 1
+          fetch-depth: 0
 
       - name: Require explicit archive consent and green current main CI
         shell: bash
@@ -70,38 +70,43 @@ jobs:
             --workflow ci.yml \
             --head-branch main
 
-      - name: Require the exact successful canonical approval run
+      - name: Require exact successful approval workflow provenance and main ancestry
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
           APPROVAL_RUN_ID: ${{ inputs.approval_run_id }}
           EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APPROVAL_RUN_ID" > "$RUNNER_TEMP/approval-run.json"
-          python3 - "$RUNNER_TEMP/approval-run.json" <<'PY'
+          APPROVAL_WORKFLOW_SHA="$(python3 - "$RUNNER_TEMP/approval-run.json" <<'PY'
           import json
           import os
           from pathlib import Path
           import sys
 
-          run = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-          expected = {
-              "id": int(os.environ["APPROVAL_RUN_ID"]),
-              "head_sha": os.environ["EXPECTED_SOURCE_SHA"],
-              "path": ".github/workflows/release-approve.yml",
-              "event": "workflow_dispatch",
-              "status": "completed",
-              "conclusion": "success",
-              "head_repository": {"full_name": os.environ["GITHUB_REPOSITORY"]},
-          }
-          for key in ("id", "head_sha", "path", "event", "status", "conclusion"):
-              if run.get(key) != expected[key]:
-                  raise SystemExit(f"Approved run provenance mismatch: {key}")
-          if (run.get("head_repository") or {}).get("full_name") != os.environ["GITHUB_REPOSITORY"]:
-              raise SystemExit("Approval is not from this repository")
-          print(f"EXACT_SUCCESSFUL_APPROVAL_RUN={run['id']}")
+          sys.path.insert(0, "scripts")
+          from verify_clientflow_approved_release_asset import verify_approval_run_provenance
+
+          sha = verify_approval_run_provenance(
+              json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")),
+              repository=os.environ["GITHUB_REPOSITORY"],
+              run_id=int(os.environ["APPROVAL_RUN_ID"]),
+              source_sha=os.environ["EXPECTED_SOURCE_SHA"],
+              publication_sha=os.environ["GITHUB_SHA"],
+              repo=Path.cwd(),
+          )
+          print(sha)
           PY
+          )"
+          for sha in "$EXPECTED_SOURCE_SHA" "$APPROVAL_WORKFLOW_SHA"; do
+            python3 scripts/verify_github_ci_run.py \
+              --repository "$GITHUB_REPOSITORY" --sha "$sha" \
+              --workflow ci.yml --head-branch main
+          done
+          echo "EXACT_SUCCESSFUL_APPROVAL_RUN=$APPROVAL_RUN_ID"
+          echo "APPROVAL_WORKFLOW_SHA=$APPROVAL_WORKFLOW_SHA"
 
       - name: Download original canonical approved artifact (no rebuild)
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -127,6 +132,46 @@ jobs:
             --expected-approved-sha256 "$EXPECTED_APPROVED_SHA256" \
             --expected-approval-reference "$EXPECTED_APPROVAL_REFERENCE" \
             --github-output "$GITHUB_OUTPUT"
+
+      - name: Independently verify the original successful build run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
+        run: |
+          set -euo pipefail
+          BUILD_RUN_ID="$(python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          record = json.loads((Path(os.environ["RUNNER_TEMP"]) / "approved-handoff" /
+                               "APPROVAL.json").read_bytes())
+          run_id = record["release_build_run_id"]
+          if type(run_id) is not int or run_id <= 0:
+              raise SystemExit("Invalid original build run identity")
+          print(run_id)
+          PY
+          )"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID" > "$RUNNER_TEMP/original-build-run.json"
+          python3 - "$RUNNER_TEMP/original-build-run.json" "$BUILD_RUN_ID" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          sys.path.insert(0, "scripts")
+          from verify_clientflow_approved_release_asset import verify_successful_main_run
+
+          verify_successful_main_run(
+              json.loads(Path(sys.argv[1]).read_bytes()),
+              repository=os.environ["GITHUB_REPOSITORY"],
+              run_id=int(sys.argv[2]),
+              workflow_path=".github/workflows/release-build.yml",
+              expected_sha=os.environ["EXPECTED_SOURCE_SHA"],
+          )
+          print("EXACT_SUCCESSFUL_ORIGINAL_BUILD_RUN=" + sys.argv[2])
+          PY
 
       - name: Check existing tag and exact approved asset (fail closed)
         id: archive_state
