@@ -94,3 +94,39 @@ def test_ephemeral_envelope_never_becomes_a_workflow_artifact():
     uploads = [s for s in workflow["jobs"]["verify"]["steps"] if "upload-artifact" in s.get("uses", "")]
     assert len(uploads) == 1
     assert uploads[0]["with"]["path"] == "${{ runner.temp }}/CANDIDATE_PREPARATION_MATRIX.json"
+
+
+@pytest.mark.parametrize("sequence", [1250, 1251, 1252, 1254, 1255, 1256])
+def test_exact_historical_health_failure_contract(sequence):
+    from types import SimpleNamespace
+
+    class TransactionError(RuntimeError):
+        pass
+
+    class HealthCheckError(TransactionError):
+        def __init__(self, units):
+            self.failed_units = units
+            super().__init__("structured health failure")
+
+    namespace = {}
+    exec(compile(matrix.HEALTH_FAILURE_CODE, "<historical-health-contract>", "exec"), namespace)
+    make = namespace["historical_health_failure"]
+    legacy = SimpleNamespace(TransactionError=TransactionError)
+    structured = SimpleNamespace(TransactionError=TransactionError, HealthCheckError=HealthCheckError)
+    if sequence in (1250, 1251, 1252):
+        failure = make(legacy, sequence)
+        assert type(failure) is TransactionError
+        assert str(failure) == "Health checks fejlede for: clientflow-status-agent.service"
+        with pytest.raises(RuntimeError, match="unexpected_legacy"):
+            make(structured, sequence)
+    else:
+        failure = make(structured, sequence)
+        assert type(failure) is HealthCheckError
+        assert failure.failed_units == ["clientflow-status-agent.service"]
+        with pytest.raises(RuntimeError, match="missing_structured"):
+            make(legacy, sequence)
+    with pytest.raises(RuntimeError, match="unreviewed"):
+        make(legacy, 1253)
+    assert "error.__cause__ is injected_failure" in matrix.STAGING_CODE
+    assert "original_health(value, release_id, timeout=timeout)" in matrix.STAGING_CODE
+    assert "historical_failure_journal_contract" in matrix.STAGING_CODE
