@@ -24,7 +24,7 @@ from .clientflow_update_models import ClientFlowDeployment, ClientFlowUpdateCred
 # under the same exact closed scope. Do not gate existing order recovery on this flag.
 MACHINE_INSTALL_EXECUTION_ENABLED = True
 # 1257 history is understood even while new correction orders are disabled.
-CORRECTION_INSTALL_EXECUTION_ENABLED = False
+CORRECTION_INSTALL_EXECUTION_ENABLED = True
 AUTHORITY = "machine_general_release_install_v1"
 REINSTALL_AUTHORITY = "machine_general_release_reinstall_v1"
 # The history-compatible signed protocol predecessor was verified live:

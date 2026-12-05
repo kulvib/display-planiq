@@ -31,6 +31,7 @@ def test_closed_scope_keeps_existing_registry_unchanged():
     rows, refs = review.scope()
     assert [row["snapshot"]["target_release_sequence"] for row in rows] == [1255, 1256, 1257]
     assert review.RID not in refs
+    assert registry["active"]["target_release_id"] == review.RID
     assert review.load_registry() == before
     assert review.TARGET["snapshot"]["source_commit"] == review.SOURCE
     assert review.SOURCE != review.APPROVAL_SHA != review.ARCHIVE_SHA

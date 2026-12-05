@@ -1,0 +1,24 @@
+{
+  "authenticated_inventory_verified": true,
+  "available_bytes": 1083936768,
+  "client_id": 3,
+  "control_revision": 6,
+  "execution_authorized": false,
+  "high_water": 1256,
+  "installed_release_id": "clientflow-1.4.6-seq-1256",
+  "observed_at": "2026-12-05T14:04:55.683343+00:00",
+  "ordinary_distribution_authorized": false,
+  "previous_release_id": "clientflow-1.4.5-seq-1255",
+  "proposed_registry_sha256": "08feda652ea665a5ab50cbe4b4709e3aba674b57210e63aaca2434ecf7be2b2b",
+  "registry_sha256": "541392831becfc15c55d4d68abdb9c8872a1ad8b5ae835dd443c8e7232985f72",
+  "required_staging_bytes": 291395584,
+  "retained_local_count": 11,
+  "runtime_commit": "9925c68be503df3727a330b35d61ebb1830d6c6d",
+  "source_ci_run_id": 47424812525,
+  "stable_release_id": "clientflow-1.4.5-seq-1255",
+  "verified_server_ids": [
+    "clientflow-1.4.4-seq-1254",
+    "clientflow-1.4.5-seq-1255",
+    "clientflow-1.4.6-seq-1256"
+  ]
+}

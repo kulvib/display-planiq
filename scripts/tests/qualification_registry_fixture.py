@@ -135,3 +135,10 @@ def historical_1256_registry_bytes():
     assert hashlib.sha256(raw).hexdigest() == "d65b7c949babdf5fe659439f355859383d0e91136cffc6d5abc80483a9f4a527"
     assert json.loads(raw) == reviewed_1255_transition()[1]
     return raw
+
+# Exact closed revision-6 bytes from the build-64 predecessor, never a
+# substitute for the live registered 1257 source or permission to rebuild it.
+def historical_1257_build_registry_bytes():
+    raw = (Path(__file__).parent / "fixtures/clientflow_69f_1256_closed_registry.json").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == "86169c5b4d152a1ef50d914db77f317a8d2bd84cac73372bf6e19cc932fb9cb2"
+    return raw

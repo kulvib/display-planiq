@@ -61,6 +61,15 @@ def test_51f_source_build_identity_is_monotonic_and_catalog_never_leads_it() -> 
         from service1.clientflow_managed_release_registry import validate_successor_registry
         from scripts.tests.qualification_registry_fixture import historical_1256_registry_bytes
         assert after == json.loads(historical_1256_registry_bytes())
+        from scripts.review_clientflow_1257_correction import pinned_1256_registry, compile_review
+        original = pinned_1256_registry()
+        assert registry == compile_review(registry=original)["registry_draft"]
+        assert validate_successor_registry(original, registry) == registry
+        assert registry["releases"][:-1] == original["releases"]
+        assert registry["transitions"][:-2] == original["transitions"]
+        assert registry["active"]["enabled"] is False
+        # The prior assertions describe the immutable revision-6 build base.
+        registry = original
         assert validate_successor_registry(after, registry) == registry
         assert registry["releases"][:-1] == after["releases"]
         assert registry["transitions"][:-1] == after["transitions"]

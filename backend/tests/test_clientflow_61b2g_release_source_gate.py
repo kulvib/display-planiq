@@ -334,12 +334,12 @@ def test_ordinary_1255_rejects_rehashed_reviewed_source_changes(tmp_path, name):
     assert not report['candidate_identity_advanced']
     assert not report['deployment_authorized']
 
-def test_actual_corrected_candidate_is_build_eligible_only():
+def test_actual_registered_corrected_candidate_cannot_be_rebuilt():
     report = gate.inspect(REPO)
     assert report['source_verified'], report['checks']
     assert (report['version'], report['release_sequence']) == ('1.4.7', 1257)
-    assert report['candidate_identity_advanced'] is True
-    assert report['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
+    assert report['candidate_identity_advanced'] is False
+    assert report['result'] == 'STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE'
     for name in ('release_approved', 'deployment_authorized', 'signature_verified',
                  'pilot_accepted', 'fresh_install_concurrency_proven'):
         assert report[name] is False
@@ -407,9 +407,22 @@ def test_original_1256_build_base_remains_verifiable_only_in_historical_fixture(
 
 def _stage_corrected_source(root):
     from clientflow_69f_candidate_contract import CORRECTED_PINS
+    from scripts.tests.qualification_registry_fixture import historical_1257_build_registry_bytes
     for name in (*CORRECTED_PINS, 'client/VERSION', 'client/release/release-input.json'):
-        (root / name).write_bytes((REPO / name).read_bytes())
+        raw = (historical_1257_build_registry_bytes()
+               if name == 'backend/service1/clientflow_managed_release_registry.json'
+               else (REPO / name).read_bytes())
+        (root / name).write_bytes(raw)
         _rehash(root, name)
+
+
+def test_historical_corrected_candidate_build_eligible_only(tmp_path):
+    root = _copy_repository(tmp_path)
+    _stage_corrected_source(root)
+    report = gate.inspect(root)
+    assert report['source_verified'] and report['candidate_identity_advanced']
+    assert report['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
+    assert not report['release_approved'] and not report['deployment_authorized']
 
 
 def test_registered_1256_cannot_be_rebuilt_from_corrected_source(tmp_path):

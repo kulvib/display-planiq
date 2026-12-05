@@ -1041,3 +1041,43 @@ fresh checks under root/store/DB execution locks. No source flag, active
 registry, catalog, release bytes or ordinary distribution authority is
 changed in this history-compatible package. Do not claim physical 1257
 qualification until the actual installation and rollback/recovery pass.
+
+## 69F-I43I — closed corrective 1257 activation
+
+Authenticated Render preflight 69F-I43H passed on 2026-12-05 at
+14:04:55.683343 UTC, exact live predecessor 9925c68be503df3727a330b35d61ebb1830d6c6d.
+The actual physical client 3 was installed on 1256 at high-water 1256,
+with 11 local releases; server had 1254/1255/1256, control revision 6
+and stable 1255. Available bytes 1083936768 exceeded the required
+291395584. Original release source CI run 47424812525 passed.
+The bounded historical observation is recorded in
+docs/CLIENTFLOW_1257_LIVE_PREFLIGHT.json; it is not an execution token.
+
+This source change publishes only the exact closed corrective registry
+08feda652ea665a5ab50cbe4b4709e3aba674b57210e63aaca2434ecf7be2b2b and enables the root correction and exact client-3 installation
+gates. It leaves the standard catalog, all ordinary control flags,
+historical approvals, immutable archive bytes and signing trust unchanged.
+The root coordinator must repeat fresh inventory, DB and byte checks
+under its startup fences. It rotates to active server 1255/1256/1257,
+commits the exact revision-7 control CAS and exports its process-local
+proof only after the durable receipt and transaction commit. Automatic
+first-install admission separately requires the new authenticated survey,
+exact source CI, verified store and startup proof; server rollback and
+reinstallation remain exact machine transactions.
+
+Merge only after all PR workflows pass and verify green main CI. Deploy
+the exact merge commit from main. Do not manually edit the database,
+replace TARs or run a second coordinator. If startup denies initial
+admission before durable intent, restore the verified predecessor runtime
+and obtain new authenticated evidence; never extend survey expiry or
+override security. After a durable forward completion use the corrective
+runtime to resume the CAS; do not roll back to the old backend. Inspect
+actual startup receipt, database control, active store and client order
+before claiming success. Do not delete parked recovery bytes manually.
+The active three-release store is not proof of retirement of all aliases.
+
+Historical revision-6 tests select the pinned old registry explicitly;
+the real revision-7 source activation has separate regression tests and
+the real single-node candidate still has its fail-closed startup test.
+No physical acceptance, local rollback, general compatibility certification
+or ordinary Update/Rollback authority is granted by this source change.
