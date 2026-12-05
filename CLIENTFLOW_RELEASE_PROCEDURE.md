@@ -894,3 +894,18 @@ boot-enabling occurs only after the corresponding durable simulated-health recor
 and the identity fixture remains unchanged. These results cannot certify actual
 host health, authenticated backend exchange, full activation or direct forward
 compatibility. No client, release, approval authority or frontend is modified.
+
+
+### 69F-I42X: historical health exception compatibility
+
+Matrix #3 (run 47504791204) failed with AttributeError for 1250, 1251 and
+1252; 1254, 1255 and 1256 passed. Inspection of all six immutable source
+implementations confirmed the first three raise TransactionError on service
+health failure, and the latter three use HealthCheckError with failed_units.
+The isolated fault injection now uses the exact historical exception contract,
+checks object identity of the injected cause, and verifies the durable error
+journal including the presence or absence of structured failed-unit evidence.
+The historical health function also validates the real prepared tree in the
+non-host Layout before the simulated service outcome. Unknown contracts fail
+closed. No release bytes, runtime, registry, approval authority or workflow
+are changed. Rerun the same matrix against build 64; do not rebuild 1257.

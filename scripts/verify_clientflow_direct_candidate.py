@@ -84,8 +84,26 @@ with handle:
 """
 
 
+# Exact historical health-error contracts independently checked in the archived
+# transaction.py implementations. A changed or unknown contract is a failure,
+# not a reason to fall back to a generic exception.
+HEALTH_FAILURE_CODE = r"""
+def historical_health_failure(transaction, sequence):
+    unit = "clientflow-status-agent.service"
+    if sequence in (1250, 1251, 1252):
+        if hasattr(transaction, "HealthCheckError"):
+            raise RuntimeError("unexpected_legacy_health_error_contract")
+        return transaction.TransactionError("Health checks fejlede for: " + unit)
+    if sequence in (1254, 1255, 1256):
+        error_type = getattr(transaction, "HealthCheckError", None)
+        if not isinstance(error_type, type) or not issubclass(error_type, transaction.TransactionError):
+            raise RuntimeError("missing_structured_health_error_contract")
+        return error_type([unit])
+    raise RuntimeError("unreviewed_historical_health_error_contract")
+"""
+
 # This runs the actual historical stage_bundle, never a live activation.
-STAGING_CODE = r"""
+STAGING_CODE = HEALTH_FAILURE_CODE + r"""
 import json
 import os
 from pathlib import Path
@@ -173,6 +191,8 @@ try:
     boot_enabled = True
     fail_target = True
     healthy = []
+    injected_failure = historical_health_failure(transaction, seq)
+    original_health = transaction._health_check
 
     def safe_layout(value):
         require(value == layout and value.root != Path("/"), "unexpected_live_host_access")
@@ -214,9 +234,12 @@ try:
         safe_layout(value)
         require(not boot_enabled and transaction._read_active_release_id(layout) == release_id
                 and timeout > 0, "invalid_health_boundary")
+        # Historical health performs real manifest/tree validation in a non-host
+        # Layout, before returning without querying the host service manager.
+        original_health(value, release_id, timeout=timeout)
         events.append("health:" + release_id)
         if release_id == tid and fail_target:
-            raise transaction.HealthCheckError(["clientflow-status-agent.service"])
+            raise injected_failure
         healthy.append(release_id)
 
     def enable(value):
@@ -266,7 +289,7 @@ try:
     try:
         activate(target["test_reference"], operation)
     except transaction.TransactionError as error:
-        require(isinstance(error.__cause__, transaction.HealthCheckError), "unexpected_activation_failure")
+        require(error.__cause__ is injected_failure, "unexpected_activation_failure")
     else:
         raise RuntimeError("injected_health_failure_accepted")
     restored = transaction.load_state(layout)
@@ -277,6 +300,17 @@ try:
             and restored["history"][-1]["event"] == "automatic_rollback_completed"
             and boot_enabled and healthy == [sid]
             and identity.read_bytes() == identity_bytes, "automatic_recovery_state_contract")
+    failure_record = restored["history"][-1]
+    require(failure_record["error"] == type(injected_failure).__name__
+            and failure_record["activation_failure"]["step"] == "health_check"
+            and failure_record["activation_failure"]["error_type"] == type(injected_failure).__name__,
+            "historical_failure_journal_contract")
+    if seq in (1254, 1255, 1256):
+        require(failure_record["activation_failure"]["failed_units"] == ["clientflow-status-agent.service"],
+                "structured_health_failure_units")
+    else:
+        require("failed_units" not in failure_record["activation_failure"],
+                "unexpected_legacy_structured_failure")
     transaction.install_coordinator.release(owner="update_clientflow", operation_id=operation, root=coordinator)
     # A new exact test operation, not a bypass of a real backend authorization.
     require(stage(test_bundle, tid, target["test_bundle_sha256"])["status"] == "already_staged",
@@ -306,6 +340,8 @@ try:
         "historical_runtime_seal_present": sealed,
         "isolated_activation_transaction_verified": True,
         "isolated_automatic_recovery_verified": True,
+        "historical_health_error_type": type(injected_failure).__name__,
+        "historical_failure_journal_verified": True,
         "wrong_activation_authority_denied": True,
         "simulated_health_boundary_order_verified": True,
         "identity_fixture_preserved": True,
@@ -465,7 +501,10 @@ def evaluate_one(row, ref, archive, candidate, expected_id, expected_sha, *, tes
                     "predecessor_preserved", "high_water_verified",
                     "isolated_activation_transaction_verified", "isolated_automatic_recovery_verified",
                     "wrong_activation_authority_denied", "simulated_health_boundary_order_verified",
-                    "identity_fixture_preserved"))
+                    "identity_fixture_preserved", "historical_failure_journal_verified"))
+                and staging["historical_health_error_type"] == (
+                    "TransactionError" if snap["target_release_sequence"] in (1250, 1251, 1252)
+                    else "HealthCheckError")
                 and staging["historical_runtime_seal_present"] is (snap["target_release_sequence"] in (1255, 1256))
                 and staging["activation_verified"] is False
                 and staging["direct_forward_certified"] is False, "Invalid staging evidence")

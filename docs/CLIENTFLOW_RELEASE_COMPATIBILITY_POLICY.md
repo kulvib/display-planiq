@@ -88,3 +88,10 @@ operations and health are explicitly simulated. Verify denial, failure recovery,
 boot ordering, durable state, high-water and subsequent successful test activation.
 Actual functional health and authenticated backend exchange remain required;
 this isolated evidence cannot grant ordinary release approval or deployment.
+
+
+The 69F-I42X correction preserves the historical health exception contract
+(1250–1252 TransactionError; 1254–1256 HealthCheckError). The isolated matrix
+must verify the exact injected cause and durable failure record, not accept
+an arbitrary activation error as successful recovery. Actual host health
+remains unverified by this test.
