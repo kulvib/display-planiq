@@ -82,13 +82,14 @@ def _git_bytes(*args):
     return result.stdout
 
 
-def export_reviewed_runtime(destination):
+def export_reviewed_runtime(destination, *, source=None):
     """Export exact regular blobs from the approved source, never HEAD or a live client."""
     require(destination.is_dir() and not destination.is_symlink()
             and not any(destination.iterdir()), "Private empty runtime workspace required")
-    require(git("rev-parse", SOURCE + "^{commit}") == SOURCE,
+    source = SOURCE if source is None else source
+    require(git("rev-parse", source + "^{commit}") == source,
             "Historical runtime source identity differs")
-    listing = _git_bytes("ls-tree", "-r", "-z", "--full-tree", SOURCE, "--", *RUNTIME_TREES)
+    listing = _git_bytes("ls-tree", "-r", "-z", "--full-tree", source, "--", *RUNTIME_TREES)
     require(len(listing) <= 1024 * 1024 and listing.endswith(b"\0"),
             "Unexpected historical runtime tree")
     entries = listing[:-1].split(b"\0")

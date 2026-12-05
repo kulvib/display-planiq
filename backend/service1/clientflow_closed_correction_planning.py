@@ -92,11 +92,12 @@ def compile_closed_correction(current, *, catalog, control, candidate, archive_r
             "Corrected identity must be unused and advance the high-water")
     require(type(available_bytes) is int and available_bytes >= target["bundle_size"] + RESERVE,
             "Insufficient staging capacity; no pre-pruning")
-    outgoing = min(old, key=lambda rid: release_record(current, rid)["snapshot"]["target_release_sequence"])
-    require(outgoing not in {stable_id, source_id}
+    removable = set(old) - {stable_id, source_id}
+    require(len(removable) == 1
             and isinstance(database.get("required_artifacts"), list)
             and set(database["required_artifacts"]) == {stable_id},
             "Protected artifact or unknown dependency blocks correction")
+    outgoing = next(iter(removable))
     require(isinstance(security_policy, dict)
             and type(security_policy.get("minimum_safe_release_sequence")) is int
             and security_policy["minimum_safe_release_sequence"] > 0
@@ -130,7 +131,8 @@ def compile_closed_correction(current, *, catalog, control, candidate, archive_r
     retention = plan_retention(draft, installed=survey["installed"], verified_render=final,
         verified_archive=archive_snapshots, required_artifacts=database["required_artifacts"],
         security_policy=security_policy, inventory_complete=True,
-        installed_high_water=survey["installed_high_water"])
+        installed_high_water=survey["installed_high_water"],
+        closed_correction_source=source_id)
     require(not retention["blockers"]
             and retention["proposed_render_ids"] == draft["retained_release_ids"],
             "Projected retention dependencies block correction")
