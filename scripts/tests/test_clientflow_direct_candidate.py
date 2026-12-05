@@ -76,7 +76,7 @@ def test_real_staging_uses_historical_transaction_without_activation():
     assert 'reject(test_bundle, tid, "0" * 64)' in source
     assert 'repeated["status"] == "already_staged"' in source
     assert 'state["installed"][sid] == predecessor' in source
-    assert 'seq in (1255, 1256)' in source
+    assert 'seq in (1255, 1256, 1257)' in source
     assert "transaction.activate_release(" in source
     assert "transaction._run = unexpected_command" in source
     assert "transaction._health_check = health" in source
@@ -100,7 +100,7 @@ def test_ephemeral_envelope_never_becomes_a_workflow_artifact():
     assert uploads[0]["with"]["path"] == "${{ runner.temp }}/CANDIDATE_PREPARATION_MATRIX.json"
 
 
-@pytest.mark.parametrize("sequence", [1250, 1251, 1252, 1254, 1255, 1256])
+@pytest.mark.parametrize("sequence", [1250, 1251, 1252, 1254, 1255, 1256, 1257])
 def test_exact_historical_health_failure_contract(sequence):
     from types import SimpleNamespace
 
@@ -134,3 +134,20 @@ def test_exact_historical_health_failure_contract(sequence):
     assert "error.__cause__ is injected_failure" in matrix.STAGING_CODE
     assert "original_health(value, release_id, timeout=timeout)" in matrix.STAGING_CODE
     assert "historical_failure_journal_contract" in matrix.STAGING_CODE
+
+def test_cache_fixed_candidate_scope_includes_actual_registered_1257():
+    registry, rows, refs = matrix.scope(ROOT)
+    assert registry == matrix.load_registry()
+    assert {row["snapshot"]["target_release_sequence"] for row in rows} == matrix.CACHE_FIXED_SCOPE
+    assert len(rows) == 7
+    assert all(row["snapshot"]["target_release_id"] in refs for row in rows)
+    assert rows[-1]["snapshot"]["target_release_id"] == "clientflow-1.4.7-seq-1257"
+    assert "clientflow-1.4.3-seq-1253" not in {row["snapshot"]["target_release_id"] for row in rows}
+
+
+def test_archive_download_is_bound_to_candidate_source():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/release-candidate-compatibility.yml").read_text())
+    step = next(s for s in workflow["jobs"]["verify"]["steps"] if s["name"].startswith("Download and independently"))
+    assert step["env"]["SOURCE_SHA"] == "${{ steps.build.outputs.sha }}"
+    assert '--candidate-repo "$GITHUB_WORKSPACE/candidate-source"' in step["run"]
+    assert '--source-sha "$SOURCE_SHA"' in step["run"]

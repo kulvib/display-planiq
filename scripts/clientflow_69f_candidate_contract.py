@@ -212,10 +212,10 @@ def verify_general_base(repo: Path):
 
 # Corrected ordinary candidate: build eligibility only, over the exact closed
 # 1255 selector and registered 1256. Historical 1256 build pins stay unchanged.
-# GENERAL_VERSION/SEQUENCE are the shared current source-stage test identity.
-GENERAL_VERSION = "1.4.7"
-GENERAL_SEQUENCE = 1257
-GENERAL_ID = "clientflow-1.4.7-seq-1257"
+# Preserve the historical 1257 identity independently of later candidates.
+CORRECTED_VERSION = "1.4.7"
+CORRECTED_SEQUENCE = 1257
+CORRECTED_ID = "clientflow-1.4.7-seq-1257"
 CORRECTED_PINS = {
     "backend/service1/clientflow_release_catalog.json":
         "12a014761926a19b844c4b8f6541cb2b6fd3731ee2517ec38fee5102b006abf4",
@@ -259,8 +259,8 @@ def verify_corrected_base(repo: Path):
             raise ValueError("corrected_base_changed")
     version = (repo / "client/VERSION").read_text(encoding="ascii").strip()
     inputs = json.loads((repo / "client/release/release-input.json").read_bytes())
-    if version != GENERAL_VERSION or inputs != {
-        "schema_version": 1, "release_sequence": GENERAL_SEQUENCE,
+    if version != CORRECTED_VERSION or inputs != {
+        "schema_version": 1, "release_sequence": CORRECTED_SEQUENCE,
         "minimum_ubuntu_lts": "26.04", "architecture": "amd64",
         "runtime_python": "3.13.14",
     } or type(inputs["release_sequence"]) is not int or type(inputs["schema_version"]) is not int:
@@ -283,3 +283,131 @@ def verify_corrected_base(repo: Path):
     if lock.exists() or lock.is_symlink():
         raise ValueError("corrected_identity_already_registered")
     return "exact_closed_1255_standard_registered_1256_for_unapproved_1257"
+
+# Distinct cache-safe successor over the exact registered, closed revision 7.
+# No registry, release approval, rollout or signing authority is granted here.
+GENERAL_VERSION = "1.4.8"
+GENERAL_SEQUENCE = 1258
+GENERAL_ID = "clientflow-1.4.8-seq-1258"
+CACHE_FIXED_PINS = {
+    **CORRECTED_PINS,
+    "backend/service1/clientflow_managed_release_registry.json":
+        "c67bfeb3b7bb4f6271476eb6737bd1d9dcf7193b4a4529e6a35e9f3ede204468",
+    "backend/service1/clientflow_1257_correction_evidence.stage.json":
+        "ac8b0c51ca4d720ea9c203f26dc075dfe6bdd914a8994783b7ff28d64f87f63c",
+    "backend/service1/clientflow_1257_rollback_archive_reference.stage.json":
+        "5666445987d8a4e0472ec61c11907a47f0600588b6e7a6b8f70b76ad23ec7f15",
+    "client/release/lib/clientflow_release/transaction.py":
+        "95cbc8a9540bea73a7e1e38bd7905a5ef2bc8a569e0f057bcfaa7b6f7dc40e7b",
+    "client/libexec/managed-rollback-controller.py":
+        "febda69e291b51624633d8d9e314ef60de51d5c3ca7313e14684cdad70772dd0",
+    "client/libexec/update-controller":
+        "fec4c490cf58e54e1f4e03ea294ac0dbdefff9d30b4c091f6383de2953615491",
+    "client/release/bin/clientflow-release-transaction":
+        "9de483771c0fcbf60c5dd6aa16d7f02f0518bec1481b5cc6b4075d057bf919da",
+    "client/systemd/clientflow-browser-guard.service":
+        "53da361eb824bd60b8c16b58817950cc8dce83b83cb1fe75d5fba30103caddbe",
+    "client/systemd/clientflow-calendar-reboot-broker.service":
+        "03219ee131274f312b368622feab66deafd6b031bb89405e8ba73a0edb3f1ac0",
+    "client/systemd/clientflow-calendar.service":
+        "86d3af8e3b2d0907b042b1eb142346b27b52a5ecc39f7d19087115c14b5176e1",
+    "client/systemd/clientflow-display-agent.service":
+        "bea26507d292ef61e73ab3902c3476456e76ea097b1037224524dbb3c08887d5",
+    "client/systemd/clientflow-display-input-wake.service":
+        "7343c336c5d75adfa4230ae24a497bc328f4c31bd82a85e1ac083dc28481c306",
+    "client/systemd/clientflow-display-platform-prepare.service":
+        "6e783d28dc8456772e46f431f0e4856eb7005f71acb486bb5e93b3c62c6f1574",
+    "client/systemd/clientflow-display-power-broker.service":
+        "abdd75aa1b296fb477c3286fa915251120ed345fcdb45ff0c07071f56d0f3651",
+    "client/systemd/clientflow-display-runtime.service":
+        "356b57e4704602c54b0c86daa0ac1a9b0b6b77f19f9d22999674aab3e05c14ee",
+    "client/systemd/clientflow-kiosk-lockdown-broker.service":
+        "11092ecc3d7f5788c8c56db57014e55eb7c428857a620361f5edc4fc0c2c3588",
+    "client/systemd/clientflow-kiosk-quicksettings-guard.service":
+        "1e4f4750a7d966be5eb870a6be48d7598d0724a26bdefad836bf04e46e9b3720",
+    "client/systemd/clientflow-kiosk-session-policy.service":
+        "25e53a4bad2f1f9ad1d29b203d44637518d1684892c514779717d7afa05d82d1",
+    "client/systemd/clientflow-livestream-agent.service":
+        "b386845c74eff9770642970bf9b2fbfd050a5261e2ace2a81fba743c717bf162",
+    "client/systemd/clientflow-livestream-broker.service":
+        "ae11187a43fbbbe876688c82496324c224ed3789abba14d79e95ff187f802296",
+    "client/systemd/clientflow-livestream-producer.service":
+        "496ae174c0db9d5e9696db828ec948632b7cedf341109569108e3efa0e949a14",
+    "client/systemd/clientflow-livestream-uploader.service":
+        "e48abd0f2132ae589373fad07d60f3843c72f3e5255cbf267ec24b8d7e0b21ee",
+    "client/systemd/clientflow-local-reboot-reporter.service":
+        "1fce6317300c2953b0a5f5bf3eafca9c8023a99492156118d05d8ac18f1bc848",
+    "client/systemd/clientflow-local-shutdown-reporter.service":
+        "d70b1d1d73176fb8959345e89bba6393a829ccff770b755e9892777b01bfc846",
+    "client/systemd/clientflow-platform-prepare.service":
+        "eb4dbe72d34e9cfd5c0c2ee67d70558ca9f6176f88feadb8392a75c701777d5d",
+    "client/systemd/clientflow-post-final-reboot-acceptance.service":
+        "7aba045aa74f85109818fece255fbc5282881919e78d7cca4daaf3c6d1b800a8",
+    "client/systemd/clientflow-rdp-lifecycle@.service":
+        "6202f94e7979496f06290545a8dbe0ddb4425d24b841af83c064a3d6d2b56322",
+    "client/systemd/clientflow-rdp-sealer@.service":
+        "12ae38748e25e9c21bb28924607cc43cb0c9b3a11210da8b6ddd8ae5f505abc5",
+    "client/systemd/clientflow-remote-desktop-agent.service":
+        "b18572e0480e4878e86e18600993064f554e3e0e744bcb80ecedb02efc37a548",
+    "client/systemd/clientflow-remote-desktop-capture.service":
+        "e961c0717516ca6bf1d0efcbeb6c9dbb82b06803e1c7633283f8601c209a9ac7",
+    "client/systemd/clientflow-remote-desktop-input-broker.service":
+        "61add91dd343049ae0e2d34a54a40e2066066c05f8283594fd4ddf29fde6e3b6",
+    "client/systemd/clientflow-root-terminal-broker.service":
+        "d4b2c70f2e6f0f010734ee0c4f222d61917dfc29a651163ba8bf0b02ba57917a",
+    "client/systemd/clientflow-stable-rollback-promote.service":
+        "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
+    "client/systemd/clientflow-standard-terminal-broker.service":
+        "4a93a20c537cd5de5c8cab8b997013a1b9404a83b4eee6f575a168a945167460",
+    "client/systemd/clientflow-status-agent.service":
+        "ab97f4eb91da0cef02d7fb2673224547a985b2f06b93d831fde1630e8efd168f",
+    "client/systemd/clientflow-system-agent.service":
+        "ac626c3f6e22a05681ac84fd9543d21045ff782a7fc56c34281b7c5d1c8da30e",
+    "client/systemd/clientflow-system-broker.service":
+        "7808dce7c164e18e503b0fb8a4403bdd63fd749e150922f255a524c22d99db05",
+    "client/systemd/clientflow-terminal-agent.service":
+        "dfaa4638f477e21de2e9dc16c06235a0d816ef475376578f07bec3a80b873fdb",
+    "client/systemd/clientflow-time-integrity.service":
+        "957310f8601cc339265c45830e5ff65947bf3e868441aeef308d9e9a8279f371",
+    "client/systemd/clientflow-update-controller.service":
+        "d4ae574b3eadf5f0804c7e661b4ec372021f05d5f04dd676033f308a60924d56",
+    "client/systemd/clientflow-updater.service":
+        "6cf423b553182c4e153cf6c61d434d3b3e58a4a1c21e411724bcefaba0118fff",
+}
+
+
+def verify_cache_fixed_base(repo: Path):
+    for name, digest in CACHE_FIXED_PINS.items():
+        path = repo / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
+            raise ValueError("cache_fixed_base_missing")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError("cache_fixed_base_changed")
+    version = (repo / "client/VERSION").read_text(encoding="ascii").strip()
+    inputs = json.loads((repo / "client/release/release-input.json").read_bytes())
+    if version != GENERAL_VERSION or inputs != {
+        "schema_version": 1, "release_sequence": GENERAL_SEQUENCE,
+        "minimum_ubuntu_lts": "26.04", "architecture": "amd64",
+        "runtime_python": "3.13.14",
+    } or type(inputs["release_sequence"]) is not int or type(inputs["schema_version"]) is not int:
+        raise ValueError("cache_fixed_source_identity_changed")
+    registry = json.loads((repo / "backend/service1/clientflow_managed_release_registry.json").read_bytes())
+    if registry["active"] != {
+        "source_release_id": "clientflow-1.4.5-seq-1255",
+        "target_release_id": CORRECTED_ID, "revision": 7, "enabled": False,
+    } or registry["retained_release_ids"] != [
+        "clientflow-1.4.5-seq-1255", "clientflow-1.4.6-seq-1256", CORRECTED_ID,
+    ] or registry["archived_qualification_ids"] != ["clientflow-1.4.3-seq-1253"]:
+        raise ValueError("cache_fixed_registry_changed")
+    if max(row["snapshot"]["target_release_sequence"] for row in registry["releases"]) != CORRECTED_SEQUENCE:
+        raise ValueError("cache_fixed_high_water_changed")
+    predecessor = [row["snapshot"] for row in registry["releases"]
+                   if row["snapshot"]["target_release_id"] == CORRECTED_ID]
+    if len(predecessor) != 1 or predecessor[0]["bundle_sha256"] != (
+        "cddf54a983f54337dc450c5ee43b9f9c99f5635e3dc83347ea085aa9202ec68c"
+    ) or predecessor[0]["source_commit"] != "8e533d46b7698abaef57aab485ff2436fd1da780":
+        raise ValueError("cache_fixed_predecessor_changed")
+    lock = repo / "backend/service1/clientflow_1258_successor_approval.json"
+    if lock.exists() or lock.is_symlink():
+        raise ValueError("cache_fixed_identity_already_registered")
+    return "exact_closed_1255_standard_registered_1257_for_unapproved_1258"

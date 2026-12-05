@@ -51,10 +51,11 @@ def test_51f_source_build_identity_is_monotonic_and_catalog_never_leads_it() -> 
             (1252, 1255, "1.4.5"),  # historical ordinary build
             (1254, 1256, "1.4.6"),  # exact general successor over closed 1254 / registered 1255
             (1255, 1257, "1.4.7"),  # corrected source over closed 1255 / registered 1256
+            (1255, 1258, "1.4.8"),  # cache-safe source over closed 1255 / registered 1257
         }
     else:
         assert sequence_gap in {0, 1}
-    if (catalog_sequence, source_sequence, version) in {(1252, 1254, "1.4.4"), (1252, 1255, "1.4.5"), (1254, 1255, "1.4.5"), (1254, 1256, "1.4.6"), (1255, 1256, "1.4.6"), (1255, 1257, "1.4.7")}:
+    if (catalog_sequence, source_sequence, version) in {(1252, 1254, "1.4.4"), (1252, 1255, "1.4.5"), (1254, 1255, "1.4.5"), (1254, 1256, "1.4.6"), (1255, 1256, "1.4.6"), (1255, 1257, "1.4.7"), (1255, 1258, "1.4.8")}:
         registry = json.loads((ROOT / "backend/service1/clientflow_managed_release_registry.json").read_text())
         from scripts.tests.qualification_registry_fixture import reviewed_1255_transition
         before, after = reviewed_1255_transition()

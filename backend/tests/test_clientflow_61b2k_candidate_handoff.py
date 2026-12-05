@@ -230,9 +230,9 @@ def test_workflows_run_same_strict_handoff_gate_before_attestation_and_manual_ap
 
 
 def test_actual_source_catalog_preserves_stable_1245_and_only_update_only_1248():
-    assert (ROOT / 'client/VERSION').read_text().strip() == '1.4.7'
+    assert (ROOT / 'client/VERSION').read_text().strip() == '1.4.8'
     inputs = json.loads((ROOT / 'client/release/release-input.json').read_text())
-    assert inputs['release_sequence'] == 1257
+    assert inputs['release_sequence'] == 1258
     cat = json.loads((ROOT / 'backend/service1/clientflow_release_catalog_1248_pilot.stage.json').read_text())
     assert cat['latest_stable'] == cat['default_install_version'] == '1.3.44'
     assert cat['catalog_sequence'] == 1248
@@ -341,10 +341,11 @@ def test_full_unsigned_1248_handoff_with_exact_active_1248_catalog(scenario):
     assert verified['deployment_authorized'] is False
 
 
-def test_actual_registered_corrected_source_denies_new_handoff():
-    with pytest.raises(handoff_gate.HandoffError, match='stable_catalog_changed'):
-        handoff_gate.source_preflight(ROOT)
-    for version, sequence in [('1.4.5', 1255), ('1.4.6', 1256)]:
+def test_actual_cache_fixed_source_preflight_does_not_authorize_release():
+    report = handoff_gate.source_preflight(ROOT)
+    assert report['release_id'] == 'clientflow-1.4.8-seq-1258'
+    assert not report['release_approved'] and not report['deployment_authorized']
+    for version, sequence in [('1.4.5', 1255), ('1.4.6', 1256), ('1.4.7', 1257)]:
         with pytest.raises(handoff_gate.HandoffError, match='stable_catalog_changed'):
             handoff_gate._verify_original_catalog(ROOT, f"clientflow-{version}-seq-{sequence}", sequence)
 
@@ -457,6 +458,18 @@ def _scenario_closed(scenario, version, seq):
             historical_1257_build_registry_bytes())
         (repo / 'client/release/lib/clientflow_release/transaction.py').write_bytes(
             historical_1256_1257_transaction_bytes())
+        inputs = json.loads((ROOT / 'client/release/release-input.json').read_bytes())
+        inputs['release_sequence'] = 1257
+        _save(input_path, inputs)
+    if seq == 1258:
+        from clientflow_69f_candidate_contract import CACHE_FIXED_PINS
+        for name in (*CACHE_FIXED_PINS, 'backend/service1/clientflow_pilot_1252_approval.json',
+                     'backend/service1/clientflow_release_catalog_1252_closed.stage.json',
+                     'backend/service1/clientflow_release_catalog_1254_closed.stage.json',
+                     'backend/service1/clientflow_release_catalog_1255_closed.stage.json'):
+            destination = repo / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, destination)
         shutil.copy2(ROOT / 'client/release/release-input.json', input_path)
     rid = f'clientflow-{version}-seq-{seq}'
     candidate = rid + '-candidate.tar'
@@ -690,6 +703,20 @@ def test_corrected_1257_full_unsigned_handoff_and_exact_base(scenario):
     assert report['result'] == 'VERIFIED_UNSIGNED_HANDOFF_ONLY'
     assert not report['release_approved'] and not report['deployment_authorized']
     path = repo / 'client/release/lib/clientflow_release/runtime_prepare.py'
+    path.write_bytes(path.read_bytes() + b'\n')
+    with pytest.raises(handoff_gate.HandoffError, match='stable_catalog_changed'):
+        handoff_gate.verify(repo, handoff, source_sha=SHA)
+
+def test_cache_fixed_1258_full_unsigned_handoff_and_exact_base(scenario):
+    repo, handoff, candidate, installer = _scenario_closed(scenario, '1.4.8', 1258)
+    report = handoff_gate.verify(repo, handoff, source_sha=SHA,
+        candidate_sha256=_hash((handoff / candidate).read_bytes()),
+        installer_sha256=_hash((handoff / installer).read_bytes()),
+        runtime_transport_sha256=TRANSPORT)
+    assert report['release_id'] == 'clientflow-1.4.8-seq-1258'
+    assert report['result'] == 'VERIFIED_UNSIGNED_HANDOFF_ONLY'
+    assert not report['release_approved'] and not report['deployment_authorized']
+    path = repo / 'client/libexec/update-controller'
     path.write_bytes(path.read_bytes() + b'\n')
     with pytest.raises(handoff_gate.HandoffError, match='stable_catalog_changed'):
         handoff_gate.verify(repo, handoff, source_sha=SHA)

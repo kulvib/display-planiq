@@ -1081,3 +1081,18 @@ the real revision-7 source activation has separate regression tests and
 the real single-node candidate still has its fail-closed startup test.
 No physical acceptance, local rollback, general compatibility certification
 or ordinary Update/Rollback authority is granted by this source change.
+
+### 69F-I45B: distinct cache-safe source candidate
+
+Prepare 1.4.8 / 1258 on the exact closed revision-7 baseline (stable
+1255; retained 1255, 1256, 1257). Keep historical 1257 source and archive
+immutable. Reuse PR 544's permanent bytecode prevention and exact
+preparation-seal verification. Preserve historical handoff contracts and
+require a separately pinned 1258 source preflight, duplicate-build denial,
+exact green push CI, automatic unsigned build admission, and the archive
+candidate matrix with the additional real approved 1257 source row.
+
+This is source/build readiness only. No ordinary release approval,
+registration, activation, rollback, retirement, signing change, Render
+deployment or physical acceptance follows from this source change. Record
+actual artifact identities and results before the next authorization step.
