@@ -2,6 +2,7 @@
 Description=ClientFlow credential-free standard Terminal PTY broker
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=simple
 User=clientflow-terminal-session
 Group=clientflow-terminal-session

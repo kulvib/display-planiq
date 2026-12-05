@@ -5,6 +5,7 @@ After=clientflow-platform-prepare.service graphical.target
 ConditionPathExists=/var/lib/clientflow/kiosk-lockdown/state.json
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=simple
 User=root
 Group=root

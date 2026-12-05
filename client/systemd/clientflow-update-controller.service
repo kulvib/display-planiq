@@ -7,6 +7,7 @@ ConditionPathExists=/etc/clientflow/update/credential.json
 ConditionPathExists=/etc/clientflow/update/private-key.pem
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=oneshot
 User=root
 Group=root

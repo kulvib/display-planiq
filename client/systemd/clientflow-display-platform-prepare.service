@@ -5,6 +5,7 @@ Requires=clientflow-platform-prepare.service
 Before=clientflow-display-runtime.service
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=oneshot
 Environment=CLIENTFLOW_KIOSK_USER=@CLIENTFLOW_KIOSK_USER@
 ExecStart=/opt/clientflow/active/runtime/bin/clientflow-display-platform-prepare
