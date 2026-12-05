@@ -107,18 +107,24 @@ def project(registry, policy, *, inventory, archive, verified_store,
 
 def observe(session, client_id, policy, registry, *, verified_store, now):
     """Run inside the existing read-only transaction and shared store lock."""
-    if client_id != machine.CLIENT_ID:
-        return _empty("unverified")
     try:
+        if machine.fleet_scope(policy, client_id) is not None:
+            rows = machine.installation_rows(session, target_id=policy.target["target_release_id"],
+                                            client_id=client_id)
+            if not rows:
+                return _empty("waiting_installation")
+            policy = machine.policy_for_order(managed.historical_order_policy(session, rows[0]))
         scope = machine._scope(policy, client_id)
         target_id = scope["target"]
-        actual = (machine.observe_existing_attempt(session, target_id=target_id)
+        actual = (machine.observe_existing_attempt(session, target_id=target_id, client_id=client_id)
+                  if scope.get("fleet") else machine.observe_existing_attempt(session, target_id=target_id)
                   if scope["correction"] else machine.observe_existing_attempt(session))
         if actual is None or actual.get("deployment_state") != "succeeded":
             return _empty("waiting_installation")
         database = collect_database(session, registry, now=now)
         managed.require(database["database_snapshot_complete"] is True
-            and set(database["clients"]) == {client_id}, "Exact test fleet required")
+            and (scope.get("fleet") or set(database["clients"]) == {client_id}),
+            "Exact client inventory required")
         if database["blockers"]:
             return _empty("waiting_quiescence")
         if database["clients"][client_id] != {
@@ -131,8 +137,10 @@ def observe(session, client_id, policy, registry, *, verified_store, now):
                 survey_id=survey_id, source_registry_fingerprint=pin, now=now)
         except (ValueError, RuntimeError, OSError):
             return _empty("waiting_inventory")
-        managed.require(reconciled["installed"] == {client_id:target_id}
-            and reconciled["installed_high_water"] == {client_id:policy.target["target_release_sequence"]},
+        managed.require(reconciled["installed"].get(client_id) == target_id
+            and reconciled["installed_high_water"].get(client_id) == policy.target["target_release_sequence"]
+            and (scope.get("fleet") or (set(reconciled["installed"]) == {client_id}
+                and set(reconciled["installed_high_water"]) == {client_id})),
             "Target inventory differs")
         archive = load_reference(registry)
         reference = next(row for row in archive["verified"] if row["snapshot"] == policy.target)

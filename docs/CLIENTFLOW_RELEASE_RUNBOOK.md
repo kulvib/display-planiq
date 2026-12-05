@@ -591,3 +591,9 @@ queue concurrency and Server/Local rollback controls are unchanged.
 No active registry, deployed source, approved archive, signing key or
 live database is changed by this package. The 1257 cache-only physical
 integrity issue is not certified as repaired by these changes.
+
+The read-only runtime observer also recognizes the exact reviewed fleet
+registry, selects the actual approved DB client inventory (bounded at
+200), and uses each client's historical order edge for recovery evidence.
+It continues to report aggregate machine/functional checks without
+creating a human attestation or authorizing promotion.

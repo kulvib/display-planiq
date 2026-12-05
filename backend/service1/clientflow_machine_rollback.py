@@ -86,7 +86,10 @@ def operation_enabled(doc):
         return False
     validate_document(doc)
     policy = historical_policy(doc)
-    return protocol_enabled() and policy == install.policy_for_order(policy)
+    try:
+        return protocol_enabled() and policy == install.policy_for_order(policy)
+    except ValueError:
+        return False
 
 
 def qualification_pair(registry, *, source_id, target_id, ubuntu_version):
