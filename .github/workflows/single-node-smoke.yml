@@ -42,6 +42,41 @@ jobs:
                   assert hashlib.sha256(archive.read(name)).digest() == hashlib.sha256(pathlib.Path(name).read_bytes()).digest(), name
           print("DISPLAY_SOURCE_ZIP_EXACT_TRACKED_CHECKOUT_PASS")
           PY
+      - name: Real successor API import and machine receipt contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Actual successor image, API cwd, non-root role, image PYTHONPATH.
+          # No DB connection or execution authority needed for history validation.
+          docker run --rm --network none --user display_app \
+            --workdir /opt/display/backend --entrypoint python \
+            display-single-node:ci -c '
+          from pathlib import Path
+          from types import SimpleNamespace
+          from uuid import uuid4
+          from service1 import clientflow_machine_install as machine
+          policy = machine.current_install_policy()
+          scope = machine._scope(policy, 3)
+          assert scope["correction"] and scope["revision"] == 7
+          from scripts import clientflow_closed_correction_startup as correction
+          assert Path(correction.__file__).resolve() == Path("/opt/display/scripts/clientflow_closed_correction_startup.py")
+          assert scope["registry"] == correction.NEW
+          binding = {
+              "authority": machine.AUTHORITY, "registry_sha256": scope["registry"],
+              "rotation_plan_sha256": scope["plan"], "client_id": 3,
+              "organization_id": 1, "credential_id": str(uuid4()), "survey_id": str(uuid4()),
+              "source_commit": policy.target["source_commit"], "ci_run_id": 1, "ci_run_attempt": 1,
+          }
+          deployment = SimpleNamespace(client_id=3, requested_by_user_id=None)
+          assert machine.validate_binding(binding, deployment, policy) == binding
+          try:
+              machine.validate_binding({**binding, "registry_sha256": "0"*64}, deployment, policy)
+          except ValueError:
+              pass
+          else:
+              raise AssertionError("Tampered machine receipt accepted")
+          print("DISPLAY_SUCCESSOR_API_MACHINE_RECEIPT=PASS")
+          '
       - name: Real successor image refuses unreviewed empty-disk startup
         shell: bash
         run: |

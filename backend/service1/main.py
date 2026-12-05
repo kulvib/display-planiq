@@ -427,13 +427,14 @@ def attempt_machine_install_once() -> None:
     if not script.is_file() or not re.fullmatch(r"[a-f0-9]{40}", deployed):
         return
     try:
+        target_id = machine.current_install_policy().target["target_release_id"]
         result = subprocess.run([sys.executable, "-B", str(script), "--attempt-runtime"],
             capture_output=True, text=True, timeout=180, check=False)
         if result.returncode == 0 and len(result.stdout) <= 1024:
             report = json.loads(result.stdout)
             if report == {"state": "previous_attempt"}:
                 release_logger.info("machine_installation_previous_attempt runtime=%s release=%s",
-                    deployed, machine.TARGET_ID)
+                    deployed, target_id)
                 return
             if (isinstance(report, dict) and set(report) == {"state", "deployment_id", "deployment_state"}
                     and report["state"] == "already_attempted"
@@ -442,18 +443,18 @@ def attempt_machine_install_once() -> None:
                     and isinstance(report["deployment_state"], str)
                     and report["deployment_state"] in machine.OBSERVED_STATES):
                 release_logger.info("machine_installation_state runtime=%s release=%s deployment=%s state=%s",
-                    deployed, machine.TARGET_ID, report["deployment_id"], report["deployment_state"])
+                    deployed, target_id, report["deployment_id"], report["deployment_state"])
                 return
             if report == {"state": "history_compatible_baseline"}:
                 release_logger.info("machine_installation_history_compatible_baseline runtime=%s release=%s",
-                    deployed, machine.TARGET_ID)
+                    deployed, target_id)
                 return
             if (isinstance(report, dict) and set(report) == {"state", "deployment_id"}
                     and report["state"] == "ordered"
                     and isinstance(report["deployment_id"], str)
                     and re.fullmatch(r"[a-f0-9-]{36}", report["deployment_id"])):
                 release_logger.info("machine_installation_ordered runtime=%s release=%s deployment=%s",
-                    deployed, machine.TARGET_ID, report["deployment_id"])
+                    deployed, target_id, report["deployment_id"])
                 return
         marker = result.stderr.strip()
         reason = marker.removeprefix("MACHINE_INSTALLATION=WAIT:") if re.fullmatch(
@@ -479,6 +480,7 @@ def attempt_machine_rollback_cycle_once() -> None:
     if not script.is_file() or not re.fullmatch(r"[a-f0-9]{40}", deployed):
         return
     try:
+        target_id = machine.current_install_policy().target["target_release_id"]
         result = subprocess.run([sys.executable, "-B", str(script), "--attempt-runtime"],
             capture_output=True, text=True, timeout=180, check=False)
         if result.returncode == 0 and len(result.stdout) <= 256:
@@ -491,7 +493,7 @@ def attempt_machine_rollback_cycle_once() -> None:
                     "rollback_cleanup_granted","rollback_expired_permit",
                     "reinstall_ready","reinstall_pending","reinstall_failed","cycle_complete","unverified")):
                 release_logger.info("machine_rollback_cycle runtime=%s release=%s state=%s",
-                    deployed, machine.TARGET_ID, report["state"])
+                    deployed, target_id, report["state"])
                 return
         marker = result.stderr.strip()
         reason = marker.removeprefix("MACHINE_ROLLBACK_CYCLE=WAIT:") if re.fullmatch(
