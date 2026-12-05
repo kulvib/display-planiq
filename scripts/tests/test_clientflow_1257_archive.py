@@ -73,7 +73,9 @@ def test_audit_has_no_write_authority_and_only_uploads_json():
     assert job["steps"][3]["with"]["path"] == "${{ runner.temp }}/CORRECTED_1257_ARCHIVE_EVIDENCE.json"
     assert job["steps"][3]["with"]["if-no-files-found"] == "error"
     source = (ROOT / "scripts/verify_clientflow_1257_archive.py").read_text()
-    assert "require_exact_runtime_code()" in source
+    assert "require_reviewed_ancestry()" in source
+    assert "export_reviewed_runtime(source_root)" in source
+    assert "historical_comparison(source_root, path, proof)" in source
     assert '"rotation_authorized": False' in source
     assert '"direct_forward_certified": False' in source
     assert '"actual_client_rollback_verified": False' in source
@@ -105,3 +107,61 @@ def test_historical_audits_survive_exact_closed_corrective_registry(monkeypatch)
             audit.next_review_registry_pair()
         with pytest.raises(ValueError):
             correction.reviewed_1256_registry(altered)
+
+
+def test_historical_runtime_export_and_worker_use_pinned_commit(tmp_path, monkeypatch):
+    import os
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+    git("init", "-q")
+    git("config", "user.name", "Historical Fixture")
+    git("config", "user.email", "historical@example.invalid")
+    package = repo / "client/release/lib/clientflow_release"
+    package.mkdir(parents=True)
+    fmt = repo / "backend/clientflow_release_format"
+    fmt.mkdir(parents=True)
+    for path in (package / "__init__.py", package / "transaction.py",
+                 package / "runtime_prepare.py", package / "runtime_record_evidence.py",
+                 fmt / "__init__.py", fmt / "archive.py"):
+        path.write_text("")
+    worker_module = package / "local_retention.py"
+    worker_module.write_text(
+        "def reconstruct_runtime_reference(path, proof, **kwargs):\n"
+        "    return proof['snapshot']\n"
+        "def compare_reconstructed_runtimes(first, second):\n"
+        "    assert first == second\n"
+        "    return {'release_id': first['target_release_id'], "
+        "'bundle_sha256': first['bundle_sha256'], "
+        "'deletion_authorized': False, 'historical_fixture': True}\n")
+    git("add", ".")
+    git("commit", "-qm", "approved runtime")
+    historical = git("rev-parse", "HEAD")
+    worker_module.write_text("raise RuntimeError('current runtime must not execute')\n")
+    git("add", ".")
+    git("commit", "-qm", "later runtime")
+    monkeypatch.setattr(review, "ROOT", repo)
+    monkeypatch.setattr(review, "SOURCE", historical)
+    monkeypatch.setattr(review, "ARCHIVE_SHA", historical)
+    assert review.require_reviewed_ancestry() == git("rev-parse", "HEAD")
+    exported = tmp_path / "exported"
+    exported.mkdir()
+    assert review.export_reviewed_runtime(exported) == 7
+    assert (exported / worker_module.relative_to(repo)).read_bytes() == subprocess.check_output(
+        ["git", "-C", str(repo), "show", historical + ":" + worker_module.relative_to(repo).as_posix()])
+    bundle = tmp_path / "fixture.tar"
+    bundle.touch()
+    proof = {"snapshot": {"target_release_id": review.RID, "bundle_sha256": "a" * 64}}
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    if os.geteuid() != 0:
+        assert review.historical_comparison(exported, bundle, proof)["historical_fixture"] is True
+        assert not list(exported.rglob("__pycache__"))
+    with pytest.raises(audit.ArchiveDenied, match="Private empty"):
+        review.export_reviewed_runtime(exported)
+    (fmt / "archive.py").write_text("changed format")
+    with pytest.raises(audit.ArchiveDenied, match="ancestry or runtime code changed"):
+        review.require_reviewed_ancestry()

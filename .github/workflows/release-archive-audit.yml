@@ -45,6 +45,8 @@ name: ClientFlow managed archive byte audit
       - 'client/release/lib/clientflow_release/local_retention.py'
       - 'client/release/lib/clientflow_release/runtime_prepare.py'
       - 'client/release/lib/clientflow_release/runtime_record_evidence.py'
+      - 'client/release/lib/clientflow_release/transaction.py'
+      - 'client/libexec/managed-rollback-controller.py'
   workflow_dispatch:
 
 permissions:

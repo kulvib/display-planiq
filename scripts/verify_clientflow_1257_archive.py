@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import subprocess
 import sys
 import tempfile
@@ -21,9 +22,6 @@ from scripts.verify_clientflow_approved_release_asset import (  # noqa: E402
 )
 from service1.clientflow_managed_release_registry import load_registry  # noqa: E402
 from service1.clientflow_rollback_archive_reference import load_reference  # noqa: E402
-from clientflow_release.local_retention import (  # noqa: E402
-    reconstruct_runtime_reference, compare_reconstructed_runtimes,
-)
 
 SOURCE = "8e533d46b7698abaef57aab485ff2436fd1da780"
 APPROVAL_SHA = "17ec9ecd666a9a255ec4b5fc11cd64b9ab7f654c"
@@ -60,18 +58,129 @@ def git(*args):
     return result.stdout.strip()
 
 
-def require_exact_runtime_code():
-    # The archived candidate source owns the reconstruction implementation.
-    # No later test or documentation change may silently substitute it.
+RUNTIME_TREES = ("client/release/lib", "backend/clientflow_release_format")
+
+
+def require_reviewed_ancestry():
+    """The audit checkout may advance, but the approved provenance may not."""
     head = git("rev-parse", "HEAD")
+    require(git("rev-parse", SOURCE + "^{commit}") == SOURCE,
+            "Historical runtime source identity differs")
+    git("merge-base", "--is-ancestor", SOURCE, ARCHIVE_SHA)
     git("merge-base", "--is-ancestor", ARCHIVE_SHA, head)
-    git("diff", "--quiet", SOURCE, head, "--",
-        "client/release/lib", "backend/clientflow_release_format")
+    # Parent-side archive verification still imports the current format code.
+    # Keep that code exact; only the runtime implementation is isolated below.
+    git("diff", "--quiet", SOURCE, head, "--", RUNTIME_TREES[1])
+    git("diff", "--quiet", SOURCE, "--", RUNTIME_TREES[1])
     return head
 
 
+def _git_bytes(*args):
+    result = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True,
+                            timeout=30, check=False)
+    require(result.returncode == 0, "Historical runtime Git object unavailable")
+    return result.stdout
+
+
+def export_reviewed_runtime(destination):
+    """Export exact regular blobs from the approved source, never HEAD or a live client."""
+    require(destination.is_dir() and not destination.is_symlink()
+            and not any(destination.iterdir()), "Private empty runtime workspace required")
+    require(git("rev-parse", SOURCE + "^{commit}") == SOURCE,
+            "Historical runtime source identity differs")
+    listing = _git_bytes("ls-tree", "-r", "-z", "--full-tree", SOURCE, "--", *RUNTIME_TREES)
+    require(len(listing) <= 1024 * 1024 and listing.endswith(b"\0"),
+            "Unexpected historical runtime tree")
+    entries = listing[:-1].split(b"\0")
+    require(0 < len(entries) <= 1024, "Unexpected historical runtime file count")
+    total = 0
+    seen = set()
+    for entry in entries:
+        header, name = entry.split(b"\t", 1)
+        mode, kind, oid = header.split(b" ")
+        name = name.decode("utf-8")
+        path = PurePosixPath(name)
+        require(not path.is_absolute() and ".." not in path.parts
+                and path.as_posix() == name and name not in seen
+                and any(name.startswith(prefix + "/") for prefix in RUNTIME_TREES)
+                and mode in (b"100644", b"100755") and kind == b"blob"
+                and len(oid) == 40 and all(c in b"0123456789abcdef" for c in oid),
+                "Unsafe historical runtime tree entry")
+        size = int(git("cat-file", "-s", oid.decode("ascii")))
+        require(0 <= size <= 2 * 1024 * 1024, "Oversized historical runtime blob")
+        total += size
+        require(total <= 32 * 1024 * 1024, "Oversized historical runtime tree")
+        raw = _git_bytes("cat-file", "blob", oid.decode("ascii"))
+        require(len(raw) == size and hashlib.sha1(
+            f"blob {size}\0".encode("ascii") + raw).hexdigest() == oid.decode("ascii"),
+            "Historical runtime blob differs")
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as handle:
+            handle.write(raw)
+        target.chmod(0o500 if mode == b"100755" else 0o400)
+        seen.add(name)
+    require({p.relative_to(destination).as_posix() for p in destination.rglob("*")
+             if p.is_file()} == seen
+            and all(any(name.startswith(prefix + "/") for name in seen) for prefix in RUNTIME_TREES),
+            "Incomplete historical runtime export")
+    return len(seen)
+
+
+RECONSTRUCTION_WORKER = """
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+root = Path(sys.argv[1]).resolve(strict=True)
+sys.path[:0] = [str(root / "client/release/lib"), str(root / "backend")]
+from clientflow_release import local_retention
+from clientflow_release import transaction
+from clientflow_release import runtime_prepare
+from clientflow_release import runtime_record_evidence
+from clientflow_release_format import archive
+
+for module in (local_retention, transaction, runtime_prepare, runtime_record_evidence, archive):
+    if not Path(module.__file__).resolve().is_relative_to(root):
+        raise RuntimeError("Historical module resolved outside reviewed source")
+if not sys.flags.isolated or not sys.dont_write_bytecode:
+    raise RuntimeError("Historical worker is not isolated")
+proof = json.load(sys.stdin)
+path = Path(sys.argv[2])
+first = local_retention.reconstruct_runtime_reference(path, proof,
+    include_file_inventory=True, include_relocation_evidence=True)
+with tempfile.TemporaryDirectory(prefix="cf-1257-deep-" + "x" * 140 + "-") as deep:
+    if len(os.fsencode(deep)) <= 127:
+        raise RuntimeError("Long path boundary not exercised")
+    second = local_retention.reconstruct_runtime_reference(path, proof,
+        include_file_inventory=True, include_relocation_evidence=True, workspace_parent=Path(deep))
+print(json.dumps(local_retention.compare_reconstructed_runtimes(first, second), sort_keys=True))
+"""
+
+
+def historical_comparison(source_root, path, proof):
+    # No inherited API credentials, PYTHONPATH, user-site imports or bytecode.
+    require(os.geteuid() != 0 and not os.environ.get("GH_TOKEN")
+            and not os.environ.get("GITHUB_TOKEN"), "Require unprivileged credential-free proof")
+    result = subprocess.run([sys.executable, "-I", "-B", "-c", RECONSTRUCTION_WORKER,
+                             str(source_root.resolve(strict=True)), str(path.resolve(strict=True))],
+        input=json.dumps(proof), capture_output=True, text=True, timeout=600,
+        cwd=source_root, env={"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                              "LANG": "C.UTF-8", "HOME": str(source_root)}, check=False)
+    require(result.returncode == 0, "Historical reconstruction failed: " + result.stderr[-2000:])
+    observed = json.loads(result.stdout)
+    require(isinstance(observed, dict)
+            and observed.get("release_id") == proof["snapshot"]["target_release_id"]
+            and observed.get("bundle_sha256") == proof["snapshot"]["bundle_sha256"]
+            and observed.get("deletion_authorized") is False,
+            "Historical worker returned unexpected evidence")
+    return observed
+
+
 def verify_provenance(get=api):
-    head = require_exact_runtime_code()
+    head = require_reviewed_ancestry()
     prefix = f"repos/{REPOSITORY}/actions/runs/"
     require(verify_approval_run_provenance(get(prefix + str(APPROVAL_RUN)),
         repository=REPOSITORY, run_id=APPROVAL_RUN, source_sha=SOURCE,
@@ -133,7 +242,7 @@ def download_inputs(directory):
 def compare(directory, output):
     require(os.geteuid() != 0 and not os.environ.get("GH_TOKEN")
             and not os.environ.get("GITHUB_TOKEN"), "Require unprivileged credential-free proof")
-    head = require_exact_runtime_code()
+    head = require_reviewed_ancestry()
     rows, prior = scope()
     ids = [row["snapshot"]["target_release_id"] for row in rows]
     require(not directory.is_symlink() and directory.is_dir()
@@ -144,30 +253,27 @@ def compare(directory, output):
     require(isinstance(evidence, list) and [r["snapshot"]["target_release_id"] for r in evidence] == ids,
             "Incomplete archive evidence")
     comparisons = []
-    for row, proof in zip(rows, evidence, strict=True):
-        snap = row["snapshot"]
-        rid = snap["target_release_id"]
-        path = directory / (rid + ".tar")
-        require(proof["snapshot"] == snap and proof["downloaded_bytes_verified"] is True,
-                "Archive snapshot mismatch")
-        if rid == RID:
-            require(all(proof.get(key) == value for key, value in EXPECTED_METADATA.items()),
-                    "New archive metadata changed")
-        else:
-            require(proof == prior[rid], "Historical archive reference changed")
-        require(all(proof.get(k) == v for k, v in verify_download(path, row).items()),
-                "Independent byte evidence changed")
-        first = reconstruct_runtime_reference(path, proof, include_file_inventory=True,
-                                              include_relocation_evidence=True)
-        with tempfile.TemporaryDirectory(prefix="cf-1257-deep-" + "x" * 140 + "-") as deep:
-            require(len(os.fsencode(deep)) > 127, "Long path boundary not exercised")
-            second = reconstruct_runtime_reference(path, proof, include_file_inventory=True,
-                include_relocation_evidence=True, workspace_parent=Path(deep))
-        result = compare_reconstructed_runtimes(first, second)
-        require(result["relocation_equivalent"] is True
-                and result["pre_relocation_hashes_verified"] is True, "Corrected reconstruction failed")
-        comparisons.append(result)
-        print(json.dumps(result, sort_keys=True), flush=True)
+    with tempfile.TemporaryDirectory(prefix="cf-1257-reviewed-runtime-") as work:
+        source_root = Path(work)
+        export_reviewed_runtime(source_root)
+        for row, proof in zip(rows, evidence, strict=True):
+            snap = row["snapshot"]
+            rid = snap["target_release_id"]
+            path = directory / (rid + ".tar")
+            require(proof["snapshot"] == snap and proof["downloaded_bytes_verified"] is True,
+                    "Archive snapshot mismatch")
+            if rid == RID:
+                require(all(proof.get(key) == value for key, value in EXPECTED_METADATA.items()),
+                        "New archive metadata changed")
+            else:
+                require(proof == prior[rid], "Historical archive reference changed")
+            require(all(proof.get(k) == v for k, v in verify_download(path, row).items()),
+                    "Independent byte evidence changed")
+            result = historical_comparison(source_root, path, proof)
+            require(result["relocation_equivalent"] is True
+                    and result["pre_relocation_hashes_verified"] is True, "Corrected reconstruction failed")
+            comparisons.append(result)
+            print(json.dumps(result, sort_keys=True), flush=True)
     report = {"schema_version": 1, "mode": "corrected_1257_independent_archive_and_reconstruction",
               "reviewed_source": SOURCE, "audit_source": head, "build_run_id": BUILD_RUN,
               "approval_run_id": APPROVAL_RUN, "approval_workflow_sha": APPROVAL_SHA,
