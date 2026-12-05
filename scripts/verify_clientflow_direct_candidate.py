@@ -392,7 +392,8 @@ def scope(candidate_repo=None):
     if identity == ("1.4.8", 1258):
         from scripts.clientflow_69f_candidate_contract import verify_cache_fixed_base
         verify_cache_fixed_base(candidate_repo)
-        registry = load_registry()
+        from service1.clientflow_fleet_review_chain import historical_base_for
+        registry = historical_base_for(load_registry())
         rows = source_rows(registry, expected_scope=CACHE_FIXED_SCOPE)
     else:
         require(identity == ("1.4.7", 1257), "Unreviewed candidate source scope")
