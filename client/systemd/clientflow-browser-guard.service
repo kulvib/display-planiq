@@ -4,6 +4,7 @@ After=clientflow-display-runtime.service
 Requires=clientflow-display-runtime.service
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=simple
 User=@CLIENTFLOW_KIOSK_USER@
 SupplementaryGroups=clientflow-display-control

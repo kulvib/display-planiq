@@ -5,6 +5,7 @@ Requires=clientflow-platform-prepare.service clientflow-livestream-broker.servic
 ConditionPathExists=/etc/clientflow/livestream.json
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=simple
 User=root
 Group=clientflow-livestream-control

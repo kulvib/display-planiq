@@ -4,6 +4,7 @@ After=clientflow-display-power-broker.socket clientflow-display-runtime.service
 Requires=clientflow-display-power-broker.socket
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=simple
 User=clientflow-display-agent
 Group=clientflow-display-agent

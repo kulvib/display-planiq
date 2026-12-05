@@ -5,6 +5,7 @@ Wants=network-online.target clientflow-display-runtime.service clientflow-displa
 ConditionPathExists=/etc/clientflow/credentials/display.json
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=simple
 User=clientflow-display-agent
 Group=clientflow-display-agent

@@ -2,6 +2,7 @@
 Description=ClientFlow fixed-function display power broker
 
 [Service]
+Environment=PYTHONDONTWRITEBYTECODE=1
 Type=simple
 User=root
 Group=root
