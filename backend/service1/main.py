@@ -539,8 +539,31 @@ async def refresh_token_cleanup_loop() -> None:
             log_safe_exception(logger, exc, event="refresh_token_cleanup_loop_failed")
 
 
+def verify_single_node_release_imports() -> None:
+    """Verify release imports in the actual serving interpreter, not a CLI."""
+    from . import clientflow_machine_install as machine
+    if os.environ.get("DATABASE_URL") != machine.DB_URL:
+        return
+    from scripts import clientflow_closed_correction_startup as correction
+    from scripts import clientflow_rotation_startup as rotation
+    from scripts import review_clientflow_1257_correction as review
+    root = Path("/opt/display/scripts")
+    for module, name in ((correction, "clientflow_closed_correction_startup.py"),
+                         (rotation, "clientflow_rotation_startup.py"),
+                         (review, "review_clientflow_1257_correction.py")):
+        if Path(module.__file__).resolve() != root / name:
+            raise RuntimeError("Unexpected single-node release module")
+    policy = machine.current_install_policy()
+    if policy.target["target_release_id"] == "clientflow-1.4.7-seq-1257":
+        scope = machine._scope(policy, machine.CLIENT_ID)
+        if scope["registry"] != correction.NEW or not scope["correction"]:
+            raise RuntimeError("Unexpected corrective release scope")
+    logging.getLogger("uvicorn.error").info("DISPLAY_API_RELEASE_IMPORTS=PASS")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    verify_single_node_release_imports()
     db_topology = database_runtime_topology()
     logger.info(
         "database_runtime_topology provider=%s server_side_pooling=%s pool_class=%s pool_size=%s max_overflow=%s",
