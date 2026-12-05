@@ -66,8 +66,22 @@ def setup(root):
     return state,journal,release,active,python
 
 
-def test_normal_path_is_unchanged(tmp_path):
-    assert dispatch.controller_command(tmp_path)==["/bin/sh",str(tmp_path/"opt/clientflow/active/client-runtime/libexec/update-controller")]
+def test_normal_path_launches_sealed_controller_without_bytecode(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        dispatch.controller_command(tmp_path)
+    state, journal, release, active, python = setup(tmp_path)
+    (tmp_path / dispatch.JOURNAL).unlink()
+    expected = [str(python), "-I", "-B", "-c", dispatch.ENTRY, str(release / "release/lib")]
+    assert dispatch.controller_command(tmp_path) == expected
+    # The journal-free path may resume an exact committed activation intent.
+    state["active_release_id"] = DST
+    state["activation_intent"] = {"release_id": SRC, "previous_release_id": DST}
+    write(tmp_path / dispatch.STATE, state)
+    assert dispatch.controller_command(tmp_path) == expected
+    state["activation_intent"] = None
+    write(tmp_path / dispatch.STATE, state)
+    with pytest.raises(dispatch.DispatchDenied):
+        dispatch.controller_command(tmp_path)
 
 
 def test_original_controller_survives_active_switch(tmp_path):
@@ -205,6 +219,7 @@ def test_forward_controller_after_selected_rollback(tmp_path,case):
         with pytest.raises(dispatch.DispatchDenied):
             dispatch.controller_command(tmp_path)
     elif case=="stale":
-        assert dispatch.controller_command(tmp_path)[0]=="/bin/sh"
+        assert dispatch.controller_command(tmp_path)==[str(python), "-I", "-B", "-c",
+            dispatch.ENTRY, str(release / "release/lib")]
     else:
         assert dispatch.controller_command(tmp_path)[0]==str(python)

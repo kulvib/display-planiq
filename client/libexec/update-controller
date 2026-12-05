@@ -24,7 +24,9 @@ if [ ! -x "$RUNTIME_PYTHON" ] || [ ! -d "$RELEASE_LIB/clientflow_release" ]; the
   exit 1
 fi
 
-exec "$RUNTIME_PYTHON" -I -c '
+# Isolated mode ignores PYTHONDONTWRITEBYTECODE. The sealed release must
+# never acquire root-owned bytecode after preparation.
+exec "$RUNTIME_PYTHON" -I -B -c '
 import sys
 sys.path.insert(0, sys.argv[1])
 from clientflow_release.update_controller_entrypoint import main

@@ -1230,6 +1230,18 @@ def _expected_active_units(release_root: Path) -> tuple[list[str], list[str]]:
     return sorted(services), sorted(sockets)
 
 
+def _verify_live_runtime_seal(layout: Layout, release_id: str, manifest: dict) -> None:
+    """Verify the original preparation receipt, never generate a replacement seal."""
+    record = load_state(layout)["installed"].get(release_id)
+    if (not isinstance(record, dict) or manifest.get("release_id") != release_id
+            or record.get("manifest_sha256") != _manifest_digest(manifest)):
+        raise TransactionError("Live runtime manifest differs from installation receipt")
+    # Older retained releases may predate preparation seals. New releases
+    # must have one; existing seals are always checked, including on rollback.
+    _verify_prepared_runtime_seal(layout.releases / release_id, record,
+                                  required=manifest["release_sequence"] >= 1258)
+
+
 def _health_check(layout: Layout, release_id: str, *, timeout: int) -> None:
     active = _read_active_release_id(layout)
     if active != release_id:
@@ -1254,6 +1266,7 @@ def _health_check(layout: Layout, release_id: str, *, timeout: int) -> None:
             if result.returncode != 0:
                 failed.append(unit)
         if not failed:
+            _verify_live_runtime_seal(layout, release_id, manifest)
             return
         time.sleep(2)
     raise HealthCheckError(failed)
@@ -1905,6 +1918,10 @@ def promote_durable_rollback_host(*, layout: Layout = Layout()) -> dict[str, Any
     source_root = layout.releases / release_id
     manifest = load_secure_json(source_root / "release-manifest.json", forbidden_mode_bits=0o022)
     _validate_prepared_release_tree(source_root, manifest)
+    # The target owns this step even when an older controller activates it.
+    # Check before publishing any stable host binaries or promotion marker.
+    if layout.root == Path("/"):
+        _verify_live_runtime_seal(layout, release_id, manifest)
     source = source_root / "release/updater/clientflow-updater.pyz"
     metadata = source.lstat()
     if not stat.S_ISREG(metadata.st_mode) or not metadata.st_mode & stat.S_IXUSR:

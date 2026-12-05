@@ -1,10 +1,13 @@
 #!/opt/clientflow/active/runtime/bin/python
-from __future__ import annotations
-import os
+# Keep the historical shebang: existing controllers verify it verbatim.
+# Canonical service launch sets PYTHONDONTWRITEBYTECODE before interpreter
+# startup. Also suppress writes before importing the release library.
 import sys
+sys.dont_write_bytecode = True
+import os
 from pathlib import Path
 
-os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parents[1] / "lib"))
 from clientflow_release.cli import transaction_main
