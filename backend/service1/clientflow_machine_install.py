@@ -116,8 +116,6 @@ def require_current_scope(policy):
 
 def validate_binding(binding, deployment, policy, *, reinstall_binding=None):
     scope = _scope(policy, deployment.client_id)
-    managed.require(not scope["correction"] or reinstall_binding is None,
-        "Corrected reinstall authority not yet reviewed")
     managed.require(deployment.requested_by_user_id is None
         and isinstance(binding, dict) and set(binding) == {
             "authority", "registry_sha256", "rotation_plan_sha256", "client_id",
@@ -134,6 +132,14 @@ def validate_binding(binding, deployment, policy, *, reinstall_binding=None):
     if reinstall_binding is not None:
         from . import clientflow_forward_reinstall as reinstall
         exact = reinstall.validate_order_binding(reinstall_binding, policy)
+        if scope["correction"]:
+            from scripts import clientflow_closed_correction_startup as correction
+            _, review, _ = correction.reviewed_scope()
+            reference = next(row for row in review["archive_reference_draft"]
+                             if row["snapshot"] == policy.target)
+            managed.require(exact["manifest_sha256"] == reference["manifest_sha256"]
+                and exact["source_tree_sha256"] == reference["source_tree_sha256"],
+                "Corrected reinstall archive identity differs")
         managed.require(exact["update_credential_id"] == binding["credential_id"]
             and exact["original_deployment_id"] != deployment.id,
             "Machine reinstallation binding differs")
@@ -277,9 +283,10 @@ def require_reinstall_creation(session, *, snapshot, client_id, requested_by_use
     from scripts.clientflow_qualification_source_ci import matches_source_observation
 
     managed.require(REINSTALL_CREATION_ENABLED is True, "Machine reinstall creation awaits compatible runtime")
-    policy = managed.current_policy()
+    policy = current_install_policy()
     require_current_scope(policy)
-    _scope(policy, client_id)
+    scope = _scope(policy, client_id)
+    managed.require(execution_enabled(policy), "Machine reinstall creation awaits compatible runtime")
     reinstall.require_released(machine_scope=True)
     managed.require(requested_by_user_id is None and allow_downgrade is False
         and expected_source_version == policy.source["target_version"],
@@ -306,7 +313,7 @@ def require_reinstall_creation(session, *, snapshot, client_id, requested_by_use
         "Historical fault injection authority must remain closed")
     now = datetime.now(timezone.utc)
     managed.require_quiescent_release_authority(session, now=now)
-    rows = installation_rows(session)
+    rows = installation_rows(session, target_id=scope["target"]) if scope["correction"] else installation_rows(session)
     managed.require(len(rows) == 1 and rows[0].state == "succeeded"
         and rows[0].completed_at is not None, "Exactly one original machine installation required")
     first = rows[0]
@@ -324,14 +331,14 @@ def require_reinstall_creation(session, *, snapshot, client_id, requested_by_use
         "Exact original machine rollback identity required")
     database = collect_database(session, registry, now=now)
     managed.require(database["database_snapshot_complete"] is True and not database["blockers"]
-        and database["stable_release_id"] == SOURCE_ID and database["control_revision"] == REVISION
+        and database["stable_release_id"] == scope["stable"] and database["control_revision"] == scope["revision"]
         and database["clients"] == {CLIENT_ID: {
-            "release_id": SOURCE_ID, "evidence": "durable_installation", "online": True}},
+            "release_id": scope["source"], "evidence": "durable_installation", "online": True}},
         "Exact restored test client inventory required")
-    survey_id = latest_survey_id(session, source_registry_fingerprint=REGISTRY)
+    survey_id = latest_survey_id(session, source_registry_fingerprint=scope["registry"])
     survey = collect_authenticated_surveys(session, registry, database, survey_id=survey_id,
-        source_registry_fingerprint=REGISTRY, now=now)
-    managed.require(survey["installed"] == {CLIENT_ID: SOURCE_ID}
+        source_registry_fingerprint=scope["registry"], now=now)
+    managed.require(survey["installed"] == {CLIENT_ID: scope["source"]}
         and survey["installed_high_water"] == {CLIENT_ID: policy.target["target_release_sequence"]},
         "Reinstall source or preserved high-water differs")
     binding = {**original_order, "authority": REINSTALL_AUTHORITY, "survey_id": survey_id,

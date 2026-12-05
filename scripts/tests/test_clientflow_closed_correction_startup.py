@@ -84,3 +84,28 @@ def test_peer_protocol_commit_only_after_exact_receipt(monkeypatch, commands, co
     assert output[0] == {"ready": True}
     if commit:
         assert output[-1] == {"committed": True}
+
+
+def test_resume_requires_exact_durable_journal_or_forward_receipt(tmp_path):
+    from service1.clientflow_rotation_journal import (
+        create_intent, intent_document, receipt_name, _publish_record, JOURNAL_NAME,
+    )
+    _, review, plan = correction.reviewed_scope()
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert correction.durable_resume_state(fd, review, plan) == "new"
+        intent = intent_document(plan, plan["rotation_snapshots"])
+        create_intent(fd, intent)
+        assert correction.durable_resume_state(fd, review, plan) == "pending"
+        receipt = expected_forward_receipt(review, plan)
+        receipt.pop("completion_receipt_sha256")
+        receipt.pop("pending_intent_cleared")
+        _publish_record(fd, receipt_name(plan), receipt)
+        assert correction.durable_resume_state(fd, review, plan) == "pending"
+        os.unlink(JOURNAL_NAME, dir_fd=fd)
+        assert correction.durable_resume_state(fd, review, plan) == "completed"
+        (tmp_path / receipt_name(plan)).write_text("{}")
+        with pytest.raises((ValueError, RuntimeError)):
+            correction.durable_resume_state(fd, review, plan)
+    finally:
+        os.close(fd)
