@@ -39,6 +39,8 @@ def main():
     require(not (args.historical_1254_review and args.server_rollback_path_review),
             "Choose exactly one reconstruction scope")
     if args.server_rollback_path_review:
+        from scripts.review_clientflow_1257_correction import reviewed_1256_registry
+        registry = reviewed_1256_registry(registry)
         from service1.clientflow_rollback_archive_reference import load_reference as rollback_reference
         reference = rollback_reference(registry)
     else:

@@ -114,7 +114,8 @@ def observe_machine_qualification(session, client_id, *, expected_runtime_commit
     """
     now = now or datetime.now(timezone.utc)
     managed.require(type(client_id) is int and client_id > 0, "Invalid test client")
-    policy = managed.current_policy()
+    from service1 import clientflow_machine_install as machine
+    policy = machine.current_install_policy()
     registry = managed.load_registry()
     # Do not silently substitute another release, a version string, or main
     # SHA for the immutable bundle source commit.

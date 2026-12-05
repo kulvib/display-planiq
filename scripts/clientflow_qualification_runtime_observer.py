@@ -45,6 +45,8 @@ def observe_runtime():
     from sqlmodel import Session
     from service1.db import engine, IS_PRODUCTION
     from service1 import clientflow_managed_rollout as managed
+    from service1 import clientflow_machine_install as machine
+    from scripts import clientflow_closed_correction_startup as correction
     from service1.clientflow_release_artifacts import _artifact_root
     from scripts.clientflow_rotation_startup import reviewed_next_transition
     from scripts.publish_clientflow_release import _open_secure_directory
@@ -56,12 +58,18 @@ def observe_runtime():
     if (ROOT != Path("/opt/display") or not IS_PRODUCTION or engine.dialect.name != "postgresql"
             or not Path("/run/display-postgres").is_dir() or not re.fullmatch(r"[a-f0-9]{40}", deployed)):
         raise ValueError("Unexpected qualification runtime")
-    reviewed = reviewed_next_transition()
-    if reviewed is None:
-        raise ValueError("No current exact release review")
-    data, plan, _, clients = reviewed
     registry = managed.load_registry()
-    policy = managed.current_policy()
+    if fingerprint(registry) == correction.NEW:
+        _, review, plan = correction.reviewed_scope()
+        if registry != review["registry_draft"]:
+            raise ValueError("Corrective registry differs")
+        clients = {review["engineering_client_id"]}
+    else:
+        reviewed = reviewed_next_transition()
+        if reviewed is None:
+            raise ValueError("No current exact release review")
+        _, plan, _, clients = reviewed
+    policy = machine.current_install_policy()
     if (fingerprint(registry) != plan["proposed_registry_fingerprint"]
             or policy.enabled is not False or policy.target["target_release_id"] != plan["incoming"]):
         raise ValueError("No closed successor")

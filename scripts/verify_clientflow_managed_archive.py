@@ -140,14 +140,20 @@ def verify_download(path, row, *, inspect=None):
 
 
 def verify_one(row, directory, *, get=api, fetch=download, inspect=None):
-    before = metadata(row, get)
     snap = row["snapshot"]
+    kwargs = {}
+    if snap["target_release_id"] == "clientflow-1.4.7-seq-1257":
+        from scripts.verify_clientflow_1257_archive import TARGET, APPROVAL_SHA
+        require(snap == TARGET["snapshot"] and row["approval"] == TARGET["approval"],
+                "Corrected archive approval differs")
+        kwargs["approval_workflow_sha"] = APPROVAL_SHA
+    before = metadata(row, get, **kwargs)
     path = directory / (snap["target_release_id"] + ".tar")
     try:
         fetch(before["asset_id"], path, snap["bundle_size"])
         evidence = (verify_download(path,row) if inspect is None
                     else verify_download(path,row,inspect=inspect))
-        require(metadata(row, get) == before, "Archive identity changed during verification")
+        require(metadata(row, get, **kwargs) == before, "Archive identity changed during verification")
         return {**before, **evidence, "snapshot": dict(snap), "downloaded_bytes_verified": True}
     finally:
         path.unlink(missing_ok=True)
@@ -241,7 +247,10 @@ def reviewed_1254_archive_registry(root=ROOT):
     validate_successor_registry(expected, closed)
     opened = {**closed, "active": {**closed["active"], "enabled": True}}
     next_closed = propose_next_registry(root, registry=closed)
-    require(load_registry() in (expected, closed, opened, next_closed),
+    from scripts.review_clientflow_1257_correction import is_exact_corrective_successor
+    actual = load_registry()
+    require(actual in (expected, closed, opened, next_closed)
+            or is_exact_corrective_successor(actual, next_closed),
             "Ordinary registration changed historical successor")
     return historical
 
@@ -272,7 +281,7 @@ def review_successor(root=ROOT, *, get=api, fetch=download):
     # Permit the exact later closed 1255 selector only with the already
     # independently reviewed 1255 append/rotation registry, never an open edge.
     deployed = load_registry()
-    if (deployed["active"]["target_release_id"] in (ORDINARY_CANDIDATE_ID, NEXT_CANDIDATE_ID)
+    if (deployed["active"]["target_release_id"] in (ORDINARY_CANDIDATE_ID, NEXT_CANDIDATE_ID, "clientflow-1.4.7-seq-1257")
             and deployed["active"]["enabled"] is False):
         promoted = pinned_json(root, "backend/service1/clientflow_release_catalog_1255_closed.stage.json", "12a014761926a19b844c4b8f6541cb2b6fd3731ee2517ec38fee5102b006abf4")
         require(promoted == closed_managed_catalog(deployed, ORDINARY_CANDIDATE_ID),
@@ -391,7 +400,10 @@ def next_review_registry_pair(root=ROOT):
     draft = pinned_json(root, NEXT_ROTATION_DRAFT_FILE, NEXT_ROTATION_DRAFT_SHA256)
     current = draft["old_registry"]
     proposed = propose_next_registry(root, registry=current)
-    require(draft["new_registry"] == proposed and load_registry() in (current, proposed),
+    from scripts.review_clientflow_1257_correction import is_exact_corrective_successor
+    actual = load_registry()
+    require(draft["new_registry"] == proposed and (actual in (current, proposed)
+            or is_exact_corrective_successor(actual, proposed)),
             "Runtime registry is outside the exact 1256 review")
     return current, proposed
 
@@ -399,6 +411,9 @@ def next_review_registry_pair(root=ROOT):
 def review_next_candidate(root=ROOT, *, get=api, fetch=download, dispatch_inputs=None):
     """Verify rotation and archived qualification identities; no live authority or cutover."""
     current, proposed = next_review_registry_pair(root)
+    from scripts.review_clientflow_1257_correction import is_exact_corrective_successor
+    actual = load_registry()
+    registered = actual == proposed or is_exact_corrective_successor(actual, proposed)
     ids = sorted(set(current["retained_release_ids"]) | set(proposed["retained_release_ids"])
                  | set(proposed.get("archived_qualification_ids", [])))
     if dispatch_inputs is None:
@@ -406,7 +421,7 @@ def review_next_candidate(root=ROOT, *, get=api, fetch=download, dispatch_inputs
     else:
         from scripts.verify_clientflow_rollback_dispatch import capture, ordinary_ids
         from service1.clientflow_rollback_archive_reference import verify_audit_rows
-        require(load_registry() == proposed, "Dispatch review requires registered exact 1256")
+        require(registered, "Dispatch review requires registered exact 1256")
         selected = sorted(set(ids) | set(ordinary_ids(proposed)))
         dispatch_inputs.mkdir(mode=0o700,parents=False,exist_ok=False)
         report = audit(proposed,release_ids=selected,get=get,fetch=fetch,
@@ -422,7 +437,7 @@ def review_next_candidate(root=ROOT, *, get=api, fetch=download, dispatch_inputs
                 and row["snapshot"] == release_record(proposed, row["snapshot"]["target_release_id"])["snapshot"]
                 for row in verified), "Incomplete next rotation archive evidence")
     return {**report, "mode": "read_only_1256_rotation_archive_review",
-            "candidate_registered": load_registry() == proposed, "candidate_record_sha256": NEXT_CANDIDATE_SHA256,
+            "candidate_registered": registered, "candidate_record_sha256": NEXT_CANDIDATE_SHA256,
             "proposed_registry": proposed, "before": current["retained_release_ids"],
             "after": proposed["retained_release_ids"],
             "registry_write_authorized": False, "rotation_authorized": False,

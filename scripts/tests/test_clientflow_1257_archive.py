@@ -77,3 +77,30 @@ def test_audit_has_no_write_authority_and_only_uploads_json():
     assert '"direct_forward_certified": False' in source
     assert '"actual_client_rollback_verified": False' in source
     assert "propose_successor(" not in source
+
+
+def test_historical_audits_survive_exact_closed_corrective_registry(monkeypatch):
+    from scripts import review_clientflow_1257_correction as correction
+    from service1.clientflow_rollback_archive_reference import load_reference
+    old = correction.pinned_1256_registry()
+    plan = correction.compile_review(registry=old)
+    draft = plan["registry_draft"]
+    monkeypatch.setattr(correction, "load_registry", lambda: deepcopy(draft))
+    monkeypatch.setattr(review, "load_registry", lambda: deepcopy(draft))
+    monkeypatch.setattr(audit, "load_registry", lambda: deepcopy(draft))
+    assert correction.compile_review() == plan
+    assert correction.reviewed_1256_registry(draft) == old
+    assert audit.next_review_registry_pair()[1] == old
+    assert audit.reviewed_1254_archive_registry()["active"]["revision"] == 4
+    rows, refs = review.scope()
+    assert [row["snapshot"]["target_release_sequence"] for row in rows] == [1255, 1256, 1257]
+    assert refs == {row["snapshot"]["target_release_id"]: row for row in load_reference(old)["verified"]}
+    assert load_reference(draft)["verified"][-1]["asset_id"] == 836339001
+    for altered in ({**draft, "active": {**draft["active"], "enabled": True}},
+                    {**draft, "retained_release_ids": old["retained_release_ids"]},
+                    {**draft, "transitions": draft["transitions"][:-1]}):
+        monkeypatch.setattr(audit, "load_registry", lambda: altered)
+        with pytest.raises(ValueError):
+            audit.next_review_registry_pair()
+        with pytest.raises(ValueError):
+            correction.reviewed_1256_registry(altered)

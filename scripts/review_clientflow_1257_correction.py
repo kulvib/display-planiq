@@ -66,10 +66,37 @@ def compare_archive_evidence(reviewed, observed):
             "Corrected runtime comparison changed")
 
 
+def pinned_1256_registry():
+    """The immutable predecessor is independent of the currently loaded registry."""
+    from scripts.verify_clientflow_managed_archive import (
+        pinned_json, NEXT_ROTATION_DRAFT_FILE, NEXT_ROTATION_DRAFT_SHA256,
+    )
+    old = pinned_json(ROOT, NEXT_ROTATION_DRAFT_FILE, NEXT_ROTATION_DRAFT_SHA256)["new_registry"]
+    require(fingerprint(old) == reviewed_inputs()["preflight"]["registry_fingerprint"],
+            "Original reviewed registry changed")
+    return old
+
+
+def is_exact_corrective_successor(actual, old):
+    """Recognize the exact closed correction only; never infer a wider successor."""
+    if actual.get("active", {}).get("target_release_id") != RID:
+        return False
+    return actual == compile_review(registry=old)["registry_draft"]
+
+
+def reviewed_1256_registry(actual):
+    """Select historic review bytes, not a live operational registry override."""
+    old = pinned_1256_registry()
+    require(actual == old or is_exact_corrective_successor(actual, old),
+            "Runtime registry outside exact 1256/1257 review")
+    return old
+
+
 def compile_review(*, fresh_report=None, registry=None, archive_reference=None):
     doc = reviewed_inputs()
     observation = doc["preflight"]
-    registry = load_registry() if registry is None else deepcopy(registry)
+    live = load_registry() if registry is None else None
+    registry = pinned_1256_registry() if registry is None else deepcopy(registry)
     require(fingerprint(registry) == observation["registry_fingerprint"],
             "Original reviewed registry changed")
     reviewed = doc["archive_report"]
@@ -106,6 +133,8 @@ def compile_review(*, fresh_report=None, registry=None, archive_reference=None):
             and plan["outgoing"] == "clientflow-1.4.4-seq-1254"
             and plan["after"] == [STABLE, BASE, RID],
             "Exact correction retention differs")
+    require(live is None or live in (registry, plan["registry_draft"]),
+            "Runtime registry outside exact correction review")
     return {**plan, "archive_run_id": doc["archive_run_id"],
             "archive_job_id": doc["archive_job_id"],
             "live_preflight_is_historical": True, "fresh_live_execution_observation": False,

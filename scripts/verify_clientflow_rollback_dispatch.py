@@ -219,7 +219,8 @@ def exercise(dispatch,root,source,target,manifest,source_files,*,kind):
 def compare(directory):
     require(os.geteuid()!=0 and not os.environ.get("GH_TOKEN") and not os.environ.get("GITHUB_TOKEN"),
             "Dispatch proof must be unprivileged and credential free")
-    registry=load_registry()
+    from scripts.review_clientflow_1257_correction import reviewed_1256_registry
+    registry=reviewed_1256_registry(load_registry())
     values=read_inputs(directory,registry)
     src,manifest,files=values[SOURCE]
     dispatch=load_dispatch(files[DISPATCH])

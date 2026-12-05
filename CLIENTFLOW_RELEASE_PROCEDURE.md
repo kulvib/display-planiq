@@ -1008,3 +1008,36 @@ the current registry, and both source-disabled corrective activation and
 first-install flags remain unchanged pending live verification. This is
 implementation awaiting CI and live proof, not physical qualification or
 permission to open ordinary release authority.
+
+## 69F-I43G — activation-compatible audit, runtime observation and live preflight
+
+Historical 1254/1255/1256 archive, dispatcher and reconstruction checks use
+their exact frozen registry identities after the closed corrective registry
+switch. They reject any other successor or open authority; historical
+verification cannot become live rollback authorization. Generic archive
+verification checks the distinct 1257 approval-dispatch commit against
+the pinned candidate identity.
+
+Periodic machine observation now selects the exact closed correction scope,
+the actual 1256 engineering source and the 1257 target. Historical runtime
+observation remains unchanged. No check certifies a missing physical
+operation or claims an ordinary compatibility edge.
+
+On the history-compatible deployed predecessor, the read-only Render
+preflight runs as display_app with the exact deployed commit:
+
+```sh
+gosu display_app env DATABASE_URL="postgresql:///display?host=/run/display-postgres" \
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="/opt/display/backend:/opt/display" \
+  python /opt/display/scripts/clientflow_closed_correction_preflight.py \
+  --expected-commit "$RENDER_GIT_COMMIT"
+```
+
+It verifies the exact old and proposed bindings, retained store, capacity,
+closed DB dependencies, current authenticated survey and exact release
+source CI. It emits only bounded observations and PASS_NOT_AUTHORIZED.
+It must not be used as an execution grant; initial rotation still repeats
+fresh checks under root/store/DB execution locks. No source flag, active
+registry, catalog, release bytes or ordinary distribution authority is
+changed in this history-compatible package. Do not claim physical 1257
+qualification until the actual installation and rollback/recovery pass.

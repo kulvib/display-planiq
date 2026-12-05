@@ -88,3 +88,25 @@ def test_machine_rollback_waits_for_real_machine_installation(monkeypatch):
         verified_store={},now=datetime.now(timezone.utc))
     assert report["state"] == "waiting_installation"
     assert log_summary(report) == "none"
+
+
+def test_corrective_rollback_observation_waits_for_exact_target(monkeypatch):
+    from scripts import clientflow_machine_rollback_observation as rollback
+    from scripts import clientflow_closed_correction_startup as correction
+    from service1 import clientflow_managed_rollout as managed
+    from service1.clientflow_managed_release_registry import transition_record
+    from datetime import datetime, timezone
+    _, review, _ = correction.reviewed_scope()
+    draft = review["registry_draft"]
+    source, target = transition_record(draft, source=review["engineering_source"]["target_release_id"],
+        target=review["incoming"]["target_release_id"], revision=7)
+    policy = managed.ReleasePolicy(source["snapshot"], target["snapshot"], target["release"], 7, False)
+    calls = []
+    def observe(session, *, target_id):
+        calls.append(target_id)
+        return None
+    monkeypatch.setattr(rollback.machine, "observe_existing_attempt", observe)
+    monkeypatch.setattr(rollback, "collect_database", lambda *a, **k: pytest.fail("uninstalled source"))
+    report = rollback.observe(None, 3, policy, draft, verified_store={}, now=datetime.now(timezone.utc))
+    assert calls == [review["incoming"]["target_release_id"]]
+    assert report["state"] == "waiting_installation"
