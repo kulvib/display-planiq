@@ -225,6 +225,14 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
             matches = [row for row in cycles if kind is None or row["installation_source"] == kind]
             checks.append(_entry(name, "PASS" if matches else cycle_state,
                 "authenticated_closed_rollback_and_reinstall_journal", **({"proofs": matches} if matches else {})))
+        elif name == "terminal_round_trip" and live[0].get("evidence", {}).get("boot_id"):
+            from service1.clientflow_terminal_qualification import observe
+            try:
+                proof = observe(session, client_id, runtime_commit=expected_runtime_commit, now=now)
+                checks.append(_entry(name, "PASS" if proof else "NOT_OBSERVED",
+                    "authenticated_standard_pty_challenge", **({"evidence": proof} if proof else {})))
+            except DENIED:
+                checks.append(_entry(name, "FAIL", "authenticated_standard_pty_challenge"))
         elif name == "livestream_actual_frames_and_proportions" and publication is not None:
             checks.append(_entry(name, "NOT_OBSERVED", "server_media_publication_only",
                                  supporting_evidence=publication))

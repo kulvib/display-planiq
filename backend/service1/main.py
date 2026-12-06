@@ -523,6 +523,8 @@ async def release_inventory_maintenance_loop() -> None:
             await asyncio.sleep(60)
             await asyncio.to_thread(maintain_release_inventory_once)
             scans += 1
+            from .routers.terminal import terminal_qualification_tick
+            await terminal_qualification_tick()
             if not observed and (scans == 2 or scans % 5 == 0):
                 observed = await asyncio.to_thread(observe_next_rotation_once)
             # The historical post-rotation inventory may no longer match after

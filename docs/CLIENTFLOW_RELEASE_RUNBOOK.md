@@ -1013,3 +1013,25 @@ No new release identity is introduced here.
 The new scripts/clientflow_general_successor_preflight.py observes the exact retained store, closed control, complete durable fleet, latest authenticated inventory, high-water and free capacity in one repeatable-read read-only transaction under a shared store lock. Unknown registrations block review; no survey or order is created.
 
 The general review compiler scripts/review_clientflow_general_successor.py requires a fresh observation, exact main ancestry with identical deployed registry/catalog/security bytes, actual successful archive audit and original matrix job, and re-resolves approved metadata. It calls the existing closed successor planner and writes only a new non-authorizing review document. Startup repeats every live gate under its authority locks. A reviewed append-only registry change and evidence pin remain required before rotation; no automatic commit, deploy or ordinary authority is granted here.
+
+
+### 69F-I56 — authenticated machine standard terminal qualification
+
+A bounded periodic server-owned probe uses the existing Terminal v2
+authenticated agent connection and the real standard PTY broker. It does
+not create or impersonate a browser user, invoke a root grant, accept
+arbitrary commands, or expose a new API. The only input is a fixed printf
+challenge with a cryptographically random split token and successful shell
+exit. A complete returned line, not the command echo, plus the authenticated
+PTY start and exit journals, are required. No command/output content enters
+the server evidence. The proof binds exact reviewed release, successful
+installation, current backend commit, same authenticated boot and terminal
+credential/version. A committed attempt is not automatically repeated at
+the same binding, even if its response is lost. Changed boot or deployment
+invalidates earlier evidence. Four clients per maintenance tick is a
+bounded fair scan, not a simultaneous capacity test.
+
+Only the machine standard-PTY round-trip check can pass from this evidence.
+Browser UI, root terminal, remote desktop, livestream, files, shout-out,
+kiosk content and actual recovery remain distinct requirements. Ordinary
+authority and historical recovery/rollback checks are unchanged.

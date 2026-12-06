@@ -76,6 +76,7 @@ from ..terminal_v2 import (
     verify_terminal_agent_token,
 )
 from ..terminal_v2_models import TerminalClient, TerminalCredential
+from .. import clientflow_terminal_qualification as terminal_qualification
 
 router = APIRouter(prefix="/terminal", tags=["terminal"])
 agent_router = APIRouter(prefix="/terminal-agent", tags=["terminal-agent"])
@@ -301,6 +302,128 @@ def _terminal_agent_connection_valid(conn: DomainClientConnection) -> bool:
     )
 
 
+# Internal standard-PTY probes are separate from human browser sessions.
+# They are never exposed via a route and cannot accept caller-supplied input.
+QUALIFICATION_PROBES: dict[str, tuple[DomainClientConnection, asyncio.Queue]] = {}
+QUALIFICATION_CURSOR = 0
+QUALIFICATION_BATCH = 4
+
+
+def _reserve_qualification(conn, runtime_commit, challenge):
+    with Session(engine) as session:
+        result = terminal_qualification.reserve(session, conn.client_id,
+            credential_id=conn.credential_id, token_version=conn.token_version,
+            runtime_commit=runtime_commit, challenge=challenge, now=datetime.now(timezone.utc))
+        session.commit()
+        return result
+
+
+def _persist_qualification(session_id, context, result):
+    with Session(engine) as session:
+        terminal_qualification.record_success(session, session_id, context, result,
+                                               now=datetime.now(timezone.utc))
+        session.commit()
+
+
+def _receive_qualification(conn, session_id, message):
+    entry = QUALIFICATION_PROBES.get(session_id)
+    if entry is None:
+        return False
+    # Match the original authenticated connection object, not just client ID.
+    if entry[0] is conn and DOMAIN_CLIENTS.get(conn.client_id) is conn:
+        queue = entry[1]
+        try:
+            queue.put_nowait(message)
+        except asyncio.QueueFull:
+            # Drop queued data and force this probe to fail, not the agent.
+            while not queue.empty():
+                queue.get_nowait()
+            queue.put_nowait({"type": "error"})
+    return True
+
+
+async def _run_terminal_qualification(conn, runtime_commit):
+    challenge = terminal_qualification.Challenge()
+    session_id = None
+    try:
+        if DOMAIN_CLIENTS.get(conn.client_id) is not conn:
+            return
+        if not await asyncio.to_thread(_terminal_agent_connection_valid, conn):
+            return
+        reserved = await asyncio.to_thread(_reserve_qualification, conn, runtime_commit, challenge)
+        if reserved is None:
+            return
+        payload, context = reserved
+        session_id = payload["session_id"]
+        queue = asyncio.Queue(maxsize=32)
+        QUALIFICATION_PROBES[session_id] = (conn, queue)
+        if DOMAIN_CLIENTS.get(conn.client_id) is not conn:
+            return
+        deadline = time.monotonic() + 25
+        async def send(payload):
+            if DOMAIN_CLIENTS.get(conn.client_id) is not conn:
+                raise ValueError("Terminal agent connection changed")
+            await asyncio.wait_for(_send_json(conn.websocket, payload),
+                                   timeout=max(0.01, deadline-time.monotonic()))
+        await send(payload)
+        while True:
+            msg = await asyncio.wait_for(queue.get(), timeout=max(0.01, deadline-time.monotonic()))
+            if msg["type"] == "ready":
+                challenge.accept_ready(msg)
+                await send({"type": "input", "session_id": session_id,
+                            "data": challenge.command, "encoding": "utf-8"})
+            elif msg["type"] == "output":
+                challenge.accept_output(msg)
+            elif msg["type"] == "exit":
+                result = challenge.accept_exit(msg)
+                if (DOMAIN_CLIENTS.get(conn.client_id) is not conn
+                        or not await asyncio.to_thread(_terminal_agent_connection_valid, conn)):
+                    return
+                await asyncio.to_thread(_persist_qualification, session_id, context, result)
+                logger.info("machine_standard_pty_qualification_verified client_id=%s", conn.client_id)
+                return
+            else:
+                raise ValueError("Terminal probe failed")
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        # Never log the challenge, output, shell content or exception text.
+        logger.info("machine_standard_pty_qualification_pending client_id=%s reason=%s",
+                    conn.client_id, type(exc).__name__)
+    finally:
+        if session_id is not None:
+            QUALIFICATION_PROBES.pop(session_id, None)
+            if not challenge.exited and DOMAIN_CLIENTS.get(conn.client_id) is conn:
+                try:
+                    await asyncio.wait_for(_send_json(conn.websocket,
+                        {"type": "close", "session_id": session_id}), timeout=2)
+                except Exception:
+                    pass  # the independently enforced short PTY expiry is the backstop
+
+
+async def terminal_qualification_tick():
+    """Fair, bounded internal scan; at most four clients per maintenance tick."""
+    global QUALIFICATION_CURSOR
+    from .. import clientflow_machine_install as machine
+    from ..clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
+    runtime_commit = os.environ.get("RENDER_GIT_COMMIT", "")
+    if (not IS_PRODUCTION or os.environ.get("DATABASE_URL") != machine.DB_URL
+            or len(runtime_commit) != 40 or any(c not in "0123456789abcdef" for c in runtime_commit)):
+        return
+    async with LOCK:
+        if len(DOMAIN_CLIENTS) > MAX_REVIEW_CLIENTS or QUALIFICATION_PROBES:
+            return
+        ordered = sorted(DOMAIN_CLIENTS)
+        if not ordered:
+            return
+        ids = [cid for cid in ordered if cid > QUALIFICATION_CURSOR]
+        ids += [cid for cid in ordered if cid <= QUALIFICATION_CURSOR]
+        selected = ids[:QUALIFICATION_BATCH]
+        QUALIFICATION_CURSOR = selected[-1]
+        connections = [DOMAIN_CLIENTS[cid] for cid in selected]
+    await asyncio.gather(*(_run_terminal_qualification(conn, runtime_commit) for conn in connections))
+
+
 async def _send_json(ws: WebSocket, payload: dict[str, Any]) -> None:
     await ws.send_text(json.dumps(payload, ensure_ascii=False))
 
@@ -461,6 +584,10 @@ async def terminal_domain_agent_ws(websocket: WebSocket, client_id: int):
             if not session_id:
                 continue
 
+            conn = DOMAIN_CLIENTS.get(client_id)
+            if conn is not None and conn.websocket is websocket:
+                if _receive_qualification(conn, session_id, msg):
+                    continue
             async with LOCK:
                 browser = V2_SESSIONS.get(session_id)
             if browser is None or browser.client_id != client_id or browser.protocol != "v2":
