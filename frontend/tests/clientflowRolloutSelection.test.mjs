@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {organizationOptions, organizationScope, filterRolloutClients, visibleSelection, bindOrganizationTargets} from "../src/pages/adminpages/clientflowRolloutSelection.mjs";
+import {organizationOptions, organizationScope, filterRolloutClients, visibleSelection, reconcileVisibleSelection, bindOrganizationTargets} from "../src/pages/adminpages/clientflowRolloutSelection.mjs";
 
 const rows = [
   {id:3,name:"Viborg1",organization_id:10,organization_name:"Organisation A"},
@@ -30,4 +30,15 @@ test("order binds each selected client's organization even for all organizations
   assert.throws(()=>bindOrganizationTargets([target],filterRolloutClients(rows,"10"),"all"));
   assert.deepEqual(bindOrganizationTargets([{...target,client_id:9}],rows,"none"),[
     {...target,client_id:9,expected_organization_id:null}]);
+});
+
+
+test("live order-cap reduction clears the entire oversize selection",()=>{
+  const fleet=Array.from({length:100},(_,i)=>({id:i+1,name:"Client "+i}));
+  const ids=fleet.map(row=>row.id);
+  assert.deepEqual(reconcileVisibleSelection(ids,fleet,100),ids);
+  assert.deepEqual(reconcileVisibleSelection(ids,fleet,25),[]);
+  assert.deepEqual(reconcileVisibleSelection(ids.slice(0,25),fleet,25),ids.slice(0,25));
+  assert.deepEqual(reconcileVisibleSelection(ids,fleet.slice(0,10),25),ids.slice(0,10));
+  assert.throws(()=>reconcileVisibleSelection(ids,fleet,0));
 });

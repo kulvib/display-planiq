@@ -221,3 +221,16 @@ test("release blockers explain unavailable actions without granting authority", 
   validateRollbackBlockers({order_available:true,order_blockers:[]});
   validateRollbackBlockers({order_available:false});
 });
+
+
+test("invalid organization metadata fails before the selection UI renders",()=>{
+  for(const delta of [{organization_id:"31"},{organization_id:0},{organization_id:-1},
+    {organization_id:1.5},{organization_name:42}]){
+    const status={...base,available_clients:[{...base.available_clients[0],...delta}]};
+    assert.throws(()=>validateStandardBaselineResponse(status),/Ugyldig klientoversigt/);
+  }
+  for(const delta of [{organization_id:null},{organization_id:31,organization_name:"Org A"}]){
+    const status={...base,available_clients:[{...base.available_clients[0],...delta}]};
+    assert.equal(validateStandardBaselineResponse(status),status);
+  }
+});

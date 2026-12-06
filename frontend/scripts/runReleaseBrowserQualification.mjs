@@ -24,6 +24,11 @@ const clients=[
   {id:9002,name:"Synthetic Beta",organization_id:32,organization_name:"Synthetic B",reported_version:"9.8.6"},
   {id:9003,name:"Synthetic Current",organization_id:31,organization_name:"Synthetic A",reported_version:"9.8.7"},
 ];
+const fleetClients=Array.from({length:100},(_,i)=>({
+  id:9100+i,name:"Fleet "+String(i+1).padStart(3,"0"),
+  organization_id:41+Math.floor(i/25),organization_name:"Fleet Org "+(1+Math.floor(i/25)),
+  reported_version:"9.8.6",
+}));
 const snapshot={
   managed_catalog:true,phase:"standard_baseline",stable_release_id:stable,stable_version:"9.8.6",
   revision:7,receipt_actor_id:808,cutover_enabled:false,fleet_open:false,authorization_active:false,
@@ -74,7 +79,8 @@ const fixture={
       const p=url.pathname,m=req.method;
       if(!p.startsWith("/api/")&&!p.startsWith("/__qualification/"))return next();
       void (async()=>{
-        if(m==="POST"&&["/__qualification/transition/closed","/__qualification/transition/invalid"].includes(p)){
+        if(m==="POST"&&["/__qualification/transition/closed","/__qualification/transition/invalid",
+          "/__qualification/transition/fleet","/__qualification/transition/fleet_reduced"].includes(p)){
           state=p.split("/").at(-1);generation++;return send(res,{ok:true});
         }
         if(m==="POST"&&p==="/api/clients/release-administration-realtime/capability")
@@ -86,12 +92,17 @@ const fixture={
         if(m==="GET"&&p===base){
           snapshotCount++;
           const body=structuredClone(snapshot);
-          if(state!=="open")body.managed_rollout.review_available=false;
+          if(state==="fleet"||state==="fleet_reduced"){
+            body.available_clients=structuredClone(fleetClients);
+            body.managed_rollout.max_clients=state==="fleet"?100:25;
+          }else if(state!=="open")body.managed_rollout.review_available=false;
           if(state==="invalid")body.client_inventory_complete=false;
           return send(res,body);
         }
-        if(m==="GET"&&p==="/api/clientflow/standard-deployments/managed/availability"&&state==="open"){
-          reviewCount++;return send(res,{...policy,available:true,bundle_sha256:"a".repeat(64)});
+        if(m==="GET"&&p==="/api/clientflow/standard-deployments/managed/availability"&&
+            ["open","fleet","fleet_reduced"].includes(state)){
+          reviewCount++;return send(res,{...policy,
+            max_clients:state==="fleet"?100:25,available:true,bundle_sha256:"a".repeat(64)});
         }
         if(m==="POST"&&p===inventoryPath){
           const body=await readJson(req);
@@ -109,7 +120,8 @@ const fixture={
 };
 const expected=[
   "ordinary_two_actions_and_status","wide_narrow_responsive_layout","organization_search_and_single_target",
-  "exact_review_and_password_gate","rendered_update_and_rollback_history","realtime_closed_policy_blocks_order",
+  "exact_review_and_password_gate","rendered_update_and_rollback_history",
+  "fleet_100_selection_and_live_cap_reduction","realtime_closed_policy_blocks_order",
   "invalid_snapshot_fail_closed","rendered_server_first_local_only_and_unverified_rollback",
 ];
 function chrome(){
@@ -229,7 +241,7 @@ try{
   assert.equal(report.physical_acceptance,false);
   assert.deepEqual(unexpected,[],"Unexpected API call (all real mutations are denied)");
   assert.deepEqual(cdp.errors,[],"Browser runtime/console error");
-  assert.equal(reviewCount,1);
+  assert.equal(reviewCount,2);
   assert.equal(surveyIds.size,1);
   assert.ok(snapshotCount>=3,"Realtime status was not refetched");
   console.log(JSON.stringify({...report,unexpected_api_calls:0,review_count:reviewCount,release_snapshot_count:snapshotCount}));

@@ -1171,3 +1171,20 @@ physical pixel, dwell-time, browser, or kiosk restoration evidence. The
 shout_out_round_trip gate remains NOT_OBSERVED until an independently verified
 functional producer exists. No automatic shout is sent to any client, and no
 release or deployment authority changes.
+
+
+### 69F-I62B — live fleet selection and exact review invalidation
+
+The ordinary Update panel reconciles live eligibility and capacity. If a
+server-provided limit falls below the selected eligible count, the selection
+is cleared, never silently truncated to an arbitrary subset. An unsubmitted
+review is invalidated on closed authority or changed exact policy, destination,
+organization or eligible target set; the password and selection are cleared
+and the operator must review again. Confirmation independently rechecks
+those values before the existing receipt and authenticated order path.
+Malformed organization metadata is rejected before rendering. The isolated
+Chromium regression now renders 100 synthetic clients, reviews all 100, lowers
+the cap while the confirmation dialog is open, checks that the stale review
+closes without submitting, verifies the reduced limit and organization reset.
+This is browser regression evidence only, not a physical 100-client load test,
+production browser proof, a release gate PASS, or release authority.

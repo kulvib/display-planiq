@@ -38,6 +38,15 @@ export function visibleSelection(selected, visible, max) {
   return result;
 }
 
+/** A live reduction in authority invalidates a selection, not the entire UI.
+ * Never silently choose an arbitrary subset of a previously selected fleet.
+ */
+export function reconcileVisibleSelection(selected, visible, max) {
+  if (!Number.isSafeInteger(max) || max < 1) throw new Error("Ugyldig bestillingsgrænse");
+  const result = visibleSelection(selected, visible, Number.MAX_SAFE_INTEGER);
+  return result.length > max ? [] : result;
+}
+
 export function bindOrganizationTargets(targets, visible, key) {
   organizationScope(key);
   const lookup = new Map(visible.map(row=>[row.id,row]));
