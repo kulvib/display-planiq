@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import stat
 import sys
+import time
 
 
 def _wayland_display() -> str:
@@ -48,7 +49,10 @@ def main() -> int:
         flags=Gio.ApplicationFlags.NON_UNIQUE,
     )
 
+    ready = False
+
     def activate(application: Gtk.Application) -> None:
+        nonlocal ready
         provider = Gtk.CssProvider()
         provider.load_from_data(
             b"window { background: #000000; } label { color: #ffffff; font-weight: 800; font-size: 72px; padding: 72px; }"
@@ -80,10 +84,28 @@ def main() -> int:
             application.quit()
             return GLib.SOURCE_REMOVE
 
-        GLib.timeout_add_seconds(duration, close)
+        # Fullscreen is an asynchronous request to the compositor.
+        deadline = time.monotonic() + 2.5
+
+        def confirm_ready() -> bool:
+            nonlocal ready
+            if (window.get_mapped() and label.get_mapped()
+                    and window.is_fullscreen()
+                    and label.get_width() > 0 and label.get_height() > 0):
+                print("CLIENTFLOW_SHOUT_MAPPED_V1", flush=True)
+                ready = True
+                GLib.timeout_add_seconds(duration, close)
+                return GLib.SOURCE_REMOVE
+            if time.monotonic() >= deadline:
+                close()
+                return GLib.SOURCE_REMOVE
+            return GLib.SOURCE_CONTINUE
+
+        GLib.timeout_add(25, confirm_ready)
 
     app.connect("activate", activate)
-    return int(app.run([]))
+    result = int(app.run([]))
+    return result if ready else 1
 
 
 if __name__ == "__main__":

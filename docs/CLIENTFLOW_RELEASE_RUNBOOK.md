@@ -1155,3 +1155,19 @@ bounded attempt may retry at most twice after expiry plus a five-minute
 cooldown, never after a recorded success. The per-tick scan is bounded to
 four clients. No release identity, distribution authority or deployed
 client is changed by this source-only package.
+
+
+### 69F-I62 — truthful Shout out readiness
+
+The existing unprivileged GTK helper reports a versioned readiness line on
+its private child stdout only after GTK reports the window and label mapped,
+fullscreen state and a nonzero label allocation. The requested duration starts
+at readiness. The capture broker checks the exact bounded receipt from its own
+child and rejects exit, timeout and invalid output; failed children are stopped
+and reaped. The RD agent requires the corresponding local RPC receipt before
+returning success over the existing authenticated control channel. No user
+message is included in the receipt. This is a GTK readiness observation, not
+physical pixel, dwell-time, browser, or kiosk restoration evidence. The
+shout_out_round_trip gate remains NOT_OBSERVED until an independently verified
+functional producer exists. No automatic shout is sent to any client, and no
+release or deployment authority changes.

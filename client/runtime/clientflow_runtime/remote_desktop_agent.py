@@ -616,12 +616,17 @@ class RemoteDesktopAgent:
                 "duration": max(3, min(30, int(message.get("duration") or 8))),
             }
             try:
-                await asyncio.to_thread(call, CAPTURE_SOCKET, request, timeout=5)
+                result = await asyncio.to_thread(call, CAPTURE_SOCKET, request, timeout=6)
+                if (result.get("accepted") is not True
+                        or result.get("mapped_fullscreen") is not True
+                        or result.get("action") != "shout"
+                        or result.get("duration") != request["duration"]):
+                    raise RpcError("Shout out har ikke bekræftet fuldskærmsvisning")
                 await self._send_control({
                     "type": "shout_result", "session_id": session_id, "ok": True,
-                    "message": "Shout out vist på klientskærmen",
+                    "message": "Shout out bekræftet i fuldskærm",
                 })
-            except (RpcError, ValueError) as exc:
+            except (RpcError, ValueError, OSError) as exc:
                 await self._send_control({
                     "type": "shout_result", "session_id": session_id, "ok": False,
                     "message": str(exc)[:500],
