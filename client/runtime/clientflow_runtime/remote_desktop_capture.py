@@ -19,6 +19,7 @@ import subprocess
 import threading
 import time
 from typing import Any
+import re
 
 from .server import serve_forever
 from .socket_activation import activated_socket
@@ -342,15 +343,31 @@ class _ShoutClient:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.process: subprocess.Popen[bytes] | None = None
+        self.request_id: str | None = None
+        self.duration: int | None = None
 
     def close(self) -> None:
         with self.lock:
             process = self.process
             self.process = None
+            self.request_id = self.duration = None
             if process is not None:
                 _stop_shout(process)
 
-    def show(self, *, environment: dict[str, str], text: str, duration: int) -> dict[str, Any]:
+    def status(self, request_id: str) -> dict[str, Any]:
+        if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id):
+            raise ValueError("Ugyldig Shout out-korrelation")
+        with self.lock:
+            if self.request_id != request_id or self.process is None:
+                return {"state": "not_observed"}
+            code = self.process.poll()
+            return {"state": "running" if code is None else "completed" if code == 0 else "interrupted",
+                    "request_id": request_id, "duration": self.duration}
+
+    def show(self, *, environment: dict[str, str], text: str, duration: int,
+             request_id: str | None = None) -> dict[str, Any]:
+        if request_id is not None and (not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id)):
+            raise ValueError("Ugyldig Shout out-korrelation")
         if not text or len(text) > 120:
             raise ValueError("Shout-beskeden skal være 1-120 tegn")
         duration = max(3, min(30, int(duration)))
@@ -360,6 +377,7 @@ class _ShoutClient:
         with self.lock:
             previous = self.process
             self.process = None
+            self.request_id = self.duration = None
             if previous is not None:
                 _stop_shout(previous)
             process = subprocess.Popen(
@@ -381,8 +399,10 @@ class _ShoutClient:
             finally:
                 if process.stdout is not None:
                     process.stdout.close()
+            self.request_id = request_id
+            self.duration = duration
             return {"accepted": True, "action": "shout", "duration": duration,
-                    "mapped_fullscreen": True}
+                    "mapped_fullscreen": True, "lifecycle_supported": request_id is not None}
 
 
 _SHOUT = _ShoutClient()
@@ -391,6 +411,8 @@ atexit.register(_SHOUT.close)
 
 def _handle(request: dict[str, Any]) -> dict[str, Any]:
     action = str(request.get("action") or "")
+    if action == "shout_status":
+        return _SHOUT.status(request.get("request_id"))
     configuration = _configuration()
     account = _kiosk_account(configuration)
     environment = _session_environment(configuration, account)
@@ -407,7 +429,8 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
     if action == "shout":
         text = str(request.get("text") or "").strip()
         duration = max(3, min(30, int(request.get("duration") or 8)))
-        return _SHOUT.show(environment=environment, text=text, duration=duration)
+        return _SHOUT.show(environment=environment, text=text, duration=duration,
+                           request_id=request.get("request_id"))
 
     if action == "stop_capture":
         if backend != "mutter-pipewire":

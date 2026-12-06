@@ -66,3 +66,14 @@ def test_real_router_rejects_stale_and_cross_channel_results(monkeypatch):
         await rd._handle_control_agent_message(3,"credential",{**response,"shout_request_id":next_id,"mapped_fullscreen":False},control_websocket=channel.websocket)
         assert send_browser.await_args.args[2]["ok"] is False
     asyncio.run(scenario())
+
+
+def test_completion_is_duration_and_channel_bound():
+    channel = object()
+    request = ShoutRequest.create(channel, "a"*32, True, 10, 8)
+    message = {"shout_request_id":request.agent_id,"duration":8}
+    assert request.completion_matches(channel, message, 19, 11)
+    assert not request.completion_matches(object(), message, 19, 11)
+    assert not request.completion_matches(channel, {**message,"duration":9}, 19, 11)
+    assert not request.completion_matches(channel, {**message,"shout_request_id":"b"*32}, 19, 11)
+    assert not request.completion_matches(channel, message, 30, 11)

@@ -140,6 +140,7 @@ class BrowserSession:
     geometry_fallback_attempted: bool = False
     shout_protocol_channel: AgentChannel | None = None
     shout_pending: ShoutRequest | None = None
+    shout_lifecycle: tuple[ShoutRequest, float] | None = None
     # 63D-49 one-shot bootstrap challenge, never a password, private key,
     # TLS certificate or a persisted credential.
     native_rdp_autologin_pending: Optional[str] = None
@@ -952,7 +953,28 @@ async def _handle_control_agent_message(
         text = ("Shout out bekræftet i fuldskærm" if mapped else
                 "Shout out modtaget af ældre klient (visning ikke verificeret)" if ok else
                 "Shout out kunne ikke bekræftes på klienten")
+        if mapped and message.get("lifecycle_supported") is True:
+            browser.shout_lifecycle = (pending, time.monotonic())
         await _send_browser(session_id, client_id, pending.reply(ok, text, mapped=mapped))
+        return
+    if message_type == "shout_completed":
+        channel = CONTROL_AGENTS.get(client_id)
+        lifecycle = browser.shout_lifecycle
+        if (input_websocket is not None or channel is None or channel.websocket is not control_websocket
+                or channel.credential_id != credential_id or lifecycle is None):
+            return
+        pending, mapped_at = lifecycle
+        if not pending.completion_matches(channel, message, time.monotonic(), mapped_at):
+            return
+        browser.shout_lifecycle = None
+        current, state = _remote_desktop_browser_auth_state(browser)
+        if current is None or state != "ok" or not current.is_superadmin:
+            return
+        if not _remote_desktop_agent_channel_valid(channel):
+            return
+        if pending.browser_id is not None:
+            await _send_browser(session_id, client_id, {"type": "shout_completed",
+                "request_id": pending.browser_id, "duration": pending.duration})
         return
     if message_type == "error":
         await _send_browser(session_id, client_id, {"type": "error", "message": str(message.get("error") or "Remote Desktop-agentfejl")})
@@ -1693,7 +1715,11 @@ async def _browser_control_message(client_id: int, session_id: str, message: dic
         if browser_id is not None and not valid_request_id(browser_id):
             return
         now = time.monotonic()
-        pending = ShoutRequest.create(control, browser_id, browser.shout_protocol_channel is control, now)
+        try:
+            duration = max(3, min(30, int(message.get("duration") or 8)))
+        except (TypeError, ValueError):
+            duration = 8
+        pending = ShoutRequest.create(control, browser_id, browser.shout_protocol_channel is control, now, duration)
         text = str(message.get("text") or "").strip()[:120]
         if not text:
             await _send_browser(session_id, client_id, pending.reply(False, "Shout out-beskeden er tom"))
@@ -1703,10 +1729,7 @@ async def _browser_control_message(client_id: int, session_id: str, message: dic
             await _send_browser(session_id, client_id, pending.reply(False,
                 "En tidligere Shout out afventer stadig kvittering. Ved ældre klienter kan ny forbindelse være nødvendig."))
             return
-        try:
-            duration = max(3, min(30, int(message.get("duration") or 8)))
-        except (TypeError, ValueError):
-            duration = 8
+        browser.shout_lifecycle = None
         browser.shout_pending = pending
         try:
             await asyncio.wait_for(_send_agent(control, {

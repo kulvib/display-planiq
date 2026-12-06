@@ -203,6 +203,7 @@ export default function RemoteDesktop() {
   const shoutAckTimerRef = useRef(null);
   const shoutCorrelationRef = useRef(false);
   const shoutRequestIdRef = useRef(null);
+  const shoutCompletionIdRef = useRef(null);
   const fileBrowserPathRef = useRef("");
   const fileBrowserShowHiddenRef = useRef(false);
   const pendingDeleteCountRef = useRef(0);
@@ -755,6 +756,7 @@ export default function RemoteDesktop() {
       if (msg.type === "hello") {
         shoutCorrelationRef.current = msg.shout_correlation === 1;
         shoutRequestIdRef.current = null;
+        shoutCompletionIdRef.current = null;
         setIdleWarning(null);
         setNativeRdpAutologinMessage(null);
         setNativeTransport(null);
@@ -842,6 +844,8 @@ export default function RemoteDesktop() {
         // Ignore unsolicited or expired acknowledgements for dialog state.
         if (!shoutAckTimerRef.current) return;
         if (shoutCorrelationRef.current && msg.request_id !== shoutRequestIdRef.current) return;
+        shoutCompletionIdRef.current = msg.ok === true && msg.mapped_fullscreen === true
+          ? shoutRequestIdRef.current : null;
         shoutRequestIdRef.current = null;
         window.clearTimeout(shoutAckTimerRef.current);
         shoutAckTimerRef.current = null;
@@ -855,6 +859,13 @@ export default function RemoteDesktop() {
           setError("");
           showActionMessage(msg.message || "Shout out vist på klienten");
         }
+        return;
+      }
+
+      if (msg.type === "shout_completed") {
+        if (!shoutCompletionIdRef.current || msg.request_id !== shoutCompletionIdRef.current) return;
+        shoutCompletionIdRef.current = null;
+        showActionMessage("Shout out afsluttet efter bekræftet fuldskærmsperiode");
         return;
       }
 
@@ -1290,6 +1301,7 @@ export default function RemoteDesktop() {
     const requestId = shoutCorrelationRef.current
       ? Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, "0")).join("")
       : null;
+    shoutCompletionIdRef.current = null;
     shoutRequestIdRef.current = requestId;
     const ok = send({
       type: "shout",

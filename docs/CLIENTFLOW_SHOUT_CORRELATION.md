@@ -19,3 +19,19 @@ This establishes correlated mapping acknowledgment, not full visible pixel
 content, duration, restoration, durable installation-bound qualification or
 the complete shout_out_round_trip release gate. Tests exercise correlation,
 legacy expiry and the real routing boundary.
+
+## Overlay lifecycle
+
+The GTK child checks mapped fullscreen throughout its requested monotonic
+dwell interval and exits successfully only after observing that the overlay
+and label are unmapped. Early close, loss of fullscreen and nonzero process
+exit do not complete. The broker owns one exact child/request and serves a
+short status RPC; it does not hold its sequential RPC server for the dwell.
+The agent waits outside the broker, checks the exact request and duration,
+and emits a separate completion on the same live control session. The server
+revalidates both operator and agent and the browser matches its own request.
+A newer shout supersedes the older observation. There is no auto-shout and
+no storage of message text. This verifies sampled GTK mapping and unmapping,
+not underlying kiosk pixels or continuous compositor presentation. The
+independent qualification gate remains unchanged pending durable complete
+physical evidence.

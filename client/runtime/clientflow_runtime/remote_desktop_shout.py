@@ -50,9 +50,10 @@ def main() -> int:
     )
 
     ready = False
+    completed = False
 
     def activate(application: Gtk.Application) -> None:
-        nonlocal ready
+        nonlocal ready, completed
         provider = Gtk.CssProvider()
         provider.load_from_data(
             b"window { background: #000000; } label { color: #ffffff; font-weight: 800; font-size: 72px; padding: 72px; }"
@@ -84,17 +85,42 @@ def main() -> int:
             application.quit()
             return GLib.SOURCE_REMOVE
 
+        def mapped() -> bool:
+            return (window.get_mapped() and label.get_mapped()
+                    and window.is_fullscreen()
+                    and label.get_width() > 0 and label.get_height() > 0)
+
+        def finish_after_unmap(deadline: float) -> bool:
+            nonlocal completed
+            if not window.get_mapped() and not label.get_mapped():
+                completed = True
+                application.quit()
+                return GLib.SOURCE_REMOVE
+            if time.monotonic() >= deadline:
+                application.quit()
+                return GLib.SOURCE_REMOVE
+            return GLib.SOURCE_CONTINUE
+
+        def observe_dwell(until: float) -> bool:
+            # An early unmap, loss of fullscreen, user close or process kill
+            # must never be reported as a normally completed overlay.
+            if not mapped():
+                return close()
+            if time.monotonic() < until:
+                return GLib.SOURCE_CONTINUE
+            window.hide()
+            GLib.timeout_add(25, finish_after_unmap, time.monotonic() + 1.0)
+            return GLib.SOURCE_REMOVE
+
         # Fullscreen is an asynchronous request to the compositor.
         deadline = time.monotonic() + 2.5
 
         def confirm_ready() -> bool:
             nonlocal ready
-            if (window.get_mapped() and label.get_mapped()
-                    and window.is_fullscreen()
-                    and label.get_width() > 0 and label.get_height() > 0):
+            if mapped():
                 print("CLIENTFLOW_SHOUT_MAPPED_V1", flush=True)
                 ready = True
-                GLib.timeout_add_seconds(duration, close)
+                GLib.timeout_add(25, observe_dwell, time.monotonic() + duration)
                 return GLib.SOURCE_REMOVE
             if time.monotonic() >= deadline:
                 close()
@@ -105,7 +131,7 @@ def main() -> int:
 
     app.connect("activate", activate)
     result = int(app.run([]))
-    return result if ready else 1
+    return result if ready and completed else 1
 
 
 if __name__ == "__main__":

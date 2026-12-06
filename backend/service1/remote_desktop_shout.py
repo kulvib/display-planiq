@@ -23,10 +23,20 @@ class ShoutRequest:
     agent_id: str
     correlated: bool
     deadline: float
+    duration: int = 8
 
     @classmethod
-    def create(cls, channel, browser_id, correlated, now):
-        return cls(channel, browser_id, uuid.uuid4().hex, correlated, now + TIMEOUT_SECONDS)
+    def create(cls, channel, browser_id, correlated, now, duration=8):
+        return cls(channel, browser_id, uuid.uuid4().hex, correlated, now + TIMEOUT_SECONDS, duration)
+
+    def completion_matches(self, channel, message, now, mapped_at):
+        # The agent starts its dwell timer before the server sees readiness.
+        # Allow receipt/transport latency, but never accept after the bound.
+        return (self.correlated and channel is self.channel
+                and message.get("shout_request_id") == self.agent_id
+                and type(message.get("duration")) is int
+                and message["duration"] == self.duration
+                and mapped_at <= now <= mapped_at + self.duration + 10)
 
     def can_replace(self, channel, now):
         return channel is not self.channel or (self.correlated and now >= self.deadline)
