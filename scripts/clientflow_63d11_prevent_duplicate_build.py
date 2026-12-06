@@ -114,7 +114,7 @@ def verify(expected_source_sha: str, root: Path = ROOT) -> None:
                     or locked["snapshot"]["source_commit"] != expected_source_sha):
                 raise ValueError("1254 is already approved: refuse changed-source duplicate build")
 
-    for expected_version, sequence in (("1.4.5", 1255), ("1.4.6", 1256), ("1.4.7", 1257), ("1.4.8", 1258)):
+    for expected_version, sequence in (("1.4.5", 1255), ("1.4.6", 1256), ("1.4.7", 1257), ("1.4.8", 1258), ("1.4.9", 1259)):
         if release.get("release_sequence") != sequence and version != expected_version:
             continue
         if version != expected_version or type(release.get("release_sequence")) is not int or release["release_sequence"] != sequence:

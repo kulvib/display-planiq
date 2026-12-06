@@ -1,6 +1,6 @@
 """1.3.37 source stage cannot gain release authority before separate approval."""
 from __future__ import annotations
-from scripts.clientflow_69f_candidate_contract import GENERAL_VERSION, GENERAL_SEQUENCE
+from scripts.clientflow_69f_candidate_contract import SEALED_SUCCESSOR_VERSION, SEALED_SUCCESSOR_SEQUENCE
 
 import json
 from pathlib import Path
@@ -11,9 +11,9 @@ def test_source_identity_promoted_only_after_exact_release_approval():
     version = (ROOT / "client/VERSION").read_text(encoding="utf-8").strip()
     source = json.loads((ROOT / "client/release/release-input.json").read_text(encoding="utf-8"))
     catalog = json.loads((ROOT / "scripts/tests/fixtures/clientflow_1243_pre_reset_catalog.json").read_text(encoding="utf-8"))
-    assert version == GENERAL_VERSION
+    assert version == SEALED_SUCCESSOR_VERSION
     assert source == {
-        "schema_version": 1, "release_sequence": GENERAL_SEQUENCE,
+        "schema_version": 1, "release_sequence": SEALED_SUCCESSOR_SEQUENCE,
         "minimum_ubuntu_lts": "26.04", "architecture": "amd64",
         "runtime_python": "3.13.14",
     }
@@ -27,7 +27,7 @@ def test_source_identity_promoted_only_after_exact_release_approval():
     assert approved["update_allowed"] is False
     assert approved["rollback_allowed"] is False
     assert catalog["catalog_sequence"] == 1243  # preserved historical selection
-    assert source["release_sequence"] == GENERAL_SEQUENCE
+    assert source["release_sequence"] == SEALED_SUCCESSOR_SEQUENCE
     pilot = catalog["releases"][1]
     assert pilot["release_id"] == "clientflow-1.3.40-seq-1241"
     assert pilot["release_sequence"] == 1241

@@ -748,3 +748,24 @@ idempotence, conflicting files, automatic closure dispatch and bounded
 failure evidence. Existing installed historical runtimes require separate
 compatible host remediation and physical verification. These changes do
 not repair 1257, reopen release authority, or certify fleet capacity.
+
+
+### 69F-I48A — distinct sealed-runtime successor build admission
+
+The next unsigned source identity is ClientFlow 1.4.9 / 1259, based on the
+exact closed revision-8 registry and the green #554 runtime protection and
+closure corrections. Prior release identities and approval pins remain
+unchanged. The source and handoff gates admit only the pinned new source;
+the duplicate-build guard and automatic canonical build still require the
+exact successful main CI and unoccupied release identity. A green build
+alone confers no publication, installation, rollback or promotion authority.
+
+The exact archived compatibility matrix now includes the approved 1258
+archive in addition to the seven previously reviewed ordinary sources.
+1253 remains qualification-only. The matrix exercises actual historical
+preparation and isolated activation/recovery code; it is not physical host
+qualification. A new approved archive and separately verified review and
+storage plan are required before registry registration. The closed failed
+1258 rollback operation and its two attempts remain immutable. Do not retry
+that operation or widen its budget. The new source is not an environment
+change, a pilot, or an instruction to deploy Render.

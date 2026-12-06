@@ -1,7 +1,7 @@
 """The 1241 source-stage changes source identity, not release or deploy authority."""
 from __future__ import annotations
 
-from scripts.clientflow_69f_candidate_contract import GENERAL_VERSION, GENERAL_SEQUENCE
+from scripts.clientflow_69f_candidate_contract import SEALED_SUCCESSOR_VERSION, SEALED_SUCCESSOR_SEQUENCE
 
 import json
 from pathlib import Path
@@ -18,16 +18,16 @@ def test_exact_1241_source_is_promoted_only_for_single_client_pilot():
     source = json.loads(_read("client/release/release-input.json"))
     catalog = json.loads(_read("scripts/tests/fixtures/clientflow_1243_pre_reset_catalog.json"))
 
-    assert version == GENERAL_VERSION
+    assert version == SEALED_SUCCESSOR_VERSION
     assert source == {
         "schema_version": 1,
-        "release_sequence": GENERAL_SEQUENCE,
+        "release_sequence": SEALED_SUCCESSOR_SEQUENCE,
         "minimum_ubuntu_lts": "26.04",
         "architecture": "amd64",
         "runtime_python": "3.13.14",
     }
     assert catalog["catalog_sequence"] == 1243  # immutable historical catalog
-    assert source["release_sequence"] == GENERAL_SEQUENCE  # current staged source
+    assert source["release_sequence"] == SEALED_SUCCESSOR_SEQUENCE  # current staged source
     assert catalog["catalog_sequence"] == 1243
     assert catalog["latest_stable"] == catalog["default_install_version"] == "1.3.38"
     assert catalog["retention_policy"] == {

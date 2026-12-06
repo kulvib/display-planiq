@@ -1,7 +1,7 @@
 """Exact 1242 source-stage authority boundary: no silent catalog or rollback escalation."""
 from __future__ import annotations
 
-from scripts.clientflow_69f_candidate_contract import GENERAL_VERSION, GENERAL_SEQUENCE
+from scripts.clientflow_69f_candidate_contract import SEALED_SUCCESSOR_VERSION, SEALED_SUCCESSOR_SEQUENCE
 
 import json
 from pathlib import Path
@@ -26,11 +26,11 @@ def _json(name: str) -> dict:
 
 
 def test_1244_successor_preserves_strict_published_1242_pilot_catalog() -> None:
-    assert (ROOT / "client/VERSION").read_text(encoding="utf-8").strip() == GENERAL_VERSION
+    assert (ROOT / "client/VERSION").read_text(encoding="utf-8").strip() == SEALED_SUCCESSOR_VERSION
     source = _json("client/release/release-input.json")
     assert source == {
         "schema_version": 1,
-        "release_sequence": GENERAL_SEQUENCE,
+        "release_sequence": SEALED_SUCCESSOR_SEQUENCE,
         "minimum_ubuntu_lts": "26.04",
         "architecture": "amd64",
         "runtime_python": "3.13.14",
@@ -38,7 +38,7 @@ def test_1244_successor_preserves_strict_published_1242_pilot_catalog() -> None:
     catalog = _json("scripts/tests/fixtures/clientflow_1243_pre_reset_catalog.json")
     assert catalog["catalog_sequence"] == 1243
     assert catalog["catalog_sequence"] == 1243  # preserved pre-reset fixture
-    assert source["release_sequence"] == GENERAL_SEQUENCE
+    assert source["release_sequence"] == SEALED_SUCCESSOR_SEQUENCE
     assert catalog["latest_stable"] == catalog["default_install_version"] == "1.3.38"
     assert catalog["retention_policy"] == {"max_installable_versions": 1, "keep_blocked_metadata": False}
     assert [x["release_id"] for x in catalog["releases"]] == [

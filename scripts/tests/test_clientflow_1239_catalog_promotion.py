@@ -1,6 +1,6 @@
 """Exact 1.3.38/1239 promotion is an immutable, fresh-install-only selector."""
 from __future__ import annotations
-from scripts.clientflow_69f_candidate_contract import GENERAL_VERSION, GENERAL_SEQUENCE
+from scripts.clientflow_69f_candidate_contract import SEALED_SUCCESSOR_VERSION, SEALED_SUCCESSOR_SEQUENCE
 
 import json
 from pathlib import Path
@@ -17,11 +17,11 @@ REFERENCE = "clientflow-1.3.38-seq-1239/abbd8d673a350b6beca5d9e58ddb02fa2edd1c08
 def test_exact_promotion_preserves_no_update_no_rollback_and_historical_evidence() -> None:
     catalog = json.loads((ROOT / "scripts/tests/fixtures/clientflow_1243_pre_reset_catalog.json").read_text(encoding="utf-8"))
     source = json.loads((ROOT / "client/release/release-input.json").read_text(encoding="utf-8"))
-    assert (ROOT / "client/VERSION").read_text(encoding="utf-8").strip() == GENERAL_VERSION
-    assert source["release_sequence"] == GENERAL_SEQUENCE
+    assert (ROOT / "client/VERSION").read_text(encoding="utf-8").strip() == SEALED_SUCCESSOR_VERSION
+    assert source["release_sequence"] == SEALED_SUCCESSOR_SEQUENCE
     assert catalog["catalog_sequence"] == 1243
     assert catalog["catalog_sequence"] == 1243  # immutable historical catalog
-    assert source["release_sequence"] == GENERAL_SEQUENCE  # current staged source
+    assert source["release_sequence"] == SEALED_SUCCESSOR_SEQUENCE  # current staged source
     assert catalog["latest_stable"] == catalog["default_install_version"] == "1.3.38"
     assert catalog["retention_policy"] == {"max_installable_versions": 1, "keep_blocked_metadata": False}
     assert len(catalog["releases"]) == 4

@@ -334,12 +334,13 @@ def test_ordinary_1255_rejects_rehashed_reviewed_source_changes(tmp_path, name):
     assert not report['candidate_identity_advanced']
     assert not report['deployment_authorized']
 
-def test_actual_registered_candidate_not_build_eligible_and_historical_source_still_is(tmp_path):
+def test_sealed_successor_is_unsigned_build_only_and_historical_source_still_is(tmp_path):
     report = gate.inspect(REPO)
     assert report['source_verified'], report['checks']
-    assert (report['version'], report['release_sequence']) == ('1.4.8', 1258)
-    assert report['candidate_identity_advanced'] is False
-    assert report['result'] == 'STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE'
+    assert (report['version'], report['release_sequence']) == ('1.4.9', 1259)
+    assert report['candidate_identity_advanced'] is True
+    assert report['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
+    assert not report['release_approved'] and not report['deployment_authorized']
     root = _copy_repository(tmp_path)
     _stage_cache_fixed_source(root)
     report = gate.inspect(root)
@@ -542,4 +543,46 @@ def test_cache_fixed_candidate_rejects_existing_approval_lock(tmp_path):
     _stage_cache_fixed_source(root)
     assert gate.inspect(root)['candidate_identity_advanced']
     (root / 'backend/service1/clientflow_1258_successor_approval.json').write_text('{}')
+    assert not gate.inspect(root)['candidate_identity_advanced']
+
+
+def _stage_sealed_successor(root):
+    from clientflow_69f_candidate_contract import SEALED_SUCCESSOR_PINS
+    for name in (*SEALED_SUCCESSOR_PINS, 'client/VERSION', 'client/release/release-input.json'):
+        (root / name).write_bytes((REPO / name).read_bytes())
+        _rehash(root, name)
+
+
+@pytest.mark.parametrize('name', [
+    'backend/service1/clientflow_managed_release_registry.json',
+    'client/release/lib/clientflow_release/transaction.py',
+    'client/release/lib/clientflow_release/managed_rollback_closure.py',
+    'client/runtime/clientflow_runtime/system_broker.py',
+    'client/systemd/clientflow-system-broker.service',
+])
+def test_sealed_successor_rejects_rehashed_pin_changes(tmp_path, name):
+    root = _copy_repository(tmp_path)
+    _stage_sealed_successor(root)
+    assert gate.inspect(root)['candidate_identity_advanced']
+    path = root / name
+    path.write_bytes(path.read_bytes() + b'\n')
+    _rehash(root, name)
+    report = gate.inspect(root)
+    assert report['checks']['complete_sha256_manifest']['pass']
+    assert not report['candidate_identity_advanced']
+    assert not report['deployment_authorized']
+
+
+def test_sealed_successor_refuses_registered_identity_or_approval_lock(tmp_path):
+    root = _copy_repository(tmp_path)
+    _stage_sealed_successor(root)
+    assert gate.inspect(root)['candidate_identity_advanced']
+    lock = root / 'backend/service1/clientflow_1259_successor_approval.json'
+    lock.write_text('{}')
+    assert not gate.inspect(root)['candidate_identity_advanced']
+    lock.unlink()
+    from scripts.tests.qualification_registry_fixture import historical_1258_source_bytes
+    for name in ('client/VERSION', 'client/release/release-input.json'):
+        (root / name).write_bytes(historical_1258_source_bytes(name))
+        _rehash(root, name)
     assert not gate.inspect(root)['candidate_identity_advanced']

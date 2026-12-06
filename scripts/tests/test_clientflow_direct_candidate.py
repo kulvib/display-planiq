@@ -88,7 +88,7 @@ def test_real_staging_uses_historical_transaction_without_activation():
     assert 'reject(test_bundle, tid, "0" * 64)' in source
     assert 'repeated["status"] == "already_staged"' in source
     assert 'state["installed"][sid] == predecessor' in source
-    assert 'seq in (1255, 1256, 1257)' in source
+    assert 'seq in (1255, 1256, 1257, 1258)' in source
     assert "transaction.activate_release(" in source
     assert "transaction._run = unexpected_command" in source
     assert "transaction._health_check = health" in source
@@ -112,7 +112,7 @@ def test_ephemeral_envelope_never_becomes_a_workflow_artifact():
     assert uploads[0]["with"]["path"] == "${{ runner.temp }}/CANDIDATE_PREPARATION_MATRIX.json"
 
 
-@pytest.mark.parametrize("sequence", [1250, 1251, 1252, 1254, 1255, 1256, 1257])
+@pytest.mark.parametrize("sequence", [1250, 1251, 1252, 1254, 1255, 1256, 1257, 1258])
 def test_exact_historical_health_failure_contract(sequence):
     from types import SimpleNamespace
 
@@ -151,8 +151,9 @@ def test_cache_fixed_candidate_scope_includes_actual_registered_1257(historical_
     from service1.clientflow_fleet_review_chain import base_registry
     registry, rows, refs = matrix.scope(historical_candidate_source)
     assert registry == base_registry()
+    from scripts.clientflow_69f_candidate_contract import verify_cache_fixed_base
     with pytest.raises(ValueError):
-        matrix.scope(ROOT)
+        verify_cache_fixed_base(ROOT)
     assert {row["snapshot"]["target_release_sequence"] for row in rows} == matrix.CACHE_FIXED_SCOPE
     assert len(rows) == 7
     assert all(row["snapshot"]["target_release_id"] in refs for row in rows)
@@ -226,3 +227,13 @@ def test_matrix_download_reuses_exact_registered_dispatch_before_and_after(tmp_p
     altered["approval"]["approval_run_id"] += 1
     with pytest.raises(audit.ArchiveDenied, match="Corrected archive approval differs"):
         audit.registered_metadata(altered, endpoints.__getitem__)
+
+
+def test_sealed_successor_matrix_includes_1258_and_preserves_exact_registry():
+    registry, rows, refs = matrix.scope(ROOT)
+    assert registry == matrix.load_registry()
+    assert {row["snapshot"]["target_release_sequence"] for row in rows} == matrix.SEALED_SUCCESSOR_SCOPE
+    assert len(rows) == 8
+    assert rows[-1]["snapshot"]["target_release_id"] == "clientflow-1.4.8-seq-1258"
+    assert all(row["snapshot"]["target_release_id"] in refs for row in rows)
+    assert "clientflow-1.4.3-seq-1253" not in {row["snapshot"]["target_release_id"] for row in rows}

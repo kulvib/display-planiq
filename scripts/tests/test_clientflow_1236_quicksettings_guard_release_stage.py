@@ -4,7 +4,7 @@ This is not an approval, publication, or in-place update authorization.
 """
 from __future__ import annotations
 
-from scripts.clientflow_69f_candidate_contract import GENERAL_VERSION, GENERAL_SEQUENCE
+from scripts.clientflow_69f_candidate_contract import SEALED_SUCCESSOR_VERSION, SEALED_SUCCESSOR_SEQUENCE
 
 import json
 from pathlib import Path
@@ -17,9 +17,9 @@ def read(relative: str) -> str:
 
 
 def test_1236_historical_evidence_is_retained_after_1239_promotion() -> None:
-    assert read("client/VERSION").strip() == GENERAL_VERSION
+    assert read("client/VERSION").strip() == SEALED_SUCCESSOR_VERSION
     release = json.loads(read("client/release/release-input.json"))
-    assert release["release_sequence"] == GENERAL_SEQUENCE
+    assert release["release_sequence"] == SEALED_SUCCESSOR_SEQUENCE
     assert release["runtime_python"] == "3.13.14"
     assert release["minimum_ubuntu_lts"] == "26.04"
     assert release["architecture"] == "amd64"

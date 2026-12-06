@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from scripts.clientflow_69f_candidate_contract import GENERAL_VERSION, GENERAL_SEQUENCE
+from scripts.clientflow_69f_candidate_contract import SEALED_SUCCESSOR_VERSION, SEALED_SUCCESSOR_SEQUENCE
 
 import json
 from pathlib import Path
@@ -14,9 +14,9 @@ def read(path: str) -> str:
 
 def test_1334_1235_stage1_history_is_preserved_after_exact_release_promotion() -> None:
     # Preserve historical 1.3.34 evidence after exact 1.3.38 catalog promotion.
-    assert read("client/VERSION").strip() == GENERAL_VERSION
+    assert read("client/VERSION").strip() == SEALED_SUCCESSOR_VERSION
     release_input = json.loads(read("client/release/release-input.json"))
-    assert release_input["release_sequence"] == GENERAL_SEQUENCE
+    assert release_input["release_sequence"] == SEALED_SUCCESSOR_SEQUENCE
     historical_stage = read("CLIENTFLOW_1.3.34_1235_PHYSICAL_ACCEPTANCE_BLOCKERS_STAGE1.md")
     assert "staged source identity only" in historical_stage
     assert "Not source-frozen" in historical_stage
