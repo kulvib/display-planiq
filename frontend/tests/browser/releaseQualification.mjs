@@ -143,6 +143,42 @@ async function run(){
   const historyRegion=await expandAccordion(/^Afsluttede handlinger · historik$/,document,"History accordion missing");
   await until(()=>historyRegion.innerText.includes("Kilde: Lokal")&&historyRegion.innerText.includes("Verificeret version: 9.8.6"),"Unified rollback history missing");
   mark("rendered_update_and_rollback_history");
+  result.dataset.stage="fleet_100_selection";
+  // A real rendered fleet, with no external API or production authorization.
+  await choose(update(),"Organisation",/^Alle organisationer$/);
+  await setInput(field(update(),"Søg klient"),"");
+  await transition("fleet");
+  await until(()=>update().innerText.includes("100 af 100 viste kan gennemgås")&&
+    update().innerText.includes("0 / 100 valgt"),"Fleet inventory did not refresh");
+  const fleetSelect=await until(()=>{const el=button("Vælg alle viste klienter",update());return el&&!el.disabled&&el;},"Fleet selection disabled");
+  fleetSelect.click();
+  await until(()=>update().innerText.includes("100 / 100 valgt"),"100-client selection missing");
+  require(update().querySelectorAll('input[type="checkbox"]:checked').length===100,"100-client checkbox scope differs");
+  const fleetReview=await until(()=>{const el=button("Gennemgå opdatering",update());return el&&!el.disabled&&el;},"Fleet review unavailable");
+  fleetReview.click();
+  const fleetDialog=await until(()=>{const el=document.querySelector('[role="dialog"]');return visible(el)&&el.innerText.includes("100 klienter")&&el;},"100-client review missing");
+  require(fleetDialog.innerText.includes("Fleet 001")&&fleetDialog.innerText.includes("Fleet 100")&&
+    button("Bestil opdatering",fleetDialog)?.disabled===true,"Fleet review scope or password fence differs");
+  await setInput(field(fleetDialog,"Genbekræft din adgangskode"),"synthetic-test-only");
+  await until(()=>!button("Bestil opdatering",fleetDialog)?.disabled,"Synthetic confirmation did not enable");
+  // Deliberately keep the revision unchanged to exercise the exact cap
+  // fence independently of the existing revision fence.
+  await transition("fleet_reduced");
+  await until(()=>!visible(document.querySelector('[role="dialog"]'))&&
+    update().innerText.includes("0 / 25 valgt")&&
+    update().innerText.includes("gennemgå bestillingen igen"),"Stale fleet review or over-limit selection survived");
+  require(update().querySelectorAll('input[type="checkbox"]:checked').length===0,"Stale subset remained selected");
+  const limited=await until(()=>{const el=button("Vælg op til 25",update());return el&&!el.disabled&&el;},"Reduced cap selection unavailable");
+  limited.click();
+  await until(()=>update().innerText.includes("25 / 25 valgt"),"Reduced cap not enforced");
+  require(update().querySelectorAll('input[type="checkbox"]:checked').length===25&&limited.disabled,
+    "Reduced fleet cap permitted excess selection");
+  await choose(update(),"Organisation",/^Fleet Org 4$/);
+  await until(()=>update().innerText.includes("0 / 25 valgt")&&
+    update().innerText.includes("25 af 25 viste kan gennemgås"),"Organization change did not reset fleet selection");
+  require(!update().innerText.includes("Fleet 001")&&update().innerText.includes("Fleet 100"),
+    "Fleet organization leaked outside the selected scope");
+  mark("fleet_100_selection_and_live_cap_reduction");
   result.dataset.stage="closed_policy";
   await transition("closed");
   await until(()=>update()?.innerText.includes("Opdatering er ikke frigivet i øjeblikket"),"Realtime closed state not rendered");
