@@ -126,3 +126,13 @@ def test_workflow_permission_and_trigger_boundaries():
     assert "secrets." not in source and "contents: write" not in source
     assert "clientflow-reproducible-metadata-" in (ROOT / ".github/workflows/release-build.yml").read_text()
     assert "clientflow-approved-metadata-" in (ROOT / ".github/workflows/release-approve.yml").read_text()
+
+
+def test_downstream_automatic_dispatch_fences_concurrent_main_and_reference():
+    approval = (ROOT / ".github/workflows/release-approve.yml").read_text()
+    archive = (ROOT / ".github/workflows/release-archive-approved.yml").read_text()
+    for source in (approval, archive):
+        assert '== ClientFlow/clientflow-*' in source
+        assert 'test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"' in source
+    assert "automatic_approval_reference_mismatch" in approval
+    assert "MATRIX_RUN_ID: ${{ steps.matrix.outputs.matrix_run_id }}" in approval
