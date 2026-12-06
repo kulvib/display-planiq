@@ -47,6 +47,16 @@ def _classify_recovery(session, deployment, policy, mark_stage):
     # updater credential for rollback_started and rolled_back.
     mark_stage("authenticated_restoration_journal")
     managed.require_restored_source(session, deployment, historical)
+    # A machine-owned recovery must also match its original immutable
+    # Update credential, not merely two events bearing the same identity.
+    if deployment.requested_by_user_id is None:
+        mark_stage("machine_recovery_credential_binding")
+        from . import clientflow_machine_install as machine
+        binding = machine.bound_order(session, deployment)
+        for event_type in ("rollback_started", "rolled_back"):
+            event = managed._credential_event(session, deployment, event_type)
+            managed.require(event.credential_id == binding["credential_id"],
+                            "Machine recovery differs from original Update identity")
     return {"kind": kind, "deployment_id": deployment.id, "client_id": deployment.client_id,
             "failed_release_id": historical.target["target_release_id"],
             "failed_bundle_sha256": historical.target["bundle_sha256"],

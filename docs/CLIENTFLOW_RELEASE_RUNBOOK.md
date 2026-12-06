@@ -1035,3 +1035,37 @@ Only the machine standard-PTY round-trip check can pass from this evidence.
 Browser UI, root terminal, remote desktop, livestream, files, shout-out,
 kiosk content and actual recovery remain distinct requirements. Ordinary
 authority and historical recovery/rollback checks are unchanged.
+
+
+### 69F-I57 / I58 — physical acceptance and durable observation boundary
+
+2026-12-06, Viborg1 (client 3), ClientFlow 1.4.9 / 1259, source
+9b543c4c8753c392f4edadf937457caee6d621ae, deployed backend and frontend
+e63174cb608bc5b3da5b26077ebe0da1ebd23719. Operator reported 17/17 physical
+functional checks PASS (kiosk, RD, LS, both terminal modes, files, shout out,
+system/network/diagnostics/configuration/updates and release administration).
+The read-only I57D diagnostic separately verified seven live runtime gates
+and exactly one authenticated standard PTY attempt, started at 16:58:54 UTC,
+disconnected with exit code zero and one server-owned proof. Render's
+17:01:35 UTC aggregate no longer listed the terminal round-trip blocker.
+Recovery inventory contained two completed historical recoveries, both denied
+at release_edge_binding; zero current-edge proofs. The selected rollback
+cycles are not failed-update recovery. No database or authority changes were
+made by that diagnostic. Operator physical acceptance is not an imported
+machine PASS or a release promotion grant.
+
+A separate Shell does not inherit the API's process-local root startup
+receipt. Read-only terminal proof observation now validates the exact current
+reviewed registry, immutable machine order, control, installation, boot,
+credential and durable lifecycle without that receipt. Reservation and proof
+recording independently still require the exact runtime startup receipt.
+No environment workaround or external receipt injection is authorized.
+Machine-owned failed-update recovery additionally rebinds both journal
+events to the original immutable machine Update credential.
+
+The completed three machine installations and selected rollback cycles are
+not permission to issue a fourth equal-high-water attempt. A physical
+failed-update exercise requires a separately reviewed machine recovery path,
+its exact authorized target/source and safe reentry; do not turn on the
+historic one-client qualification flags, invent a journal or manufacture a
+disposable release. Existing ordinary authority remains closed.
