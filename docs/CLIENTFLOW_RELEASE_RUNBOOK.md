@@ -1133,3 +1133,25 @@ does not authorize another exercise. Before live use independently review
 the real ordinary successor archive and exact guard/unit bytes, confirm
 physical attendance and verify the backend and client evidence. Routine
 updates do not intentionally fail. No current authority is opened.
+
+
+### 69F-I61 — authenticated private file round trip
+
+An agent explicitly advertises a versioned file-probe capability. The
+existing authenticated Remote Desktop file socket accepts one server-owned
+64-byte random challenge, with no supplied path. The actual FileArea
+implementation offers, writes in two chunks, atomically commits, downloads
+and deletes only the challenge within a temporary private staging area.
+The backend validates the actual download frames and bytes, session ID and
+connection object, then revalidates the exact deployment, release, boot,
+runtime commit and active credential before recording only hashes and
+lifecycle in the server-owned Remote Desktop journal. Agent and browser
+event routes cannot create that proof. No user's home files are accessed.
+This is the machine file round-trip gate, not evidence of browser UI,
+normal kiosk-home permissions or cross-filesystem behavior; those remain
+separate physical and compatibility coverage. Old clients remain
+NOT_OBSERVED until a capable approved release is installed. A failed
+bounded attempt may retry at most twice after expiry plus a five-minute
+cooldown, never after a recorded success. The per-tick scan is bounded to
+four clients. No release identity, distribution authority or deployed
+client is changed by this source-only package.

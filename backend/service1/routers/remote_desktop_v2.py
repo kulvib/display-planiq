@@ -31,6 +31,7 @@ from starlette.responses import FileResponse
 from ..auth import get_access_token_session_binding, validate_browser_auth_session_binding, verify_ws_token
 from ..client_activity import end_activity_lease, maintain_activity_lease
 from ..db import engine
+from .. import clientflow_file_qualification as file_qualification
 from ..db_hotpath_telemetry import instrument_websocket_recheck
 from ..models import Client, User
 from ..http_ws_relay import close_relay, create_relay, get_relay, require_relay_scope
@@ -1036,6 +1037,101 @@ async def _handle_operation_result(client_id: int, session_id: str, message: dic
     })
 
 
+# A probe is server-owned and never enters ordinary browser relay queues.
+FILE_QUALIFICATION_PROBES: dict[str, tuple[AgentChannel, asyncio.Queue]] = {}
+FILE_QUALIFICATION_CURSOR = 0
+
+
+def _reserve_file_qualification(channel, runtime_commit, challenge):
+    with Session(engine) as session:
+        result = file_qualification.reserve(session, channel.client_id,
+            credential_id=channel.credential_id, token_version=channel.token_version,
+            runtime_commit=runtime_commit, challenge=challenge, now=datetime.now(timezone.utc))
+        session.commit()
+        return result
+
+
+def _persist_file_qualification(sid, context, result):
+    with Session(engine) as session:
+        file_qualification.record_success(session, sid, context, result,
+                                          now=datetime.now(timezone.utc))
+        session.commit()
+
+
+def _receive_file_qualification(channel, message):
+    if message.get("type") not in {file_qualification.RESULT, file_qualification.ERROR}:
+        return False
+    sid = message.get("session_id")
+    entry = FILE_QUALIFICATION_PROBES.get(sid) if isinstance(sid, str) else None
+    if entry is not None and entry[0] is channel and FILE_AGENTS.get(channel.client_id) is channel:
+        queue = entry[1]
+        try:
+            queue.put_nowait(message)
+        except asyncio.QueueFull:
+            while not queue.empty():
+                queue.get_nowait()
+            queue.put_nowait({"type": file_qualification.ERROR})
+    return True
+
+
+async def _run_file_qualification(channel, runtime_commit):
+    challenge = file_qualification.Challenge()
+    sid = None
+    try:
+        if FILE_AGENTS.get(channel.client_id) is not channel:
+            return
+        if not await asyncio.to_thread(_remote_desktop_agent_channel_valid, channel):
+            return
+        reserved = await asyncio.to_thread(_reserve_file_qualification, channel, runtime_commit, challenge)
+        if reserved is None:
+            return
+        payload, context = reserved
+        sid = payload["session_id"]
+        queue = asyncio.Queue(maxsize=2)
+        FILE_QUALIFICATION_PROBES[sid] = (channel, queue)
+        if FILE_AGENTS.get(channel.client_id) is not channel:
+            return
+        await asyncio.wait_for(_send_agent(channel, payload), timeout=5)
+        response = await asyncio.wait_for(queue.get(), timeout=20)
+        result = challenge.verify(response, sid)
+        if (FILE_AGENTS.get(channel.client_id) is not channel
+                or not await asyncio.to_thread(_remote_desktop_agent_channel_valid, channel)
+                or FILE_AGENTS.get(channel.client_id) is not channel):
+            return
+        await asyncio.to_thread(_persist_file_qualification, sid, context, result)
+        logger.info("machine_file_qualification_verified client_id=%s", channel.client_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.info("machine_file_qualification_pending client_id=%s reason=%s",
+                    channel.client_id, type(exc).__name__)
+    finally:
+        if sid is not None:
+            FILE_QUALIFICATION_PROBES.pop(sid, None)
+
+
+async def file_qualification_tick():
+    global FILE_QUALIFICATION_CURSOR
+    from .. import clientflow_machine_install as machine
+    from ..clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
+
+    runtime_commit = os.environ.get("RENDER_GIT_COMMIT", "")
+    if (not IS_PRODUCTION or os.environ.get("DATABASE_URL") != machine.DB_URL
+            or not re.fullmatch(r"[a-f0-9]{40}", runtime_commit)):
+        return
+    async with LOCK:
+        if len(FILE_AGENTS) > MAX_REVIEW_CLIENTS or FILE_QUALIFICATION_PROBES:
+            return
+        ordered = sorted(FILE_AGENTS)
+        selected = ([cid for cid in ordered if cid > FILE_QUALIFICATION_CURSOR]
+                    + [cid for cid in ordered if cid <= FILE_QUALIFICATION_CURSOR])[:4]
+        if not selected:
+            return
+        FILE_QUALIFICATION_CURSOR = selected[-1]
+        channels = [FILE_AGENTS[cid] for cid in selected]
+    await asyncio.gather(*(_run_file_qualification(channel, runtime_commit) for channel in channels))
+
+
 async def _handle_file_agent_message(client_id: int, message: dict[str, Any]) -> None:
     message_type = str(message.get("type") or "")
     session_id = str(message.get("session_id") or "")
@@ -1337,7 +1433,8 @@ async def remote_desktop_agent_files_ws(websocket: WebSocket, client_id: int):
                     await _close_with_reason(websocket, exc.close_code, exc.message)
                     return
                 continue
-            await _handle_file_agent_message(client_id, decoded.payload)
+            if not _receive_file_qualification(channel, decoded.payload):
+                await _handle_file_agent_message(client_id, decoded.payload)
     except WebSocketDisconnect:
         pass
     finally:

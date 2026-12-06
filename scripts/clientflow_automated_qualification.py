@@ -206,6 +206,14 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                     "authenticated_standard_pty_challenge", **({"evidence": proof} if proof else {})))
             except DENIED:
                 checks.append(_entry(name, "FAIL", "authenticated_standard_pty_challenge"))
+        elif name == "file_transfer_round_trip" and live[0].get("evidence", {}).get("boot_id"):
+            from service1.clientflow_file_qualification import DENIED as FILE_DENIED, observe
+            try:
+                proof = observe(session, client_id, runtime_commit=expected_runtime_commit, now=now)
+                checks.append(_entry(name, "PASS" if proof else "NOT_OBSERVED",
+                    "authenticated_private_file_area_round_trip", **({"evidence": proof} if proof else {})))
+            except FILE_DENIED:
+                checks.append(_entry(name, "FAIL", "authenticated_private_file_area_round_trip"))
         elif name == "livestream_actual_frames_and_proportions" and publication is not None:
             checks.append(_entry(name, "NOT_OBSERVED", "server_media_publication_only",
                                  supporting_evidence=publication))

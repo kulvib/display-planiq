@@ -25,6 +25,7 @@ from .native_rdp_autologin import (
     AutologinUnavailable, open_managed_native_rdp_login, request_sealed_native_rdp_login,
 )
 from .remote_desktop_files import FileArea
+from . import remote_desktop_file_probe as file_probe
 from .remote_desktop_input_queue import InputLaneQueue
 from .status import report_status_periodically
 from .unix_rpc import RpcError, call
@@ -93,6 +94,7 @@ class RemoteDesktopAgent:
         self.credential = DomainCredential.load(Domain.REMOTE_DESKTOP)
         self.transport = DomainTransport(self.credential)
         self.file_area = FileArea(FILE_ROOT, FILE_STAGING_ROOT)
+        self._file_probe_at: float | None = None
         self.stream_tasks: dict[str, asyncio.Task[None]] = {}
         self.native_rdp_tasks: dict[str, asyncio.Task[None]] = {}
         # session -> request id, task, envelope sent, tunnel attached
@@ -682,6 +684,19 @@ class RemoteDesktopAgent:
         message_type = str(message.get("type") or "")
         session_id = self._session_id(message)
         transfer_id = str(message.get("transfer_id") or "")
+        if message_type == file_probe.REQUEST:
+            try:
+                now = time.monotonic()
+                if self.file_sessions or (self._file_probe_at is not None
+                                          and now-self._file_probe_at < 60):
+                    raise ValueError("Machine file probe busy")
+                self._file_probe_at = now
+                result = await asyncio.to_thread(file_probe.run_file_probe, message,
+                                                 self.file_area.staging_root)
+            except (ValueError, RuntimeError, OSError, TypeError, KeyError):
+                result = {"type": file_probe.ERROR, "session_id": session_id}
+            await self._send_file(result)
+            return
         try:
             if message_type == "session_open":
                 self.file_sessions.add(session_id)
@@ -998,6 +1013,7 @@ class RemoteDesktopAgent:
             "capture_socket": os.path.exists(CAPTURE_SOCKET),
             "input_socket": os.path.exists(INPUT_SOCKET),
             "file_root": str(FILE_ROOT),
+            file_probe.CAPABILITY: 1,
         }
 
     async def run(self) -> None:
