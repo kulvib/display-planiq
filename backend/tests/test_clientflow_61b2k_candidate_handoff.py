@@ -342,12 +342,8 @@ def test_full_unsigned_1248_handoff_with_exact_active_1248_catalog(scenario):
 
 
 def test_actual_sealed_successor_source_preflight_does_not_authorize_release(scenario):
-    current = handoff_gate.source_preflight(ROOT)
-    assert current['release_id'] == 'clientflow-1.4.9-seq-1259'
-    assert current['artifact_verified'] is False
-    assert current['release_approved'] is False
-    assert current['deployment_authorized'] is False
-    assert current['physical_pilot_accepted'] is False
+    with pytest.raises(handoff_gate.HandoffError, match='stable_catalog_changed'):
+        handoff_gate.source_preflight(ROOT)
     repo, _, _, _ = _scenario_closed(scenario, '1.4.8', 1258)
     report = handoff_gate.source_preflight(repo)
     assert report['release_id'] == 'clientflow-1.4.8-seq-1258'
@@ -481,6 +477,7 @@ def _scenario_closed(scenario, version, seq):
         input_path.write_bytes(historical_1258_source_bytes('client/release/release-input.json'))
     if seq == 1259:
         from clientflow_69f_candidate_contract import SEALED_SUCCESSOR_PINS
+        from scripts.tests.qualification_registry_fixture import historical_1259_source_bytes
         # The handoff also verifies the entire immutable closed-catalog chain.
         for name in (*SEALED_SUCCESSOR_PINS, 'client/VERSION', 'client/release/release-input.json',
                      'backend/service1/clientflow_release_catalog_1252_closed.stage.json',
@@ -488,7 +485,7 @@ def _scenario_closed(scenario, version, seq):
                      'backend/service1/clientflow_release_catalog_1255_closed.stage.json'):
             destination = repo / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / name, destination)
+            destination.write_bytes(historical_1259_source_bytes(name))
     rid = f'clientflow-{version}-seq-{seq}'
     candidate = rid + '-candidate.tar'
     installer = f'clientflow-installer-{version}.pyz'

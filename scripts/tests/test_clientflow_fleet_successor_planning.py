@@ -208,3 +208,35 @@ def test_fresh_fleet_dependency_changes_fail_closed(fault):
         plan["rotation_authorized"] = True
     with pytest.raises(ValueError):
         validate_live_fleet_dependencies(registry, plan, **kw)
+
+
+@pytest.mark.parametrize("count", [1, 25, 50, 100])
+def test_reviewed_1259_successor_preserves_history_and_mixed_fleet(count):
+    from service1.clientflow_fleet_review_chain import reviewed_chain
+    from service1.clientflow_managed_release_registry import load_registry
+    chain = reviewed_chain()
+    assert len(chain) >= 2
+    entry = chain[1]
+    registry = entry["predecessor"]
+    evidence = json.loads((ROOT / "backend/service1/clientflow_successor_1259_review.stage.json").read_bytes())
+    obs = evidence["preflight"]
+    sources = [p["source_release_id"] for p in evidence["matrix_pairs"]]
+    seq = {r["snapshot"]["target_release_id"]: r["snapshot"]["target_release_sequence"]
+           for r in registry["releases"]}
+    installed = {str(1000+i): sources[i % len(sources)] for i in range(count)}
+    obs["database"]["clients"] = {cid: {"release_id": rid,
+        "evidence": "durable_installation", "online": int(cid) % 4 != 0}
+        for cid, rid in installed.items()}
+    obs["survey"]["installed"] = installed
+    obs["survey"]["installed_high_water"] = {cid: seq[rid] for cid, rid in installed.items()}
+    plan = compile(registry, evidence, chain[0]["reference"])
+    assert plan["registry_draft"] == entry["review"]["registry_draft"]
+    assert load_registry() == chain[-1]["review"]["registry_draft"]
+    assert len(plan["provisional_closed_edges"]) == 8
+    assert plan["fleet_count"] == count
+    assert plan["after"] == ["clientflow-1.4.5-seq-1255",
+        "clientflow-1.4.8-seq-1258", "clientflow-1.4.9-seq-1259"]
+    assert plan["outgoing"] == "clientflow-1.4.7-seq-1257"
+    assert plan["archive_reference_draft"][:-1] == chain[0]["reference"]["verified"]
+    assert all(plan[key] is False for key in AUTHORITY_FLAGS)
+    assert plan["projected_retention"]["archive_removal_candidates"] == []

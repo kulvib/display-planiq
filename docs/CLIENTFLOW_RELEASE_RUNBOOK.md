@@ -783,3 +783,20 @@ including credential-free ordinary and long-path runtime reconstruction.
 Require actual green audit evidence and fresh authenticated live inventory before
 compiling a successor review. Do not change the existing registry, catalog,
 rotation, release authority, client state, or approved archive bytes in this step.
+
+### 69F-I49C — register reviewed closed successor 1259
+
+The exact revision-8 preflight at 2026-12-06T13:32:41.245258+00:00 observed
+634454016 available bytes and authenticated 1258 high-water 1258, no
+previous pointer and no outstanding authority. The independent archive
+run 47654400960 job 146097402029 and eight-source matrix 47653080652 job
+146093283096 bind the next immutable review. Revision 9 selects 1259 with
+fingerprint e43dcad40c91c552bbb39d390b5e51e1b75f7719a9fcc9d6e41b56d140ce74f4; standard 1255 stays closed, retained projection
+1255/1258/1259. Preserve every archive, historical edge and local release.
+The runtime fence remains owned by the entrypoint. A live read-only
+preflight uses only the separate shared store lock, checks journal absence
+and exact directory identity, and reads a repeatable-read transaction.
+Startup repeats fresh checks with its inherited exclusive mount fence,
+store lock and authority worker. Source registration is not physical proof
+or authority to open ordinary updates, rollback, fresh installs or promotion.
+No duplicate build, pilot, archive replacement or manual state edits.

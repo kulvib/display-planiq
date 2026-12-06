@@ -338,8 +338,11 @@ def test_sealed_successor_is_unsigned_build_only_and_historical_source_still_is(
     report = gate.inspect(REPO)
     assert report['source_verified'], report['checks']
     assert (report['version'], report['release_sequence']) == ('1.4.9', 1259)
-    assert report['candidate_identity_advanced'] is True
-    assert report['result'] == 'READY_FOR_UNSIGNED_CANDIDATE_BUILD'
+    assert report['candidate_identity_advanced'] is False
+    assert report['result'] == 'STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE'
+    sealed = _copy_repository(tmp_path / 'sealed')
+    _stage_sealed_successor(sealed)
+    assert gate.inspect(sealed)['candidate_identity_advanced'] is True
     assert not report['release_approved'] and not report['deployment_authorized']
     root = _copy_repository(tmp_path)
     _stage_cache_fixed_source(root)
@@ -548,8 +551,9 @@ def test_cache_fixed_candidate_rejects_existing_approval_lock(tmp_path):
 
 def _stage_sealed_successor(root):
     from clientflow_69f_candidate_contract import SEALED_SUCCESSOR_PINS
+    from scripts.tests.qualification_registry_fixture import historical_1259_source_bytes
     for name in (*SEALED_SUCCESSOR_PINS, 'client/VERSION', 'client/release/release-input.json'):
-        (root / name).write_bytes((REPO / name).read_bytes())
+        (root / name).write_bytes(historical_1259_source_bytes(name))
         _rehash(root, name)
 
 

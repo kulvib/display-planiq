@@ -184,3 +184,18 @@ def historical_1258_source_bytes(name):
         assert hashlib.sha256(raw).hexdigest() == "7808dce7c164e18e503b0fb8a4403bdd63fd749e150922f255a524c22d99db05"
         return raw
     return (Path(__file__).resolve().parents[2] / name).read_bytes()
+
+
+def historical_1259_source_bytes(name):
+    """Read exact pinned revision-8 build inputs; no substitution of revision 9."""
+    from scripts.clientflow_69f_candidate_contract import SEALED_SUCCESSOR_PINS
+    root = Path(__file__).resolve().parents[2]
+    fixtures = Path(__file__).parent / "fixtures"
+    special = {
+        "backend/service1/clientflow_managed_release_registry.json": "clientflow_1259_build_registry.json",
+        "backend/service1/clientflow_fleet_review_chain.py": "clientflow_1259_build_review_chain.py.txt",
+    }
+    raw = (fixtures / special[name] if name in special else root / name).read_bytes()
+    if name in SEALED_SUCCESSOR_PINS:
+        assert hashlib.sha256(raw).hexdigest() == SEALED_SUCCESSOR_PINS[name]
+    return raw
