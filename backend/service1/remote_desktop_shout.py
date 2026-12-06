@@ -36,6 +36,7 @@ class ShoutRequest:
                 and message.get("shout_request_id") == self.agent_id
                 and type(message.get("duration")) is int
                 and message["duration"] == self.duration
+                and self.deadline - TIMEOUT_SECONDS + self.duration <= now
                 and mapped_at <= now <= mapped_at + self.duration + 10)
 
     def can_replace(self, channel, now):

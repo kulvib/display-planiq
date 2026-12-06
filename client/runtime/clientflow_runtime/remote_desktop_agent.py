@@ -562,8 +562,16 @@ class RemoteDesktopAgent:
             if status.get("request_id") != request_id or status.get("duration") != duration:
                 return
             if status.get("state") == "completed":
-                await self._send_control({"type": "shout_completed", "session_id": session_id,
-                    "shout_request_id": request_id, "duration": duration})
+                try:
+                    # Use the captured socket inside the lock. A reconnect
+                    # must not move this completion onto a different channel.
+                    async with self.control_send_lock:
+                        if self.control_ws is not channel or session_id not in self.control_sessions:
+                            return
+                        await channel.send(json.dumps({"type": "shout_completed", "session_id": session_id,
+                            "shout_request_id": request_id, "duration": duration}, separators=(",", ":")))
+                except (ConnectionClosed, WebSocketException, OSError, RuntimeError, TransportError):
+                    return
                 return
             if status.get("state") != "running":
                 return

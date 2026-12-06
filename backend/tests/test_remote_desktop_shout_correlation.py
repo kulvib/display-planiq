@@ -73,6 +73,8 @@ def test_completion_is_duration_and_channel_bound():
     request = ShoutRequest.create(channel, "a"*32, True, 10, 8)
     message = {"shout_request_id":request.agent_id,"duration":8}
     assert request.completion_matches(channel, message, 19, 11)
+    assert not request.completion_matches(channel, message, 11, 11)
+    assert not request.completion_matches(channel, message, 17.99, 11)
     assert not request.completion_matches(object(), message, 19, 11)
     assert not request.completion_matches(channel, {**message,"duration":9}, 19, 11)
     assert not request.completion_matches(channel, {**message,"shout_request_id":"b"*32}, 19, 11)
