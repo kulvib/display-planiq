@@ -216,6 +216,7 @@ def test_recovery_diagnostics_do_not_grant_authority(monkeypatch, observed):
 
 def test_overlay_lifecycle_support_never_promotes_physical_shout_gate(monkeypatch, observed):
     from service1 import clientflow_shout_qualification as shout
+    from service1 import clientflow_native_rdp_qualification as native
     from service1 import clientflow_file_qualification as files
     from service1 import clientflow_terminal_qualification as terminal
     live = [{"check":name,"state":"PASS","source":"synthetic"} for name in qualification.LIVE_REQUIRED]
@@ -225,7 +226,11 @@ def test_overlay_lifecycle_support_never_promotes_physical_shout_gate(monkeypatc
     monkeypatch.setattr(terminal,"observe",lambda *a,**k:None)
     proof = {"operator_overlay_lifecycle_observed":True,"physical_pixels_verified":False}
     monkeypatch.setattr(shout,"observe",lambda *a,**k:proof)
+    native_proof={"encrypted_bidirectional_transport_observed":True,"rdp_login_verified":False}
+    monkeypatch.setattr(native,"observe",lambda *a,**k:native_proof)
     report=run()
+    rd=next(r for r in report["checks"] if r["check"]=="remote_desktop_connect_and_login")
+    assert rd["state"]=="NOT_OBSERVED" and rd["supporting_evidence"]==native_proof
     check=next(r for r in report["checks"] if r["check"]=="shout_out_round_trip")
     assert check["state"]=="NOT_OBSERVED" and check["supporting_evidence"]==proof
     assert report["promotion_authorized"] is False

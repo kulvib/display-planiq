@@ -12,6 +12,8 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import logging
+import os
+import re
 import time
 import uuid
 
@@ -21,6 +23,7 @@ from sqlalchemy import update
 from sqlmodel import Session
 
 from ..db import engine
+from .. import clientflow_native_rdp_qualification as qualification
 from ..remote_desktop_v2 import (
     SESSION_SECONDS, authorize_native_rdp_client, native_rdp_pilot_admitted,
     native_rdp_transport_allowed, verify_remote_desktop_agent_token,
@@ -92,6 +95,9 @@ class NativeRdpTunnel:
     status_announced: bool = False
     browser_to_agent: BinaryFlow = field(default_factory=BinaryFlow)
     agent_to_browser: BinaryFlow = field(default_factory=BinaryFlow)
+    observation_binding: dict | None = None
+    observation_opened_at: datetime | None = None
+    observation_attempted: bool = False
 
     def authorized_browser(self) -> bool:
         active = BROWSERS.get(self.session_id)
@@ -156,12 +162,55 @@ def _traffic_summary(tunnel: NativeRdpTunnel, phase: str) -> None:
     )
 
 
+def _qualification_context(client_id, channel):
+    runtime = os.environ.get("RENDER_GIT_COMMIT", "")
+    if not re.fullmatch(r"[a-f0-9]{40}", runtime):
+        return None
+    try:
+        with Session(engine) as db:
+            value = qualification.context(db, client_id, runtime_commit=runtime, now=datetime.now(timezone.utc))
+            if (value is not None and str(value["credential_id"]) == str(channel.credential_id)
+                    and value["token_version"] == channel.token_version):
+                return value
+    except Exception as exc:
+        logger.info("native_rdp_evidence_unavailable reason=%s", type(exc).__name__)
+    return None
+
+
+def _persist_transport(session_id, user_id, details, now):
+    try:
+        with Session(engine) as db:
+            qualification.record(db, session_id, user_id, details, now=now)
+            db.commit()
+    except Exception as exc:
+        logger.info("native_rdp_evidence_not_recorded reason=%s", type(exc).__name__)
+
+
+async def _observe_transport(tunnel):
+    if (tunnel.observation_attempted or tunnel.observation_binding is None
+            or tunnel.observation_opened_at is None or tunnel.closed.is_set()
+            or tunnel.agent is None or not tunnel.ready.is_set()
+            or not tunnel.managed_request_id
+            or not tunnel.browser_to_agent.frames or not tunnel.agent_to_browser.frames):
+        return
+    tunnel.observation_attempted = True
+    if not tunnel.authorized_browser() or not tunnel.authorized_agent():
+        return
+    data = {"binding": tunnel.observation_binding, "tunnel_id": tunnel.tunnel_id,
+            "request_id": tunnel.managed_request_id, "opened_at": tunnel.observation_opened_at.isoformat(),
+            "browser_transport": _binary_transport(tunnel.browser), "agent_transport": _binary_transport(tunnel.agent),
+            "browser_frames": tunnel.browser_to_agent.frames, "browser_bytes": tunnel.browser_to_agent.bytes,
+            "agent_frames": tunnel.agent_to_browser.frames, "agent_bytes": tunnel.agent_to_browser.bytes}
+    await asyncio.to_thread(_persist_transport, tunnel.session_id, tunnel.user_id, data, datetime.now(timezone.utc))
+
+
 async def _watch_traffic(tunnel: NativeRdpTunnel) -> None:
     while not tunnel.closed.is_set():
         try:
             await asyncio.wait_for(tunnel.closed.wait(), timeout=10.0)
         except asyncio.TimeoutError:
             _traffic_summary(tunnel, "active")
+            await _observe_transport(tunnel)
             if tunnel.renewable:
                 if not await renew_managed_tunnel(tunnel):
                     await _cleanup(tunnel)
@@ -457,6 +506,12 @@ async def native_rdp_browser_ws(ws: WebSocket, client_id: int, session_id: str) 
                 return
             if CONTROL_AGENTS.get(client_id) is not control:
                 return
+            if managed_request_id is not None:
+                tunnel.observation_binding = await asyncio.to_thread(_qualification_context, client_id, control)
+                tunnel.observation_opened_at = datetime.now(timezone.utc)
+                if (tunnel.closed.is_set() or not tunnel.authorized_browser()
+                        or CONTROL_AGENTS.get(client_id) is not control):
+                    return
             await _send_agent(control, {
                 "type": "native_rdp_open",
                 "session_id": session_id,

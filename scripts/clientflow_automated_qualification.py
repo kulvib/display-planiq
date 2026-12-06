@@ -222,6 +222,14 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                     **({"supporting_evidence": proof} if proof else {})))
             except SHOUT_DENIED:
                 checks.append(_entry(name, "FAIL", "authenticated_operator_overlay_lifecycle_only"))
+        elif name == "remote_desktop_connect_and_login" and live[0].get("evidence", {}).get("boot_id"):
+            from service1.clientflow_native_rdp_qualification import DENIED as RD_DENIED, observe
+            try:
+                proof = observe(session, client_id, runtime_commit=expected_runtime_commit, now=now)
+                checks.append(_entry(name, "NOT_OBSERVED", "authenticated_native_rdp_transport_only",
+                    **({"supporting_evidence": proof} if proof else {})))
+            except RD_DENIED:
+                checks.append(_entry(name, "FAIL", "authenticated_native_rdp_transport_only"))
         elif name == "current_boot_and_kiosk_content":
             evidence = live[1].get("evidence", {})
             document = evidence.get("browser_document")

@@ -430,8 +430,8 @@ export default function RemoteDesktop() {
               const width = snapshot?.display_resolution_current_width;
               const height = snapshot?.display_resolution_current_height;
               if ([width, height].every(value => Number.isSafeInteger(value) && value > 0 && value <= 32768)) {
-                setConfirmedDisplay(previous => previous?.width === width && previous?.height === height
-                  ? previous : { width, height });
+                setConfirmedDisplay(previous => previous?.clientId === Number(clientId) && previous.width === width && previous.height === height
+                  ? previous : { clientId: Number(clientId), width, height });
               } else {
                 setConfirmedDisplay(null);
               }
@@ -1688,7 +1688,7 @@ export default function RemoteDesktop() {
       onDesiredChange={setNativeDesktopWanted}
       idleStopped={idleStopped}
       idleWarningOpen={Boolean(idleWarning)}
-      confirmedDisplay={confirmedDisplay}
+      confirmedDisplay={confirmedDisplay?.clientId === Number(clientId) ? confirmedDisplay : null}
     />
   ) : (
     <Stack spacing={1.2} sx={{ minWidth: 0 }}>
