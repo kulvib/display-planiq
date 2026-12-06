@@ -126,6 +126,40 @@ def _kiosk(display, now):
             "actual_screen_content_verified": False}
 
 
+def _kiosk_document(display, desired, now, completed_at):
+    """Allowlisted document evidence, never actual screen pixels."""
+    runtime = _mapping(display.get("runtime"))
+    document = runtime.get("browser_document")
+    if document is None:
+        return None
+    document = _mapping(document)
+    if document.get("state") in {"unknown", "different_document"}:
+        return None
+    expected = {"state", "schema_version", "browser_pid", "configuration_revision", "observed_at",
+        "configured_document_match", "ready", "visible", "has_body", "viewport_positive", "contentful_paint"}
+    managed.require(set(document) == expected and document["state"] == "observed"
+                    and type(document["schema_version"]) is int and document["schema_version"] == 1
+                    and _positive(document["browser_pid"]) and document["browser_pid"] == runtime.get("browser_pid")
+                    and type(document["configuration_revision"]) is int
+                    and desired is not None and document["configuration_revision"] == desired.revision
+                    and document["configuration_revision"] == runtime.get("configuration_revision"),
+                    "Document observation context differs")
+    stamp = document["observed_at"]
+    managed.require(type(stamp) in (float, int) and math.isfinite(stamp) and abs(stamp) < 253402300799,
+                    "Document observation timestamp differs")
+    measured = datetime.fromtimestamp(stamp, timezone.utc)
+    managed.require(fresh(measured, now, MAX_FULLSCREEN_AGE_SECONDS,
+                          skew=MAX_CLOCK_SKEW_SECONDS, not_before=completed_at),
+                    "Document observation expired")
+    flags = ("configured_document_match", "ready", "visible", "has_body", "viewport_positive", "contentful_paint")
+    managed.require(all(type(document[key]) is bool for key in flags), "Document metrics differ")
+    if not all(document[key] for key in flags):
+        return None
+    return {"configured_document_and_paint_observed": True,
+            "configuration_revision": desired.revision, "observed_at": measured.isoformat(),
+            "actual_screen_content_verified": False}
+
+
 def _lockdown(display):
     lockdown = _mapping(display.get("kiosk_lockdown"))
     managed.require(lockdown.get("schema_version") == 1
@@ -236,7 +270,17 @@ def evaluate_live_runtime(presence, policy, desired, now, completed_at):
         lambda: _configuration(display, desired, presence.display.agent_version),
         lambda: _inventory(system, now),
     )
-    return [identity] + [_check(name, verify) for name, verify in zip(CHECKS[1:], verifiers, strict=True)]
+    checks = [identity] + [_check(name, verify) for name, verify in zip(CHECKS[1:], verifiers, strict=True)]
+    # Only use a document observed with the currently running fullscreen
+    # browser and exact applied configuration. Legacy clients remain valid.
+    if checks[1]["state"] == "PASS" and checks[5]["state"] == "PASS":
+        try:
+            document = _kiosk_document(display, desired, now, completed_at)
+            if document is not None:
+                checks[1]["evidence"]["browser_document"] = document
+        except DENIED:
+            checks[1]["evidence"]["browser_document_state"] = "INVALID"
+    return checks
 
 
 def _isolated_identity(domain, row, credentials, *, client_id, boot, version, now, completed_at, approved):

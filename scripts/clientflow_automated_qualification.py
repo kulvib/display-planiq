@@ -222,6 +222,12 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                     **({"supporting_evidence": proof} if proof else {})))
             except SHOUT_DENIED:
                 checks.append(_entry(name, "FAIL", "authenticated_operator_overlay_lifecycle_only"))
+        elif name == "current_boot_and_kiosk_content":
+            evidence = live[1].get("evidence", {})
+            document = evidence.get("browser_document")
+            checks.append(_entry(name, "NOT_OBSERVED",
+                "authenticated_current_kiosk_document_and_paint_only" if document else "no_authenticated_functional_producer",
+                **({"supporting_evidence": document} if document else {})))
         elif name == "livestream_actual_frames_and_proportions" and publication is not None:
             checks.append(_entry(name, "NOT_OBSERVED", "server_media_publication_only",
                                  supporting_evidence=publication))

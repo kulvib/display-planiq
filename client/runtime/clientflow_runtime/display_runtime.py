@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 import websockets
 
 from .browser_fullscreen import probe_browser_fullscreen
+from .browser_document import probe_browser_observation
 from .display_internet import InternetMonitor
 from .kiosk_consent import CONSENT_CSS, early_protection_script
 from .atomic import atomic_write_json
@@ -103,8 +104,11 @@ class DisplayRuntime:
         self.browser_fullscreen_at: float | None = None
         self.browser_fullscreen_pid: int | None = None
         self.next_fullscreen_probe = 0.0
-        self.fullscreen_future: Future[str] | None = None
+        self.fullscreen_future: Future[dict[str, Any]] | None = None
         self.fullscreen_future_pid: int | None = None
+        self.fullscreen_future_configuration: tuple | None = None
+        self.browser_document: dict[str, Any] | None = None
+        self.browser_document_binding: tuple | None = None
         self._last_status_payload: dict[str, Any] = {}
         self.display_power = self._load_display_power()
         self.internet = InternetMonitor()
@@ -149,6 +153,18 @@ class DisplayRuntime:
         state = str(value.get("state") or "") if isinstance(value, dict) else ""
         return state if state in {"on", "off"} else "unknown"
 
+    def _document_binding(self):
+        if not self.browser or self.browser.poll() is not None:
+            return None
+        return (self.browser.pid, self.configuration.get("revision"), self.configuration.get("kiosk_url"))
+
+    def _document_snapshot(self, state):
+        binding = self._document_binding()
+        if (state != "running" or binding is None
+                or getattr(self, "browser_document_binding", None) != binding):
+            return None
+        return getattr(self, "browser_document", None)
+
     def _status(self, state: str, **details: Any) -> None:
         payload = {
             "schema_version": 1,
@@ -171,6 +187,7 @@ class DisplayRuntime:
                 if state == "running" and self.browser and self.browser.poll() is None
                 and self.browser.pid == self.browser_fullscreen_pid else None
             ),
+            "browser_document": self._document_snapshot(state),
             "updated_at": time.time(),
             **details,
         }
@@ -187,21 +204,37 @@ class DisplayRuntime:
             except Exception:
                 measured = "unknown"
             probe_pid = self.fullscreen_future_pid
+            probe_configuration = getattr(self, "fullscreen_future_configuration", None)
             self.fullscreen_future = None
             self.fullscreen_future_pid = None
+            self.fullscreen_future_configuration = None
             current = self._last_status_payload
             if (
                 live_pid is not None and live_pid == probe_pid
                 and current.get("state") == "running" and current.get("browser_pid") == live_pid
             ):
-                self.browser_fullscreen = measured if measured in {"fullscreen", "windowed"} else "unknown"
+                # Accept the previous string contract in legacy fixtures;
+                # a current probe returns the paired document observation.
+                fullscreen = measured.get("fullscreen") if isinstance(measured, dict) else measured
+                self.browser_fullscreen = fullscreen if fullscreen in {"fullscreen", "windowed"} else "unknown"
                 self.browser_fullscreen_at = time.time()
+                self.browser_document = None
+                self.browser_document_binding = None
+                if (isinstance(measured, dict) and probe_configuration is not None
+                        and probe_configuration == self._document_binding()):
+                    document = measured.get("document")
+                    if isinstance(document, dict):
+                        self.browser_document = {**document, "schema_version": 1,
+                            "browser_pid": live_pid, "configuration_revision": probe_configuration[1],
+                            "observed_at": self.browser_fullscreen_at}
+                        self.browser_document_binding = probe_configuration
                 self.browser_fullscreen_pid = live_pid
                 # Preserve the last Chrome event and countdown timestamp.
                 updated = {
                     **current,
                     "browser_fullscreen": self.browser_fullscreen,
                     "browser_fullscreen_updated_at": self.browser_fullscreen_at,
+                    "browser_document": self._document_snapshot("running"),
                 }
                 self._last_status_payload = updated
                 atomic_write_shared_json(STATUS_PATH, updated, mode=0o640, group_gid=self.shared_group_gid)
@@ -213,7 +246,12 @@ class DisplayRuntime:
         ):
             self.next_fullscreen_probe = time.monotonic() + 10.0
             self.fullscreen_future_pid = live_pid
-            self.fullscreen_future = executor.submit(probe_browser_fullscreen)
+            self.fullscreen_future_configuration = self._document_binding()
+            # Preserve the old probe for a runtime without a configured URL.
+            if self.configuration.get("kiosk_url"):
+                self.fullscreen_future = executor.submit(probe_browser_observation, self.configuration["kiosk_url"])
+            else:
+                self.fullscreen_future = executor.submit(probe_browser_fullscreen)
 
     @staticmethod
     def _boot_id() -> str | None:
