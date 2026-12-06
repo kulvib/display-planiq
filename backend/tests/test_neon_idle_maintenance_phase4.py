@@ -218,11 +218,29 @@ def test_qualification_logs_bounded_rollback_candidates_without_script_import(mo
         "rollback_observation":{"state":"observed","rollback_authorized":False,
             "reinstall_authorized":False,"candidates":[{"sequence":1255,
             "source":"server","local_reported":True,"blockers":["source_protocol_closed"]}]}}
+    from service1.clientflow_qualification_summary import MACHINE_REQUIRED, FUNCTIONAL_REQUIRED
+    names = MACHINE_REQUIRED + FUNCTIONAL_REQUIRED
+    report["observed_client_count"] = 1
+    report["checks"] = {name: {"pass": 1, "fail": 0, "not_observed": 0} for name in names}
+    report["checks"]["selected_server_rollback"] = {"pass": 0, "fail": 0, "not_observed": 1}
+    report["all_required_checks_passed"] = False
+    expected_counts = {"pass": len(names)-1, "fail": 0, "not_observed": 1}
+    report["qualification_counts"] = {"observed_clients": 1, "required_gates": len(names),
+        "gate_counts": dict(expected_counts), "client_check_counts": dict(expected_counts)}
+    import builtins
+    original_import = builtins.__import__
+
+    def no_runtime_script_import(name, *args, **kwargs):
+        assert name != "scripts" and not name.startswith("scripts.")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_runtime_script_import)
     monkeypatch.setattr(subprocess,"run",lambda *a,**k:SimpleNamespace(
         returncode=0,stdout=json.dumps(report),stderr=""))
     with caplog.at_level(logging.INFO,logger="uvicorn.error"):
         main.observe_machine_qualification_once()
-        assert "machine_qualification_observation" in caplog.text
+        assert "machine_qualification_observation runtime=" in caplog.text
+        assert f"gates_pass={len(names)-1} gates_fail=0 gates_not_observed=1" in caplog.text
         assert "machine_rollback_observation" in caplog.text
         assert "1255:server:source_protocol_closed" in caplog.text
         caplog.clear()
@@ -231,6 +249,16 @@ def test_qualification_logs_bounded_rollback_candidates_without_script_import(mo
         assert "machine_qualification_observation" in caplog.text
         assert "machine_rollback_observation" not in caplog.text
         assert "untrusted text" not in caplog.text
+        caplog.clear()
+        report["qualification_counts"]["gate_counts"]["pass"] += 1
+        main.observe_machine_qualification_once()
+        assert "machine_qualification_observation runtime=" not in caplog.text
+        assert "machine_rollback_observation" not in caplog.text
+        caplog.clear()
+        report.pop("checks")
+        main.observe_machine_qualification_once()
+        assert "machine_qualification_observation_pending" in caplog.text
+        assert "machine_rollback_observation" not in caplog.text
 
 
 def test_rollback_cycle_history_compatible_baseline_no_mutation(monkeypatch):

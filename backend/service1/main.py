@@ -408,7 +408,7 @@ def observe_machine_qualification_once() -> None:
                 or not isinstance(blockers, list) or len(blockers) > 100
                 or any(not isinstance(b, str) or not re.fullmatch(r"[a-z0-9_]{1,100}", b) for b in blockers)):
             return
-        from scripts.clientflow_qualification_runtime_observer import aggregate_counts
+        from .clientflow_qualification_summary import aggregate_counts
         counts = aggregate_counts(report)
         if report.get("qualification_counts") != counts:
             return

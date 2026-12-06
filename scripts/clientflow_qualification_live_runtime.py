@@ -30,15 +30,7 @@ from service1.remote_desktop_v2_models import (
 )
 from service1.terminal_v2_models import TerminalAgentStatus, TerminalClient, TerminalCredential
 
-CHECKS = (
-    "live_domains_same_boot",
-    "live_kiosk_runtime_and_fullscreen",
-    "live_kiosk_lockdown",
-    "live_critical_services",
-    "live_network_and_time",
-    "live_display_configuration",
-    "live_update_inventory",
-)
+from service1.clientflow_qualification_summary import LIVE_REQUIRED as CHECKS
 # These are continuously running canonical units, not transient commands or
 # timers whose inactive state could be normal. Missing observations fail closed.
 CRITICAL_UNITS = (

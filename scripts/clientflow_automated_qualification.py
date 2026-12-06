@@ -17,42 +17,14 @@ from service1.clientflow_rollback_archive_reference import load_reference
 from scripts.audit_clientflow_managed_retention import collect_database
 from scripts.clientflow_qualification_reentry import observe_cycles
 from scripts.clientflow_qualification_source_ci import matches_source_observation
-from scripts.clientflow_qualification_live_runtime import CHECKS as LIVE_REQUIRED, observe_live_runtime
+from scripts.clientflow_qualification_live_runtime import observe_live_runtime
+from service1.clientflow_qualification_summary import FUNCTIONAL_REQUIRED, MACHINE_REQUIRED, LIVE_REQUIRED
 
 SCHEMA_VERSION = 1
 DENIED = (ValueError, RuntimeError, OSError)
 # Explicit requirements, not optional warnings. Each missing producer must be
 # connected to actual authenticated observations before it can ever pass.
-FUNCTIONAL_REQUIRED = (
-    "exact_release_source_ci",
-    "current_boot_and_kiosk_content",
-    "remote_desktop_connect_and_login",
-    "remote_desktop_pointer_click_drag_scroll_keyboard",
-    "remote_desktop_zoom_fullscreen_resolution",
-    "livestream_actual_frames_and_proportions",
-    "livestream_tab_visibility_and_concurrent_remote_desktop",
-    "terminal_round_trip",
-    "file_transfer_round_trip",
-    "shout_out_round_trip",
-    "system_network_diagnostics_configuration_updates",
-    "browser_release_administration",
-    "selected_server_rollback",
-    "selected_local_rollback",
-    "forward_reinstall_after_selected_rollback",
-)
-MACHINE_REQUIRED = (
-    "closed_order_policy",
-    "exact_source_control_binding",
-    "release_security_policy",
-    "quiescent_release_authority",
-    "installation_and_recovery_interlocks",
-    "retained_store_exact",
-    "reviewed_archive_provenance",
-    "client_inventory_complete",
-    "target_client_installation",
-    "authenticated_recovery",
-    *LIVE_REQUIRED,
-)
+
 
 
 def _entry(name, state, source, **details):
