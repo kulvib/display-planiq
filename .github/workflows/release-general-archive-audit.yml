@@ -1,0 +1,59 @@
+name: ClientFlow general approved archive audit
+
+"on":
+  workflow_run:
+    workflows: [Archive exact approved ClientFlow bundle to GitHub Release]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      archive_run_id:
+        description: Exact successful canonical archive run at current main
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: clientflow-general-approved-archive-audit
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Independently verify exact approved archive and retained predecessors
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_sha == github.sha))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout reviewed source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify provenance and download exact approved archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          ARCHIVE_RUN_ID: ${{ github.event.workflow_run.id || inputs.archive_run_id }}
+        run: python3 scripts/verify_clientflow_general_approved_archive.py download --directory "$RUNNER_TEMP/general-approved" --archive-run-id "$ARCHIVE_RUN_ID"
+
+      - name: Verify actual archive reconstruction without API credentials
+        run: python3 scripts/verify_clientflow_general_approved_archive.py compare --directory "$RUNNER_TEMP/general-approved" --output "$RUNNER_TEMP/GENERAL_APPROVED_ARCHIVE_EVIDENCE.json"
+
+      - name: Upload non-authorizing successor archive evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clientflow-general-approved-archive-${{ github.sha }}
+          path: ${{ runner.temp }}/GENERAL_APPROVED_ARCHIVE_EVIDENCE.json
+          if-no-files-found: error
+          retention-days: 30

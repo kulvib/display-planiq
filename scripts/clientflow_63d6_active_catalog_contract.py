@@ -204,11 +204,24 @@ def verified_mode(repo: Path) -> str:
                 return "closed_1255_standard"
             return "closed_1254_standard"
         return "closed_1250_baseline"
+    # Future managed standard selectors are derived from the exact reviewed
+    # registry, not a growing list of version-specific source branches.
+    if type(active.get("catalog_sequence")) is int and active["catalog_sequence"] > 1255:
+        try:
+            from clientflow_general_candidate_contract import reviewed_predecessor, closed_catalog
+            registry, _ = reviewed_predecessor(repo)
+            closed_catalog(repo, registry)
+            _, historical_sha = _strict_json(repo, STAGE_1248_PATH)
+            if historical_sha != STAGED_1248_SHA256:
+                raise ValueError("Historical 1248 catalog changed")
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise ActiveCatalogDenied("Unreviewed managed standard catalog") from exc
+        return "closed_reviewed_managed"
     raise ActiveCatalogDenied("Active catalog differs from pinned baseline/pilot")
 
 
 def projected_stable_1245(repo: Path) -> dict[str, Any]:
     """A historical baseline projection, never an active deployment catalog."""
     mode = verified_mode(repo)
-    active, _ = _strict_json(repo, STAGE_1248_PATH if mode in {"closed_1250_baseline", "closed_1251_standard", "closed_1252_standard", "closed_1254_standard", "closed_1255_standard"} else ACTIVE_PATH)
+    active, _ = _strict_json(repo, STAGE_1248_PATH if mode in {"closed_1250_baseline", "closed_1251_standard", "closed_1252_standard", "closed_1254_standard", "closed_1255_standard", "closed_reviewed_managed"} else ACTIVE_PATH)
     return {**active, "catalog_sequence": 1245, "releases": [active["releases"][0]]}

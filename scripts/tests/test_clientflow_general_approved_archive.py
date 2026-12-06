@@ -1,0 +1,79 @@
+"""General approved archive audit scope, identity and authority boundaries."""
+from pathlib import Path
+import json
+
+import pytest
+import yaml
+
+from scripts import verify_clientflow_general_approved_archive as gate
+
+ROOT = Path(__file__).resolve().parents[2]
+SHA = "a" * 40
+RID = "clientflow-2.0.0-seq-1260"
+
+
+def proof_and_record():
+    proof = {"build_id": 7, "candidate": "b"*64, "installer": "c"*64,
+             "reference": gate.continuation.reference(RID, 7, 8),
+             "matrix": {"run_id": 8, "artifact_id": 9, "audit_commit": SHA, "report_sha256": "d"*64}}
+    record = {"schema_version": 1, "source_commit": SHA, "release_build_run_id": 7,
+              "candidate_sha256": "b"*64, "installer_sha256": "c"*64,
+              "approval_reference": proof["reference"], "compatibility_matrix": dict(proof["matrix"]),
+              "approved_bundle_sha256": "e"*64, "approved_bundle_size": 1024}
+    return proof, record
+
+
+def test_new_target_is_derived_not_hardcoded():
+    proof, record = proof_and_record()
+    row = gate.target_row(record, proof, sha=SHA, approval_id=10, version="2.0.0", sequence=1260)
+    assert row["snapshot"]["target_release_id"] == RID
+    assert row["approval"]["github_release_tag"] == "clientflow-2.0.0-1260-approved-transport"
+    assert row["snapshot"]["bundle_sha256"] == "e"*64
+    with pytest.raises(ValueError):
+        gate.target_row(record, proof, sha=SHA, approval_id=10, version="2.0.1", sequence=1261)
+
+
+@pytest.mark.parametrize("field,value", [("source_commit", "f"*40),
+    ("approved_bundle_size", True), ("approval_reference", "other"), ("candidate_sha256", "f"*64)])
+def test_wrong_approval_denied(field, value):
+    proof, record = proof_and_record()
+    record[field] = value
+    with pytest.raises(ValueError):
+        gate.target_row(record, proof, sha=SHA, approval_id=10, version="2.0.0", sequence=1260)
+
+
+def test_scope_only_retained_plus_new_and_never_reuses_existing():
+    registry = gate.general.document(ROOT, gate.general.REGISTRY)
+    proof, record = proof_and_record()
+    target = gate.target_row(record, proof, sha=SHA, approval_id=10, version="2.0.0", sequence=1260)
+    assert {row["snapshot"]["target_release_id"] for row in gate.scope(registry, target)} == (
+        set(registry["retained_release_ids"]) | {RID})
+    with pytest.raises(ValueError):
+        gate.scope(registry, registry["releases"][-1])
+
+
+def test_approval_run_inventory_denies_ambiguity(monkeypatch):
+    row = {"id": 10, "path": ".github/workflows/release-approve.yml",
+           "head_branch": "main", "head_sha": SHA, "event": "workflow_dispatch",
+           "head_repository": {"full_name": gate.continuation.REPO},
+           "status": "completed", "conclusion": "success"}
+    monkeypatch.setattr(gate.continuation, "command", lambda *a: json.dumps(
+        [{"total_count": 1, "workflow_runs": [row]}]))
+    monkeypatch.setattr(gate.continuation, "api", lambda _: row)
+    assert gate.successful_approval(SHA) == 10
+    monkeypatch.setattr(gate.continuation, "command", lambda *a: json.dumps(
+        [{"total_count": 2, "workflow_runs": [row, {**row, "id": 11}]}]))
+    with pytest.raises(ValueError):
+        gate.successful_approval(SHA)
+
+
+def test_workflow_read_only_and_credentials_do_not_enter_reconstruction():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/release-general-archive-audit.yml").read_text())
+    job = workflow["jobs"]["verify"]
+    assert workflow["permissions"] == {}
+    assert job["permissions"] == {"contents": "read", "actions": "read"}
+    assert "github.event.workflow_run.head_sha == github.sha" in job["if"]
+    assert job["steps"][0]["with"]["persist-credentials"] is False
+    assert "GH_TOKEN" in job["steps"][1]["env"]
+    assert "env" not in job["steps"][2]
+    assert set(gate.AUTHORITY) >= {"deployment_authorized", "promotion_authorized", "registry_write_authorized"}

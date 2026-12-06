@@ -132,6 +132,13 @@ def verify(expected_source_sha: str, root: Path = ROOT) -> None:
                 raise ValueError("Approved successor identity cannot be rebuilt from changed source")
 
 
+    if type(release.get("release_sequence")) is int and release["release_sequence"] >= 1260:
+        # General successor source must be unregistered against the entire
+        # reviewed immutable registry, not just against a version-specific lock.
+        from clientflow_general_candidate_contract import general_candidate
+        general_candidate(root)
+
+
 def require_unpublished_inventory(tags, releases, *, version: str, sequence: int) -> None:
     """Fail closed on visible published/draft release, tag or asset collisions."""
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or type(sequence) is not int:

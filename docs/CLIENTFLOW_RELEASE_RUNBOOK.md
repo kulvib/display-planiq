@@ -958,3 +958,58 @@ recovery route. No new candidate identity is introduced by this change; 1259
 remains immutable. The new workflow is a source contract until real successful
 runs are observed for an eligible new candidate. Automatic technical archive
 is not standard promotion or physical qualification.
+
+
+### 69F-I54 — general unsigned candidate source and historical matrix
+
+Future candidate identity is declared in the existing source VERSION and
+release-input.json; no new hardcoded version branch is required. The same
+general contract is used by source admission, candidate handoff, duplicate
+build prevention and archive compatibility scope. It requires the exact
+closed reviewed fleet predecessor (full append-only evidence chain), three
+retained packages, reconciled high-water, exact closed catalog, unused next
+sequence, a newer version, matching platform/runtime inputs and every
+ordinary reviewed archive registration. An unresolved qualification,
+revocation/support mismatch, missing evidence or changed registry fails
+closed. Historical source gates and review entries remain unchanged.
+
+The actual historical transaction matrix requires structured health failure
+journals from 1254 onward and prepared-runtime seals from 1255 onward; future
+sources must satisfy those same invariants, not fall back on failure. The
+1259 archive is included for a subsequent candidate; 1253 remains archived
+qualification-only. CI still executes actual archived code in the isolated
+runner, not physical host health. The generic source contract does not
+approve, build, register, publish, promote or install a release by itself.
+No change to the checked-in 1259 version or runtime bytes is made here.
+The separate independent approved-archive reconstruction and physical
+qualification/standard authority must still be generalized and verified.
+
+
+### 69F-I55 — general approved archive verification
+
+The canonical successful archive at exact current main triggers a read-only
+audit for the new general candidate. A manual exact-run recovery is supported.
+It resolves a unique successful approval attempt, verifies the original build,
+matrix and approval metadata, and derives the incoming registration identity
+from these exact bytes. Independently download the three reviewed retained
+predecessors and the new TAR; compare exact immutable metadata and actual tag
+commit, byte digest, source tree, manifest and embedded installer. The
+credential-free isolated worker then reconstructs each runtime at short and
+long paths using the exact reviewed candidate source. Only non-authorizing
+evidence is uploaded, with all runtime and registry authority flags false.
+No candidate-specific code or per-version audit job is required for this path.
+The independent historical archive jobs remain unchanged.
+
+Missing/ambiguous workflow metadata, main changes, unsupported scope, byte
+mismatch or failed reconstruction stops this path. This is archive evidence
+for the existing closed successor planner, not a live fleet observation,
+registry write, server rotation, local pair review or standard promotion.
+Those still require authenticated evidence and explicit reviewed authority.
+No new release identity is introduced here.
+
+
+### 69F-I55-B — generic closed successor review intake
+
+The new scripts/clientflow_general_successor_preflight.py observes the exact retained store, closed control, complete durable fleet, latest authenticated inventory, high-water and free capacity in one repeatable-read read-only transaction under a shared store lock. Unknown registrations block review; no survey or order is created.
+
+The general review compiler scripts/review_clientflow_general_successor.py requires a fresh observation, exact main ancestry with identical deployed registry/catalog/security bytes, actual successful archive audit and original matrix job, and re-resolves approved metadata. It calls the existing closed successor planner and writes only a new non-authorizing review document. Startup repeats every live gate under its authority locks. A reviewed append-only registry change and evidence pin remain required before rotation; no automatic commit, deploy or ordinary authority is granted here.
