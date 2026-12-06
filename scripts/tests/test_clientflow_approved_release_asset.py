@@ -16,6 +16,7 @@ from verify_clientflow_approved_release_asset import (  # noqa: E402
     ApprovedArchiveDenied,
     verify_handoff,
     verify_approval_run_provenance,
+    verify_historical_approval_run_provenance,
     verify_successful_main_run,
 )
 
@@ -253,3 +254,50 @@ def test_archive_approval_ancestry_preserves_exact_source_and_workflow(tmp_path)
     with pytest.raises(ApprovedArchiveDenied, match="definition changed"):
         verify_approval_run_provenance(_run(approval),
             **{**kwargs, "publication_sha": git("rev-parse", "HEAD")})
+
+
+def test_historical_reaudit_uses_exact_original_workflow_not_current(tmp_path, monkeypatch):
+    import subprocess
+    import verify_clientflow_approved_release_asset as verifier
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.email", "ci@example.invalid")
+    git("config", "user.name", "CI fixture")
+    workflow = tmp_path / ".github/workflows/release-approve.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("original reviewed workflow\n")
+    git("add", ".")
+    git("commit", "-qm", "source")
+    source = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-qm", "approval")
+    approval = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-qm", "archive")
+    archive = git("rev-parse", "HEAD")
+    blob = git("rev-parse", f"{approval}:.github/workflows/release-approve.yml")
+    workflow.write_text("new canonical workflow\n")
+    git("add", ".")
+    git("commit", "-qm", "new workflow")
+    head = git("rev-parse", "HEAD")
+    pin = (source, approval, archive, blob)
+    monkeypatch.setattr(verifier, "_HISTORICAL_APPROVALS", {44: pin})
+    kwargs = {"repository": "kulvib/display-planiq", "run_id": 44,
+              "source_sha": source, "publication_sha": head, "repo": tmp_path}
+    assert verify_historical_approval_run_provenance(_run(approval), **kwargs) == approval
+    with pytest.raises(ApprovedArchiveDenied, match="definition changed"):
+        verify_approval_run_provenance(_run(approval), **kwargs)
+    for changed in ({"source_sha": approval}, {"repository": "other/repo"}, {"run_id": 45}):
+        with pytest.raises(ApprovedArchiveDenied):
+            verify_historical_approval_run_provenance(_run(approval), **{**kwargs, **changed})
+    with pytest.raises(ApprovedArchiveDenied):
+        verify_historical_approval_run_provenance(_run(source), **kwargs)
+    for wrong in ((source, approval, archive, "0"*40), (source, approval, head, blob),
+                  (source, approval, source, blob)):
+        monkeypatch.setattr(verifier, "_HISTORICAL_APPROVALS", {44: wrong})
+        with pytest.raises(ApprovedArchiveDenied):
+            verify_historical_approval_run_provenance(_run(approval), **kwargs)
+    monkeypatch.setattr(verifier, "_HISTORICAL_APPROVALS", {})
+    with pytest.raises(ApprovedArchiveDenied):
+        verify_historical_approval_run_provenance(_run(approval), **kwargs)

@@ -50,6 +50,25 @@ def verify_successful_main_run(run: dict, *, repository: str, run_id: int,
     return sha
 
 
+# Exact already archived approvals, never a permission for a new publication.
+# Tuple: immutable candidate source, approval dispatch, original archive dispatch,
+# Git blob of release-approve.yml verified at BOTH original dispatch commits.
+_HISTORICAL_APPROVALS = {
+    47509207684: ("8e533d46b7698abaef57aab485ff2436fd1da780",
+                  "17ec9ecd666a9a255ec4b5fc11cd64b9ab7f654c",
+                  "8124e35192bef703d0865ef704d03db550601b8c",
+                  "75ff53313cbe13dd6d9b18c3cc95f1edd642b34a"),
+    47555895826: ("10d61ed265b985f124aa9b6b7ce3aebb0323c291",
+                  "2b0617df05d779f80ce88e8588b6a1dc74727b2c",
+                  "2b0617df05d779f80ce88e8588b6a1dc74727b2c",
+                  "75ff53313cbe13dd6d9b18c3cc95f1edd642b34a"),
+    47653825833: ("9b543c4c8753c392f4edadf937457caee6d621ae",
+                  "9b543c4c8753c392f4edadf937457caee6d621ae",
+                  "9b543c4c8753c392f4edadf937457caee6d621ae",
+                  "75ff53313cbe13dd6d9b18c3cc95f1edd642b34a"),
+}
+
+
 def verify_approval_run_provenance(run: dict, *, repository: str, run_id: int,
                                    source_sha: str, publication_sha: str, repo: Path) -> str:
     """Approval dispatch SHA is not necessarily the immutable candidate source SHA.
@@ -58,11 +77,31 @@ def verify_approval_run_provenance(run: dict, *, repository: str, run_id: int,
     the exact same reviewed approval workflow definition. The separate handoff
     check must still match approved source, reference, TAR and embedded bytes.
     """
+    return _verify_approval_provenance(run, repository=repository, run_id=run_id,
+        source_sha=source_sha, publication_sha=publication_sha, repo=repo)
+
+
+def verify_historical_approval_run_provenance(run: dict, *, repository: str, run_id: int,
+                                              source_sha: str, publication_sha: str, repo: Path) -> str:
+    """Re-audit an already reviewed archive, never authorize new archival."""
+    if repository != "kulvib/display-planiq" or type(run_id) is not int:
+        raise ApprovedArchiveDenied("Unreviewed historical approval identity")
+    pin = _HISTORICAL_APPROVALS.get(run_id)
+    if pin is None or pin[0] != source_sha:
+        raise ApprovedArchiveDenied("Unreviewed historical approval identity")
+    return _verify_approval_provenance(run, repository=repository, run_id=run_id,
+        source_sha=source_sha, publication_sha=publication_sha, repo=repo, historical=pin)
+
+
+def _verify_approval_provenance(run: dict, *, repository: str, run_id: int,
+                                source_sha: str, publication_sha: str, repo: Path,
+                                historical: tuple[str, str, str, str] | None = None) -> str:
     if not COMMIT_RE.fullmatch(source_sha) or not COMMIT_RE.fullmatch(publication_sha):
         raise ApprovedArchiveDenied("Full lowercase source and publishing SHA required")
     approval_sha = verify_successful_main_run(
         run, repository=repository, run_id=run_id,
         workflow_path=".github/workflows/release-approve.yml",
+        expected_sha=historical[1] if historical is not None else None,
     )
 
     def git(*args: str) -> str:
@@ -80,9 +119,17 @@ def verify_approval_run_provenance(run: dict, *, repository: str, run_id: int,
     git("merge-base", "--is-ancestor", approval_sha, publication_sha)
     path = ".github/workflows/release-approve.yml"
     approved_blob = git("rev-parse", f"{approval_sha}:{path}")
-    if not COMMIT_RE.fullmatch(approved_blob) or approved_blob != git(
-            "rev-parse", f"{publication_sha}:{path}"):
-        raise ApprovedArchiveDenied("Approval workflow definition changed; review required")
+    if historical is None:
+        if not COMMIT_RE.fullmatch(approved_blob) or approved_blob != git(
+                "rev-parse", f"{publication_sha}:{path}"):
+            raise ApprovedArchiveDenied("Approval workflow definition changed; review required")
+    else:
+        _, _, archive_sha, reviewed_blob = historical
+        git("merge-base", "--is-ancestor", approval_sha, archive_sha)
+        git("merge-base", "--is-ancestor", archive_sha, publication_sha)
+        if (not COMMIT_RE.fullmatch(reviewed_blob) or approved_blob != reviewed_blob
+                or git("rev-parse", f"{archive_sha}:{path}") != reviewed_blob):
+            raise ApprovedArchiveDenied("Historical approval workflow differs from reviewed archive")
     return approval_sha
 
 
