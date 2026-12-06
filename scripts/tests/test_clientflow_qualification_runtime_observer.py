@@ -110,3 +110,56 @@ def test_corrective_rollback_observation_waits_for_exact_target(monkeypatch):
     report = rollback.observe(None, 3, policy, draft, verified_store={}, now=datetime.now(timezone.utc))
     assert calls == [review["incoming"]["target_release_id"]]
     assert report["state"] == "waiting_installation"
+
+
+def fleet_report(count):
+    names = observer.MACHINE_REQUIRED + observer.FUNCTIONAL_REQUIRED
+    return {"observed_client_count": count,
+            "checks": {name: {"pass": count, "fail": 0, "not_observed": 0} for name in names},
+            "blockers": [], "all_required_checks_passed": bool(count),
+            "promotion_authorized": False, "deployment_authorized": False}
+
+
+@pytest.mark.parametrize("count", [1, 25, 100, 200])
+def test_aggregate_distinguishes_fleet_gates_from_client_check_totals(count):
+    report = fleet_report(count)
+    names = list(report["checks"])
+    report["checks"][names[0]] = {"pass": count - 1, "fail": 1, "not_observed": 0}
+    report["checks"][names[1]] = {"pass": count - 1, "fail": 0, "not_observed": 1}
+    report["blockers"] = sorted(names[:2])
+    report["all_required_checks_passed"] = False
+    result = observer.aggregate_counts(report)
+    assert result == {"observed_clients": count, "required_gates": len(names),
+        "gate_counts": {"pass": len(names)-2, "fail": 1, "not_observed": 1},
+        "client_check_counts": {"pass": count*len(names)-2, "fail": 1, "not_observed": 1}}
+
+
+def test_empty_fleet_has_no_passed_gates():
+    result = observer.aggregate_counts(fleet_report(0))
+    assert result["gate_counts"] == {"pass": 0, "fail": 0,
+                                    "not_observed": result["required_gates"]}
+    assert result["client_check_counts"] == {"pass": 0, "fail": 0, "not_observed": 0}
+
+
+def test_mixed_or_malformed_counts_never_report_success():
+    base = fleet_report(100)
+    first = next(iter(base["checks"]))
+    mixed = deepcopy(base)
+    mixed["checks"][first] = {"pass": 98, "fail": 1, "not_observed": 1}
+    mixed["blockers"] = [first]
+    mixed["all_required_checks_passed"] = False
+    result = observer.aggregate_counts(mixed)
+    assert result["gate_counts"]["fail"] == 1
+    assert result["gate_counts"]["not_observed"] == 0
+    for changes in ({"observed_client_count": True}, {"observed_client_count": 201},
+                    {"all_required_checks_passed": False}, {"blockers": [first]},
+                    {"promotion_authorized": True}, {"deployment_authorized": True}):
+        with pytest.raises(ValueError):
+            observer.aggregate_counts({**base, **changes})
+    for row in ({"pass": 99, "fail": 0, "not_observed": 0},
+                {"pass": 100, "fail": False, "not_observed": 0},
+                {"pass": 101, "fail": -1, "not_observed": 0}):
+        changed = deepcopy(base)
+        changed["checks"][first] = row
+        with pytest.raises(ValueError):
+            observer.aggregate_counts(changed)

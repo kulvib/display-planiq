@@ -408,8 +408,15 @@ def observe_machine_qualification_once() -> None:
                 or not isinstance(blockers, list) or len(blockers) > 100
                 or any(not isinstance(b, str) or not re.fullmatch(r"[a-z0-9_]{1,100}", b) for b in blockers)):
             return
-        release_logger.info("machine_qualification_observation runtime=%s release=%s blockers=%s promotion_authorized=false",
-                            deployed, rid, ",".join(blockers) or "none")
+        from scripts.clientflow_qualification_runtime_observer import aggregate_counts
+        counts = aggregate_counts(report)
+        if report.get("qualification_counts") != counts:
+            return
+        gates = counts["gate_counts"]
+        release_logger.info("machine_qualification_observation runtime=%s release=%s blockers=%s promotion_authorized=false observed_clients=%s required_gates=%s gates_pass=%s gates_fail=%s gates_not_observed=%s",
+                            deployed, rid, ",".join(blockers) or "none",
+                            counts["observed_clients"], counts["required_gates"],
+                            gates["pass"], gates["fail"], gates["not_observed"])
         rollback = report.get("rollback_observation")
         if rollback is not None:
             from .clientflow_machine_rollback_summary import log_summary

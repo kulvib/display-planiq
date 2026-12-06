@@ -1069,3 +1069,12 @@ failed-update exercise requires a separately reviewed machine recovery path,
 its exact authorized target/source and safe reentry; do not turn on the
 historic one-client qualification flags, invent a journal or manufacture a
 disposable release. Existing ordinary authority remains closed.
+
+
+The runtime observer and API log now explicitly report the three gate counts
+and observed fleet size. The observer separately counts client/check
+observations; a fleet-wide gate passes only if every observed client passes.
+Failure takes priority over missing evidence. An empty fleet has zero PASS
+gates and cannot authorize promotion. Aggregate coverage is independently
+validated before the API logs it; no raw terminal, credential or user data
+is emitted. The existing blocker list and closed authority remain unchanged.

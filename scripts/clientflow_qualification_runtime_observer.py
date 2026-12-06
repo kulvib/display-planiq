@@ -40,6 +40,46 @@ def summarize(report, *, runtime_commit, release):
             "promotion_authorized": False, "deployment_authorized": False}
 
 
+def aggregate_counts(report):
+    """Validate full fleet coverage before reporting gate or client counts.
+
+    A gate passes only when every observed client passed it. An empty fleet
+    never passes. Failure takes precedence over missing evidence for a gate.
+    These are diagnostic counts, not a promotion or deployment grant.
+    """
+    from service1.clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
+    expected = MACHINE_REQUIRED + FUNCTIONAL_REQUIRED
+    count = report["observed_client_count"]
+    checks = report["checks"]
+    if (type(count) is not int or not 0 <= count <= MAX_REVIEW_CLIENTS
+            or not isinstance(checks, dict) or set(checks) != set(expected)
+            or report["promotion_authorized"] is not False
+            or report["deployment_authorized"] is not False):
+        raise ValueError("Invalid fleet qualification coverage")
+    totals = dict.fromkeys(("pass", "fail", "not_observed"), 0)
+    gates = dict.fromkeys(totals, 0)
+    blockers = []
+    for name in expected:
+        row = checks[name]
+        if (not isinstance(row, dict) or set(row) != set(totals)
+                or any(type(v) is not int or not 0 <= v <= count for v in row.values())
+                or sum(row.values()) != count):
+            raise ValueError("Invalid qualification check counts")
+        for state in totals:
+            totals[state] += row[state]
+        state = ("fail" if row["fail"] else
+                 "pass" if count and row["pass"] == count else "not_observed")
+        gates[state] += 1
+        if count and state != "pass":
+            blockers.append(name)
+    if (report["blockers"] != sorted(blockers)
+            or report["all_required_checks_passed"] is not
+                (count > 0 and gates["pass"] == len(expected))):
+        raise ValueError("Fleet blocker or completion counts differ")
+    return {"observed_clients": count, "required_gates": len(expected),
+            "gate_counts": gates, "client_check_counts": totals}
+
+
 def observe_runtime():
     from sqlalchemy import text
     from sqlmodel import Session, select
@@ -121,7 +161,7 @@ def observe_runtime():
         original, current = os.fstat(fd), root.stat(follow_symlinks=False)
         if (original.st_dev, original.st_ino) != (current.st_dev, current.st_ino):
             raise ValueError("Store changed")
-        return {"mode": "automatic_machine_qualification_observation",
+        report = {"mode": "automatic_machine_qualification_observation",
                 "runtime_commit": deployed, "release_id": policy.target["target_release_id"],
                 "source_commit": policy.target["source_commit"], "observed_client_count": len(reports),
                 "checks": {check: {"pass": sum(r["checks"][check] == "PASS" for r in reports),
@@ -132,6 +172,8 @@ def observe_runtime():
                 "rollback_observation": rollback,
                 "all_required_checks_passed": bool(reports) and all(r["all_required_checks_passed"] for r in reports),
                 "promotion_authorized": False, "deployment_authorized": False}
+        report["qualification_counts"] = aggregate_counts(report)
+        return report
     finally:
         os.close(fd)
 
