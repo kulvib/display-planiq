@@ -544,6 +544,9 @@ def record_terminal_agent_event(
     transcript_reference: Optional[str] = None,
     transcript_sha256: Optional[str] = None,
 ) -> TerminalSession:
+    from .clientflow_terminal_qualification import START, PROOF
+    if event_type in (START, PROOF):
+        raise HTTPException(status_code=403, detail="Serverstyret kvalifikation")
     terminal_session = session.get(TerminalSession, session_id)
     if terminal_session is None or terminal_session.client_id != credential.client_id:
         raise HTTPException(status_code=404, detail="Terminalsession ikke fundet")
