@@ -287,3 +287,23 @@ def test_livestream_publication_is_correlated_but_not_decoded_frames():
     generation.last_manifest_at = NOW - timedelta(seconds=46)
     with pytest.raises(ValueError):
         live._livestream_publication(row, [generation], **kwargs)
+
+
+def test_document_is_support_only_and_requires_fresh_exact_context(sample):
+    presence, desired = sample
+    runtime = presence.display.status_payload["runtime"]
+    runtime["browser_document"] = {"state":"observed","schema_version":1,
+        "browser_pid":123,"configuration_revision":5,"observed_at":NOW.timestamp(),
+        **dict.fromkeys(("configured_document_match","ready","visible","has_body",
+                         "viewport_positive","contentful_paint"),True)}
+    evidence = run(sample)[1]["evidence"]["browser_document"]
+    assert evidence["configured_document_and_paint_observed"] is True
+    assert evidence["actual_screen_content_verified"] is False
+    for key,value in (("browser_pid",124),("configuration_revision",4),
+                      ("observed_at",NOW.timestamp()-121),("ready",1)):
+        original=runtime["browser_document"][key]
+        runtime["browser_document"][key]=value
+        assert run(sample)[1]["evidence"]["browser_document_state"]=="INVALID"
+        runtime["browser_document"][key]=original
+    runtime["browser_document"]["contentful_paint"]=False
+    assert "browser_document" not in run(sample)[1]["evidence"]

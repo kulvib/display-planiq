@@ -174,3 +174,34 @@ def test_window_bounds_fallback_does_not_change_the_window(monkeypatch):
     result = asyncio.run(browser_fullscreen._window_state("ws://127.0.0.1:9222/devtools/browser/1", "page-1"))
     assert result == "fullscreen"
     assert [x["method"] for x in fake.sent] == ["Browser.getWindowForTarget", "Browser.getWindowBounds"]
+
+
+def test_document_snapshot_is_fenced_to_pid_and_configuration(monkeypatch):
+    writes = []
+    monkeypatch.setattr(display_runtime, "atomic_write_shared_json", lambda _path,payload,**_kw:writes.append(payload))
+    instance = display_runtime.DisplayRuntime.__new__(display_runtime.DisplayRuntime)
+    instance.configuration = {"revision":1,"kiosk_url":"https://private.example/"}
+    instance.browser_requested = True
+    instance.display_power = "on"
+    instance.shared_group_gid = 100
+    instance.browser = SimpleNamespace(pid=200,poll=lambda:None)
+    instance.browser_fullscreen = "unknown"
+    instance.browser_fullscreen_at = None
+    instance.browser_fullscreen_pid = None
+    instance.next_fullscreen_probe = float("inf")
+    instance.fullscreen_future_pid = 200
+    instance.fullscreen_future_configuration = instance._document_binding()
+    instance.fullscreen_future = Future()
+    instance.fullscreen_future.set_result({"fullscreen":"fullscreen","document":{"state":"observed","ready":True}})
+    instance._last_status_payload = {}
+    instance._status("running",step="start_chrome")
+    instance._poll_browser_fullscreen(None)
+    assert writes[-1]["browser_document"]["browser_pid"] == 200
+    assert writes[-1]["browser_document"]["configuration_revision"] == 1
+    assert "private.example" not in str(writes[-1])
+    instance.configuration = {"revision":2,"kiosk_url":"https://other.example/"}
+    instance._status("running",step="configuration_changed")
+    assert writes[-1]["browser_document"] is None
+    instance.browser = SimpleNamespace(pid=201,poll=lambda:None)
+    instance._status("running",step="start_chrome")
+    assert writes[-1]["browser_document"] is None
