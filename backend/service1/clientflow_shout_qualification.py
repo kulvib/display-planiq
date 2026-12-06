@@ -3,7 +3,7 @@
 No autonomous shout, browser PASS endpoint, or authority. A completed
 overlay receipt is supporting evidence, not proof of underlying kiosk pixels.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import uuid
 
 from sqlmodel import select

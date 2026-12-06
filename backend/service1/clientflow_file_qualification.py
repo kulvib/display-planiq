@@ -10,7 +10,6 @@ from __future__ import annotations
 import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
-import os
 import re
 import secrets
 import uuid
@@ -19,9 +18,6 @@ from sqlmodel import select
 
 from . import clientflow_managed_rollout as managed
 from .remote_desktop_session_models import RemoteDesktopSession, RemoteDesktopSessionEvent
-from .remote_desktop_v2_models import (
-    RemoteDesktopAgentStatus, RemoteDesktopClient, RemoteDesktopCredential,
-)
 
 REQUEST = "machine_file_probe_v1"
 RESULT = "machine_file_probe_result_v1"
