@@ -859,3 +859,36 @@ exact authenticated closure, signer, current policy, fresh high-water survey,
 credential and bounded history. A failed local rollback is not reinstalled
 or silently retried. The third-order observer verifies the successful closure,
 chronology, preserved high-water and exact prior Update identity.
+
+
+### 69F-I51A — local machine cycle creation and independent component smoke
+
+History-compatible backend 48bde5b995ee5f6219a85516ccfb43aa202588e7 was
+deployed to Render as dep-dcancgou01pc73dpiueg, live 2026-12-06T14:52:05Z.
+Runtime fence and revision-9 successor receipt were observed; database health
+HTTP 200. Operator read-only 69F-I50F output verified the pinned local pair,
+authenticated Server anchor, Server cycle_complete, local history_compatible_baseline,
+complete durable online 1259 inventory, fresh authenticated survey, exact 1257
+and 1259 manifest identities, high-water 1259 and no database or authority changes.
+This is operational checkpoint evidence, not a physical local seal or promotion grant.
+
+Enable machine local creation only via the already implemented pinned-pair,
+closed-scope, exact authenticated Server anchor, fresh survey, server-first,
+retained return edge, source CI, store lock, signer and bounded history gates.
+The original client runtime and all ordinary human release flags are unchanged.
+No third arbitrary retry or synthetic recovery. The client must independently
+verify both prepared runtime seals before physical rollback. A failed operation
+remains failed and is not silently repeated; closed success can return even
+if new local creation is disabled again.
+
+The default Production smoke test still requires both component identities to
+equal the dispatched main SHA. For a deliberately independent component deployment,
+provide both expected_frontend_commit and expected_backend_commit as exact full
+SHAs verified from Render deployment evidence. The checker verifies each
+component independently, never infers an expected SHA from its HTTP response,
+and rejects partial/ambiguous inputs. Existing HTTPS, no-store, product,
+component, request-ID and database health gates remain intact. This is a
+read-only smoke test, not permission to deploy arbitrary component combinations.
+Do not redeploy an unchanged frontend solely to match the backend SHA.
+The previously unlisted smoke workflow, checker and checker tests are now
+included in SHA256SUMS.

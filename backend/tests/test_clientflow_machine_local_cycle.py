@@ -38,7 +38,7 @@ def test_pinned_local_pair_is_not_ordinary_authority():
     assert candidates[0].source["target_release_sequence"] == 1257
     assert local.is_reviewed(candidates[0])
     assert not local.is_reviewed(server)
-    assert local.LOCAL_CREATION_ENABLED is False
+    assert local.LOCAL_CREATION_ENABLED is True
     assert not local.is_reviewed(replace(server, source=server.target))
     assert candidates[0].source["target_release_id"] not in entry["review"]["registry_draft"]["retained_release_ids"]
 
@@ -102,6 +102,12 @@ def test_closed_local_rollback_remains_reinstall_ready_with_new_creation_closed(
     monkeypatch.setattr(local, "LOCAL_CREATION_ENABLED", False)
     monkeypatch.setattr(rollback, "operation_history", lambda *a: [])
     assert cycle.observe(None, client_id=3, policy=policy) == "history_compatible_baseline"
+    monkeypatch.setattr(local, "LOCAL_CREATION_ENABLED", True)
+    monkeypatch.setattr(rollback, "CREATION_ENABLED", True)
+    monkeypatch.setattr(install, "REINSTALL_CREATION_ENABLED", True)
+    monkeypatch.setattr(install, "execution_enabled", lambda value: True)
+    assert cycle.observe(None, client_id=3, policy=policy) == "rollback_ready"
+    monkeypatch.setattr(local, "LOCAL_CREATION_ENABLED", False)
     op = SimpleNamespace(id="op")
     body = {"request": {"installation_source":"local", "source":policy.target, "target":policy.source}}
     monkeypatch.setattr(rollback, "operation_history", lambda *a: [(op, body)])

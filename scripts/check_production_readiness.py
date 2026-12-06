@@ -110,7 +110,9 @@ class ProductionReadinessChecker:
         *,
         base_url: str,
         expected_product: str,
-        expected_commit: str,
+        expected_commit: str | None = None,
+        expected_frontend_commit: str | None = None,
+        expected_backend_commit: str | None = None,
         retries: int = 3,
         retry_delay: float = 5.0,
         timeout: float = 10.0,
@@ -122,7 +124,17 @@ class ProductionReadinessChecker:
         self.expected_product = expected_product.strip()
         if not self.expected_product:
             raise ValueError("--expected-product må ikke være tom")
-        self.expected_commit = _normalise_sha(expected_commit, "--expected-commit")
+        if expected_commit is not None:
+            if expected_frontend_commit is not None or expected_backend_commit is not None:
+                raise ValueError("Brug enten fælles commit eller to eksplicitte komponent-commits")
+            self.expected_commit = _normalise_sha(expected_commit, "--expected-commit")
+            self.expected_frontend_commit = self.expected_backend_commit = self.expected_commit
+        else:
+            if expected_frontend_commit is None or expected_backend_commit is None:
+                raise ValueError("Begge forventede komponent-commits skal angives")
+            self.expected_commit = None
+            self.expected_frontend_commit = _normalise_sha(expected_frontend_commit, "--expected-frontend-commit")
+            self.expected_backend_commit = _normalise_sha(expected_backend_commit, "--expected-backend-commit")
         if retries < 1:
             raise ValueError("--retries skal være mindst 1")
         if retry_delay < 0:
@@ -273,16 +285,19 @@ class ProductionReadinessChecker:
             raise SmokeCheckError("/version mangler X-Request-ID")
         self.request_ids.append(request_id)
 
-        if frontend_commit != backend_commit or frontend_commit != self.expected_commit:
+        if (frontend_commit != self.expected_frontend_commit
+                or backend_commit != self.expected_backend_commit):
+            expected = (f"forventet={_short_sha(self.expected_commit)}, " if self.expected_commit is not None
+                        else f"forventet frontend={_short_sha(self.expected_frontend_commit)}, "
+                             f"forventet backend={_short_sha(self.expected_backend_commit)}, ")
             raise SmokeCheckError(
                 "Production kører ikke den forventede commit "
-                f"(forventet={_short_sha(self.expected_commit)}, "
-                f"frontend={_short_sha(frontend_commit)}, "
+                f"({expected}frontend={_short_sha(frontend_commit)}, "
                 f"backend={_short_sha(backend_commit)})"
             )
         retry_note = max(frontend_attempts, backend_attempts)
         suffix = f" efter op til {retry_note} forsøg" if retry_note > 1 else ""
-        self.output(f"OK: Frontend og backend kører commit {_short_sha(self.expected_commit)}{suffix}")
+        self.output(f"OK: Frontend {_short_sha(frontend_commit)}, backend {_short_sha(backend_commit)}{suffix}")
 
     def check_health_endpoint(self, path: str) -> None:
         url = self._url(path)
@@ -324,7 +339,9 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Read-only Step 36A production smoke test")
     parser.add_argument("--base-url", required=True, help="Kanonisk HTTPS-base-URL")
     parser.add_argument("--expected-product", required=True, help="Forventet produktnavn")
-    parser.add_argument("--expected-commit", required=True, help="Forventet fuldt Git SHA")
+    parser.add_argument("--expected-commit", help="Fælles forventet fuldt Git SHA (samlet deployment)")
+    parser.add_argument("--expected-frontend-commit", help="Eksplicit forventet fuldt frontend Git SHA")
+    parser.add_argument("--expected-backend-commit", help="Eksplicit forventet fuldt backend Git SHA")
     parser.add_argument("--retries", type=int, default=3, help="Antal forsøg ved transiente fejl")
     parser.add_argument("--retry-delay", type=float, default=5.0, help="Sekunder mellem retries")
     parser.add_argument("--timeout", type=float, default=10.0, help="Timeout pr. HTTP-kald")
@@ -338,6 +355,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             base_url=args.base_url,
             expected_product=args.expected_product,
             expected_commit=args.expected_commit,
+            expected_frontend_commit=args.expected_frontend_commit,
+            expected_backend_commit=args.expected_backend_commit,
             retries=args.retries,
             retry_delay=args.retry_delay,
             timeout=args.timeout,
