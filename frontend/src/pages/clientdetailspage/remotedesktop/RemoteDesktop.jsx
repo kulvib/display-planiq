@@ -48,6 +48,7 @@ import NativeRdpViewer from "./NativeRdpViewer";
 import { installNativeRdpPageLifecycle } from "./nativeRdpPageLifecycle.mjs";
 import { createLatestRemoteFramePainter } from "./latestRemoteFramePainter.mjs";
 import { createRemoteDesktopTiming } from "./remoteDesktopTiming.mjs";
+import { frameObservation, frameObservationText } from "./remoteDesktopFrameFreshness.mjs";
 import { createLatestPointerMoveScheduler } from "./latestPointerMoveScheduler.mjs";
 import { createHttpRelaySocket, createWebSocketWithHttpsFallback } from "../../../api/httpRelaySocket";
 import AppSnackbar from "../../../components/AppSnackbar";
@@ -246,7 +247,7 @@ export default function RemoteDesktop() {
   const [transportMode, setTransportMode] = useState(null);
   const [roundTripMs, setRoundTripMs] = useState(null);
   const [screenSize, setScreenSize] = useState({ width: null, height: null });
-  const [lastFrameTs, setLastFrameTs] = useState(null);
+  const [lastFrameObservation, setLastFrameObservation] = useState(null);
   const [frameAgeTick, setFrameAgeTick] = useState(0);
   const [keyboardEnabled, setKeyboardEnabled] = useState(false);
   const [keyboardMode, setKeyboardMode] = useState(REMOTE_KEYBOARD_MODE_STANDARD);
@@ -577,7 +578,7 @@ export default function RemoteDesktop() {
     setTransportMode(null);
     setRoundTripMs(null);
     pingSentAtRef.current = null;
-    setLastFrameTs(null);
+    setLastFrameObservation(null);
     setScreenSize({ width: null, height: null });
     setFileBrowserEntries([]);
     setFileBrowserPath("");
@@ -823,7 +824,7 @@ export default function RemoteDesktop() {
         const now = Date.now();
         if (now - lastFrameStateChangeRef.current >= 1000) {
           lastFrameStateChangeRef.current = now;
-          setLastFrameTs(now);
+          setLastFrameObservation(frameObservation(msg, performance.now()));
         }
         return;
       }
@@ -1141,18 +1142,14 @@ export default function RemoteDesktop() {
   }, [nativeRequested, connected, agentConnected, markRemoteActivity, startStream, stopStream]);
 
   useEffect(() => {
-    if (!lastFrameTs) return undefined;
+    if (!lastFrameObservation) return undefined;
     const timer = window.setInterval(() => {
       setFrameAgeTick((prev) => prev + 1);
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [lastFrameTs]);
+  }, [lastFrameObservation]);
 
-  const frameAgeText = (() => {
-    if (!lastFrameTs) return "";
-    const sec = Math.max(0, Math.round((Date.now() - lastFrameTs) / 1000));
-    return sec <= 1 ? "seneste frame nu" : `seneste frame ${sec}s siden`;
-  })();
+  const frameAgeText = frameObservationText(lastFrameObservation, performance.now());
 
   const getRemoteCoordinates = useCallback((event) => {
     const img = imgRef.current;
