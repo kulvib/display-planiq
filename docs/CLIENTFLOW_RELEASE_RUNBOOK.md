@@ -1,6 +1,6 @@
 # ClientFlow release runbook — current operational workflow
 
-Status: 2026-12-05, 69F-I42Z/A. This is the current step-by-step entry point for
+Status: 2026-12-06, 69F-I49. This is the current step-by-step entry point for
 engineering releases; the [mandatory compatibility policy](CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md)
 defines the safety and evidence requirements, and the [canonical procedure](../CLIENTFLOW_RELEASE_PROCEDURE.md)
 describes the underlying build and transaction contracts. Historical phase notes are evidence,
@@ -27,26 +27,11 @@ not instructions to repeat old pins or pilot operations. This runbook does not i
 
 ## 2. Workflow inventory and when to run each
 
-These are the 13 workflow files present in reviewed main at the 1257 checkpoint. Use the actual
-file path, not a stale Actions sidebar label. A historical workflow whose YAML is no longer
-present is not a current release gate. GitHub Dependency Graph is not a release workflow.
-Old names containing pilot/prerelease are not authorization for a pilot deployment.
-
-| GitHub Actions workflow | File | Requirement / trigger |
-|---|---|---|
-| CI | ci.yml | Green PR before merge; successful exact main push CI before canonical build, approval provenance and archival. Manual main dispatch forces **both** Ubuntu 26.04 preclaim and platform proofs as well as the normal suites. |
-| Display single-node PostgreSQL smoke | single-node-smoke.yml | Required when backend, release/rotation, database, image or relevant scripts change; real disposable PostgreSQL/image/peer-authority/restart verification. Use fresh main run for the final 69F engineering checkpoint. |
-| Build ClientFlow Python runtime input | python-runtime-input-build.yml | Only for a reviewed change of the bundled Python input; current 1257 stays on locked 3.13.14. A new 3.13.15 input is not automatically authorized. |
-| Prepare ClientFlow runtime-input transport | runtime-input-transport.yml | Only when a new verified transport is needed (changed lock/inputs or unavailable exact transport). Existing pinned transport may be reused with byte-identical lock and full inner/outer verification. |
-| ClientFlow automatic build admission | release-build-automatic.yml | Automatically on green current main push CI; verify actual dispatch or legitimate duplicate/no-new-release skip. Never repeatedly build the same identity. |
-| Canonical ClientFlow release candidate build | release-build.yml | Once per exact new source identity; automatic or explicit engineering dispatch. All five jobs, including actual Ubuntu executable candidate proof and byte-identical independent builders, must pass. |
-| ClientFlow exact archive candidate preparation matrix | release-candidate-compatibility.yml | Required exact candidate evidence across reviewed supported source scope. Automatic after successful build, or manual main dispatch with exact build run ID when the audit implementation changes. Real historical preparation/staging/activation/recovery transactions; service manager and service-health simulation explicitly limited. |
-| FreeRDP 3.33.1 browser WASM reproducible build | freerdp-wasm-pilot.yml | Require pinned WASM/JS, recipe and proof provenance; rebuild on changed inputs/recipe or intentional manual dispatch. Reuse unchanged previously proven bytes; no unnecessary upstream rebuild. Browser-only proof is not physical RDP acceptance. |
-| Livestream real Chromium MSE proof | livestream-mse-chromium.yml | Required after affected media/player/fixture/workflow changes; run fresh if earlier matching proof cannot be established. Proves real Chromium decodes fMP4 fixture, not physical compositor/capture/transport health. |
-| Canonical ClientFlow release approval | release-approve.yml | Exact reproducible candidate and installer digests, green source CI, explicit immutable reference/consent. Technical closed qualification artifact only until ordinary readiness is complete. |
-| Archive exact approved ClientFlow bundle to GitHub Release | release-archive-approved.yml | After approved handoff exists and current main/source/approval provenance is verified. No replace, exact approved TAR and embedded bytes, tag at candidate source, no deployment authority. |
-| ClientFlow managed archive byte audit | release-archive-audit.yml | Before affected registry/retention/rollback changes are merged. Verify approved registered archives and exact dispatch/runtime reconstruction; current jobs explicitly pin 1255/1256, **not 1257**. Extend reviewed inputs/coverage to each new target after its archive exists, then require green before registration/rotation or ordinary selection. |
-| Production smoke test | deployment-smoke.yml | Read-only GET checks of deployed Display URL, frontend/backend exact same expected main SHA, HTTPS, health and identity. Run after actual matching frontend/backend deployment; not an archive prerequisite, not a client production rollout. |
+The [canonical GitHub Actions inventory](GITHUB_WORKFLOWS.md) documents every current
+workflow definition, trigger, input, dependency, permission and output, plus historical
+sidebar entries. Review actual current source and Actions state before each release.
+The current reviewed 1259 checkpoint has 13 active workflow definitions; no historical
+sidebar entry or old draft authorizes a pilot, deployment or new release.
 
 Full CI dispatch is the deliberate release-checkpoint option when a fresh complete Ubuntu proof
 is required; normal PR/push scope classification may legitimately skip unchanged host jobs.
