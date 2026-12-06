@@ -279,7 +279,10 @@ def require_creation(session, *, snapshot, client_id, requested_by_user_id,
     """Only invoked by the internal runtime coordinator under authority locks."""
     from .clientflow_release_artifacts import _artifact_root
     from .clientflow_managed_release_registry import release_record
-    from .clientflow_rotation_inventory import latest_survey_id, collect_authenticated_surveys
+    from .clientflow_rotation_inventory import (
+        latest_survey_id, collect_authenticated_surveys, collect_authenticated_survey_reports,
+    )
+    from . import clientflow_machine_recovery_retry as recovery
     from scripts.audit_clientflow_managed_retention import collect_database
     from scripts.clientflow_qualification_source_ci import matches_source_observation
 
@@ -295,8 +298,14 @@ def require_creation(session, *, snapshot, client_id, requested_by_user_id,
         "Machine installation cannot impersonate a human or downgrade")
     managed.require_snapshot(policy, snapshot)
     registry = managed.load_registry()
-    managed.require(isinstance(machine_context, dict) and set(machine_context) == {
-        "store_fd", "verified_store", "source_ci"}, "Internal machine context required")
+    fields = {"store_fd", "verified_store", "source_ci"}
+    managed.require(isinstance(machine_context, dict)
+        and set(machine_context) in (fields, fields | {"recovery_retry_id"}),
+        "Internal machine context required")
+    retry_id = machine_context.get("recovery_retry_id")
+    retry = "recovery_retry_id" in machine_context
+    managed.require(not retry or (scope.get("fleet") is True and _uuid(retry_id)),
+                    "Exact fleet recovery retry required")
     root = _artifact_root()
     fd = machine_context["store_fd"]
     managed.require(type(fd) is int and fd >= 0, "Invalid verified store handle")
@@ -318,7 +327,17 @@ def require_creation(session, *, snapshot, client_id, requested_by_user_id,
     previous = (existing_attempt(session, target_id=scope["target"], client_id=client_id)
         if scope.get("fleet") else existing_attempt(session, target_id=scope["target"])
         if scope["correction"] else existing_attempt(session))
-    managed.require(previous is None, "Machine installation already attempted")
+    failed = None
+    original_order = None
+    retry_binding = None
+    if retry:
+        failed = recovery.eligible_parent(session, attempt_rows(
+            session, target_id=scope["target"], client_id=client_id), policy)
+        managed.require(failed is not None and failed.id == retry_id,
+                        "Exact completed armed recovery required for retry")
+        retry_binding, original_order = recovery.parent_evidence(session, failed, policy)
+    else:
+        managed.require(previous is None, "Machine installation already attempted")
     client = managed.require_client(session, client_id, policy)
     managed.require(client.organization_id == expected_organization_id,
         "Machine installation organization changed")
@@ -332,13 +351,24 @@ def require_creation(session, *, snapshot, client_id, requested_by_user_id,
             "release_id": scope["source"], "evidence": "durable_installation", "online": True},
         "Exact live test client inventory required")
     survey_id = latest_survey_id(session, source_registry_fingerprint=scope["registry"])
-    survey = collect_authenticated_surveys(session, registry, database, survey_id=survey_id,
-        source_registry_fingerprint=scope["registry"], now=now)
-    managed.require(survey["installed"].get(client_id) == scope["source"]
-        and survey["installed_high_water"].get(client_id) == policy.source["target_release_sequence"]
-        and (scope.get("fleet") or (set(survey["installed"]) == {CLIENT_ID}
-            and set(survey["installed_high_water"]) == {CLIENT_ID})),
-        "First installation source or high-water differs")
+    if retry:
+        from .clientflow_rollback_archive_reference import load_reference
+        survey, reports = collect_authenticated_survey_reports(session, registry, database,
+            survey_id=survey_id, source_registry_fingerprint=scope["registry"], now=now)
+        references = {row["snapshot"]["target_release_id"]: row
+                      for row in load_reference(registry)["verified"]}
+        recovery.require_idle_inventory(reports[client_id], survey,
+            failed=failed, policy=policy, references=references)
+        managed.require(survey_id != original_order["survey_id"],
+                        "Recovery retry cannot reuse the original survey")
+    else:
+        survey = collect_authenticated_surveys(session, registry, database, survey_id=survey_id,
+            source_registry_fingerprint=scope["registry"], now=now)
+        managed.require(survey["installed"].get(client_id) == scope["source"]
+            and survey["installed_high_water"].get(client_id) == policy.source["target_release_sequence"]
+            and (scope.get("fleet") or (set(survey["installed"]) == {CLIENT_ID}
+                and set(survey["installed_high_water"]) == {CLIENT_ID})),
+            "First installation source or high-water differs")
     credentials = session.exec(select(ClientFlowUpdateCredential.id).where(
         ClientFlowUpdateCredential.client_id == client_id,
         ClientFlowUpdateCredential.revoked_at.is_(None)).limit(2)).all()
@@ -348,6 +378,13 @@ def require_creation(session, *, snapshot, client_id, requested_by_user_id,
         "credential_id": credentials[0], "survey_id": survey_id,
         "source_commit": policy.target["source_commit"],
         "ci_run_id": ci["run_id"], "ci_run_attempt": ci["run_attempt"]}
+    if retry:
+        managed.require(original_order["credential_id"] == credentials[0]
+            and original_order["organization_id"] == client.organization_id
+            and original_order["registry_sha256"] == scope["registry"]
+            and original_order["rotation_plan_sha256"] == scope["plan"],
+            "Recovery retry cannot change credential, organization or reviewed scope")
+        binding[recovery.FIELD] = retry_binding
     return {**managed.authorization_payload(policy), ORDER_FIELD: binding}
 
 

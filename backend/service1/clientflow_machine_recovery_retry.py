@@ -78,7 +78,7 @@ def parent_evidence(session, failed, policy):
             "credential_id": event.credential_id, "payload": event.payload,
             "received_at": _utc(event.received_at).isoformat()})
     managed.require(_utc(failed.requested_at) <= datetime.fromisoformat(events[0]["received_at"])
-        <= datetime.fromisoformat(events[1]["received_at"]) <= _utc(failed.completed_at),
+        <= _utc(failed.completed_at) <= datetime.fromisoformat(events[1]["received_at"]),
         "Recovery event chronology differs")
     return {"schema_version": 1, "failed_deployment_id": failed.id,
             "recovery_journal_sha256": fingerprint({"proof": proof, "events": events}),
@@ -97,6 +97,9 @@ def require_parent(session, deployment, policy, binding):
         and _utc(failed.completed_at) <= _utc(deployment.requested_at),
         "Recovery retry parent chronology or client differs")
     observed, original = parent_evidence(session, failed, policy)
+    finish = managed._credential_event(session, failed, "rolled_back")
+    managed.require(_utc(finish.received_at) <= _utc(deployment.requested_at),
+                    "Recovery receipt must precede retry")
     managed.require(exact == observed
         and original["credential_id"] == binding["credential_id"]
         and original["organization_id"] == binding["organization_id"]

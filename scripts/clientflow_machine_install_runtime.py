@@ -41,21 +41,25 @@ class AttemptPending(RuntimeError):
 def select_fleet_install(session, primary):
     """Select an eligible client, not a designated ID or inferred version range."""
     from service1.client_presence import load_client_presence
+    from service1 import clientflow_machine_recovery_retry as recovery
     from service1.clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
     clients = session.exec(select(managed.Client).where(
         managed.Client.status == "approved", managed.Client.deleted_at.is_(None)
     ).order_by(managed.Client.id).limit(MAX_REVIEW_CLIENTS + 1)).all()
     managed.require(len(clients) <= MAX_REVIEW_CLIENTS, "Fleet inventory bound exceeded")
     for client in clients:
-        if machine.existing_attempt(session, target_id=primary.target["target_release_id"],
-                                    client_id=client.id) is not None:
-            continue
         presence = load_client_presence(session, client).status
         if not presence.is_online:
             continue
         try:
             policy = machine.current_install_policy(presence.agent_version)
             machine._scope(policy, client.id)
+            if machine.existing_attempt(session, target_id=primary.target["target_release_id"],
+                                        client_id=client.id) is not None:
+                rows = machine.attempt_rows(session, target_id=primary.target["target_release_id"],
+                                            client_id=client.id)
+                if recovery.eligible_parent(session, rows, policy) is None:
+                    continue
             managed.require_client(session, client.id, policy, lock=False)
         except (ValueError, RuntimeError, OSError):
             continue
@@ -114,21 +118,31 @@ def attempt():
             lock_authority(conn)
             phase = "admission"
             with Session(bind=conn, autoflush=False) as session:
-                previous = observe(session)
-                if previous is not None:
-                    return previous
+                context = {"store_fd": fd, "verified_store": verified, "source_ci": ci}
                 if fleet:
+                    from service1 import clientflow_machine_recovery_retry as recovery
                     selected = select_fleet_install(session, machine.current_install_policy())
                     managed.require(selected == (client_id, policy), "Fleet installation selection changed")
+                    rows = machine.attempt_rows(session, target_id=target_id, client_id=client_id)
+                    if rows:
+                        parent = recovery.eligible_parent(session, rows, policy)
+                        managed.require(parent is not None, "Existing attempt is not an armed recovery")
+                        context["recovery_retry_id"] = parent.id
+                else:
+                    previous = observe(session)
+                    if previous is not None:
+                        return previous
                 client = session.get(managed.Client, client_id)
                 managed.require(client is not None, "Installation client missing")
                 deployment = create_authorized_deployment(session, client_id=client_id,
                     requested_by_user_id=None, **policy.target, allow_downgrade=False,
-                    reason="Automatisk installation af registreret release",
+                    reason=("Automatisk genoptagelse efter autentificeret kvalifikationsrecovery"
+                            if "recovery_retry_id" in context else
+                            "Automatisk installation af registreret release"),
                     managed_authority=machine.AUTHORITY,
                     managed_expected_source_version=policy.source["target_version"],
                     managed_expected_organization_id=client.organization_id,
-                    machine_context={"store_fd": fd, "verified_store": verified, "source_ci": ci})
+                    machine_context=context)
                 session.flush()
                 managed.require_slot(session, deployment)
                 machine.bound_order(session, deployment)
