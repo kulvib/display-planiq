@@ -12,7 +12,7 @@ import hashlib
 import json
 
 from service1 import clientflow_managed_rollout as managed
-from service1.clientflow_qualification_evidence import observed_recoveries
+from service1.clientflow_qualification_evidence import observe_recovery_inventory
 from service1.clientflow_rollback_archive_reference import load_reference
 from scripts.audit_clientflow_managed_retention import collect_database
 from scripts.clientflow_qualification_reentry import observe_cycles
@@ -84,12 +84,19 @@ def _archive(registry, policy):
             "source_tree_sha256": target["source_tree_sha256"]}
 
 
-def _recovery(session, client_id, policy):
-    proofs = observed_recoveries(session, client_id, policy)
-    managed.require(bool(proofs), "Authenticated recovery not observed")
-    # Keep directions distinct; an incoming failure restoring a predecessor
-    # does not prove a selected rollback or reinstall of the target itself.
-    return {"proofs": proofs}
+def _recovery_check(session, client_id, policy):
+    source = "credential_bound_recovery_journal"
+    try:
+        inventory = observe_recovery_inventory(session, client_id, policy)
+    except DENIED:
+        return _entry("authenticated_recovery", "FAIL", source)
+    proofs = inventory["proofs"]
+    # Rejection counts are diagnostic only. The existing authenticated
+    # verifier remains the sole source of recovery PASS.
+    diagnostics = {"candidate_count": inventory["candidate_count"],
+                   "rejected_by_stage": inventory["rejected_by_stage"]}
+    return _entry("authenticated_recovery", "PASS" if proofs else "FAIL", source,
+                  recovery_inventory=diagnostics, **({"proofs": proofs} if proofs else {}))
 
 
 def _inventory(database, client_id, policy):
@@ -187,8 +194,7 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                 lambda: _inventory(database, client_id, policy)),
         _verify("target_client_installation", "authenticated_installation_and_live_presence",
                 lambda: managed.require_physical_target(session, client_id, policy)),
-        _verify("authenticated_recovery", "credential_bound_recovery_journal",
-                lambda: _recovery(session, client_id, policy)),
+        _recovery_check(session, client_id, policy),
     ]
     live = observe_live_runtime(session, client_id, policy, now)
     checks.extend(live)

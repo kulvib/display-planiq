@@ -26,8 +26,9 @@ def observed(monkeypatch):
     monkeypatch.setattr(qualification, "load_reference", lambda _: {
         "workflow_run_id": 8, "verified": [{"snapshot": snapshot, "approval_run_id": 7,
             "manifest_sha256": "a" * 64, "source_tree_sha256": "b" * 64}]})
-    monkeypatch.setattr(qualification, "observed_recoveries", lambda *a: [
-        {"kind": "incoming_failed_update", "deployment_id": "test-only"}])
+    monkeypatch.setattr(qualification, "observe_recovery_inventory", lambda *a: {
+        "candidate_count": 1, "rejected_by_stage": {},
+        "proofs": [{"kind": "incoming_failed_update", "deployment_id": "test-only"}]})
     monkeypatch.setattr(qualification, "observe_cycles", lambda *a: [])
     monkeypatch.setattr(qualification, "observe_live_runtime", lambda *a: [
         {"check": name, "state": "PASS", "source": "synthetic_test_only"}
@@ -67,7 +68,8 @@ def test_open_policy_store_and_incomplete_inventory_are_fail_closed(monkeypatch,
 
 def test_wrong_release_archive_and_missing_recovery_do_not_pass(monkeypatch, observed):
     monkeypatch.setattr(qualification, "load_reference", lambda _: {"verified": []})
-    monkeypatch.setattr(qualification, "observed_recoveries", lambda *a: [])
+    monkeypatch.setattr(qualification, "observe_recovery_inventory", lambda *a: {
+        "candidate_count": 0, "rejected_by_stage": {}, "proofs": []})
     report = run()
     assert {"reviewed_archive_provenance", "authenticated_recovery"} <= set(report["blockers"])
 
@@ -198,3 +200,15 @@ def test_fleet_inventory_blockers_do_not_become_pass(monkeypatch, observed):
     assert "client_inventory_complete" in report["blockers"]
     assert report["all_required_checks_passed"] is False
     assert report["promotion_authorized"] is False
+
+
+def test_recovery_diagnostics_do_not_grant_authority(monkeypatch, observed):
+    monkeypatch.setattr(qualification, "observe_recovery_inventory", lambda *a: {
+        "candidate_count": 2, "rejected_by_stage": {"release_edge_binding": 2}, "proofs": []})
+    report = run()
+    check = next(row for row in report["checks"] if row["check"] == "authenticated_recovery")
+    assert check["state"] == "FAIL"
+    assert check["recovery_inventory"] == {
+        "candidate_count": 2, "rejected_by_stage": {"release_edge_binding": 2}}
+    assert "proofs" not in check
+    assert not report["promotion_authorized"]
