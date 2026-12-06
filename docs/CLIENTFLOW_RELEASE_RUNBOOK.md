@@ -648,3 +648,17 @@ source and target runtime seals on the physical test client and complete
 the integrity investigation. Do not write a replacement seal, bypass
 verification, or mutate the approved archive. No operation is issued by
 the source change or its tests.
+
+
+The rotation-inventory broker must explicitly pass
+`PYTHONDONTWRITEBYTECODE=1` in its sanitized subprocess environment.
+The approved helper's historical shebang launches the release interpreter,
+which imports encodings before executing the script's own no-bytecode
+setting. Preserve the helper identity and restricted environment. The
+1258 physical audit identified three encoding cache files and their
+directory; excluding precisely those four entries reproduced the original
+recorded runtime digest. This establishes a recoverable cache-only
+deviation, not attribution to a specific historical process. A future
+bundle must carry the broker fix; this source change does not update
+already installed brokers or repair a live release. Keep the existing
+digest checks and do not replace the recorded seal.

@@ -688,9 +688,13 @@ def _rotation_inventory(request):
         raise ValueError("Rotation inventory boot changed")
     try:
         helper = _rotation_inventory_helper()
+        # The helper's shebang uses the sealed release interpreter. Python
+        # imports encodings before executing its script, so setting
+        # sys.dont_write_bytecode inside the helper is already too late.
         completed = subprocess.run([str(helper), "rotation-inventory"], stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=90,
-            env={"PATH":"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG":"C.UTF-8"})
+            env={"PATH":"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG":"C.UTF-8",
+                 "PYTHONDONTWRITEBYTECODE":"1"})
         if len(completed.stdout) > 256 * 1024:
             raise ValueError("Oversized inventory")
         report = json.loads(completed.stdout)

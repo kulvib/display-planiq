@@ -547,6 +547,12 @@ def test_rotation_inventory_fixed_helper_is_read_only_and_bound(monkeypatch, tmp
     calls=[]
     def execute(args,**kw):
         calls.append(args)
+        # The sanitized environment must suppress writes before Python startup,
+        # not rely on the script body or the broker's inherited environment.
+        assert kw["env"] == {
+            "PATH":"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "LANG":"C.UTF-8","PYTHONDONTWRITEBYTECODE":"1"}
+        assert kw["check"] is True and kw["timeout"] == 90
         return SimpleNamespace(stdout=json.dumps(report).encode())
     monkeypatch.setattr(system_broker.subprocess,"run",execute)
     result=system_broker.handle(request)

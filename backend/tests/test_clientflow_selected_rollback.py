@@ -263,22 +263,29 @@ def test_machine_retry_requires_unstarted_expiry_and_authenticated_cleanup(monke
     from service1 import clientflow_managed_rollback_closure as closure
     doc = _machine_document()
     row = SimpleNamespace(id=doc["operation_id"])
-    cancelled = SimpleNamespace(payload={"operation_id":row.id,"request_sha256":"a"*64,
+    cancelled = SimpleNamespace(received_at=doc["authorization_expires_at"]+1,
+        payload={"operation_id":row.id,"request_sha256":"a"*64,
         "reason":"selected_authorization_expired",
         "authorization_expires_at":doc["authorization_expires_at"]})
     if blocked == "other_cancel":
         cancelled.payload["reason"] = "different"
+    prepared = SimpleNamespace(received_at=doc["authorization_expires_at"]-2,
+        payload={"proof_sha256":"b"*64})
+    approved = SimpleNamespace(received_at=doc["authorization_expires_at"]-1,
+        payload={"proof_sha256":"b"*64})
     ack = object()
     monkeypatch.setattr(prep,"_marker",lambda s,r,b,k:
-        cancelled if k==prep.CANCELLED else object() if k==prep.PREPARED and blocked=="prepared" else None)
+        cancelled if k==prep.CANCELLED else
+        prepared if k==prep.PREPARED and blocked in {"prepared","approved"} else None)
     monkeypatch.setattr(authority,"_marker",lambda s,r,b,k:
-        object() if (k==authority.APPROVED and blocked=="approved") or
-                    (k==authority.ISSUED and blocked=="fenced") else None)
+        approved if k==authority.APPROVED and blocked=="approved" else
+        object() if k==authority.ISSUED and blocked=="fenced" else None)
     monkeypatch.setattr(delivery,"_result",lambda *a:object() if blocked=="result" else None)
     monkeypatch.setattr(closure,"_closed_marker",lambda *a:object() if blocked=="closure" else None)
     monkeypatch.setattr(prep,"cancellation_ack",lambda *a:None if blocked=="no_ack" else ack)
     session=SimpleNamespace(get=lambda *a:object() if blocked=="permit" else None)
-    assert machine.retry_ack(session,row,{"request":doc}) is (ack if blocked=="none" else None)
+    assert machine.retry_ack(session,row,{"request":doc}) is (
+        ack if blocked in {"none","prepared","approved"} else None)
 
 
 def test_machine_history_refuses_unacknowledged_retry_or_reused_survey(monkeypatch):
