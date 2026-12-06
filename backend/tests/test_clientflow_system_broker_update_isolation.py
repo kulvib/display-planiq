@@ -566,3 +566,62 @@ def test_rotation_inventory_fixed_helper_is_read_only_and_bound(monkeypatch, tmp
     report["client_id"]=43
     with pytest.raises(RuntimeError,match="rotation_inventory_helper_failed"):
         system_broker.handle(request)
+
+
+def test_rotation_inventory_real_interpreter_preserves_independent_client_trees(monkeypatch, tmp_path):
+    """Run the actual subprocess boundary; no mocked Python launch or cache."""
+    from uuid import uuid4
+
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    monkeypatch.setattr(system_broker, "_journal_begin",
+                        lambda *a, **k: pytest.fail("Survey must not create mutating journal"))
+    hosts = []
+    for client_id in (101, 202, 303):
+        host = tmp_path / str(client_id)
+        host.mkdir()
+        module = host / "fixture_inventory.py"
+        report = {"schema_version": 1, "client_id": client_id,
+                  "observed_at": "2026-12-01T10:00:00+00:00",
+                  "inventory": {}, "inventory_sha256": "b"*64,
+                  "deletion_authorized": False}
+        module.write_text("REPORT = " + repr(report) + "\n", encoding="utf-8")
+        helper = host / "fixture-helper"
+        helper.write_text("#!" + sys.executable + "\n"
+                          "import json, sys\n"
+                          "from fixture_inventory import REPORT\n"
+                          "assert sys.dont_write_bytecode\n"
+                          "assert sys.argv[1:] == ['rotation-inventory']\n"
+                          "print(json.dumps(REPORT))\n", encoding="utf-8")
+        helper.chmod(0o755)
+        survey, command, credential, boot = [str(uuid4()) for _ in range(4)]
+        request = {"action": "rotation_inventory", "client_id": client_id,
+                   "command_id": command, "schema_version": 1,
+                   "payload": {"survey_id": survey, "registry_fingerprint": "a"*64,
+                               "credential_id": credential, "credential_token_version": 0,
+                               "organization_id": client_id, "boot_id": boot}}
+        hosts.append((host, helper, boot, request, report))
+
+    def snapshot(host):
+        return {p.relative_to(host).as_posix(): (p.stat().st_mode, p.read_bytes())
+                for p in host.rglob("*") if p.is_file()}
+
+    before = [snapshot(host) for host, *_ in hosts]
+    for _ in range(2):
+        for host, helper, boot, request, report in hosts:
+            monkeypatch.setattr(system_broker, "_rotation_inventory_helper", lambda: helper)
+            monkeypatch.setattr(system_broker, "_current_boot_id", lambda: boot)
+            result = system_broker.handle(request)
+            assert result["report"] == report
+            assert result["survey_id"] == request["payload"]["survey_id"]
+            assert result["command_id"] == request["command_id"]
+            assert not list(host.rglob("__pycache__"))
+    assert [snapshot(host) for host, *_ in hosts] == before
+
+    # A different client's helper cannot produce an accepted receipt.
+    _, wrong_helper, _, _, _ = hosts[1]
+    _, _, first_boot, first_request, _ = hosts[0]
+    monkeypatch.setattr(system_broker, "_rotation_inventory_helper", lambda: wrong_helper)
+    monkeypatch.setattr(system_broker, "_current_boot_id", lambda: first_boot)
+    with pytest.raises(RuntimeError, match="rotation_inventory_helper_failed"):
+        system_broker.handle(first_request)
+    assert [snapshot(host) for host, *_ in hosts] == before

@@ -662,3 +662,25 @@ deviation, not attribution to a specific historical process. A future
 bundle must carry the broker fix; this source change does not update
 already installed brokers or repair a live release. Keep the existing
 digest checks and do not replace the recorded seal.
+
+
+### Multi-client acceptance boundary
+
+The inventory subprocess regression executes real Python helpers for
+three independent client identities and trees, repeats their surveys,
+checks the trees remain unchanged, and rejects a cross-client receipt.
+This is not a fleet throughput measurement. Ordinary installations and
+orders must preserve per-client identity, credentials, history, reservation
+and outcome under bounded concurrency. A failed or offline client must not
+indefinitely block unrelated ordinary orders. The closed qualification and
+shared-store rotation fences still require their existing global safety
+conditions; do not remove them to improve apparent throughput. The
+ordinary fleet queue, independently recoverable enrollment/installations,
+and a measured 100-client load/interrupt/retry exercise remain release
+acceptance requirements.
+
+Physical 1258 cache quarantine on the test host reproduced the original
+runtime SHA256 without rewriting the seal, release state or approved
+payload. The historical broker remains installed until a compatible
+verified correction is deployed. Do not spend the remaining rollback
+attempt solely on this one-time integrity observation.
