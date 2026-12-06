@@ -17,6 +17,7 @@ import select
 import stat
 import subprocess
 import threading
+import time
 from typing import Any
 
 from .server import serve_forever
@@ -298,6 +299,41 @@ _MUTTER = _MutterWorkerClient()
 atexit.register(_MUTTER.close)
 
 
+_SHOUT_READY = b"CLIENTFLOW_SHOUT_MAPPED_V1\n"
+
+
+def _await_shout_ready(process: subprocess.Popen[bytes], *, timeout: float) -> None:
+    """Accept only a bounded readiness receipt from this exact child pipe."""
+    if process.stdout is None:
+        raise RuntimeError("Remote Desktop shout mangler readiness-kanal")
+    deadline = time.monotonic() + timeout
+    received = bytearray()
+    while len(received) < len(_SHOUT_READY):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([process.stdout], [], [], remaining)[0]:
+            raise RuntimeError("Remote Desktop shout blev ikke bekræftet i fuldskærm")
+        chunk = os.read(process.stdout.fileno(), len(_SHOUT_READY) + 1 - len(received))
+        if not chunk:
+            raise RuntimeError("Remote Desktop shout stoppede før readiness")
+        received.extend(chunk)
+        if not _SHOUT_READY.startswith(received):
+            raise RuntimeError("Remote Desktop shout returnerede ugyldig readiness")
+    if received != _SHOUT_READY or process.poll() is not None:
+        raise RuntimeError("Remote Desktop shout stoppede eller returnerede ugyldig readiness")
+
+
+def _stop_shout(process: subprocess.Popen[bytes]) -> None:
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=0.5)
+    else:
+        process.wait()
+
+
 class _ShoutClient:
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -307,16 +343,8 @@ class _ShoutClient:
         with self.lock:
             process = self.process
             self.process = None
-            if process is None or process.poll() is not None:
-                return
-            try:
-                process.terminate()
-                process.wait(timeout=2)
-            except Exception:
-                try:
-                    process.kill()
-                except Exception:
-                    pass
+            if process is not None:
+                _stop_shout(process)
 
     def show(self, *, environment: dict[str, str], text: str, duration: int) -> dict[str, Any]:
         if not text or len(text) > 120:
@@ -327,27 +355,30 @@ class _ShoutClient:
         payload = json.dumps({"text": text, "duration": duration}, ensure_ascii=False, separators=(",", ":"))
         with self.lock:
             previous = self.process
-            if previous is not None and previous.poll() is None:
-                try:
-                    previous.terminate()
-                except Exception:
-                    pass
+            self.process = None
+            if previous is not None:
+                _stop_shout(previous)
             process = subprocess.Popen(
                 [python, helper, payload],
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
                 stderr=None,
                 env=environment,
             )
             self.process = process
             try:
-                returncode = process.wait(timeout=0.35)
-            except subprocess.TimeoutExpired:
-                return {"accepted": True, "action": "shout", "duration": duration}
-            self.process = None
-            if returncode != 0:
-                raise RuntimeError(f"Remote Desktop shout stoppede straks med kode {returncode}")
-            return {"accepted": True, "action": "shout", "duration": duration}
+                _await_shout_ready(process, timeout=3.0)
+            except (RuntimeError, OSError):
+                try:
+                    _stop_shout(process)
+                finally:
+                    self.process = None
+                raise
+            finally:
+                if process.stdout is not None:
+                    process.stdout.close()
+            return {"accepted": True, "action": "shout", "duration": duration,
+                    "mapped_fullscreen": True}
 
 
 _SHOUT = _ShoutClient()
