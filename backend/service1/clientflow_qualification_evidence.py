@@ -16,10 +16,13 @@ from .clientflow_qualification_planning import (
 from .clientflow_update_models import ClientFlowDeployment
 
 
-def classify_recovery(session, deployment, policy):
+def _classify_recovery(session, deployment, policy, mark_stage):
+    mark_stage("completed_recovery")
     managed.require(deployment.state == "rolled_back" and deployment.completed_at is not None,
                     "No completed authenticated recovery")
+    mark_stage("historical_policy_binding")
     historical = managed.historical_order_policy(session, deployment)
+    mark_stage("release_edge_binding")
     if (historical.source == policy.source and historical.target == policy.target
             and historical.revision == policy.revision):
         kind = "incoming_failed_update"
@@ -28,6 +31,7 @@ def classify_recovery(session, deployment, policy):
             and historical.revision == policy.revision + 1
             and historical.target["target_release_sequence"] > policy.target["target_release_sequence"],
             "Recovery does not bind this release")
+        mark_stage("qualification_authority")
         markers = managed._events(session, deployment.id, QUALIFICATION_EVENT)
         expected = qualification_order_payload(source=historical.source, target=historical.target,
             revision=historical.revision, client_id=deployment.client_id)
@@ -35,11 +39,13 @@ def classify_recovery(session, deployment, policy):
                         and markers[0].payload == expected,
                         "Separate qualification authorization missing")
         kind = "outgoing_qualification_restore"
+    mark_stage("recovery_arm")
     from .clientflow_qualification_authority import require_recovery_arm
     if kind == "outgoing_qualification_restore" or managed._events(session, deployment.id, QUALIFICATION_EVENT):
         require_recovery_arm(session, deployment)
     # The existing verifier binds the immutable historic edge and the same
     # updater credential for rollback_started and rolled_back.
+    mark_stage("authenticated_restoration_journal")
     managed.require_restored_source(session, deployment, historical)
     return {"kind": kind, "deployment_id": deployment.id, "client_id": deployment.client_id,
             "failed_release_id": historical.target["target_release_id"],
@@ -49,7 +55,12 @@ def classify_recovery(session, deployment, policy):
             "policy_revision": historical.revision}
 
 
-def observed_recoveries(session, client_id, policy):
+def classify_recovery(session, deployment, policy):
+    return _classify_recovery(session, deployment, policy, lambda _: None)
+
+
+def observe_recovery_inventory(session, client_id, policy):
+    """Read-only bounded observation; rejection codes never contain journal data."""
     rows = session.exec(select(ClientFlowDeployment).where(
         ClientFlowDeployment.client_id == client_id,
         ClientFlowDeployment.state == "rolled_back",
@@ -57,13 +68,26 @@ def observed_recoveries(session, client_id, policy):
                ClientFlowDeployment.id.desc()).limit(101)).all()
     managed.require(len(rows) <= 100, "Recovery inventory exceeds bound")
     proofs = []
+    rejected = {}
     for row in rows:
+        stage = "completed_recovery"
+
+        def mark_stage(value):
+            nonlocal stage
+            stage = value
+
         try:
-            proof = classify_recovery(session, row, policy)
+            proof = _classify_recovery(session, row, policy, mark_stage)
         except (ValueError, RuntimeError, OSError):
+            rejected[stage] = rejected.get(stage, 0) + 1
             continue
         proofs.append(proof)
-    return proofs
+    return {"candidate_count": len(rows), "proofs": proofs,
+            "rejected_by_stage": dict(sorted(rejected.items()))}
+
+
+def observed_recoveries(session, client_id, policy):
+    return observe_recovery_inventory(session, client_id, policy)["proofs"]
 
 
 def require_restored_target_tail(session, client, latest, policy):

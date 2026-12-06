@@ -97,3 +97,49 @@ def test_selected_recovery_binds_client_and_acceptance(monkeypatch):
     acceptance.evidence = {"machine_recovery":{**proof, "restored_bundle_sha256":"a"*64}}
     with pytest.raises(managed.ManagedRolloutDenied):
         require_acceptance_recovery(session, acceptance, policy)
+
+
+@pytest.mark.parametrize("case,stage", [
+    ("historic", "historical_policy_binding"),
+    ("edge", "release_edge_binding"),
+    ("authority", "qualification_authority"),
+    ("arm", "recovery_arm"),
+    ("journal", "authenticated_restoration_journal"),
+])
+def test_recovery_inventory_rejection_stage_is_bounded_and_redacted(monkeypatch, case, stage):
+    from service1.clientflow_qualification_evidence import observe_recovery_inventory
+    from service1 import clientflow_qualification_authority as authority
+    policy, row, marker, _ = setup(monkeypatch)
+    session = SimpleNamespace(exec=lambda _: SimpleNamespace(all=lambda: [row]))
+
+    def deny(*args):
+        raise managed.ManagedRolloutDenied("private journal details")
+
+    if case == "historic":
+        monkeypatch.setattr(managed, "historical_order_policy", deny)
+    elif case == "edge":
+        monkeypatch.setattr(managed, "historical_order_policy",
+                            lambda *a: replace(policy, revision=policy.revision+9))
+    elif case == "authority":
+        marker.payload["client_id"] = 20
+    elif case == "arm":
+        monkeypatch.setattr(authority, "require_recovery_arm", deny)
+    else:
+        monkeypatch.setattr(managed, "require_restored_source", deny)
+    assert observe_recovery_inventory(session, 19, policy) == {
+        "candidate_count": 1, "proofs": [], "rejected_by_stage": {stage: 1}}
+
+
+def test_recovery_inventory_empty_and_valid_remain_distinct(monkeypatch):
+    from service1.clientflow_qualification_evidence import observe_recovery_inventory, observed_recoveries
+    policy, row, _, _ = setup(monkeypatch)
+    rows = []
+    session = SimpleNamespace(exec=lambda _: SimpleNamespace(all=lambda: rows))
+    assert observe_recovery_inventory(session, 19, policy) == {
+        "candidate_count": 0, "proofs": [], "rejected_by_stage": {}}
+    rows.append(row)
+    report = observe_recovery_inventory(session, 19, policy)
+    assert report["candidate_count"] == 1
+    assert report["rejected_by_stage"] == {}
+    assert report["proofs"] == observed_recoveries(session, 19, policy)
+    assert report["proofs"][0]["kind"] == "outgoing_qualification_restore"
