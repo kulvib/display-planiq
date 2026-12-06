@@ -323,9 +323,12 @@ export default function NativeRdpViewer({ clientId, sessionId, requestAutologin,
       password: boot.password,
       fingerprint: boot.fingerprint,
       displayMode, zoom,
+      requestedFramebuffer: confirmedDisplay?.clientId === Number(clientId)
+        ? { clientId: Number(clientId), width: confirmedDisplay.width, height: confirmedDisplay.height }
+        : null,
     }, window.location.origin, transfers);
     setBoot(null);
-  }, [boot, sessionId, displayMode, zoom, clientId, cancelManaged]);
+  }, [boot, sessionId, displayMode, zoom, clientId, cancelManaged, confirmedDisplay]);
 
   const chooseDisplayMode = useCallback((mode, percent = 100) => {
     if (mode !== "fit" && mode !== "native" &&

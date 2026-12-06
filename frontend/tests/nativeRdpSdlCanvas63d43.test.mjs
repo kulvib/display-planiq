@@ -20,7 +20,13 @@ test("HTML and Module.canvas use the same SDL3 default canvas target", () => {
             html.indexOf('src="/native-rdp/viewer.js"'));
 });
 
-test("GNOME RDP startup binds FreeRDP to SDL3's real iframe canvas, not another element", () => {
+for (const [clientId, hint, expected] of [
+  [3, {clientId:3,width:2560,height:1080}, "/size:2560x1080"],
+  [41, {clientId:41,width:1080,height:1920}, "/size:1080x1920"],
+  [99, {clientId:41,width:1080,height:1920}, null],
+  [99, {clientId:99,width:8192,height:8192}, null],
+  [99, null, null],
+]) test("GNOME RDP startup binds SDL canvas and exact geometry hint: " + clientId + ":" + String(expected), () => {
   const canvas = { tagName: "CANVAS", id: "canvas", width: 300, height: 150 };
   const viewport = { id: "viewport", contains: (element) => element === canvas };
   const status = { textContent: "" };
@@ -56,7 +62,8 @@ test("GNOME RDP startup binds FreeRDP to SDL3's real iframe canvas, not another 
   vm.runInNewContext(viewer, context, { filename: "viewer.js" });
   const request = {
     type: "planiq-native-rdp-start",
-    tunnelUrl: "wss://api.example.test/api/remote-desktop/browser/3/native-rdp/12345678-1234-1234-1234-123456789abc/ws",
+    tunnelUrl: "wss://api.example.test/api/remote-desktop/browser/" + clientId + "/native-rdp/12345678-1234-1234-1234-123456789abc/ws",
+    requestedFramebuffer: hint,
     ticket: "A".repeat(43), subprotocol: "planiq-ws-ticket",
     username: "localpilot", password: "private-test-only",
     fingerprint: Array(32).fill("aa").join(":"),
@@ -67,6 +74,11 @@ test("GNOME RDP startup binds FreeRDP to SDL3's real iframe canvas, not another 
   assert.equal(requests[0].src, "/native-rdp/sdl-freerdp.js");
   assert.equal(request.password, "");
   assert.equal(request.ticket, "");
+  let args;
+  window.Module.callMain = values => { args = Array.from(values); };
+  window.Module.onRuntimeInitialized();
+  assert.ok(args.includes("/cert:fingerprint:sha256:" + Array(32).fill("aa").join(":")));
+  assert.deepEqual(args.filter(value => value.startsWith("/size:")), expected ? [expected] : []);
 });
 
 test("missing SDL3 canvas fails closed before FreeRDP or transport starts", () => {
