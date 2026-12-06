@@ -1006,3 +1006,10 @@ for the existing closed successor planner, not a live fleet observation,
 registry write, server rotation, local pair review or standard promotion.
 Those still require authenticated evidence and explicit reviewed authority.
 No new release identity is introduced here.
+
+
+### 69F-I55-B — generic closed successor review intake
+
+The new scripts/clientflow_general_successor_preflight.py observes the exact retained store, closed control, complete durable fleet, latest authenticated inventory, high-water and free capacity in one repeatable-read read-only transaction under a shared store lock. Unknown registrations block review; no survey or order is created.
+
+The general review compiler scripts/review_clientflow_general_successor.py requires a fresh observation, exact main ancestry with identical deployed registry/catalog/security bytes, actual successful archive audit and original matrix job, and re-resolves approved metadata. It calls the existing closed successor planner and writes only a new non-authorizing review document. Startup repeats every live gate under its authority locks. A reviewed append-only registry change and evidence pin remain required before rotation; no automatic commit, deploy or ordinary authority is granted here.
