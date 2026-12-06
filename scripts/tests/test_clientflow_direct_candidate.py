@@ -88,7 +88,7 @@ def test_real_staging_uses_historical_transaction_without_activation():
     assert 'reject(test_bundle, tid, "0" * 64)' in source
     assert 'repeated["status"] == "already_staged"' in source
     assert 'state["installed"][sid] == predecessor' in source
-    assert 'seq in (1255, 1256, 1257, 1258)' in source
+    assert 'sealed == (seq >= 1255)' in source
     assert "transaction.activate_release(" in source
     assert "transaction._run = unexpected_command" in source
     assert "transaction._health_check = health" in source
