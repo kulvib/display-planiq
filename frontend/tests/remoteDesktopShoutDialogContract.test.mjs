@@ -40,7 +40,10 @@ test("native toolbar centers confirmed physical resolution independently of canv
   assert.match(toolbar, /confirmedDisplay\.height/);
   assert.match(toolbar, /justifySelf: "center", alignSelf: "center"/);
   assert.doesNotMatch(toolbar, /resolution\.sourceWidth|resolution\.displayWidth/);
-  assert.match(source, /confirmedDisplay=\{confirmedDisplay\}/);
+  // Never project a previously selected client's geometry into this viewer.
+  assert.match(source, /confirmedDisplay=\{confirmedDisplay\?\.clientId === Number\(clientId\) \? confirmedDisplay : null\}/);
+  assert.match(source, /previous\?\.clientId === Number\(clientId\) && previous\.width === width && previous\.height === height/);
+  assert.match(source, /\{ clientId: Number\(clientId\), width, height \}/);
   assert.match(source, /getChromeStatus\(clientId, \{ signal \}\)/);
   assert.match(source, /waitForControlRoomRealtime\(capability, generation, 25, signal\)/);
   assert.match(source, /scope\?\.cancel\(\)/);
