@@ -189,7 +189,7 @@ def installation_rows(session, *, target_id=TARGET_ID, client_id=CLIENT_ID):
         ClientFlowDeployment.client_id == client_id,
         ClientFlowDeployment.target_release_id == target_id
     ).order_by(ClientFlowDeployment.requested_at.asc(),
-               ClientFlowDeployment.id.asc()).limit(3)).all()
+               ClientFlowDeployment.id.asc()).limit(4)).all()
 
 
 def observe_existing_attempt(session, *, target_id=TARGET_ID, client_id=CLIENT_ID):
@@ -201,13 +201,34 @@ def observe_existing_attempt(session, *, target_id=TARGET_ID, client_id=CLIENT_I
         rows = installation_rows(session, target_id=target_id, client_id=client_id)
     if not rows:
         return None
-    if len(rows) > 2 or any(row.requested_by_user_id is not None for row in rows):
+    if len(rows) > 3 or any(row.requested_by_user_id is not None for row in rows):
         return {"state": "previous_attempt"}
     first = rows[0]
     original = bound_order(session, first)
     managed.require(original["authority"] == AUTHORITY, "Original machine installation missing")
     row = rows[-1]
-    if len(rows) == 2:
+    if len(rows) == 3:
+        from . import clientflow_machine_local_cycle as local
+        from . import clientflow_managed_rollback_preparation as prep
+        from . import clientflow_managed_rollback_closure as closure
+        policy = managed.historical_order_policy(session, row)
+        anchor = rows[1]
+        previous = local.require_server_anchor(session, anchor, policy, rows=rows)
+        binding = bound_order(session, row)
+        exact = reinstall.order_binding(session, row, policy)
+        managed.require(binding["authority"] == REINSTALL_AUTHORITY and exact is not None
+            and exact["original_deployment_id"] == anchor.id
+            and binding["credential_id"] == previous["credential_id"]
+            and binding["organization_id"] == previous["organization_id"],
+            "Machine local reinstallation history differs")
+        op, body = prep._get(session, client_id, exact["rollback_operation_id"])
+        marker = closure._closed_marker(session, op, body)
+        from .clientflow_local_retention_review import digest
+        managed.require(op.deployment_id == anchor.id and body["request"]["installation_source"] == "local"
+            and body["request"]["target"] == policy.source and body["request"]["source"] == policy.target
+            and marker is not None and digest(marker.payload) == exact["rollback_closure_sha256"],
+            "Machine local reinstallation closure differs")
+    elif len(rows) == 2:
         binding = bound_order(session, row)
         exact = reinstall.order_binding(session, row)
         managed.require(first.state == "succeeded" and first.completed_at is not None
@@ -223,7 +244,7 @@ def observe_existing_attempt(session, *, target_id=TARGET_ID, client_id=CLIENT_I
         policy = managed.historical_order_policy(session, row)
         if row.state == "succeeded":
             managed.require_success_evidence(session, row, policy)
-            if len(rows) == 2:
+            if len(rows) >= 2:
                 reinstall.require_issued(session, row, bound_order(session, row)["credential_id"])
         else:
             managed.require_restored_source(session, row, policy)
@@ -358,11 +379,19 @@ def require_reinstall_creation(session, *, snapshot, client_id, requested_by_use
     rows = (installation_rows(session, target_id=scope["target"], client_id=client_id)
         if scope.get("fleet") else installation_rows(session, target_id=scope["target"])
         if scope["correction"] else installation_rows(session))
-    managed.require(len(rows) == 1 and rows[0].state == "succeeded"
-        and rows[0].completed_at is not None, "Exactly one original machine installation required")
-    first = rows[0]
-    original_order = bound_order(session, first)
-    managed.require(original_order["authority"] == AUTHORITY, "Original machine installation differs")
+    from . import clientflow_machine_local_cycle as local
+    local_phase = local.is_reviewed(policy)
+    if local_phase:
+        managed.require(local.LOCAL_CREATION_ENABLED is True and len(rows) == 2,
+                        "Local machine reinstallation admission closed or already attempted")
+        first = rows[1]
+        original_order = local.require_server_anchor(session, first, policy, rows=rows)
+    else:
+        managed.require(len(rows) == 1 and rows[0].state == "succeeded"
+            and rows[0].completed_at is not None, "Exactly one original machine installation required")
+        first = rows[0]
+        original_order = bound_order(session, first)
+        managed.require(original_order["authority"] == AUTHORITY, "Original machine installation differs")
     client = managed.require_client(session, client_id, policy)
     managed.require(client.organization_id == expected_organization_id == original_order["organization_id"],
         "Machine reinstall organization changed")
@@ -371,6 +400,7 @@ def require_reinstall_creation(session, *, snapshot, client_id, requested_by_use
     doc = body["request"]
     rollback.validate_document(doc)
     managed.require(rollback_row.deployment_id == first.id == exact["original_deployment_id"]
+        and doc["installation_source"] == ("local" if local_phase else "server")
         and doc["credential_id"] == original_order["credential_id"] == exact["update_credential_id"],
         "Exact original machine rollback identity required")
     database = collect_database(session, registry, now=now)

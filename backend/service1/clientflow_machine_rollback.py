@@ -21,6 +21,7 @@ from .clientflow_update_models import ClientFlowDeployment, ClientFlowDeployment
 AUTHORITY = "machine_general_release_rollback_v1"
 FIELD = "machine_rollback"
 REASON = "Automatisk kvalifikation af Server rollback og geninstallation"
+LOCAL_REASON = "Automatisk kvalifikation af lokal rollback og geninstallation"
 # PR 522 was verified LIVE at c24e54a4ec2645ffb614c3a14101c9c7699ceb4a,
 # including its real history-compatible coordinator receipt at
 # 2026-12-04T19:30:38Z and authenticated 1256 inventory at 19:30:48Z.
@@ -92,7 +93,7 @@ def operation_enabled(doc):
         return False
 
 
-def qualification_pair(registry, *, source_id, target_id, ubuntu_version):
+def qualification_pair(registry, *, source_id, target_id, ubuntu_version, installation_source="server"):
     """Review candidate, not an ordinary released pair or a physical PASS."""
     from .clientflow_rollback_readiness import registered_reverse_edge
     from .clientflow_rollback_archive_reference import load_reference
@@ -104,7 +105,22 @@ def qualification_pair(registry, *, source_id, target_id, ubuntu_version):
     prep.require(protocol_enabled() and source_id == scope["target"]
         and target_id == scope["source"], "Exact machine Server pair required")
     install.require_current_scope(policy)
-    source, target = registered_reverse_edge(registry, source_id=source_id, target_id=target_id)
+    if installation_source == "local":
+        from . import clientflow_machine_local_cycle as local
+        from .clientflow_managed_release_registry import release_record
+        from .clientflow_release_security_policy import require_centrally_eligible_release
+        prep.require(local.is_reviewed(policy), "Exact reviewed machine local pair required")
+        source, target = release_record(registry, source_id), release_record(registry, target_id)
+        prep.require(source_id in registry["retained_release_ids"]
+            and target_id not in registry["retained_release_ids"]
+            and not {source_id, target_id} & set(registry.get("archived_qualification_ids", [])),
+            "Local pair must be outside Server retention")
+        for snap in (source["snapshot"], target["snapshot"]):
+            require_centrally_eligible_release(release_id=snap["target_release_id"],
+                                               release_sequence=snap["target_release_sequence"])
+    else:
+        prep.require(installation_source == "server", "Unknown machine rollback source")
+        source, target = registered_reverse_edge(registry, source_id=source_id, target_id=target_id)
     prep.require(source["snapshot"] == policy.target
         and target["snapshot"] == policy.source
         and all(ubuntu_version in r["release"]["ubuntu_compatibility"]["certified_versions"]
@@ -124,6 +140,11 @@ def validate_document(doc):
     from .clientflow_managed_rollback_authority import APPROVAL_TTL
     policy = historical_policy(doc)
     scope = install._scope(policy, doc.get("client_id"))
+    from . import clientflow_machine_local_cycle as local
+    local_phase = doc.get("installation_source") == "local"
+    if local_phase:
+        prep.require(scope.get("fleet") and local.is_reviewed(policy), "Unreviewed machine local pair")
+    reason = LOCAL_REASON if local_phase else REASON
     binding = doc.get(FIELD)
     prep.require(isinstance(binding, dict) and set(binding) == {
         "authority", "rotation_plan_sha256", "first_installation_id", "survey_id"}
@@ -141,8 +162,8 @@ def validate_document(doc):
         and doc.get("registry_sha256") == scope["registry"]
         and doc.get("control_revision") == scope["revision"]
         and doc.get("highest_release_sequence") == policy.target["target_release_sequence"]
-        and doc.get("installation_source") == "server"
-        and doc.get("reason") == REASON and doc.get("reason_sha256") == reason_hash(REASON)
+        and doc.get("installation_source") in {"server", "local"}
+        and doc.get("reason") == reason and doc.get("reason_sha256") == reason_hash(reason)
         and type(doc.get("authorization_at")) is int
         and doc.get("authorization_expires_at") == doc["authorization_at"] + APPROVAL_TTL
         and all(isinstance(doc.get(key), str) and re.fullmatch(r"[a-f0-9]{64}", doc[key])
@@ -174,8 +195,13 @@ def require_actor(session, row, doc, actor_user_id):
         and first.requested_by_user_id is None, "Original machine installation missing")
     historical = managed.historical_order_policy(session, first)
     installed = install.bound_order(session, first)
-    prep.require(historical == historical_policy(doc) and installed["authority"] == install.AUTHORITY
-        and installed["credential_id"] == doc["credential_id"]
+    if doc["installation_source"] == "local":
+        from . import clientflow_machine_local_cycle as local
+        local.require_server_anchor(session, first, historical_policy(doc))
+    else:
+        prep.require(historical == historical_policy(doc) and installed["authority"] == install.AUTHORITY,
+                     "Machine Server installation identity differs")
+    prep.require(installed["credential_id"] == doc["credential_id"]
         and installed["organization_id"] == doc["organization_id"],
         "Machine rollback installation identity changed")
     managed.require_success_evidence(session, first, historical)
@@ -188,7 +214,7 @@ def require_approval_identity(doc, approval):
         validate_document(doc)
         prep.require(approval.get("actor_user_id") is None
             and approval.get(FIELD) == doc[FIELD]
-            and approval.get("reason") == REASON,
+            and approval.get("reason") == doc["reason"],
             "Machine rollback approval identity differs")
     else:
         prep.require(FIELD not in approval and type(approval.get("actor_user_id")) is int
@@ -214,7 +240,7 @@ def require_verified_context(registry, policy, context):
         "Exact original release CI required before rollback")
 
 
-def require_reentry_preflight(registry, policy, source, target, refs, report):
+def require_reentry_preflight(registry, policy, source, target, refs, report, *, installation_source="server"):
     """Before any downgrade, verify the registered return edge and both signer floors."""
     from .clientflow_rollback_readiness import approved_source_trust, require_matching_signer
     from .clientflow_rollback_signing import configured_public_identity
@@ -223,7 +249,9 @@ def require_reentry_preflight(registry, policy, source, target, refs, report):
     scope = install._scope(policy, install.CLIENT_ID)
     prep.require(source["snapshot"] == policy.target and target["snapshot"] == policy.source
         and policy in managed.active_policies()
-        and {scope["source"], scope["target"]} <= set(registry["retained_release_ids"]),
+        and scope["target"] in registry["retained_release_ids"]
+        and ((installation_source == "server" and scope["source"] in registry["retained_release_ids"])
+             or (installation_source == "local" and scope["source"] not in registry["retained_release_ids"])),
         "Exact registered reinstallation edge required")
     records = {r["target_release_id"]:r for r in report["inventory"]["records"]}
     observed = records.get(scope["target"])
@@ -231,7 +259,14 @@ def require_reentry_preflight(registry, policy, source, target, refs, report):
         and {k:v for k,v in observed.items() if k != "manifest_sha256"} == policy.target
         and observed["manifest_sha256"] == refs[scope["target"]]["manifest_sha256"],
         "Authenticated installed source manifest differs from archive")
-    selected.require_source(registry,target,"server")
+    if installation_source == "local":
+        from . import clientflow_machine_local_cycle as local
+        lower = records.get(scope["source"])
+        prep.require(local.is_reviewed(policy) and lower is not None
+            and {k:v for k,v in lower.items() if k != "manifest_sha256"} == policy.source
+            and lower["manifest_sha256"] == refs[scope["source"]]["manifest_sha256"],
+            "Authenticated local target manifest differs from archive")
+    selected.require_source(registry,target,installation_source)
     selected.require_source(registry,source,"server")
     security = read_release_security_policy()
     trust = approved_source_trust(source,expected_manifest_sha256=refs[scope["target"]]["manifest_sha256"])
@@ -353,6 +388,18 @@ def create(session, *, machine_context=None, client_id=install.CLIENT_ID, policy
     prep.require(latest is not None and observed is not None
         and observed.get("deployment_id") == latest.id
         and observed.get("deployment_state") == "succeeded", "Original machine success required")
+    from . import clientflow_machine_local_cycle as local
+    local_phase = local.is_reviewed(policy)
+    installation_source = "local" if local_phase else "server"
+    reason = LOCAL_REASON if local_phase else REASON
+    if local_phase:
+        prep.require(local.LOCAL_CREATION_ENABLED is True, "Machine local creation awaits compatible runtime")
+        rows = install.installation_rows(session, target_id=scope["target"], client_id=client_id)
+        prep.require(len(rows) == 2, "Local cycle may not repeat")
+        local.require_server_anchor(session, latest, policy, rows=rows)
+    else:
+        prep.require(install.bound_order(session, latest)["authority"] == install.AUTHORITY,
+                     "Machine Server rollback requires first installation")
     history = operation_history(session,latest)
     prep.require(not history or (len(history)==1 and retry_ack(session,*history[0]) is not None),
         "Rollback already attempted or not safely retryable")
@@ -373,8 +420,10 @@ def create(session, *, machine_context=None, client_id=install.CLIENT_ID, policy
         "Exact rollback high-water required")
     report = reports[client.id]
     source, target, refs = qualification_pair(registry, source_id=scope["target"],
-        target_id=scope["source"], ubuntu_version=client.ubuntu_version)
-    security = require_reentry_preflight(registry,policy,source,target,refs,report)
+        target_id=scope["source"], ubuntu_version=client.ubuntu_version,
+        **({"installation_source": "local"} if local_phase else {}))
+    security = require_reentry_preflight(registry,policy,source,target,refs,report,
+        **({"installation_source": "local"} if local_phase else {}))
     opid = str(uuid.uuid4())
     stamp = _now()
     doc = {"schema_version":2, "operation_id":opid, "client_id":client.id,
@@ -387,8 +436,8 @@ def create(session, *, machine_context=None, client_id=install.CLIENT_ID, policy
         "cancellation_event_id":prep.event_id(prep.CANCELLED,opid),
         "cancellation_ack_event_id":prep.event_id(prep.CANCEL_ACK,opid),
         "closure_event_id":prep.event_id(prep.CLOSED,opid), "rollback_authorized":False,
-        "installation_source":"server", "survey_id":sid, "inventory_sha256":report["inventory_sha256"],
-        "highest_release_sequence":policy.target["target_release_sequence"], "reason":REASON, "reason_sha256":reason_hash(REASON),
+        "installation_source":installation_source, "survey_id":sid, "inventory_sha256":report["inventory_sha256"],
+        "highest_release_sequence":policy.target["target_release_sequence"], "reason":reason, "reason_sha256":reason_hash(reason),
         "authorization_at":stamp, "authorization_expires_at":stamp+APPROVAL_TTL,
         "target_manifest_sha256":refs[scope["source"]]["manifest_sha256"],
         "target_source_tree_sha256":refs[scope["source"]]["source_tree_sha256"],

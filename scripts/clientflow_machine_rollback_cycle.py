@@ -82,21 +82,39 @@ def observe(session, *, client_id=install.CLIENT_ID, policy=None):
                 if scope["correction"] else install.observe_existing_attempt(session))
     if observed is None or observed.get("state") != "already_attempted":
         return "unverified"
-    first = rows[0]
+    from service1 import clientflow_machine_local_cycle as local
+    local_phase = local.is_reviewed(policy)
+    if local_phase:
+        if len(rows) < 2:
+            return "waiting_installation"
+        first = rows[1]
+        if first.state != "succeeded" or first.completed_at is None:
+            return "waiting_installation"
+        local.require_server_anchor(session, first, policy, rows=rows)
+        rows = rows[1:]
+    else:
+        # Keep the first completed Server exercise immutable when a subsequent
+        # exact local cycle is present. The full history was verified above.
+        rows = rows[:2] if len(rows) == 3 else rows
+        first = rows[0]
     if first.state != "succeeded" or first.completed_at is None:
         return "waiting_installation"
     operations = rollback.operation_history(session,first)
     if not operations:
         if len(rows) != 1:
             return "unverified"
-        return "rollback_ready" if rollback.CREATION_ENABLED and install.REINSTALL_CREATION_ENABLED and install.execution_enabled(policy) else "history_compatible_baseline"
+        return "rollback_ready" if rollback.CREATION_ENABLED and install.REINSTALL_CREATION_ENABLED and install.execution_enabled(policy) and (not local_phase or local.LOCAL_CREATION_ENABLED) else "history_compatible_baseline"
     row,body = operations[-1]
     doc = body["request"]
+    managed.require(doc["installation_source"] == ("local" if local_phase else "server")
+        and doc["source"] == policy.target and doc["target"] == policy.source,
+        "Machine rollback cycle pair differs")
     cancelled = prep._marker(session,row,body,prep.CANCELLED)
     if cancelled is not None:
         managed.require(len(rows) == 1, "Cancelled rollback cannot reinstall")
         if (len(operations)==1 and rollback.CREATION_ENABLED and install.REINSTALL_CREATION_ENABLED
-                and install.execution_enabled(policy) and rollback.retry_ack(session,row,body) is not None):
+                and install.execution_enabled(policy) and (not local_phase or local.LOCAL_CREATION_ENABLED)
+                and rollback.retry_ack(session,row,body) is not None):
             return "rollback_ready"
         return pending_phase(session,row,body)
     closed = closure._closed_marker(session,row,body)
@@ -111,7 +129,7 @@ def observe(session, *, client_id=install.CLIENT_ID, policy=None):
         and closed.payload["installation"]["highest_release_sequence"] == policy.target["target_release_sequence"],
         "Closed rollback high-water differs")
     if len(rows) == 1:
-        return "reinstall_ready"
+        return "reinstall_ready" if not local_phase or local.LOCAL_CREATION_ENABLED else "history_compatible_baseline"
     latest = rows[-1]
     exact = reinstall.order_binding(session, latest)
     managed.require(exact is not None and exact["rollback_operation_id"] == row.id
@@ -147,8 +165,8 @@ def select_fleet_cycle(session, primary):
         ClientFlowDeployment.requested_by_user_id.is_(None),
         ClientFlowDeployment.state == "succeeded",
     ).order_by(ClientFlowDeployment.client_id, ClientFlowDeployment.requested_at,
-               ClientFlowDeployment.id).limit(2 * MAX_REVIEW_CLIENTS + 1)).all()
-    managed.require(len(rows) <= 2 * MAX_REVIEW_CLIENTS, "Fleet cycle history bound exceeded")
+               ClientFlowDeployment.id).limit(3 * MAX_REVIEW_CLIENTS + 1)).all()
+    managed.require(len(rows) <= 3 * MAX_REVIEW_CLIENTS, "Fleet cycle history bound exceeded")
     retained = set(managed.load_registry()["retained_release_ids"])
     seen = set()
     options = []
@@ -164,6 +182,15 @@ def select_fleet_cycle(session, primary):
             continue
         state = observe(session, client_id=row.client_id, policy=policy)
         if state == "cycle_complete":
+            from service1 import clientflow_machine_local_cycle as local
+            candidates = local.reviewed_policies(policy)
+            # One reviewed local exercise, no automatic alternate after failure.
+            managed.require(len(candidates) <= 1, "Ambiguous machine local cycle")
+            if candidates:
+                local_policy = candidates[0]
+                local_state = observe(session, client_id=row.client_id, policy=local_policy)
+                if local_state != "history_compatible_baseline" or local.LOCAL_CREATION_ENABLED:
+                    return row.client_id, local_policy, local_state
             return row.client_id, policy, state
         options.append((row.client_id, policy, state))
     for item in options:
@@ -244,7 +271,7 @@ def attempt():
                     managed.require(client is not None, "Reinstallation client missing")
                     create_authorized_deployment(session, client_id=client_id,
                         requested_by_user_id=None, **policy.target, allow_downgrade=False,
-                        reason="Automatisk signeret geninstallation efter Server rollback",
+                        reason="Automatisk signeret geninstallation efter valgt rollback",
                         managed_authority=install.REINSTALL_AUTHORITY,
                         managed_expected_source_version=policy.source["target_version"],
                         managed_expected_organization_id=client.organization_id,

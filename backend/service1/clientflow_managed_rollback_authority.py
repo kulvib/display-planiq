@@ -127,7 +127,8 @@ def _context(session, *, client_id, operation_id, request_sha256, proof_sha256, 
         pair_args = {"source_id":doc["source"]["target_release_id"],
             "target_id":doc["target"]["target_release_id"],"ubuntu_version":client.ubuntu_version}
         if machine_scope:
-            source, target, reference = machine.qualification_pair(registry, **pair_args)
+            source, target, reference = machine.qualification_pair(registry, **pair_args,
+                **({"installation_source": "local"} if doc["installation_source"] == "local" else {}))
         else:
             prep.require(selected_rollback.source_enabled(doc["installation_source"]),
                 "Selected rollback protocol is not released")

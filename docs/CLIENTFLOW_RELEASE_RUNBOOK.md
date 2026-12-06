@@ -837,3 +837,18 @@ signer, client network, systemd, actual activation, seal repair, promotion or
 rollback authority. The isolated evidence is a separate artifact and does not
 rewrite previous archive reports. The actual physical local tree and signed
 selected-local cycle must still be verified independently.
+
+### 69F-I50C — history-compatible local qualification cycle
+
+Pinned actual archive audit run 47661078173, job 146118530020, artifact 15991844534.
+The report is non-authorizing. The second machine cycle is bound to the exact
+prior authenticated Server reinstall, original organization/Update identity,
+reviewed local-only target, fresh survey, independently verified archive and
+existing signer/lock/permit/closure gates. The bounded history admits a third
+installation only for the exact local reinstall, never an arbitrary retry.
+The source remains retained; the selected local target must not be retained.
+No physical seal is created or copied from the isolated archive fixture.
+New local creation deliberately remains closed until this history-compatible
+backend is verified live; already recorded operations remain readable without
+that creation flag. Ordinary human release flags are unchanged. Physical local
+cycle, separate recovery and functional qualification remain required.
