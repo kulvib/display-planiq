@@ -214,6 +214,14 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                     "authenticated_private_file_area_round_trip", **({"evidence": proof} if proof else {})))
             except FILE_DENIED:
                 checks.append(_entry(name, "FAIL", "authenticated_private_file_area_round_trip"))
+        elif name == "shout_out_round_trip" and live[0].get("evidence", {}).get("boot_id"):
+            from service1.clientflow_shout_qualification import DENIED as SHOUT_DENIED, observe
+            try:
+                proof = observe(session, client_id, runtime_commit=expected_runtime_commit, now=now)
+                checks.append(_entry(name, "NOT_OBSERVED", "authenticated_operator_overlay_lifecycle_only",
+                    **({"supporting_evidence": proof} if proof else {})))
+            except SHOUT_DENIED:
+                checks.append(_entry(name, "FAIL", "authenticated_operator_overlay_lifecycle_only"))
         elif name == "livestream_actual_frames_and_proportions" and publication is not None:
             checks.append(_entry(name, "NOT_OBSERVED", "server_media_publication_only",
                                  supporting_evidence=publication))

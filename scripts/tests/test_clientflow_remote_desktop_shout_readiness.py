@@ -59,3 +59,34 @@ def test_broker_cleans_up_child_on_failed_readiness(monkeypatch):
     finally:
         capture._stop_shout(process)
         process.stdout.close()
+
+
+def test_status_is_exact_to_child_and_request(monkeypatch):
+    process = child("import time; print('CLIENTFLOW_SHOUT_MAPPED_V1', flush=True); time.sleep(.5)")
+    broker = capture._ShoutClient()
+    monkeypatch.setattr(capture, "_trusted_executable", lambda *a, **k: sys.executable)
+    monkeypatch.setattr(capture, "_trusted_worker", lambda *a, **k: "unused")
+    monkeypatch.setattr(capture.subprocess, "Popen", lambda *a, **k: process)
+    try:
+        result = broker.show(environment={}, text="Test", duration=3, request_id="a"*32)
+        assert result["lifecycle_supported"] is True
+        assert broker.status("b"*32) == {"state":"not_observed"}
+        process.wait(timeout=3)
+        assert broker.status("a"*32) == {"state":"completed","request_id":"a"*32,"duration":3}
+    finally:
+        broker.close()
+    assert broker.status("a"*32) == {"state":"not_observed"}
+
+
+def test_nonzero_child_exit_never_completes(monkeypatch):
+    process = child("import time; print('CLIENTFLOW_SHOUT_MAPPED_V1', flush=True); time.sleep(.5); raise SystemExit(1)")
+    broker = capture._ShoutClient()
+    monkeypatch.setattr(capture, "_trusted_executable", lambda *a, **k: sys.executable)
+    monkeypatch.setattr(capture, "_trusted_worker", lambda *a, **k: "unused")
+    monkeypatch.setattr(capture.subprocess, "Popen", lambda *a, **k: process)
+    try:
+        broker.show(environment={}, text="Test", duration=3, request_id="a"*32)
+        process.wait(timeout=3)
+        assert broker.status("a"*32)["state"] == "interrupted"
+    finally:
+        broker.close()

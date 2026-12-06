@@ -119,9 +119,32 @@ def test_live_remote_desktop_geometry_drives_input_not_stale_inventory():
 
 
 def test_shout_is_forwarded_only_over_private_v2_control_channel():
+    from service1.remote_desktop_shout import ShoutRequest
+
     source = read("service1/routers/remote_desktop_v2.py")
     assert 'if message_type == "shout":' in source
     assert '"type": "shout", "session_id": session_id' in source
     assert 'if message_type == "shout_result":' in source
-    assert '"type": "shout_result"' in source
+    # The router now delegates serialization to the correlation helper.
+    # Preserve the private lane and the original browser wire contract.
+    receipt = source.split('if message_type == "shout_result":', 1)[1].split(
+        'if message_type == "shout_completed":', 1)[0]
+    assert "CONTROL_AGENTS.get(client_id)" in receipt
+    assert "input_websocket is not None" in receipt
+    assert "channel.websocket is not control_websocket" in receipt
+    assert "channel.credential_id != credential_id" in receipt
+    assert "pending.consume(channel, message, time.monotonic())" in receipt
+    assert "_remote_desktop_browser_auth_state(browser)" in receipt
+    assert "pending.reply(ok, text, mapped=mapped)" in receipt
+    channel = object()
+    legacy = ShoutRequest.create(channel, None, False, 10)
+    assert legacy.reply(True, "received") == {
+        "type": "shout_result", "ok": True, "message": "received",
+        "mapped_fullscreen": False,
+    }
+    modern = ShoutRequest.create(channel, "a" * 32, True, 10)
+    assert modern.reply(True, "mapped", mapped=True) == {
+        "type": "shout_result", "ok": True, "message": "mapped",
+        "mapped_fullscreen": True, "request_id": "a" * 32,
+    }
     assert "Shout out er ikke en del af den isolerede Remote Desktop v2-agent" not in source

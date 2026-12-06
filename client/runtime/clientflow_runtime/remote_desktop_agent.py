@@ -133,6 +133,7 @@ class RemoteDesktopAgent:
         self.control_send_lock = asyncio.Lock()
         self.file_send_lock = asyncio.Lock()
         self.control_sessions: set[str] = set()
+        self.shout_completion_task: asyncio.Task | None = None
         self.file_sessions: set[str] = set()
         self.media_transport: RemoteDesktopMediaTransport = JpegRpcMediaTransport()
         self.media_telemetry: dict[str, dict[str, Any]] = {}
@@ -544,13 +545,47 @@ class RemoteDesktopAgent:
 
         self.native_rdp_tasks[session_id] = asyncio.create_task(run_tunnel())
 
+    async def _observe_shout_completion(self, session_id, request_id, duration, channel):
+        # The sequential local broker must stay available for capture RPCs.
+        # Wait outside the broker, then make at most three short status calls.
+        await asyncio.sleep(duration + 0.25)
+        for attempt in range(3):
+            if self.control_ws is not channel or session_id not in self.control_sessions:
+                return
+            try:
+                status = await asyncio.to_thread(call, CAPTURE_SOCKET,
+                    {"action": "shout_status", "request_id": request_id}, timeout=2)
+            except (RpcError, OSError, ValueError):
+                return
+            if self.control_ws is not channel or session_id not in self.control_sessions:
+                return
+            if status.get("request_id") != request_id or status.get("duration") != duration:
+                return
+            if status.get("state") == "completed":
+                try:
+                    # Use the captured socket inside the lock. A reconnect
+                    # must not move this completion onto a different channel.
+                    async with self.control_send_lock:
+                        if self.control_ws is not channel or session_id not in self.control_sessions:
+                            return
+                        await channel.send(json.dumps({"type": "shout_completed", "session_id": session_id,
+                            "shout_request_id": request_id, "duration": duration}, separators=(",", ":")))
+                except (ConnectionClosed, WebSocketException, OSError, RuntimeError, TransportError):
+                    return
+                return
+            if status.get("state") != "running":
+                return
+            if attempt < 2:
+                await asyncio.sleep(0.5)
+
     async def _handle_control(self, message: dict[str, Any]) -> None:
         message_type = str(message.get("type") or "")
         session_id = self._session_id(message)
         if message_type == "session_open":
             self.control_sessions.add(session_id)
             self.input_demand.set()
-            await self._send_control({"type": "agent_ready", "session_id": session_id})
+            await self._send_control({"type": "agent_ready", "session_id": session_id,
+                                      "shout_correlation": 1})
             return
         if session_id not in self.control_sessions:
             raise ValueError("Remote Desktop-controlsessionen er ikke åbnet")
@@ -643,10 +678,18 @@ class RemoteDesktopAgent:
             except RpcError as exc:
                 await self._send_control({"type": "input_result", "session_id": session_id, "ok": False, "error": str(exc)[:500]})
         elif message_type == "shout":
+            request_id = message.get("shout_request_id")
+            correlation = {}
+            if request_id is not None:
+                if (not isinstance(request_id, str) or len(request_id) != 32
+                        or any(c not in "0123456789abcdef" for c in request_id)):
+                    raise ValueError("Ugyldig Shout out-korrelation")
+                correlation = {"shout_request_id": request_id}
             request = {
                 "action": "shout",
                 "text": str(message.get("text") or "").strip()[:120],
                 "duration": max(3, min(30, int(message.get("duration") or 8))),
+                **({"request_id": request_id} if request_id is not None else {}),
             }
             try:
                 result = await asyncio.to_thread(call, CAPTURE_SOCKET, request, timeout=6)
@@ -655,14 +698,22 @@ class RemoteDesktopAgent:
                         or result.get("action") != "shout"
                         or result.get("duration") != request["duration"]):
                     raise RpcError("Shout out har ikke bekræftet fuldskærmsvisning")
+                lifecycle = request_id is not None and result.get("lifecycle_supported") is True
                 await self._send_control({
                     "type": "shout_result", "session_id": session_id, "ok": True,
                     "message": "Shout out bekræftet i fuldskærm",
+                    "mapped_fullscreen": True, "lifecycle_supported": lifecycle, **correlation,
                 })
+                previous = getattr(self, "shout_completion_task", None)
+                if previous is not None:
+                    previous.cancel()
+                    await asyncio.gather(previous, return_exceptions=True)
+                self.shout_completion_task = (asyncio.create_task(self._observe_shout_completion(
+                    session_id, request_id, request["duration"], self.control_ws)) if lifecycle else None)
             except (RpcError, ValueError, OSError) as exc:
                 await self._send_control({
                     "type": "shout_result", "session_id": session_id, "ok": False,
-                    "message": str(exc)[:500],
+                    "message": str(exc)[:500], **correlation,
                 })
         else:
             raise ValueError("Ukendt Remote Desktop-controlmeddelelse")
@@ -1033,6 +1084,11 @@ class RemoteDesktopAgent:
                     for session_id in tuple(self.control_sessions):
                         await self._release_session_input(session_id)
                     self.control_sessions.clear()
+                    completion = getattr(self, "shout_completion_task", None)
+                    if completion is not None:
+                        completion.cancel()
+                        await asyncio.gather(completion, return_exceptions=True)
+                        self.shout_completion_task = None
                     self.input_demand.set()
                     await self._close_mutter_if_idle()
                 elif channel == "input":

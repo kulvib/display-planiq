@@ -201,6 +201,9 @@ export default function RemoteDesktop() {
   const mouseDownRef = useRef(false);
   const pingSentAtRef = useRef(null);
   const shoutAckTimerRef = useRef(null);
+  const shoutCorrelationRef = useRef(false);
+  const shoutRequestIdRef = useRef(null);
+  const shoutCompletionIdRef = useRef(null);
   const fileBrowserPathRef = useRef("");
   const fileBrowserShowHiddenRef = useRef(false);
   const pendingDeleteCountRef = useRef(0);
@@ -751,6 +754,9 @@ export default function RemoteDesktop() {
       }
 
       if (msg.type === "hello") {
+        shoutCorrelationRef.current = msg.shout_correlation === 1;
+        shoutRequestIdRef.current = null;
+        shoutCompletionIdRef.current = null;
         setIdleWarning(null);
         setNativeRdpAutologinMessage(null);
         setNativeTransport(null);
@@ -837,6 +843,10 @@ export default function RemoteDesktop() {
       if (msg.type === "shout_result") {
         // Ignore unsolicited or expired acknowledgements for dialog state.
         if (!shoutAckTimerRef.current) return;
+        if (shoutCorrelationRef.current && msg.request_id !== shoutRequestIdRef.current) return;
+        shoutCompletionIdRef.current = msg.ok === true && msg.mapped_fullscreen === true
+          ? shoutRequestIdRef.current : null;
+        shoutRequestIdRef.current = null;
         window.clearTimeout(shoutAckTimerRef.current);
         shoutAckTimerRef.current = null;
         setShoutSending(false);
@@ -849,6 +859,13 @@ export default function RemoteDesktop() {
           setError("");
           showActionMessage(msg.message || "Shout out vist på klienten");
         }
+        return;
+      }
+
+      if (msg.type === "shout_completed") {
+        if (!shoutCompletionIdRef.current || msg.request_id !== shoutCompletionIdRef.current) return;
+        shoutCompletionIdRef.current = null;
+        showActionMessage("Shout out afsluttet efter bekræftet fuldskærmsperiode");
         return;
       }
 
@@ -1281,13 +1298,20 @@ export default function RemoteDesktop() {
     setError("");
     setShoutSending(true);
 
+    const requestId = shoutCorrelationRef.current
+      ? Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, "0")).join("")
+      : null;
+    shoutCompletionIdRef.current = null;
+    shoutRequestIdRef.current = requestId;
     const ok = send({
       type: "shout",
       text: message,
       duration: 8,
+      ...(requestId ? { request_id: requestId } : {}),
     });
 
     if (!ok) {
+      shoutRequestIdRef.current = null;
       setShoutSending(false);
       setError("Shout out kunne ikke sendes: WebSocket er ikke forbundet.");
       return;
@@ -1298,7 +1322,8 @@ export default function RemoteDesktop() {
       setShoutSending(false);
       setError("Shout out blev sendt, men klient-agenten kvitterede ikke. Tjek klientloggen.");
       shoutAckTimerRef.current = null;
-    }, 6000);
+      shoutRequestIdRef.current = null;
+    }, requestId ? 12000 : 6000);
   }, [canControl, send, shoutSending, shoutText]);
 
 

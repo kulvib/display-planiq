@@ -415,7 +415,8 @@ def record_remote_desktop_event(
         raise HTTPException(status_code=404, detail="Remote Desktop-session ikke fundet")
     event_name = str(event_type or "").strip()[:80]
     from . import clientflow_file_qualification as qualification
-    if event_name in {qualification.START, qualification.PROOF} or qualification.is_probe(row):
+    from .clientflow_shout_qualification import PROOF as SHOUT_PROOF
+    if event_name in {qualification.START, qualification.PROOF, SHOUT_PROOF} or qualification.is_probe(row):
         raise HTTPException(status_code=403, detail="Machine qualification journal is server-owned")
     if not event_name:
         raise HTTPException(status_code=422, detail="event_type mangler")
