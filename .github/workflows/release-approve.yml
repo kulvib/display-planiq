@@ -1,4 +1,5 @@
 name: Canonical ClientFlow release approval
+run-name: ClientFlow approval ${{ inputs.expected_source_sha }}
 
 "on":
   workflow_dispatch:
@@ -297,5 +298,13 @@ jobs:
         with:
           name: clientflow-approved-${{ inputs.expected_source_sha }}
           path: ${{ runner.temp }}/approved/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload exact approval metadata for automatic continuation
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clientflow-approved-metadata-${{ inputs.expected_source_sha }}
+          path: ${{ runner.temp }}/approved/APPROVAL.json
           if-no-files-found: error
           retention-days: 30

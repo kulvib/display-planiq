@@ -935,3 +935,26 @@ recovery. The per-client observation contains these diagnostics; the periodic
 aggregate continues to expose bounded check counts and blockers only.
 No fault injection, new release authority, client protocol or runtime bundle
 change is included in this diagnostics package.
+
+
+### 69F-I53 — automatic technical approval and archive continuation
+
+After a successful exact-main preparation matrix, the trusted continuation
+workflow checks current source eligibility, green source CI, unused release
+identity, original canonical build provenance, exact matrix and bounded
+reproducibility metadata. It dispatches the existing canonical approval with
+a deterministic release/build/matrix reference. After successful approval it
+checks the matching small APPROVAL.json metadata, matrix artifact identity and
+report digest and dispatches the existing no-replace canonical archive.
+Both downstream workflows independently verify the full original bytes.
+Downloaded metadata is not executed. The dispatcher has actions:write and
+contents:read only, no release-store, signer or runtime authority.
+
+An intervening main change, any existing dispatch attempt at that source,
+missing metadata, failed or mismatched verification, or ambiguous inventory
+stops automatic continuation. Do not retry an uncertain dispatch automatically.
+Historical manual approval/archive remains a separately reviewed engineering
+recovery route. No new candidate identity is introduced by this change; 1259
+remains immutable. The new workflow is a source contract until real successful
+runs are observed for an eligible new candidate. Automatic technical archive
+is not standard promotion or physical qualification.
