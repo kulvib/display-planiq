@@ -892,3 +892,46 @@ read-only smoke test, not permission to deploy arbitrary component combinations.
 Do not redeploy an unchanged frontend solely to match the backend SHA.
 The previously unlisted smoke workflow, checker and checker tests are now
 included in SHA256SUMS.
+
+
+### 69F-I51B — authenticated Server and selected local cycle complete
+
+The operator read-only checkpoint on backend
+deea8746a19de9d6ce658bb727ca0bc0d2332610 (Render deploy
+dep-dcanlc97lnhs73c6d2mg) on 2026-12-06 reported
+LOCAL_CYCLE=cycle_complete, AUTHENTICATED_SERVER_CYCLE=PASS,
+AUTHENTICATED_LOCAL_CYCLE=PASS, FORWARD_REINSTALLATION=PASS,
+DATABASE_CHANGES=NONE and RELEASE_AUTHORITY_CHANGES=NONE.
+The periodic coordinator logged cycle_complete at 15:22:51 UTC.
+
+For client 3, registry revision 9 and target 1259, the independently
+revalidated chronological journal identified these two selected cycles:
+
+| Source | Original deployment | Rollback operation | Reinstall deployment |
+| --- | --- | --- | --- |
+| Server | d2e12aee-5d23-42f9-bd5d-6d0847a84e0d | 2a9ed3a0-2b4c-4588-947e-0b110af15ed4 | 49b00add-2b7f-44eb-b2cc-51e6dfce961b |
+| Local | 49b00add-2b7f-44eb-b2cc-51e6dfce961b | 18569608-12d7-42b5-b101-ec0208e271f7 | f57d5b36-d8b7-49a7-a843-81ef0b51feb9 |
+
+Server closure SHA256:
+6f2c547093ae2ecd676dc2aea237820aebf74c0d72fd5c15ceaa9becd5576f6b.
+Local closure SHA256:
+42542a5c7766b78ee30f17c7f33be239c9702f6b1ca123b66a696acd84905f08.
+The local target 1257 was not retained on the server. Return to 1259 and
+preserved high-water were verified through the existing authenticated cycle
+verifier. The qualification observation reported 20 PASS, one FAIL
+(authenticated_recovery) and 11 NOT_OBSERVED. This checkpoint is historical
+operational evidence, not a new order or grant. Do not repeat either selected
+cycle merely to collect the same evidence.
+
+### 69F-I52A — bounded recovery rejection diagnostics
+
+The recovery observer reports candidate counts and fixed rejection-stage counts
+without exception messages, credentials, or raw journals. A missing candidate
+and rejected historical candidates are distinguishable, but neither can pass
+the recovery gate. Exact historical binding, release direction, separate
+qualification authority, authenticated arm and restoration journal requirements
+are unchanged. Selected rollback evidence is never substituted for failed-update
+recovery. The per-client observation contains these diagnostics; the periodic
+aggregate continues to expose bounded check counts and blockers only.
+No fault injection, new release authority, client protocol or runtime bundle
+change is included in this diagnostics package.
