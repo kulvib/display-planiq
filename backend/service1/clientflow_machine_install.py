@@ -141,12 +141,14 @@ def require_current_scope(policy):
 
 
 def validate_binding(binding, deployment, policy, *, reinstall_binding=None):
+    from . import clientflow_machine_recovery_retry as recovery
     scope = _scope(policy, deployment.client_id)
+    retry = isinstance(binding, dict) and recovery.FIELD in binding
     managed.require(deployment.requested_by_user_id is None
-        and isinstance(binding, dict) and set(binding) == {
+        and isinstance(binding, dict) and set(binding) == ({
             "authority", "registry_sha256", "rotation_plan_sha256", "client_id",
             "organization_id", "credential_id", "survey_id", "source_commit",
-            "ci_run_id", "ci_run_attempt"}
+            "ci_run_id", "ci_run_attempt"} | ({recovery.FIELD} if retry else set()))
         and binding["authority"] == (AUTHORITY if reinstall_binding is None else REINSTALL_AUTHORITY)
         and binding["registry_sha256"] == scope["registry"] and binding["rotation_plan_sha256"] == scope["plan"]
         and type(binding["client_id"]) is int and binding["client_id"] == deployment.client_id
@@ -155,6 +157,9 @@ def validate_binding(binding, deployment, policy, *, reinstall_binding=None):
         and binding["source_commit"] == policy.target["source_commit"]
         and _positive(binding["ci_run_id"]) and _positive(binding["ci_run_attempt"]),
         "Invalid immutable machine installation binding")
+    if retry:
+        managed.require(reinstall_binding is None, "Recovery retry is not selected rollback reinstallation")
+        recovery.validate(binding[recovery.FIELD], deployment, policy, fleet=scope.get("fleet") is True)
     if reinstall_binding is not None:
         from . import clientflow_forward_reinstall as reinstall
         exact = reinstall.validate_order_binding(reinstall_binding, policy)
@@ -184,12 +189,18 @@ def existing_attempt(session, *, target_id=TARGET_ID, client_id=CLIENT_ID):
         ClientFlowDeployment.target_release_id == target_id).limit(1)).first()
 
 
-def installation_rows(session, *, target_id=TARGET_ID, client_id=CLIENT_ID):
+def attempt_rows(session, *, target_id=TARGET_ID, client_id=CLIENT_ID):
+    """Raw bounded journal, including the original failed exercise."""
     return session.exec(select(ClientFlowDeployment).where(
         ClientFlowDeployment.client_id == client_id,
         ClientFlowDeployment.target_release_id == target_id
     ).order_by(ClientFlowDeployment.requested_at.asc(),
-               ClientFlowDeployment.id.asc()).limit(4)).all()
+               ClientFlowDeployment.id.asc()).limit(5)).all()
+
+
+def installation_rows(session, *, target_id=TARGET_ID, client_id=CLIENT_ID):
+    from . import clientflow_machine_recovery_retry as recovery
+    return recovery.cycle_rows(session, attempt_rows(session, target_id=target_id, client_id=client_id))
 
 
 def observe_existing_attempt(session, *, target_id=TARGET_ID, client_id=CLIENT_ID):
@@ -430,7 +441,9 @@ def require_reinstall_creation(session, *, snapshot, client_id, requested_by_use
         and (scope.get("fleet") or (set(survey["installed"]) == {CLIENT_ID}
             and set(survey["installed_high_water"]) == {CLIENT_ID})),
         "Reinstall source or preserved high-water differs")
-    binding = {**original_order, "authority": REINSTALL_AUTHORITY, "survey_id": survey_id,
+    from .clientflow_machine_recovery_retry import FIELD as RECOVERY_RETRY_FIELD
+    binding = {**{k: v for k, v in original_order.items() if k != RECOVERY_RETRY_FIELD},
+        "authority": REINSTALL_AUTHORITY, "survey_id": survey_id,
         "ci_run_id": ci["run_id"], "ci_run_attempt": ci["run_attempt"]}
     return {**managed.authorization_payload(policy), ORDER_FIELD: binding,
             reinstall.ORDER_FIELD: exact}
@@ -441,8 +454,12 @@ def bound_order(session, deployment):
     policy = managed.historical_order_policy(session, deployment)
     rows = managed._events(session, deployment.id, "managed_forward_authorized")
     from . import clientflow_forward_reinstall as reinstall
-    return validate_binding(rows[0].payload.get(ORDER_FIELD), deployment, policy,
+    binding = validate_binding(rows[0].payload.get(ORDER_FIELD), deployment, policy,
         reinstall_binding=rows[0].payload.get(reinstall.ORDER_FIELD))
+    from . import clientflow_machine_recovery_retry as recovery
+    if recovery.FIELD in binding:
+        recovery.require_parent(session, deployment, policy, binding)
+    return binding
 
 
 def require_bound_credential(session, deployment, credential_id):
