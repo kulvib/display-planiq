@@ -1,0 +1,116 @@
+"""Pinned local pair scope and immutable second-cycle admission contracts."""
+from dataclasses import replace
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from service1 import clientflow_machine_install as install
+from service1 import clientflow_machine_local_cycle as local
+from service1 import clientflow_machine_rollback as rollback
+from service1 import clientflow_managed_rollout as managed
+from service1.clientflow_fleet_review_chain import reviewed_chain
+from service1.clientflow_managed_release_registry import transition_record
+from service1.clientflow_managed_rollback_authority import APPROVAL_TTL
+from clientflow_release_format.rollback_permit import reason_hash
+
+
+def policies():
+    entry = reviewed_chain()[-1]
+    registry = entry["review"]["registry_draft"]
+    active = registry["active"]
+    result = []
+    for edge in registry["transitions"]:
+        if edge["target_release_id"] != active["target_release_id"] or edge["revision"] != active["revision"]:
+            continue
+        source, target = transition_record(registry, source=edge["source_release_id"],
+            target=edge["target_release_id"], revision=edge["revision"])
+        result.append(managed.ReleasePolicy(source["snapshot"], target["snapshot"],
+            target["release"], active["revision"], False))
+    return entry, result
+
+
+def test_pinned_local_pair_is_not_ordinary_authority():
+    entry, edges = policies()
+    server = next(p for p in edges if p.source["target_release_sequence"] == 1258)
+    candidates = local.reviewed_policies(server)
+    assert len(candidates) == 1
+    assert candidates[0].source["target_release_sequence"] == 1257
+    assert local.is_reviewed(candidates[0])
+    assert not local.is_reviewed(server)
+    assert local.LOCAL_CREATION_ENABLED is False
+    assert not local.is_reviewed(replace(server, source=server.target))
+    assert candidates[0].source["target_release_id"] not in entry["review"]["registry_draft"]["retained_release_ids"]
+
+
+@pytest.mark.parametrize("cid", [3, 42, 100, 1000])
+def test_local_history_is_valid_without_creation_or_live_signing(cid, monkeypatch):
+    entry, edges = policies()
+    policy = next(p for p in edges if p.source["target_release_sequence"] == 1257)
+    registry = entry["review"]["registry_draft"]
+    monkeypatch.setattr(managed, "load_registry", lambda: registry)
+    refs = {r["snapshot"]["target_release_id"]:r for r in entry["reference"]["verified"]}
+    scope = install._scope(policy, cid)
+    did, sid, opid, cred = (str(uuid4()) for _ in range(4))
+    ref = refs[scope["source"]]
+    doc = {"schema_version":2, "operation_id":opid, "client_id":cid,
+        "actor_user_id":None, "organization_id":1, "deployment_id":did,
+        "credential_id":cred, "source":policy.target, "target":policy.source,
+        "control_revision":scope["revision"], "registry_sha256":scope["registry"],
+        "security_policy_sha256":"a"*64, "inventory_sha256":"b"*64,
+        "survey_id":sid, "installation_source":"local", "highest_release_sequence":1259,
+        "reason":rollback.LOCAL_REASON, "reason_sha256":reason_hash(rollback.LOCAL_REASON),
+        "authorization_at":100, "authorization_expires_at":100+APPROVAL_TTL,
+        "target_manifest_sha256":ref["manifest_sha256"],
+        "target_source_tree_sha256":ref["source_tree_sha256"],
+        rollback.FIELD:{"authority":rollback.AUTHORITY, "rotation_plan_sha256":scope["plan"],
+                        "first_installation_id":did, "survey_id":sid}}
+    assert rollback.validate_document(doc) == doc[rollback.FIELD]
+    for changes in ({"reason":rollback.REASON}, {"target_manifest_sha256":"0"*64},
+                    {"client_id":0}, {"actor_user_id":1}, {"highest_release_sequence":1258},
+                    {"registry_sha256":"0"*64}):
+        with pytest.raises(ValueError):
+            rollback.validate_document({**doc, **changes})
+
+
+def test_local_anchor_rejects_missing_or_wrong_history():
+    _, edges = policies()
+    policy = next(p for p in edges if p.source["target_release_sequence"] == 1257)
+    anchor = SimpleNamespace(id="second", client_id=3, requested_by_user_id=None)
+    first = SimpleNamespace(id="first", client_id=4, requested_by_user_id=None)
+    with pytest.raises(ValueError):
+        local.require_server_anchor(None, anchor, policy, rows=[anchor])
+    with pytest.raises(ValueError):
+        local.require_server_anchor(None, anchor, policy, rows=[first, anchor])
+    with pytest.raises(ValueError):
+        local.require_server_anchor(None, anchor, policy, rows=[anchor, anchor])
+
+
+def test_closed_local_rollback_remains_reinstall_ready_with_new_creation_closed(monkeypatch):
+    from scripts import clientflow_machine_rollback_cycle as cycle
+    from service1 import clientflow_managed_rollback_preparation as prep
+    from service1 import clientflow_managed_rollback_closure as closure
+    from service1 import clientflow_managed_rollback_delivery as delivery
+    _, edges = policies()
+    policy = next(p for p in edges if p.source["target_release_sequence"] == 1257)
+    rows = [SimpleNamespace(id="first", state="succeeded", completed_at=1),
+            SimpleNamespace(id="second", state="succeeded", completed_at=2)]
+    monkeypatch.setattr(install, "policy_for_order", lambda value: value)
+    monkeypatch.setattr(install, "installation_rows", lambda *a, **k: rows)
+    monkeypatch.setattr(install, "observe_existing_attempt", lambda *a, **k: {"state":"already_attempted"})
+    monkeypatch.setattr(local, "require_server_anchor", lambda *a, **k: {})
+    monkeypatch.setattr(local, "LOCAL_CREATION_ENABLED", False)
+    monkeypatch.setattr(rollback, "operation_history", lambda *a: [])
+    assert cycle.observe(None, client_id=3, policy=policy) == "history_compatible_baseline"
+    op = SimpleNamespace(id="op")
+    body = {"request": {"installation_source":"local", "source":policy.target, "target":policy.source}}
+    monkeypatch.setattr(rollback, "operation_history", lambda *a: [(op, body)])
+    monkeypatch.setattr(prep, "_marker", lambda *a: None)
+    monkeypatch.setattr(closure, "_closed_marker", lambda *a:
+        SimpleNamespace(payload={"installation":{"snapshot":policy.source, "highest_release_sequence":1259}}))
+    monkeypatch.setattr(delivery, "_result", lambda *a:
+        SimpleNamespace(payload={"result":{"receipt":{"outcome":"succeeded"}}}))
+    assert cycle.observe(None, client_id=3, policy=policy) == "reinstall_ready"
+    monkeypatch.setattr(delivery, "_result", lambda *a:
+        SimpleNamespace(payload={"result":{"receipt":{"outcome":"rollback_failed"}}}))
+    assert cycle.observe(None, client_id=3, policy=policy) == "rollback_failed"

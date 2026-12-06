@@ -134,9 +134,14 @@ def review_order(session, client, original, policy):
     if machine_scope:
         row, body = prep._get(session,client.id,evidence["rollback_operation_id"])
         machine.validate_document(body["request"])
-        managed.require(row.deployment_id == original.id and
-            install.bound_order(session,original)["authority"] == install.AUTHORITY,
+        managed.require(row.deployment_id == original.id,
             "Machine reinstallation requires original bound rollback")
+        if body["request"]["installation_source"] == "local":
+            from . import clientflow_machine_local_cycle as local
+            local.require_server_anchor(session, original, policy)
+        else:
+            managed.require(install.bound_order(session,original)["authority"] == install.AUTHORITY,
+                "Machine Server reinstallation requires first installation")
         require_released(machine_scope=True)
     credentials = session.exec(select(ClientFlowUpdateCredential.id).where(
         ClientFlowUpdateCredential.client_id == client.id,

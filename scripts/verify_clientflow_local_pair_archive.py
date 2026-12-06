@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+"""Prove a selected local rollback pair using actual approved archive bytes.
+
+This is an isolated engineering proof, not a physical rollback, signature,
+release approval or a way to create or backfill a real installation seal.
+The source is the exact reviewed successor commit, not mutable main.
+"""
+from __future__ import annotations
+
+import argparse
+from copy import deepcopy
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import ModuleType
+from uuid import NAMESPACE_URL, uuid4, uuid5
+
+ROOT = Path(__file__).resolve().parents[1]
+FLAGS = ("actual_client_rollback_verified", "actual_activation_verified",
+         "direct_forward_certified", "rollback_authorized", "reinstall_authorized",
+         "promotion_authorized", "deployment_authorized", "rotation_authorized",
+         "deletion_authorized", "registry_write_authorized")
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def scope(source_id):
+    """Select the immutable post-rotation registration, never live retention by guess."""
+    from service1.clientflow_fleet_review_chain import reviewed_chain
+    from service1.clientflow_managed_release_registry import validate_registry
+    from service1.clientflow_rotation_planning import fingerprint
+
+    entries = [entry for entry in reviewed_chain()
+               if entry["review"]["registry_draft"]["active"]["target_release_id"] == source_id]
+    require(len(entries) == 1, "Exact successor review required")
+    entry = entries[0]
+    predecessor = validate_registry(entry["predecessor"])
+    registry = validate_registry(entry["review"]["registry_draft"])
+    active = registry["active"]
+    require(active["enabled"] is False
+            and active["revision"] == predecessor["active"]["revision"] + 1,
+            "Closed successor scope differs")
+    before = set(predecessor["retained_release_ids"])
+    after = set(registry["retained_release_ids"])
+    require(len(before) == len(after) == 3 and after - before == {source_id},
+            "Unexpected retained successor transition")
+    records = {row["snapshot"]["target_release_id"]: row for row in registry["releases"]}
+    reference = {row["snapshot"]["target_release_id"]: row for row in entry["reference"]["verified"]}
+    ids = before | {source_id}
+    require(ids <= set(reference) and ids <= set(records)
+            and all(reference[rid]["snapshot"] == records[rid]["snapshot"]
+                    and reference[rid]["downloaded_bytes_verified"] is True for rid in ids),
+            "Exact independently reviewed archives required")
+    source = records[source_id]["snapshot"]
+    edges = {edge["source_release_id"] for edge in registry["transitions"]
+             if edge["target_release_id"] == source_id and edge["revision"] == active["revision"]}
+    archived = set(registry.get("archived_qualification_ids", []))
+    local = sorted((before - after) & edges - archived)
+    require(bool(local) and all(records[rid]["snapshot"]["target_release_sequence"]
+                               < source["target_release_sequence"] for rid in local),
+            "No reviewed local-only return edge in supplied archives")
+    previous = max(after - {source_id}, key=lambda rid: records[rid]["snapshot"]["target_release_sequence"])
+    require(previous not in local and previous not in archived, "Non-selected predecessor required")
+    return {"registry_sha256": fingerprint(registry), "source_id": source_id,
+            "source_commit": source["source_commit"], "previous_id": previous,
+            "local_targets": local, "references": {rid: reference[rid] for rid in sorted(ids)}}
+
+
+def read_inputs(directory, plan):
+    ids = set(plan["references"])
+    require(directory.is_dir() and not directory.is_symlink()
+            and {p.name for p in directory.iterdir()} == {"references.json", *(rid + ".tar" for rid in ids)}
+            and all(p.is_file() and not p.is_symlink() for p in directory.iterdir()),
+            "Unexpected approved archive inputs")
+    path = directory / "references.json"
+    require(0 < path.stat().st_size <= 2_000_000, "Archive evidence exceeds bound")
+    rows = json.loads(path.read_bytes())
+    require(isinstance(rows, list) and len(rows) == len(ids)
+            and {r["snapshot"]["target_release_id"]: r for r in rows} == plan["references"],
+            "Archive observations differ from immutable reference")
+
+
+def private_json(path, value):
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path.write_text(json.dumps(value, sort_keys=True, separators=(",", ":")), encoding="utf-8")
+    path.chmod(0o600)
+
+
+def worker(source_root, directory, plan):
+    """Unprivileged subprocess: no systemd, network, signing or live paths."""
+    require(os.geteuid() != 0 and sys.flags.isolated and sys.dont_write_bytecode
+            and not os.environ.get("GH_TOKEN") and not os.environ.get("GITHUB_TOKEN"),
+            "Require isolated credential-free worker")
+    source_root = source_root.resolve(strict=True)
+    sys.path[:0] = [str(source_root / "client/release/lib"), str(source_root / "backend")]
+    from clientflow_release import transaction as txn
+    from clientflow_release import local_retention as retention
+    from clientflow_release import managed_rollback_preparation as prep
+    from clientflow_release import managed_rollback_execution as execution
+    from clientflow_release_format import archive
+
+    for module in (txn, retention, prep, execution, archive):
+        require(Path(module.__file__).resolve().is_relative_to(source_root),
+                "Module resolved outside approved source")
+    source_id = plan["source_id"]
+    source_ref = plan["references"][source_id]
+    previous_id = plan["previous_id"]
+    targets = plan["local_targets"]
+    require(source_id != previous_id and previous_id not in targets and source_id not in targets,
+            "Local pair must differ from active and previous")
+    with tempfile.TemporaryDirectory(prefix="cf-local-pair-") as work:
+        layout = txn.Layout(root=Path(work))
+        layout.releases.mkdir(parents=True)
+        layout.state_root.mkdir(parents=True, mode=0o700)
+        state = txn._initial_state()
+        state.update(active_release_id=source_id, previous_release_id=previous_id,
+                     highest_release_sequence=source_ref["snapshot"]["target_release_sequence"])
+
+        # Construct only disposable installed fixtures from independently approved TARs.
+        # The seal is recorded at fresh preparation; never repair or bless an existing tree.
+        for rid in (source_id, previous_id, *targets):
+            ref = plan["references"][rid]
+            snap = ref["snapshot"]
+            manifest, payload, size, digest, handle = txn.open_verified_bundle(
+                directory / (rid + ".tar"), require_deployable=True,
+                required_install_mode=txn.INSTALL_MODE_UPDATE)
+            with handle:
+                require(size == snap["bundle_size"] and digest == snap["bundle_sha256"]
+                        and manifest["release_id"] == rid
+                        and manifest["version"] == snap["target_version"]
+                        and manifest["release_sequence"] == snap["target_release_sequence"]
+                        and txn._manifest_digest(manifest) == ref["manifest_sha256"],
+                        "Exact approved TAR identity differs")
+                provenance = txn._manifest_provenance(manifest, bundle_size=size, bundle_sha256=digest)
+                require(provenance == {key: snap[key] for key in ("bundle_size", "bundle_sha256",
+                    "release_approval_reference", "release_candidate_sha256", "source_commit")},
+                    "Approved source provenance differs")
+                with tempfile.TemporaryDirectory(prefix="extract-", dir=work) as stage:
+                    extracted = txn.extract_verified_payload(payload, Path(stage) / "payload",
+                        expected_root=manifest["payload"]["root"])
+                    payload.assert_unchanged()
+                    release = layout.releases / rid
+                    os.replace(extracted, release)
+                retention._tree(release, owner=os.geteuid(), device=layout.releases.lstat().st_dev)
+                require(retention._bounded_source_tree(release) == ref["source_tree_sha256"],
+                        "Extracted source differs from independent archive")
+                txn._validate_release_tree(release, manifest)
+                txn.prepare_runtime(release, manifest)
+                txn.atomic_write_json(release / "release-manifest.json", manifest, mode=0o444)
+                txn._validate_prepared_release_tree(release, manifest)
+                require(retention._bounded_source_tree(release) == ref["source_tree_sha256"],
+                        "Preparation changed approved source")
+                txn._make_immutable(release)
+                state["installed"][rid] = {"version": manifest["version"],
+                    "release_sequence": manifest["release_sequence"],
+                    "manifest_sha256": ref["manifest_sha256"], **provenance,
+                    "prepared_runtime_sha256": txn._prepared_runtime_digest(release)}
+
+        raw = (layout.releases / source_id / "client-runtime/libexec/managed-rollback-controller.py").read_bytes()
+        expected = (source_root / "approved-dispatcher.py").read_bytes()
+        require(0 < len(raw) <= 128 * 1024 and raw == expected,
+                "Archived dispatcher differs from exact approved Git source")
+        dispatcher_sha = hashlib.sha256(raw).hexdigest()
+        dispatch = ModuleType("approved_local_pair_dispatch")
+        exec(compile(raw, "approved-dispatcher.py", "exec"), dispatch.__dict__)
+        stable = layout.stable_updater_root / "managed-rollback-controller.py"
+        stable.parent.mkdir(parents=True)
+        stable.write_bytes(raw)
+        stable.chmod(0o555)
+        dropin = layout.unit_root / "clientflow-update-controller.service.d/70-planiq-managed-rollback.conf"
+        dropin.parent.mkdir(parents=True)
+        dropin.write_bytes(b"[Service]\nExecStart=\nExecStart=/usr/bin/python3 -I /usr/lib/clientflow/updater/managed-rollback-controller.py\n")
+        dropin.chmod(0o444)
+        private_json(layout.path("/var/lib/clientflow/update-controller/state.json"),
+                     {"schema_version": 1, "phase": "idle", "deployment": None,
+                      "previous_release_id": None, "reboot_boundary": None})
+        layout.active.symlink_to("releases/" + source_id)
+        txn.save_state(layout, state)
+
+        def data_for(operation):
+            inventory, state_sha = prep._observe(layout, operation, owner=os.geteuid())
+            return {"operation": operation, "inventory": inventory,
+                    "state_sha256": state_sha, "cancellation": None}
+
+        pairs = []
+        for rid in targets:
+            opid = str(uuid4())
+            doc = {"schema_version": 2, "operation_id": opid, "installation_source": "local",
+                   "source": source_ref["snapshot"], "target": plan["references"][rid]["snapshot"],
+                   "highest_release_sequence": state["highest_release_sequence"],
+                   "rollback_authorized": False,
+                   "coordination_id": str(uuid5(NAMESPACE_URL,
+                       "planiq-display:manual-rollback:v1:permit:" + opid))}
+            operation = {"request": doc, "request_sha256": dispatch.digest(doc)}
+            data = data_for(operation)
+            require(data["inventory"]["previous_release_id"] == previous_id,
+                    "Selected local target must not be the previous pointer")
+            rows = execution._pair(layout, data, os.geteuid())
+            expected_rows = [{"release_id": name,
+                "manifest_sha256": plan["references"][name]["manifest_sha256"],
+                "source_tree_sha256": plan["references"][name]["source_tree_sha256"],
+                "prepared_runtime_sha256": state["installed"][name]["prepared_runtime_sha256"]}
+                for name in sorted((source_id, rid))]
+            require(rows == expected_rows, "Actual local execution pair differs from archive")
+
+            # Real verifier must deny missing and different preparation seals.
+            for reason in ("seal_missing", "seal_mismatch"):
+                altered = deepcopy(state)
+                if reason == "seal_missing":
+                    altered["installed"][rid].pop("prepared_runtime_sha256")
+                else:
+                    actual = state["installed"][rid]["prepared_runtime_sha256"]
+                    altered["installed"][rid]["prepared_runtime_sha256"] = ("0" if actual[0] != "0" else "1") + actual[1:]
+                txn.save_state(layout, altered)
+                try:
+                    execution._pair(layout, data_for(operation), os.geteuid())
+                except txn.RuntimeIntegrityError as exc:
+                    require(exc.reason == reason, "Unexpected local seal rejection")
+                else:
+                    raise ValueError("Invalid local preparation seal accepted")
+                finally:
+                    txn.save_state(layout, state)
+
+            # Exercise code selection against the actual sealed roots. Pointer and
+            # closure changes below are synthetic journal transitions, NOT execution.
+            data = data_for(operation)
+            journal = layout.root / dispatch.JOURNAL
+            closure_path = layout.root / dispatch.REINSTALL_CLOSURE
+            private_json(journal, data)
+            release = layout.releases / source_id
+            command = [str(release / "runtime/bin/python"), "-I", "-B", "-c",
+                       dispatch.ENTRY, str(release / "release/lib")]
+            require(dispatch.controller_command(layout.root) == command,
+                    "Selected local rollback dispatcher differs")
+            simulated = deepcopy(state)
+            simulated["activation_intent"] = {"release_id": rid,
+                "previous_release_id": source_id, "manual_rollback_permit_id": opid}
+            txn.save_state(layout, simulated)
+            layout.active.unlink()
+            layout.active.symlink_to("releases/" + rid)
+            require(dispatch.controller_command(layout.root) == command,
+                    "Controller lost at simulated local activation boundary")
+            simulated.update(active_release_id=rid, previous_release_id=source_id,
+                             activation_intent=None, used_rollback_permits={opid: rid})
+            txn.save_state(layout, simulated)
+            require(dispatch.controller_command(layout.root) == command,
+                    "Controller lost before simulated closure")
+            closure = {"operation_id": opid, "closure_authorized": True, "local_claim_released": True,
+                "installation": {"snapshot": plan["references"][rid]["snapshot"],
+                                 "highest_release_sequence": state["highest_release_sequence"],
+                                 "previous_release_id": source_id}}
+            ack = {"closure": closure, "closure_sha256": dispatch.digest(closure)}
+            private_json(closure_path, ack)
+            journal.unlink()
+            require(dispatch.controller_command(layout.root) == command,
+                    "Original controller lost after simulated local closure")
+            simulated["activation_intent"] = {"release_id": source_id, "previous_release_id": rid}
+            txn.save_state(layout, simulated)
+            layout.active.unlink()
+            layout.active.symlink_to("releases/" + source_id)
+            require(dispatch.controller_command(layout.root) == command,
+                    "Original controller lost at simulated reentry boundary")
+            private_json(closure_path, {**ack, "closure_sha256": "0" * 64})
+            try:
+                dispatch.controller_command(layout.root)
+            except dispatch.DispatchDenied:
+                pass
+            else:
+                raise ValueError("Tampered synthetic closure accepted")
+            closure_path.unlink()
+            txn.save_state(layout, state)
+            pairs.append({"source_release_id": source_id, "target_release_id": rid,
+                          "previous_release_id": previous_id, "installation_source": "local",
+                          "verified_pair": rows, "dispatcher_sha256": dispatcher_sha,
+                          "actual_archive_pair_preparation_verified": True,
+                          "missing_and_wrong_seals_denied": True,
+                          "isolated_dispatch_contract_verified": True,
+                          "tampered_fixture_closure_denied": True})
+        return pairs
+
+
+def compare(directory, output, source_id):
+    require(os.geteuid() != 0 and not os.environ.get("GH_TOKEN") and not os.environ.get("GITHUB_TOKEN"),
+            "Require unprivileged credential-free archive comparison")
+    sys.path[:0] = [str(ROOT), str(ROOT / "backend")]
+    from scripts.verify_clientflow_1257_archive import export_reviewed_runtime, git, _git_bytes
+
+    plan = scope(source_id)
+    read_inputs(directory, plan)
+    source_commit = plan["source_commit"]
+    head = git("rev-parse", "HEAD")
+    git("merge-base", "--is-ancestor", source_commit, head)
+    with tempfile.TemporaryDirectory(prefix="cf-local-reviewed-source-") as work:
+        source_root = Path(work)
+        export_reviewed_runtime(source_root, source=source_commit)
+        raw = _git_bytes("show", source_commit + ":client/libexec/managed-rollback-controller.py")
+        require(0 < len(raw) <= 128 * 1024, "Approved dispatcher source exceeds bound")
+        (source_root / "approved-dispatcher.py").write_bytes(raw)
+        result = subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve()),
+            "--worker", str(source_root), str(directory.resolve(strict=True))],
+            input=json.dumps(plan), text=True, capture_output=True, timeout=900, check=False,
+            cwd=source_root, env={"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                                 "LANG": "C.UTF-8", "HOME": str(source_root)})
+        require(result.returncode == 0, "Isolated local pair proof failed: " + result.stderr[-2500:])
+        pairs = json.loads(result.stdout)
+        require(isinstance(pairs, list) and [row["target_release_id"] for row in pairs] == plan["local_targets"]
+                and all(row["source_release_id"] == source_id
+                        and row["previous_release_id"] == plan["previous_id"]
+                        and row["installation_source"] == "local"
+                        and row["dispatcher_sha256"] == hashlib.sha256(raw).hexdigest()
+                        and all(row[key] is True for key in ("actual_archive_pair_preparation_verified",
+                            "missing_and_wrong_seals_denied", "isolated_dispatch_contract_verified",
+                            "tampered_fixture_closure_denied")) for row in pairs),
+                "Worker returned unexpected local pair evidence")
+    report = {"schema_version": 1, "mode": "approved_archive_isolated_local_pair",
+              "source_release_id": source_id, "reviewed_source": source_commit, "audit_source": head,
+              "registry_sha256": plan["registry_sha256"], "pairs": pairs, **dict.fromkeys(FLAGS, False)}
+    with output.open("x", encoding="utf-8") as handle:
+        json.dump(report, handle, sort_keys=True, indent=2)
+        handle.write("\n")
+    print(json.dumps(report, sort_keys=True))
+    print("APPROVED_LOCAL_PAIR_ARCHIVE_PROOF=PASS_NOT_AUTHORIZED")
+
+
+def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--worker":
+        print(json.dumps(worker(Path(sys.argv[2]), Path(sys.argv[3]), json.load(sys.stdin)), sort_keys=True))
+        return
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-release-id", required=True)
+    parser.add_argument("--directory", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    compare(args.directory, args.output, args.source_release_id)
+
+
+if __name__ == "__main__":
+    main()

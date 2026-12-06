@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "backend"))
 
 from scripts.clientflow_automated_qualification import (
-    FUNCTIONAL_REQUIRED, MACHINE_REQUIRED, observe_machine_qualification,
+    FUNCTIONAL_REQUIRED, MACHINE_REQUIRED, observe_fleet_qualification,
 )
 from scripts.clientflow_qualification_source_ci import collect_source_ci
 from service1.clientflow_rotation_planning import fingerprint
@@ -108,14 +108,15 @@ def observe_runtime():
                             managed.Client.status == "approved", managed.Client.deleted_at.is_(None)
                         ).order_by(managed.Client.id).limit(MAX_REVIEW_CLIENTS + 1)).all())
                         managed.require(len(clients) <= MAX_REVIEW_CLIENTS, "Fleet observation bound exceeded")
-                    reports = [summarize(observe_machine_qualification(session, cid,
-                        expected_runtime_commit=deployed, store_verified=True,
-                        now=datetime.now(timezone.utc), source_ci=ci),
-                        runtime_commit=deployed, release=policy.target) for cid in sorted(clients)]
+                    observed_at = datetime.now(timezone.utc)
+                    reports = [summarize(report, runtime_commit=deployed, release=policy.target)
+                        for report in observe_fleet_qualification(session, clients,
+                            expected_runtime_commit=deployed, store_verified=True,
+                            now=observed_at, source_ci=ci)]
                     # A single-client diagnostic remains optional; fleet-wide
                     # authenticated cycle results are included in the aggregate checks.
                     rollback = (observe_rollback(session, next(iter(clients)), policy, registry,
-                        verified_store=verified, now=datetime.now(timezone.utc))
+                        verified_store=verified, now=observed_at)
                         if len(clients) == 1 else None)
         original, current = os.fstat(fd), root.stat(follow_symlinks=False)
         if (original.st_dev, original.st_ino) != (current.st_dev, current.st_ino):

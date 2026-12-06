@@ -10,6 +10,8 @@ name: ClientFlow managed archive byte audit
       - 'scripts/verify_clientflow_1257_archive.py'
       - 'scripts/verify_clientflow_1258_archive.py'
       - 'scripts/verify_clientflow_1259_archive.py'
+      - 'scripts/verify_clientflow_local_pair_archive.py'
+      - 'scripts/tests/test_clientflow_local_pair_archive.py'
       - 'scripts/tests/test_clientflow_1259_archive.py'
       - 'scripts/tests/test_clientflow_1258_archive.py'
       - 'scripts/review_clientflow_1257_correction.py'
@@ -192,7 +194,7 @@ jobs:
   verify-approved-1259:
     name: Verify approved 1259 and the three retained predecessor archives
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout reviewed source with ancestry
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -210,5 +212,14 @@ jobs:
         with:
           name: clientflow-approved-1259-archive-evidence
           path: ${{ runner.temp }}/APPROVED_1259_ARCHIVE_EVIDENCE.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Prove selected local rollback pair from exact approved archives
+        run: python3 scripts/verify_clientflow_local_pair_archive.py --source-release-id clientflow-1.4.9-seq-1259 --directory "$RUNNER_TEMP/approved-1259" --output "$RUNNER_TEMP/APPROVED_1259_LOCAL_PAIR_EVIDENCE.json"
+      - name: Upload non-authorizing local pair evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clientflow-approved-1259-local-pair-evidence
+          path: ${{ runner.temp }}/APPROVED_1259_LOCAL_PAIR_EVIDENCE.json
           if-no-files-found: error
           retention-days: 30

@@ -1,6 +1,6 @@
 # ClientFlow release runbook — current operational workflow
 
-Status: 2026-12-05, 69F-I42Z/A. This is the current step-by-step entry point for
+Status: 2026-12-06, 69F-I49. This is the current step-by-step entry point for
 engineering releases; the [mandatory compatibility policy](CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md)
 defines the safety and evidence requirements, and the [canonical procedure](../CLIENTFLOW_RELEASE_PROCEDURE.md)
 describes the underlying build and transaction contracts. Historical phase notes are evidence,
@@ -27,26 +27,11 @@ not instructions to repeat old pins or pilot operations. This runbook does not i
 
 ## 2. Workflow inventory and when to run each
 
-These are the 13 workflow files present in reviewed main at the 1257 checkpoint. Use the actual
-file path, not a stale Actions sidebar label. A historical workflow whose YAML is no longer
-present is not a current release gate. GitHub Dependency Graph is not a release workflow.
-Old names containing pilot/prerelease are not authorization for a pilot deployment.
-
-| GitHub Actions workflow | File | Requirement / trigger |
-|---|---|---|
-| CI | ci.yml | Green PR before merge; successful exact main push CI before canonical build, approval provenance and archival. Manual main dispatch forces **both** Ubuntu 26.04 preclaim and platform proofs as well as the normal suites. |
-| Display single-node PostgreSQL smoke | single-node-smoke.yml | Required when backend, release/rotation, database, image or relevant scripts change; real disposable PostgreSQL/image/peer-authority/restart verification. Use fresh main run for the final 69F engineering checkpoint. |
-| Build ClientFlow Python runtime input | python-runtime-input-build.yml | Only for a reviewed change of the bundled Python input; current 1257 stays on locked 3.13.14. A new 3.13.15 input is not automatically authorized. |
-| Prepare ClientFlow runtime-input transport | runtime-input-transport.yml | Only when a new verified transport is needed (changed lock/inputs or unavailable exact transport). Existing pinned transport may be reused with byte-identical lock and full inner/outer verification. |
-| ClientFlow automatic build admission | release-build-automatic.yml | Automatically on green current main push CI; verify actual dispatch or legitimate duplicate/no-new-release skip. Never repeatedly build the same identity. |
-| Canonical ClientFlow release candidate build | release-build.yml | Once per exact new source identity; automatic or explicit engineering dispatch. All five jobs, including actual Ubuntu executable candidate proof and byte-identical independent builders, must pass. |
-| ClientFlow exact archive candidate preparation matrix | release-candidate-compatibility.yml | Required exact candidate evidence across reviewed supported source scope. Automatic after successful build, or manual main dispatch with exact build run ID when the audit implementation changes. Real historical preparation/staging/activation/recovery transactions; service manager and service-health simulation explicitly limited. |
-| FreeRDP 3.33.1 browser WASM reproducible build | freerdp-wasm-pilot.yml | Require pinned WASM/JS, recipe and proof provenance; rebuild on changed inputs/recipe or intentional manual dispatch. Reuse unchanged previously proven bytes; no unnecessary upstream rebuild. Browser-only proof is not physical RDP acceptance. |
-| Livestream real Chromium MSE proof | livestream-mse-chromium.yml | Required after affected media/player/fixture/workflow changes; run fresh if earlier matching proof cannot be established. Proves real Chromium decodes fMP4 fixture, not physical compositor/capture/transport health. |
-| Canonical ClientFlow release approval | release-approve.yml | Exact reproducible candidate and installer digests, green source CI, explicit immutable reference/consent. Technical closed qualification artifact only until ordinary readiness is complete. |
-| Archive exact approved ClientFlow bundle to GitHub Release | release-archive-approved.yml | After approved handoff exists and current main/source/approval provenance is verified. No replace, exact approved TAR and embedded bytes, tag at candidate source, no deployment authority. |
-| ClientFlow managed archive byte audit | release-archive-audit.yml | Before affected registry/retention/rollback changes are merged. Verify approved registered archives and exact dispatch/runtime reconstruction; current jobs explicitly pin 1255/1256, **not 1257**. Extend reviewed inputs/coverage to each new target after its archive exists, then require green before registration/rotation or ordinary selection. |
-| Production smoke test | deployment-smoke.yml | Read-only GET checks of deployed Display URL, frontend/backend exact same expected main SHA, HTTPS, health and identity. Run after actual matching frontend/backend deployment; not an archive prerequisite, not a client production rollout. |
+The [canonical GitHub Actions inventory](GITHUB_WORKFLOWS.md) documents every current
+workflow definition, trigger, input, dependency, permission and output, plus historical
+sidebar entries. Review actual current source and Actions state before each release.
+The current reviewed 1259 checkpoint has 13 active workflow definitions; no historical
+sidebar entry or old draft authorizes a pilot, deployment or new release.
 
 Full CI dispatch is the deliberate release-checkpoint option when a fresh complete Ubuntu proof
 is required; normal PR/push scope classification may legitimately skip unchanged host jobs.
@@ -800,3 +785,77 @@ Startup repeats fresh checks with its inherited exclusive mount fence,
 store lock and authority worker. Source registration is not physical proof
 or authority to open ordinary updates, rollback, fresh installs or promotion.
 No duplicate build, pilot, archive replacement or manual state edits.
+
+
+### 69F-I50A — verified server cycle and bounded fleet observation
+
+Operator read-only output from deployed bbf8c56bbf1c042f4c6b0bf4a730a7280becbb65:
+original installation d2e12aee-5d23-42f9-bd5d-6d0847a84e0d succeeded;
+server rollback 2a9ed3a0-2b4c-4588-947e-0b110af15ed4 succeeded with authenticated
+closure, target 1258 and high-water 1259; forward reinstall
+49b00add-2b7f-44eb-b2cc-51e6dfce961b succeeded; cycle_complete and online 1.4.9.
+This is one real test client, not physical proof of 100 simultaneous release
+operations. Selected server rollback and forward reinstall checks PASS. It is
+not the separate failed-update recovery exercise, local-only rollback, physical
+browser/media/input/terminal/files/Shout out proof, or release promotion.
+
+A fleet qualification scan now collects the complete durable database inventory
+once within the existing repeatable-read transaction, at one observation time,
+and evaluates every individual client against it. No snapshot from a caller,
+persistent cache or permission to bypass any individual gate. This eliminates
+repeated full-fleet inventory scans, not all per-client queries. Bounded synthetic
+regressions for 1/25/50/100/200 clients assert one inventory collection per run;
+they do not establish physical or concurrent fleet capacity. All existing
+authority, recovery, local rollback and functional evidence requirements remain
+unchanged. No approved client runtime, archive, registry or release authority
+changes. Deployment is separate from this code review.
+
+
+### 69F-I50B — exact archived local rollback pair proof
+
+The deployed 1259 server rollback/reinstall cycle is complete. Its independent
+periodic qualifier subsequently reported 19 of 32 gates passed. Local rollback
+and separate authenticated failed-update recovery remain unproven.
+
+The approved 1259 client already contains selected local rollback preparation,
+full source and prepared-runtime seal verification, stable dispatcher and
+reentry controller code. The current backend machine admission is Server-only:
+two installations are bounded to the original and one reinstall, and historical
+actor/order/permit validation must not be bypassed to manufacture a second
+cycle. Ordinary selected local/server flags and pair policy remain closed.
+
+The archive audit now reuses the already downloaded approved TARs. The local
+pair verifier selects the exact immutable successor review, derives the local-only
+candidate from outgoing retention plus a reviewed return edge, reconstructs the
+active 1259, non-selected previous 1258 and local-only 1257 in a disposable
+layout from actual approved TARs, and executes the approved 1259 preparation and
+pair verifier. Each original fresh fixture seal and independent manifest/source
+tree is checked; missing or changed seal is denied. Exact archived dispatcher
+bytes must match Git source, and the dispatcher is exercised across synthetic
+pointer/closure/reentry boundaries, including tampered closure denial. No
+signer, client network, systemd, actual activation, seal repair, promotion or
+rollback authority. The isolated evidence is a separate artifact and does not
+rewrite previous archive reports. The actual physical local tree and signed
+selected-local cycle must still be verified independently.
+
+### 69F-I50C — history-compatible local qualification cycle
+
+Pinned actual archive audit run 47661078173, job 146118530020, artifact 15991844534.
+The report is non-authorizing. The second machine cycle is bound to the exact
+prior authenticated Server reinstall, original organization/Update identity,
+reviewed local-only target, fresh survey, independently verified archive and
+existing signer/lock/permit/closure gates. The bounded history admits a third
+installation only for the exact local reinstall, never an arbitrary retry.
+The source remains retained; the selected local target must not be retained.
+No physical seal is created or copied from the isolated archive fixture.
+New local creation deliberately remains closed until this history-compatible
+backend is verified live; already recorded operations remain readable without
+that creation flag. Ordinary human release flags are unchanged. Physical local
+cycle, separate recovery and functional qualification remain required.
+
+The new-local-order creation gate never prevents return from an already
+successfully closed local downgrade. Reinstall admission still verifies the
+exact authenticated closure, signer, current policy, fresh high-water survey,
+credential and bounded history. A failed local rollback is not reinstalled
+or silently retried. The third-order observer verifies the successful closure,
+chronology, preserved high-water and exact prior Update identity.
