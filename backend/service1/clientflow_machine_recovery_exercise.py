@@ -138,3 +138,60 @@ def require_arm_history(session, deployment, policy):
             <= deployment.completed_at <= finish.received_at
         and activation.received_at <= deployment.requested_at + timedelta(seconds=qualification.WINDOW_SECONDS),
         "Machine recovery arming or activation chronology differs")
+
+
+def expired_unarmed_id(session, target_id, *, now):
+    """No query on normal releases; only a pinned exercise may be reconciled."""
+    from .clientflow_qualification_authority import WINDOW_SECONDS
+    from .clientflow_qualification_planning import QUALIFICATION_EVENT
+
+    if not any(pin["target_release_id"] == target_id for pin in REVIEW_PINS):
+        return None
+    ids = session.exec(select(ClientFlowDeployment.id).join(
+        ClientFlowDeploymentEvent,
+        ClientFlowDeployment.id == ClientFlowDeploymentEvent.deployment_id
+    ).where(ClientFlowDeployment.target_release_id == target_id,
+        ClientFlowDeployment.requested_by_user_id.is_(None),
+        ClientFlowDeployment.completed_at.is_(None),
+        ClientFlowDeployment.state == "authorized",
+        ClientFlowDeployment.requested_at < now - timedelta(seconds=WINDOW_SECONDS),
+        ClientFlowDeploymentEvent.event_type == QUALIFICATION_EVENT).limit(2)).all()
+    managed.require(len(ids) <= 1, "Ambiguous expired recovery exercise")
+    return ids[0] if ids else None
+
+
+def reconcile_expired_unarmed(session, deployment_id, *, now):
+    """Cancel only an expired, never delivered or armed order under locks.
+
+    Armed or staged recovery is never treated as harmless expiry. Preserve the
+    original row and receipt history; cancellation does not grant another test.
+    """
+    from . import clientflow_machine_install as machine
+    from . import clientflow_qualification_authority as qualification
+    from .clientflow_deployments import cancel_deployment, deployment_for_update
+
+    observed = session.get(ClientFlowDeployment, deployment_id)
+    managed.require(observed is not None, "Recovery exercise disappeared")
+    managed.lock_system_client(session, observed.client_id)
+    policy = qualification.marker(session, observed)
+    managed.require(policy is not None and observed.requested_by_user_id is None,
+                    "Expected a machine recovery exercise")
+    machine.require_current_scope(policy)
+    managed.require_control_binding(session, policy, lock=True)
+    managed.require_managed_interlocks()
+    row = deployment_for_update(session, deployment_id)
+    session.refresh(row)
+    managed.require(qualification.marker(session, row) == policy,
+                    "Recovery exercise changed under lock")
+    if (row.state != "authorized" or row.completed_at is not None
+            or now <= row.requested_at + timedelta(seconds=qualification.WINDOW_SECONDS)
+            or managed.has_slot(session, row)
+            or managed._events(session, row.id, qualification.ARM_EVENT)):
+        return False
+    authenticated = session.exec(select(ClientFlowDeploymentEvent.id).where(
+        ClientFlowDeploymentEvent.deployment_id == row.id,
+        ClientFlowDeploymentEvent.credential_id.is_not(None)).limit(1)).first()
+    managed.require(authenticated is None, "Expired exercise has authenticated activity")
+    cancel_deployment(session, deployment_id=row.id,
+                      reason="Machine recovery exercise expired before arm")
+    return True
