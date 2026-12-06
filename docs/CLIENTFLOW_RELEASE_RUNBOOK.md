@@ -809,3 +809,31 @@ they do not establish physical or concurrent fleet capacity. All existing
 authority, recovery, local rollback and functional evidence requirements remain
 unchanged. No approved client runtime, archive, registry or release authority
 changes. Deployment is separate from this code review.
+
+
+### 69F-I50B — exact archived local rollback pair proof
+
+The deployed 1259 server rollback/reinstall cycle is complete. Its independent
+periodic qualifier subsequently reported 19 of 32 gates passed. Local rollback
+and separate authenticated failed-update recovery remain unproven.
+
+The approved 1259 client already contains selected local rollback preparation,
+full source and prepared-runtime seal verification, stable dispatcher and
+reentry controller code. The current backend machine admission is Server-only:
+two installations are bounded to the original and one reinstall, and historical
+actor/order/permit validation must not be bypassed to manufacture a second
+cycle. Ordinary selected local/server flags and pair policy remain closed.
+
+The archive audit now reuses the already downloaded approved TARs. The local
+pair verifier selects the exact immutable successor review, derives the local-only
+candidate from outgoing retention plus a reviewed return edge, reconstructs the
+active 1259, non-selected previous 1258 and local-only 1257 in a disposable
+layout from actual approved TARs, and executes the approved 1259 preparation and
+pair verifier. Each original fresh fixture seal and independent manifest/source
+tree is checked; missing or changed seal is denied. Exact archived dispatcher
+bytes must match Git source, and the dispatcher is exercised across synthetic
+pointer/closure/reentry boundaries, including tampered closure denial. No
+signer, client network, systemd, actual activation, seal repair, promotion or
+rollback authority. The isolated evidence is a separate artifact and does not
+rewrite previous archive reports. The actual physical local tree and signed
+selected-local cycle must still be verified independently.
