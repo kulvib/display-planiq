@@ -278,7 +278,11 @@ def inspect(root: Path) -> dict:
     source_ok = all(row['pass'] for row in checks.values())
     candidate_base_ok = False
     try:
-        if identity == ('1.4.9', 1259):
+        if identity is not None and identity[1] >= 1260:
+            from clientflow_general_candidate_contract import general_candidate
+            general_candidate(root)
+            candidate_base_ok = True
+        elif identity == ('1.4.9', 1259):
             verify_sealed_successor_base(root)
             candidate_base_ok = True
         elif identity == ('1.4.8', 1258):
@@ -301,8 +305,8 @@ def inspect(root: Path) -> dict:
             candidate_base_ok = True
     except (OSError, ValueError, TypeError, KeyError):
         pass
-    # Only explicitly pinned build identities. Historical builds cannot
-    # be reconstructed from today's registered base.
+    # Historical builds retain their exact pins; future builds use the
+    # reviewed predecessor chain and the explicit source release input.
     candidate_identity = bool(source_ok and candidate_base_ok)
     return {
         'schema_version': 1,

@@ -79,3 +79,21 @@ def test_general_admission_denies_inconsistent_or_unreviewed_candidate(candidate
 def test_current_registered_identity_is_not_a_new_candidate():
     with pytest.raises(ValueError):
         gate.general_candidate(ROOT)
+
+
+def test_future_catalog_is_exact_reviewed_selector(candidate):
+    from service1.clientflow_managed_release_registry import closed_managed_catalog
+    from scripts.clientflow_63d6_active_catalog_contract import verified_mode, projected_stable_1245
+    registry = gate.document(candidate, gate.REGISTRY)
+    for name in ("clientflow_release_catalog_1246_pilot.stage.json",
+                 "clientflow_pilot_1246_approval.json",
+                 "clientflow_release_catalog_1248_pilot.stage.json"):
+        relative = "backend/service1/" + name
+        shutil.copyfile(ROOT / relative, candidate / relative)
+    target = registry["active"]["target_release_id"]
+    (candidate / gate.CATALOG).write_text(json.dumps(closed_managed_catalog(registry, target)))
+    assert verified_mode(candidate) == "closed_reviewed_managed"
+    assert projected_stable_1245(candidate)["catalog_sequence"] == 1245
+    edit(candidate, gate.CATALOG, lambda d: d["releases"][0].update(installable=True))
+    with pytest.raises(ValueError):
+        verified_mode(candidate)
