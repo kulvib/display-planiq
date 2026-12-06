@@ -114,6 +114,40 @@ def observe_machine_qualification(session, client_id, *, expected_runtime_commit
     """
     now = now or datetime.now(timezone.utc)
     managed.require(type(client_id) is int and client_id > 0, "Invalid test client")
+    registry = managed.load_registry()
+    database = collect_database(session, registry, now=now)
+    return _observe_client(session, client_id, registry=registry, database=database,
+        expected_runtime_commit=expected_runtime_commit, store_verified=store_verified,
+        now=now, source_ci=source_ci)
+
+
+def observe_fleet_qualification(session, client_ids, *, expected_runtime_commit,
+                                store_verified, now=None, source_ci=None):
+    """One bounded inventory per consistent transaction, never a cached admission.
+
+    The caller owns the read-only repeatable-read transaction and verified
+    shared store lock. Every selected client still runs every individual gate.
+    No request-provided inventory, cross-transaction cache, or PASS override.
+    """
+    from service1.clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
+    now = now or datetime.now(timezone.utc)
+    managed.require(isinstance(client_ids, (list, tuple, set, frozenset))
+                    and len(client_ids) <= MAX_REVIEW_CLIENTS
+                    and all(type(cid) is int and cid > 0 for cid in client_ids)
+                    and len(set(client_ids)) == len(client_ids),
+                    "Invalid bounded qualification client scope")
+    if not client_ids:
+        return []
+    registry = managed.load_registry()
+    database = collect_database(session, registry, now=now)
+    return [_observe_client(session, cid, registry=registry, database=database,
+        expected_runtime_commit=expected_runtime_commit, store_verified=store_verified,
+        now=now, source_ci=source_ci) for cid in sorted(client_ids)]
+
+
+def _observe_client(session, client_id, *, registry, database, expected_runtime_commit,
+                    store_verified, now, source_ci):
+    managed.require(type(client_id) is int and client_id > 0, "Invalid test client")
     from service1 import clientflow_machine_install as machine
     policy = machine.current_install_policy()
     if machine.fleet_scope(policy, client_id) is not None:
@@ -128,14 +162,12 @@ def observe_machine_qualification(session, client_id, *, expected_runtime_commit
                     policy = exact
         except DENIED:
             pass  # independent checks below will deny missing historical proof
-    registry = managed.load_registry()
     # Do not silently substitute another release, a version string, or main
     # SHA for the immutable bundle source commit.
     managed.require(isinstance(expected_runtime_commit, str)
                     and len(expected_runtime_commit) == 40
                     and all(c in "0123456789abcdef" for c in expected_runtime_commit),
                     "Exact running server commit required")
-    database = collect_database(session, registry, now=now)
     checks = [
         _verify("closed_order_policy", "pinned_release_registry",
                 lambda: _assert(policy.enabled is False)),

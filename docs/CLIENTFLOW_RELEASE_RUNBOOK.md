@@ -785,3 +785,27 @@ Startup repeats fresh checks with its inherited exclusive mount fence,
 store lock and authority worker. Source registration is not physical proof
 or authority to open ordinary updates, rollback, fresh installs or promotion.
 No duplicate build, pilot, archive replacement or manual state edits.
+
+
+### 69F-I50A — verified server cycle and bounded fleet observation
+
+Operator read-only output from deployed bbf8c56bbf1c042f4c6b0bf4a730a7280becbb65:
+original installation d2e12aee-5d23-42f9-bd5d-6d0847a84e0d succeeded;
+server rollback 2a9ed3a0-2b4c-4588-947e-0b110af15ed4 succeeded with authenticated
+closure, target 1258 and high-water 1259; forward reinstall
+49b00add-2b7f-44eb-b2cc-51e6dfce961b succeeded; cycle_complete and online 1.4.9.
+This is one real test client, not physical proof of 100 simultaneous release
+operations. Selected server rollback and forward reinstall checks PASS. It is
+not the separate failed-update recovery exercise, local-only rollback, physical
+browser/media/input/terminal/files/Shout out proof, or release promotion.
+
+A fleet qualification scan now collects the complete durable database inventory
+once within the existing repeatable-read transaction, at one observation time,
+and evaluates every individual client against it. No snapshot from a caller,
+persistent cache or permission to bypass any individual gate. This eliminates
+repeated full-fleet inventory scans, not all per-client queries. Bounded synthetic
+regressions for 1/25/50/100/200 clients assert one inventory collection per run;
+they do not establish physical or concurrent fleet capacity. All existing
+authority, recovery, local rollback and functional evidence requirements remain
+unchanged. No approved client runtime, archive, registry or release authority
+changes. Deployment is separate from this code review.

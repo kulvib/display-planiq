@@ -132,3 +132,69 @@ def test_publication_support_does_not_pass_functional_qualification(monkeypatch,
     assert evidence["state"] == "NOT_OBSERVED"
     assert evidence["supporting_evidence"]["state"] == "OBSERVED"
     assert not report["all_required_checks_passed"] and not report["promotion_authorized"]
+
+
+@pytest.mark.parametrize("count", [1, 25, 50, 100, 200])
+def test_fleet_observation_collects_full_inventory_once(monkeypatch, count):
+    """Contract proof only; not a physical or concurrent fleet load test."""
+    now = datetime(2026, 12, 6, tzinfo=timezone.utc)
+    clients = list(range(1, count + 1))
+    registry = object()
+    database = object()
+    session = object()
+    calls = []
+    observed_clients = []
+    monkeypatch.setattr(qualification.managed, "load_registry", lambda: registry)
+
+    def collect(actual_session, actual_registry, *, now):
+        calls.append((actual_session, actual_registry, now))
+        return database
+
+    def observe(actual_session, cid, **kwargs):
+        assert actual_session is session
+        assert kwargs["registry"] is registry
+        assert kwargs["database"] is database
+        assert kwargs["now"] == now
+        assert kwargs["store_verified"] is True
+        assert kwargs["expected_runtime_commit"] == "c" * 40
+        observed_clients.append(cid)
+        return {"client_id": cid, "promotion_authorized": False}
+
+    monkeypatch.setattr(qualification, "collect_database", collect)
+    monkeypatch.setattr(qualification, "_observe_client", observe)
+    reports = qualification.observe_fleet_qualification(session, clients[::-1],
+        expected_runtime_commit="c" * 40, store_verified=True, now=now)
+    assert calls == [(session, registry, now)]
+    assert observed_clients == clients
+    assert [row["client_id"] for row in reports] == clients
+    assert all(row["promotion_authorized"] is False for row in reports)
+    # A subsequent observation must recollect even at the same time.
+    qualification.observe_fleet_qualification(session, clients,
+        expected_runtime_commit="c" * 40, store_verified=True, now=now)
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("clients", [[1, 1], [True], [0], [-1], [1.0], list(range(1, 202))])
+def test_fleet_observation_denies_invalid_scope_before_inventory(monkeypatch, clients):
+    monkeypatch.setattr(qualification, "collect_database",
+                        lambda *a, **k: pytest.fail("invalid scope collected inventory"))
+    with pytest.raises(ValueError):
+        qualification.observe_fleet_qualification(None, clients,
+            expected_runtime_commit="c" * 40, store_verified=True)
+
+
+def test_empty_fleet_never_manufactures_qualification(monkeypatch):
+    monkeypatch.setattr(qualification, "collect_database",
+                        lambda *a, **k: pytest.fail("empty scope collected inventory"))
+    assert qualification.observe_fleet_qualification(None, [],
+        expected_runtime_commit="c" * 40, store_verified=True) == []
+
+
+def test_fleet_inventory_blockers_do_not_become_pass(monkeypatch, observed):
+    _, database = observed
+    database["blockers"] = ["outstanding_release_or_system_authority"]
+    report = qualification.observe_fleet_qualification(None, [3],
+        expected_runtime_commit="c" * 40, store_verified=True)[0]
+    assert "client_inventory_complete" in report["blockers"]
+    assert report["all_required_checks_passed"] is False
+    assert report["promotion_authorized"] is False
