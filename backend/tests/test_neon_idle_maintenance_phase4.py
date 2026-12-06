@@ -285,6 +285,16 @@ def test_machine_cycle_reports_requested_expiry_and_issued_phases(monkeypatch):
     assert cycle.pending_phase(None,None,body)=="rollback_wait_cancel_ack"
     monkeypatch.setattr(cycle.prep,"_status",lambda *a:{"state":"cancelled","cancellation_ack":{"fixture":True}})
     assert cycle.pending_phase(None,None,body)=="rollback_cancelled"
+    monkeypatch.setattr(authority,"_now",lambda:599)
     for phase in ("approved","fenced","result_recorded","cleanup_granted"):
         monkeypatch.setattr(cycle.prep,"_status",lambda *a:{"state":"prepared","execution":{"state":phase}})
         assert cycle.pending_phase(None,None,body)=="rollback_"+phase
+    from types import SimpleNamespace
+    session = SimpleNamespace(get=lambda *a:None)
+    row = SimpleNamespace(id="operation")
+    monkeypatch.setattr(authority,"_now",lambda:600)
+    monkeypatch.setattr(authority,"_marker",lambda *a:None)
+    monkeypatch.setattr(cycle.prep,"_status",lambda *a:{"state":"prepared","execution":{"state":"approved"}})
+    assert cycle.pending_phase(session,row,body)=="rollback_wait_expired_client"
+    monkeypatch.setattr(cycle.prep,"_status",lambda *a:{"state":"prepared","execution":{"state":"fenced"}})
+    assert cycle.pending_phase(session,row,body)=="rollback_fenced"

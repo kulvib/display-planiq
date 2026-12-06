@@ -547,6 +547,12 @@ def test_rotation_inventory_fixed_helper_is_read_only_and_bound(monkeypatch, tmp
     calls=[]
     def execute(args,**kw):
         calls.append(args)
+        # The sanitized environment must suppress writes before Python startup,
+        # not rely on the script body or the broker's inherited environment.
+        assert kw["env"] == {
+            "PATH":"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "LANG":"C.UTF-8","PYTHONDONTWRITEBYTECODE":"1"}
+        assert kw["check"] is True and kw["timeout"] == 90
         return SimpleNamespace(stdout=json.dumps(report).encode())
     monkeypatch.setattr(system_broker.subprocess,"run",execute)
     result=system_broker.handle(request)
@@ -560,3 +566,100 @@ def test_rotation_inventory_fixed_helper_is_read_only_and_bound(monkeypatch, tmp
     report["client_id"]=43
     with pytest.raises(RuntimeError,match="rotation_inventory_helper_failed"):
         system_broker.handle(request)
+
+
+def test_rotation_inventory_real_interpreter_preserves_independent_client_trees(monkeypatch, tmp_path):
+    """Run the actual subprocess boundary; no mocked Python launch or cache."""
+    from uuid import uuid4
+
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    monkeypatch.setattr(system_broker, "_journal_begin",
+                        lambda *a, **k: pytest.fail("Survey must not create mutating journal"))
+    hosts = []
+    for client_id in (101, 202, 303):
+        host = tmp_path / str(client_id)
+        host.mkdir()
+        module = host / "fixture_inventory.py"
+        report = {"schema_version": 1, "client_id": client_id,
+                  "observed_at": "2026-12-01T10:00:00+00:00",
+                  "inventory": {}, "inventory_sha256": "b"*64,
+                  "deletion_authorized": False}
+        module.write_text("REPORT = " + repr(report) + "\n", encoding="utf-8")
+        helper = host / "fixture-helper"
+        helper.write_text("#!" + sys.executable + "\n"
+                          "import json, sys\n"
+                          "from fixture_inventory import REPORT\n"
+                          "assert sys.dont_write_bytecode\n"
+                          "assert sys.argv[1:] == ['rotation-inventory']\n"
+                          "print(json.dumps(REPORT))\n", encoding="utf-8")
+        helper.chmod(0o755)
+        survey, command, credential, boot = [str(uuid4()) for _ in range(4)]
+        request = {"action": "rotation_inventory", "client_id": client_id,
+                   "command_id": command, "schema_version": 1,
+                   "payload": {"survey_id": survey, "registry_fingerprint": "a"*64,
+                               "credential_id": credential, "credential_token_version": 0,
+                               "organization_id": client_id, "boot_id": boot}}
+        hosts.append((host, helper, boot, request, report))
+
+    def snapshot(host):
+        return {p.relative_to(host).as_posix(): (p.stat().st_mode, p.read_bytes())
+                for p in host.rglob("*") if p.is_file()}
+
+    before = [snapshot(host) for host, *_ in hosts]
+    for _ in range(2):
+        for host, helper, boot, request, report in hosts:
+            monkeypatch.setattr(system_broker, "_rotation_inventory_helper", lambda: helper)
+            monkeypatch.setattr(system_broker, "_current_boot_id", lambda: boot)
+            result = system_broker.handle(request)
+            assert result["report"] == report
+            assert result["survey_id"] == request["payload"]["survey_id"]
+            assert result["command_id"] == request["command_id"]
+            assert not list(host.rglob("__pycache__"))
+    assert [snapshot(host) for host, *_ in hosts] == before
+
+    # A different client's helper cannot produce an accepted receipt.
+    _, wrong_helper, _, _, _ = hosts[1]
+    _, _, first_boot, first_request, _ = hosts[0]
+    monkeypatch.setattr(system_broker, "_rotation_inventory_helper", lambda: wrong_helper)
+    monkeypatch.setattr(system_broker, "_current_boot_id", lambda: first_boot)
+    with pytest.raises(RuntimeError, match="rotation_inventory_helper_failed"):
+        system_broker.handle(first_request)
+    assert [snapshot(host) for host, *_ in hosts] == before
+
+
+def test_system_broker_helpers_share_exact_startup_environment(monkeypatch, tmp_path):
+    """The recovery/helper path must also prevent bytecode before script startup."""
+    monkeypatch.setenv("PYTHONPATH", "/untrusted")
+    monkeypatch.setenv("PYTHONPYCACHEPREFIX", "/untrusted")
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", "/private")
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    module = tmp_path / "fixture_no_bytecode.py"
+    module.write_text("VALUE = 17\n", encoding="utf-8")
+    helper = tmp_path / "fixture-helper"
+    helper.write_text("#!" + sys.executable + "\n"
+                      "import os, sys\n"
+                      "from fixture_no_bytecode import VALUE\n"
+                      "assert sys.dont_write_bytecode\n"
+                      "assert all(key not in os.environ for key in "
+                      "('PYTHONPATH', 'PYTHONPYCACHEPREFIX', 'CREDENTIALS_DIRECTORY'))\n"
+                      "assert sys.stdin.read() == 'fixture'\n"
+                      "print(VALUE)\n", encoding="utf-8")
+    helper.chmod(0o755)
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    result = system_broker._run([str(helper)], timeout=15, input_bytes=b"fixture")
+    assert result == {"exit_code": 0, "output": "17\n"}
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+    assert not list(tmp_path.rglob("__pycache__"))
+
+
+def test_system_broker_release_paths_are_read_only_without_freezing_os_updates():
+    broker = (ROOT / "client/systemd/clientflow-system-broker.service").read_text(encoding="utf-8")
+    directives = [line for line in broker.splitlines() if not line.startswith("#")]
+    assert "ReadOnlyPaths=/opt/clientflow/releases -/usr/lib/clientflow/system-runtime" in directives
+    assert "ProtectSystem=no" in directives
+    assert "ProtectKernelModules=no" in directives
+    assert "SystemCallFilter=~@module" in directives
+    # The update controller must retain its independent transaction write path.
+    controller = (ROOT / "client/systemd/clientflow-update-controller.service").read_text(encoding="utf-8")
+    assert not any(line.startswith(("ReadOnlyPaths=", "BindReadOnlyPaths="))
+                   and "/opt/clientflow/releases" in line for line in controller.splitlines())

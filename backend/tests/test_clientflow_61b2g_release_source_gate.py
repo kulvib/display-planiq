@@ -494,11 +494,9 @@ def test_corrected_candidate_rejects_existing_approval_lock(tmp_path):
 
 def _stage_cache_fixed_source(root):
     from clientflow_69f_candidate_contract import CACHE_FIXED_PINS
+    from scripts.tests.qualification_registry_fixture import historical_1258_source_bytes
     for name in (*CACHE_FIXED_PINS, 'client/VERSION', 'client/release/release-input.json'):
-        from scripts.tests.qualification_registry_fixture import historical_1258_build_registry_bytes
-        raw = (historical_1258_build_registry_bytes()
-               if name == 'backend/service1/clientflow_managed_release_registry.json'
-               else (REPO / name).read_bytes())
+        raw = historical_1258_source_bytes(name)
         (root / name).write_bytes(raw)
         _rehash(root, name)
 
@@ -523,6 +521,7 @@ def test_registered_1257_not_rebuildable_from_cache_fixed_base(tmp_path):
     'backend/service1/clientflow_1257_correction_evidence.stage.json',
     'client/libexec/update-controller',
     'client/systemd/clientflow-update-controller.service',
+    'client/systemd/clientflow-system-broker.service',
     'client/release/lib/clientflow_release/transaction.py',
 ])
 def test_cache_fixed_candidate_rejects_rehashed_pin_changes(tmp_path, name):

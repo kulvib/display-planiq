@@ -625,3 +625,88 @@ A source registration is not proof of actual rotation, installation,
 rollback, recovery or a repaired physical 1257 integrity seal. Verify
 the real durable receipt, control revision, active store and authenticated
 client state before any functional acceptance or ordinary authority.
+
+
+### 69F-I46A — expired, unissued rollback reconciliation
+
+A prepared or approved selected machine rollback does not itself grant
+activation authority. After authorization expiry, preserve the reservation
+until the original authenticated updater acknowledges cancellation and local
+claim release. The bounded internal retry is now eligible after that
+acknowledgement even when preparation and approval were recorded, provided
+there is no issued fence, permit, result or execution closure. Verify
+chronology and the exact preparation digest. Preserve the original journal;
+never reopen the cancelled operation. Existing new-operation admission
+still requires the exact source/target, store, CI, original credential and
+organization, a fresh survey, and the authority lock. The maximum remains
+two attempts. An expired prepared/approved operation with no issued permit
+is observed as waiting for the client rather than as an active approval.
+
+This change does not certify or repair release 1258 runtime bytes and does
+not open ordinary release authority. Before deployment, verify the original
+source and target runtime seals on the physical test client and complete
+the integrity investigation. Do not write a replacement seal, bypass
+verification, or mutate the approved archive. No operation is issued by
+the source change or its tests.
+
+
+The rotation-inventory broker must explicitly pass
+`PYTHONDONTWRITEBYTECODE=1` in its sanitized subprocess environment.
+The approved helper's historical shebang launches the release interpreter,
+which imports encodings before executing the script's own no-bytecode
+setting. Preserve the helper identity and restricted environment. The
+1258 physical audit identified three encoding cache files and their
+directory; excluding precisely those four entries reproduced the original
+recorded runtime digest. This establishes a recoverable cache-only
+deviation, not attribution to a specific historical process. A future
+bundle must carry the broker fix; this source change does not update
+already installed brokers or repair a live release. Keep the existing
+digest checks and do not replace the recorded seal.
+
+
+### Multi-client acceptance boundary
+
+The inventory subprocess regression executes real Python helpers for
+three independent client identities and trees, repeats their surveys,
+checks the trees remain unchanged, and rejects a cross-client receipt.
+This is not a fleet throughput measurement. Ordinary installations and
+orders must preserve per-client identity, credentials, history, reservation
+and outcome under bounded concurrency. A failed or offline client must not
+indefinitely block unrelated ordinary orders. The closed qualification and
+shared-store rotation fences still require their existing global safety
+conditions; do not remove them to improve apparent throughput. The
+ordinary fleet queue, independently recoverable enrollment/installations,
+and a measured 100-client load/interrupt/retry exercise remain release
+acceptance requirements.
+
+Physical 1258 cache quarantine on the test host reproduced the original
+runtime SHA256 without rewriting the seal, release state or approved
+payload. The historical broker remains installed until a compatible
+verified correction is deployed. Do not spend the remaining rollback
+attempt solely on this one-time integrity observation.
+
+
+### 69F-I46D — defense in depth for the broker
+
+All fixed privileged helper launches through the common broker runner and
+the inventory runner share the same explicit sanitized no-bytecode startup
+environment. The real subprocess regression covers the stdin recovery
+helper boundary as well as read-only inventory. The broker unit marks
+the release store and optional independent System runtime read-only in its
+mount namespace. The update controller retains its separate write
+authority. Do not remove capabilities needed by existing OS package
+maintenance as an incidental change to this protection; a service
+namespace is protection against accidental writes, not containment of
+malicious root. Verify the effective mount namespace and live System
+functionality on the physical host before releasing the change.
+Previously approved bundle bytes remain immutable; their broker does not
+gain this change through backend deployment alone.
+
+
+Historical 1258 build, handoff and compatibility tests now reconstruct
+the exact original system-broker unit from a digest-verified fixture
+from the approved source commit. The new broker unit is deliberately
+different. Keep the historical candidate pins unchanged and continue to
+deny rebuilding the registered 1258 identity. The fixture is test data
+only, never a deployment input. A negative source-gate test also covers
+rehashed changes to this historical broker unit.
