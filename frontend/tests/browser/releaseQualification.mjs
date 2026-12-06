@@ -139,6 +139,16 @@ async function run(){
   button("Tilbage",dialog).click();
   await until(()=>!visible(document.querySelector('[role="dialog"]')),"Dialog did not close");
   mark("exact_review_and_password_gate");
+  result.dataset.stage="update_receipt_recovery";
+  const updateReview=await until(()=>{const el=button("Gennemgå opdatering",update());return el&&!el.disabled&&el;},"Second update review unavailable");
+  updateReview.click();
+  const updateDialog=await until(()=>{const el=document.querySelector('[role="dialog"]');return visible(el)&&el.innerText.includes("Bekræft ClientFlow-opdatering")&&el;},"Update receipt dialog missing");
+  await setInput(field(updateDialog,"Genbekræft din adgangskode"),"synthetic-test-only");
+  const order=await until(()=>{const el=button("Bestil opdatering",updateDialog);return el&&!el.disabled&&el;},"Synthetic order not enabled");
+  order.click();
+  await until(()=>update().innerText.includes("Kvittering genfundet.")&&!visible(document.querySelector('[role="dialog"]')),"Update receipt not reconciled");
+  require(localStorage.getItem("clientflow.pending-order.v1.808")===null,"Update receipt locator not cleared");
+  mark("update_exact_order_and_receipt_recovery");
   result.dataset.stage="combined_history";
   const historyRegion=await expandAccordion(/^Afsluttede handlinger · historik$/,document,"History accordion missing");
   await until(()=>historyRegion.innerText.includes("Kilde: Lokal")&&historyRegion.innerText.includes("Verificeret version: 9.8.6"),"Unified rollback history missing");
@@ -193,8 +203,11 @@ async function run(){
   // Exercise the selected rollback component separately, using a distinct
   // synthetic client and a bounded synthetic inventory response.
   result.dataset.stage="rollback_inventory";
-  render(ClientFlowSelectedRollback,{selected:{id:9003,organization_id:31,reported_version:"9.8.7"},
-    actorId:808,revision:7,available:true,onChanged:()=>{}});
+  const selected={id:9003,organization_id:31,reported_version:"9.8.7"};
+  const changed=()=>{};
+  const renderRollback=available=>render(ClientFlowSelectedRollback,{selected,
+    actorId:808,revision:7,available,onChanged:changed});
+  renderRollback(true);
   await until(()=>text().includes("Rollbackversion"),"Automatic rollback inventory missing");
   require(!button("Hent rollbackversioner"),"Manual rollback inventory must not be required");
   await choose(rootNode,"Rollbackversion",/^9\.8\.6 · Server \+ Lokal$/);
@@ -207,6 +220,43 @@ async function run(){
   await until(()=>text().includes("Installationskilden er ikke verificeret."),"Unverified Server source was not blocked");
   require(!button("Rollback"),"Unverified release has order button");
   mark("rendered_server_first_local_only_and_unverified_rollback");
+  // A temporary loss of verified live status must invalidate the review
+  // even when the policy revision and client are unchanged.
+  await choose(rootNode,"Rollbackversion",/^9\.8\.5 · Lokal$/);
+  await setInput(field(rootNode,"Begrundelse"),"synthetic rollback");
+  await setInput(field(rootNode,"Genbekræft adgangskode"),"synthetic-test-only");
+  const check=await until(()=>rootNode.querySelector('input[type="checkbox"]'),"Rollback confirmation missing");
+  check.click();
+  await until(()=>!button("Rollback")?.disabled&&button("Rollback"),"Rollback review not enabled");
+  renderRollback(false);
+  await until(()=>!button("Rollback")&&!field(rootNode,"Genbekræft adgangskode"),"Closed live status retained rollback review");
+  renderRollback(true);
+  await until(()=>field(rootNode,"Rollbackversion")||text().includes("Rollbackversion"),"Fresh rollback inventory missing");
+  await choose(rootNode,"Rollbackversion",/^9\.8\.5 · Lokal$/);
+  require(field(rootNode,"Genbekræft adgangskode")?.value===""&&
+    field(rootNode,"Begrundelse")?.value===""&&button("Rollback")?.disabled===true,
+    "Rollback review/password survived lost live status");
+  mark("rollback_live_status_invalidates_review");
+  async function submitRollback(version,pattern){
+    if(!field(rootNode,"Genbekræft adgangskode")) await choose(rootNode,"Rollbackversion",pattern);
+    await setInput(field(rootNode,"Begrundelse"),"synthetic rollback");
+    await setInput(field(rootNode,"Genbekræft adgangskode"),"synthetic-test-only");
+    const box=await until(()=>rootNode.querySelector('input[type="checkbox"]'),"Rollback confirmation missing");
+    box.click();
+    const send=await until(()=>{const el=button("Rollback");return el&&!el.disabled&&el;},"Rollback order not enabled");
+    send.click();
+    await until(()=>text().includes("Rollback bestilt.")&&localStorage.getItem("clientflow.selected.rollback.v1.808")===null,
+      "Rollback receipt not reconciled: "+version);
+  }
+  await submitRollback("local",/^9\.8\.5 · Lokal$/);
+  mark("rollback_local_exact_order_and_receipt_recovery");
+  // Remount the component to acquire a new inventory, not reuse the old survey.
+  renderRollback(false);
+  await until(()=>!text().includes("Rollback bestilt."),"Rollback review did not reset");
+  renderRollback(true);
+  await until(()=>text().includes("Rollbackversion"),"Server rollback inventory missing");
+  await submitRollback("server",/^9\.8\.6 · Server \+ Lokal$/);
+  mark("rollback_server_exact_order_and_receipt_recovery");
   root.unmount();
   clearAuthToken();
   result.dataset.state="passed";

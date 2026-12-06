@@ -49,6 +49,11 @@ const snapshot={
 };
 const inventoryPath=base+"/rollback/clients/9003/inventory";
 const surveyIds=new Set(),unexpected=[];
+const updateOrders=new Map(),rollbackOrders=new Map(),usedSurveys=new Set();
+let updateReads=0,rollbackReads=0;
+const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[a-f0-9]{12}$/;
+const orderPath="/api/clientflow/standard-deployments/managed";
+const rollbackPath=base+"/rollback/clients/9003/orders";
 let state="open",generation=1,reviewCount=0,snapshotCount=0;
 function inventory(survey_id){
   const version=(v,seq,server_status,local_reported,preferred_source,order_available)=>({
@@ -104,6 +109,56 @@ const fixture={
           reviewCount++;return send(res,{...policy,
             max_clients:state==="fleet"?100:25,available:true,bundle_sha256:"a".repeat(64)});
         }
+        // Synthetic-only order endpoints. Reject every unexpected scope,
+        // duplicate, password, revision, or target. The deliberately mismatched
+        // response simulates an ambiguous acknowledgement after a commit.
+        if(m==="POST"&&p===orderPath){
+          const body=await readJson(req);
+          assert.deepEqual(Object.keys(body).sort(),["confirmed","expected_bundle_sha256","expected_revision",
+            "organization_scope","password","request_id","target_release_id","targets"].sort());
+          assert.equal(state,"open");
+          assert.equal(updateOrders.size,0);
+          assert.ok(UUID.test(body.request_id));
+          assert.equal(body.confirmed,true);
+          assert.equal(body.password,"synthetic-test-only");
+          assert.equal(body.target_release_id,policy.target_release_id);
+          assert.equal(body.expected_bundle_sha256,"a".repeat(64));
+          assert.equal(body.expected_revision,7);
+          assert.deepEqual(body.organization_scope,{kind:"organization",organization_id:31});
+          assert.deepEqual(body.targets,[{client_id:9001,expected_source_version:"9.8.6",expected_organization_id:31}]);
+          const receipt={request_id:body.request_id,target_release_id:policy.target_release_id,
+            deployments:[{client_id:9001,state:"authorized",deployment_id:"cccccccc-cccc-4ccc-8ccc-cccccccccccc"}]};
+          updateOrders.set(body.request_id,receipt);
+          return send(res,{...receipt,request_id:"dddddddd-dddd-4ddd-8ddd-dddddddddddd"});
+        }
+        if(m==="GET"&&p.startsWith(orderPath+"/receipts/")&&updateOrders.has(p.split("/").at(-1))){
+          updateReads++;return send(res,updateOrders.get(p.split("/").at(-1)));
+        }
+        if(m==="POST"&&p===rollbackPath){
+          const body=await readJson(req);
+          assert.deepEqual(Object.keys(body).sort(),["request_id","survey_id","source_id","target_id",
+            "expected_organization_id","expected_revision","reason","password","confirmed"].sort());
+          assert.ok(UUID.test(body.request_id)&&surveyIds.has(body.survey_id)&&!usedSurveys.has(body.survey_id));
+          assert.ok(!rollbackOrders.has(body.request_id)&&rollbackOrders.size<2);
+          assert.equal(body.confirmed,true);assert.equal(body.password,"synthetic-test-only");
+          assert.equal(body.reason,"synthetic rollback");assert.equal(body.expected_organization_id,31);
+          assert.equal(body.expected_revision,7);assert.equal(body.source_id,policy.target_release_id);
+          const local=rollbackOrders.size===0;
+          const targetId=local?"clientflow-9.8.5-seq-9005":stable;
+          assert.equal(body.target_id,targetId);
+          const receipt={rollback_authorized:false,state:"requested",cancellation:null,request_sha256:"d".repeat(64),
+            request:{schema_version:2,actor_user_id:808,operation_id:body.request_id,client_id:9003,
+              survey_id:body.survey_id,control_revision:7,organization_id:31,rollback_authorized:false,
+              installation_source:local?"local":"server",
+              source:inventory(body.survey_id).source,
+              target:{target_release_id:targetId,target_version:local?"9.8.5":"9.8.6",
+                target_release_sequence:local?9005:9006,bundle_sha256:"e".repeat(64)}}};
+          usedSurveys.add(body.survey_id);rollbackOrders.set(body.request_id,receipt);
+          return send(res,{...receipt,request:{...receipt.request,actor_user_id:809}});
+        }
+        if(m==="GET"&&p.startsWith(rollbackPath+"/")&&rollbackOrders.has(p.split("/").at(-1))){
+          rollbackReads++;return send(res,rollbackOrders.get(p.split("/").at(-1)));
+        }
         if(m==="POST"&&p===inventoryPath){
           const body=await readJson(req);
           if(Object.keys(body).length!==1||!(/^[a-f0-9-]{36}$/).test(body.survey_id||""))throw Error("Invalid survey");
@@ -120,9 +175,11 @@ const fixture={
 };
 const expected=[
   "ordinary_two_actions_and_status","wide_narrow_responsive_layout","organization_search_and_single_target",
-  "exact_review_and_password_gate","rendered_update_and_rollback_history",
+  "exact_review_and_password_gate","update_exact_order_and_receipt_recovery","rendered_update_and_rollback_history",
   "fleet_100_selection_and_live_cap_reduction","realtime_closed_policy_blocks_order",
   "invalid_snapshot_fail_closed","rendered_server_first_local_only_and_unverified_rollback",
+  "rollback_live_status_invalidates_review","rollback_local_exact_order_and_receipt_recovery",
+  "rollback_server_exact_order_and_receipt_recovery",
 ];
 function chrome(){
   for(const name of ["google-chrome","google-chrome-stable","chromium","chromium-browser"]){
@@ -239,12 +296,19 @@ try{
   assert.deepEqual(report.checks,expected);
   assert.equal(report.scope,"isolated_synthetic_browser");
   assert.equal(report.physical_acceptance,false);
-  assert.deepEqual(unexpected,[],"Unexpected API call (all real mutations are denied)");
+  assert.deepEqual(unexpected,[],"Unexpected API call (all external and non-fixture mutations are denied)");
   assert.deepEqual(cdp.errors,[],"Browser runtime/console error");
-  assert.equal(reviewCount,2);
-  assert.equal(surveyIds.size,1);
+  assert.equal(reviewCount,3);
+  assert.equal(updateOrders.size,1);
+  assert.equal(updateReads,1);
+  assert.equal(rollbackOrders.size,2);
+  assert.equal(rollbackReads,2);
+  assert.equal(usedSurveys.size,2);
+  assert.ok(surveyIds.size>=3&&surveyIds.size<=5,"Unexpected rollback inventory reuse or polling");
   assert.ok(snapshotCount>=3,"Realtime status was not refetched");
-  console.log(JSON.stringify({...report,unexpected_api_calls:0,review_count:reviewCount,release_snapshot_count:snapshotCount}));
+  console.log(JSON.stringify({...report,unexpected_api_calls:0,review_count:reviewCount,release_snapshot_count:snapshotCount,
+    synthetic_update_orders:updateOrders.size,synthetic_rollback_orders:rollbackOrders.size,
+    update_receipt_reads:updateReads,rollback_receipt_reads:rollbackReads}));
   console.log("RENDERED_RELEASE_BROWSER_QUALIFICATION=PASS");
 }catch(error){
   // Only the isolated synthetic page and its bounded diagnostics are logged.
