@@ -493,7 +493,7 @@ def authorize_clientflow_artifact_download(
                 require_credential(session, deployment, principal.credential.id)
             except (ValueError, RuntimeError) as exc:
                 raise ClientFlowArtifactAuthorizationError(str(exc)) from exc
-        if qualified is not None:
+        if qualified is not None and deployment.requested_by_user_id is not None:
             from ..clientflow_qualification_artifact import open_qualification_artifact
             _, handle = open_qualification_artifact(qualified.target)
             handle.close()
@@ -538,7 +538,7 @@ def download_clientflow_release_artifact(
         # remain consumed even if the separately published artifact is missing.
         session.commit()
         deployment = principal.deployment
-        if qualified is not None:
+        if qualified is not None and deployment.requested_by_user_id is not None:
             from ..clientflow_qualification_artifact import open_qualification_artifact
             artifact, artifact_handle = open_qualification_artifact(qualified.target)
         else:

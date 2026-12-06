@@ -957,9 +957,13 @@ def test_machine_visibility_keeps_active_recovery_independent_of_current_admissi
     checks = []
     monkeypatch.setattr(machine, "require_bound_credential", lambda s, d, c: checks.append(("credential", c)))
     monkeypatch.setattr(machine, "require_access", lambda s, d: checks.append(("access", d.state)))
+    def binding(s, d):
+        checks.append(("binding", d.state))
+        return {}
+    monkeypatch.setattr(machine, "bound_order", binding)
     row = SimpleNamespace(state="authorized", completed_at=None)
     assert machine.visible_to_updater(None, row, "credential")
-    assert checks == [("credential", "credential"), ("access", "authorized")]
+    assert checks == [("credential", "credential"), ("binding", "authorized"), ("access", "authorized")]
     checks.clear()
     row.state = "rolling_back"
     assert machine.visible_to_updater(None, row, "credential")

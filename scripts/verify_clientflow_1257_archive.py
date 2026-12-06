@@ -18,7 +18,7 @@ from scripts.verify_clientflow_managed_archive import (  # noqa: E402
     api, download, metadata, require, verify_download, REPOSITORY,
 )
 from scripts.verify_clientflow_approved_release_asset import (  # noqa: E402
-    verify_approval_run_provenance, verify_successful_main_run,
+    verify_historical_approval_run_provenance, verify_successful_main_run,
 )
 from service1.clientflow_managed_release_registry import load_registry  # noqa: E402
 from service1.clientflow_rollback_archive_reference import load_reference  # noqa: E402
@@ -183,7 +183,7 @@ def historical_comparison(source_root, path, proof):
 def verify_provenance(get=api):
     head = require_reviewed_ancestry()
     prefix = f"repos/{REPOSITORY}/actions/runs/"
-    require(verify_approval_run_provenance(get(prefix + str(APPROVAL_RUN)),
+    require(verify_historical_approval_run_provenance(get(prefix + str(APPROVAL_RUN)),
         repository=REPOSITORY, run_id=APPROVAL_RUN, source_sha=SOURCE,
         publication_sha=head, repo=ROOT) == APPROVAL_SHA, "Approval dispatch identity changed")
     for run_id, workflow, sha in (

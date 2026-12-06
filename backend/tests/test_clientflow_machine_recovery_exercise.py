@@ -1,0 +1,178 @@
+"""Machine recovery exercise contracts; all review hashes are test fixtures."""
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from service1 import clientflow_deployments as deployments
+from service1 import clientflow_machine_install as machine
+from service1 import clientflow_machine_recovery_exercise as exercise
+from service1 import clientflow_machine_recovery_retry as retry
+from service1 import clientflow_managed_rollout as managed
+from service1 import clientflow_qualification_authority as qualification
+from service1.clientflow_qualification_planning import QUALIFICATION_EVENT, qualification_order_payload
+from tests.test_clientflow_fleet_machine_scope import policies, binding
+
+
+@pytest.fixture
+def reviewed(monkeypatch):
+    entry, edges = policies(-1)
+    retained = entry["review"]["registry_draft"]["retained_release_ids"]
+    policy = next(p for p in edges if p.source["target_release_id"] in retained)
+    cid = 27
+    scope = machine.fleet_scope(policy, cid)
+    pin = {"registry_sha256":scope["registry"],
+        "source_release_id":policy.source["target_release_id"],
+        "target_release_id":policy.target["target_release_id"],
+        "source_bundle_sha256":policy.source["bundle_sha256"],
+        "target_bundle_sha256":policy.target["bundle_sha256"],
+        "target_source_commit":policy.target["source_commit"],
+        "guard_sha256":"a"*64, "unit_sha256":"b"*64}
+    monkeypatch.setattr(exercise,"REVIEW_PINS",(pin,))
+    row = SimpleNamespace(id=str(uuid4()),client_id=cid,requested_by_user_id=None,
+        requested_at=datetime(2026,12,6,12),completed_at=None,state="authorized",
+        bundle_sha256=policy.target["bundle_sha256"])
+    exact = {**binding(policy,cid),exercise.FIELD:exercise.reviewed_for(policy,cid)}
+    return policy,row,exact,pin
+
+
+def test_default_closed_and_no_query_without_pin(monkeypatch):
+    monkeypatch.setattr(exercise,"REVIEW_PINS",())
+    _,edges=policies(-1)
+    for policy in edges:
+        assert exercise.available_binding(None,policy,27) is None
+        assert exercise.expired_unarmed_id(None,policy.target["target_release_id"],
+                                           now=datetime(2026,12,6)) is None
+
+
+def test_exact_review_and_one_exercise_per_release(reviewed,monkeypatch):
+    policy,row,exact,pin=reviewed
+    assert machine.validate_binding(exact,row,policy)==exact
+    assert exercise.reviewed_for(policy,101)==exact[exercise.FIELD]
+    with pytest.raises(ValueError):
+        machine.validate_binding({**exact,retry.FIELD:{}},row,policy)
+    with pytest.raises(ValueError):
+        machine.validate_binding(exact,row,policy,reinstall_binding={})
+    prior=None
+    session=SimpleNamespace(exec=lambda _:SimpleNamespace(first=lambda:prior))
+    assert exercise.available_binding(session,policy,row.client_id)==exact[exercise.FIELD]
+    prior="prior-marker"
+    assert exercise.available_binding(session,policy,101) is None
+    for changed in ({**pin,"registry_sha256":"0"*64},
+                    {**pin,"target_bundle_sha256":"0"*64},
+                    {**pin,"guard_sha256":"invalid"}):
+        monkeypatch.setattr(exercise,"REVIEW_PINS",(changed,))
+        with pytest.raises(ValueError):
+            exercise.reviewed_for(policy,row.client_id)
+    monkeypatch.setattr(exercise,"REVIEW_PINS",(pin,pin))
+    with pytest.raises(ValueError):
+        exercise.reviewed_for(policy,row.client_id)
+
+
+@pytest.fixture
+def arming(reviewed,monkeypatch):
+    policy,row,exact,_=reviewed
+    credential=exact["credential_id"]
+    events={
+        "managed_forward_authorized":[SimpleNamespace(credential_id=None,
+            payload={machine.ORDER_FIELD:exact})],
+        QUALIFICATION_EVENT:[SimpleNamespace(credential_id=None,
+            payload=qualification_order_payload(source=policy.source,target=policy.target,
+                revision=policy.revision,client_id=row.client_id))],
+        qualification.WINDOW_EVENT:[SimpleNamespace(credential_id=None,
+            payload=qualification._window_payload(row,credential))],
+    }
+    monkeypatch.setattr(managed,"is_managed",lambda *a:True)
+    monkeypatch.setattr(managed,"historical_order_policy",lambda *a:policy)
+    monkeypatch.setattr(managed,"_events",lambda s,d,k:events.get(k,[]))
+    monkeypatch.setattr(managed,"has_slot",lambda *a:bool(events.get(managed.SLOT_EVENT)))
+    monkeypatch.setattr(machine,"bound_order",lambda *a:exact)
+    monkeypatch.setattr(machine,"require_current_scope",lambda *a:None)
+    monkeypatch.setenv(qualification.ENABLE_FLAG,"0")
+    for name in ("lock_system_client","require_control_binding","require_managed_interlocks",
+                 "require_transition_security","require_scope_binding","require_source_evidence"):
+        monkeypatch.setattr(managed,name,lambda *a,**k:None)
+    def require_credential(s,d,c):
+        assert d is row
+        managed.require(c==credential,"wrong credential")
+    monkeypatch.setattr(managed,"require_credential",require_credential)
+    monkeypatch.setattr(managed,"load_client_presence",lambda *a:
+        SimpleNamespace(status=SimpleNamespace(is_online=True,agent_version=policy.source["target_version"])))
+    monkeypatch.setattr(managed,"queue_has_capacity",lambda *a:True)
+    monkeypatch.setattr(deployments,"deployment_for_update",lambda *a:row)
+    monkeypatch.setattr(deployments,"utcnow",lambda:row.requested_at+timedelta(seconds=30))
+    monkeypatch.setattr(qualification,"require_enabled_control",
+                        lambda *a,**k:pytest.fail("legacy qualification authority used"))
+    def append(s,**kw):
+        assert kw["deployment_id"]==row.id
+        events.setdefault(kw["event_type"],[]).append(
+            SimpleNamespace(credential_id=kw.get("credential_id"),payload=kw["payload"]))
+    monkeypatch.setattr(deployments,"append_event",append)
+    session=SimpleNamespace(refresh=lambda *a:None,get=lambda *a:object(),flush=lambda:None)
+    return session,policy,row,exact,events
+
+
+def test_machine_arm_and_visibility_without_legacy_flag(arming,monkeypatch):
+    session,policy,row,exact,events=arming
+    credential=exact["credential_id"]
+    assert qualification.marker(session,row)==policy
+    assert not qualification.armed(session,row,policy)
+    monkeypatch.setattr(machine,"require_access",lambda *a:None)
+    assert not machine.visible_to_updater(session,row,credential)
+    receipt=qualification.preview_arm(session,row,credential)
+    with pytest.raises(ValueError):
+        qualification.preview_arm(session,row,str(uuid4()))
+    with pytest.raises(ValueError):
+        qualification.arm(session,row,credential,"0"*64)
+    digest=qualification.receipt_digest(receipt)
+    assert qualification.arm(session,row,credential,digest) is row
+    assert qualification.armed(session,row,policy)
+    assert machine.visible_to_updater(session,row,credential)
+    assert qualification.arm(session,row,credential,digest) is row
+    assert len(events[qualification.ARM_EVENT])==len(events[managed.SLOT_EVENT])==1
+    monkeypatch.setenv(qualification.ENABLE_FLAG,"1")
+    with pytest.raises(ValueError):
+        qualification.preview_arm(session,row,credential)
+
+
+def test_expiry_never_cancels_armed_or_staged_order(arming,monkeypatch):
+    session,_,row,_,events=arming
+    now=row.requested_at+timedelta(seconds=qualification.WINDOW_SECONDS+1)
+    calls=[]
+    session.get=lambda *a:row
+    session.exec=lambda *a:SimpleNamespace(first=lambda:None)
+    monkeypatch.setattr(deployments,"cancel_deployment",lambda *a,**k:calls.append(k))
+    events[qualification.ARM_EVENT]=[object()]
+    assert not exercise.reconcile_expired_unarmed(session,row.id,now=now)
+    events[qualification.ARM_EVENT]=[]
+    events[managed.SLOT_EVENT]=[object()]
+    assert not exercise.reconcile_expired_unarmed(session,row.id,now=now)
+    events[managed.SLOT_EVENT]=[]
+    row.state="staged"
+    assert not exercise.reconcile_expired_unarmed(session,row.id,now=now)
+    assert not calls
+    row.state="authorized"
+    assert exercise.reconcile_expired_unarmed(session,row.id,now=now)
+    assert len(calls)==1 and calls[0]["deployment_id"]==row.id
+
+
+def test_historical_arm_activation_and_recovery_chronology(arming,monkeypatch):
+    session,policy,row,exact,events=arming
+    credential=exact["credential_id"]
+    qualification.arm(session,row,credential,
+                      qualification.receipt_digest(qualification.receipt(row,policy)))
+    base=row.requested_at
+    events[qualification.WINDOW_EVENT][0].received_at=base+timedelta(seconds=1)
+    events[qualification.ARM_EVENT][0].received_at=base+timedelta(seconds=2)
+    row.completed_at=base+timedelta(seconds=6)
+    row.state="rolled_back"
+    journal={k:SimpleNamespace(credential_id=credential,
+        received_at=base+timedelta(seconds=t))
+        for k,t in (("activation_started",3),("rollback_started",5),("rolled_back",7))}
+    monkeypatch.setattr(managed,"_credential_event",lambda s,r,k:journal[k])
+    monkeypatch.setattr(machine,"require_current_scope",lambda *a:pytest.fail("historic proof requires live startup"))
+    qualification.require_recovery_arm(session,row)
+    journal["activation_started"].received_at=base+timedelta(seconds=1)
+    with pytest.raises(ValueError):
+        qualification.require_recovery_arm(session,row)

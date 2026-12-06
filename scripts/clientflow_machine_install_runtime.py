@@ -84,6 +84,19 @@ def attempt():
         policy = machine.current_install_policy()
         target_id = policy.target["target_release_id"]
         fleet = machine.fleet_scope(policy) is not None
+        if fleet:
+            from service1 import clientflow_machine_recovery_exercise as exercise
+            from service1.clientflow_deployments import utcnow
+            with Session(engine) as session:
+                expired = exercise.expired_unarmed_id(session, target_id, now=utcnow())
+            if expired is not None:
+                phase = "exercise_expiry"
+                with engine.begin() as conn:
+                    lock_authority(conn)
+                    with Session(bind=conn, autoflush=False) as session:
+                        if exercise.reconcile_expired_unarmed(session, expired, now=utcnow()):
+                            session.flush()
+                            return {"state": "history_compatible_baseline"}
         client_id = machine.CLIENT_ID
         def observe(session):
             if fleet:
@@ -146,8 +159,15 @@ def attempt():
                     managed_expected_organization_id=client.organization_id,
                     machine_context=context)
                 session.flush()
-                managed.require_slot(session, deployment)
-                machine.bound_order(session, deployment)
+                binding = machine.bound_order(session, deployment)
+                from service1 import clientflow_machine_recovery_exercise as exercise
+                if exercise.FIELD in binding:
+                    from service1 import clientflow_qualification_authority as qualification
+                    managed.require(qualification.marker(session, deployment) == policy
+                        and not managed.has_slot(session, deployment),
+                        "Machine recovery exercise must await authenticated root arm")
+                else:
+                    managed.require_slot(session, deployment)
                 result = {"state": "ordered", "deployment_id": deployment.id}
             phase = "commit"
         # Separate connection verifies durability, never retry if the first

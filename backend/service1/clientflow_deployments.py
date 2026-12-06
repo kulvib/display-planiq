@@ -256,9 +256,17 @@ def create_authorized_deployment(
             record_authority(session, deployment, managed_evidence)
         from . import clientflow_machine_install as machine
         if managed_authority in {machine.AUTHORITY, machine.REINSTALL_AUTHORITY}:
-            from .clientflow_managed_rollout import SLOT_EVENT, MANAGED_AUTHORITY
-            append_event(session, deployment_id=deployment.id, event_type=SLOT_EVENT,
-                         payload={"authority": MANAGED_AUTHORITY})
+            from .clientflow_machine_recovery_exercise import FIELD as RECOVERY_EXERCISE_FIELD
+            binding = managed_evidence[machine.ORDER_FIELD]
+            if RECOVERY_EXERCISE_FIELD in binding:
+                # The exact machine order is durable but invisible until the
+                # attended root receipt is authenticated and a slot committed.
+                from .clientflow_qualification_authority import record_authority
+                record_authority(session, deployment, managed_evidence)
+            else:
+                from .clientflow_managed_rollout import SLOT_EVENT, MANAGED_AUTHORITY
+                append_event(session, deployment_id=deployment.id, event_type=SLOT_EVENT,
+                             payload={"authority": MANAGED_AUTHORITY})
     try:
         session.flush()
     except IntegrityError as exc:

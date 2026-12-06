@@ -16,7 +16,7 @@ from scripts.verify_clientflow_managed_archive import (
     api, download, metadata, registered_metadata, require, verify_download, REPOSITORY,
 )
 from scripts.verify_clientflow_approved_release_asset import (
-    verify_approval_run_provenance, verify_successful_main_run,
+    verify_historical_approval_run_provenance, verify_successful_main_run,
 )
 from scripts.verify_clientflow_1257_archive import (
     git, export_reviewed_runtime, historical_comparison, RUNTIME_TREES,
@@ -70,7 +70,7 @@ def require_ancestry():
 def verify_provenance(get=api):
     head = require_ancestry()
     prefix = f"repos/{REPOSITORY}/actions/runs/"
-    require(verify_approval_run_provenance(get(prefix + str(APPROVAL_RUN)),
+    require(verify_historical_approval_run_provenance(get(prefix + str(APPROVAL_RUN)),
         repository=REPOSITORY, run_id=APPROVAL_RUN, source_sha=SOURCE,
         publication_sha=head, repo=ROOT) == APPROVAL_SHA, "1259 approval dispatch differs")
     for run_id, workflow, sha in (
