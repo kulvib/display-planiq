@@ -101,6 +101,8 @@ export function validateStandardBaselineResponse(data) {
   for (const row of data.available_clients) {
     if (!row || !Number.isSafeInteger(row.id) || row.id <= 0 || ids.has(row.id) ||
         typeof row.name !== "string" || !row.name.trim() ||
+        (row.organization_id != null && (!Number.isSafeInteger(row.organization_id) || row.organization_id <= 0)) ||
+        (row.organization_name != null && typeof row.organization_name !== "string") ||
         (row.reported_version != null && !/^\d+\.\d+\.\d+$/.test(row.reported_version))) {
       throw new Error("Ugyldig klientoversigt");
     }

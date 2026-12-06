@@ -5,7 +5,7 @@ import { releasePanelSx, releaseColors, releaseFieldSx } from "./clientflowRelea
 import { getAuthSessionSignal } from "../../api";
 import { BASELINE_ID, BASELINE_VERSION, MAX_ORDER_CLIENTS, eligibleOrderClients, prepareOrderTargets, validateOrderAvailability, verifyOrderResult, orderClientReadiness, requireUnchangedOrderDestination, receiptStorageKey, pendingOrderLocator, readPendingOrder, rememberPendingOrder, clearPendingOrder, updateBlockerMessage } from "./clientflowStandardOrders.mjs";
 
-import { organizationOptions, organizationScope, filterRolloutClients, visibleSelection, bindOrganizationTargets } from "./clientflowRolloutSelection.mjs";
+import { organizationOptions, organizationScope, filterRolloutClients, reconcileVisibleSelection, bindOrganizationTargets } from "./clientflowRolloutSelection.mjs";
 
 const ORDER_PATH = "/api/clientflow/standard-deployments";
 const READINESS = {
@@ -100,15 +100,37 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
   const readiness = React.useMemo(() => orderClientReadiness(status, managed), [status, managed]);
   const shown = React.useMemo(() => filterRolloutClients(readiness, organization, query), [readiness, organization, query]);
   const ids = React.useMemo(() => new Set(filtered.map(row=>row.id)), [filtered]);
-  const visible = visibleSelection(selected, filtered, max);
+  const visible = reconcileVisibleSelection(selected, filtered, max);
   React.useEffect(() => {
-    setSelected(previous => visibleSelection(previous, filtered, max));
+    setSelected(previous => reconcileVisibleSelection(previous, filtered, max));
   }, [filtered, max]);
   const selectOrganization = value => {setOrganization(value);setSelected([]);setError("");};
   const selectQuery = value => {setQuery(value);setSelected([]);setError("");};
   const allowed = (managed ? policy?.review_available === true && statusAvailable &&
     receiptState.ready && !receiptState.locator : status.standard_order_review_available === true) &&
     status.active_deployments_complete === true;
+  // Recheck the exact review against the current live snapshot, not merely
+  // the original revision. A reduced cap, changed source, or closed scope
+  // invalidates a pending review without resubmitting any request.
+  const currentReviewedTargets = () => {
+    if (!intent || !allowed) throw new Error("Releasekontrollen er ændret");
+    validateOrderAvailability(intent.authority, policy);
+    requireUnchangedOrderDestination(intent.authority, targetId, targetVersion, status.revision);
+    const targets = bindOrganizationTargets(prepareOrderTargets(status, visible, managed), filtered, organization);
+    if (intent.scopeKey !== organization || JSON.stringify(targets)!==JSON.stringify(intent.targets))
+      throw new Error("Klientvalget, organisationen eller releasekontrollen er ændret");
+    return targets;
+  };
+  let reviewInvalid = false;
+  if (intent && !busy) {
+    try { currentReviewedTargets(); }
+    catch { reviewInvalid = true; }
+  }
+  React.useEffect(() => {
+    if (!reviewInvalid || busy) return;
+    setIntent(null);setPassword("");setSelected([]);
+    setError("Releasekontrollen eller klientvalget er ændret – gennemgå bestillingen igen.");
+  }, [reviewInvalid, busy]);
   const toggle = (id) => setSelected((previous) => previous.includes(id) ? previous.filter((value) => value !== id) :
     previous.length < max && ids.has(id) ? [...previous,id] : previous);
   const close = () => { if (!busy) {setIntent(null);setPassword("");} };
@@ -142,10 +164,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
     if (busy || request.current || !intent || !password || !allowed || getAuthSessionSignal()?.aborted) return;
     let targets;
     try {
-      targets = bindOrganizationTargets(prepareOrderTargets(status, intent.targets.map(row=>row.client_id), managed), filtered, organization);
-      requireUnchangedOrderDestination(intent.authority, targetId, targetVersion, status.revision);
-      if (intent.scopeKey !== organization || intent.authority.revision !== status.revision ||
-          JSON.stringify(targets)!==JSON.stringify(intent.targets)) throw new Error("Klientvalget, organisationen eller releasekontrollen er ændret");
+      targets = currentReviewedTargets();
     } catch (err) {setError(err.message);setIntent(null);setPassword("");return;}
     let requestId = null;
     if (managed) {
@@ -291,7 +310,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
             onChange={(event)=>setPassword(event.target.value)} disabled={busy} />
         </DialogContent>
         <DialogActions><Button disabled={busy} onClick={close}>Tilbage</Button>
-          <Button type="submit" variant="contained" disabled={!allowed || !password || busy}>{busy ? operation === "receipt" ? "Kontrollerer kvittering …" : "Bestiller opdatering …" : "Bestil opdatering"}</Button></DialogActions>
+          <Button type="submit" variant="contained" disabled={!allowed || !password || busy || reviewInvalid}>{busy ? operation === "receipt" ? "Kontrollerer kvittering …" : "Bestiller opdatering …" : "Bestil opdatering"}</Button></DialogActions>
       </Box>
     </Dialog>
   </Paper>;
