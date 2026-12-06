@@ -67,6 +67,13 @@ def test_production_smoke_is_manual_main_only_and_uses_dispatched_sha():
     assert set(workflow["on"]) == {"workflow_dispatch"}
     assert 'test "$GITHUB_REF" = "refs/heads/main"' in source
     assert "EXPECTED_COMMIT: ${{ github.sha }}" in source
+    inputs = workflow["on"]["workflow_dispatch"]["inputs"]
+    assert set(inputs) == {"expected_frontend_commit", "expected_backend_commit"}
+    assert all(value["required"] is False and value["type"] == "string"
+               and value["default"] == "" for value in inputs.values())
+    assert 'args+=(--expected-commit "$EXPECTED_COMMIT")' in source
+    assert 'args+=(--expected-frontend-commit "$EXPECTED_FRONTEND_COMMIT" --expected-backend-commit "$EXPECTED_BACKEND_COMMIT")' in source
+    assert "^[0-9a-f]{40}$" in source
     assert "python scripts/check_production_readiness.py" in source
     assert "secrets." not in source
 

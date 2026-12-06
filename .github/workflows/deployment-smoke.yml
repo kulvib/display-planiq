@@ -2,6 +2,17 @@ name: Production smoke test
 
 "on":
   workflow_dispatch:
+    inputs:
+      expected_frontend_commit:
+        description: 'Full expected frontend commit (both inputs or neither)'
+        required: false
+        type: string
+        default: ''
+      expected_backend_commit:
+        description: 'Full expected backend commit (both inputs or neither)'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -37,8 +48,20 @@ jobs:
           BASE_URL: https://display.planiq.dk
           EXPECTED_PRODUCT: PlanIQ Display
           EXPECTED_COMMIT: ${{ github.sha }}
-        run: >-
-          python scripts/check_production_readiness.py
-          --base-url "$BASE_URL"
-          --expected-product "$EXPECTED_PRODUCT"
-          --expected-commit "$EXPECTED_COMMIT"
+          EXPECTED_FRONTEND_COMMIT: ${{ inputs.expected_frontend_commit }}
+          EXPECTED_BACKEND_COMMIT: ${{ inputs.expected_backend_commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--base-url "$BASE_URL" --expected-product "$EXPECTED_PRODUCT")
+          if [[ -z "$EXPECTED_FRONTEND_COMMIT" && -z "$EXPECTED_BACKEND_COMMIT" ]]; then
+            args+=(--expected-commit "$EXPECTED_COMMIT")
+          else
+            # Explicit, complete identities only. No fallback to observed endpoints.
+            [[ "$EXPECTED_FRONTEND_COMMIT" =~ ^[0-9a-f]{40}$ && "$EXPECTED_BACKEND_COMMIT" =~ ^[0-9a-f]{40}$ ]] || {
+              echo "Both component inputs must be full lowercase Git SHA values" >&2
+              exit 2
+            }
+            args+=(--expected-frontend-commit "$EXPECTED_FRONTEND_COMMIT" --expected-backend-commit "$EXPECTED_BACKEND_COMMIT")
+          fi
+          python scripts/check_production_readiness.py "${args[@]}"

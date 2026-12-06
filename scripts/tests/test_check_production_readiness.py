@@ -236,6 +236,40 @@ class ProductionReadinessCheckerTests(unittest.TestCase):
         with self.assertRaisesRegex(SmokeCheckError, "forventet=aaaaaaaaaaaa"):
             checker.run()
 
+    def test_explicit_independent_component_commits_pass(self):
+        responses = successful_sequence()
+        responses[2] = release_response("/release.json", "frontend", commit=OTHER_SHA)
+        checker, transport, output = self.make_checker(responses, expected_commit=None,
+            expected_frontend_commit=OTHER_SHA, expected_backend_commit=EXPECTED_SHA)
+        checker.run()
+        self.assertIn("PRODUCTION READINESS: OK", output)
+        self.assertEqual(len(transport.calls), 8)
+        self.assertTrue(all(method == "GET" for method, _, _ in transport.calls))
+
+    def test_split_commits_reject_wrong_component_even_if_other_is_correct(self):
+        for index, wrong in ((2, EXPECTED_SHA), (3, OTHER_SHA)):
+            with self.subTest(index=index):
+                responses = successful_sequence()
+                responses[2] = release_response("/release.json", "frontend", commit=OTHER_SHA)
+                responses[index] = release_response("/release.json" if index == 2 else "/version",
+                    "frontend" if index == 2 else "backend", commit=wrong,
+                    request_id="v1" if index == 3 else None)
+                checker, _, _ = self.make_checker(responses, expected_commit=None,
+                    expected_frontend_commit=OTHER_SHA, expected_backend_commit=EXPECTED_SHA)
+                with self.assertRaisesRegex(SmokeCheckError, "Production kører ikke den forventede commit"):
+                    checker.run()
+
+    def test_expected_identity_modes_are_exclusive_and_complete(self):
+        for kwargs in ({}, {"expected_frontend_commit": OTHER_SHA},
+                       {"expected_backend_commit": EXPECTED_SHA},
+                       {"expected_commit": EXPECTED_SHA, "expected_frontend_commit": OTHER_SHA},
+                       {"expected_commit": EXPECTED_SHA, "expected_backend_commit": EXPECTED_SHA},
+                       {"expected_frontend_commit": "short", "expected_backend_commit": EXPECTED_SHA},
+                       {"expected_frontend_commit": OTHER_SHA, "expected_backend_commit": ""}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                ProductionReadinessChecker(base_url="https://example.test",
+                    expected_product="PlanIQ Test", **kwargs)
+
     def test_invalid_release_sha_fails(self):
         responses = successful_sequence()
         responses[2] = release_response("/release.json", "frontend", commit="abc123")

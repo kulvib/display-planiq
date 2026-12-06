@@ -6,7 +6,12 @@ Historical validation is independent of permission to create new orders.
 """
 from . import clientflow_managed_rollout as managed
 
-LOCAL_CREATION_ENABLED = False  # history-compatible backend must first be verified live
+# History-compatible predecessor 48bde5b995ee5f6219a85516ccfb43aa202588e7
+# verified LIVE (dep-dcancgou01pc73dpiueg) and read-only 69F-I50F:
+# pinned pair, authenticated Server anchor, local inventory, exact manifests,
+# high-water and baseline all passed. Live gates still run before every order.
+# Only machine qualification of exact pinned pairs, not ordinary release authority.
+LOCAL_CREATION_ENABLED = True
 PINS = (("clientflow_local_pair_1259_review.stage.json", "76c3d4cf0041fafda04bd18262d39ab46e7e8f3f1539665605f1a5a202ab99b6"),)
 FLAGS = ("actual_activation_verified", "actual_client_rollback_verified",
     "direct_forward_certified", "rollback_authorized", "reinstall_authorized",
