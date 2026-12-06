@@ -47,6 +47,7 @@ from ..remote_desktop_v2 import (
 )
 from ..remote_desktop_v2_models import RemoteDesktopAgentStatus, RemoteDesktopClient, RemoteDesktopCredential
 from ..remote_desktop_session_models import RemoteDesktopSession, RemoteDesktopSessionEvent
+from ..remote_desktop_shout import ShoutRequest, valid_request_id
 from ..websocket_auth import authenticate_browser_websocket_with_context
 from ..websocket_protocol import ProtocolError, decode_json_message
 
@@ -137,6 +138,8 @@ class BrowserSession:
     screen_width: Optional[int] = None
     screen_height: Optional[int] = None
     geometry_fallback_attempted: bool = False
+    shout_protocol_channel: AgentChannel | None = None
+    shout_pending: ShoutRequest | None = None
     # 63D-49 one-shot bootstrap challenge, never a password, private key,
     # TLS certificate or a persisted credential.
     native_rdp_autologin_pending: Optional[str] = None
@@ -900,6 +903,13 @@ async def _handle_control_agent_message(
         })
         return
     if message_type == "agent_ready":
+        channel = CONTROL_AGENTS.get(client_id)
+        if (input_websocket is None and channel is not None
+                and channel.websocket is control_websocket
+                and channel.credential_id == credential_id):
+            browser.shout_protocol_channel = (
+                channel if type(message.get("shout_correlation")) is int
+                and message["shout_correlation"] == 1 else None)
         with Session(engine) as session:
             try:
                 from ..remote_desktop_v2_models import RemoteDesktopCredential
@@ -922,11 +932,27 @@ async def _handle_control_agent_message(
             await _send_browser(session_id, client_id, {"type": "error", "message": str(message.get("error") or "Input fejlede")})
         return
     if message_type == "shout_result":
-        await _send_browser(session_id, client_id, {
-            "type": "shout_result",
-            "ok": bool(message.get("ok")),
-            "message": str(message.get("message") or ("Shout out vist på klientskærmen" if message.get("ok") else "Shout out fejlede")),
-        })
+        channel = CONTROL_AGENTS.get(client_id)
+        pending = browser.shout_pending
+        if (input_websocket is not None or channel is None or channel.websocket is not control_websocket
+                or channel.credential_id != credential_id or pending is None):
+            return
+        consumed, forward = pending.consume(channel, message, time.monotonic())
+        if not consumed:
+            return
+        browser.shout_pending = None
+        if not forward:
+            return
+        current, state = _remote_desktop_browser_auth_state(browser)
+        if current is None or state != "ok" or not current.is_superadmin:
+            return
+        mapped = (message["ok"] is True and pending.correlated
+                  and message.get("mapped_fullscreen") is True)
+        ok = message["ok"] is True and (mapped or not pending.correlated)
+        text = ("Shout out bekræftet i fuldskærm" if mapped else
+                "Shout out modtaget af ældre klient (visning ikke verificeret)" if ok else
+                "Shout out kunne ikke bekræftes på klienten")
+        await _send_browser(session_id, client_id, pending.reply(ok, text, mapped=mapped))
         return
     if message_type == "error":
         await _send_browser(session_id, client_id, {"type": "error", "message": str(message.get("error") or "Remote Desktop-agentfejl")})
@@ -1657,17 +1683,42 @@ async def _browser_control_message(client_id: int, session_id: str, message: dic
         await _send_browser_input(client_id, session_id, control, {"type": "text", "text": str(message.get("text") or "")[:1000]})
         return
     if message_type == "shout":
+        browser = await _browser_for_session(session_id, client_id)
+        if browser is None:
+            return
+        current, state = _remote_desktop_browser_auth_state(browser)
+        if current is None or state != "ok" or not current.is_superadmin:
+            return
+        browser_id = message.get("request_id")
+        if browser_id is not None and not valid_request_id(browser_id):
+            return
+        now = time.monotonic()
+        pending = ShoutRequest.create(control, browser_id, browser.shout_protocol_channel is control, now)
         text = str(message.get("text") or "").strip()[:120]
         if not text:
-            await _send_browser(session_id, client_id, {"type": "shout_result", "ok": False, "message": "Shout out-beskeden er tom"})
+            await _send_browser(session_id, client_id, pending.reply(False, "Shout out-beskeden er tom"))
+            return
+        previous = browser.shout_pending
+        if previous is not None and not previous.can_replace(control, now):
+            await _send_browser(session_id, client_id, pending.reply(False,
+                "En tidligere Shout out afventer stadig kvittering. Ved ældre klienter kan ny forbindelse være nødvendig."))
             return
         try:
             duration = max(3, min(30, int(message.get("duration") or 8)))
         except (TypeError, ValueError):
             duration = 8
-        await _send_agent(control, {
-            "type": "shout", "session_id": session_id, "text": text, "duration": duration,
-        })
+        browser.shout_pending = pending
+        try:
+            await asyncio.wait_for(_send_agent(control, {
+                "type": "shout", "session_id": session_id, "text": text, "duration": duration,
+                "shout_request_id": pending.agent_id,
+            }), timeout=3.0)
+        except Exception:
+            # A failed send may already have reached the agent. Keep the
+            # pending fence until it expires (or the legacy response drains).
+            if browser.shout_pending is pending:
+                await _send_browser(session_id, client_id, pending.reply(False,
+                    "Shout out kunne ikke leveres sikkert."))
         return
 
 
@@ -1814,6 +1865,7 @@ async def remote_desktop_browser_ws(websocket: WebSocket, client_id: int):
     await _send_browser_serialized(browser, {
         "type": "hello",
         "role": "browser",
+        "shout_correlation": 1,
         "session_id": session_id,
         "client_id": client_id,
         "agent_connected": _agent_ready(client_id),

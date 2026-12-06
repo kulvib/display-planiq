@@ -550,7 +550,8 @@ class RemoteDesktopAgent:
         if message_type == "session_open":
             self.control_sessions.add(session_id)
             self.input_demand.set()
-            await self._send_control({"type": "agent_ready", "session_id": session_id})
+            await self._send_control({"type": "agent_ready", "session_id": session_id,
+                                      "shout_correlation": 1})
             return
         if session_id not in self.control_sessions:
             raise ValueError("Remote Desktop-controlsessionen er ikke åbnet")
@@ -643,6 +644,13 @@ class RemoteDesktopAgent:
             except RpcError as exc:
                 await self._send_control({"type": "input_result", "session_id": session_id, "ok": False, "error": str(exc)[:500]})
         elif message_type == "shout":
+            request_id = message.get("shout_request_id")
+            correlation = {}
+            if request_id is not None:
+                if (not isinstance(request_id, str) or len(request_id) != 32
+                        or any(c not in "0123456789abcdef" for c in request_id)):
+                    raise ValueError("Ugyldig Shout out-korrelation")
+                correlation = {"shout_request_id": request_id}
             request = {
                 "action": "shout",
                 "text": str(message.get("text") or "").strip()[:120],
@@ -658,11 +666,12 @@ class RemoteDesktopAgent:
                 await self._send_control({
                     "type": "shout_result", "session_id": session_id, "ok": True,
                     "message": "Shout out bekræftet i fuldskærm",
+                    "mapped_fullscreen": True, **correlation,
                 })
             except (RpcError, ValueError, OSError) as exc:
                 await self._send_control({
                     "type": "shout_result", "session_id": session_id, "ok": False,
-                    "message": str(exc)[:500],
+                    "message": str(exc)[:500], **correlation,
                 })
         else:
             raise ValueError("Ukendt Remote Desktop-controlmeddelelse")

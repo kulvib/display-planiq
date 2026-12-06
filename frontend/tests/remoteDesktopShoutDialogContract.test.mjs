@@ -60,3 +60,11 @@ test("native toolbar pins zoom to the left and fullscreen/disconnect to the righ
   assert.match(right, /onClick=\{toggleFullscreen\}/);
   assert.match(right, /onClick=\{disconnect\}>Afbryd/);
 });
+
+
+test("new server requires exact Shout out correlation while old server remains compatible", () => {
+  assert.match(source, /shoutCorrelationRef\.current = msg\.shout_correlation === 1/);
+  assert.match(source, /msg\.request_id !== shoutRequestIdRef\.current\) return/);
+  assert.match(source, /crypto\.getRandomValues\(new Uint8Array\(16\)\)/);
+  assert.match(source, /requestId \? 12000 : 6000/);
+});
