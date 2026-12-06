@@ -710,3 +710,41 @@ different. Keep the historical candidate pins unchanged and continue to
 deny rebuilding the registered 1258 identity. The fixture is test data
 only, never a deployment input. A negative source-gate test also covers
 rehashed changes to this historical broker unit.
+
+
+### 69F-I47 — sealed historical activation and terminal closure
+
+The physical 1257 rollback returned a failed authenticated result and restored
+1258. The 1258 runtime seal still matched; the newly server-staged 1257 runtime
+had 191 mode deviations, with reported examples consisting of Python bytecode
+and cache directories. These observations do not establish which process
+created every entry or prove that excluding them reproduces the recorded
+1257 seal. Never backfill or replace a preparation seal.
+
+The original 1257 source (8e533d46b7698abaef57aab485ff2436fd1da780)
+lacks no-bytecode startup configuration in several privileged services.
+The current controller uses explicit -I -B; isolated Python ignores
+PYTHON* environment variables. A historical unit swap must not silently
+remove host-level protection. The transaction now materializes a shared
+ClientFlow service-prefix no-bytecode drop-in plus distinct read-only mount
+drop-ins for platform preparation, display platform preparation and the
+System broker before applying immutable unit files. The updater retains
+separate release-store write authority. These mount rules protect against
+accidental writes, not arbitrary privileged code. Never mutate the signed
+payload or change historical approval pins. Existing unrelated drop-ins
+are preserved; an unexpected file at an owned path fails closed.
+
+Authenticated acknowledged rollback outcomes now enter the existing
+cleanup/close protocol automatically, including failure, without relying
+on the historical closure opt-in flag. The protocol retains its exact
+operation, receipt, state and credential checks. Closure never means
+rollback success and never authorizes a third attempt or forward
+reinstallation after a failed rollback.
+
+Runtime-integrity errors record a bounded category in the existing durable
+failure history, not arbitrary paths, command output or secret-bearing
+exception text. CI tests exercise historical unit materialization,
+idempotence, conflicting files, automatic closure dispatch and bounded
+failure evidence. Existing installed historical runtimes require separate
+compatible host remediation and physical verification. These changes do
+not repair 1257, reopen release authority, or certify fleet capacity.
