@@ -44,7 +44,7 @@ def test_untrusted_candidate_run_denied(key, value):
 
 def test_registered_ordinary_scope_excludes_qualification_only_and_includes_archived_storage():
     registry, rows, refs = matrix.scope()
-    assert matrix.load_registry()["active"]["target_release_id"] == "clientflow-1.4.8-seq-1258"
+    assert matrix.load_registry()["active"]["target_release_id"] == "clientflow-1.4.9-seq-1259"
     assert all(row["snapshot"]["target_release_id"] in refs for row in rows)
     # This historical matrix must not silently expand to the registered target.
     with pytest.raises(ValueError, match="scope changed"):
@@ -229,9 +229,19 @@ def test_matrix_download_reuses_exact_registered_dispatch_before_and_after(tmp_p
         audit.registered_metadata(altered, endpoints.__getitem__)
 
 
-def test_sealed_successor_matrix_includes_1258_and_preserves_exact_registry():
-    registry, rows, refs = matrix.scope(ROOT)
-    assert registry == matrix.load_registry()
+def test_sealed_successor_matrix_includes_1258_and_preserves_exact_registry(tmp_path):
+    from scripts.clientflow_69f_candidate_contract import SEALED_SUCCESSOR_PINS
+    from scripts.tests.qualification_registry_fixture import historical_1259_source_bytes
+    from service1.clientflow_fleet_review_chain import reviewed_chain
+    repo = tmp_path / "historical-sealed"
+    for relative in (*SEALED_SUCCESSOR_PINS, "client/VERSION", "client/release/release-input.json"):
+        target = repo / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(historical_1259_source_bytes(relative))
+    registry, rows, refs = matrix.scope(repo)
+    assert registry == reviewed_chain()[0]["review"]["registry_draft"]
+    with pytest.raises(ValueError):
+        matrix.scope(ROOT)
     assert {row["snapshot"]["target_release_sequence"] for row in rows} == matrix.SEALED_SUCCESSOR_SCOPE
     assert len(rows) == 8
     assert rows[-1]["snapshot"]["target_release_id"] == "clientflow-1.4.8-seq-1258"

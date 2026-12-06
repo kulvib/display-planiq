@@ -15,8 +15,8 @@ from clientflow_release_format.rollback_permit import reason_hash
 from service1.clientflow_managed_rollback_authority import APPROVAL_TTL
 
 
-def policies():
-    entry = reviewed_chain()[0]
+def policies(index=0):
+    entry = reviewed_chain()[index]
     review = entry["review"]
     registry = review["registry_draft"]
     active = registry["active"]
@@ -120,7 +120,7 @@ def test_actual_registered_fleet_scope_uses_reviewed_successor_and_no_open_autho
     from service1.clientflow_managed_release_registry import load_registry, require_closed_managed_binding
     from service1.clientflow_rollback_archive_reference import load_reference
     from service1.clientflow_rotation_planning import fingerprint
-    entry, edges = policies()
+    entry, edges = policies(-1)
     review = entry["review"]
     registry = load_registry()
     assert registry == review["registry_draft"]
