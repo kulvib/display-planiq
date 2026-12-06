@@ -852,3 +852,10 @@ New local creation deliberately remains closed until this history-compatible
 backend is verified live; already recorded operations remain readable without
 that creation flag. Ordinary human release flags are unchanged. Physical local
 cycle, separate recovery and functional qualification remain required.
+
+The new-local-order creation gate never prevents return from an already
+successfully closed local downgrade. Reinstall admission still verifies the
+exact authenticated closure, signer, current policy, fresh high-water survey,
+credential and bounded history. A failed local rollback is not reinstalled
+or silently retried. The third-order observer verifies the successful closure,
+chronology, preserved high-water and exact prior Update identity.

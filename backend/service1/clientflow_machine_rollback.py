@@ -144,6 +144,8 @@ def validate_document(doc):
     local_phase = doc.get("installation_source") == "local"
     if local_phase:
         prep.require(scope.get("fleet") and local.is_reviewed(policy), "Unreviewed machine local pair")
+    else:
+        prep.require(not local.is_reviewed(policy), "Local-only reviewed pair cannot be Server")
     reason = LOCAL_REASON if local_phase else REASON
     binding = doc.get(FIELD)
     prep.require(isinstance(binding, dict) and set(binding) == {

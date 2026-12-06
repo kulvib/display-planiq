@@ -129,7 +129,7 @@ def observe(session, *, client_id=install.CLIENT_ID, policy=None):
         and closed.payload["installation"]["highest_release_sequence"] == policy.target["target_release_sequence"],
         "Closed rollback high-water differs")
     if len(rows) == 1:
-        return "reinstall_ready" if not local_phase or local.LOCAL_CREATION_ENABLED else "history_compatible_baseline"
+        return "reinstall_ready"  # finish an authorized downgrade even if new local creation closed
     latest = rows[-1]
     exact = reinstall.order_binding(session, latest)
     managed.require(exact is not None and exact["rollback_operation_id"] == row.id
@@ -198,6 +198,11 @@ def select_fleet_cycle(session, primary):
                           "history_compatible_baseline"}:
             return item  # preserve an existing attempt instead of starting another
     return next((item for item in options if item[2] in {"rollback_ready", "reinstall_ready"}), None)
+
+
+def local_cycle_policy(policy):
+    from service1.clientflow_machine_local_cycle import is_reviewed
+    return is_reviewed(policy)
 
 
 class CyclePending(RuntimeError):
@@ -271,7 +276,9 @@ def attempt():
                     managed.require(client is not None, "Reinstallation client missing")
                     create_authorized_deployment(session, client_id=client_id,
                         requested_by_user_id=None, **policy.target, allow_downgrade=False,
-                        reason="Automatisk signeret geninstallation efter valgt rollback",
+                        reason=("Automatisk signeret geninstallation efter lokal rollback"
+                            if local_cycle_policy(policy) else
+                            "Automatisk signeret geninstallation efter Server rollback"),
                         managed_authority=install.REINSTALL_AUTHORITY,
                         managed_expected_source_version=policy.source["target_version"],
                         managed_expected_organization_id=client.organization_id,

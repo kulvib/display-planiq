@@ -84,3 +84,33 @@ def test_local_anchor_rejects_missing_or_wrong_history():
         local.require_server_anchor(None, anchor, policy, rows=[first, anchor])
     with pytest.raises(ValueError):
         local.require_server_anchor(None, anchor, policy, rows=[anchor, anchor])
+
+
+def test_closed_local_rollback_remains_reinstall_ready_with_new_creation_closed(monkeypatch):
+    from scripts import clientflow_machine_rollback_cycle as cycle
+    from service1 import clientflow_managed_rollback_preparation as prep
+    from service1 import clientflow_managed_rollback_closure as closure
+    from service1 import clientflow_managed_rollback_delivery as delivery
+    _, edges = policies()
+    policy = next(p for p in edges if p.source["target_release_sequence"] == 1257)
+    rows = [SimpleNamespace(id="first", state="succeeded", completed_at=1),
+            SimpleNamespace(id="second", state="succeeded", completed_at=2)]
+    monkeypatch.setattr(install, "policy_for_order", lambda value: value)
+    monkeypatch.setattr(install, "installation_rows", lambda *a, **k: rows)
+    monkeypatch.setattr(install, "observe_existing_attempt", lambda *a, **k: {"state":"already_attempted"})
+    monkeypatch.setattr(local, "require_server_anchor", lambda *a, **k: {})
+    monkeypatch.setattr(local, "LOCAL_CREATION_ENABLED", False)
+    monkeypatch.setattr(rollback, "operation_history", lambda *a: [])
+    assert cycle.observe(None, client_id=3, policy=policy) == "history_compatible_baseline"
+    op = SimpleNamespace(id="op")
+    body = {"request": {"installation_source":"local", "source":policy.target, "target":policy.source}}
+    monkeypatch.setattr(rollback, "operation_history", lambda *a: [(op, body)])
+    monkeypatch.setattr(prep, "_marker", lambda *a: None)
+    monkeypatch.setattr(closure, "_closed_marker", lambda *a:
+        SimpleNamespace(payload={"installation":{"snapshot":policy.source, "highest_release_sequence":1259}}))
+    monkeypatch.setattr(delivery, "_result", lambda *a:
+        SimpleNamespace(payload={"result":{"receipt":{"outcome":"succeeded"}}}))
+    assert cycle.observe(None, client_id=3, policy=policy) == "reinstall_ready"
+    monkeypatch.setattr(delivery, "_result", lambda *a:
+        SimpleNamespace(payload={"result":{"receipt":{"outcome":"rollback_failed"}}}))
+    assert cycle.observe(None, client_id=3, policy=policy) == "rollback_failed"

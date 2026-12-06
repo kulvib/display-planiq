@@ -224,9 +224,19 @@ def observe_existing_attempt(session, *, target_id=TARGET_ID, client_id=CLIENT_I
         op, body = prep._get(session, client_id, exact["rollback_operation_id"])
         marker = closure._closed_marker(session, op, body)
         from .clientflow_local_retention_review import digest
-        managed.require(op.deployment_id == anchor.id and body["request"]["installation_source"] == "local"
+        from . import clientflow_managed_rollback_delivery as delivery
+        result = delivery._result(session, op, body)
+        managed.require(op.deployment_id == anchor.id
+            and op.credential_id == previous["credential_id"] == exact["update_credential_id"]
+            and body["request"]["organization_id"] == previous["organization_id"]
+            and body["request"]["installation_source"] == "local"
             and body["request"]["target"] == policy.source and body["request"]["source"] == policy.target
-            and marker is not None and digest(marker.payload) == exact["rollback_closure_sha256"],
+            and marker is not None and digest(marker.payload) == exact["rollback_closure_sha256"]
+            and result is not None and result.payload["result"]["receipt"]["outcome"] == "succeeded"
+            and marker.payload["installation"] == {"snapshot": policy.source,
+                "highest_release_sequence": policy.target["target_release_sequence"],
+                "previous_release_id": policy.target["target_release_id"]}
+            and anchor.completed_at <= op.received_at <= marker.received_at <= row.requested_at,
             "Machine local reinstallation closure differs")
     elif len(rows) == 2:
         binding = bound_order(session, row)
@@ -382,8 +392,10 @@ def require_reinstall_creation(session, *, snapshot, client_id, requested_by_use
     from . import clientflow_machine_local_cycle as local
     local_phase = local.is_reviewed(policy)
     if local_phase:
-        managed.require(local.LOCAL_CREATION_ENABLED is True and len(rows) == 2,
-                        "Local machine reinstallation admission closed or already attempted")
+        # A previously authorized and successfully closed downgrade must be
+        # able to return even when NEW local rollback creation is disabled.
+        managed.require(len(rows) == 2,
+                        "Local machine reinstallation already attempted")
         first = rows[1]
         original_order = local.require_server_anchor(session, first, policy, rows=rows)
     else:
