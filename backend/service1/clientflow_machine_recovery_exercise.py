@@ -32,6 +32,10 @@ def reviewed_for(policy, client_id):
     from . import clientflow_machine_install as machine
     from .clientflow_fleet_review_chain import reviewed_chain
 
+    managed.require(all(isinstance(pin, dict) and set(pin) == KEYS
+                        for pin in REVIEW_PINS)
+                    and len({pin["target_release_id"] for pin in REVIEW_PINS}) == len(REVIEW_PINS),
+                    "Invalid append-only machine recovery exercise pins")
     matches = [pin for pin in REVIEW_PINS
                if pin["target_release_id"] == policy.target["target_release_id"]
                and pin["source_release_id"] == policy.source["target_release_id"]]

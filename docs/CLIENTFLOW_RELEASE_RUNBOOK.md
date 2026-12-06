@@ -1107,3 +1107,29 @@ The machine-owned physical exercise order producer and root arming admission
 must be implemented and reviewed before any new controlled exercise. There is
 currently no such armed original machine recovery on 1259. Do not reuse the
 historic human qualification flags, mint a journal or reset high-water.
+
+
+### 69F-I60 — machine-owned physical recovery exercise (default closed)
+
+An append-only reviewed pin binds the exact closed fleet registry, retained
+source and target release IDs and bundle digests, candidate source commit
+and independently verified target guard and systemd unit hashes. No actual
+pin is added here. No historic qualification flag or client ID allowlist
+is used. The existing ordinary Server release file is delivered.
+
+Under existing authority locks, only one original machine exercise per
+reviewed release may carry that immutable pin. It remains invisible and has
+no slot until the attended root console persists its exact guard receipt
+and authenticates the existing arm endpoint. Preview, arm, download and
+activation validate the exact closed scope and bounded window. Historical
+proof requires ordered window, arm, activation and both authenticated
+recovery events using the same credential. The I59 retry has a new
+operation identity and never inherits the fault receipt.
+
+Expired authorized exercises with no arm, slot or credential-bound
+deployment activity may be cancelled under existing locks. Armed, staged
+or ambiguous orders are never treated as harmless expiry. Cancellation
+does not authorize another exercise. Before live use independently review
+the real ordinary successor archive and exact guard/unit bytes, confirm
+physical attendance and verify the backend and client evidence. Routine
+updates do not intentionally fail. No current authority is opened.
