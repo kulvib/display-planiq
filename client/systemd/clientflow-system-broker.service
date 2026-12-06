@@ -15,6 +15,10 @@ NoNewPrivileges=no
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=no
+# The fixed-function broker may update OS packages and write credential
+# journals, but only the separate release transaction may modify releases.
+# Namespace-scoped defense against unintended writes; not a root security boundary.
+ReadOnlyPaths=/opt/clientflow/releases -/usr/lib/clientflow/system-runtime
 ProtectHome=read-only
 ProtectKernelTunables=yes
 # APT/dpkg (including dracut/initramfs triggers) must read and update

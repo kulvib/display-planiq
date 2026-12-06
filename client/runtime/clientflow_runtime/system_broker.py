@@ -72,13 +72,20 @@ def _credential_path(name: str) -> Path:
     return Path(directory) / name
 
 
+def _helper_environment() -> dict[str, str]:
+    # Do not inherit credentials, operator input or ambient Python options.
+    # This must apply before the bundled interpreter imports encodings.
+    return {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
+
+
 def _run(command: list[str], *, timeout: float, input_bytes: bytes | None = None) -> dict[str, Any]:
     run_kwargs: dict[str, Any] = {
         "stdout": subprocess.PIPE,
         "stderr": subprocess.STDOUT,
         "timeout": timeout,
         "check": False,
-        "env": {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"},
+        "env": _helper_environment(),
     }
     if input_bytes is None:
         run_kwargs["stdin"] = subprocess.DEVNULL
@@ -693,8 +700,7 @@ def _rotation_inventory(request):
         # sys.dont_write_bytecode inside the helper is already too late.
         completed = subprocess.run([str(helper), "rotation-inventory"], stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=90,
-            env={"PATH":"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG":"C.UTF-8",
-                 "PYTHONDONTWRITEBYTECODE":"1"})
+            env=_helper_environment())
         if len(completed.stdout) > 256 * 1024:
             raise ValueError("Oversized inventory")
         report = json.loads(completed.stdout)

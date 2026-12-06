@@ -684,3 +684,20 @@ runtime SHA256 without rewriting the seal, release state or approved
 payload. The historical broker remains installed until a compatible
 verified correction is deployed. Do not spend the remaining rollback
 attempt solely on this one-time integrity observation.
+
+
+### 69F-I46D — defense in depth for the broker
+
+All fixed privileged helper launches through the common broker runner and
+the inventory runner share the same explicit sanitized no-bytecode startup
+environment. The real subprocess regression covers the stdin recovery
+helper boundary as well as read-only inventory. The broker unit marks
+the release store and optional independent System runtime read-only in its
+mount namespace. The update controller retains its separate write
+authority. Do not remove capabilities needed by existing OS package
+maintenance as an incidental change to this protection; a service
+namespace is protection against accidental writes, not containment of
+malicious root. Verify the effective mount namespace and live System
+functionality on the physical host before releasing the change.
+Previously approved bundle bytes remain immutable; their broker does not
+gain this change through backend deployment alone.

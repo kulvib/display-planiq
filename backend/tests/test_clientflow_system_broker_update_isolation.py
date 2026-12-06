@@ -625,3 +625,41 @@ def test_rotation_inventory_real_interpreter_preserves_independent_client_trees(
     with pytest.raises(RuntimeError, match="rotation_inventory_helper_failed"):
         system_broker.handle(first_request)
     assert [snapshot(host) for host, *_ in hosts] == before
+
+
+def test_system_broker_helpers_share_exact_startup_environment(monkeypatch, tmp_path):
+    """The recovery/helper path must also prevent bytecode before script startup."""
+    monkeypatch.setenv("PYTHONPATH", "/untrusted")
+    monkeypatch.setenv("PYTHONPYCACHEPREFIX", "/untrusted")
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", "/private")
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    module = tmp_path / "fixture_no_bytecode.py"
+    module.write_text("VALUE = 17\n", encoding="utf-8")
+    helper = tmp_path / "fixture-helper"
+    helper.write_text("#!" + sys.executable + "\n"
+                      "import os, sys\n"
+                      "from fixture_no_bytecode import VALUE\n"
+                      "assert sys.dont_write_bytecode\n"
+                      "assert all(key not in os.environ for key in "
+                      "('PYTHONPATH', 'PYTHONPYCACHEPREFIX', 'CREDENTIALS_DIRECTORY'))\n"
+                      "assert sys.stdin.read() == 'fixture'\n"
+                      "print(VALUE)\n", encoding="utf-8")
+    helper.chmod(0o755)
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    result = system_broker._run([str(helper)], timeout=15, input_bytes=b"fixture")
+    assert result == {"exit_code": 0, "output": "17\n"}
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+    assert not list(tmp_path.rglob("__pycache__"))
+
+
+def test_system_broker_release_paths_are_read_only_without_freezing_os_updates():
+    broker = (ROOT / "client/systemd/clientflow-system-broker.service").read_text(encoding="utf-8")
+    directives = [line for line in broker.splitlines() if not line.startswith("#")]
+    assert "ReadOnlyPaths=/opt/clientflow/releases -/usr/lib/clientflow/system-runtime" in directives
+    assert "ProtectSystem=no" in directives
+    assert "ProtectKernelModules=no" in directives
+    assert "SystemCallFilter=~@module" in directives
+    # The update controller must retain its independent transaction write path.
+    controller = (ROOT / "client/systemd/clientflow-update-controller.service").read_text(encoding="utf-8")
+    assert not any(line.startswith(("ReadOnlyPaths=", "BindReadOnlyPaths="))
+                   and "/opt/clientflow/releases" in line for line in controller.splitlines())
