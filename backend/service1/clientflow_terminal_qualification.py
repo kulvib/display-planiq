@@ -11,7 +11,6 @@ import base64
 import binascii
 from datetime import datetime, timedelta, timezone
 import hashlib
-import os
 import re
 import secrets
 import uuid
@@ -19,6 +18,7 @@ import uuid
 from sqlmodel import select
 
 from . import clientflow_managed_rollout as managed
+from .clientflow_qualification_installation import resolve
 from .terminal_v2 import _event, terminal_session_start_message
 from .terminal_v2_models import (
     TerminalAgentStatus, TerminalClient, TerminalCredential, TerminalSession, TerminalSessionEvent,
@@ -108,28 +108,11 @@ class Challenge:
 
 def _bound_context(session, client_id, *, runtime_commit, now):
     """Derive exact read-only context and policy from authenticated state."""
-    from . import clientflow_machine_install as machine
     from scripts.clientflow_qualification_live_runtime import observe_live_runtime
 
-    require(re.fullmatch(r"[a-f0-9]{40}", runtime_commit) is not None, "Runtime commit missing")
-    latest = managed.latest_order(session, client_id)
-    require(latest is not None and latest.state == "succeeded" and latest.completed_at is not None
-            and latest.requested_by_user_id is None, "No completed machine installation")
-    historical = managed.historical_order_policy(session, latest)
-    policy = machine.policy_for_order(historical)
-    require(policy == historical and policy.enabled is False, "Closed exact machine edge required")
-    # Immutable order and reviewed registry are still mandatory. The
-    # process-local root startup receipt gates *writes*, not observation.
-    scope = machine._scope(policy, client_id)
-    require(machine.fingerprint(managed.load_registry()) == scope["registry"],
-            "Current reviewed machine registry differs")
-    machine.bound_order(session, latest)
-    managed.require_control_binding(session, policy)
-    managed.require_transition_security(policy)
-    managed.require_managed_interlocks()
-    require(os.environ.get("CLIENTFLOW_QUALIFICATION_ENABLED", "0") == "0",
-            "Historical fault authority must remain closed")
-    managed.require_physical_target(session, client_id, policy)
+    require(isinstance(runtime_commit, str) and re.fullmatch(r"[a-f0-9]{40}", runtime_commit),
+            "Runtime commit missing")
+    latest, policy = resolve(session, client_id)
     live = observe_live_runtime(session, client_id, policy, now)
     require(bool(live) and live[0]["state"] == "PASS", "Current authenticated same-boot evidence missing")
     boot = live[0]["evidence"]["boot_id"]

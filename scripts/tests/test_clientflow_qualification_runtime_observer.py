@@ -163,3 +163,81 @@ def test_mixed_or_malformed_counts_never_report_success():
         changed["checks"][first] = row
         with pytest.raises(ValueError):
             observer.aggregate_counts(changed)
+
+
+def test_release_recovery_scope_preserves_individual_observations_for_100_clients():
+    report = fleet_report(100)
+    report["checks"]["authenticated_recovery"] = {"pass": 1, "fail": 99, "not_observed": 0}
+    report["release_recovery"] = {"verified": 1, "absent": 99, "unavailable": 0, "not_observed": 0}
+    result = observer.aggregate_counts(report)
+    assert result["gate_counts"] == {"pass": 32, "fail": 0, "not_observed": 0}
+    assert result["client_check_counts"] == {"pass": 3101, "fail": 99, "not_observed": 0}
+    assert report["promotion_authorized"] is False
+    # Without the explicit release scope, the legacy stricter gate remains.
+    legacy = {key: value for key, value in report.items() if key != "release_recovery"}
+    with pytest.raises(ValueError):
+        observer.aggregate_counts(legacy)
+    # A missing verifier is different from a completed observation with no exercise.
+    report["release_recovery"].update(absent=98, unavailable=1)
+    report["blockers"] = ["authenticated_recovery"]
+    report["all_required_checks_passed"] = False
+    assert observer.aggregate_counts(report)["gate_counts"]["fail"] == 1
+    report["release_recovery"].update(verified=2, absent=97)
+    with pytest.raises(ValueError):
+        observer.aggregate_counts(report)
+
+
+def test_release_recovery_no_proof_or_empty_fleet_never_passes():
+    report = fleet_report(1)
+    report["checks"]["authenticated_recovery"] = {"pass": 0, "fail": 1, "not_observed": 0}
+    report["release_recovery"] = {"verified": 0, "absent": 1, "unavailable": 0, "not_observed": 0}
+    report["blockers"] = ["authenticated_recovery"]
+    report["all_required_checks_passed"] = False
+    assert observer.aggregate_counts(report)["gate_counts"]["fail"] == 1
+    empty = fleet_report(0)
+    empty["release_recovery"] = dict.fromkeys(observer.RECOVERY_SCOPE_FIELDS, 0)
+    assert observer.aggregate_counts(empty)["gate_counts"]["pass"] == 0
+
+
+@pytest.mark.parametrize("kind", ["incoming_failed_update", "outgoing_qualification_restore"])
+def test_summary_recovery_requires_exact_release_client_and_verified_inventory(kind):
+    report = sample()
+    report["client_id"] = 3
+    report["policy_revision"] = 9
+    release = report["release"]
+    release["bundle_sha256"] = "c" * 64
+    row = next(r for r in report["checks"] if r["check"] == "authenticated_recovery")
+    row["state"] = "PASS"
+    report["blockers"].remove("authenticated_recovery")
+    proof = {"kind": kind, "deployment_id": "exact-verified-order", "client_id": 3,
+             "failed_release_id": "other", "failed_bundle_sha256": "d" * 64,
+             "restored_release_id": "other", "restored_bundle_sha256": "e" * 64,
+             "policy_revision": 9 if kind == "incoming_failed_update" else 10}
+    side = "failed" if kind == "incoming_failed_update" else "restored"
+    proof[side + "_release_id"] = release["target_release_id"]
+    proof[side + "_bundle_sha256"] = release["bundle_sha256"]
+    row["proofs"] = [proof]
+    row["recovery_inventory"] = {"candidate_count": 1, "rejected_by_stage": {}}
+    result = observer.summarize(report, runtime_commit="b"*40, release=release)
+    assert result["recovery_observation"] == "verified"
+    assert "exact-verified-order" not in str(result)
+    for key, value in (("client_id", 99), (side + "_bundle_sha256", "a" * 64),
+                       ("policy_revision", 88), (side + "_release_id", "wrong")):
+        wrong = deepcopy(report)
+        next(r for r in wrong["checks"] if r["check"] == "authenticated_recovery")["proofs"][0][key] = value
+        with pytest.raises(ValueError):
+            observer.summarize(wrong, runtime_commit="b"*40, release=release)
+    row["recovery_inventory"]["candidate_count"] = 2
+    with pytest.raises(ValueError):
+        observer.summarize(report, runtime_commit="b"*40, release=release)
+
+
+def test_summary_distinguishes_absent_recovery_from_unavailable_verifier():
+    report = sample()
+    row = next(r for r in report["checks"] if r["check"] == "authenticated_recovery")
+    row["state"] = "FAIL"
+    assert observer.summarize(report, runtime_commit="b"*40,
+                              release=report["release"])["recovery_observation"] == "unavailable"
+    row["recovery_inventory"] = {"candidate_count": 0, "rejected_by_stage": {}}
+    assert observer.summarize(report, runtime_commit="b"*40,
+                              release=report["release"])["recovery_observation"] == "absent"

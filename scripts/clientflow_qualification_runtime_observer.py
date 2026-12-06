@@ -19,7 +19,67 @@ from scripts.clientflow_automated_qualification import (
 )
 from scripts.clientflow_qualification_source_ci import collect_source_ci
 from service1.clientflow_rotation_planning import fingerprint
-from service1.clientflow_qualification_summary import aggregate_counts
+from service1.clientflow_qualification_summary import (
+    RECOVERY_SCOPE_FIELDS, aggregate_counts, recovery_gate_state,
+)
+
+
+def recovery_observation(report, release):
+    """Validate the bounded output of the authenticated recovery verifier.
+
+    This is internal aggregation, not an external proof import. The actual
+    journal is independently verified in observe_fleet_qualification.
+    """
+    row = next(item for item in report["checks"] if item["check"] == "authenticated_recovery")
+    state = row["state"]
+    inventory = row.get("recovery_inventory")
+    proofs = row.get("proofs", [])
+    if inventory is None:
+        if proofs or state == "PASS":
+            raise ValueError("Recovery PASS lacks verified inventory")
+        return "unavailable" if state == "FAIL" else "not_observed"
+    if (not isinstance(inventory, dict)
+            or set(inventory) != {"candidate_count", "rejected_by_stage"}
+            or type(inventory["candidate_count"]) is not int
+            or not 0 <= inventory["candidate_count"] <= 100
+            or not isinstance(inventory["rejected_by_stage"], dict)
+            or any(type(n) is not int or n <= 0 for n in inventory["rejected_by_stage"].values())
+            or not isinstance(proofs, list)
+            or len(proofs) + sum(inventory["rejected_by_stage"].values()) != inventory["candidate_count"]):
+        raise ValueError("Invalid recovery inventory")
+    if not proofs:
+        if state != "FAIL":
+            raise ValueError("Missing authenticated recovery proof")
+        return "absent"
+    if state != "PASS":
+        raise ValueError("Unexpected authenticated recovery proof")
+    ids = set()
+    for proof in proofs:
+        if (not isinstance(proof, dict) or set(proof) != {
+                "kind", "deployment_id", "client_id", "failed_release_id",
+                "failed_bundle_sha256", "restored_release_id", "restored_bundle_sha256",
+                "policy_revision"}
+                or type(proof["client_id"]) is not int or proof["client_id"] != report["client_id"]
+                or not isinstance(proof["deployment_id"], str)
+                or not 0 < len(proof["deployment_id"]) <= 36
+                or proof["deployment_id"] in ids
+                or any(not isinstance(proof[k], str) or not re.fullmatch(r"[a-f0-9]{64}", proof[k])
+                       for k in ("failed_bundle_sha256", "restored_bundle_sha256"))
+                or type(proof["policy_revision"]) is not int):
+            raise ValueError("Invalid authenticated recovery identity")
+        kind = proof["kind"]
+        if kind == "incoming_failed_update":
+            side, revision = "failed", report["policy_revision"]
+        elif kind == "outgoing_qualification_restore":
+            side, revision = "restored", report["policy_revision"] + 1
+        else:
+            raise ValueError("Unknown authenticated recovery direction")
+        if (proof[side + "_release_id"] != release["target_release_id"]
+                or proof[side + "_bundle_sha256"] != release["bundle_sha256"]
+                or proof["policy_revision"] != revision):
+            raise ValueError("Authenticated recovery differs from exact release")
+        ids.add(proof["deployment_id"])
+    return "verified"
 
 
 def summarize(report, *, runtime_commit, release):
@@ -37,6 +97,7 @@ def summarize(report, *, runtime_commit, release):
         raise ValueError("Qualification blocker inventory differs")
     return {"release_id": release["target_release_id"], "source_commit": release["source_commit"],
             "checks": {row["check"]: row["state"] for row in rows},
+            "recovery_observation": recovery_observation(report, release),
             "blockers": blockers, "all_required_checks_passed": not blockers,
             "promotion_authorized": False, "deployment_authorized": False}
 
@@ -131,10 +192,19 @@ def observe_runtime():
                                    "fail": sum(r["checks"][check] == "FAIL" for r in reports),
                                    "not_observed": sum(r["checks"][check] == "NOT_OBSERVED" for r in reports)}
                            for check in MACHINE_REQUIRED + FUNCTIONAL_REQUIRED},
-                "blockers": sorted({b for r in reports for b in r["blockers"]}),
+                "release_recovery": {state: sum(r["recovery_observation"] == state for r in reports)
+                                     for state in RECOVERY_SCOPE_FIELDS},
                 "rollback_observation": rollback,
-                "all_required_checks_passed": bool(reports) and all(r["all_required_checks_passed"] for r in reports),
                 "promotion_authorized": False, "deployment_authorized": False}
+        blockers = {b for r in reports for b in r["blockers"]}
+        recovery_state = recovery_gate_state(len(reports), report["checks"]["authenticated_recovery"],
+                                             report["release_recovery"])
+        if recovery_state == "pass":
+            blockers.discard("authenticated_recovery")
+        elif reports:
+            blockers.add("authenticated_recovery")
+        report["blockers"] = sorted(blockers)
+        report["all_required_checks_passed"] = bool(reports) and not blockers
         report["qualification_counts"] = aggregate_counts(report)
         return report
     finally:
