@@ -53,6 +53,16 @@ def pending_phase(session,row,body):
         return "rollback_cancelled" if view.get("cancellation_ack") else "rollback_wait_cancel_ack"
     managed.require(view["state"] == "prepared","Unexpected rollback state")
     execution = view.get("execution") or {}
+    # Prepared/approved but never issued: expiry is not a signed execution.
+    # Preserve the reservation until the original authenticated client returns
+    # its cleanup receipt; do not report an expired approval as executable.
+    if (_now() >= body["request"]["authorization_expires_at"]
+            and execution.get("state") in (None, "approved")):
+        from service1.clientflow_rollback_models import ClientFlowRollbackPermit
+        from service1 import clientflow_managed_rollback_authority as authority
+        if (session.get(ClientFlowRollbackPermit,row.id) is None
+                and authority._marker(session,row,body,authority.ISSUED) is None):
+            return "rollback_wait_expired_client"
     return {"approved":"rollback_approved","fenced":"rollback_fenced",
         "result_recorded":"rollback_result_recorded","cleanup_granted":"rollback_cleanup_granted",
         "expired_unstarted_review":"rollback_expired_permit"}.get(

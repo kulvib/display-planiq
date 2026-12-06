@@ -246,10 +246,12 @@ MAX_REQUESTS = 2
 
 
 def retry_ack(session,row,body):
-    """Only an unstarted, expired request with authenticated cleanup can retry.
+    """Retry only an expired, never-fenced request with authenticated cleanup.
 
-    A prepared, approved, signed, fenced or executed attempt is deliberately
-    ineligible. Expiry alone is not proof of local cleanup.
+    Preparation and approval alone grant no execution authority. Preserve the
+    exact chronological evidence and reject every issued permit, fence, result
+    or closure, even when it is expired. A fresh survey and original Update
+    identity are required by the existing creation path.
     """
     from . import clientflow_managed_rollback_authority as authority
     from . import clientflow_managed_rollback_delivery as delivery
@@ -261,13 +263,21 @@ def retry_ack(session,row,body):
     cancelled = prep._marker(session,row,body,prep.CANCELLED)
     if cancelled is None or not selected.valid_expiry_cancellation(doc,cancelled.payload):
         return None
-    if (prep._marker(session,row,body,prep.PREPARED) is not None
-            or authority._marker(session,row,body,authority.APPROVED) is not None
-            or authority._marker(session,row,body,authority.ISSUED) is not None
+    if (authority._marker(session,row,body,authority.ISSUED) is not None
             or session.get(ClientFlowRollbackPermit,row.id) is not None
             or delivery._result(session,row,body) is not None
             or closure._closed_marker(session,row,body) is not None):
         return None
+    prepared = prep._marker(session,row,body,prep.PREPARED)
+    approved = authority._marker(session,row,body,authority.APPROVED)
+    if prepared is not None:
+        prep.require(prepared.received_at <= cancelled.received_at,
+                     "Preparation must precede expiry cancellation")
+    if approved is not None:
+        prep.require(prepared is not None
+            and prepared.received_at <= approved.received_at <= cancelled.received_at
+            and approved.payload["proof_sha256"] == prepared.payload["proof_sha256"],
+            "Approval must bind the preparation before expiry cancellation")
     return prep.cancellation_ack(session,row,body,cancelled)
 
 

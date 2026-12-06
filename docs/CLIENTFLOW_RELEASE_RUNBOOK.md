@@ -625,3 +625,26 @@ A source registration is not proof of actual rotation, installation,
 rollback, recovery or a repaired physical 1257 integrity seal. Verify
 the real durable receipt, control revision, active store and authenticated
 client state before any functional acceptance or ordinary authority.
+
+
+### 69F-I46A — expired, unissued rollback reconciliation
+
+A prepared or approved selected machine rollback does not itself grant
+activation authority. After authorization expiry, preserve the reservation
+until the original authenticated updater acknowledges cancellation and local
+claim release. The bounded internal retry is now eligible after that
+acknowledgement even when preparation and approval were recorded, provided
+there is no issued fence, permit, result or execution closure. Verify
+chronology and the exact preparation digest. Preserve the original journal;
+never reopen the cancelled operation. Existing new-operation admission
+still requires the exact source/target, store, CI, original credential and
+organization, a fresh survey, and the authority lock. The maximum remains
+two attempts. An expired prepared/approved operation with no issued permit
+is observed as waiting for the client rather than as an active approval.
+
+This change does not certify or repair release 1258 runtime bytes and does
+not open ordinary release authority. Before deployment, verify the original
+source and target runtime seals on the physical test client and complete
+the integrity investigation. Do not write a replacement seal, bypass
+verification, or mutate the approved archive. No operation is issued by
+the source change or its tests.

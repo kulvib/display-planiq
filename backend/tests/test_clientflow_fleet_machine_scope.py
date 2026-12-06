@@ -143,3 +143,79 @@ def test_actual_registered_fleet_scope_uses_reviewed_successor_and_no_open_autho
     install.require_current_scope(edges[-1])
     assert not any(review["proposed_control"][k] for k in (
         "fresh_install_open", "fleet_open", "cutover_enabled"))
+
+
+@pytest.mark.parametrize("prepared,approved", [(False,False),(True,False),(True,True)])
+def test_retry_expired_unissued_request_with_authenticated_cleanup(monkeypatch, prepared, approved):
+    from service1 import clientflow_managed_rollback_preparation as prep
+    from service1 import clientflow_managed_rollback_authority as authority
+    from service1 import clientflow_managed_rollback_delivery as delivery
+    from service1 import clientflow_managed_rollback_closure as closure
+    row = SimpleNamespace(id="operation")
+    doc = {"schema_version":2,"installation_source":"server","authorization_expires_at":100}
+    body = {"request":doc,"request_sha256":"a"*64}
+    cancel = SimpleNamespace(received_at=101,payload={"operation_id":row.id,
+        "request_sha256":body["request_sha256"],"reason":"selected_authorization_expired",
+        "authorization_expires_at":100})
+    proof = SimpleNamespace(received_at=80,payload={"proof_sha256":"b"*64})
+    approval = SimpleNamespace(received_at=90,payload={"proof_sha256":"b"*64})
+    ack = SimpleNamespace(received_at=102)
+    markers = {prep.CANCELLED:cancel,prep.PREPARED:proof if prepared else None,
+               authority.APPROVED:approval if approved else None}
+    session = SimpleNamespace(get=lambda *args:None)
+    monkeypatch.setattr(rollback,"validate_document",lambda doc:None)
+    monkeypatch.setattr(prep,"_marker",lambda *args:markers.get(args[-1]))
+    monkeypatch.setattr(authority,"_marker",lambda *args:markers.get(args[-1]))
+    monkeypatch.setattr(prep,"cancellation_ack",lambda *args:ack)
+    monkeypatch.setattr(delivery,"_result",lambda *args:None)
+    monkeypatch.setattr(closure,"_closed_marker",lambda *args:None)
+    assert rollback.retry_ack(session,row,body) is ack
+    # A missing authenticated acknowledgement is never a retry grant.
+    monkeypatch.setattr(prep,"cancellation_ack",lambda *args:None)
+    assert rollback.retry_ack(session,row,body) is None
+    monkeypatch.setattr(prep,"cancellation_ack",lambda *args:ack)
+    # Any fence, permit, result or closure prevents automatic retry.
+    markers[authority.ISSUED] = SimpleNamespace()
+    assert rollback.retry_ack(session,row,body) is None
+    markers[authority.ISSUED] = None
+    session.get = lambda *args:SimpleNamespace()
+    assert rollback.retry_ack(session,row,body) is None
+    session.get = lambda *args:None
+    monkeypatch.setattr(delivery,"_result",lambda *args:SimpleNamespace())
+    assert rollback.retry_ack(session,row,body) is None
+    monkeypatch.setattr(delivery,"_result",lambda *args:None)
+    monkeypatch.setattr(closure,"_closed_marker",lambda *args:SimpleNamespace())
+    assert rollback.retry_ack(session,row,body) is None
+    monkeypatch.setattr(closure,"_closed_marker",lambda *args:None)
+    if prepared:
+        proof.received_at = 103
+        with pytest.raises(ValueError):
+            rollback.retry_ack(session,row,body)
+        proof.received_at = 80
+    if approved:
+        approval.payload["proof_sha256"] = "c"*64
+        with pytest.raises(ValueError):
+            rollback.retry_ack(session,row,body)
+        approval.payload["proof_sha256"] = "b"*64
+        markers[prep.PREPARED] = None
+        with pytest.raises(ValueError):
+            rollback.retry_ack(session,row,body)
+
+
+@pytest.mark.parametrize("state", [None,"approved","fenced"])
+def test_expired_machine_cycle_distinguishes_unissued_from_fenced(monkeypatch,state):
+    from service1 import clientflow_managed_rollback_preparation as prep
+    from service1 import clientflow_managed_rollback_authority as authority
+    from scripts.clientflow_machine_rollback_cycle import pending_phase
+    row = SimpleNamespace(id="operation")
+    body = {"request":{"authorization_expires_at":100}}
+    session = SimpleNamespace(get=lambda *args:None)
+    monkeypatch.setattr(authority,"_now",lambda:101)
+    monkeypatch.setattr(authority,"_marker",lambda *args:None)
+    monkeypatch.setattr(prep,"_status",lambda *args:{"state":"prepared",
+        "execution":{"state":state} if state else None})
+    assert pending_phase(session,row,body) == (
+        "rollback_fenced" if state == "fenced" else "rollback_wait_expired_client")
+    monkeypatch.setattr(authority,"_now",lambda:99)
+    assert pending_phase(session,row,body) == {
+        None:"rollback_prepared","approved":"rollback_approved","fenced":"rollback_fenced"}[state]
