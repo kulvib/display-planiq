@@ -212,3 +212,20 @@ def test_recovery_diagnostics_do_not_grant_authority(monkeypatch, observed):
         "candidate_count": 2, "rejected_by_stage": {"release_edge_binding": 2}}
     assert "proofs" not in check
     assert not report["promotion_authorized"]
+
+
+def test_overlay_lifecycle_support_never_promotes_physical_shout_gate(monkeypatch, observed):
+    from service1 import clientflow_shout_qualification as shout
+    from service1 import clientflow_file_qualification as files
+    from service1 import clientflow_terminal_qualification as terminal
+    live = [{"check":name,"state":"PASS","source":"synthetic"} for name in qualification.LIVE_REQUIRED]
+    live[0]["evidence"] = {"boot_id":"test-boot"}
+    monkeypatch.setattr(qualification, "observe_live_runtime", lambda *a:live)
+    monkeypatch.setattr(files,"observe",lambda *a,**k:None)
+    monkeypatch.setattr(terminal,"observe",lambda *a,**k:None)
+    proof = {"operator_overlay_lifecycle_observed":True,"physical_pixels_verified":False}
+    monkeypatch.setattr(shout,"observe",lambda *a,**k:proof)
+    report=run()
+    check=next(r for r in report["checks"] if r["check"]=="shout_out_round_trip")
+    assert check["state"]=="NOT_OBSERVED" and check["supporting_evidence"]==proof
+    assert report["promotion_authorized"] is False

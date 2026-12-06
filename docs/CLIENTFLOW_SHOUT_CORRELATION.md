@@ -35,3 +35,15 @@ no storage of message text. This verifies sampled GTK mapping and unmapping,
 not underlying kiosk pixels or continuous compositor presentation. The
 independent qualification gate remains unchanged pending durable complete
 physical evidence.
+
+## Durable observation
+
+An ordinary authorized operator request can produce a server-owned, content-free
+lifecycle receipt bound to the exact closed installation, server runtime, boot,
+credential version and RD session. The same binding must still hold at completion.
+The server records the receipt only after correlated mapped and completed messages;
+missing or stale observations never affect ordinary operator action. No text or
+pixels are persisted and the public agent event endpoint cannot mint this event.
+A bounded independent reader exposes only supporting evidence; the physical
+shout gate remains NOT_OBSERVED until its remaining requirements are satisfied.
+File probe capability admission remains unchanged through the shared binding.
