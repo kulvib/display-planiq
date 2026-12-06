@@ -466,17 +466,14 @@ def _scenario_closed(scenario, version, seq):
         _save(input_path, inputs)
     if seq == 1258:
         from clientflow_69f_candidate_contract import CACHE_FIXED_PINS
+        from scripts.tests.qualification_registry_fixture import historical_1258_source_bytes
         for name in (*CACHE_FIXED_PINS, 'backend/service1/clientflow_pilot_1252_approval.json',
                      'backend/service1/clientflow_release_catalog_1252_closed.stage.json',
                      'backend/service1/clientflow_release_catalog_1254_closed.stage.json',
                      'backend/service1/clientflow_release_catalog_1255_closed.stage.json'):
             destination = repo / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            if name == 'backend/service1/clientflow_managed_release_registry.json':
-                from scripts.tests.qualification_registry_fixture import historical_1258_build_registry_bytes
-                destination.write_bytes(historical_1258_build_registry_bytes())
-            else:
-                shutil.copy2(ROOT / name, destination)
+            destination.write_bytes(historical_1258_source_bytes(name))
         shutil.copy2(ROOT / 'client/release/release-input.json', input_path)
     rid = f'clientflow-{version}-seq-{seq}'
     candidate = rid + '-candidate.tar'

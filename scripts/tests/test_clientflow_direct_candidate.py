@@ -1,7 +1,6 @@
 """Contract tests for the non-authorizing historical artifact preparation matrix."""
 from pathlib import Path
 from copy import deepcopy
-import shutil
 
 import pytest
 import yaml
@@ -15,16 +14,12 @@ SHA = "a" * 40
 @pytest.fixture
 def historical_candidate_source(tmp_path):
     from scripts.clientflow_69f_candidate_contract import CACHE_FIXED_PINS
-    from scripts.tests.qualification_registry_fixture import historical_1258_build_registry_bytes
+    from scripts.tests.qualification_registry_fixture import historical_1258_source_bytes
     repo = tmp_path / "historical-candidate"
-    name = "backend/service1/clientflow_managed_release_registry.json"
     for relative in (*CACHE_FIXED_PINS, "client/VERSION", "client/release/release-input.json"):
         target = repo / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        if relative == name:
-            target.write_bytes(historical_1258_build_registry_bytes())
-        else:
-            shutil.copy2(ROOT / relative, target)
+        target.write_bytes(historical_1258_source_bytes(relative))
     return repo
 
 

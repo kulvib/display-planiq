@@ -701,3 +701,12 @@ malicious root. Verify the effective mount namespace and live System
 functionality on the physical host before releasing the change.
 Previously approved bundle bytes remain immutable; their broker does not
 gain this change through backend deployment alone.
+
+
+Historical 1258 build, handoff and compatibility tests now reconstruct
+the exact original system-broker unit from a digest-verified fixture
+from the approved source commit. The new broker unit is deliberately
+different. Keep the historical candidate pins unchanged and continue to
+deny rebuilding the registered 1258 identity. The fixture is test data
+only, never a deployment input. A negative source-gate test also covers
+rehashed changes to this historical broker unit.
