@@ -28,15 +28,18 @@ def test_socket_never_leaves_exact_loopback_page(value):
         doc._page_socket(value, "id")
 
 
-@pytest.mark.parametrize("mode", ["valid", "changed_loader", "wrong_url", "error_document", "invalid_metrics"])
+@pytest.mark.parametrize("mode", ["valid", "changed_loader", "changed_fragment", "wrong_url", "error_document", "invalid_metrics"])
 def test_cdp_document_commands_and_navigation_fence(monkeypatch, mode):
-    url = "https://private.example/path?q=secret"
-    frame = {"id":"frame","loaderId":"loader","url":url}
+    base_url = "https://private.example/path?q=secret"
+    url = base_url + "#section"
+    frame = {"id":"frame","loaderId":"loader","url":base_url,"urlFragment":"#section"}
     if mode == "wrong_url":
         frame["url"] = "https://other.example/"
     if mode == "error_document":
         frame["unreachableUrl"] = url
     second = {**frame, "loaderId":"other" if mode == "changed_loader" else "loader"}
+    if mode == "changed_fragment":
+        second["urlFragment"] = "#different"
     flags = dict.fromkeys(doc.FIELDS, True)
     if mode == "invalid_metrics":
         flags["ready"] = 1
@@ -112,7 +115,7 @@ def test_real_chromium_document_and_paint(tmp_path):
     server=ThreadingHTTPServer(("127.0.0.1",0),Fixture)
     thread=threading.Thread(target=server.serve_forever,daemon=True)
     thread.start()
-    url=f"http://127.0.0.1:{server.server_port}/fixture"
+    url=f"http://127.0.0.1:{server.server_port}/fixture?probe=local#section"
     process=None
     try:
         process=subprocess.Popen([browser,"--headless","--no-sandbox","--disable-dev-shm-usage",

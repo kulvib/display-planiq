@@ -3,7 +3,8 @@
 The existing display runtime's bounded off-thread fullscreen probe also
 observes the single actual Chrome page target via loopback CDP. It compares
 the committed main document URL to the configured URL locally (including
-path, query and fragment), rejects error documents and verifies the same
+path, query and fragment using CDP's separate url/urlFragment fields), rejects
+error documents and verifies the same
 frame and loader before and after a fixed isolated-world observation.
 Redirected URLs are not assumed equivalent. Only readiness, visibility,
 body presence, positive viewport and first-contentful-paint booleans are

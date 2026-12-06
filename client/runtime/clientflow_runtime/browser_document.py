@@ -37,7 +37,11 @@ def _url_identity(raw):
     if (parsed.scheme not in {"https", "http"} or not parsed.hostname
             or parsed.username is not None or parsed.password is not None):
         raise ValueError("Invalid document origin")
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    port = parsed.port
+    if port is None:
+        port = 443 if parsed.scheme == "https" else 80
+    if not 0 < port <= 65535:
+        raise ValueError("Invalid document port")
     if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1"}:
         raise ValueError("Nonlocal HTTP document")
     return (parsed.scheme, parsed.hostname, port, parsed.path or "/", parsed.query, parsed.fragment)
@@ -73,7 +77,14 @@ def _frame(result):
             or not isinstance(frame.get("id"), str) or not frame["id"]
             or not isinstance(frame.get("loaderId"), str) or not frame["loaderId"]):
         raise ValueError("No committed main document")
-    return frame["id"], frame["loaderId"], _url_identity(frame["url"])
+    # CDP Page.Frame.url excludes the fragment; urlFragment includes '#'.
+    # Same-document fragment changes can retain the loader ID.
+    url = frame["url"]
+    fragment = frame.get("urlFragment", "")
+    if (not isinstance(url, str) or "#" in url or not isinstance(fragment, str)
+            or (fragment and not fragment.startswith("#"))):
+        raise ValueError("Invalid CDP document URL components")
+    return frame["id"], frame["loaderId"], _url_identity(url + fragment)
 
 
 async def _observe_page(socket_url, expected):
