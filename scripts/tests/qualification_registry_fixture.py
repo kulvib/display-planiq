@@ -168,6 +168,10 @@ def historical_1258_build_registry_bytes():
 
 def historical_1258_source_bytes(name):
     """Return exact historical build inputs, never substitute newer pinned bytes."""
+    if name == "client/VERSION":
+        return b"1.4.8\n"
+    if name == "client/release/release-input.json":
+        return b"{\n  \"schema_version\": 1,\n  \"release_sequence\": 1258,\n  \"minimum_ubuntu_lts\": \"26.04\",\n  \"architecture\": \"amd64\",\n  \"runtime_python\": \"3.13.14\"\n}\n"
     if name == "backend/service1/clientflow_managed_release_registry.json":
         return historical_1258_build_registry_bytes()
     if name == "client/release/lib/clientflow_release/transaction.py":

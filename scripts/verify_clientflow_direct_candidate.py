@@ -36,6 +36,7 @@ REPOSITORY = "kulvib/display-planiq"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 SCOPE = frozenset({1250, 1251, 1252, 1254, 1255, 1256})
 CACHE_FIXED_SCOPE = SCOPE | {1257}
+SEALED_SUCCESSOR_SCOPE = CACHE_FIXED_SCOPE | {1258}
 REGISTRY = "backend/service1/clientflow_managed_release_registry.json"
 POLICY = "backend/service1/clientflow_release_security_policy.json"
 # Each process imports the actual archive's release lib, not the current repo.
@@ -95,7 +96,7 @@ def historical_health_failure(transaction, sequence):
         if hasattr(transaction, "HealthCheckError"):
             raise RuntimeError("unexpected_legacy_health_error_contract")
         return transaction.TransactionError("Health checks fejlede for: " + unit)
-    if sequence in (1254, 1255, 1256, 1257):
+    if sequence in (1254, 1255, 1256, 1257, 1258):
         error_type = getattr(transaction, "HealthCheckError", None)
         if not isinstance(error_type, type) or not issubclass(error_type, transaction.TransactionError):
             raise RuntimeError("missing_structured_health_error_contract")
@@ -170,7 +171,7 @@ try:
             and installed["release_approval_reference"] == target["test_reference"]
             and installed["source_commit"] == target["source_commit"], "target_provenance_contract")
     sealed = "prepared_runtime_sha256" in installed
-    require(sealed == (seq in (1255, 1256, 1257)), "historical_runtime_seal_contract")
+    require(sealed == (seq in (1255, 1256, 1257, 1258)), "historical_runtime_seal_contract")
     require(stat.S_IMODE((layout.releases / tid).stat().st_mode) == 0o555,
             "target_release_not_immutable")
     repeated = stage(test_bundle, tid, target["test_bundle_sha256"])
@@ -306,7 +307,7 @@ try:
             and failure_record["activation_failure"]["step"] == "health_check"
             and failure_record["activation_failure"]["error_type"] == type(injected_failure).__name__,
             "historical_failure_journal_contract")
-    if seq in (1254, 1255, 1256, 1257):
+    if seq in (1254, 1255, 1256, 1257, 1258):
         require(failure_record["activation_failure"]["failed_units"] == ["clientflow-status-agent.service"],
                 "structured_health_failure_units")
     else:
@@ -389,7 +390,22 @@ def scope(candidate_repo=None):
                     json.loads((candidate_repo / "client/release/release-input.json").read_bytes())["release_sequence"])
     else:
         identity = ("1.4.7", 1257)
-    if identity == ("1.4.8", 1258):
+    if identity == ("1.4.9", 1259):
+        from scripts.clientflow_69f_candidate_contract import verify_sealed_successor_base
+        from service1.clientflow_fleet_review_chain import reviewed_chain
+        verify_sealed_successor_base(candidate_repo)
+        observed = json.loads((candidate_repo / REGISTRY).read_bytes())
+        # Use the exact reviewed predecessor, including on later replay.
+        current = load_registry()
+        if current == observed:
+            registry = current
+        else:
+            matches = [entry["predecessor"] for entry in reviewed_chain()
+                       if entry["predecessor"] == observed]
+            require(len(matches) == 1, "Unreviewed sealed successor predecessor")
+            registry = matches[0]
+        rows = source_rows(registry, expected_scope=SEALED_SUCCESSOR_SCOPE)
+    elif identity == ("1.4.8", 1258):
         from scripts.clientflow_69f_candidate_contract import verify_cache_fixed_base
         verify_cache_fixed_base(candidate_repo)
         from service1.clientflow_fleet_review_chain import historical_base_for
@@ -524,7 +540,7 @@ def evaluate_one(row, ref, archive, candidate, expected_id, expected_sha, *, tes
                 and staging["historical_health_error_type"] == (
                     "TransactionError" if snap["target_release_sequence"] in (1250, 1251, 1252)
                     else "HealthCheckError")
-                and staging["historical_runtime_seal_present"] is (snap["target_release_sequence"] in (1255, 1256, 1257))
+                and staging["historical_runtime_seal_present"] is (snap["target_release_sequence"] in (1255, 1256, 1257, 1258))
                 and staging["activation_verified"] is False
                 and staging["direct_forward_certified"] is False, "Invalid staging evidence")
         return {"source_release_id": snap["target_release_id"],
@@ -576,7 +592,8 @@ def compare(directory, candidate_repo, handoff, source_sha, run_id, output):
               "audit_source_commit": os.environ.get("GITHUB_SHA"),
               "security_policy_sha256": hashlib.sha256((ROOT / POLICY).read_bytes()).hexdigest(),
               "environment": platform.platform(), "source_scope": (
-                  "registered_ordinary_1250_through_1257" if len(rows) == len(CACHE_FIXED_SCOPE)
+                  "registered_ordinary_1250_through_1258" if len(rows) == len(SEALED_SUCCESSOR_SCOPE)
+                  else "registered_ordinary_1250_through_1257" if len(rows) == len(CACHE_FIXED_SCOPE)
                   else "registered_ordinary_1250_through_1256"),
               "pairs": pairs, "all_preparation_passed": all(p.get("historical_runtime_prepared") is True for p in pairs),
               "all_staging_passed": all(p.get("staging_transaction_verified") is True for p in pairs),
