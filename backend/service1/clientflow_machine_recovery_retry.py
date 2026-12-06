@@ -154,6 +154,7 @@ def cycle_rows(session, rows):
     from . import clientflow_machine_install as machine
     if len(rows) < 2 or rows[0].state != "rolled_back":
         return rows
+    managed.require(len(rows) <= 4, "Machine recovery/cycle history exceeds bound")
     second = rows[1]
     binding = machine.bound_order(session, second)
     managed.require(FIELD in binding

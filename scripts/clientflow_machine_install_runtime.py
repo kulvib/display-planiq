@@ -4,6 +4,8 @@
 Fetch canonical CI outside DB locks; hold the shared verified store handle
 and short NOWAIT database authority transaction through durable order commit.
 Never create a human attestation or intentionally inject a client fault.
+An exact armed, completed incoming recovery may receive one distinct retry
+under the same locked authority; all unarmed or repeated failures remain closed.
 """
 from __future__ import annotations
 

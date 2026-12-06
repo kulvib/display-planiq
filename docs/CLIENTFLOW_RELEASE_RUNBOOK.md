@@ -1078,3 +1078,32 @@ Failure takes priority over missing evidence. An empty fleet has zero PASS
 gates and cannot authorize promotion. Aggregate coverage is independently
 validated before the API logs it; no raw terminal, credential or user data
 is emitted. The existing blocker list and closed authority remain unchanged.
+
+
+### 69F-I59 — authenticated recovery reentry
+
+The ordinary incoming compatibility matrix already executes a deliberately
+failed health check using each immutable historical source transaction, proves
+automatic predecessor restoration and preserved target high-water, then
+stages the exact cached candidate again and successfully activates it under a
+new isolated operation. This is not a physical acceptance result.
+
+A machine-owned order may now receive exactly one distinct recovery retry
+only after an original, explicitly armed incoming recovery on the exact
+reviewed fleet edge. The original Update credential, organization, policy,
+registry, rotation plan and completed authenticated journal are bound to
+the new immutable order. The new survey must postdate the original recovery,
+cover the complete fleet, report the restored active predecessor, the
+unchanged higher floor, idle root coordinator/controller and exact cached
+source and target manifests matching independently verified archive bytes.
+Existing verified store, source CI, startup receipt, interlocks, client and
+database locks remain mandatory. The original failed row is never rewritten;
+only the verified logical installation tail may anchor subsequent selected
+rollback cycles. An unexpected, unarmed, failed recovery, changed identity or
+second retry is not automatically repeated. No extra release, private staging,
+pilot, fault injection or ordinary authority is opened by this package.
+
+The machine-owned physical exercise order producer and root arming admission
+must be implemented and reviewed before any new controlled exercise. There is
+currently no such armed original machine recovery on 1259. Do not reuse the
+historic human qualification flags, mint a journal or reset high-water.
