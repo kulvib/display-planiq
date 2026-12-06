@@ -170,6 +170,10 @@ def historical_1258_source_bytes(name):
     """Return exact historical build inputs, never substitute newer pinned bytes."""
     if name == "backend/service1/clientflow_managed_release_registry.json":
         return historical_1258_build_registry_bytes()
+    if name == "client/release/lib/clientflow_release/transaction.py":
+        raw = (Path(__file__).parent / "fixtures/clientflow_1258_transaction.py.txt").read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == "95cbc8a9540bea73a7e1e38bd7905a5ef2bc8a569e0f057bcfaa7b6f7dc40e7b"
+        return raw
     if name == "client/systemd/clientflow-system-broker.service":
         # Exact bytes from approved 1258 source 10d61ed265b985f124aa9b6b7ce3aebb0323c291.
         raw = (Path(__file__).parent / "fixtures/clientflow_1258_system_broker.service.txt").read_bytes()

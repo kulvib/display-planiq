@@ -183,6 +183,8 @@ def run_once(transport,config,*,layout,data,execution=None,checkpoint=lambda _:N
 
 
 def maybe_start(transport,config,*,layout,data,execution,checkpoint):
-    if os.environ.get(AUTO_FLAG,"false").strip().lower()!="true":
-        return None
+    # A recorded result must always be reconciled, including failed outcomes.
+    # This never creates execution authority: run_once verifies the original
+    # authenticated acknowledgement, local claim and state, then requests the
+    # exact cleanup grant. The historical opt-in flag is no longer required.
     return run_once(transport,config,layout=layout,data=data,execution=execution,checkpoint=checkpoint)

@@ -49,6 +49,23 @@ class TransactionError(RuntimeError):
     pass
 
 
+class RuntimeIntegrityError(TransactionError):
+    """Classify a sealed-runtime failure without recording paths or exception text."""
+
+    REASONS = frozenset({
+        "root_unsealed", "unreadable", "ownership_or_device", "directory_unsealed",
+        "file_unsafe_or_bound", "link_or_special", "entry_bound", "empty",
+        "directory_changed", "file_changed", "file_grew", "root_changed",
+        "seal_missing", "seal_mismatch", "manifest_mismatch",
+    })
+
+    def __init__(self, reason: str, message: str) -> None:
+        if reason not in self.REASONS:
+            raise ValueError("Invalid runtime integrity failure category")
+        self.reason = reason
+        super().__init__(message)
+
+
 class HealthCheckError(TransactionError):
     """Only bounded canonical unit names may enter durable failure evidence."""
 
@@ -80,7 +97,9 @@ def _safe_failure_details(exc: Exception, step: str) -> dict[str, Any]:
         "step": step,
         "error_type": type(exc).__name__,
     }
-    if isinstance(exc, HealthCheckError):
+    if isinstance(exc, RuntimeIntegrityError):
+        details["integrity_reason"] = exc.reason
+    elif isinstance(exc, HealthCheckError):
         details["failed_units"] = list(exc.failed_units)
     elif isinstance(exc, CommandExecutionError):
         details["program"] = exc.program
@@ -389,12 +408,12 @@ def _prepared_runtime_digest(release_root: Path) -> str:
     owner = os.geteuid()
     root = runtime.lstat()
     if not stat.S_ISDIR(root.st_mode) or root.st_uid != owner or stat.S_IMODE(root.st_mode) != 0o555:
-        raise TransactionError("Generated runtime root is not sealed")
+        raise RuntimeIntegrityError("root_unsealed", "Generated runtime root is not sealed")
     entries = []
     total = 0
 
     def walk_error(exc):
-        raise TransactionError("Generated runtime cannot be inspected") from exc
+        raise RuntimeIntegrityError("unreadable", "Generated runtime cannot be inspected") from exc
 
     for parent, directories, files in os.walk(runtime, followlinks=False, onerror=walk_error):
         for name in directories + files:
@@ -402,22 +421,22 @@ def _prepared_runtime_digest(release_root: Path) -> str:
             meta = path.lstat()
             mode = stat.S_IMODE(meta.st_mode)
             if meta.st_uid != owner or meta.st_dev != root.st_dev:
-                raise TransactionError("Generated runtime ownership or device differs")
+                raise RuntimeIntegrityError("ownership_or_device", "Generated runtime ownership or device differs")
             if stat.S_ISDIR(meta.st_mode):
                 if mode != 0o555:
-                    raise TransactionError("Generated runtime directory is not sealed")
+                    raise RuntimeIntegrityError("directory_unsealed", "Generated runtime directory is not sealed")
             elif stat.S_ISREG(meta.st_mode):
                 total += meta.st_size
                 if (mode not in {0o444, 0o555} or meta.st_nlink != 1
                         or meta.st_size > MAX_MEMBER_BYTES or total > MAX_PAYLOAD_BYTES):
-                    raise TransactionError("Generated runtime file is unsafe or exceeds bound")
+                    raise RuntimeIntegrityError("file_unsafe_or_bound", "Generated runtime file is unsafe or exceeds bound")
             else:
-                raise TransactionError("Generated runtime contains link or special file")
+                raise RuntimeIntegrityError("link_or_special", "Generated runtime contains link or special file")
             entries.append((path.relative_to(runtime).as_posix(), path, meta))
             if len(entries) > 250000:
-                raise TransactionError("Generated runtime exceeds entry bound")
+                raise RuntimeIntegrityError("entry_bound", "Generated runtime exceeds entry bound")
     if not entries:
-        raise TransactionError("Generated runtime is empty")
+        raise RuntimeIntegrityError("empty", "Generated runtime is empty")
     digest = hashlib.sha256(b"clientflow-prepared-runtime-v1\0")
 
     def identity(meta):
@@ -428,29 +447,29 @@ def _prepared_runtime_digest(release_root: Path) -> str:
         encoded = name.encode("utf-8")
         if stat.S_ISDIR(meta.st_mode):
             if identity(path.lstat()) != identity(meta):
-                raise TransactionError("Generated runtime directory changed")
+                raise RuntimeIntegrityError("directory_changed", "Generated runtime directory changed")
             digest.update(b"D\0" + encoded + b"\0")
             continue
         file_digest = hashlib.sha256()
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
             if identity(os.fstat(fd)) != identity(meta):
-                raise TransactionError("Generated runtime file changed before hashing")
+                raise RuntimeIntegrityError("file_changed", "Generated runtime file changed before hashing")
             count = 0
             while chunk := os.read(fd, 1024 * 1024):
                 count += len(chunk)
                 if count > meta.st_size:
-                    raise TransactionError("Generated runtime file grew during hashing")
+                    raise RuntimeIntegrityError("file_grew", "Generated runtime file grew during hashing")
                 file_digest.update(chunk)
             if count != meta.st_size or identity(os.fstat(fd)) != identity(meta):
-                raise TransactionError("Generated runtime file changed during hashing")
+                raise RuntimeIntegrityError("file_changed", "Generated runtime file changed during hashing")
         finally:
             os.close(fd)
         digest.update(b"F\0" + encoded + b"\0" +
                       str(stat.S_IMODE(meta.st_mode)).encode("ascii") + b"\0" +
                       str(meta.st_size).encode("ascii") + b"\0" + file_digest.digest())
     if identity(runtime.lstat()) != identity(root):
-        raise TransactionError("Generated runtime root changed")
+        raise RuntimeIntegrityError("root_changed", "Generated runtime root changed")
     return digest.hexdigest()
 
 
@@ -460,9 +479,9 @@ def _verify_prepared_runtime_seal(release_root: Path, record: dict, *, required:
         return None
     expected = record.get("prepared_runtime_sha256")
     if not isinstance(expected, str) or not _SHA256_RE.fullmatch(expected):
-        raise TransactionError("Generated runtime has no trusted preparation seal")
+        raise RuntimeIntegrityError("seal_missing", "Generated runtime has no trusted preparation seal")
     if _prepared_runtime_digest(release_root) != expected:
-        raise TransactionError("Generated runtime differs from preparation seal")
+        raise RuntimeIntegrityError("seal_mismatch", "Generated runtime differs from preparation seal")
     return expected
 
 
@@ -910,6 +929,75 @@ def _definition_client_id(layout: Layout, explicit: int | None = None) -> int:
     return client_id
 
 
+# Host compatibility policy survives swaps of immutable historical unit files.
+# Use distinct names: systemd's more-specific same-name drop-in overrides the
+# common prefix file. The updater must retain its separate write authority.
+_RUNTIME_ENV_DROPIN = b"[Service]\nEnvironment=PYTHONDONTWRITEBYTECODE=1\n"
+_RUNTIME_MOUNT_DROPIN = b"[Service]\nReadOnlyPaths=/opt/clientflow/releases -/usr/lib/clientflow/system-runtime\n"
+_RUNTIME_MOUNT_UNITS = (
+    "clientflow-platform-prepare.service",
+    "clientflow-display-platform-prepare.service",
+    "clientflow-system-broker.service",
+)
+
+
+def _runtime_protection_paths(layout: Layout) -> dict[Path, bytes]:
+    result = {
+        layout.unit_root / "clientflow-.service.d" /
+        "60-planiq-sealed-runtime-environment.conf": _RUNTIME_ENV_DROPIN,
+    }
+    for unit in _RUNTIME_MOUNT_UNITS:
+        result[layout.unit_root / (unit + ".d") /
+               "61-planiq-sealed-runtime-mount.conf"] = _RUNTIME_MOUNT_DROPIN
+    return result
+
+
+def _check_runtime_protection_file(path: Path, expected: bytes) -> bool:
+    """Only our exact host-owned file may be reused or removed."""
+    for directory in (path.parent.parent, path.parent):
+        try:
+            meta = directory.lstat()
+        except FileNotFoundError:
+            return False
+        if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.geteuid()
+                or meta.st_mode & 0o022):
+            raise TransactionError("Unsafe runtime protection directory")
+    try:
+        meta = path.lstat()
+    except FileNotFoundError:
+        return False
+    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
+            or meta.st_nlink != 1 or stat.S_IMODE(meta.st_mode) != 0o644
+            or meta.st_size != len(expected)):
+        raise TransactionError("Unsafe runtime protection file")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as stream:
+        actual = os.fstat(stream.fileno())
+        if ((actual.st_dev, actual.st_ino, actual.st_size)
+                != (meta.st_dev, meta.st_ino, meta.st_size)
+                or stream.read(len(expected) + 1) != expected):
+            raise TransactionError("Runtime protection file differs")
+    return True
+
+
+def _install_runtime_protection(layout: Layout) -> None:
+    paths = _runtime_protection_paths(layout)
+    # Validate every existing path before making changes.
+    missing = [path for path, content in paths.items()
+               if not _check_runtime_protection_file(path, content)]
+    for path in missing:
+        atomic_write_bytes(path, paths[path], mode=0o644)
+
+
+def _remove_runtime_protection(layout: Layout) -> None:
+    paths = _runtime_protection_paths(layout)
+    existing = [path for path, content in paths.items()
+                if _check_runtime_protection_file(path, content)]
+    for path in existing:
+        path.unlink()
+        fsync_directory(path.parent)
+
+
 def _apply_definitions(
     layout: Layout,
     release_root: Path,
@@ -920,6 +1008,7 @@ def _apply_definitions(
 ) -> list[str]:
     unit_source = release_root / "client-runtime/systemd"
     ensure_real_directory(layout.unit_root, mode=0o755)
+    _install_runtime_protection(layout)
     _remove_managed_units(layout)
     unit_names: list[str] = []
     for source in sorted(unit_source.iterdir()):
@@ -950,6 +1039,7 @@ def _apply_definitions(
 
 def _remove_definitions(layout: Layout) -> None:
     _remove_managed_units(layout)
+    _remove_runtime_protection(layout)
     for path in (layout.sysusers_file, layout.tmpfiles_file):
         if path.exists() or path.is_symlink():
             metadata = path.lstat()
@@ -966,7 +1056,8 @@ def _run(command: list[str], *, timeout: int = 180, check: bool = True) -> subpr
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         timeout=timeout,
-        env={"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"},
+        env={"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+             "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"},
     )
     if check and result.returncode != 0:
         raise CommandExecutionError(command, result.returncode, result.stdout)
@@ -1235,7 +1326,7 @@ def _verify_live_runtime_seal(layout: Layout, release_id: str, manifest: dict) -
     record = load_state(layout)["installed"].get(release_id)
     if (not isinstance(record, dict) or manifest.get("release_id") != release_id
             or record.get("manifest_sha256") != _manifest_digest(manifest)):
-        raise TransactionError("Live runtime manifest differs from installation receipt")
+        raise RuntimeIntegrityError("manifest_mismatch", "Live runtime manifest differs from installation receipt")
     # Older retained releases may predate preparation seals. New releases
     # must have one; existing seals are always checked, including on rollback.
     _verify_prepared_runtime_seal(layout.releases / release_id, record,
