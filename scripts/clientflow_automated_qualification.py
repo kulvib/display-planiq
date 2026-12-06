@@ -18,7 +18,8 @@ from scripts.audit_clientflow_managed_retention import collect_database
 from scripts.clientflow_qualification_reentry import observe_cycles
 from scripts.clientflow_qualification_source_ci import matches_source_observation
 from scripts.clientflow_qualification_live_runtime import observe_live_runtime
-from service1.clientflow_qualification_summary import FUNCTIONAL_REQUIRED, MACHINE_REQUIRED, LIVE_REQUIRED
+from service1.clientflow_qualification_summary import FUNCTIONAL_REQUIRED, MACHINE_REQUIRED
+from service1.clientflow_qualification_summary import LIVE_REQUIRED as LIVE_REQUIRED
 
 SCHEMA_VERSION = 1
 DENIED = (ValueError, RuntimeError, OSError)
