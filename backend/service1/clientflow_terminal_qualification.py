@@ -106,8 +106,8 @@ class Challenge:
         return {"response_sha256": self.marker_sha256, "exit_code": 0}
 
 
-def binding(session, client_id, *, runtime_commit, now):
-    """Derive exact context from current authenticated state, never a request."""
+def _bound_context(session, client_id, *, runtime_commit, now):
+    """Derive exact read-only context and policy from authenticated state."""
     from . import clientflow_machine_install as machine
     from scripts.clientflow_qualification_live_runtime import observe_live_runtime
 
@@ -118,7 +118,11 @@ def binding(session, client_id, *, runtime_commit, now):
     historical = managed.historical_order_policy(session, latest)
     policy = machine.policy_for_order(historical)
     require(policy == historical and policy.enabled is False, "Closed exact machine edge required")
-    machine.require_current_scope(policy)
+    # Immutable order and reviewed registry are still mandatory. The
+    # process-local root startup receipt gates *writes*, not observation.
+    scope = machine._scope(policy, client_id)
+    require(machine.fingerprint(managed.load_registry()) == scope["registry"],
+            "Current reviewed machine registry differs")
     machine.bound_order(session, latest)
     managed.require_control_binding(session, policy)
     managed.require_transition_security(policy)
@@ -141,11 +145,26 @@ def binding(session, client_id, *, runtime_commit, now):
     require(status.credential_id == credential.id and status.boot_id == boot
             and status.agent_version == policy.target["target_version"]
             and type(credential.token_version) is int, "Terminal identity differs")
-    return {"schema_version": 1, "client_id": client_id, "deployment_id": latest.id,
+    context = {"schema_version": 1, "client_id": client_id, "deployment_id": latest.id,
             "release_id": policy.target["target_release_id"],
             "bundle_sha256": policy.target["bundle_sha256"], "runtime_commit": runtime_commit,
             "boot_id": boot, "credential_id": credential.id, "token_version": credential.token_version,
             "installation_completed_at": utc(latest.completed_at).isoformat()}
+    return context, policy
+
+
+def binding(session, client_id, *, runtime_commit, now):
+    """Read-only proof binding; never needs or mints execution authority."""
+    context, _ = _bound_context(session, client_id, runtime_commit=runtime_commit, now=now)
+    return context
+
+
+def execution_binding(session, client_id, *, runtime_commit, now):
+    """Only the live root-proven API runtime may reserve or record probes."""
+    from . import clientflow_machine_install as machine
+    context, policy = _bound_context(session, client_id, runtime_commit=runtime_commit, now=now)
+    machine.require_current_scope(policy)
+    return context
 
 
 def attempts(session, context):
@@ -174,7 +193,7 @@ def server_event(event):
 
 
 def reserve(session, client_id, *, credential_id, token_version, runtime_commit, challenge, now):
-    context = binding(session, client_id, runtime_commit=runtime_commit, now=now)
+    context = execution_binding(session, client_id, runtime_commit=runtime_commit, now=now)
     require(context["credential_id"] == credential_id and context["token_version"] == token_version,
             "Connected terminal credential differs")
     managed.require_quiescent_release_authority(session, now=now)
@@ -220,7 +239,7 @@ def verify_event_chain(session, row, start, context, result, *, now):
 
 
 def record_success(session, session_id, context, result, *, now):
-    current = binding(session, context["client_id"], runtime_commit=context["runtime_commit"], now=now)
+    current = execution_binding(session, context["client_id"], runtime_commit=context["runtime_commit"], now=now)
     require(current == context, "Installation, boot or credential changed during PTY probe")
     managed.require_quiescent_release_authority(session, now=now)
     row = session.get(TerminalSession, session_id)

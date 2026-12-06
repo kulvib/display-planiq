@@ -15,7 +15,8 @@ def setup(monkeypatch, direction="outgoing"):
                 "bundle_sha256": "b"*64}
     historic = (replace(policy, source=policy.target, target=incoming, revision=policy.revision+1)
                 if direction == "outgoing" else policy)
-    row = SimpleNamespace(id="deployment-1", client_id=19, state="rolled_back", completed_at=object())
+    row = SimpleNamespace(id="deployment-1", client_id=19, state="rolled_back", completed_at=object(),
+                          requested_by_user_id=1)
     marker = SimpleNamespace(credential_id=None, payload=qualification_order_payload(
         source=historic.source, target=historic.target, revision=historic.revision, client_id=19))
     monkeypatch.setattr(managed, "historical_order_policy", lambda *a: historic)
@@ -143,3 +144,24 @@ def test_recovery_inventory_empty_and_valid_remain_distinct(monkeypatch):
     assert report["rejected_by_stage"] == {}
     assert report["proofs"] == observed_recoveries(session, 19, policy)
     assert report["proofs"][0]["kind"] == "outgoing_qualification_restore"
+
+
+def test_machine_recovery_must_bind_original_update_credential(monkeypatch):
+    from service1 import clientflow_machine_install as machine
+    from service1.clientflow_qualification_evidence import observe_recovery_inventory
+    policy, row, _, _ = setup(monkeypatch, "incoming")
+    row.requested_by_user_id = None
+    monkeypatch.setattr(machine, "bound_order", lambda *a: {"credential_id": "original"})
+    monkeypatch.setattr(managed, "_credential_event",
+                        lambda *a: SimpleNamespace(credential_id="original"))
+    assert classify_recovery(None, row, policy)["kind"] == "incoming_failed_update"
+    # Two mutually matching events from another credential are not the
+    # original machine order's authenticated restoration.
+    monkeypatch.setattr(managed, "_credential_event",
+                        lambda *a: SimpleNamespace(credential_id="different"))
+    with pytest.raises(managed.ManagedRolloutDenied):
+        classify_recovery(None, row, policy)
+    session = SimpleNamespace(exec=lambda _: SimpleNamespace(all=lambda: [row]))
+    assert observe_recovery_inventory(session, 19, policy) == {
+        "candidate_count": 1, "proofs": [],
+        "rejected_by_stage": {"machine_recovery_credential_binding": 1}}

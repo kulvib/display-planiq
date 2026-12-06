@@ -131,3 +131,38 @@ def test_machine_probe_router_only_accepts_original_connection(monkeypatch):
         assert queue.empty()
 
     asyncio.run(verify())
+
+
+def test_read_only_binding_does_not_inherit_startup_authority(monkeypatch):
+    from service1 import clientflow_machine_install as machine
+    now = datetime.now(timezone.utc)
+    policy = object()
+    context = {"client_id": 7, "runtime_commit": "a"*40}
+    monkeypatch.setattr(gate, "_bound_context", lambda *a, **k: (context, policy))
+    calls = []
+
+    def deny(actual):
+        calls.append(actual)
+        raise ValueError("No process-local execution receipt")
+
+    monkeypatch.setattr(machine, "require_current_scope", deny)
+    assert gate.binding(None, 7, runtime_commit="a"*40, now=now) == context
+    assert calls == []
+    with pytest.raises(ValueError):
+        gate.execution_binding(None, 7, runtime_commit="a"*40, now=now)
+    with pytest.raises(ValueError):
+        gate.reserve(None, 7, credential_id="c", token_version=1,
+                     runtime_commit="a"*40, challenge=gate.Challenge(), now=now)
+    with pytest.raises(ValueError):
+        gate.record_success(None, "session", context, {}, now=now)
+    assert calls == [policy, policy, policy]
+
+
+def test_observation_only_uses_read_only_binding(monkeypatch):
+    now = datetime.now(timezone.utc)
+    context = {"client_id": 7, "runtime_commit": "a"*40}
+    monkeypatch.setattr(gate, "binding", lambda *a, **k: context)
+    monkeypatch.setattr(gate, "attempts", lambda *a: [])
+    monkeypatch.setattr(gate, "execution_binding",
+                        lambda *a, **k: pytest.fail("read-only verifier invoked execution gate"))
+    assert gate.observe(None, 7, runtime_commit="a"*40, now=now) is None

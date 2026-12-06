@@ -22,7 +22,7 @@ from .clientflow_closed_correction_planning import AUTHORITY_FLAGS
 
 # Bound the complete read-only inventory independently of per-order admission.
 # Keep this planner independent of SQLModel and live application imports.
-MAX_REVIEW_CLIENTS = 200
+from .clientflow_qualification_summary import MAX_REVIEW_CLIENTS
 
 MODE = "review_only_closed_fleet_successor_v1"
 MATRIX_PASS = (

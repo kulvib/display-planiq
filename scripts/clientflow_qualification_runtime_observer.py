@@ -19,6 +19,7 @@ from scripts.clientflow_automated_qualification import (
 )
 from scripts.clientflow_qualification_source_ci import collect_source_ci
 from service1.clientflow_rotation_planning import fingerprint
+from service1.clientflow_qualification_summary import aggregate_counts
 
 
 def summarize(report, *, runtime_commit, release):
@@ -38,6 +39,8 @@ def summarize(report, *, runtime_commit, release):
             "checks": {row["check"]: row["state"] for row in rows},
             "blockers": blockers, "all_required_checks_passed": not blockers,
             "promotion_authorized": False, "deployment_authorized": False}
+
+
 
 
 def observe_runtime():
@@ -121,7 +124,7 @@ def observe_runtime():
         original, current = os.fstat(fd), root.stat(follow_symlinks=False)
         if (original.st_dev, original.st_ino) != (current.st_dev, current.st_ino):
             raise ValueError("Store changed")
-        return {"mode": "automatic_machine_qualification_observation",
+        report = {"mode": "automatic_machine_qualification_observation",
                 "runtime_commit": deployed, "release_id": policy.target["target_release_id"],
                 "source_commit": policy.target["source_commit"], "observed_client_count": len(reports),
                 "checks": {check: {"pass": sum(r["checks"][check] == "PASS" for r in reports),
@@ -132,6 +135,8 @@ def observe_runtime():
                 "rollback_observation": rollback,
                 "all_required_checks_passed": bool(reports) and all(r["all_required_checks_passed"] for r in reports),
                 "promotion_authorized": False, "deployment_authorized": False}
+        report["qualification_counts"] = aggregate_counts(report)
+        return report
     finally:
         os.close(fd)
 
