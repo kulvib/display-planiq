@@ -5,6 +5,7 @@ import asyncio
 from collections import deque
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import ssl
@@ -40,6 +41,20 @@ FPS = min(12.0, max(0.5, float(os.getenv("CLIENTFLOW_RD_FPS", "6"))))
 
 
 TELEMETRY_PATH = Path(os.getenv("CLIENTFLOW_RD_MEDIA_TELEMETRY_PATH", "/var/lib/clientflow/remote-desktop/media-telemetry.json"))
+
+
+def _sample_observation(result: dict[str, Any], *, now_ns: int) -> tuple[str, int | None, int | None, float | None]:
+    """The same-host monotonic clock measures age without trusting wall-clock sync."""
+    kind = result.get("sample_kind")
+    observed_ns = result.get("sample_observed_ns")
+    observed_at = result.get("sample_observed_at")
+    if (kind not in ("new", "cached") or type(observed_ns) is not int
+            or not 0 < observed_ns <= now_ns
+            or type(observed_at) not in (int, float)
+            or not math.isfinite(observed_at) or observed_at <= 0):
+        return "unknown", None, None, None
+    age_ms = (now_ns - observed_ns) // 1_000_000
+    return kind, age_ms, observed_ns, float(observed_at)
 
 
 class RemoteDesktopMediaTransport(Protocol):
@@ -172,6 +187,9 @@ class RemoteDesktopAgent:
         return {
             "transport": self.media_transport.name,
             "captured_frames": 0,
+            "new_sample_frames": 0,
+            "cached_sample_frames": 0,
+            "unknown_sample_frames": 0,
             "relayed_frames": 0,
             "unchanged_frames": 0,
             "relayed_bytes": 0,
@@ -187,10 +205,13 @@ class RemoteDesktopAgent:
 
     def _record_media_telemetry(
         self, session_id: str, *, capture_ms: float, frame_bytes: int, relayed: bool, unchanged: bool,
-        relay_send_ms: float | None = None,
+        relay_send_ms: float | None = None, sample_kind: str = "unknown",
+        sample_observed_ns: int | None = None,
     ) -> None:
         row = self.media_telemetry.setdefault(session_id, self._new_media_row())
         row["captured_frames"] += 1
+        kind = sample_kind if sample_kind in ("new", "cached") else "unknown"
+        row[kind + "_sample_frames"] += 1
         row["relayed_frames"] += int(relayed)
         row["unchanged_frames"] += int(unchanged)
         row["relayed_bytes"] += int(frame_bytes if relayed else 0)
@@ -206,9 +227,10 @@ class RemoteDesktopAgent:
             row["relay_send_ms_max"] = max(float(row["relay_send_ms_max"]), float(relay_send_ms))
             row["relay_send_ms_last"] = round(float(relay_send_ms), 3)
             row["relay_send_ms_avg"] = round(float(row["relay_send_ms_total"]) / row["relay_send_samples"], 3)
-        if relayed:
-            input_started = self.pending_input_at.pop(session_id, None)
-            if input_started is not None:
+        if relayed and kind == "new" and sample_observed_ns is not None:
+            input_started = self.pending_input_at.get(session_id)
+            if input_started is not None and sample_observed_ns / 1_000_000_000 >= input_started:
+                self.pending_input_at.pop(session_id, None)
                 input_to_frame_ms = max(0.0, (time.monotonic() - input_started) * 1000.0)
                 row["input_to_frame_samples"] += 1
                 row["input_to_frame_ms_total"] += input_to_frame_ms
@@ -249,6 +271,9 @@ class RemoteDesktopAgent:
             "quality": min(95, max(35, int(selected.get("quality", 85)))),
         }
         result, capture_ms = await self.media_transport.capture(capture_options)
+        sample_kind, age_ms, observed_ns, observed_at = _sample_observation(
+            result, now_ns=time.monotonic_ns(),
+        )
         frame_data = str(result["data"])
         digest = hashlib.sha256(frame_data.encode("ascii", errors="ignore")).hexdigest()
         now = time.monotonic()
@@ -257,7 +282,9 @@ class RemoteDesktopAgent:
         # every five seconds for freshness, but don't relay identical JPEG bytes.
         frame_bytes = max(0, len(frame_data) * 3 // 4)
         if not force and unchanged and now - self.last_frame_sent_at.get(session_id, 0.0) < 5.0:
-            self._record_media_telemetry(session_id, capture_ms=capture_ms, frame_bytes=frame_bytes, relayed=False, unchanged=True)
+            self._record_media_telemetry(session_id, capture_ms=capture_ms, frame_bytes=frame_bytes,
+                                         relayed=False, unchanged=True, sample_kind=sample_kind,
+                                         sample_observed_ns=observed_ns)
             return False
         self.last_frame_digest[session_id] = digest
         self.last_frame_sent_at[session_id] = now
@@ -270,7 +297,12 @@ class RemoteDesktopAgent:
                 "data": frame_data,
                 "encoding": result["encoding"],
                 "mime_type": result["mime_type"],
-                "captured_at": time.time(),
+                # Keep the legacy timestamp field, but never refresh a known
+                # cached frame's original observation. The explicit kind is
+                # required to interpret the timestamp as sample provenance.
+                "captured_at": observed_at if observed_at is not None else time.time(),
+                "sample_kind": sample_kind,
+                "sample_age_ms": age_ms,
                 "width": int(result.get("width") or width),
                 "height": int(result.get("height") or height),
                 "screen_width": int(result.get("screen_width") or result.get("width") or width),
@@ -283,6 +315,7 @@ class RemoteDesktopAgent:
             session_id, capture_ms=capture_ms, frame_bytes=frame_bytes,
             relayed=True, unchanged=unchanged,
             relay_send_ms=(time.monotonic() - relay_started) * 1000.0,
+            sample_kind=sample_kind, sample_observed_ns=observed_ns,
         )
         return True
 

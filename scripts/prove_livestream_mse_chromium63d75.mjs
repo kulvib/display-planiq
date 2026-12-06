@@ -16,7 +16,7 @@ let server, chrome, cdp, primaryError;
 let chromeExited;
 const binaries = ["google-chrome", "chromium", "chromium-browser"];
 const browser = binaries.find(name => spawnSync("which", [name], { encoding: "utf8" }).status === 0);
-const moduleNames = ["livestreamWssPlayer.mjs", "livestreamWssWire.mjs", "livestreamFmp4Codec.mjs"];
+const moduleNames = ["livestreamWssPlayer.mjs", "livestreamWssWire.mjs", "livestreamFmp4Codec.mjs", "livestreamFrameObservation.mjs"];
 function boxList(data) {
   const boxes = [];
   for (let i = 0; i < data.length;) {
@@ -85,6 +85,7 @@ try {
       frameCallback = video.requestVideoFrameCallback(recordFrame);
     };
     frameCallback = video.requestVideoFrameCallback(recordFrame);
+    const observer = bindLivestreamFrameObservation(video, {documentRef:visibility});
     class InjectedSocket {
       constructor(_url, protocols) {
         socket = this;
@@ -117,12 +118,18 @@ try {
         if (i === 4) {
           check(!failure && ready >= 1 && video.videoWidth === 320 && video.videoHeight === 180 &&
             video.currentTime > 1 && video.getVideoPlaybackQuality().totalVideoFrames > 0, "initial real MSE playback");
+          const sample = observer.snapshot();
+          check(sample?.width === 320 && sample?.height === 180 &&
+            sample?.mediaWidth === 320 && sample?.mediaHeight === 180 &&
+            sample?.progressed === true, "presentation observation matches decoded geometry");
           stages.push("initial-real-playback");
+          stages.push("presented-video-geometry");
           visibility.visibilityState = "hidden";
           visibility.dispatchEvent(new Event("visibilitychange"));
         }
         if (i === 9) {
           check(!failure, "hidden media bounded");
+          check(observer.snapshot() === null, "hidden observation cleared");
           visibility.visibilityState = "visible";
           visibility.dispatchEvent(new Event("visibilitychange"));
           resumedFrames = 0;
@@ -131,6 +138,7 @@ try {
         if (i === 15) {
           check(!failure && ready >= 2 && video.currentTime > 11 &&
             resumedFrames > 0, "fresh MSE playback after hidden interval");
+          check(observer.snapshot()?.progressed === true, "fresh presentation observation after resume");
           stages.push("fresh-decoded-frames-after-resume");
         }
         check(!failure, "continuous playback");
@@ -141,6 +149,7 @@ try {
       stages.push("malformed-wire-rejected");
       return { pass: true, ready, failure, resumedFrames, stages };
     } finally {
+      observer.dispose();
       if (frameCallback !== null) video.cancelVideoFrameCallback(frameCallback);
       player.dispose();
     }
@@ -150,6 +159,7 @@ try {
   // CDP only reads the result, never evaluates an import in an anonymous script.
   await writeFile(join(folder, "proof.mjs"),
     'import { createWssPlayer } from "./livestreamWssPlayer.mjs";\n' +
+    'import { bindLivestreamFrameObservation } from "./livestreamFrameObservation.mjs";\n' +
     'window.__livestreamProof = (' + proof.toString() + ')().then(' +
     'value => ({ value }), error => ({ error: String(error?.stack || error) }));\n');
   await writeFile(join(folder, "index.html"),

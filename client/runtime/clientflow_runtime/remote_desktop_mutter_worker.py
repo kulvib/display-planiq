@@ -12,6 +12,7 @@ import ctypes.util
 import json
 import signal
 import sys
+import time
 from typing import Any
 
 import gi
@@ -310,6 +311,7 @@ class FramePipeline:
         self.spec: tuple[int, int, int, int, bool, str] | None = None
         self.last_frame: bytes | None = None
         self.last_geometry: tuple[int, int] | None = None
+        self.last_observation: tuple[int, float] | None = None
 
     def close(self) -> None:
         if self.pipeline is not None:
@@ -319,6 +321,7 @@ class FramePipeline:
         self.spec = None
         self.last_frame = None
         self.last_geometry = None
+        self.last_observation = None
 
     def ensure(
         self, node_id: int, width: int, height: int, quality: int,
@@ -368,7 +371,7 @@ class FramePipeline:
         self.sink = sink
         self.spec = spec
 
-    def capture(self) -> tuple[bytes, int, int]:
+    def capture(self) -> tuple[bytes, int, int, str, int, float]:
         if self.pipeline is None or self.sink is None:
             raise RuntimeError("GStreamer pipeline er ikke startet")
         bus = self.pipeline.get_bus()
@@ -381,8 +384,9 @@ class FramePipeline:
 
         sample = self.sink.try_pull_sample(2 * Gst.SECOND)
         if sample is None:
-            if self.last_frame is not None and self.last_geometry is not None:
-                return self.last_frame, self.last_geometry[0], self.last_geometry[1]
+            if (self.last_frame is not None and self.last_geometry is not None
+                    and self.last_observation is not None):
+                return self.last_frame, *self.last_geometry, "cached", *self.last_observation
             raise RuntimeError("GStreamer returnerede ingen frame")
         caps = sample.get_caps()
         if caps is None or caps.get_size() < 1:
@@ -406,7 +410,10 @@ class FramePipeline:
             raise RuntimeError("Mutter/PipeWire returnerede en tom eller for stor frame")
         self.last_frame = frame
         self.last_geometry = (int(actual_width), int(actual_height))
-        return frame, int(actual_width), int(actual_height)
+        # Timestamp the actual buffer read, not a later cache replay. This
+        # is a worker observation, not a hardware presentation timestamp.
+        self.last_observation = (time.monotonic_ns(), time.time())
+        return frame, *self.last_geometry, "new", *self.last_observation
 
 
 class Worker:
@@ -462,13 +469,16 @@ class Worker:
                     self.node_id, width, height, quality,
                     native=native, source_mode=self.source_mode,
                 )
-                frame, actual_width, actual_height = self.pipeline.capture()
+                frame, actual_width, actual_height, sample_kind, observed_ns, observed_at = self.pipeline.capture()
                 return {
                     "ok": True,
                     "encoding": "base64",
                     "mime_type": "image/jpeg",
                     "data": base64.b64encode(frame).decode("ascii"),
                     "monitor": self.monitor,
+                    "sample_kind": sample_kind,
+                    "sample_observed_ns": observed_ns,
+                    "sample_observed_at": observed_at,
                     "width": actual_width,
                     "height": actual_height,
                     "screen_width": actual_width,

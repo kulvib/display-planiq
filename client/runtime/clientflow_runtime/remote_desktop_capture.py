@@ -247,6 +247,10 @@ class _MutterWorkerClient:
                     "screen_width": int(response.get("screen_width") or actual_width),
                     "screen_height": int(response.get("screen_height") or actual_height),
                     "monitor": response.get("monitor"),
+                    # Do not synthesize provenance for an older worker.
+                    "sample_kind": response.get("sample_kind"),
+                    "sample_observed_ns": response.get("sample_observed_ns"),
+                    "sample_observed_at": response.get("sample_observed_at"),
                 }
         raise RuntimeError("Mutter/PipeWire capture fejlede")
 
@@ -482,6 +486,9 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
         "encoding": "base64",
         "mime_type": "image/jpeg",
         "data": base64.b64encode(frame).decode("ascii"),
+        "sample_kind": "new",
+        "sample_observed_ns": time.monotonic_ns(),
+        "sample_observed_at": time.time(),
     }
 
 

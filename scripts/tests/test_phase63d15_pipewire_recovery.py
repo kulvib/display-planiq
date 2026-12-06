@@ -181,7 +181,7 @@ def test_remote_retries_just_once_with_bounded_buffers_only_on_no_frame():
             def capture(self):
                 if len(seen) == 1:
                     raise RuntimeError(first_error)
-                return b"fake-jpeg", 1280, 720
+                return b"fake-jpeg", 1280, 720, "new", 123456789, 1000.0
 
         scope = {"MutterScreenCast": Cast, "FramePipeline": Pipeline,
                  "base64": __import__("base64")}
@@ -190,6 +190,9 @@ def test_remote_retries_just_once_with_bounded_buffers_only_on_no_frame():
         result = worker.capture({"action": "capture", "width": 1280, "height": 720, "quality": 85})
         assert result["mime_type"] == "image/jpeg"
         assert result["monitor"] == "HDMI-1"
+        assert result["sample_kind"] == "new"
+        assert result["sample_observed_ns"] == 123456789
+        assert result["sample_observed_at"] == 1000.0
         assert seen == expected_modes
         assert worker.source_mode == expected_modes[-1]
         assert worker.node_id == 63

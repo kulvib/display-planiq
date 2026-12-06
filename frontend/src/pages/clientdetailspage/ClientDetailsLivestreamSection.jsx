@@ -13,6 +13,7 @@ import { MOBILE_LIVESTREAM_DURATIONS } from "../../utils/mobileLivestreamTiming.
 import { isPlayableHlsHealth } from "../../utils/livestreamHealth.mjs";
 import { createLivestreamBrowserTiming, createHlsReserveController, latestManifestSegment, hlsHttpTransportLabel, livestreamLatencyStatus } from "./livestreamBrowserTiming.mjs";
 import { useMobileLivestreamSession } from "../../utils/useMobileLivestreamSession";
+import { bindLivestreamFrameObservation } from "./livestreamFrameObservation.mjs";
 import { createHlsGenerationObserver, createPilotTransport, generationFromHeartbeat, pilotGenerationFromHeartbeat } from "./livestreamPilotTransport.mjs";
 
 const HEALTH_STARTUP_POLL_MS = 1000;
@@ -685,6 +686,7 @@ export default function ClientDetailsLivestreamSection({
   const hlsReserveRef = useRef(null);
   const [bufferStats, setBufferStats] = useState(null);
   const [mediaTransport, setMediaTransport] = useState(null);
+  const [frameObservation, setFrameObservation] = useState(null);
   const viewerIdRef = useRef(`viewer-${Date.now()}-${Math.random().toString(16).slice(2)}`);
   const viewerLeaveSentRef = useRef(false);
   const hiddenInactivityTimerRef = useRef(null);
@@ -801,14 +803,17 @@ export default function ClientDetailsLivestreamSection({
     [client]
   );
 
-  const livestreamAspectRatio = useMemo(
-    () => getLivestreamAspectRatio(client),
-    [client]
-  );
+  const presentedVideo = frameObservation?.clientId === clientId &&
+    frameObservation?.refreshKey === effectiveRefreshKey && pageVisible && serverReady && mobileViewerActive
+    ? frameObservation.value : null;
+  const livestreamAspectRatio = presentedVideo
+    ? `${presentedVideo.width} / ${presentedVideo.height}`
+    : getLivestreamAspectRatio(client);
 
   const resetStreamState = useCallback(() => {
     transportControllerRef.current?.dispose();
     transportControllerRef.current = null;
+    setFrameObservation(null);
     hlsReserveRef.current?.dispose();
     hlsReserveRef.current = null;
     setBufferStats(null);
@@ -1285,9 +1290,15 @@ export default function ClientDetailsLivestreamSection({
     setBufferStats(null);
     setMediaTransport(null);
     hlsBrowserTiming.reset();
+    setFrameObservation(null);
 
     const video = videoRef.current;
     if (!video) return undefined;
+    const frameObserver = bindLivestreamFrameObservation(video, {
+      documentRef: document,
+      onObservation: value => setFrameObservation(value
+        ? {clientId, refreshKey: effectiveRefreshKey, value} : null),
+    });
 
     const hlsParams = new URLSearchParams();
     hlsParams.set("_kiosk_refresh", String(effectiveRefreshKey));
@@ -1561,6 +1572,7 @@ export default function ClientDetailsLivestreamSection({
     transportControllerRef.current = transport;
     return () => {
       if (transportControllerRef.current === transport) transportControllerRef.current = null;
+      frameObserver.dispose();
       transport.dispose();
     };
   }, [clientId, effectiveRefreshKey, serverReady, inactivityStopped, pageVisible, hasMediaCapability, mobileViewerActive, hlsBrowserTiming, pilotGeneration, isTouchHandset]);
@@ -2366,6 +2378,11 @@ export default function ClientDetailsLivestreamSection({
           </Stack>
           {manifestReady && mediaTransport && (
             <Box data-testid="livestream-transport" sx={{ display: "flex", justifyContent: "flex-end", alignSelf: { xs: "flex-end", md: "center" }, ml: { md: "auto" }, flexShrink: 0 }}>
+              {presentedVideo && (
+                <Tooltip title="Browserobserveret videogeometri fra et præsenteret billede – ikke klientens konfigurerede opløsning">
+                  <Chip size="small" variant="outlined" sx={{ mr: 1 }} label={`Video ${presentedVideo.width}×${presentedVideo.height}`} />
+                </Tooltip>
+              )}
               <Tooltip title={mediaTransport === "WSS" ? "Livestream via binær WebSocket" : "Livestream: HLS via HTTP(S)"}>
                 <Chip size="small" variant="outlined" label={mediaTransport === "WSS" ? "WSS" : `HLS · ${mediaTransport}`} sx={{ borderRadius: 999, fontWeight: 850 }} />
               </Tooltip>
