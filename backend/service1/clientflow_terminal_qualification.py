@@ -54,10 +54,11 @@ class Challenge:
         # A terminal echo cannot contain the actual marker: the two halves
         # are separate quoted printf arguments, not a literal expected line.
         self.command = ("printf '\\nCFQ:%s%s\\n' '" + nonce[:32] + "' '" + nonce[32:]
-                        + "'; exit 0\n")
+                        + "'\n")
         self.output = bytearray()
         self.ready = False
         self.exited = False
+        self.exit_requested = False
 
     @property
     def marker_sha256(self):
@@ -81,8 +82,22 @@ class Challenge:
         require(len(self.output) + len(data) <= MAX_OUTPUT, "PTY output exceeded bound")
         self.output.extend(data)
 
+    def request_exit(self):
+        # Wait until actual output has arrived before asking the shell to
+        # exit; the real broker may stop reading when its process exits.
+        if self.exit_requested or not self.ready:
+            return False
+        lines = bytes(self.output).replace(b"\r\n", b"\n").split(b"\n")
+        count = lines[1:-1].count(self.marker)
+        require(count <= 1, "Duplicate PTY response")
+        if count == 0:
+            return False
+        self.exit_requested = True
+        return True
+
     def accept_exit(self, message):
-        require(self.ready and not self.exited and type(message.get("exit_code")) is int
+        require(self.ready and self.exit_requested and not self.exited
+                and type(message.get("exit_code")) is int
                 and message["exit_code"] == 0, "PTY did not exit successfully")
         self.exited = True
         lines = bytes(self.output).replace(b"\r\n", b"\n").split(b"\n")
@@ -198,7 +213,8 @@ def verify_event_chain(session, row, start, context, result, *, now):
                     for event in (started[0], exited[0]))
             and exited[0].details.get("exit_code") == 0
             and utc(row.created_at) <= utc(start.created_at) <= utc(started[0].created_at)
-            <= utc(exited[0].created_at) <= utc(row.expires_at) <= utc(now) + timedelta(seconds=PROBE_SECONDS)
+            <= utc(exited[0].created_at) <= utc(row.expires_at)
+            and utc(exited[0].created_at) <= utc(now)
             and utc(row.connected_at) <= utc(row.disconnected_at) <= utc(row.expires_at),
             "Authenticated PTY lifecycle differs")
 

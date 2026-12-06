@@ -374,6 +374,9 @@ async def _run_terminal_qualification(conn, runtime_commit):
                             "data": challenge.command, "encoding": "utf-8"})
             elif msg["type"] == "output":
                 challenge.accept_output(msg)
+                if challenge.request_exit():
+                    await send({"type": "input", "session_id": session_id,
+                                "data": "exit 0\n", "encoding": "utf-8"})
             elif msg["type"] == "exit":
                 result = challenge.accept_exit(msg)
                 if (DOMAIN_CLIENTS.get(conn.client_id) is not conn

@@ -23,6 +23,8 @@ def test_fixed_shell_challenge_is_not_echo_and_actual_shell_answers():
     c.accept_output(output(c.command.encode() + b"\n"))
     c.accept_output(output(actual[:10]))
     c.accept_output(output(actual[10:]))
+    assert c.request_exit() is True
+    assert c.request_exit() is False
     assert c.accept_exit({"exit_code": 0}) == {"response_sha256": c.marker_sha256, "exit_code": 0}
 
 
@@ -37,6 +39,7 @@ def test_echo_or_incomplete_or_wrong_output_is_not_a_proof(case):
             "wrong": b"\nCFQ:wrong\n", "before_ready": b"", "no_exit": b"\n" + c.marker + b"\n"}[case]
     c.accept_output(output(data))
     with pytest.raises(ValueError):
+        c.request_exit()
         c.accept_exit({"exit_code": 1 if case == "no_exit" else 0})
 
 
@@ -75,3 +78,56 @@ def test_lifecycle_requires_server_start_and_same_authenticated_credential(monke
     start.credential_id = "agent"
     with pytest.raises(ValueError):
         gate.verify_event_chain(None, row, start, binding, result, now=now)
+
+
+def test_real_pty_output_precedes_exit():
+    import os
+    import pty
+    import select
+    import time
+
+    c = gate.Challenge()
+    master, slave = pty.openpty()
+    process = subprocess.Popen(["bash", "--noprofile", "--norc"], stdin=slave,
+                               stdout=slave, stderr=slave, start_new_session=True)
+    os.close(slave)
+    try:
+        c.accept_ready({"privilege_level": "standard"})
+        os.write(master, c.command.encode("ascii"))
+        deadline = time.monotonic() + 5
+        while not c.exit_requested and time.monotonic() < deadline:
+            if select.select([master], [], [], 0.1)[0]:
+                c.accept_output(output(os.read(master, 4096)))
+                c.request_exit()
+        assert c.exit_requested and process.poll() is None
+        os.write(master, b"exit 0\n")
+        assert process.wait(timeout=5) == 0
+        assert c.accept_exit({"exit_code": 0})["response_sha256"] == c.marker_sha256
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        os.close(master)
+
+
+def test_machine_probe_router_only_accepts_original_connection(monkeypatch):
+    import asyncio
+    from service1.routers import terminal
+
+    async def verify():
+        first = SimpleNamespace(client_id=7)
+        other = SimpleNamespace(client_id=7)
+        queue = asyncio.Queue(maxsize=1)
+        monkeypatch.setattr(terminal, "DOMAIN_CLIENTS", {7: first})
+        monkeypatch.setattr(terminal, "QUALIFICATION_PROBES", {"probe": (first, queue)})
+        assert terminal._receive_qualification(other, "probe", {"type": "ready"})
+        assert queue.empty()
+        assert not terminal._receive_qualification(first, "ordinary-browser", {"type": "output"})
+        assert terminal._receive_qualification(first, "probe", {"type": "ready"})
+        assert terminal._receive_qualification(first, "probe", {"type": "output"})
+        assert queue.get_nowait() == {"type": "error"}
+        terminal.DOMAIN_CLIENTS[7] = other
+        assert terminal._receive_qualification(first, "probe", {"type": "exit"})
+        assert queue.empty()
+
+    asyncio.run(verify())
