@@ -47,11 +47,38 @@ MACHINE_REQUIRED = (
     *LIVE_REQUIRED,
 )
 
+RECOVERY_SCOPE_FIELDS = ("verified", "absent", "unavailable", "not_observed")
+
+
+def recovery_gate_state(count, row, scope):
+    """Release-level proof; individual missing exercises are not cloned PASSes.
+
+    An independently verified real recovery is required for the exact release.
+    An unavailable verifier or incomplete observation still blocks the release.
+    All other client gates and the individual recovery counts stay unchanged.
+    """
+    if (not isinstance(scope, dict) or set(scope) != set(RECOVERY_SCOPE_FIELDS)
+            or any(type(v) is not int or not 0 <= v <= count for v in scope.values())
+            or sum(scope.values()) != count
+            or scope["verified"] != row["pass"]
+            or scope["absent"] + scope["unavailable"] != row["fail"]
+            or scope["not_observed"] != row["not_observed"]):
+        raise ValueError("Invalid release recovery coverage")
+    if not count:
+        return "not_observed"
+    if scope["unavailable"]:
+        return "fail"
+    if scope["not_observed"]:
+        return "fail" if not scope["verified"] and scope["absent"] else "not_observed"
+    return "pass" if scope["verified"] else "fail"
+
+
 def aggregate_counts(report):
     """Validate full fleet coverage before reporting gate or client counts.
 
-    A gate passes only when every observed client passed it. An empty fleet
-    never passes. Failure takes precedence over missing evidence for a gate.
+    Client gates require every observed client to pass. Exact release recovery
+    uses its separately validated scope when present; legacy reports retain
+    the stricter per-client aggregation. An empty fleet never passes.
     These are diagnostic counts, not a promotion or deployment grant.
     """
     expected = MACHINE_REQUIRED + FUNCTIONAL_REQUIRED
@@ -75,6 +102,8 @@ def aggregate_counts(report):
             totals[state] += row[state]
         state = ("fail" if row["fail"] else
                  "pass" if count and row["pass"] == count else "not_observed")
+        if name == "authenticated_recovery" and "release_recovery" in report:
+            state = recovery_gate_state(count, row, report["release_recovery"])
         gates[state] += 1
         if count and state != "pass":
             blockers.append(name)

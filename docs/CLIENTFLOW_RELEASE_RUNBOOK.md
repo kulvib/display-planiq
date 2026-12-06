@@ -1188,3 +1188,39 @@ the cap while the confirmation dialog is open, checks that the stale review
 closes without submitting, verifies the reduced limit and organization reset.
 This is browser regression evidence only, not a physical 100-client load test,
 production browser proof, a release gate PASS, or release authority.
+
+
+### 69F-I62M — release recovery scope and restored functional evidence epoch
+
+The release-level authenticated-recovery gate requires a real independently
+verified recovery of the exact approved release (incoming failed update or
+outgoing qualified restore). The observer verifies the per-client report's
+complete bounded recovery inventory, release/bundle, client, direction and
+revision binding before aggregating. One real verified release recovery is
+sufficient for this release-level gate when all recovery observations are
+available; other clients are not required to deliberately fail an update.
+Their individual missing-proof observations are preserved in the per-client
+counts, not rewritten to PASS. An unavailable verifier, incomplete coverage,
+empty fleet or absence of all verified proofs cannot pass. All other gates
+retain their existing per-client aggregation and independent requirements.
+There is no promotion, order, fault injection or deletion authority in this
+observation. Legacy reports without explicit scope retain their original
+stricter aggregation.
+
+Terminal, private file round trip, native RD transport and Shout out now use
+one exact closed-installation binding. When the latest deployment is an
+authenticated outgoing restoration, the actual newest successful original
+machine order and full restored-target history must be revalidated. The
+restoration's ID and completion time become the new observation epoch;
+pre-restoration receipts cannot match. A failed, foreign, unfinished, open
+or unverified history is rejected. The root-proven execution gate remains
+mandatory for active terminal/file probes; a read-only observation cannot
+inherit or mint it. No human attestation or supporting graphical observation
+is promoted by this change.
+
+This is source-level coverage of the recovery aggregation and functional
+evidence lifecycle, including 100-client aggregation. It does not create an
+actual recovery or complete the remaining graphical/browser qualification
+producers, nor does it grant standard-promotion authority or authorize a
+new release. Ordinary operator orders and their existing permissions are
+unchanged. A fresh exact live observation is needed after deployment.
