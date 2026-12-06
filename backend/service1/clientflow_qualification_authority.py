@@ -114,6 +114,10 @@ def marker(session, deployment):
         revision=policy.revision, client_id=deployment.client_id)
     managed.require(len(rows) == 1 and rows[0].credential_id is None and rows[0].payload == expected,
                     "Kvalificeringsautorisation er ugyldig")
+    if deployment.requested_by_user_id is None:
+        from . import clientflow_machine_recovery_exercise as exercise
+        managed.require(exercise.order_binding(session, deployment, policy) is not None,
+                        "Machine recovery exercise review missing")
     return policy
 
 
@@ -128,6 +132,13 @@ def record_authority(session, deployment, evidence):
         ClientFlowUpdateCredential.client_id == deployment.client_id,
         ClientFlowUpdateCredential.revoked_at.is_(None)).limit(2)).all()
     managed.require(len(credentials) == 1, "Entydig Update-identitet mangler")
+    if deployment.requested_by_user_id is None:
+        from . import clientflow_machine_install as machine
+        from . import clientflow_machine_recovery_exercise as exercise
+        binding = evidence[machine.ORDER_FIELD]
+        managed.require(exercise.FIELD in binding
+                        and binding["credential_id"] == credentials[0],
+                        "Machine recovery exercise credential differs")
     append_event(session, deployment_id=deployment.id, event_type=QUALIFICATION_EVENT,
         payload=qualification_order_payload(source=evidence["source"], target=evidence["target"],
             revision=evidence["policy_revision"], client_id=deployment.client_id))
@@ -197,6 +208,9 @@ def visible_to_updater(session, deployment, credential_id):
 
 def require_pre_activation(session, deployment, historical, *, lock=False):
     from .clientflow_deployments import utcnow
+    if deployment.requested_by_user_id is None:
+        from . import clientflow_machine_recovery_exercise as exercise
+        return exercise.require_pre_activation(session, deployment, historical, lock=lock)
     _, policy, _ = require_enabled_control(session, lock=lock)
     require_qualification_client(deployment.client_id)
     managed.require((historical.source, historical.target, historical.revision) ==
@@ -228,8 +242,13 @@ def preview_arm(session, deployment, credential_id):
 def arm(session, deployment, credential_id, receipt_sha256):
     from .clientflow_deployments import append_event, deployment_for_update
     managed.lock_system_client(session, deployment.client_id)
-    _, selected_policy, _ = require_enabled_control(session, lock=True)
-    require_qualification_client(deployment.client_id)
+    if deployment.requested_by_user_id is None:
+        historical = marker(session, deployment)
+        managed.require(historical is not None, "Not a machine recovery exercise")
+        selected_policy = require_pre_activation(session, deployment, historical, lock=True)
+    else:
+        _, selected_policy, _ = require_enabled_control(session, lock=True)
+        require_qualification_client(deployment.client_id)
     deployment = deployment_for_update(session, deployment.id)
     session.refresh(deployment)
     historical = marker(session, deployment)
@@ -267,6 +286,9 @@ def require_recovery_arm(session, deployment):
     managed.require(policy is not None and armed(session, deployment, policy),
                     "Kvalificering mangler autentificeret armering")
     bound = credential_binding(session, deployment)
+    if deployment.requested_by_user_id is None:
+        from . import clientflow_machine_recovery_exercise as exercise
+        exercise.require_arm_history(session, deployment, policy)
     for event_type in ("rollback_started", "rolled_back"):
         event = managed._credential_event(session, deployment, event_type)
         managed.require(event.credential_id == bound, "Recovery matcher ikke armeret Update-identitet")

@@ -142,13 +142,16 @@ def require_current_scope(policy):
 
 def validate_binding(binding, deployment, policy, *, reinstall_binding=None):
     from . import clientflow_machine_recovery_retry as recovery
+    from . import clientflow_machine_recovery_exercise as exercise
     scope = _scope(policy, deployment.client_id)
     retry = isinstance(binding, dict) and recovery.FIELD in binding
+    exercise_order = isinstance(binding, dict) and exercise.FIELD in binding
     managed.require(deployment.requested_by_user_id is None
         and isinstance(binding, dict) and set(binding) == ({
             "authority", "registry_sha256", "rotation_plan_sha256", "client_id",
             "organization_id", "credential_id", "survey_id", "source_commit",
-            "ci_run_id", "ci_run_attempt"} | ({recovery.FIELD} if retry else set()))
+            "ci_run_id", "ci_run_attempt"} | ({recovery.FIELD} if retry else set())
+            | ({exercise.FIELD} if exercise_order else set()))
         and binding["authority"] == (AUTHORITY if reinstall_binding is None else REINSTALL_AUTHORITY)
         and binding["registry_sha256"] == scope["registry"] and binding["rotation_plan_sha256"] == scope["plan"]
         and type(binding["client_id"]) is int and binding["client_id"] == deployment.client_id
@@ -157,6 +160,10 @@ def validate_binding(binding, deployment, policy, *, reinstall_binding=None):
         and binding["source_commit"] == policy.target["source_commit"]
         and _positive(binding["ci_run_id"]) and _positive(binding["ci_run_attempt"]),
         "Invalid immutable machine installation binding")
+    if exercise_order:
+        managed.require(not retry and reinstall_binding is None and scope.get("fleet") is True,
+                        "Recovery exercise must be the original fleet machine order")
+        exercise.validate_binding(binding[exercise.FIELD], deployment, policy)
     if retry:
         managed.require(reinstall_binding is None, "Recovery retry is not selected rollback reinstallation")
         recovery.validate(binding[recovery.FIELD], deployment, policy, fleet=scope.get("fleet") is True)
@@ -385,6 +392,11 @@ def require_creation(session, *, snapshot, client_id, requested_by_user_id,
             and original_order["rotation_plan_sha256"] == scope["plan"],
             "Recovery retry cannot change credential, organization or reviewed scope")
         binding[recovery.FIELD] = retry_binding
+    elif scope.get("fleet") is True:
+        from . import clientflow_machine_recovery_exercise as exercise
+        reviewed = exercise.available_binding(session, policy, client_id)
+        if reviewed is not None:
+            binding[exercise.FIELD] = reviewed
     return {**managed.authorization_payload(policy), ORDER_FIELD: binding}
 
 
@@ -479,7 +491,9 @@ def require_reinstall_creation(session, *, snapshot, client_id, requested_by_use
             and set(survey["installed_high_water"]) == {CLIENT_ID})),
         "Reinstall source or preserved high-water differs")
     from .clientflow_machine_recovery_retry import FIELD as RECOVERY_RETRY_FIELD
-    binding = {**{k: v for k, v in original_order.items() if k != RECOVERY_RETRY_FIELD},
+    from .clientflow_machine_recovery_exercise import FIELD as RECOVERY_EXERCISE_FIELD
+    binding = {**{k: v for k, v in original_order.items()
+                  if k not in {RECOVERY_RETRY_FIELD, RECOVERY_EXERCISE_FIELD}},
         "authority": REINSTALL_AUTHORITY, "survey_id": survey_id,
         "ci_run_id": ci["run_id"], "ci_run_attempt": ci["run_attempt"]}
     return {**managed.authorization_payload(policy), ORDER_FIELD: binding,
@@ -518,6 +532,12 @@ def require_access(session, deployment):
         "Machine installation is not an active authorized installation")
     managed.require_control_binding(session, policy)
     managed.require_managed_interlocks()
+    from . import clientflow_machine_recovery_exercise as exercise
+    if exercise.FIELD in binding:
+        from . import clientflow_qualification_authority as qualification
+        managed.require(qualification.marker(session, deployment) == policy,
+                        "Machine recovery exercise marker missing")
+        qualification.require_access(session, deployment, policy)
     managed.require_slot(session, deployment)
     managed.require_scope_binding(session, deployment)
     client = session.get(managed.Client, deployment.client_id)
@@ -542,6 +562,14 @@ def visible_to_updater(session, deployment, credential_id):
     if deployment.completed_at is not None:
         return False
     if deployment.state in PREACTIVATION:
+        from . import clientflow_machine_recovery_exercise as exercise
+        from . import clientflow_qualification_authority as qualification
+        binding = bound_order(session, deployment)
+        if exercise.FIELD in binding:
+            policy = qualification.marker(session, deployment)
+            managed.require(policy is not None, "Machine recovery exercise marker missing")
+            if not qualification.armed(session, deployment, policy):
+                return False
         require_access(session, deployment)
     # Once activating, recovery and reporting must not depend on a live
     # readiness flag, a fresh survey, CI availability or the current policy.
