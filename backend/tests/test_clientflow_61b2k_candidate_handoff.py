@@ -481,7 +481,11 @@ def _scenario_closed(scenario, version, seq):
         input_path.write_bytes(historical_1258_source_bytes('client/release/release-input.json'))
     if seq == 1259:
         from clientflow_69f_candidate_contract import SEALED_SUCCESSOR_PINS
-        for name in (*SEALED_SUCCESSOR_PINS, 'client/VERSION', 'client/release/release-input.json'):
+        # The handoff also verifies the entire immutable closed-catalog chain.
+        for name in (*SEALED_SUCCESSOR_PINS, 'client/VERSION', 'client/release/release-input.json',
+                     'backend/service1/clientflow_release_catalog_1252_closed.stage.json',
+                     'backend/service1/clientflow_release_catalog_1254_closed.stage.json',
+                     'backend/service1/clientflow_release_catalog_1255_closed.stage.json'):
             destination = repo / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, destination)
@@ -754,6 +758,9 @@ def test_sealed_successor_1259_full_unsigned_handoff_and_exact_base(scenario):
 
 def test_sealed_successor_handoff_rejects_reused_approved_identity(scenario):
     repo, handoff, _, _ = _scenario_closed(scenario, '1.4.9', 1259)
+    # Prove this fixture passes before injecting the approval lock.
+    assert handoff_gate.source_preflight(repo)['release_id'] == 'clientflow-1.4.9-seq-1259'
+    assert handoff_gate.verify(repo, handoff, source_sha=SHA)['result'] == 'VERIFIED_UNSIGNED_HANDOFF_ONLY'
     lock = repo / 'backend/service1/clientflow_1259_successor_approval.json'
     lock.write_text('{}')
     with pytest.raises(handoff_gate.HandoffError, match='stable_catalog_changed'):
