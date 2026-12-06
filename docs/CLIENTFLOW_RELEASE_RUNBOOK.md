@@ -958,3 +958,28 @@ recovery route. No new candidate identity is introduced by this change; 1259
 remains immutable. The new workflow is a source contract until real successful
 runs are observed for an eligible new candidate. Automatic technical archive
 is not standard promotion or physical qualification.
+
+
+### 69F-I54 — general unsigned candidate source and historical matrix
+
+Future candidate identity is declared in the existing source VERSION and
+release-input.json; no new hardcoded version branch is required. The same
+general contract is used by source admission, candidate handoff, duplicate
+build prevention and archive compatibility scope. It requires the exact
+closed reviewed fleet predecessor (full append-only evidence chain), three
+retained packages, reconciled high-water, exact closed catalog, unused next
+sequence, a newer version, matching platform/runtime inputs and every
+ordinary reviewed archive registration. An unresolved qualification,
+revocation/support mismatch, missing evidence or changed registry fails
+closed. Historical source gates and review entries remain unchanged.
+
+The actual historical transaction matrix requires structured health failure
+journals from 1254 onward and prepared-runtime seals from 1255 onward; future
+sources must satisfy those same invariants, not fall back on failure. The
+1259 archive is included for a subsequent candidate; 1253 remains archived
+qualification-only. CI still executes actual archived code in the isolated
+runner, not physical host health. The generic source contract does not
+approve, build, register, publish, promote or install a release by itself.
+No change to the checked-in 1259 version or runtime bytes is made here.
+The separate independent approved-archive reconstruction and physical
+qualification/standard authority must still be generalized and verified.

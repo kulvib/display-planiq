@@ -40,6 +40,8 @@ def test_general_scope_uses_all_reviewed_ordinary_archives(candidate):
     assert {row["snapshot"]["target_release_id"] for row in rows} == (
         set(refs) - set(registry["archived_qualification_ids"]))
     assert len(rows) == 9
+    from scripts import verify_clientflow_direct_candidate as matrix
+    assert matrix.scope(candidate) == (registry, rows, refs)
 
 
 @pytest.mark.parametrize("case", ["sequence_reuse", "sequence_gap", "version_reuse",

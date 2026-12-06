@@ -112,7 +112,7 @@ def test_ephemeral_envelope_never_becomes_a_workflow_artifact():
     assert uploads[0]["with"]["path"] == "${{ runner.temp }}/CANDIDATE_PREPARATION_MATRIX.json"
 
 
-@pytest.mark.parametrize("sequence", [1250, 1251, 1252, 1254, 1255, 1256, 1257, 1258])
+@pytest.mark.parametrize("sequence", [1250, 1251, 1252, 1254, 1255, 1256, 1257, 1258, 1259, 1260, 1400])
 def test_exact_historical_health_failure_contract(sequence):
     from types import SimpleNamespace
 
