@@ -983,3 +983,26 @@ approve, build, register, publish, promote or install a release by itself.
 No change to the checked-in 1259 version or runtime bytes is made here.
 The separate independent approved-archive reconstruction and physical
 qualification/standard authority must still be generalized and verified.
+
+
+### 69F-I55 — general approved archive verification
+
+The canonical successful archive at exact current main triggers a read-only
+audit for the new general candidate. A manual exact-run recovery is supported.
+It resolves a unique successful approval attempt, verifies the original build,
+matrix and approval metadata, and derives the incoming registration identity
+from these exact bytes. Independently download the three reviewed retained
+predecessors and the new TAR; compare exact immutable metadata and actual tag
+commit, byte digest, source tree, manifest and embedded installer. The
+credential-free isolated worker then reconstructs each runtime at short and
+long paths using the exact reviewed candidate source. Only non-authorizing
+evidence is uploaded, with all runtime and registry authority flags false.
+No candidate-specific code or per-version audit job is required for this path.
+The independent historical archive jobs remain unchanged.
+
+Missing/ambiguous workflow metadata, main changes, unsupported scope, byte
+mismatch or failed reconstruction stops this path. This is archive evidence
+for the existing closed successor planner, not a live fleet observation,
+registry write, server rotation, local pair review or standard promotion.
+Those still require authenticated evidence and explicit reviewed authority.
+No new release identity is introduced here.

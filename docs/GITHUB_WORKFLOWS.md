@@ -24,6 +24,8 @@ Paths below are relative to `.github/workflows/`. Permissions list the workflow/
 
 | ClientFlow automatic technical release continuation ([release-continuation-automatic.yml](../.github/workflows/release-continuation-automatic.yml); registry ID pending first main activation) | Successful same-repository current-main matrix or canonical approval completion. | No manual inputs. Exact green main, eligible unused source, original build and matrix metadata, deterministic approval reference, bounded run/artifact inventories and no automatic retry after any attempt at the exact dispatch SHA. | Dispatches existing canonical approval or archive; contents:read, actions:write. No runtime, signing-key or deployment authority. |
 
+| ClientFlow general approved archive audit ([release-general-archive-audit.yml](../.github/workflows/release-general-archive-audit.yml); registry ID pending first main activation) | Successful canonical archive at exact current main; manual exact-run recovery. | archive_run_id (manual); unique successful approval, canonical build and matrix binding; incoming archive plus three reviewed retained predecessors. | Source-bound independent archive and isolated reconstruction evidence (30 days); contents:read, actions:read. No registry or deployment authority. |
+
 ## Release sequencing and evidence
 
 1. Review exact main and PR head, applicable workflows, security and source identity. Require green PR CI and all applicable PR checks before merge; verify main push CI afterwards. Do not infer success for skipped jobs. Manual main CI is supplemental and forces both host proofs.
