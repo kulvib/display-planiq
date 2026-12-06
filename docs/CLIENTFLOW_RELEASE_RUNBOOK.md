@@ -769,3 +769,17 @@ storage plan are required before registry registration. The closed failed
 1258 rollback operation and its two attempts remain immutable. Do not retry
 that operation or widen its budget. The new source is not an environment
 change, a pilot, or an instruction to deploy Render.
+
+### 69F-I49A — exact approved 1259 archive evidence
+
+Build 47650978314, eight-source matrix 47653080652, approval 47653825833
+and archive 47654069816 passed at source 9b543c4c8753c392f4edadf937457caee6d621ae.
+The approved TAR is 224296960 bytes, SHA-256
+e27da7e0f7a15267c9ffcdc47bf33de3180844cf3311791a66e8850d07d01729,
+GitHub release 471201168, asset 841008481. Approval and archival grant no
+ordinary deployment authority. The additional read-only archive audit independently
+verifies the exact revision-8 retained 1255/1257/1258 archives and 1259,
+including credential-free ordinary and long-path runtime reconstruction.
+Require actual green audit evidence and fresh authenticated live inventory before
+compiling a successor review. Do not change the existing registry, catalog,
+rotation, release authority, client state, or approved archive bytes in this step.
