@@ -349,14 +349,25 @@ def test_managed_signed_transaction_keeps_exact_installation_claim(tmp_path,monk
 
 @pytest.mark.parametrize("interrupt",[None,"grant_durable","before_activation","activation_returned",
                                       "result_durable","result_ack_durable","lost_result_response"])
-def test_managed_executor_restarts_without_repeating_activation(tmp_path,monkeypatch,interrupt):
+@pytest.mark.parametrize("outcome", ["succeeded", "failed"])
+def test_managed_executor_restarts_without_repeating_activation(tmp_path,monkeypatch,interrupt,outcome):
     from copy import deepcopy
     from types import SimpleNamespace
     from clientflow_release import install_coordinator,managed_rollback_preparation as prep
-    from clientflow_release import managed_rollback_execution as executor
+    from clientflow_release import managed_rollback_execution as executor, managed_rollback_closure as close
     from clientflow_release.local_retention import _digest
     from clientflow_release.updater_transport import UpdaterHTTPError
     layout,calls,payload,sign=setup(tmp_path,monkeypatch)
+    monkeypatch.delenv(close.AUTO_FLAG, raising=False)
+    active = PREVIOUS if outcome == "succeeded" else CURRENT
+    previous = CURRENT if outcome == "succeeded" else None
+    if outcome == "failed":
+        original_health = transaction._health_check
+        def fail_target(layout_arg, release_id, *, timeout):
+            original_health(layout_arg, release_id, timeout=timeout)
+            if release_id == PREVIOUS:
+                raise transaction.TransactionError("Synthetic target health failure")
+        monkeypatch.setattr(transaction, "_health_check", fail_target)
     envelope=sign().read_text()
     opid=payload["permit_id"]
     doc={"schema_version":1,"operation_id":opid,"client_id":payload["client_id"],
@@ -385,6 +396,9 @@ def test_managed_executor_restarts_without_repeating_activation(tmp_path,monkeyp
         result=None
         lost=False
         grants=0
+        cleanup_grant=None
+        closure_ack=None
+        before_cleanup=None
         def issue_access_token(self):
             if self.denied:
                 raise UpdaterHTTPError(401,"revoked")
@@ -399,8 +413,47 @@ def test_managed_executor_restarts_without_repeating_activation(tmp_path,monkeyp
                         "evidence_sha256":_digest({"pair":pair,"stable_dispatcher_verified":True}),
                         "envelope_sha256":hashlib.sha256(envelope.encode("ascii")).hexdigest(),
                         "signed_envelope":envelope,"reason":REASON}
+            if path==close.PATH+"/cleanup":
+                assert self.result is not None
+                assert install_coordinator.snapshot(root=root)==prep._binding(data["operation"])
+                local=transaction.load_state(layout)
+                assert local["rollback_reports"][opid]==self.result["receipt"]
+                assert _digest(local)==self.result["state_sha256"]
+                cleaned=deepcopy(local)
+                del cleaned["rollback_reports"][opid]
+                assert payload=={
+                    "operation_id":opid,
+                    "request_sha256":data["operation"]["request_sha256"],
+                    "result_sha256":_digest(self.result),
+                    "cleanup_state_sha256":_digest(cleaned),
+                }
+                self.before_cleanup=deepcopy(local)
+                grant={**payload,"local_cleanup_authorized":True}
+                response={"grant":grant,"grant_sha256":_digest(grant)}
+                assert self.cleanup_grant is None or self.cleanup_grant==response
+                self.cleanup_grant=response
+                return deepcopy(response)
+            if path==close.PATH+"/close":
+                assert self.cleanup_grant is not None
+                assert install_coordinator.snapshot(root=root) is None
+                local=transaction.load_state(layout)
+                cleaned=deepcopy(self.before_cleanup)
+                del cleaned["rollback_reports"][opid]
+                assert local==cleaned
+                grant=self.cleanup_grant["grant"]
+                assert payload=={**{k:v for k,v in grant.items() if k!="local_cleanup_authorized"},
+                    "grant_sha256":self.cleanup_grant["grant_sha256"],"local_claim_released":True}
+                body={**payload,"installation":{
+                    "snapshot":doc["target"] if outcome=="succeeded" else doc["source"],
+                    "highest_release_sequence":1241,"previous_release_id":previous},
+                    "closure_authorized":True}
+                response={"closure":body,"closure_sha256":_digest(body)}
+                assert self.closure_ack is None or self.closure_ack==response
+                self.closure_ack=response
+                return deepcopy(response)
             assert path==executor.PATH+"/reconcile"
-            assert payload["receipt"]["outcome"]=="succeeded" and payload["active_release_id"]==PREVIOUS
+            assert payload["receipt"]["outcome"]==outcome and payload["active_release_id"]==active
+            assert payload["previous_release_id"]==previous
             assert self.result is None or self.result==payload
             self.result=deepcopy(payload)
             if interrupt=="lost_result_response" and not self.lost:
@@ -424,13 +477,24 @@ def test_managed_executor_restarts_without_repeating_activation(tmp_path,monkeyp
             assert not calls
             central.denied=False
     result=executor.run_once(central,config,layout=layout,data=data,status=status)
-    assert result["status"]=="rollback_result_recorded" and result["closure_authorized"] is False
-    assert executor.run_once(central,config,layout=layout,data=data)==result
+    assert result=={"status":"rollback_closed","operation_id":opid,"closure_authorized":True}
     assert calls.count("switch:"+PREVIOUS)==1 and calls.count("health:"+PREVIOUS)==1
-    assert transaction.load_state(layout)["highest_release_sequence"]==1241
-    assert central.result is not None
-    assert prep.has_pending(layout) and executor.has_pending(layout)
-    assert install_coordinator.snapshot(root=root)==prep._binding(data["operation"])
+    assert calls.count("health:"+CURRENT)==(1 if outcome=="failed" else 0)
+    final=transaction.load_state(layout)
+    assert final["highest_release_sequence"]==1241
+    assert final["active_release_id"]==active and final["previous_release_id"]==previous
+    assert final["activation_intent"] is None
+    assert final["used_rollback_permits"][opid]==PREVIOUS
+    assert opid not in final["rollback_reports"]
+    assert central.result is not None and central.closure_ack is not None
+    assert final["history"]==central.before_cleanup["history"]
+    assert not prep.has_pending(layout) and not executor.has_pending(layout)
+    assert not close.has_pending(layout,data)
+    assert install_coordinator.snapshot(root=root) is None
+    assert not (layout.state_root/"managed-rollback-permit.json").exists()
+    # With no preparation left the canonical observer has no transaction to resume.
+    assert prep.run_once(central,config,layout=layout,start=False) is None
+    assert calls.count("switch:"+PREVIOUS)==1
 
 
 
