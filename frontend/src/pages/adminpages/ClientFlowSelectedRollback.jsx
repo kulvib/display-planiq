@@ -26,7 +26,10 @@ export default function ClientFlowSelectedRollback({selected,actorId,revision,av
   const controller=React.useRef(null);
   const inventoryAttempt=React.useRef(null);
   const clientId=selected?.id, organizationId=selected?.organization_id??null, version=selected?.reported_version;
-  const scope=clientId+"|"+organizationId+"|"+version+"|"+revision;
+  // A live authority/status interruption invalidates the reviewed inventory
+  // and password even when the client and policy revision have not changed.
+  // A submitted order retains its persistent receipt locator for reconciliation.
+  const scope=clientId+"|"+organizationId+"|"+version+"|"+revision+"|"+(available===true);
   const availableInventory=inventory?.scope===scope?inventory.value:null;
   const target=availableInventory?.versions.find(row=>row.release_id===targetId);
   const canSubmit=available&&receipt.ready&&!receipt.locator&&!busy&&target?.order_available===true&&
