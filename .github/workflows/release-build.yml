@@ -341,3 +341,11 @@ jobs:
           path: ${{ runner.temp }}/handoff/
           if-no-files-found: error
           retention-days: 30
+
+      - name: Upload verified reproducibility metadata for automatic continuation
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clientflow-reproducible-metadata-${{ inputs.expected_source_sha }}
+          path: ${{ runner.temp }}/handoff/REPRODUCIBILITY.json
+          if-no-files-found: error
+          retention-days: 30
