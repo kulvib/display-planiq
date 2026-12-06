@@ -33,6 +33,8 @@ PROOF = "machine_file_round_trip_verified"
 SIZE = 64
 NAME = "challenge.bin"
 PROBE_SECONDS = 40
+MAX_ATTEMPTS = 3
+RETRY_COOLDOWN_SECONDS = 300
 DENIED = (ValueError, RuntimeError, OSError, TypeError, KeyError, AttributeError)
 
 
@@ -163,6 +165,7 @@ def attempts(session, context):
     rows = session.exec(select(RemoteDesktopSession).where(
         RemoteDesktopSession.client_id == context["client_id"],
         RemoteDesktopSession.user_agent == REASON,
+        RemoteDesktopSession.requested_by_user_id.is_(None),
         RemoteDesktopSession.created_at >= after
     ).order_by(RemoteDesktopSession.created_at.desc(), RemoteDesktopSession.id.desc()).limit(33)).all()
     require(len(rows) <= 32, "File qualification attempt inventory exceeded")
@@ -174,14 +177,27 @@ def attempts(session, context):
             yield row, starts[0]
 
 
+def may_attempt(session, context, *, now):
+    candidates = list(attempts(session, context))
+    require(len(candidates) <= MAX_ATTEMPTS, "Machine file attempt limit exceeded")
+    for row, _ in candidates:
+        if events(session, row.id, PROOF):
+            return False
+    if len(candidates) >= MAX_ATTEMPTS:
+        return False
+    return not candidates or utc(now) >= (
+        utc(candidates[0][0].expires_at) + timedelta(seconds=RETRY_COOLDOWN_SECONDS))
+
+
 def reserve(session, client_id, *, credential_id, token_version, runtime_commit, challenge, now):
+    managed.lock_system_client(session, client_id)
     context = binding(session, client_id, runtime_commit=runtime_commit, now=now, execution=True)
     if context is None:
         return None
     require(context["credential_id"] == credential_id and context["token_version"] == token_version,
             "Connected file credential differs")
     managed.require_quiescent_release_authority(session, now=now)
-    if list(attempts(session, context)):
+    if not may_attempt(session, context, now=now):
         return None
     naive = utc(now).replace(tzinfo=None)
     if session.exec(select(RemoteDesktopSession.id).where(
@@ -223,6 +239,7 @@ def verify_proof(row, start, proof, context, *, now):
 
 
 def record_success(session, sid, context, result, *, now):
+    managed.lock_system_client(session, context["client_id"])
     current = binding(session, context["client_id"], runtime_commit=context["runtime_commit"],
                       now=now, execution=True)
     require(current == context, "Installation, boot or file credential changed")
@@ -231,6 +248,10 @@ def record_success(session, sid, context, result, *, now):
     starts = events(session, sid, START)
     require(is_probe(row) and row.status == "authorized" and len(starts) == 1
             and not events(session, sid, PROOF), "Missing or duplicate machine file challenge")
+    candidates = list(attempts(session, context))
+    require(0 < len(candidates) <= MAX_ATTEMPTS and candidates[0][0].id == sid
+            and all(not events(session, prior.id, PROOF) for prior, _ in candidates[1:]),
+            "Machine file attempt is superseded or already verified")
     stamp = utc(now).replace(tzinfo=None)
     row.status = "disconnected"
     row.disconnected_at = stamp
@@ -250,9 +271,13 @@ def observe(session, client_id, *, runtime_commit, now):
     candidates = list(attempts(session, context))
     if not candidates:
         return None
-    require(len(candidates) == 1, "Ambiguous machine file attempt")
+    require(len(candidates) <= MAX_ATTEMPTS, "Machine file attempt limit exceeded")
     row, start = candidates[0]
     proofs = events(session, row.id, PROOF)
+    for older, _ in candidates[1:]:
+        require(not events(session, older.id, PROOF)
+                and utc(older.expires_at) + timedelta(seconds=RETRY_COOLDOWN_SECONDS)
+                    <= utc(row.created_at), "Ambiguous machine file retry history")
     if not proofs:
         return None
     require(len(proofs) == 1, "Duplicate machine file proof")
