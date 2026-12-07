@@ -1385,3 +1385,12 @@ fullscreen retains its native player without custom HTML zoom controls.
 Unit tests compare the native RDP geometry contract and real Chromium CI
 exercises canvas-stream video, fullscreen, zoom, fit, overflow and exit.
 The synthetic fixture never supplies physical release qualification.
+
+The bounded Livestream browser job also revalidates the current negotiated
+source geometry at claim, media access, successful completion and active
+job reconciliation. The local agent checks its actual producer geometry
+before handing media to the isolated browser and again before submitting
+the receipt. Missing, stale, changed or wrong-generation geometry cannot
+complete a verified job; the failure cleanup remains available. This
+strengthens the actual frame/proportions gate without changing normal
+Livestream controls or qualifying tab visibility/concurrent Remote Desktop.

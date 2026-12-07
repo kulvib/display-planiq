@@ -121,3 +121,68 @@ def test_installed_browser_executable_rejects_writable_binary(tmp_path):
     binary.chmod(0o777)
     with pytest.raises(RuntimeError,match="Untrusted Chrome executable"):
         worker.trusted_chrome(binary)
+
+
+@pytest.mark.parametrize("change",[
+    {"width":1280},{"changes":1},{"generation_id":"other"},
+    {"observed_at":0},None,
+])
+def test_changed_live_geometry_cannot_finish_verified_job(monkeypatch,change):
+    from service1 import livestream_v2 as ls
+    now=datetime.now(timezone.utc)
+    row,header,result=fixture()
+    bound={"client_id":27,"credential_id":"credential","token_version":1,
+           "runtime_commit":"a"*40}
+    row.payload["binding"]=bound
+    row.client_id=27
+    row.command_type=q.COMMAND
+    row.state=q.RUNNING
+    row.created_at=now-timedelta(seconds=5)
+    row.lease_expires_at=now+timedelta(seconds=30)
+    claim="claim-token"
+    row.claim_token_digest=q.digest(claim.encode("ascii"))
+    credential=SimpleNamespace(id="credential",client_id=27,token_version=1,revoked_at=None)
+    generation=SimpleNamespace(id=GEN,state="running",created_at=now-timedelta(seconds=30))
+    geometry={"generation_id":GEN,"width":2560,"height":1080,
+              "changes":0,"observed_at":now.timestamp()}
+    status=SimpleNamespace(status_payload={"capture_geometry":geometry})
+    db=SimpleNamespace(refresh=lambda *_:None,
+        exec=lambda *_:SimpleNamespace(one_or_none=lambda:status))
+    monkeypatch.setattr(q.managed,"lock_system_client",lambda *_:None)
+    monkeypatch.setattr(q.managed,"require_quiescent_release_authority",lambda *a,**kw:None)
+    monkeypatch.setattr(q,"context",lambda *a,**kw:bound)
+    monkeypatch.setattr(q,"_viewer",lambda *_:SimpleNamespace(ended_at=None))
+    monkeypatch.setattr(ls,"current_generation",lambda *_:generation)
+    monkeypatch.setattr(ls,"explicit_stop_latched",lambda *_:False)
+    closed=[]
+    monkeypatch.setattr(q,"close",lambda *a,**kw:closed.append(kw))
+
+    # Actual completion path, not only the isolated geometry validator.
+    q.finish(db,row,credential,claim,now,result=result)
+    assert closed==[{"success":True,"result":q.validate_result(row,result)}]
+    closed.clear()
+    status.status_payload["capture_geometry"]=None if change is None else {**geometry,**change}
+    with pytest.raises(ValueError):
+        q.finish(db,row,credential,claim,now,result=result)
+    assert closed==[]
+    # A geometry rejection does not prevent explicit failed-job cleanup.
+    q.finish(db,row,credential,claim,now)
+    assert closed==[{}]
+
+
+def test_local_source_geometry_is_checked_at_both_browser_boundaries(tmp_path,monkeypatch):
+    from clientflow_runtime import livestream_browser_agent as agent
+    _,header,_=fixture()
+    producer=tmp_path/"producer.json"
+    producer.write_text('{"state":"running"}',encoding="utf-8")
+    monkeypatch.setattr(agent,"PRODUCER_STATUS_PATH",producer)
+    current={"generation_id":GEN,"width":2560,"height":1080}
+    monkeypatch.setattr(agent,"geometry",lambda _:current)
+    agent.require_job_geometry(header)
+    for changed in ({"width":1280},{"height":720},{"generation_id":"other"}):
+        monkeypatch.setattr(agent,"geometry",lambda _,changed=changed:{**current,**changed})
+        with pytest.raises(ValueError,match="source geometry"):
+            agent.require_job_geometry(header)
+    monkeypatch.setattr(agent,"geometry",lambda _:None)
+    with pytest.raises(ValueError,match="source geometry"):
+        agent.require_job_geometry(header)

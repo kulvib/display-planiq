@@ -61,11 +61,20 @@ def capability():
         return 0
 
 
+def require_job_geometry(header):
+    producer = json.loads(PRODUCER_STATUS_PATH.read_text(encoding="utf-8"))
+    observed = geometry(producer)
+    if (observed is None or observed["generation_id"] != header["generation_id"]
+            or (observed["width"], observed["height"]) != (header["width"], header["height"])):
+        raise ValueError("Current browser qualification source geometry differs")
+
+
 def run_job(transport, offer):
     if (not isinstance(offer,dict) or set(offer)!={"header","claim_token"}
             or not isinstance(offer["claim_token"],str) or not 32<=len(offer["claim_token"])<=128):
         raise ValueError("Invalid browser qualification offer")
     header = wire.validate_header(offer["header"])
+    require_job_geometry(header)
     cid = transport.credential.client_id
     prefix = f"/api/livestream-agent/clients/{cid}/qualification-browser/{header['job_id']}"
     claim = {"claim_token":offer["claim_token"]}
@@ -88,6 +97,9 @@ def run_job(transport, offer):
         raise RuntimeError("Actual browser qualification did not complete")
     payload = result["result"]
     wire.validate_metrics(payload["metrics"],header)
+    # The finite decoded snapshot alone cannot establish that its source
+    # stayed at the selected geometry while the actual browser ran.
+    require_job_geometry(header)
     transport.json_request("POST",prefix+"/complete",json_body={**claim,"result":payload},timeout=8)
 
 

@@ -275,7 +275,15 @@ def validate_result(row,result):
             "metrics":dict(metrics)}
 
 
-def _validate_running(session,row,credential,claim,now):
+def _require_job_geometry(session,row,generation,now):
+    status = session.exec(select(LivestreamV2AgentStatus).where(
+        LivestreamV2AgentStatus.client_id==row.client_id)).one_or_none()
+    require(status is not None, "Current Livestream source geometry missing")
+    require(capture_geometry(status,generation,now)==row.payload["geometry"],
+            "Browser qualification source geometry changed")
+
+
+def _validate_running(session,row,credential,claim,now,*,verify_geometry=True):
     from . import livestream_v2 as ls
     require(row is not None and row.command_type==COMMAND and row.state==RUNNING
         and row.claim_token_digest and isinstance(claim,str)
@@ -291,6 +299,8 @@ def _validate_running(session,row,credential,claim,now):
     require(generation is not None and generation.id==row.payload["generation_id"]
         and generation.state=="running" and not ls.explicit_stop_latched(session,row.client_id),
         "Browser qualification generation changed")
+    if verify_geometry:
+        _require_job_geometry(session,row,generation,now)
     return generation
 
 
@@ -312,6 +322,7 @@ def claim(session,credential,now):
     require(_viewer(session,row).ended_at is None and generation is not None
             and generation.id==row.payload["generation_id"] and generation.state=="running"
             and not ls.explicit_stop_latched(session,row.client_id),"Browser qualification generation changed")
+    _require_job_geometry(session,row,generation,now)
     raw=secrets.token_urlsafe(32)
     row.claim_token_digest=digest(raw.encode("ascii"))
     row.lease_expires_at=min(_deadline(row),utc(now)+timedelta(seconds=CLAIM_SECONDS)).replace(tzinfo=None)
@@ -343,7 +354,8 @@ def read_asset(session,row,credential,claim_token,name,now,*,asset_root=ASSET_RO
 def finish(session,row,credential,claim_token,now,*,result=None):
     managed.lock_system_client(session,credential.client_id)
     session.refresh(row)
-    _validate_running(session,row,credential,claim_token,now)
+    # A failed job may still close after source geometry changed; success may not.
+    _validate_running(session,row,credential,claim_token,now,verify_geometry=result is not None)
     if result is None:
         close(session,row,now)
         return
@@ -413,6 +425,9 @@ def tick(session,*,runtime_commit,now):
                     and generation.id==row.payload["generation_id"]
                     and generation.state in {"starting","running"}
                     and not ls.explicit_stop_latched(session,row.client_id),"Browser job scope changed")
+            if row.state in {READY,RUNNING}:
+                require(generation.state=="running","Browser qualification generation stopped running")
+                _require_job_geometry(session,row,generation,now)
         except DENIED:
             close(session,row,now)
             return
