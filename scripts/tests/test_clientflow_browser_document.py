@@ -173,6 +173,8 @@ def test_fullscreen_surface_is_fenced_to_same_target_before_and_after(monkeypatc
 def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
     """CI-only synthetic pixels in the real shipped viewer, never a GNOME login."""
     import asyncio
+    from urllib.parse import urlsplit
+    from urllib.request import build_opener, ProxyHandler
     from websockets.legacy.client import connect
     from clientflow_runtime import native_rdp_browser_observation as native
     from clientflow_runtime.browser_pixels import MAX_BASE64_BYTES
@@ -184,13 +186,10 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
         if os.environ.get("GITHUB_ACTIONS")=="true":
             pytest.fail("Real Chromium browser required in CI")
         pytest.skip("No local Chromium")
-    with socket.socket() as port:
-        try:
-            port.bind(("127.0.0.1",9222))
-        except OSError:
-            if os.environ.get("GITHUB_ACTIONS")=="true":
-                pytest.fail("Reserved CDP port unavailable")
-            pytest.skip("Local CDP port already in use")
+    # Chrome allocates its own loopback port and writes it into this
+    # test's unique profile. Never attach to the kiosk's fixed port.
+    profile=tmp_path/"rdp-chrome"
+    opener=build_opener(ProxyHandler({}))
 
     html="""<!doctype html><meta charset="utf-8"><style>
     body{margin:0}iframe{display:block;width:700px;height:420px;border:0}</style>
@@ -246,19 +245,28 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
     try:
         process=subprocess.Popen([browser,"--headless","--no-sandbox","--disable-dev-shm-usage",
             "--no-first-run","--no-default-browser-check","--window-size=1000,800",
-            "--remote-debugging-address=127.0.0.1","--remote-debugging-port=9222",
-            f"--user-data-dir={tmp_path/'rdp-chrome'}",url],
+            "--remote-debugging-address=127.0.0.1","--remote-debugging-port=0",
+            f"--user-data-dir={profile}",url],
             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         deadline=time.monotonic()+15
         last=None
         while time.monotonic()<deadline and process.poll() is None:
             try:
-                pages=[x for x in doc._read_json("/json") if x.get("type")=="page" and x.get("url")==url]
+                port=int((profile/"DevToolsActivePort").read_text(encoding="ascii").splitlines()[0])
+                assert 0<port<=65535
+                with opener.open(f"http://127.0.0.1:{port}/json/list",timeout=1) as response:
+                    targets=json.load(response)
+                pages=[x for x in targets if x.get("type")=="page" and x.get("url")==url]
                 assert len(pages)==1
-                ws_url=doc._page_socket(pages[0]["webSocketDebuggerUrl"],pages[0]["id"])
+                ws_url=pages[0]["webSocketDebuggerUrl"]
+                parsed=urlsplit(ws_url)
+                assert (parsed.scheme,parsed.hostname,parsed.port)==("ws","127.0.0.1",port)
+                assert parsed.path=="/devtools/page/"+pages[0]["id"]
+                assert parsed.username is None and parsed.password is None
+                assert not parsed.query and not parsed.fragment
                 result=asyncio.run(asyncio.wait_for(observe(ws_url,marker),timeout=4))
                 break
-            except (OSError,ValueError,KeyError,AssertionError,TimeoutError) as exc:
+            except (OSError,ValueError,KeyError,IndexError,AssertionError,TimeoutError) as exc:
                 last=exc
                 time.sleep(.2)
         else:
