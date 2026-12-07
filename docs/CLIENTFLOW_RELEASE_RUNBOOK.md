@@ -1370,3 +1370,18 @@ approved physical release. The worker refuses to start below 1 GiB
 available memory or two available CPUs. No new service, deployment,
 release review pin, physical PASS or promotion is authorized by this
 source change.
+
+
+### 69F-I62R — shared Livestream fullscreen presentation
+
+Both Control Room Livestream and overview tiles use a presentation-only
+viewport: fit without upscaling, native 1:1 CSS pixels, 25–200% explicit
+zoom, mouse drag / scroll / touch panning, decoded intrinsic resolution
+and accessible fullscreen exit. The actual video and stream stay mounted
+during display-mode transitions; no client resolution, playback seek,
+encoder, viewer lease or credential changes. Unavailable source geometry
+disables zoom. Element fullscreen is preferred; iPhone native-video-only
+fullscreen retains its native player without custom HTML zoom controls.
+Unit tests compare the native RDP geometry contract and real Chromium CI
+exercises canvas-stream video, fullscreen, zoom, fit, overflow and exit.
+The synthetic fixture never supplies physical release qualification.
