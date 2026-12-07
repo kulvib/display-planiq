@@ -1832,7 +1832,15 @@ def get_chrome_status(id: int, session=Depends(get_session), user=Depends(get_cu
     if not client or presence is None:
         raise HTTPException(status_code=404, detail="Client not found")
     _require_client_read_access(user, client)
+    return _project_control_room_hot_read(session, client, presence, status_rows)
 
+
+def _project_control_room_hot_read(session, client, presence, status_rows):
+    """Existing read projection only; callers own authorization and row scope.
+
+    Also consumed by the internal read-only release qualification observer.
+    This is not a route, principal factory, or credential admission path.
+    """
     client_id = int(client.id)
     display_projection = display_read_projections(
         session,

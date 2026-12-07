@@ -265,6 +265,19 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                 checks.append(_entry(name,"FAIL","authenticated_actual_published_media_browser_frames"))
         elif name == "livestream_actual_frames_and_proportions" and publication is not None:
             checks.append(_entry(name,"NOT_OBSERVED","server_media_publication_only",supporting_evidence=publication))
+        elif name == "system_network_diagnostics_configuration_updates" and all(row["state"]=="PASS" for row in live):
+            from scripts.clientflow_qualification_control_room import observe as observe_control_room
+            from scripts.clientflow_qualification_live_runtime import DENIED as CONTROL_ROOM_DENIED
+            try:
+                latest=managed.latest_order(session,client_id)
+                managed.require(latest is not None and latest.completed_at is not None,
+                                "Control Room installation missing")
+                proof=observe_control_room(session,client_id,policy,now=now,
+                    completed_at=latest.completed_at,boot=live[0]["evidence"]["boot_id"])
+                checks.append(_entry(name,"NOT_OBSERVED","authenticated_control_room_projection_only",
+                    **({"supporting_evidence":proof} if proof else {})))
+            except CONTROL_ROOM_DENIED:
+                checks.append(_entry(name,"FAIL","authenticated_control_room_projection_only"))
         else:
             checks.append(_entry(name, "NOT_OBSERVED", "no_authenticated_functional_producer"))
     managed.require(tuple(row["check"] for row in checks) == MACHINE_REQUIRED + FUNCTIONAL_REQUIRED,

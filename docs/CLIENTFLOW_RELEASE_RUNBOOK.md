@@ -1444,3 +1444,16 @@ input exercise still requires a positively enforced compositor-level
 input fence or isolated test surface/session that cannot deliver input to
 ordinary kiosk content on loss of focus; polling GTK focus alone does not
 provide that guarantee. No runtime input authority is opened here.
+
+### Authenticated Control Room read projection
+
+The automatic qualification observer now independently compares the exact
+production hot-read projection used by GET /clients/{id}/chrome-status with
+the authenticated same-boot Status, Display and System observations and the
+applied desired configuration. The existing HTTP route still requires its
+normal authorization; the shared internal projection is not an endpoint.
+System, network/time, diagnostic services, configured URL/refresh interval,
+APT and firmware counts/freshness must agree. No private projection values
+are returned in qualification evidence. The result remains supporting
+evidence (NOT_OBSERVED for the functional gate); the real browser rendering
+and live refresh are not inferred from a valid server projection.
