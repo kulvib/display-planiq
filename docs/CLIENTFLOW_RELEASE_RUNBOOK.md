@@ -1530,3 +1530,22 @@ the actual committed order, never invent a deployment ID. The recovery
 retry is independently authenticated and must use its own operation ID.
 No ordinary distribution, fresh installation, promotion or human UI approval
 is opened. All physical results remain unobserved until they actually occur.
+
+
+### 69F-I64A — independent registered local-pair archive audit
+
+The physical 1260 incoming recovery and subsequent Server rollback/reinstall
+cycle completed on 2026-12-07; the authenticated backend journal reports
+cycle_complete. This does not certify local rollback or other browser gates.
+The separate reviewed local-pair audit resolves the exact successor registry,
+its predecessor and independently pinned archive references, downloads only
+the four registered approved TARs with read-only GitHub permissions, then
+runs the existing isolated credential-free preparation and dispatcher proof.
+The default scope is the registered active successor; an explicitly supplied
+historical successor must resolve to a unique reviewed chain entry.
+For 1260 the selected local-only predecessor is 1258, with 1259 retained
+as the non-selected previous release. Never infer a live local seal from
+archive preparation or reuse the 1259 local review for 1260. The output
+must be independently inspected and pinned before a new machine local
+exercise can be admitted. No runtime, signer, deployment, rollback, registry
+or promotion authority is changed by this audit.

@@ -73,6 +73,43 @@ def scope(source_id):
             "local_targets": local, "references": {rid: reference[rid] for rid in sorted(ids)}}
 
 
+def download_inputs(directory, source_id):
+    """Independently download the exact registered archives, without authority."""
+    from service1.clientflow_fleet_review_chain import reviewed_chain
+    from scripts.verify_clientflow_managed_archive import (
+        download, registered_metadata, verify_download,
+    )
+
+    plan = scope(source_id)
+    entries = [entry for entry in reviewed_chain()
+               if entry["review"]["draft_registry_fingerprint"] == plan["registry_sha256"]]
+    require(len(entries) == 1, "Exact successor archive review required")
+    rows = {row["snapshot"]["target_release_id"]: row
+            for row in entries[0]["review"]["registry_draft"]["releases"]}
+    require(all(rows[rid]["snapshot"] == ref["snapshot"]
+                for rid, ref in plan["references"].items()),
+            "Registered archive snapshots differ")
+    directory.mkdir(mode=0o700, parents=False, exist_ok=False)
+    evidence = []
+    for rid, ref in plan["references"].items():
+        row = rows[rid]
+        metadata = registered_metadata(row)
+        require(all(metadata[key] == ref[key] for key in
+                    ("github_release_id", "asset_id", "tag", "approval_run_id")),
+                "Registered archive metadata differs")
+        path = directory / (rid + ".tar")
+        download(metadata["asset_id"], path, ref["snapshot"]["bundle_size"])
+        observed = {**metadata, **verify_download(path, row),
+                    "snapshot": row["snapshot"], "downloaded_bytes_verified": True}
+        require(observed == ref and registered_metadata(row) == metadata,
+                "Registered archive byte evidence differs")
+        evidence.append(observed)
+    with (directory / "references.json").open("x", encoding="utf-8") as handle:
+        json.dump(evidence, handle, sort_keys=True)
+    read_inputs(directory, plan)
+    print("APPROVED_LOCAL_PAIR_ARCHIVES_DOWNLOADED=PASS_NOT_AUTHORIZED")
+
+
 def read_inputs(directory, plan):
     ids = set(plan["references"])
     require(directory.is_dir() and not directory.is_symlink()
@@ -334,11 +371,22 @@ def main():
         print(json.dumps(worker(Path(sys.argv[2]), Path(sys.argv[3]), json.load(sys.stdin)), sort_keys=True))
         return
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source-release-id", required=True)
+    parser.add_argument("--source-release-id")
     parser.add_argument("--directory", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--download", action="store_true")
     args = parser.parse_args()
-    compare(args.directory, args.output, args.source_release_id)
+    sys.path[:0] = [str(ROOT), str(ROOT / "backend"), str(ROOT / "client/release/lib")]
+    from service1.clientflow_managed_release_registry import load_registry
+
+    source_id = args.source_release_id or load_registry()["active"]["target_release_id"]
+    require(os.geteuid() != 0, "Unprivileged runner required")
+    if args.download:
+        require(args.output is None, "Download does not produce qualification evidence")
+        download_inputs(args.directory, source_id)
+    else:
+        require(args.output is not None, "Evidence output required")
+        compare(args.directory, args.output, source_id)
 
 
 if __name__ == "__main__":

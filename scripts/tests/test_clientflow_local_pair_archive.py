@@ -79,3 +79,50 @@ def test_archive_workflow_reuses_downloads_without_credentials_or_authority():
     assert set(review.FLAGS) >= {"actual_client_rollback_verified", "actual_activation_verified",
         "direct_forward_certified", "registry_write_authorized", "rollback_authorized",
         "reinstall_authorized", "promotion_authorized", "deployment_authorized"}
+
+
+def test_registered_archive_download_requires_immutable_metadata_and_bytes(tmp_path, monkeypatch):
+    from scripts import verify_clientflow_managed_archive as archive
+
+    plan = review.scope("clientflow-1.4.10-seq-1260")
+    refs = plan["references"]
+    calls = []
+
+    def metadata(row):
+        ref = refs[row["snapshot"]["target_release_id"]]
+        return {key: ref[key] for key in
+                ("github_release_id", "asset_id", "tag", "approval_run_id")}
+
+    def download(asset, path, size):
+        calls.append(asset)
+        path.write_bytes(b"fixture only")
+
+    def verify(path, row):
+        ref = refs[row["snapshot"]["target_release_id"]]
+        return {key: ref[key] for key in ("source_tree_sha256", "manifest_sha256")}
+
+    monkeypatch.setattr(archive, "registered_metadata", metadata)
+    monkeypatch.setattr(archive, "download", download)
+    monkeypatch.setattr(archive, "verify_download", verify)
+    directory = tmp_path / "verified"
+    review.download_inputs(directory, plan["source_id"])
+    review.read_inputs(directory, plan)
+    assert len(calls) == 4
+    monkeypatch.setattr(archive, "verify_download",
+                        lambda path, row: {**verify(path, row), "manifest_sha256": "0" * 64})
+    with pytest.raises(ValueError, match="byte evidence differs"):
+        review.download_inputs(tmp_path / "wrong", plan["source_id"])
+    assert not (tmp_path / "wrong" / "references.json").exists()
+
+
+def test_general_local_archive_workflow_is_non_authorizing_and_credential_separated():
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/release-local-pair-audit.yml").read_text())
+    assert workflow["permissions"] == {"contents": "read", "actions": "read"}
+    steps = workflow["jobs"]["verify"]["steps"]
+    assert "--download" in steps[1]["run"]
+    assert "GH_TOKEN" in steps[1]["env"]
+    assert set(steps[2]["env"]) == {"SOURCE_RELEASE_ID"}
+    assert "--download" not in steps[2]["run"]
+    assert "--output" in steps[2]["run"]
+    assert steps[3]["with"]["if-no-files-found"] == "error"
