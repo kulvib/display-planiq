@@ -210,22 +210,69 @@ try {
     cdp.addEventListener("open", ok, { once: true });
     cdp.addEventListener("error", bad, { once: true });
   });
-  const result = await new Promise((ok, bad) => {
-    const timer = setTimeout(() => bad(Error("Chromium MSE proof timed out")), 40000);
-    cdp.addEventListener("message", event => {
-      const m = JSON.parse(event.data);
-      if (m.id !== 1) return;
-      clearTimeout(timer);
-      if (m.error || m.result?.exceptionDetails) {
-        bad(Error(JSON.stringify(m.error || m.result.exceptionDetails))); return;
-      }
-      ok(m.result?.result?.value);
+  let rpcId = 0;
+  function rpc(method, params = {}, timeout = 3000) {
+    const id = ++rpcId;
+    return new Promise((ok, bad) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        cdp.removeEventListener("message", receive);
+        cdp.removeEventListener("close", closed);
+      };
+      const closed = () => { cleanup(); bad(Error("Chromium CDP connection closed")); };
+      const receive = event => {
+        const m = JSON.parse(event.data);
+        if (m.id !== id) return;
+        cleanup();
+        if (m.error || m.result?.exceptionDetails) {
+          const error = Error(JSON.stringify(m.error || m.result.exceptionDetails));
+          error.protocol = m.error;
+          bad(error);
+        } else ok(m.result);
+      };
+      const timer = setTimeout(() => { cleanup(); bad(Error("Chromium CDP command timed out")); }, timeout);
+      cdp.addEventListener("message", receive);
+      cdp.addEventListener("close", closed, { once: true });
+      try { cdp.send(JSON.stringify({ id, method, params })); }
+      catch (error) { cleanup(); bad(error); }
     });
-    cdp.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: {
-      expression: '(async () => { for (let i = 0; i < 100; i++) { if (window.__livestreamProof) return await window.__livestreamProof; await new Promise(resolve => setTimeout(resolve, 100)); } throw Error("page proof module did not load"); })()',
-      awaitPromise: true, returnByValue: true,
-    } }));
-  });
+  }
+  async function frameIdentity() {
+    const frame = (await rpc("Page.getFrameTree")).frameTree.frame;
+    assert.equal(frame.url, pageUrl, "Unexpected Chromium fixture navigation");
+    assert.ok(frame.id && frame.loaderId && !frame.parentId && !frame.unreachableUrl,
+      "Chromium fixture document is not committed");
+    return [frame.id, frame.loaderId];
+  }
+  // /json/list may advertise the destination URL before the initial document
+  // has committed. Only the read-only startup observation may retry a destroyed
+  // execution context; the actual one-shot media proof is never restarted.
+  let readyFrame;
+  const startupDeadline = Date.now() + 10000;
+  while (Date.now() < startupDeadline) {
+    try {
+      const observed = await rpc("Runtime.evaluate", {
+        expression: '({url:location.href,ready:document.readyState,proof:!!window.__livestreamProof})',
+        returnByValue: true,
+      });
+      const value = observed?.result?.value;
+      if (value?.url === pageUrl && value.ready === "complete" && value.proof === true) {
+        readyFrame = await frameIdentity();
+        break;
+      }
+    } catch (error) {
+      if (error.protocol?.code !== -32000 ||
+          error.protocol?.message !== "Execution context was destroyed.") throw error;
+    }
+    await sleep(100);
+  }
+  assert.ok(readyFrame, "Committed Chromium proof module missing");
+  const reply = await rpc("Runtime.evaluate", {
+    expression: "window.__livestreamProof",
+    awaitPromise: true, returnByValue: true,
+  }, 40000);
+  assert.deepEqual(await frameIdentity(), readyFrame, "Chromium navigated during media proof");
+  const result = reply?.result?.value;
   console.log("CHROMIUM_PROOF_RESULT", JSON.stringify(result));
   assert.ok(!result?.error, result?.error);
   assert.equal(result?.value?.pass, true);
