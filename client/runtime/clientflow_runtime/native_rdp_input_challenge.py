@@ -1,0 +1,154 @@
+"""Fixed, content-free client-side input challenge for a reviewed native RDP job.
+
+No network, injection, arbitrary command or persistence. Only actual local
+event handlers may advance the state in the GTK surface. The per-step markers
+are observations for an independent browser compositor, not authentication.
+"""
+from hashlib import sha256
+import math
+import re
+
+PHASES = ("pointer", "click", "drag", "scroll", "keyboard", "complete")
+LEFT = (.25, .5)
+RIGHT = (.75, .5)
+
+
+def markers(seed):
+    if not isinstance(seed,str) or not re.fullmatch(r"[a-f0-9]{64}",seed):
+        raise ValueError("Invalid input qualification challenge")
+    result=[]
+    for phase in PHASES:
+        # Distinct and nonuniform across every step, including after keyboard.
+        for retry in range(256):
+            digest=sha256(f"clientflow-rdp-input-v1:{seed}:{phase}:{retry}".encode("ascii")).digest()
+            marker=format(int.from_bytes(digest[:3],"big"),"024b")
+            if 6<=marker.count("1")<=18 and marker not in result:
+                result.append(marker)
+                break
+        else:
+            raise ValueError("Unable to derive visual challenge")
+    return tuple(result)
+
+
+def point(x,y):
+    if (type(x) not in (int,float) or type(y) not in (int,float)
+            or not math.isfinite(x) or not math.isfinite(y)
+            or not 0<=x<=1 or not 0<=y<=1):
+        return None
+    return (x,y)
+
+
+def near(value,target):
+    return value is not None and abs(value[0]-target[0])<=.045 and abs(value[1]-target[1])<=.09
+
+
+class InputChallenge:
+    """Requires ordered actual local gestures, never a remote 'step passed' flag."""
+
+    def __init__(self,seed):
+        self._markers=markers(seed)
+        self._phase=0
+        self._pressed=False
+        self._drag_origin=None
+        self._drag_crossed=False
+        self._key_pressed=False
+        self._position=None
+
+    @property
+    def phase(self):
+        return PHASES[self._phase]
+
+    @property
+    def marker(self):
+        return self._markers[self._phase]
+
+    def _advance(self):
+        if self.phase=="complete":
+            return False
+        self._phase+=1
+        self._pressed=False
+        self._drag_origin=None
+        self._drag_crossed=False
+        self._key_pressed=False
+        return True
+
+    def motion(self,x,y):
+        self._position=point(x,y)
+        if self.phase=="pointer" and near(self._position,LEFT):
+            return self._advance()
+        return False
+
+    def leave(self):
+        self._position=None
+        self._pressed=False
+        self._drag_origin=None
+        self._drag_crossed=False
+        self._key_pressed=False
+
+    def click_press(self,x,y,count):
+        if self.phase=="click":
+            self._pressed=(type(count) is int and count==1 and near(point(x,y),LEFT))
+        return False
+
+    def click_release(self,x,y,count):
+        if self.phase!="click":
+            return False
+        pressed,self._pressed=self._pressed,False
+        if pressed and type(count) is int and count==1 and near(point(x,y),LEFT):
+            return self._advance()
+        return False
+
+    def drag_begin(self,x,y):
+        value=point(x,y)
+        if self.phase=="drag":
+            self._drag_origin=value if near(value,LEFT) else None
+            self._drag_crossed=False
+        return False
+
+    def drag_update(self,dx,dy):
+        if self.phase!="drag" or self._drag_origin is None:
+            return False
+        if (type(dx) not in (int,float) or type(dy) not in (int,float)
+                or not math.isfinite(dx) or not math.isfinite(dy)):
+            self._drag_origin=None
+            return False
+        current=point(self._drag_origin[0]+dx,self._drag_origin[1]+dy)
+        if current is None or abs(current[1]-LEFT[1])>.12:
+            self._drag_origin=None
+        elif .42<=current[0]<=.58:
+            self._drag_crossed=True
+        return False
+
+    def drag_end(self,dx,dy):
+        if self.phase!="drag" or self._drag_origin is None:
+            return False
+        origin=self._drag_origin
+        self.drag_update(dx,dy)
+        valid=self._drag_origin is not None and self._drag_crossed
+        self._drag_origin=None
+        self._drag_crossed=False
+        if valid and near(point(origin[0]+dx,origin[1]+dy),RIGHT):
+            self._position=point(origin[0]+dx,origin[1]+dy)
+            return self._advance()
+        return False
+
+    def scroll(self,dx,dy):
+        if (self.phase=="scroll" and near(self._position,RIGHT)
+                and type(dx) in (int,float) and type(dy) in (int,float)
+                and math.isfinite(dx) and math.isfinite(dy)
+                and 0<dy<=20 and abs(dx)<.1):
+            return self._advance()
+        return False
+
+    def key_press(self,space,unmodified):
+        if self.phase=="keyboard":
+            self._key_pressed=(space is True and unmodified is True)
+        return False
+
+    def key_release(self,space,unmodified):
+        if self.phase!="keyboard":
+            return False
+        pressed,self._key_pressed=self._key_pressed,False
+        if pressed and space is True and unmodified is True:
+            return self._advance()
+        return False

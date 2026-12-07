@@ -1413,3 +1413,21 @@ establish an authenticated release gate. The observer still needs to be
 connected to the reviewed machine-only session, sealed autologin, independent
 actual client challenge lifecycle, input and fullscreen/zoom exercise. No
 human impersonation, new authority, deployment or graphical PASS is created.
+
+### Native RDP ordered client input challenge
+
+A fixed fullscreen GTK4 fixture receives local pointer motion, primary-button
+click, drag with intermediate crossing, downward scroll and unmodified
+space press/release in order. Each completed step changes the same bounded
+two-band visual pattern to a distinct seed-derived marker. An independent
+browser compositor can therefore distinguish actual local state transitions
+from mere browser input dispatch or encrypted transport counters. No
+arbitrary keyboard content, coordinate history, screenshot, command,
+network or persistent state is retained. The fixture refuses to advance
+unless mapped, fullscreen, active and focused, and self-closes on loss of
+that state, deadline or completion. It is not exposed through ordinary
+Shout, capture or input RPC. Its invocation and remote input must still be
+fenced to the exact reviewed machine session, including prevention of
+input reaching normal kiosk content if the fixture closes. The synthetic
+state tests do not establish GTK/Wayland behavior, native RDP login, remote
+input, or physical release qualification.
