@@ -40,8 +40,11 @@ def _paeth(a, b, c):
     return a if pa <= pb and pa <= pc else b if pb <= pc else c
 
 
-def observe_png(encoded, clip):
-    """Strictly decode the bounded screenshot, without keeping image content."""
+def observe_png(encoded, clip, *, marker=None):
+    """Strictly decode the bounded screenshot; optionally match a visual challenge."""
+    if marker is not None:
+        from .remote_desktop_visual_pattern import valid_marker, measure_scaled_pixels
+        require(valid_marker(marker))
     require(isinstance(encoded, str) and 0 < len(encoded) <= MAX_BASE64_BYTES)
     raw = base64.b64decode(encoded, validate=True)
     require(len(raw) <= MAX_PNG_BYTES and raw.startswith(b"\x89PNG\r\n\x1a\n"))
@@ -77,7 +80,8 @@ def observe_png(encoded, clip):
     width, height, channels = header
     require(abs(width * clip["height"] - height * clip["width"])
             <= 2 * max(clip["width"], clip["height"]))
-    target = min(SAMPLE_DIMENSION, max(clip["width"], clip["height"]))
+    target = min(480 if marker is not None else SAMPLE_DIMENSION,
+                 max(clip["width"], clip["height"]))
     require(target - 1 <= max(width, height) <= min(MAX_DIMENSION, 4 * target + 1))
     stride = width * channels
     expected = height * (stride + 1)
@@ -88,6 +92,7 @@ def observe_png(encoded, clip):
     previous = bytearray(stride)
     low = [255, 255, 255]
     high = [0, 0, 0]
+    challenge_pixels = bytearray() if marker is not None else None
     for i in range(height):
         start = i * (stride + 1)
         method = scan[start]
@@ -105,7 +110,13 @@ def observe_png(encoded, clip):
                 high[channel] = max(high[channel], row[j])
             else:
                 require(row[j] == 255)  # transparent pixels do not prove visible content
+        if challenge_pixels is not None:
+            challenge_pixels.extend(row)
         previous = row
-    return {"sample_width": width, "sample_height": height,
-            "viewport_width": clip["width"], "viewport_height": clip["height"],
-            "nonuniform": any(b - a >= 16 for a, b in zip(low, high, strict=True))}
+    result = {"sample_width": width, "sample_height": height,
+              "viewport_width": clip["width"], "viewport_height": clip["height"],
+              "nonuniform": any(b - a >= 16 for a, b in zip(low, high, strict=True))}
+    if challenge_pixels is not None:
+        result.update(measure_scaled_pixels(challenge_pixels,width=width,height=height,
+                      stride=stride,channels=channels,marker=marker))
+    return result

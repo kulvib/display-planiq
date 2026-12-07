@@ -50,3 +50,19 @@ def test_tampered_crc_and_invalid_viewport_are_denied():
     for changes in ({"clientWidth":0},{"clientHeight":True},{"scale":2},{"pageX":float("inf")}):
         with pytest.raises(ValueError):
             pixels.clip_for_viewport({"cssVisualViewport":{**view, **changes}})
+
+
+def test_bounded_png_matches_same_visual_challenge_not_generic_nonuniformity():
+    marker="010011100101010110101001"
+    width,height=480,202
+    row=b"".join(bytes((192,32,32) if bit=="0" else (32,32,192))*20 for bit in marker)
+    def encode(scan):
+        raw=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",width,height,8,2,0,0,0)) \
+            +chunk(b"IDAT",zlib.compress(scan))+chunk(b"IEND",b"")
+        return base64.b64encode(raw).decode()
+    clip={"width":2560,"height":1080}
+    matching=pixels.observe_png(encode((b"\x00"+row)*height),clip,marker=marker)
+    assert matching["marker_visible"] is True and matching["nonuniform"] is True
+    assert not pixels.observe_png(encode((b"\x00"+row)*height),clip,marker="1"*24)["marker_visible"]
+    mixed=(b"\x00"+row)*(height//2)+(b"\x00"+bytes((192,32,32))*width)*(height-height//2)
+    assert not pixels.observe_png(encode(mixed),clip,marker=marker)["marker_visible"]

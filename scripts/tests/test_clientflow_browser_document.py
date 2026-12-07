@@ -168,3 +168,116 @@ def test_fullscreen_surface_is_fenced_to_same_target_before_and_after(monkeypatc
     assert doc.probe_browser_observation("https://example.test/") == {
         "fullscreen":"windowed","document":{"state":"observed"}}
     assert calls == ["fullscreen","document","fullscreen"]
+
+
+def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
+    """CI-only synthetic pixels in the real shipped viewer, never a GNOME login."""
+    import asyncio
+    from websockets.legacy.client import connect
+    from clientflow_runtime import native_rdp_browser_observation as native
+    from clientflow_runtime.browser_pixels import MAX_BASE64_BYTES
+
+    marker="010011100101010110101001"
+    browser=next((p for name in ("google-chrome","chromium","chromium-browser")
+                  if (p:=shutil.which(name))),None)
+    if browser is None:
+        if os.environ.get("GITHUB_ACTIONS")=="true":
+            pytest.fail("Real Chromium browser required in CI")
+        pytest.skip("No local Chromium")
+    with socket.socket() as port:
+        try:
+            port.bind(("127.0.0.1",9222))
+        except OSError:
+            if os.environ.get("GITHUB_ACTIONS")=="true":
+                pytest.fail("Reserved CDP port unavailable")
+            pytest.skip("Local CDP port already in use")
+
+    html="""<!doctype html><meta charset="utf-8"><style>
+    body{margin:0}iframe{display:block;width:700px;height:420px;border:0}</style>
+    <iframe title="ClientFlow Remote Desktop" src="/native-rdp/viewer.html"></iframe>
+    <script>
+    const f=document.querySelector('iframe');
+    f.addEventListener('load',()=>{
+      const w=f.contentWindow,d=f.contentDocument,c=d.getElementById('canvas');
+      c.width=2560;c.height=1080;
+      const ctx=c.getContext('2d'),marker='MARKER';
+      for(let i=0;i<marker.length;i++){
+        ctx.fillStyle=marker[i]==='0'?'#c02020':'#2020c0';
+        ctx.fillRect(Math.floor(i*c.width/24),0,
+          Math.floor((i+1)*c.width/24)-Math.floor(i*c.width/24),c.height);
+      }
+      d.getElementById('status').hidden=true;
+      w.PlanIQNativeRdpViewport.install({canvas:c,viewport:d.getElementById('viewport')});
+    },{once:true});
+    </script>""".replace("MARKER",marker).encode()
+    assets=ROOT/"frontend/public/native-rdp"
+    allowed={"viewer.html","viewer.js","viewport-fit.js","https-port.js","transport-probe.js"}
+
+    class Fixture(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path=="/fixture":
+                raw,mime=html,"text/html"
+            elif self.path.startswith("/native-rdp/") and self.path.split("/")[-1] in allowed:
+                name=self.path.split("/")[-1]
+                raw=(assets/name).read_bytes()
+                mime="text/html" if name.endswith(".html") else "application/javascript"
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type",mime)
+            self.send_header("Content-Length",str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+        def log_message(self,*_):
+            pass
+
+    server=ThreadingHTTPServer(("127.0.0.1",0),Fixture)
+    thread=threading.Thread(target=server.serve_forever,daemon=True)
+    thread.start()
+    base=f"http://127.0.0.1:{server.server_port}"
+    url=base+"/fixture"
+    process=None
+    async def observe(socket_url,code,source=(2560,1080)):
+        async with connect(socket_url,open_timeout=1,close_timeout=1,
+                           max_size=MAX_BASE64_BYTES+65536) as ws:
+            return await native.observe_native_surface(ws,page_url=url,
+                viewer_url=base+"/native-rdp/viewer.html",marker=code,source=source)
+    try:
+        process=subprocess.Popen([browser,"--headless","--no-sandbox","--disable-dev-shm-usage",
+            "--no-first-run","--no-default-browser-check","--window-size=1000,800",
+            "--remote-debugging-address=127.0.0.1","--remote-debugging-port=9222",
+            f"--user-data-dir={tmp_path/'rdp-chrome'}",url],
+            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        deadline=time.monotonic()+15
+        last=None
+        while time.monotonic()<deadline and process.poll() is None:
+            try:
+                pages=[x for x in doc._read_json("/json") if x.get("type")=="page" and x.get("url")==url]
+                assert len(pages)==1
+                ws_url=doc._page_socket(pages[0]["webSocketDebuggerUrl"],pages[0]["id"])
+                result=asyncio.run(asyncio.wait_for(observe(ws_url,marker),timeout=4))
+                break
+            except (OSError,ValueError,KeyError,AssertionError,TimeoutError) as exc:
+                last=exc
+                time.sleep(.2)
+        else:
+            pytest.fail(f"Actual native browser challenge not observed: {type(last).__name__}")
+        assert result=={"source_width":2560,"source_height":1080,
+            "display_width":700,"display_height":295,
+            "actual_compositor_challenge_match":True,"fullscreen":False}
+        with pytest.raises(ValueError):
+            asyncio.run(asyncio.wait_for(observe(ws_url,"1"*24),timeout=4))
+        with pytest.raises(ValueError):
+            asyncio.run(asyncio.wait_for(observe(ws_url,marker,(1920,1080)),timeout=4))
+    finally:
+        if process is not None:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)

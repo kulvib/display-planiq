@@ -1394,3 +1394,22 @@ the receipt. Missing, stale, changed or wrong-generation geometry cannot
 complete a verified job; the failure cleanup remains available. This
 strengthens the actual frame/proportions gate without changing normal
 Livestream controls or qualifying tab visibility/concurrent Remote Desktop.
+
+### Native RDP independent browser visual observation
+
+The same bounded two-band synthetic visual challenge used by the real
+Mutter/PipeWire observation can now be checked independently on the actual
+Chrome-composited native RDP canvas. The observer accepts only an existing
+caller-owned isolated CDP connection. It checks the exact same-origin viewer
+frame and loader, fitted source geometry, canvas visibility and layout before
+and after a bounded PNG capture. It rejects a blank or wrong challenge, changed
+source/loader/layout or an occluded sample. Only geometry and the challenge
+match leave the process; no image bytes, text, URL, credentials or colours
+are returned. The regular kiosk decoder contract is unchanged.
+
+Real Chromium CI uses the shipped native viewer and viewport code with a
+synthetic canvas. This does not open GNOME RDP, exercise remote input or
+establish an authenticated release gate. The observer still needs to be
+connected to the reviewed machine-only session, sealed autologin, independent
+actual client challenge lifecycle, input and fullscreen/zoom exercise. No
+human impersonation, new authority, deployment or graphical PASS is created.

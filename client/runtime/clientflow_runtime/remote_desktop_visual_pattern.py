@@ -20,6 +20,17 @@ def measure_pixels(pixels, *, width, height, stride, channels, marker):
             or channels not in (3, 4) or not width * channels <= stride <= width * channels + 64
             or not (height - 1) * stride + width * channels <= len(pixels) <= height * stride):
         raise ValueError("Invalid visual challenge capture geometry")
+    return measure_scaled_pixels(pixels,width=width,height=height,stride=stride,
+                                 channels=channels,marker=marker)
+
+
+def measure_scaled_pixels(pixels, *, width, height, stride, channels, marker):
+    """Match the same challenge on a proportionally scaled browser surface."""
+    if (not valid_marker(marker) or type(width) is not int or type(height) is not int
+            or not 192 <= width <= 512 or not 64 <= height <= 512
+            or channels not in (3,4) or not width*channels <= stride <= width*channels+64
+            or not (height-1)*stride+width*channels <= len(pixels) <= height*stride):
+        raise ValueError("Invalid scaled visual challenge geometry")
     def rgb(x, y):
         at = y * stride + x * channels
         return tuple(pixels[at:at+3])
