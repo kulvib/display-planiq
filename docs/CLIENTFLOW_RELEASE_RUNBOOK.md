@@ -1457,3 +1457,31 @@ APT and firmware counts/freshness must agree. No private projection values
 are returned in qualification evidence. The result remains supporting
 evidence (NOT_OBSERVED for the functional gate); the real browser rendering
 and live refresh are not inferred from a valid server projection.
+
+
+### 69F-I63F: ordinary historical staging path boundary
+
+Build 47858316613 at eb0f2c4fa618788a5c5b4f1a79011c8d1b1a6671 produced
+the unsigned 1260 candidate with SHA-256
+417b92d6e5b6bf91e59354c057ca13669facd4a5d478dc0593328ab3b4abf8df.
+Matrix 47868307449 failed staging for 1250, 1251, 1252, 1254, 1255 and 1256;
+1257–1259 passed. The log retained only RuntimePreparationError. The
+ordinary staging fixture had crossed the pip/distlib 127-byte shebang
+boundary (128 including prefix and newline for 1.4.10, versus 126 for 1.4.9),
+where older archived relocation rejects the generated shell wrapper.
+The exact failure reason remains subject to a new full matrix.
+
+Use a separately allocated private short temporary root for the real
+historical Layout, include all three header bytes in both source and target
+path checks, and retain only fixed diagnostic codes and lengths on failure.
+Do not patch archived updater code, reduce source coverage, change actual
+client paths, or bypass any staging, activation, recovery or provenance
+predicate. Long-path recovery remains separately audited.
+
+The failed matrix supplies no approval authority. The unsigned candidate
+attempt is not an approved or published release. A corrected main source
+must satisfy green CI and the exact canonical build, complete matrix,
+approval and independent archive chain; no old evidence may be relabelled
+to a different source commit. Automatic duplicate admission remains
+fail-closed; use the existing explicit canonical engineering build only
+if the candidate has no approved identity/tag/release collision.
