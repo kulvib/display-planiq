@@ -1,0 +1,92 @@
+"""Machine-only visual Shout challenge over the existing local RD broker.
+
+The only display mutation is a fixed, self-closing 12-second Shout. No mouse,
+keyboard, arbitrary message, navigation, user file or image is sent.
+"""
+import asyncio
+import time
+import uuid
+
+from .remote_desktop_visual_pattern import valid_marker
+from .unix_rpc import call
+
+REQUEST = "machine_visual_shout_v1"
+RESULT = "machine_visual_shout_result_v1"
+ERROR = "machine_visual_shout_error_v1"
+CAPABILITY = "visual_shout_probe"
+DURATION = 12
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("Visual Shout qualification could not be verified")
+
+
+async def run_probe(message, capture_socket, *, rpc=call, sleep=asyncio.sleep, clock=time.monotonic_ns):
+    require(set(message) == {"type","session_id","marker"} and message["type"] == REQUEST
+            and valid_marker(message["marker"]))
+    sid, marker = message["session_id"], message["marker"]
+    require(isinstance(sid,str) and str(uuid.UUID(sid)) == sid)
+    request_id = uuid.UUID(sid).hex
+    start = clock()
+    monitor = None
+    previous = -1
+
+    async def invoke(action, **fields):
+        return await asyncio.to_thread(rpc, capture_socket, {"action":action, **fields}, timeout=15)
+
+    async def sample(expected):
+        nonlocal monitor, previous
+        asked = clock()
+        value = await invoke("qualification_visual_frame", marker=marker)
+        stamp = value.get("sample_observed_ns")
+        require(set(value) == {"marker_visible","nonuniform","monitor","sample_observed_ns"}
+                and value["marker_visible"] is expected and value["nonuniform"] is True
+                and isinstance(value["monitor"],str) and bool(value["monitor"])
+                and type(stamp) is int and asked <= stamp <= clock() and stamp > previous)
+        if monitor is None:
+            monitor = value["monitor"]
+        require(monitor == value["monitor"])
+        previous = stamp
+        return (stamp - start)//1_000_000
+
+    async def status():
+        value = await invoke("shout_status", request_id=request_id)
+        require(value.get("request_id") == request_id and value.get("duration") == DURATION)
+        return value.get("state")
+
+    try:
+        before = await sample(False)
+        reply = await invoke("qualification_visual_shout", marker=marker, request_id=request_id)
+        require(reply.get("accepted") is True and reply.get("action") == "shout"
+                and reply.get("mapped_fullscreen") is True and reply.get("lifecycle_supported") is True
+                and reply.get("duration") == DURATION)
+        mapped = (clock()-start)//1_000_000
+        await sleep(.4)
+        during_first = await sample(True)
+        await sleep(.4)
+        during_second = await sample(True)
+        require(await status() == "running")
+        # No long-held broker RPC while the window dwells.
+        deadline = clock() + (DURATION+3)*1_000_000_000
+        while clock() < deadline:
+            if await status() == "completed":
+                break
+            await sleep(.25)
+        else:
+            raise ValueError("Visual Shout did not complete")
+        completed = (clock()-start)//1_000_000
+        await sleep(.5)
+        after_first = await sample(False)
+        await sleep(.4)
+        after_second = await sample(False)
+        require(await status() == "completed")
+        return {"type":RESULT,"session_id":sid,"marker":marker,"same_monitor":True,
+            "before_ms":before,"mapped_ms":mapped,"during_first_ms":during_first,
+            "during_second_ms":during_second,"completed_ms":completed,
+            "after_first_ms":after_first,"after_second_ms":after_second}
+    finally:
+        try:
+            await invoke("stop_capture")
+        except (OSError, RuntimeError, ValueError):
+            pass

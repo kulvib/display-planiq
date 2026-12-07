@@ -539,8 +539,9 @@ async def release_inventory_maintenance_loop() -> None:
             await asyncio.to_thread(maintain_release_inventory_once)
             scans += 1
             from .routers.terminal import terminal_qualification_tick
-            from .routers.remote_desktop_v2 import file_qualification_tick
+            from .routers.remote_desktop_v2 import file_qualification_tick, visual_qualification_tick
             await asyncio.gather(terminal_qualification_tick(), file_qualification_tick())
+            await visual_qualification_tick()
             if not observed and (scans == 2 or scans % 5 == 0):
                 observed = await asyncio.to_thread(observe_next_rotation_once)
             # The historical post-rotation inventory may no longer match after

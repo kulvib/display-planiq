@@ -215,6 +215,8 @@ def test_recovery_diagnostics_do_not_grant_authority(monkeypatch, observed):
 
 
 def test_overlay_lifecycle_support_never_promotes_physical_shout_gate(monkeypatch, observed):
+    from service1 import clientflow_visual_shout_qualification as visual
+    monkeypatch.setattr(visual,"observe",lambda *a,**k:None)
     from service1 import clientflow_shout_qualification as shout
     from service1 import clientflow_native_rdp_qualification as native
     from service1 import clientflow_file_qualification as files

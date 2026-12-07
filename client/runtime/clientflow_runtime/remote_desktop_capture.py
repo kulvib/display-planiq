@@ -208,6 +208,7 @@ class _MutterWorkerClient:
         quality: int,
         monitor: str | None,
         native: bool = False,
+        visual_marker: str | None = None,
     ) -> dict[str, Any]:
         request = {
             "action": "capture",
@@ -218,6 +219,8 @@ class _MutterWorkerClient:
         }
         if monitor:
             request["monitor"] = monitor
+        if visual_marker is not None:
+            request["visual_marker"] = visual_marker
 
         with self.lock:
             for attempt in range(2):
@@ -234,6 +237,14 @@ class _MutterWorkerClient:
                     raise
                 if response.get("ok") is not True:
                     raise RuntimeError(str(response.get("error") or "Mutter/PipeWire capture fejlede"))
+                if visual_marker is not None:
+                    if (set(response) != {"ok","marker_visible","nonuniform","monitor","sample_observed_ns"}
+                            or type(response["marker_visible"]) is not bool
+                            or type(response["nonuniform"]) is not bool
+                            or not isinstance(response["monitor"],str) or not response["monitor"]
+                            or type(response["sample_observed_ns"]) is not int):
+                        raise RuntimeError("Invalid content-free visual capture response")
+                    return {key:value for key,value in response.items() if key != "ok"}
                 data = str(response.get("data") or "")
                 if not data or len(data) > ((MAX_FRAME_BYTES * 4) // 3 + 16):
                     raise RuntimeError("Mutter/PipeWire returnerede en tom eller for stor frame")
@@ -365,7 +376,7 @@ class _ShoutClient:
                     "request_id": request_id, "duration": self.duration}
 
     def show(self, *, environment: dict[str, str], text: str, duration: int,
-             request_id: str | None = None) -> dict[str, Any]:
+             request_id: str | None = None, visual_marker: str | None = None) -> dict[str, Any]:
         if request_id is not None and (not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id)):
             raise ValueError("Ugyldig Shout out-korrelation")
         if not text or len(text) > 120:
@@ -373,9 +384,13 @@ class _ShoutClient:
         duration = max(3, min(30, int(duration)))
         python = _trusted_executable(SYSTEM_PYTHON, name="system-python3")
         helper = _trusted_worker(SHOUT_HELPER)
-        payload = json.dumps({"text": text, "duration": duration}, ensure_ascii=False, separators=(",", ":"))
+        payload = json.dumps({"text": text, "duration": duration,
+            **({"visual_marker": visual_marker} if visual_marker is not None else {})},
+            ensure_ascii=False, separators=(",", ":"))
         with self.lock:
             previous = self.process
+            if visual_marker is not None and previous is not None and previous.poll() is None:
+                raise RuntimeError("Ordinary Shout already active")
             self.process = None
             self.request_id = self.duration = None
             if previous is not None:
@@ -417,6 +432,22 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
     account = _kiosk_account(configuration)
     environment = _session_environment(configuration, account)
     backend = str(configuration.get("capture_backend") or "mutter-pipewire").strip().lower()
+
+    if action in {"qualification_visual_frame", "qualification_visual_shout"}:
+        from .remote_desktop_visual_pattern import valid_marker, WIDTH, HEIGHT
+        marker = request.get("marker")
+        if backend != "mutter-pipewire" or not valid_marker(marker):
+            raise ValueError("Invalid qualification visual request")
+        if action == "qualification_visual_shout":
+            if set(request) != {"action","marker","request_id"}:
+                raise ValueError("Unexpected qualification Shout fields")
+            return _SHOUT.show(environment=environment, text="CLIENTFLOW KVALIFIKATION",
+                duration=12, request_id=request["request_id"], visual_marker=marker)
+        if set(request) != {"action","marker"}:
+            raise ValueError("Unexpected qualification frame fields")
+        monitor_raw = configuration.get("monitor") or configuration.get("monitor_connector")
+        return _MUTTER.capture(environment=environment, width=WIDTH, height=HEIGHT, quality=90,
+            monitor=str(monitor_raw).strip() if monitor_raw else None, visual_marker=marker)
 
     if action == "text":
         if backend != "mutter-pipewire":

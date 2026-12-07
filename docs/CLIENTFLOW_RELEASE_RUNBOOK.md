@@ -1290,3 +1290,34 @@ unknown/windowed/invalid/stale fullscreen). No raw agent errors or URL data
 are emitted. CI exercises a real isolated Chrome page and strict negative
 geometry/PNG, target transition and backend epoch cases. A new approved
 ClientFlow release and physical runtime observation are still required.
+
+
+### 69F-I62P — authenticated machine Shout visual round trip
+
+The reviewed release exercise is the only eligible client for the new visual
+producer (general candidates from sequence 1260). The server reserves a
+bounded, server-owned RD session under the client lock and sends a random
+24-bit visual challenge over the existing authenticated control connection.
+No browser or agent event API can create these journal events. The ordinary
+Shout path is unchanged. The local GTK Shout uses its usual mapped/fullscreen/
+dwell/unmap lifecycle, with a fixed qualification message and synthetic
+color bands. The same real Mutter/PipeWire JPEG worker samples the same
+monitor before, twice during, and twice after the overlay, rejects cached
+frames and requires both fullscreen bands to match the challenge. Pixels are
+decoded in memory in the unprivileged worker, not exported. The overlay
+self-closes after 12 seconds even if transport is lost. No input or arbitrary
+command is issued. A conflicting operator RD admission is denied for the
+bounded qualification lease (maximum 75 seconds); ordinary clients are not
+selected for this exercise. Existing operator sessions block reservation.
+
+The independent verifier requires the server-owned exact installation,
+credential, boot, runtime, bounded attempt inventory, challenge and chronology,
+and a new independently verified current configured browser surface after
+the overlay closes. Operator lifecycle-only evidence remains support-only.
+This verifies actual software compositor Shout and disappearance plus
+subsequent browser surface, not panel hardware, arbitrary content semantics
+or browser UI interaction. General functional probe identity is also fenced
+to the exact reviewed release exercise rather than other approved clients.
+No physical PASS, release pin, promotion or deployment authorization is
+created by these source changes. The test-only RGB buffer and simulated
+broker lifecycle contracts are not physical evidence.

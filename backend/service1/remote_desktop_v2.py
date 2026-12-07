@@ -378,6 +378,13 @@ def authorize_remote_desktop_session(
     if user.id is None:
         raise HTTPException(status_code=401, detail="Bruger mangler database-id")
     now = utcnow()
+    from .system_control import lock_system_client
+    from .clientflow_visual_shout_qualification import active_probe
+    # Share the client lock with the bounded machine visual exercise. A
+    # human connection never races a deliberate fullscreen test overlay.
+    lock_system_client(session,client_id)
+    if active_probe(session,client_id,now=now):
+        raise HTTPException(status_code=409,detail="Kortvarig ClientFlow releasekvalifikation er aktiv; forbind igen")
     row = RemoteDesktopSession(
         id=session_id,
         client_id=client_id,
@@ -417,7 +424,9 @@ def record_remote_desktop_event(
     from . import clientflow_file_qualification as qualification
     from .clientflow_shout_qualification import PROOF as SHOUT_PROOF
     from .clientflow_native_rdp_qualification import PROOF as NATIVE_RDP_PROOF
-    if event_name in {qualification.START, qualification.PROOF, SHOUT_PROOF, NATIVE_RDP_PROOF} or qualification.is_probe(row):
+    from . import clientflow_visual_shout_qualification as visual
+    if (event_name in {qualification.START, qualification.PROOF, SHOUT_PROOF, NATIVE_RDP_PROOF,
+                      visual.START, visual.PROOF} or qualification.is_probe(row) or visual.is_probe(row)):
         raise HTTPException(status_code=403, detail="Machine qualification journal is server-owned")
     if not event_name:
         raise HTTPException(status_code=422, detail="event_type mangler")

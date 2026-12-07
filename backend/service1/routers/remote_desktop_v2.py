@@ -33,6 +33,7 @@ from ..client_activity import end_activity_lease, maintain_activity_lease
 from ..db import engine
 from .. import clientflow_file_qualification as file_qualification
 from .. import clientflow_shout_qualification as shout_qualification
+from .. import clientflow_visual_shout_qualification as visual_qualification
 from ..db_hotpath_telemetry import instrument_websocket_recheck
 from ..models import Client, User
 from ..http_ws_relay import close_relay, create_relay, get_relay, require_relay_scope
@@ -1219,6 +1220,100 @@ async def file_qualification_tick():
     await asyncio.gather(*(_run_file_qualification(channel, runtime_commit) for channel in channels))
 
 
+VISUAL_QUALIFICATION_PROBES: dict[str, tuple[AgentChannel, asyncio.Queue]] = {}
+VISUAL_QUALIFICATION_CURSOR = 0
+
+
+def _receive_visual_qualification(channel, message):
+    if message.get("type") not in {visual_qualification.RESULT,visual_qualification.ERROR}:
+        return False
+    sid = message.get("session_id")
+    entry = VISUAL_QUALIFICATION_PROBES.get(sid) if isinstance(sid,str) else None
+    if entry is not None and entry[0] is channel and CONTROL_AGENTS.get(channel.client_id) is channel:
+        queue = entry[1]
+        try:
+            queue.put_nowait(message)
+        except asyncio.QueueFull:
+            while not queue.empty():
+                queue.get_nowait()
+            queue.put_nowait({"type":visual_qualification.ERROR})
+    return True
+
+
+def _reserve_visual_qualification(channel,runtime_commit,challenge):
+    with Session(engine) as session:
+        result = visual_qualification.reserve(session,channel.client_id,
+            credential_id=channel.credential_id,token_version=channel.token_version,
+            runtime_commit=runtime_commit,challenge=challenge,now=datetime.now(timezone.utc))
+        session.commit()
+        return result
+
+
+def _persist_visual_qualification(sid,bound,result):
+    with Session(engine) as session:
+        visual_qualification.record_success(session,sid,bound,result,now=datetime.now(timezone.utc))
+        session.commit()
+
+
+async def _run_visual_qualification(channel,runtime_commit):
+    challenge = visual_qualification.Challenge()
+    sid = None
+    try:
+        if CONTROL_AGENTS.get(channel.client_id) is not channel:
+            return
+        if not await asyncio.to_thread(_remote_desktop_agent_channel_valid,channel):
+            return
+        reserved = await asyncio.to_thread(_reserve_visual_qualification,channel,runtime_commit,challenge)
+        if reserved is None:
+            return
+        payload,bound = reserved
+        sid = payload["session_id"]
+        queue = asyncio.Queue(maxsize=2)
+        VISUAL_QUALIFICATION_PROBES[sid] = (channel,queue)
+        if CONTROL_AGENTS.get(channel.client_id) is not channel:
+            return
+        await asyncio.wait_for(_send_agent(channel,payload),timeout=5)
+        reply = await asyncio.wait_for(queue.get(),timeout=60)
+        result = challenge.verify(reply,sid)
+        if (CONTROL_AGENTS.get(channel.client_id) is not channel
+                or not await asyncio.to_thread(_remote_desktop_agent_channel_valid,channel)
+                or CONTROL_AGENTS.get(channel.client_id) is not channel):
+            return
+        await asyncio.to_thread(_persist_visual_qualification,sid,bound,result)
+        logger.info("machine_visual_shout_verified client_id=%s",channel.client_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.info("machine_visual_shout_pending client_id=%s reason=%s",channel.client_id,type(exc).__name__)
+    finally:
+        if sid is not None:
+            VISUAL_QUALIFICATION_PROBES.pop(sid,None)
+
+
+async def visual_qualification_tick():
+    global VISUAL_QUALIFICATION_CURSOR
+    from .. import clientflow_machine_install as machine
+    from ..clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
+    runtime = os.environ.get("RENDER_GIT_COMMIT","")
+    if (not IS_PRODUCTION or os.environ.get("DATABASE_URL") != machine.DB_URL
+            or not re.fullmatch(r"[a-f0-9]{40}",runtime)):
+        return
+    async with LOCK:
+        if len(CONTROL_AGENTS) > MAX_REVIEW_CLIENTS or VISUAL_QUALIFICATION_PROBES:
+            return
+        ordered = sorted(CONTROL_AGENTS)
+        selected = ([cid for cid in ordered if cid > VISUAL_QUALIFICATION_CURSOR]
+            + [cid for cid in ordered if cid <= VISUAL_QUALIFICATION_CURSOR])[:4]
+        if not selected:
+            return
+        VISUAL_QUALIFICATION_CURSOR = selected[-1]
+        channels = [CONTROL_AGENTS[cid] for cid in selected]
+    # The durable reviewed exercise permits at most one client. Do not start
+    # parallel deliberate graphical tests across the fleet.
+    for channel in channels:
+        await _run_visual_qualification(channel,runtime)
+
+
 async def _handle_file_agent_message(client_id: int, message: dict[str, Any]) -> None:
     message_type = str(message.get("type") or "")
     session_id = str(message.get("session_id") or "")
@@ -1417,8 +1512,9 @@ async def remote_desktop_agent_control_ws(websocket: WebSocket, client_id: int):
                     await _close_with_reason(websocket, exc.close_code, exc.message)
                     return
                 continue
-            await _handle_control_agent_message(client_id, credential.id, decoded.payload,
-                                                control_websocket=websocket)
+            if not _receive_visual_qualification(channel,decoded.payload):
+                await _handle_control_agent_message(client_id, credential.id, decoded.payload,
+                                                    control_websocket=websocket)
     except WebSocketDisconnect:
         pass
     finally:
