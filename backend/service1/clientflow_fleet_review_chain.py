@@ -30,6 +30,9 @@ REVIEW_PINS = (
     ("clientflow_successor_1259_review.stage.json",
      "6592a7a8297dd8019d8bcb9e02ebc5ed7aeecc2fbda78c4d965b3acf530ec516",
      "2026-12-06T13:22:00Z"),
+    ("clientflow_successor_1260_review.stage.json",
+     "87fbccdb042fe4a45a282218d57b7e9ff1131d9f36d61accf6abafe864120cf9",
+     "2026-12-07T17:35:01Z"),
 )
 
 

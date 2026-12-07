@@ -24,7 +24,22 @@ def test_scope_uses_reviewed_post_rotation_not_previous_pointer():
     assert plan["references"][RID]["snapshot"]["bundle_sha256"] == (
         "e27da7e0f7a15267c9ffcdc47bf33de3180844cf3311791a66e8850d07d01729")
     with pytest.raises(ValueError, match="Exact successor review"):
-        review.scope("clientflow-1.4.10-seq-1260")
+        review.scope("clientflow-99.99.99-seq-999999")
+
+
+def test_1260_archive_scope_is_exact_and_non_authorizing():
+    source = "clientflow-1.4.10-seq-1260"
+    plan = review.scope(source)
+    assert plan["registry_sha256"] == "2b8045fce7c876657d3f319ef27149103c3b0e760cf268ce31fea25764787b16"
+    assert plan["source_commit"] == "4aea84547a8a4f29a16e84eecbc28b129c48ed15"
+    assert plan["local_targets"] == ["clientflow-1.4.8-seq-1258"]
+    assert plan["previous_id"] == RID
+    assert set(plan["references"]) == {
+        "clientflow-1.4.5-seq-1255", "clientflow-1.4.8-seq-1258", RID, source}
+    assert plan["references"][source]["snapshot"]["bundle_sha256"] == (
+        "c072b8188ba9dc48820a086e180e194588bf284665566c752e3f886edef469d0")
+    # Archive scope alone does not grant rollback or reinstall authority.
+    assert not any(key in plan for key in review.FLAGS)
 
 
 def test_input_manifest_is_exact_and_missing_or_symlink_tars_denied(tmp_path):

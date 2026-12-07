@@ -44,7 +44,8 @@ def test_untrusted_candidate_run_denied(key, value):
 
 def test_registered_ordinary_scope_excludes_qualification_only_and_includes_archived_storage():
     registry, rows, refs = matrix.scope()
-    assert matrix.load_registry()["active"]["target_release_id"] == "clientflow-1.4.9-seq-1259"
+    from service1.clientflow_fleet_review_chain import reviewed_chain
+    assert matrix.load_registry() == reviewed_chain()[-1]["review"]["registry_draft"]
     assert all(row["snapshot"]["target_release_id"] in refs for row in rows)
     # This historical matrix must not silently expand to the registered target.
     with pytest.raises(ValueError, match="scope changed"):
