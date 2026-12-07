@@ -291,10 +291,18 @@ try{
     lastPage=evaluated?.result?.value||lastPage;
     if(lastPage?.stage==="livestream_zoom_fullscreen_ready"&&!requestedZoomFullscreen){
       requestedZoomFullscreen=true;
-      const entered=await cdp.send("Runtime.evaluate",{
-        expression:'document.getElementById("zoom-fixture").requestFullscreen().then(()=>true)',
-        awaitPromise:true,userGesture:true,returnByValue:true});
-      assert.equal(entered?.result?.value,true,"Actual Chromium fullscreen request rejected");
+      // Exercise the same fullscreen helper as the real pages using a trusted
+      // pointer event, not an injected Promise or synthetic fullscreen state.
+      const evaluated=await cdp.send("Runtime.evaluate",{
+        expression:'(()=>{const el=document.getElementById("zoom-enter-fullscreen");if(!el)return null;el.scrollIntoView({block:"center"});const r=el.getBoundingClientRect();const x=r.left+r.width/2,y=r.top+r.height/2;return document.elementFromPoint(x,y)===el?{x,y}:null;})()',
+        returnByValue:true});
+      const point=evaluated?.result?.value;
+      assert.ok(point&&Number.isFinite(point.x)&&Number.isFinite(point.y),"Actual fullscreen trigger missing");
+      await cdp.send("Input.dispatchMouseEvent",{type:"mouseMoved",x:point.x,y:point.y});
+      await cdp.send("Input.dispatchMouseEvent",{type:"mousePressed",x:point.x,y:point.y,button:"left",buttons:1,clickCount:1});
+      await cdp.send("Input.dispatchMouseEvent",{type:"mouseReleased",x:point.x,y:point.y,button:"left",buttons:0,clickCount:1});
+      // The fixture independently requires document.fullscreenElement, toolbar,
+      // exact geometry, reachable overflow and unchanged video identity.
     }
     if(lastPage?.state==="passed"||lastPage?.state==="failed")return lastPage.result;
     if(cdp.errors.length)throw Error("Browser exception before completion");

@@ -9,6 +9,7 @@ import ClientFlowReleaseAdministration from "../../src/pages/adminpages/ClientFl
 import ClientFlowSelectedRollback from "../../src/pages/adminpages/ClientFlowSelectedRollback.jsx";
 import {setAuthToken,clearAuthToken,apiUrl} from "../../src/api/api.js";
 import LivestreamFullscreenViewport from "../../src/pages/clientdetailspage/LivestreamFullscreenViewport.jsx";
+import { toggleLivestreamFullscreen } from "../../src/pages/clientdetailspage/livestreamViewport.mjs";
 
 const rootNode=document.getElementById("root");
 const result=document.getElementById("result");
@@ -99,9 +100,15 @@ function ZoomFixture(){
     const timer=setInterval(paint,100);
     return ()=>{clearInterval(timer);stream.getTracks().forEach(track=>track.stop());};
   },[]);
-  return React.createElement("div",{ref:containerRef,id:"zoom-fixture",style:{width:640,height:360,background:"#000"}},
-    React.createElement(LivestreamFullscreenViewport,{containerRef,videoRef,mediaKey:"synthetic-geometry"},
-      React.createElement("video",{ref:videoRef,muted:true,playsInline:true,style:{width:"100%",height:"100%",display:"block"}})));
+  return React.createElement("div",null,
+    React.createElement("button",{id:"zoom-enter-fullscreen",type:"button",
+      onClick:()=>{void toggleLivestreamFullscreen(containerRef.current,videoRef.current).then(entered=>{
+        require(entered,"Element fullscreen unavailable");
+      }).catch(error=>{result.dataset.zoomFullscreenError=String(error?.name||"Error");});}},
+      "Enter actual fullscreen"),
+    React.createElement("div",{ref:containerRef,id:"zoom-fixture",style:{width:640,height:360,background:"#000"}},
+      React.createElement(LivestreamFullscreenViewport,{containerRef,videoRef,mediaKey:"synthetic-geometry"},
+        React.createElement("video",{ref:videoRef,muted:true,playsInline:true,style:{width:"100%",height:"100%",display:"block"}}))));
 }
 async function proveLivestreamZoom(){
   render(ZoomFixture);
@@ -111,8 +118,10 @@ async function proveLivestreamZoom(){
   },"Synthetic video not decoded");
   const stream=video.srcObject;
   result.dataset.stage="livestream_zoom_fullscreen_ready";
-  await until(()=>document.fullscreenElement?.id==="zoom-fixture" && document.querySelector('[aria-label="Zoomniveau"]'),
-    "Actual fullscreen toolbar missing");
+  await until(()=>{
+    require(!result.dataset.zoomFullscreenError,"Actual fullscreen failed: "+result.dataset.zoomFullscreenError);
+    return document.fullscreenElement?.id==="zoom-fixture" && document.querySelector('[aria-label="Zoomniveau"]');
+  },"Actual fullscreen toolbar missing");
   const viewport=document.querySelector('[data-testid="livestream-zoom-viewport"]');
   const sameVideo=()=>document.querySelector("#zoom-fixture video")===video && video.srcObject===stream &&
     video.videoWidth===2560 && video.videoHeight===1080;
