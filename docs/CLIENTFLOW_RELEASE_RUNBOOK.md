@@ -1549,3 +1549,23 @@ archive preparation or reuse the 1259 local review for 1260. The output
 must be independently inspected and pinned before a new machine local
 exercise can be admitted. No runtime, signer, deployment, rollback, registry
 or promotion authority is changed by this audit.
+
+### 69F-I64C — exact reviewed 1260/1258 local cycle registration
+
+The final green PR #582 audit (run 47914161715, job 146959366828,
+artifact 16099839818) used merge-test commit
+c45314dc4f9892b14e828e42580dee1553188b2e. The independently downloaded ZIP
+SHA-256 is b928a7c6dce9929f4c9c05ffaa2204a0653c664309f33b11c89d7822326214d2;
+original report SHA-256 is f1d6840e7973f2a54e5d5f476a9f1ca0b9de5a4eca4da38e334ffc9b1aca716b.
+The report and its workflow identities are appended as an immutable pin
+(ec374f8d25aa0423999dd80d2f65b63725e813277c0d0dd44d74f93162f0f133); the 1259/1257 pin remains unchanged.
+The local-only target is 1258, the source and return are 1260, and the
+reviewed Server predecessor is 1259. The actual authenticated Server
+anchor must match this predecessor, in addition to the existing complete
+chronological journal, signer, fresh inventory, store and runtime checks.
+The current machine coordinator may admit the exact local exercise after
+verified deployment; no ordinary distribution, promotion, new user
+permission or physical PASS is implied by the pin. Do not copy fixture
+seals onto a physical host. The return must preserve high-water 1260.
+Inspect actual signed rollback closure and automatic reinstall before
+counting the local functional gate. No new client bundle is required.

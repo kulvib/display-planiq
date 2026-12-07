@@ -48,9 +48,13 @@ def test_pinned_local_pair_is_not_ordinary_authority():
 
 
 @pytest.mark.parametrize("cid", [3, 42, 100, 1000])
-def test_local_history_is_valid_without_creation_or_live_signing(cid):
-    entry, edges = policies()
-    policy = next(p for p in edges if p.source["target_release_sequence"] == 1257)
+@pytest.mark.parametrize("target_id, local_sequence", [
+    ("clientflow-1.4.9-seq-1259", 1257),
+    ("clientflow-1.4.10-seq-1260", 1258),
+])
+def test_local_history_is_valid_without_creation_or_live_signing(cid, target_id, local_sequence):
+    entry, edges = policies(target_id)
+    policy = next(p for p in edges if p.source["target_release_sequence"] == local_sequence)
     # Resolve historical documents against the actual current registry, not
     # a monkeypatched predecessor. Registration must preserve exact edges.
     refs = {r["snapshot"]["target_release_id"]:r for r in entry["reference"]["verified"]}
@@ -62,7 +66,7 @@ def test_local_history_is_valid_without_creation_or_live_signing(cid):
         "credential_id":cred, "source":policy.target, "target":policy.source,
         "control_revision":scope["revision"], "registry_sha256":scope["registry"],
         "security_policy_sha256":"a"*64, "inventory_sha256":"b"*64,
-        "survey_id":sid, "installation_source":"local", "highest_release_sequence":1259,
+        "survey_id":sid, "installation_source":"local", "highest_release_sequence":policy.target["target_release_sequence"],
         "reason":rollback.LOCAL_REASON, "reason_sha256":reason_hash(rollback.LOCAL_REASON),
         "authorization_at":100, "authorization_expires_at":100+APPROVAL_TTL,
         "target_manifest_sha256":ref["manifest_sha256"],
@@ -71,7 +75,7 @@ def test_local_history_is_valid_without_creation_or_live_signing(cid):
                         "first_installation_id":did, "survey_id":sid}}
     assert rollback.validate_document(doc) == doc[rollback.FIELD]
     for changes in ({"reason":rollback.REASON}, {"target_manifest_sha256":"0"*64},
-                    {"client_id":0}, {"actor_user_id":1}, {"highest_release_sequence":1258},
+                    {"client_id":0}, {"actor_user_id":1}, {"highest_release_sequence":policy.target["target_release_sequence"] - 1},
                     {"registry_sha256":"0"*64}):
         with pytest.raises(ValueError):
             rollback.validate_document({**doc, **changes})
@@ -126,14 +130,43 @@ def test_closed_local_rollback_remains_reinstall_ready_with_new_creation_closed(
     assert cycle.observe(None, client_id=3, policy=policy) == "rollback_failed"
 
 
-def test_new_closed_successor_has_no_inherited_local_pair_review():
+def test_new_closed_successor_has_no_inherited_local_pair_review(monkeypatch):
     _, historical = policies()
     _, current = policies("clientflow-1.4.10-seq-1260")
     assert current
+    # Without the newly appended review, the historical pin remains insufficient.
+    monkeypatch.setattr(local, "PINS", local.PINS[:1])
     assert all(not local.reviewed_policies(policy) for policy in current)
     assert all(not local.is_reviewed(policy) for policy in current)
     prior = next(policy for policy in historical
                  if policy.source["target_release_sequence"] == 1257)
     assert local.is_reviewed(prior)
-    # An old immutable proof cannot confer new release execution authority.
     assert install._scope(prior, 3)["registry"] != install._scope(current[0], 3)["registry"]
+
+
+@pytest.mark.parametrize("target_id, local_seq, server_seq", [
+    ("clientflow-1.4.9-seq-1259", 1257, 1258),
+    ("clientflow-1.4.10-seq-1260", 1258, 1259),
+])
+def test_exact_reviewed_previous_and_local_pair(target_id, local_seq, server_seq):
+    entry, edges = policies(target_id)
+    lower = next(p for p in edges if p.source["target_release_sequence"] == local_seq)
+    server = next(p for p in edges if p.source["target_release_sequence"] == server_seq)
+    assert local.reviewed_policies(server) == [lower]
+    assert local.reviewed_policies(server, previous_release_id=server.source["target_release_id"]) == [lower]
+    assert not local.reviewed_policies(server, previous_release_id=lower.source["target_release_id"])
+    assert not local.reviewed_policies(server, previous_release_id=server.target["target_release_id"])
+    assert local.is_reviewed(lower)
+    assert not local.is_reviewed(server)
+    assert lower.source["target_release_id"] not in entry["review"]["registry_draft"]["retained_release_ids"]
+    assert server.source["target_release_id"] in entry["review"]["registry_draft"]["retained_release_ids"]
+
+
+def test_wrong_server_anchor_previous_is_denied_before_other_evidence(monkeypatch):
+    _, edges = policies("clientflow-1.4.10-seq-1260")
+    lower = next(p for p in edges if p.source["target_release_sequence"] == 1258)
+    anchor = SimpleNamespace(id="second", client_id=3, requested_by_user_id=None)
+    first = SimpleNamespace(id="first", client_id=3, requested_by_user_id=None)
+    monkeypatch.setattr(managed, "historical_order_policy", lambda *a: lower)
+    with pytest.raises(ValueError, match="Server anchor is not the reviewed previous release"):
+        local.require_server_anchor(None, anchor, lower, rows=[first, anchor])
