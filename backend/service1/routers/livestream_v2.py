@@ -46,6 +46,9 @@ from ..livestream_v2 import (
 )
 from .livestream_media import require_hls_access
 from ..livestream_media_capability import issue_livestream_media_capability, TTL_SECONDS as MEDIA_CAPABILITY_TTL_SECONDS
+from .. import clientflow_livestream_browser_qualification as browser_qualification
+from ..livestream_v2_models import LivestreamV2Command
+from datetime import datetime, timezone
 
 router = APIRouter()
 
@@ -350,6 +353,74 @@ def agent_fail(
         )
         session.commit()
         return {"ok": True}
+
+
+# A separate bounded machine-job lane. No browser/user route grants this
+# authority, and the normal generation command queue never claims these states.
+def _browser_job(session,client_id,job_id):
+    row=session.get(LivestreamV2Command,job_id)
+    if row is None or row.client_id!=client_id or row.command_type!=browser_qualification.COMMAND:
+        raise HTTPException(404,"Browser qualification job missing")
+    return row
+
+
+@router.post("/livestream-agent/clients/{client_id}/qualification-browser/claim")
+def browser_qualification_claim(client_id:int,response:Response,authorization:Optional[str]=Header(default=None)):
+    _no_cache(response)
+    with Session(engine) as session:
+        credential=require_agent_token(session,authorization,client_id=client_id)
+        try:
+            offer=browser_qualification.claim(session,credential,datetime.now(timezone.utc))
+            session.commit()
+            return {"offer":offer}
+        except browser_qualification.DENIED as exc:
+            session.rollback()
+            raise HTTPException(409,"Browser qualification unavailable") from exc
+
+
+@router.post("/livestream-agent/clients/{client_id}/qualification-browser/{job_id}/media/{name}")
+def browser_qualification_media(client_id:int,job_id:str,name:str,body:RenewBody,
+                                authorization:Optional[str]=Header(default=None)):
+    with Session(engine) as session:
+        credential=require_agent_token(session,authorization,client_id=client_id)
+        row=_browser_job(session,client_id,job_id)
+        try:
+            data=browser_qualification.read_asset(session,row,credential,body.claim_token,name,datetime.now(timezone.utc))
+        except browser_qualification.DENIED as exc:
+            raise HTTPException(409,"Exact browser qualification media unavailable") from exc
+    response=Response(data,media_type="application/octet-stream")
+    _no_cache(response)
+    return response
+
+
+@router.post("/livestream-agent/clients/{client_id}/qualification-browser/{job_id}/complete")
+def browser_qualification_complete(client_id:int,job_id:str,body:CompleteBody,
+                                   authorization:Optional[str]=Header(default=None)):
+    with Session(engine) as session:
+        credential=require_agent_token(session,authorization,client_id=client_id)
+        try:
+            browser_qualification.finish(session,_browser_job(session,client_id,job_id),credential,
+                body.claim_token,datetime.now(timezone.utc),result=body.result)
+            session.commit()
+        except browser_qualification.DENIED as exc:
+            session.rollback()
+            raise HTTPException(409,"Actual browser qualification differs") from exc
+    return {"ok":True}
+
+
+@router.post("/livestream-agent/clients/{client_id}/qualification-browser/{job_id}/fail")
+def browser_qualification_fail(client_id:int,job_id:str,body:RenewBody,
+                               authorization:Optional[str]=Header(default=None)):
+    with Session(engine) as session:
+        credential=require_agent_token(session,authorization,client_id=client_id)
+        try:
+            browser_qualification.finish(session,_browser_job(session,client_id,job_id),credential,
+                body.claim_token,datetime.now(timezone.utc))
+            session.commit()
+        except browser_qualification.DENIED as exc:
+            session.rollback()
+            raise HTTPException(409,"Browser qualification no longer active") from exc
+    return {"ok":True}
 
 
 @router.put("/livestream-agent/clients/{client_id}/status")

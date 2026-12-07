@@ -557,6 +557,29 @@ async def release_inventory_maintenance_loop() -> None:
             log_safe_exception(logger, exc, event="release_inventory_loop_failed")
 
 
+def browser_qualification_tick_once() -> None:
+    from . import clientflow_machine_install as machine
+    from . import clientflow_livestream_browser_qualification as qualification
+    deployed=os.environ.get("RENDER_GIT_COMMIT","")
+    if (not IS_PRODUCTION or os.environ.get("DATABASE_URL")!=machine.DB_URL
+            or not re.fullmatch(r"[a-f0-9]{40}",deployed)):
+        return
+    with Session(engine) as session:
+        qualification.tick(session,runtime_commit=deployed,now=datetime.now(timezone.utc))
+        session.commit()
+
+
+async def browser_qualification_loop() -> None:
+    while True:
+        try:
+            await asyncio.sleep(10)
+            await asyncio.to_thread(browser_qualification_tick_once)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            release_logger.info("machine_browser_qualification_pending reason=%s",type(exc).__name__)
+
+
 async def refresh_token_cleanup_loop() -> None:
     """Kør refresh-token-oprydning periodisk uden at blokere event loopet."""
     while True:
@@ -615,6 +638,7 @@ async def lifespan(app: FastAPI):
     season_task = asyncio.create_task(season_maintenance_loop())
     incident_task = asyncio.create_task(operational_incident_loop())
     release_inventory_task = asyncio.create_task(release_inventory_maintenance_loop())
+    browser_qualification_task = asyncio.create_task(browser_qualification_loop())
     try:
         yield
     finally:
@@ -622,7 +646,8 @@ async def lifespan(app: FastAPI):
         season_task.cancel()
         incident_task.cancel()
         release_inventory_task.cancel()
-        for task in (cleanup_task, season_task, incident_task, release_inventory_task):
+        browser_qualification_task.cancel()
+        for task in (cleanup_task, season_task, incident_task, release_inventory_task,browser_qualification_task):
             try:
                 await task
             except asyncio.CancelledError:

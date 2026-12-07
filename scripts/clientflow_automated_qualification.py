@@ -252,9 +252,19 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                 checks.append(_entry(name, "NOT_OBSERVED",
                     "authenticated_current_kiosk_document_and_paint_only" if document else "no_authenticated_functional_producer",
                     **({"supporting_evidence": document} if document else {})))
+        elif name == "livestream_actual_frames_and_proportions" and live[0].get("evidence",{}).get("boot_id"):
+            from service1.clientflow_livestream_browser_qualification import DENIED as LS_DENIED, observe
+            try:
+                proof=observe(session,client_id,runtime_commit=expected_runtime_commit,now=now)
+                if proof:
+                    checks.append(_entry(name,"PASS","authenticated_actual_published_media_browser_frames",evidence=proof))
+                else:
+                    checks.append(_entry(name,"NOT_OBSERVED","server_media_publication_only",
+                        **({"supporting_evidence":publication} if publication is not None else {})))
+            except LS_DENIED:
+                checks.append(_entry(name,"FAIL","authenticated_actual_published_media_browser_frames"))
         elif name == "livestream_actual_frames_and_proportions" and publication is not None:
-            checks.append(_entry(name, "NOT_OBSERVED", "server_media_publication_only",
-                                 supporting_evidence=publication))
+            checks.append(_entry(name,"NOT_OBSERVED","server_media_publication_only",supporting_evidence=publication))
         else:
             checks.append(_entry(name, "NOT_OBSERVED", "no_authenticated_functional_producer"))
     managed.require(tuple(row["check"] for row in checks) == MACHINE_REQUIRED + FUNCTIONAL_REQUIRED,

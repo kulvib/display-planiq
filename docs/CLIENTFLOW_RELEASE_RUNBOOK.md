@@ -1326,3 +1326,47 @@ The visual challenge additionally carries a bounded server issuance/expiry
 window. Delayed or future-dated control messages are refused before any local
 capture; the network agent and local capture broker independently refuse to
 start the overlay near expiry. The test display still self-closes on its own.
+
+
+### 69F-I62Q — bounded machine Livestream browser playback
+
+The current HLS capture uses MPEG-TS; fMP4 is also supported by the frontend
+and the independent snapshot verifier. The ordinary producer, encoder, HLS
+transport and human viewer lifecycle are not replaced. Actual source caps
+are observed after real source buffers, with generation identity and
+geometry-change rejection. The reviewed general-release exercise is the
+only eligible machine browser job. No human user, MFA bypass or normal
+superadmin token is created.
+
+The backend reserves a single durable machine viewer using the existing
+generation and viewer lifecycle, never overrides an explicit stop or adds
+a machine viewer during an existing operator viewing session. Only a
+bounded job can read the exact generation's selected contiguous segments
+under the matching current Livestream credential and one-time claim.
+Canonical HLS files are revalidated by SHA-256; no second persistent media
+store, screenshot or user credentials are introduced. A separate agent
+thread handles the machine job; human start/stop/restart remains on the
+existing queue. Lost jobs expire and the viewer is closed. At most three
+attempts per exact installation/boot/backend/credential binding.
+
+The one-shot browser runs on the reviewed client, not the 512-MiB Render
+backend. A socket-activated dedicated non-login UID has no domain
+credential, a private network namespace, isolated temporary profile,
+Chrome sandbox enabled, resource ceiling and bounded lifetime. It serves
+only the exact finite snapshot and locked Hls.js + shared frontend
+presentation observer over its private loopback. The Hls.js archive is
+verified against the exact frontend package-lock integrity at image build.
+The source caps must agree with actually advancing decoded browser frames
+and both intrinsic media dimensions; a manifest or configured dimensions
+alone never suffice. Real Chrome CI exercises generated TS and fMP4
+fixtures. Those CI fixtures do not qualify a live release.
+
+The resulting gate is software playback of authentic published HLS media
+and native pixel proportions, not the entire human Control Room UI,
+actual live tab visibility/resume, concurrent native RDP or physical
+monitor evidence. The new isolated systemd service/sandbox and actual
+client resource availability still require verification on the next
+approved physical release. The worker refuses to start below 1 GiB
+available memory or two available CPUs. No new service, deployment,
+release review pin, physical PASS or promotion is authorized by this
+source change.

@@ -1,0 +1,34 @@
+[Unit]
+Description=ClientFlow isolated one-shot Livestream browser qualification
+PartOf=clientflow.target
+After=clientflow-platform-prepare.service
+
+[Service]
+Type=simple
+User=clientflow-ls-browser
+Group=clientflow-ls-browser
+ExecStart=/opt/clientflow/active/client-runtime/libexec/livestream-browser-qualification
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+RestrictRealtime=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+MemoryMax=768M
+CPUQuota=100%
+TasksMax=128
+RuntimeMaxSec=60
+TimeoutStopSec=5
+KillMode=control-group

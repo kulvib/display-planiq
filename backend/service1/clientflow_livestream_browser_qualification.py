@@ -1,0 +1,457 @@
+"""Bounded autonomous Livestream browser qualification, no human impersonation.
+
+The existing authenticated Livestream publisher and durable viewer lifecycle
+own the generation. A separate machine job is never claimed by the ordinary
+start/stop command queue. It grants only exact snapshot bytes to the matching
+current Livestream credential. Browser work runs on the reviewed client.
+"""
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import uuid
+
+from sqlmodel import select
+
+from . import clientflow_managed_rollout as managed
+from .clientflow_qualification_installation import resolve
+from .clientflow_machine_recovery_exercise import FIRST_SCOPED_SEQUENCE, qualification_clients
+from .clientflow_rd_qualification_binding import require, utc
+from .livestream_v2_models import (
+    LivestreamV2AgentStatus, LivestreamV2Command, LivestreamV2Credential, LivestreamV2Viewer,
+    LIVESTREAM_STATUS_BINDING, livestream_status_binding,
+)
+from .models import Client
+
+COMMAND = "qualification_browser_decode_v1"
+SOURCE = "clientflow_machine_browser_v1"
+WAITING, READY, RUNNING, VERIFIED, FAILED = (
+    "qualification_waiting_media","qualification_ready","qualification_running",
+    "qualification_verified","qualification_failed")
+ACTIVE = (WAITING,READY,RUNNING)
+ASSET_ROOT = Path("/opt/display/browser-qualification")
+MAX_ITEM = 8*1024*1024
+MAX_TOTAL = 24*1024*1024
+MAX_ATTEMPTS = 3
+JOB_SECONDS = 180
+CLAIM_SECONDS = 60
+COOLDOWN_SECONDS = 300
+CAPABILITY = "browser_playback_probe"
+DENIED = (ValueError,RuntimeError,OSError,TypeError,KeyError,AttributeError)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_regular(directory, name, maximum):
+    require(isinstance(name,str) and "/" not in name and name not in {".",".."},
+            "Invalid qualification media filename")
+    fd = os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        opened = os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=fd)
+        with os.fdopen(opened,"rb") as stream:
+            meta = os.fstat(stream.fileno())
+            require(stat.S_ISREG(meta.st_mode) and 0<meta.st_size<=maximum,
+                    "Invalid bounded qualification media")
+            data = stream.read(maximum+1)
+            require(len(data)==meta.st_size,"Qualification media changed while reading")
+            return data
+    finally:
+        os.close(fd)
+
+
+def asset(name,data):
+    require(0<len(data)<=MAX_ITEM,"Qualification asset limit exceeded")
+    return {"name":name,"size":len(data),"sha256":digest(data)}
+
+
+def browser_assets(root=ASSET_ROOT):
+    metadata = json.loads(read_regular(root,"assets.json",16384))
+    require(isinstance(metadata,dict) and set(metadata)=={"hls_version","hls_integrity","sha256"}
+            and set(metadata["sha256"])=={"hls.js","frame.mjs","proof.mjs","HLS-LICENSE"},
+            "Locked browser assets missing")
+    items = []
+    for name in ("hls.js","frame.mjs","proof.mjs"):
+        value = asset(name,read_regular(root,name,2*1024*1024))
+        require(value["sha256"]==metadata["sha256"][name],"Browser asset differs from locked build")
+        items.append(value)
+    return items
+
+
+def manifest_snapshot(raw,generation):
+    """Select the actual last 3–4 contiguous published segments.
+
+    A finite local playlist is constructed from exact durations and files;
+    no video is transcoded. Both TS and ordinary independent fMP4 init+media
+    are supported. Unknown/discontinuous/encrypted playlists fail closed.
+    """
+    from .routers.livestream_media import manifest_generation
+    require(manifest_generation(raw)==generation,"Published manifest generation differs")
+    lines = raw.decode("utf-8").splitlines()
+    first = None
+    target = None
+    init = None
+    version = None
+    pairs = []
+    pending = None
+    for line in lines[2:]:
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("#EXT-X-MEDIA-SEQUENCE:") and first is None and not pairs:
+            first = int(line.partition(":")[2])
+        elif line.startswith("#EXT-X-TARGETDURATION:") and target is None and not pairs:
+            target = int(line.partition(":")[2])
+        elif line.startswith("#EXT-X-VERSION:") and version is None and not pairs:
+            version = int(line.partition(":")[2])
+        elif line in ("#EXT-X-ALLOW-CACHE:YES","#EXT-X-ALLOW-CACHE:NO","#EXT-X-INDEPENDENT-SEGMENTS"):
+            require(pending is None,"Unexpected playlist directive")
+        elif line == f'#EXT-X-MAP:URI="g-{generation}-init.mp4"' and init is None and not pairs:
+            init = f"g-{generation}-init.mp4"
+        elif line.startswith("#EXTINF:") and pending is None:
+            duration = float(line[8:].split(",",1)[0])
+            require(math.isfinite(duration) and .1<=duration<=10,"Invalid segment duration")
+            pending = duration
+        else:
+            match = re.fullmatch(r"g-"+re.escape(generation)+r"-(segment-([0-9]{9})\.(ts|m4s))",line)
+            require(match is not None and pending is not None,"Unsupported live playlist")
+            pairs.append((match[1],int(match[2]),match[3],pending,line))
+            pending = None
+    require(pending is None and type(first) is int and first>=0 and type(target) is int and 1<=target<=10
+            and 3<=len(pairs)<=30 and [p[1] for p in pairs]==list(range(first,first+len(pairs)))
+            and len({p[2] for p in pairs})==1 and (init is not None)==(pairs[0][2]=="m4s"),
+            "Incomplete or non-contiguous live manifest")
+    selected = pairs[-4:]
+    require(sum(p[3] for p in selected)>=.5,"Insufficient actual media duration")
+    header = ["#EXTM3U",f"#PLANIQ-GENERATION:{generation}",
+              f"#EXT-X-VERSION:{max(7 if init else 3,version or 3)}",
+              f"#EXT-X-TARGETDURATION:{target}",f"#EXT-X-MEDIA-SEQUENCE:{selected[0][1]}"]
+    mapping = {}
+    if init:
+        header.append('#EXT-X-MAP:URI="init.mp4"')
+        mapping["init.mp4"] = init
+    for name,_,_,duration,stored in selected:
+        header.extend((f"#EXTINF:{duration:.6f},",name))
+        mapping[name]=stored
+    header.append("#EXT-X-ENDLIST")
+    return ("\n".join(header)+"\n").encode("ascii"),mapping,[selected[0][1],selected[-1][1]]
+
+
+def snapshot(directory,generation,*,asset_root=ASSET_ROOT):
+    raw = read_regular(directory,"index.m3u8",65536)
+    playlist,mapping,sequence = manifest_snapshot(raw,generation)
+    items = browser_assets(asset_root)+[asset("index.m3u8",playlist)]
+    for name,stored in mapping.items():
+        items.append(asset(name,read_regular(directory,stored,MAX_ITEM)))
+    require(sum(item["size"] for item in items)<=MAX_TOTAL,"Browser media total exceeds bound")
+    return {"assets":items,"playlist":playlist.decode("ascii"),"media":mapping,
+        "sequence":sequence,"manifest_sha256":digest(raw)}
+
+
+def context(session,client_id,*,runtime_commit,now,execution=False):
+    from scripts.clientflow_qualification_live_runtime import observe_live_runtime
+    require(isinstance(runtime_commit,str) and re.fullmatch(r"[a-f0-9]{40}",runtime_commit),
+            "Exact backend runtime required")
+    status = session.exec(select(LivestreamV2AgentStatus).where(
+        LivestreamV2AgentStatus.client_id==client_id)).one_or_none()
+    if (status is None or not isinstance(status.status_payload,dict)
+            or type(status.status_payload.get(CAPABILITY)) is not int
+            or status.status_payload[CAPABILITY]!=1):
+        return None
+    latest,policy = resolve(session,client_id,execution=execution)
+    if policy.target["target_release_sequence"] < FIRST_SCOPED_SEQUENCE:
+        return None
+    require(qualification_clients(session,policy,{client_id})=={client_id},
+            "Browser job not in exact reviewed release exercise")
+    live = observe_live_runtime(session,client_id,policy,now)
+    require(live[0]["state"]=="PASS" and live[5]["state"]=="PASS",
+            "Live installation/configuration identity differs")
+    creds = session.exec(select(LivestreamV2Credential).where(
+        LivestreamV2Credential.client_id==client_id,LivestreamV2Credential.revoked_at.is_(None)
+    ).limit(2)).all()
+    require(len(creds)==1 and status.status_payload.get(LIVESTREAM_STATUS_BINDING)==livestream_status_binding(creds[0]),
+            "Exact Livestream credential missing")
+    cred = creds[0]
+    return {"client_id":client_id,"deployment_id":latest.id,"release_id":policy.target["target_release_id"],
+        "bundle_sha256":policy.target["bundle_sha256"],"runtime_commit":runtime_commit,
+        "boot_id":live[0]["evidence"]["boot_id"],"credential_id":cred.id,
+        "token_version":cred.token_version,"installation_completed_at":utc(latest.completed_at).isoformat()}
+
+
+def capture_geometry(status,generation,now):
+    geometry = status.status_payload.get("capture_geometry")
+    require(isinstance(geometry,dict) and set(geometry)=={"generation_id","width","height","changes","observed_at"}
+        and geometry["generation_id"]==generation.id and type(geometry["changes"]) is int and geometry["changes"]==0
+        and all(type(geometry[k]) is int and 16<=geometry[k]<=8192 for k in ("width","height"))
+        and geometry["width"]*geometry["height"]<=32*1024*1024
+        and type(geometry["observed_at"]) in (int,float) and math.isfinite(geometry["observed_at"])
+        and utc(now).timestamp()-45 <= geometry["observed_at"] <= utc(now).timestamp()+2
+        and geometry["observed_at"] >= utc(generation.created_at).timestamp()-2,
+        "Fresh stable negotiated source geometry missing")
+    return {k:geometry[k] for k in ("width","height")}
+
+
+def _jobs(session,bound):
+    after = datetime.fromisoformat(bound["installation_completed_at"]).replace(tzinfo=None)
+    rows = session.exec(select(LivestreamV2Command).where(
+        LivestreamV2Command.client_id==bound["client_id"],LivestreamV2Command.command_type==COMMAND,
+        LivestreamV2Command.created_at>=after
+    ).order_by(LivestreamV2Command.created_at.desc(),LivestreamV2Command.id.desc()).limit(33)).all()
+    require(len(rows)<=32,"Browser qualification journal bound exceeded")
+    rows = [row for row in rows if isinstance(row.payload,dict) and row.payload.get("binding")==bound]
+    require(len(rows)<=MAX_ATTEMPTS,"Browser qualification attempt bound exceeded")
+    return rows
+
+
+def _viewer(session,row):
+    viewers = session.exec(select(LivestreamV2Viewer).where(
+        LivestreamV2Viewer.client_id==row.client_id,LivestreamV2Viewer.viewer_id==row.id
+    ).limit(2)).all()
+    require(len(viewers)==1 and viewers[0].principal_key=="machine-qualification:"+row.id
+            and viewers[0].source==SOURCE,"Machine viewer identity differs")
+    return viewers[0]
+
+
+def close(session,row,now,*,success=False,result=None):
+    viewer = _viewer(session,row)
+    if viewer.ended_at is None:
+        viewer.ended_at = utc(now).replace(tzinfo=None)
+        viewer.end_reason = "qualification_complete" if success else "qualification_closed"
+        session.add(viewer)
+    row.state = VERIFIED if success else FAILED
+    row.result = result if success else None
+    row.claim_token_digest = None
+    row.lease_expires_at = None
+    row.completed_at = row.updated_at = utc(now).replace(tzinfo=None)
+    session.add(row)
+
+
+def _deadline(row):
+    return utc(row.created_at)+timedelta(seconds=JOB_SECONDS)
+
+
+def _credential(bound,credential):
+    require(credential is not None and credential.id==bound["credential_id"]
+        and credential.client_id==bound["client_id"] and credential.token_version==bound["token_version"]
+        and credential.revoked_at is None,"Qualification credential differs")
+
+
+def _header(row):
+    payload = row.payload
+    return {"job_id":row.id,"nonce":payload["nonce"],"generation_id":payload["generation_id"],
+            **payload["geometry"],"assets":payload["snapshot"]["assets"]}
+
+
+def _fingerprint(header):
+    return digest(json.dumps(header["assets"],sort_keys=True,separators=(",",":"),
+        ensure_ascii=True).encode("ascii"))
+
+
+def validate_result(row,result):
+    header = _header(row)
+    require(isinstance(result,dict) and set(result)=={"job_id","nonce","generation_id","asset_sha256","metrics"}
+        and result["job_id"]==row.id and result["nonce"]==header["nonce"]
+        and result["generation_id"]==header["generation_id"] and result["asset_sha256"]==_fingerprint(header),
+        "Actual browser challenge identity differs")
+    metrics = result["metrics"]
+    require(isinstance(metrics,dict) and set(metrics)=={"width","height","presented_frames",
+        "media_advance_ms","decoded_frames","object_fit"}
+        and all(type(metrics[k]) is int for k in ("width","height","presented_frames","media_advance_ms","decoded_frames"))
+        and (metrics["width"],metrics["height"])==(header["width"],header["height"])
+        and 3<=metrics["presented_frames"]<=metrics["decoded_frames"]<=2000
+        and 200<=metrics["media_advance_ms"]<=20000 and metrics["object_fit"]=="contain",
+        "Actual browser presentation or native proportions differ")
+    return {"asset_sha256":result["asset_sha256"],"generation_id":result["generation_id"],
+            "metrics":dict(metrics)}
+
+
+def _validate_running(session,row,credential,claim,now):
+    from . import livestream_v2 as ls
+    require(row is not None and row.command_type==COMMAND and row.state==RUNNING
+        and row.claim_token_digest and isinstance(claim,str)
+        and secrets.compare_digest(row.claim_token_digest,digest(claim.encode("ascii")))
+        and row.lease_expires_at is not None and utc(now)<utc(row.lease_expires_at)
+        and utc(now)<_deadline(row),"Browser qualification claim unavailable")
+    bound = row.payload["binding"]
+    _credential(bound,credential)
+    require(context(session,row.client_id,runtime_commit=bound["runtime_commit"],now=now,execution=True)==bound,
+            "Browser qualification installation changed")
+    generation = ls.current_generation(session,row.client_id)
+    require(generation is not None and generation.id==row.payload["generation_id"]
+        and generation.state=="running" and not ls.explicit_stop_latched(session,row.client_id),
+        "Browser qualification generation changed")
+    return generation
+
+
+def claim(session,credential,now):
+    managed.lock_system_client(session,credential.client_id)
+    rows = session.exec(select(LivestreamV2Command).where(LivestreamV2Command.client_id==credential.client_id,
+        LivestreamV2Command.command_type==COMMAND,LivestreamV2Command.state==READY).limit(2)).all()
+    require(len(rows)<=1,"Ambiguous browser qualification jobs")
+    if not rows:
+        return None
+    row=rows[0]
+    bound=row.payload["binding"]
+    _credential(bound,credential)
+    require(utc(now)<_deadline(row)
+        and context(session,row.client_id,runtime_commit=bound["runtime_commit"],now=now,execution=True)==bound,
+        "Expired or changed browser qualification job")
+    raw=secrets.token_urlsafe(32)
+    row.claim_token_digest=digest(raw.encode("ascii"))
+    row.lease_expires_at=min(_deadline(row),utc(now)+timedelta(seconds=CLAIM_SECONDS)).replace(tzinfo=None)
+    row.state=RUNNING
+    row.attempts=1
+    row.updated_at=utc(now).replace(tzinfo=None)
+    session.add(row)
+    return {"header":_header(row),"claim_token":raw}
+
+
+def read_asset(session,row,credential,claim_token,name,now,*,asset_root=ASSET_ROOT):
+    from .routers.livestream_media import safe_client_dir
+    _validate_running(session,row,credential,claim_token,now)
+    snap=row.payload["snapshot"]
+    descriptor=next((x for x in snap["assets"] if x["name"]==name),None)
+    require(descriptor is not None,"Unlisted browser qualification asset")
+    if name=="index.m3u8":
+        raw=snap["playlist"].encode("ascii")
+    elif name in {"hls.js","frame.mjs","proof.mjs"}:
+        raw=read_regular(asset_root,name,2*1024*1024)
+    else:
+        raw=read_regular(Path(safe_client_dir(str(row.client_id))),snap["media"][name],MAX_ITEM)
+    require(asset(name,raw)==descriptor,"Browser qualification media rotated or changed")
+    return raw
+
+
+def finish(session,row,credential,claim_token,now,*,result=None):
+    managed.lock_system_client(session,credential.client_id)
+    _validate_running(session,row,credential,claim_token,now)
+    if result is None:
+        close(session,row,now)
+        return
+    managed.require_quiescent_release_authority(session,now=now)
+    proof=validate_result(row,result)
+    close(session,row,now,success=True,result=proof)
+
+
+def observe(session,client_id,*,runtime_commit,now):
+    bound=context(session,client_id,runtime_commit=runtime_commit,now=now)
+    if bound is None:
+        return None
+    rows=_jobs(session,bound)
+    if not rows or rows[0].state!=VERIFIED:
+        return None
+    row=rows[0]
+    require(not any(old.state==VERIFIED for old in rows[1:])
+        and row.attempts==1 and row.completed_at is not None
+        and utc(row.created_at)<=utc(row.completed_at)<=min(_deadline(row),utc(now))
+        and row.claim_token_digest is None and row.lease_expires_at is None,
+        "Browser qualification journal differs")
+    viewer=_viewer(session,row)
+    require(viewer.ended_at==row.completed_at and viewer.end_reason=="qualification_complete",
+            "Machine viewer cleanup missing")
+    stored=row.result
+    require(isinstance(stored,dict) and set(stored)=={"asset_sha256","generation_id","metrics"},
+            "Missing server-normalized actual browser proof")
+    normalized=validate_result(row,{"job_id":row.id,"nonce":row.payload["nonce"],**stored})
+    require(normalized==stored,"Browser qualification result differs")
+    return {"job_id":row.id,"deployment_id":bound["deployment_id"],"boot_id":bound["boot_id"],
+        "runtime_commit":runtime_commit,"generation_id":stored["generation_id"],
+        "actual_browser_frames_verified":True,"native_proportions_verified":True,
+        "decoded_geometry":stored["metrics"],"operator_ui_verified":False,
+        "live_visibility_and_concurrent_rd_verified":False}
+
+
+def tick(session,*,runtime_commit,now):
+    from . import livestream_v2 as ls
+    from .clientflow_machine_install import current_install_policy
+    from .clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
+    from scripts.clientflow_qualification_live_runtime import _livestream_publication
+    from .routers.livestream_media import safe_client_dir
+    primary=current_install_policy()
+    if primary.target["target_release_sequence"]<FIRST_SCOPED_SEQUENCE:
+        return
+    approved=set(session.exec(select(Client.id).where(Client.status=="approved",Client.deleted_at.is_(None))
+        .limit(MAX_REVIEW_CLIENTS+1)).all())
+    require(len(approved)<=MAX_REVIEW_CLIENTS,"Browser qualification fleet bound exceeded")
+    selected=qualification_clients(session,primary,approved)
+    active=session.exec(select(LivestreamV2Command).where(LivestreamV2Command.command_type==COMMAND,
+        LivestreamV2Command.state.in_(ACTIVE)).limit(2)).all()
+    require(len(active)<=1,"Multiple active browser qualification jobs")
+    if active:
+        row=active[0]
+        managed.lock_system_client(session,row.client_id)
+        # Cleanup is still available if the release/boot/credential changed.
+        if row.client_id not in selected or utc(now)>=_deadline(row) or (
+                row.state==RUNNING and utc(now)>=utc(row.lease_expires_at)):
+            close(session,row,now)
+            return
+        try:
+            bound=context(session,row.client_id,runtime_commit=runtime_commit,now=now,execution=True)
+            generation=ls.current_generation(session,row.client_id)
+            require(bound==row.payload["binding"] and generation is not None
+                    and generation.id==row.payload["generation_id"]
+                    and generation.state in {"starting","running"}
+                    and not ls.explicit_stop_latched(session,row.client_id),"Browser job scope changed")
+        except DENIED:
+            close(session,row,now)
+            return
+        viewer=_viewer(session,row)
+        require(viewer.ended_at is None,"Qualification viewer already ended")
+        viewer.last_seen_at=utc(now).replace(tzinfo=None)
+        session.add(viewer)
+        if row.state!=WAITING or generation.state!="running":
+            return
+        status=session.exec(select(LivestreamV2AgentStatus).where(
+            LivestreamV2AgentStatus.client_id==row.client_id)).one_or_none()
+        try:
+            geometry=capture_geometry(status,generation,now)
+            publication=_livestream_publication(status,[generation],client_id=row.client_id,now=now,
+                completed_at=datetime.fromisoformat(bound["installation_completed_at"]))
+            snap=snapshot(Path(safe_client_dir(str(row.client_id))),generation.id)
+            require(publication["observed_sequence_range"][0]<=snap["sequence"][0]
+                    and snap["sequence"][1]<=generation.last_sequence,"Actual publication sequence differs")
+        except DENIED:
+            return  # actual producer/manifest can still become ready
+        row.payload={**row.payload,"geometry":geometry,"snapshot":snap}
+        row.state=READY
+        row.updated_at=utc(now).replace(tzinfo=None)
+        session.add(row)
+        return
+    if len(selected)!=1:
+        return
+    cid=next(iter(selected))
+    managed.lock_system_client(session,cid)
+    bound=context(session,cid,runtime_commit=runtime_commit,now=now,execution=True)
+    if bound is None:
+        return
+    managed.require_quiescent_release_authority(session,now=now)
+    rows=_jobs(session,bound)
+    if (len(rows)>=MAX_ATTEMPTS or any(row.state==VERIFIED for row in rows)
+            or rows and (rows[0].completed_at is None
+                or utc(now)<utc(rows[0].completed_at)+timedelta(seconds=COOLDOWN_SECONDS))):
+        return
+    # An explicit human stop is never overridden. Never add a machine viewer
+    # to an already active operator session. Ordinary start/stop remains intact.
+    if ls.explicit_stop_latched(session,cid) or ls.active_viewer_count(session,cid)>0:
+        return
+    generation=ls.current_generation(session,cid)
+    if generation is not None and generation.state not in {"starting","running"}:
+        return
+    browser_assets()  # missing assets must not start any capture
+    if generation is None:
+        generation,_=ls.request_start(session,cid,source=SOURCE)
+    identity=str(uuid.uuid4())
+    stamp=utc(now).replace(tzinfo=None)
+    row=LivestreamV2Command(id=identity,client_id=cid,command_type=COMMAND,
+        payload={"binding":bound,"generation_id":generation.id,"nonce":secrets.token_hex(32)},
+        state=WAITING,attempts=0,available_at=stamp,created_at=stamp,updated_at=stamp)
+    viewer=LivestreamV2Viewer(client_id=cid,viewer_id=identity,principal_key="machine-qualification:"+identity,
+        source=SOURCE,created_at=stamp,last_seen_at=stamp)
+    session.add(row)
+    session.add(viewer)
