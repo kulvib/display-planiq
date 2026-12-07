@@ -164,17 +164,27 @@ def test_real_chromium_document_and_paint(tmp_path, monkeypatch):
             "--no-first-run","--no-default-browser-check","--remote-debugging-address=127.0.0.1",
             "--remote-debugging-port=0",f"--user-data-dir={profile}",url],
             stdout=subprocess.DEVNULL,stderr=stderr)
-        deadline=time.monotonic()+30
+        # A cold browser can start DevTools well before its HTTP endpoint
+        # responds (observed in CI run 47912023146). Bound startup separately
+        # from the unchanged per-observation production CDP deadlines.
+        started = time.monotonic()
+        deadline = started + 90
         port = None
         startup_error = None
+        startup_stage = "DevToolsActivePort"
+        stage_times = {}
         while time.monotonic()<deadline and process.poll() is None:
             try:
                 port = int((profile / "DevToolsActivePort").read_text(
                     encoding="ascii").splitlines()[0])
                 if not 0 < port <= 65535:
                     raise ValueError("Invalid fixture CDP port")
+                stage_times.setdefault("port_file", round(time.monotonic()-started, 3))
+                startup_stage = "CDP HTTP target enumeration"
                 monkeypatch.setattr(fullscreen, "LOCAL_CDP", f"http://127.0.0.1:{port}")
                 targets = doc._read_json("/json")
+                stage_times.setdefault("http", round(time.monotonic()-started, 3))
+                startup_stage = "exact fixture target"
                 if not isinstance(targets, list):
                     raise ValueError("Invalid fixture target list")
                 pages = [t for t in targets if t.get("type") == "page"]
@@ -182,13 +192,16 @@ def test_real_chromium_document_and_paint(tmp_path, monkeypatch):
                     raise ValueError("Fixture page not ready or ambiguous")
                 _fixture_page_socket(pages[0].get("webSocketDebuggerUrl"),
                                      pages[0].get("id"), port)
+                stage_times["target"] = round(time.monotonic()-started, 3)
                 break
             except (OSError, ValueError, IndexError, KeyError) as exc:
-                startup_error = repr(exc)
+                startup_error = f"{startup_stage}: {type(exc).__name__}: {exc}"
                 time.sleep(.2)
         else:
             pytest.fail(f"Chromium fixture startup failed: exit={process.poll()}, "
+                        f"elapsed={time.monotonic()-started:.1f}s, stages={stage_times}, "
                         f"last={startup_error}, stderr={_chrome_stderr(stderr_path)}")
+        print(f"Chromium fixture startup stages (seconds): {stage_times}")
         monkeypatch.setattr(doc, "_page_socket",
                             lambda raw, page_id: _fixture_page_socket(raw, page_id, port))
         deadline=time.monotonic()+20
