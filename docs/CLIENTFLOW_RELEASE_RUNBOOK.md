@@ -1431,3 +1431,16 @@ fenced to the exact reviewed machine session, including prevention of
 input reaching normal kiosk content if the fixture closes. The synthetic
 state tests do not establish GTK/Wayland behavior, native RDP login, remote
 input, or physical release qualification.
+
+The isolated real-Chromium native-viewer fixture also exercises all five
+ordered input transitions using actual Chrome CDP input and the shared
+Python input challenge state machine. Each action must produce its distinct
+next compositor-visible marker before the following action is dispatched.
+The HTTP event adapter is confined to the synthetic loopback test, never
+the production viewer or client. This connects the two observation
+components in CI without pretending to verify the real GNOME RDP transport,
+GTK focus behavior or physical qualification. An actual automated native
+input exercise still requires a positively enforced compositor-level
+input fence or isolated test surface/session that cannot deliver input to
+ordinary kiosk content on loss of focus; polling GTK focus alone does not
+provide that guarantee. No runtime input authority is opened here.

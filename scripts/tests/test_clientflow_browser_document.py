@@ -178,8 +178,17 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
     from websockets.legacy.client import connect
     from clientflow_runtime import native_rdp_browser_observation as native
     from clientflow_runtime.browser_pixels import MAX_BASE64_BYTES
+    from clientflow_runtime import native_rdp_input_challenge as input_challenge
 
-    marker="010011100101010110101001"
+    # The only state behind this loopback fixture is the actual production
+    # input state machine. This is deliberately not a GNOME/RDP connection.
+    seed="a"*64
+    markers=input_challenge.markers(seed)
+    challenge=input_challenge.InputChallenge(seed)
+    marker=challenge.marker
+    event_lock=threading.Lock()
+    origin=None
+    failures=[]
     browser=next((p for name in ("google-chrome","chromium","chromium-browser")
                   if (p:=shutil.which(name))),None)
     if browser is None:
@@ -199,14 +208,46 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
     f.addEventListener('load',()=>{
       const w=f.contentWindow,d=f.contentDocument,c=d.getElementById('canvas');
       c.width=2560;c.height=1080;
-      const ctx=c.getContext('2d'),marker='MARKER';
-      for(let i=0;i<marker.length;i++){
-        ctx.fillStyle=marker[i]==='0'?'#c02020':'#2020c0';
-        ctx.fillRect(Math.floor(i*c.width/24),0,
-          Math.floor((i+1)*c.width/24)-Math.floor(i*c.width/24),c.height);
+      const ctx=c.getContext('2d');
+      function paint(marker){
+        for(let i=0;i<marker.length;i++){
+          ctx.fillStyle=marker[i]==='0'?'#c02020':'#2020c0';
+          ctx.fillRect(Math.floor(i*c.width/24),0,
+            Math.floor((i+1)*c.width/24)-Math.floor(i*c.width/24),c.height);
+        }
       }
+      paint('MARKER');
       d.getElementById('status').hidden=true;
       w.PlanIQNativeRdpViewport.install({canvas:c,viewport:d.getElementById('viewport')});
+      // This adapter exists only in the isolated CI fixture. Never put it in
+      // the shipped viewer or let it accept arbitrary events or destinations.
+      let pending=Promise.resolve();
+      for(const type of ['mousemove','mousedown','mouseup','wheel','keydown','keyup']){
+        c.addEventListener(type,e=>{
+          if(!e.isTrusted)return;
+          e.preventDefault();
+          const rect=c.getBoundingClientRect();
+          let data={type};
+          if(type==='keydown'||type==='keyup'){
+            data.space=e.code==='Space';
+            data.unmodified=!(e.altKey||e.ctrlKey||e.shiftKey||e.metaKey);
+          }else if(type==='wheel'){
+            data.dx=Math.sign(e.deltaX);data.dy=Math.sign(e.deltaY);
+          }else{
+            data.x=(e.clientX-rect.left)/rect.width;
+            data.y=(e.clientY-rect.top)/rect.height;
+            data.button=e.button;data.buttons=e.buttons;data.count=e.detail;
+            if(type==='mousedown')c.focus();
+          }
+          pending=pending.then(async()=>{
+            const response=await fetch('/fixture/event',{method:'POST',
+              headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+            if(!response.ok)throw Error('Synthetic event refused');
+            paint((await response.json()).marker);
+          });
+        },{passive:false});
+      }
+      c.focus();
     },{once:true});
     </script>""".replace("MARKER",marker).encode()
     assets=ROOT/"frontend/public/native-rdp"
@@ -228,6 +269,56 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
             self.send_header("Content-Length",str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+        def do_POST(self):
+            nonlocal origin
+            if self.path!="/fixture/event":
+                self.send_error(404)
+                return
+            try:
+                size=int(self.headers.get("Content-Length","0"))
+                if not 0<size<=512 or self.headers.get("Content-Type")!="application/json":
+                    raise ValueError("Invalid fixture event")
+                data=json.loads(self.rfile.read(size))
+                kind=data["type"]
+                with event_lock:
+                    if kind in {"mousemove","mousedown","mouseup"}:
+                        assert set(data)=={"type","x","y","button","buttons","count"}
+                        x,y=data["x"],data["y"]
+                        assert input_challenge.point(x,y) is not None
+                        if kind=="mousemove":
+                            challenge.motion(x,y)
+                            if origin is not None and data["buttons"]==1:
+                                challenge.drag_update(x-origin[0],y-origin[1])
+                        elif data["button"]==0 and kind=="mousedown":
+                            if challenge.phase=="drag":
+                                origin=(x,y)
+                                challenge.drag_begin(x,y)
+                            else:
+                                challenge.click_press(x,y,data["count"])
+                        elif data["button"]==0 and kind=="mouseup":
+                            if origin is not None:
+                                challenge.drag_end(x-origin[0],y-origin[1])
+                                origin=None
+                            else:
+                                challenge.click_release(x,y,data["count"])
+                    elif kind=="wheel":
+                        assert set(data)=={"type","dx","dy"}
+                        challenge.scroll(data["dx"],data["dy"])
+                    elif kind in {"keydown","keyup"}:
+                        assert set(data)=={"type","space","unmodified"}
+                        action=challenge.key_press if kind=="keydown" else challenge.key_release
+                        action(data["space"],data["unmodified"])
+                    else:
+                        raise ValueError("Unexpected synthetic event")
+                    raw=json.dumps({"marker":challenge.marker}).encode("ascii")
+                self.send_response(200)
+                self.send_header("Content-Type","application/json")
+                self.send_header("Content-Length",str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            except (ValueError,TypeError,KeyError,AssertionError,OSError) as exc:
+                failures.append(type(exc).__name__)
+                self.send_error(400)
         def log_message(self,*_):
             pass
 
@@ -242,6 +333,53 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
                            max_size=MAX_BASE64_BYTES+65536) as ws:
             return await native.observe_native_surface(ws,page_url=url,
                 viewer_url=base+"/native-rdp/viewer.html",marker=code,source=source)
+    async def exercise_inputs(socket_url):
+        async with connect(socket_url,open_timeout=1,close_timeout=1,
+                           max_size=MAX_BASE64_BYTES+65536) as ws:
+            async def seen(code):
+                deadline=time.monotonic()+4
+                while time.monotonic()<deadline:
+                    try:
+                        return await asyncio.wait_for(native.observe_native_surface(ws,
+                            page_url=url,viewer_url=base+"/native-rdp/viewer.html",
+                            marker=code,source=(2560,1080)),timeout=2)
+                    except (ValueError,KeyError,TimeoutError):
+                        await asyncio.sleep(.1)
+                raise AssertionError("Expected distinct input response not presented")
+
+            ident=1000
+            async def dispatch(method,**params):
+                nonlocal ident
+                ident+=1
+                await doc._rpc(ws,ident,method,params)
+
+            async def mouse(kind,x,*,buttons=0,button="none",**extra):
+                await dispatch("Input.dispatchMouseEvent",type=kind,x=x,y=210,
+                               buttons=buttons,button=button,**extra)
+
+            # Coordinates are from this fixed, independently checked 700x420
+            # synthetic iframe. No physical-client input is reachable.
+            await seen(markers[0])
+            await mouse("mouseMoved",175)
+            await seen(markers[1])
+            await mouse("mousePressed",175,buttons=1,button="left",clickCount=1)
+            await mouse("mouseReleased",175,button="left",clickCount=1)
+            await seen(markers[2])
+            await mouse("mousePressed",175,buttons=1,button="left",clickCount=1)
+            await mouse("mouseMoved",350,buttons=1,button="left")
+            # Allow the intermediate real move to reach the renderer.
+            await asyncio.sleep(.15)
+            await mouse("mouseMoved",525,buttons=1,button="left")
+            await mouse("mouseReleased",525,button="left",clickCount=1)
+            await seen(markers[3])
+            await mouse("mouseWheel",525,deltaX=0,deltaY=120)
+            await seen(markers[4])
+            await dispatch("Input.dispatchKeyEvent",type="keyDown",key=" ",code="Space",
+                           windowsVirtualKeyCode=32,nativeVirtualKeyCode=32)
+            await dispatch("Input.dispatchKeyEvent",type="keyUp",key=" ",code="Space",
+                           windowsVirtualKeyCode=32,nativeVirtualKeyCode=32)
+            await seen(markers[5])
+
     try:
         process=subprocess.Popen([browser,"--headless","--no-sandbox","--disable-dev-shm-usage",
             "--no-first-run","--no-default-browser-check","--window-size=1000,800",
@@ -278,6 +416,9 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
             asyncio.run(asyncio.wait_for(observe(ws_url,"1"*24),timeout=4))
         with pytest.raises(ValueError):
             asyncio.run(asyncio.wait_for(observe(ws_url,marker,(1920,1080)),timeout=4))
+        asyncio.run(asyncio.wait_for(exercise_inputs(ws_url),timeout=30))
+        assert not failures
+        assert challenge.phase=="complete"
     finally:
         if process is not None:
             process.terminate()
