@@ -455,6 +455,38 @@ def check_source(candidate_repo, source_sha, registry):
             "Candidate security policy differs")
 
 
+def ordinary_stage_shebang_length(root, release_id):
+    """Match the historical transaction's actual post-extraction staging path.
+
+    tempfile.mkdtemp appends eight characters. The payload directory has
+    already been removed before historical prepare_runtime runs. Distlib
+    counts the '#!' prefix AND newline in its 127-byte POSIX threshold.
+    """
+    require(root.is_absolute() and re.fullmatch(
+        r"clientflow-[0-9]+\.[0-9]+\.[0-9]+-seq-[1-9][0-9]*", release_id),
+        "Invalid ordinary staging path identity")
+    path = root / "opt/clientflow/releases" / (f".{release_id}.abcdefgh") / release_id / "runtime/bin/python"
+    executable = os.fsencode(path)
+    require(b" " not in executable and all(32 < byte < 127 for byte in executable),
+            "Noncanonical ordinary staging path")
+    return len(executable) + 3
+
+
+def historical_staging_failure(stderr):
+    # A bounded, fixed reason code is sufficient to distinguish a relocation
+    # rejection. Never persist raw archive subprocess output or host paths.
+    last = stderr.strip().splitlines()[-1:] or [""]
+    error_type = last[0].split(":", 1)[0].strip()
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,120}", error_type):
+        error_type = "HistoricalStagingFailed"
+    reason = "unclassified"
+    if (error_type == "clientflow_release.runtime_prepare.RuntimePreparationError"
+            and last[0].split(":", 1)[-1].lstrip().startswith(
+                "Installeret runtime-entrypoint peger på uventet Python:")):
+        reason = "entrypoint_interpreter_rejected"
+    return error_type, reason
+
+
 def evaluate_one(row, ref, archive, candidate, expected_id, expected_sha, *, test_bundle, test_target):
     snap = row["snapshot"]
     require(verify_download(archive, row) == {
@@ -462,8 +494,17 @@ def evaluate_one(row, ref, archive, candidate, expected_id, expected_sha, *, tes
         "manifest_sha256": ref["manifest_sha256"]}, "Source bytes changed")
     # Use short ordinary staging paths. Long Server-rollback preparation is a
     # separate proof; do not claim it here. No real client state or systemd.
-    with tempfile.TemporaryDirectory(prefix="cf-", dir="/tmp") as temp:
+    # Separate private roots: the historical transaction needs a short
+    # ordinary path, not the extra nested test-harness directory. This is
+    # still a real unprivileged Layout and never the actual host root.
+    with (tempfile.TemporaryDirectory(prefix="cf-", dir="/tmp") as temp,
+          tempfile.TemporaryDirectory(prefix="", dir="/tmp") as staging_temp):
         work = Path(temp)
+        isolated = Path(staging_temp)
+        source_shebang_bytes = ordinary_stage_shebang_length(isolated, snap["target_release_id"])
+        target_shebang_bytes = ordinary_stage_shebang_length(isolated, expected_id)
+        require(max(source_shebang_bytes, target_shebang_bytes) <= 127,
+                "Test ordinary path crosses shebang boundary")
         manifest, payload, size, digest, handle = open_verified_bundle(archive)
         with handle:
             require((size, digest) == (snap["bundle_size"], snap["bundle_sha256"]),
@@ -506,9 +547,6 @@ def evaluate_one(row, ref, archive, candidate, expected_id, expected_sha, *, tes
                 and evidence["activation_verified"] is False
                 and evidence["direct_forward_certified"] is False,
                 "Invalid historical execution evidence")
-        isolated = work / "r"
-        probe_path = isolated / "opt/clientflow/releases" / (f".{expected_id}.abcdefgh") / expected_id / "runtime/bin/python"
-        require(len(os.fsencode(probe_path)) <= 127, "Test ordinary path crosses shebang boundary")
         stage_proc = subprocess.run(
             [str(python), "-I", "-B", "-c", STAGING_CODE, str(source / "release/lib"),
              str(archive), str(candidate), str(test_bundle), str(isolated),
@@ -518,14 +556,14 @@ def evaluate_one(row, ref, archive, candidate, expected_id, expected_sha, *, tes
                            "PIP_NO_INDEX": "1"},
             capture_output=True, text=True, timeout=900, check=False)
         if stage_proc.returncode:
-            last = stage_proc.stderr.strip().splitlines()[-1:] or [""]
-            error_type = last[0].split(":", 1)[0].strip()
-            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,120}", error_type):
-                error_type = "HistoricalStagingFailed"
+            error_type, reason = historical_staging_failure(stage_proc.stderr)
             return {"source_release_id": snap["target_release_id"],
                     "source_bundle_sha256": snap["bundle_sha256"],
                     "source_commit": snap["source_commit"], **evidence,
                     "status": "FAILED", "failure_type": error_type,
+                    "failure_reason": reason,
+                    "source_stage_shebang_bytes": source_shebang_bytes,
+                    "target_stage_shebang_bytes": target_shebang_bytes,
                     "staging_transaction_verified": False}
         marker = "HISTORICAL_STAGING_EVIDENCE="
         observed = [line[len(marker):] for line in stage_proc.stdout.splitlines() if line.startswith(marker)]

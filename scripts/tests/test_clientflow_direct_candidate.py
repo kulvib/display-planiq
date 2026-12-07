@@ -252,3 +252,50 @@ def test_sealed_successor_matrix_includes_1258_and_preserves_exact_registry(tmp_
     assert rows[-1]["snapshot"]["target_release_id"] == "clientflow-1.4.8-seq-1258"
     assert all(row["snapshot"]["target_release_id"] in refs for row in rows)
     assert "clientflow-1.4.3-seq-1253" not in {row["snapshot"]["target_release_id"] for row in rows}
+
+
+@pytest.mark.parametrize("release_id,old_bytes,short_bytes", [
+    ("clientflow-1.4.9-seq-1259", 126, 121),
+    ("clientflow-1.4.10-seq-1260", 128, 123),
+    ("clientflow-1.4.100-seq-1350", 130, 125),
+])
+def test_ordinary_staging_counts_full_distlib_header(release_id, old_bytes, short_bytes):
+    old_root = Path("/tmp/cf-abcdefgh/r")
+    isolated = Path("/tmp/abcdefgh")
+    assert matrix.ordinary_stage_shebang_length(old_root, release_id) == old_bytes
+    assert matrix.ordinary_stage_shebang_length(isolated, release_id) == short_bytes
+    assert matrix.ordinary_stage_shebang_length(Path("/"), release_id) < short_bytes
+    with pytest.raises(ValueError):
+        matrix.ordinary_stage_shebang_length(Path("/tmp/has space"), release_id)
+
+
+def test_pinned_linux_pip_distlib_boundary_matches_ordinary_stage(monkeypatch, tmp_path):
+    import os
+    import sys
+    from pip._vendor.distlib.scripts import ScriptMaker
+
+    # Exercise the actual pip generator used by CI, not a second homemade
+    # shebang implementation. The fixture models the Linux client.
+    monkeypatch.setattr(sys, "platform", "linux")
+    maker = ScriptMaker(None, str(tmp_path))
+    def header(root, rid):
+        path = root / "opt/clientflow/releases" / f".{rid}.abcdefgh" / rid / "runtime/bin/python"
+        return maker._build_shebang(os.fsencode(path), b"")
+    old_root = Path("/tmp/cf-abcdefgh/r")
+    short_root = Path("/tmp/abcdefgh")
+    legacy = "clientflow-1.4.9-seq-1259"
+    successor = "clientflow-1.4.10-seq-1260"
+    assert header(old_root, legacy).startswith(b"#!/tmp/")
+    assert header(old_root, successor).startswith(b"#!/bin/sh\n")
+    assert header(short_root, successor).startswith(b"#!/tmp/")
+    assert len(header(short_root, successor)) == matrix.ordinary_stage_shebang_length(short_root, successor)
+
+
+def test_staging_failure_diagnostics_never_export_raw_message():
+    error = "clientflow_release.runtime_prepare.RuntimePreparationError"
+    assert matrix.historical_staging_failure(
+        "traceback\n" + error + ": Installeret runtime-entrypoint peger på uventet Python: private-path"
+    ) == (error, "entrypoint_interpreter_rejected")
+    assert matrix.historical_staging_failure(error + ": private data") == (error, "unclassified")
+    assert matrix.historical_staging_failure("arbitrary secret with spaces") == (
+        "HistoricalStagingFailed", "unclassified")
