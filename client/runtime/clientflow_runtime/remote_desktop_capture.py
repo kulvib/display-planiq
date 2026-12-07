@@ -439,8 +439,11 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
         if backend != "mutter-pipewire" or not valid_marker(marker):
             raise ValueError("Invalid qualification visual request")
         if action == "qualification_visual_shout":
-            if set(request) != {"action","marker","request_id"}:
+            if set(request) != {"action","marker","request_id","issued_unix_ms","expires_unix_ms"}:
                 raise ValueError("Unexpected qualification Shout fields")
+            from .remote_desktop_visual_probe import validate_window
+            validate_window(request["issued_unix_ms"],request["expires_unix_ms"],
+                            time.time_ns()//1_000_000,admission=False)
             return _SHOUT.show(environment=environment, text="CLIENTFLOW KVALIFIKATION",
                 duration=12, request_id=request["request_id"], visual_marker=marker)
         if set(request) != {"action","marker"}:

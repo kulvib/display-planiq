@@ -61,8 +61,10 @@ class Challenge:
                 break
         self.sha256 = digest(self.marker)
 
-    def request(self, sid):
-        return {"type":REQUEST,"session_id":sid,"marker":self.marker}
+    def request(self, sid, *, now):
+        issued = int(utc(now).timestamp()*1000)
+        return {"type":REQUEST,"session_id":sid,"marker":self.marker,
+                "issued_unix_ms":issued,"expires_unix_ms":issued+PROBE_SECONDS*1000}
 
     def verify(self, message, sid):
         require(isinstance(message,dict) and set(message) == {
@@ -163,7 +165,7 @@ def reserve(session, client_id, *, credential_id, token_version, runtime_commit,
     session.flush([row])
     session.add(RemoteDesktopSessionEvent(id=str(uuid.uuid4()),remote_desktop_session_id=row.id,
         event_type=START,created_at=naive,details={"binding":bound,"challenge_sha256":challenge.sha256}))
-    return challenge.request(row.id),bound
+    return challenge.request(row.id,now=now),bound
 
 
 def verify(row,start,proof,bound,*,now):

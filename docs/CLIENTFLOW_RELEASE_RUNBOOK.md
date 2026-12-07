@@ -1321,3 +1321,8 @@ to the exact reviewed release exercise rather than other approved clients.
 No physical PASS, release pin, promotion or deployment authorization is
 created by these source changes. The test-only RGB buffer and simulated
 broker lifecycle contracts are not physical evidence.
+
+The visual challenge additionally carries a bounded server issuance/expiry
+window. Delayed or future-dated control messages are refused before any local
+capture; the network agent and local capture broker independently refuse to
+start the overlay near expiry. The test display still self-closes on its own.

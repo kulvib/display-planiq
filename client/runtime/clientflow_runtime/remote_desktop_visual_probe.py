@@ -22,9 +22,18 @@ def require(ok):
         raise ValueError("Visual Shout qualification could not be verified")
 
 
-async def run_probe(message, capture_socket, *, rpc=call, sleep=asyncio.sleep, clock=time.monotonic_ns):
-    require(set(message) == {"type","session_id","marker"} and message["type"] == REQUEST
-            and valid_marker(message["marker"]))
+def validate_window(issued, expires, now, *, admission):
+    require(type(issued) is int and type(expires) is int and type(now) is int
+            and expires-issued == 75000 and -2000 <= now-issued
+            and (now-issued <= 5000 if admission else expires-now >= 20000))
+
+
+async def run_probe(message, capture_socket, *, rpc=call, sleep=asyncio.sleep,
+                    clock=time.monotonic_ns, wall=time.time_ns):
+    require(set(message) == {"type","session_id","marker","issued_unix_ms","expires_unix_ms"}
+            and message["type"] == REQUEST and valid_marker(message["marker"]))
+    issued, expires = message["issued_unix_ms"], message["expires_unix_ms"]
+    validate_window(issued,expires,wall()//1_000_000,admission=True)
     sid, marker = message["session_id"], message["marker"]
     require(isinstance(sid,str) and str(uuid.UUID(sid)) == sid)
     request_id = uuid.UUID(sid).hex
@@ -57,7 +66,9 @@ async def run_probe(message, capture_socket, *, rpc=call, sleep=asyncio.sleep, c
 
     try:
         before = await sample(False)
-        reply = await invoke("qualification_visual_shout", marker=marker, request_id=request_id)
+        validate_window(issued,expires,wall()//1_000_000,admission=False)
+        reply = await invoke("qualification_visual_shout", marker=marker, request_id=request_id,
+                             issued_unix_ms=issued,expires_unix_ms=expires)
         require(reply.get("accepted") is True and reply.get("action") == "shout"
                 and reply.get("mapped_fullscreen") is True and reply.get("lifecycle_supported") is True
                 and reply.get("duration") == DURATION)

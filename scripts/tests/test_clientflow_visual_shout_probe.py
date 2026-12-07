@@ -57,8 +57,9 @@ def test_actual_local_broker_sequence_keeps_only_synthetic_metrics():
                     "request_id":uuid.UUID(sid).hex}
         assert request["action"] == "stop_capture"
         return {}
-    result = asyncio.run(probe.run_probe({"type":probe.REQUEST,"session_id":sid,"marker":MARKER},
-        "local",rpc=rpc,sleep=sleep,clock=clock))
+    result = asyncio.run(probe.run_probe({"type":probe.REQUEST,"session_id":sid,"marker":MARKER,
+        "issued_unix_ms":1000,"expires_unix_ms":76000},
+        "local",rpc=rpc,sleep=sleep,clock=clock,wall=clock))
     assert result["type"] == probe.RESULT and result["same_monitor"] is True
     assert result["marker"] == MARKER and "local-only" not in str(result)
     assert calls.count("qualification_visual_frame")==5 and calls[-1]=="stop_capture"
@@ -71,6 +72,25 @@ def test_replayed_cached_sample_prevents_overlay():
         calls.append(request["action"])
         return {"marker_visible":False,"nonuniform":True,"monitor":"local","sample_observed_ns":0}
     with pytest.raises(ValueError):
-        asyncio.run(probe.run_probe({"type":probe.REQUEST,"session_id":sid,"marker":MARKER},
-            "local",rpc=rpc,clock=lambda:100))
+        asyncio.run(probe.run_probe({"type":probe.REQUEST,"session_id":sid,"marker":MARKER,
+            "issued_unix_ms":0,"expires_unix_ms":75000},
+            "local",rpc=rpc,clock=lambda:100,wall=lambda:100))
     assert calls == ["qualification_visual_frame","stop_capture"]
+
+
+@pytest.mark.parametrize("now", [6001, 76000, -2001])
+def test_late_or_future_challenge_never_touches_capture(now):
+    calls=[]
+    with pytest.raises(ValueError):
+        asyncio.run(probe.run_probe({"type":probe.REQUEST,"session_id":str(uuid.uuid4()),
+            "marker":MARKER,"issued_unix_ms":1000,"expires_unix_ms":76000},
+            "local",rpc=lambda *a,**k:calls.append(a),wall=lambda:now*1_000_000))
+    assert calls == []
+
+
+def test_local_overlay_cannot_start_near_expiry():
+    with pytest.raises(ValueError):
+        probe.validate_window(1000,76000,56001,admission=False)
+    probe.validate_window(1000,76000,56000,admission=False)
+    with pytest.raises(ValueError):
+        probe.validate_window(1000,76001,1000,admission=True)

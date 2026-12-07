@@ -92,3 +92,11 @@ def test_observation_waits_for_independent_current_kiosk_after_overlay(monkeypat
     assert gate.observe(None,27,runtime_commit="a"*40,now=now) is None
     monkeypatch.setattr(gate,"surface_after",lambda *a,**k:k["after"]==now)
     assert gate.observe(None,27,runtime_commit="a"*40,now=now)["configured_browser_surface_observed_after_shout"]
+
+
+def test_server_challenge_contains_exact_bounded_lease():
+    c,sid,_=sample()
+    now=datetime(2026,12,7,12,tzinfo=timezone.utc)
+    request=c.request(sid,now=now)
+    assert request["issued_unix_ms"]==int(now.timestamp()*1000)
+    assert request["expires_unix_ms"]-request["issued_unix_ms"]==gate.PROBE_SECONDS*1000
