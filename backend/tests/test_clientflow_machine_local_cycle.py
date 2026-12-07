@@ -15,8 +15,12 @@ from service1.clientflow_managed_rollback_authority import APPROVAL_TTL
 from clientflow_release_format.rollback_permit import reason_hash
 
 
-def policies():
-    entry = reviewed_chain()[-1]
+def policies(target_id="clientflow-1.4.9-seq-1259"):
+    # Historical local-pair proof is immutable, not the newest registration.
+    matches = [entry for entry in reviewed_chain()
+               if entry["review"]["incoming"]["target_release_id"] == target_id]
+    assert len(matches) == 1
+    entry = matches[0]
     registry = entry["review"]["registry_draft"]
     active = registry["active"]
     result = []
@@ -44,11 +48,11 @@ def test_pinned_local_pair_is_not_ordinary_authority():
 
 
 @pytest.mark.parametrize("cid", [3, 42, 100, 1000])
-def test_local_history_is_valid_without_creation_or_live_signing(cid, monkeypatch):
+def test_local_history_is_valid_without_creation_or_live_signing(cid):
     entry, edges = policies()
     policy = next(p for p in edges if p.source["target_release_sequence"] == 1257)
-    registry = entry["review"]["registry_draft"]
-    monkeypatch.setattr(managed, "load_registry", lambda: registry)
+    # Resolve historical documents against the actual current registry, not
+    # a monkeypatched predecessor. Registration must preserve exact edges.
     refs = {r["snapshot"]["target_release_id"]:r for r in entry["reference"]["verified"]}
     scope = install._scope(policy, cid)
     did, sid, opid, cred = (str(uuid4()) for _ in range(4))
@@ -120,3 +124,16 @@ def test_closed_local_rollback_remains_reinstall_ready_with_new_creation_closed(
     monkeypatch.setattr(delivery, "_result", lambda *a:
         SimpleNamespace(payload={"result":{"receipt":{"outcome":"rollback_failed"}}}))
     assert cycle.observe(None, client_id=3, policy=policy) == "rollback_failed"
+
+
+def test_new_closed_successor_has_no_inherited_local_pair_review():
+    _, historical = policies()
+    _, current = policies("clientflow-1.4.10-seq-1260")
+    assert current
+    assert all(not local.reviewed_policies(policy) for policy in current)
+    assert all(not local.is_reviewed(policy) for policy in current)
+    prior = next(policy for policy in historical
+                 if policy.source["target_release_sequence"] == 1257)
+    assert local.is_reviewed(prior)
+    # An old immutable proof cannot confer new release execution authority.
+    assert install._scope(prior, 3)["registry"] != install._scope(current[0], 3)["registry"]
