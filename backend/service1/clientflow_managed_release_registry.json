@@ -1,9 +1,9 @@
 {
   "active": {
     "enabled": false,
-    "revision": 9,
+    "revision": 10,
     "source_release_id": "clientflow-1.4.5-seq-1255",
-    "target_release_id": "clientflow-1.4.9-seq-1259"
+    "target_release_id": "clientflow-1.4.10-seq-1260"
   },
   "archived_qualification_ids": [
     "clientflow-1.4.3-seq-1253"
@@ -478,12 +478,59 @@
         "target_release_sequence": 1259,
         "target_version": "1.4.9"
       }
+    },
+    {
+      "approval": {
+        "approval_run_id": 47879515575,
+        "github_release_tag": "clientflow-1.4.10-1260-approved-transport",
+        "installer_sha256": "e2abf06f49f9c38deae9f241c4067abcc5a2ce3c9001371fdb7c2996d335a028"
+      },
+      "release": {
+        "artifact_type": "runtime_release",
+        "install_modes": [
+          "in_place_update"
+        ],
+        "installable": false,
+        "max_current_version": "1.4.9",
+        "min_current_version": "1.4.0",
+        "release_id": "clientflow-1.4.10-seq-1260",
+        "release_sequence": 1260,
+        "requires_explicit_downgrade": false,
+        "requires_reboot": true,
+        "revision": "clientflow-1.4.10-seq-1260",
+        "rollback_allowed": false,
+        "status": "supported",
+        "ubuntu_compatibility": {
+          "architecture": "amd64",
+          "certified_versions": [
+            "26.04"
+          ],
+          "desktop": "gnome",
+          "display_stack": "wayland",
+          "maximum_certified_version": "26.04",
+          "minimum_lts_version": "26.04",
+          "policy": "ubuntu-desktop-lts-minimum",
+          "requires_platform_preflight": true
+        },
+        "update_allowed": true,
+        "version": "1.4.10"
+      },
+      "snapshot": {
+        "bundle_sha256": "c072b8188ba9dc48820a086e180e194588bf284665566c752e3f886edef469d0",
+        "bundle_size": 224348160,
+        "release_approval_reference": "ClientFlow/clientflow-1.4.10-seq-1260/build-47877325736/matrix-47877956955",
+        "release_candidate_sha256": "5da17d55e83da00778ea30625185744794f27c8f79799e127cfcd3a97b85aede",
+        "source_commit": "4aea84547a8a4f29a16e84eecbc28b129c48ed15",
+        "target_release_id": "clientflow-1.4.10-seq-1260",
+        "target_release_sequence": 1260,
+        "target_version": "1.4.10"
+      }
     }
   ],
   "retained_release_ids": [
     "clientflow-1.4.5-seq-1255",
-    "clientflow-1.4.8-seq-1258",
-    "clientflow-1.4.9-seq-1259"
+    "clientflow-1.4.9-seq-1259",
+    "clientflow-1.4.10-seq-1260"
   ],
   "schema_version": 1,
   "transitions": [
@@ -596,6 +643,51 @@
       "revision": 9,
       "source_release_id": "clientflow-1.4.8-seq-1258",
       "target_release_id": "clientflow-1.4.9-seq-1259"
+    },
+    {
+      "revision": 10,
+      "source_release_id": "clientflow-1.4.0-seq-1250",
+      "target_release_id": "clientflow-1.4.10-seq-1260"
+    },
+    {
+      "revision": 10,
+      "source_release_id": "clientflow-1.4.1-seq-1251",
+      "target_release_id": "clientflow-1.4.10-seq-1260"
+    },
+    {
+      "revision": 10,
+      "source_release_id": "clientflow-1.4.2-seq-1252",
+      "target_release_id": "clientflow-1.4.10-seq-1260"
+    },
+    {
+      "revision": 10,
+      "source_release_id": "clientflow-1.4.4-seq-1254",
+      "target_release_id": "clientflow-1.4.10-seq-1260"
+    },
+    {
+      "revision": 10,
+      "source_release_id": "clientflow-1.4.5-seq-1255",
+      "target_release_id": "clientflow-1.4.10-seq-1260"
+    },
+    {
+      "revision": 10,
+      "source_release_id": "clientflow-1.4.6-seq-1256",
+      "target_release_id": "clientflow-1.4.10-seq-1260"
+    },
+    {
+      "revision": 10,
+      "source_release_id": "clientflow-1.4.7-seq-1257",
+      "target_release_id": "clientflow-1.4.10-seq-1260"
+    },
+    {
+      "revision": 10,
+      "source_release_id": "clientflow-1.4.8-seq-1258",
+      "target_release_id": "clientflow-1.4.10-seq-1260"
+    },
+    {
+      "revision": 10,
+      "source_release_id": "clientflow-1.4.9-seq-1259",
+      "target_release_id": "clientflow-1.4.10-seq-1260"
     }
   ]
 }

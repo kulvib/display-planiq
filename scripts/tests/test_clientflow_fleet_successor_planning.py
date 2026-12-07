@@ -240,3 +240,43 @@ def test_reviewed_1259_successor_preserves_history_and_mixed_fleet(count):
     assert plan["archive_reference_draft"][:-1] == chain[0]["reference"]["verified"]
     assert all(plan[key] is False for key in AUTHORITY_FLAGS)
     assert plan["projected_retention"]["archive_removal_candidates"] == []
+
+
+@pytest.mark.parametrize("count", [1, 10, 50, 100])
+def test_reviewed_1260_successor_preserves_exact_history_and_fleet(count):
+    from service1.clientflow_fleet_review_chain import reviewed_chain
+    chain = reviewed_chain()
+    entry = next(item for item in chain if item["review"]["incoming"]["target_release_sequence"] == 1260)
+    prior = next(item for item in chain if item["review"]["incoming"]["target_release_sequence"] == 1259)
+    registry = entry["predecessor"]
+    evidence = json.loads((ROOT / "backend/service1/clientflow_successor_1260_review.stage.json").read_bytes())
+    original = compile(registry, evidence, prior["reference"])
+    assert original["draft_registry_fingerprint"] == "2b8045fce7c876657d3f319ef27149103c3b0e760cf268ce31fea25764787b16"
+    assert original["old_registry_fingerprint"] == "e43dcad40c91c552bbb39d390b5e51e1b75f7719a9fcc9d6e41b56d140ce74f4"
+    assert original["after"] == ["clientflow-1.4.5-seq-1255",
+        "clientflow-1.4.9-seq-1259", "clientflow-1.4.10-seq-1260"]
+    assert original["outgoing"] == "clientflow-1.4.8-seq-1258"
+    assert original["required_staging_bytes"] == 291457024
+    assert original["proposed_control"]["revision"] == 10
+    assert original["fleet_count"] == 1
+    assert original["registry_draft"] == entry["review"]["registry_draft"]
+    assert original["archive_reference_draft"][:-1] == prior["reference"]["verified"]
+    assert len(original["provisional_closed_edges"]) == 9
+    obs = evidence["preflight"]
+    sources = [p["source_release_id"] for p in evidence["matrix_pairs"]]
+    seq = {r["snapshot"]["target_release_id"]: r["snapshot"]["target_release_sequence"]
+           for r in registry["releases"]}
+    installed = {str(1000+i): sources[i % len(sources)] for i in range(count)}
+    obs["database"]["clients"] = {cid: {"release_id": rid,
+        "evidence": "durable_installation", "online": int(cid) % 4 != 0}
+        for cid, rid in installed.items()}
+    obs["survey"]["installed"] = installed
+    obs["survey"]["installed_high_water"] = {cid: seq[rid] for cid, rid in installed.items()}
+    plan = compile(registry, evidence, prior["reference"])
+    assert plan["registry_draft"] == original["registry_draft"]
+    assert plan["fleet_count"] == count
+    assert plan["projected_retention"]["archive_removal_candidates"] == []
+    assert all(plan[key] is False for key in AUTHORITY_FLAGS)
+    assert plan["ordinary_certified_sources"] == []
+    assert plan["direct_forward_certified"] is False
+    assert plan["actual_client_rollback_verified"] is False

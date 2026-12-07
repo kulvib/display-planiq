@@ -1485,3 +1485,25 @@ approval and independent archive chain; no old evidence may be relabelled
 to a different source commit. Automatic duplicate admission remains
 fail-closed; use the existing explicit canonical engineering build only
 if the candidate has no approved identity/tag/release collision.
+
+
+### 69F-I63K — reviewed closed 1260 successor registration
+
+The independently verified 1.4.10/1260 archive is bound to source
+4aea84547a8a4f29a16e84eecbc28b129c48ed15, canonical build 47877325736, complete 9/9
+compatibility matrix 47877956955, approval 47879515575, archive 47879953663
+and independent archive audit 47880174364. The Render read-only review at
+2026-12-07T18:32:57.397089+00:00 returned
+CLOSED_FLEET_SUCCESSOR_REVIEW=PASS_NOT_AUTHORIZED.
+The exact review bytes are pinned at 87fbccdb042fe4a45a282218d57b7e9ff1131d9f36d61accf6abafe864120cf9.
+The closed registry draft fingerprint is 2b8045fce7c876657d3f319ef27149103c3b0e760cf268ce31fea25764787b16.
+
+The existing startup coordinator must revalidate the actual database,
+authenticated fleet inventory, immutable archive bytes and available space
+under its original locks. It rotates only the server store:
+1255/1258/1259 -> 1255/1259/1260, retaining all GitHub archives and leaving
+client-local retention untouched. Stable remains 1255, control revision
+advances 9 -> 10, and ordinary distribution and fresh install remain closed.
+The historical review is not live rotation evidence. Physical recovery,
+installation and promotion require their separate exact evidence and
+authority. No recovery exercise pin or order is introduced in this registration.

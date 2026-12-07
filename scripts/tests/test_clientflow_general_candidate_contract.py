@@ -39,7 +39,7 @@ def test_general_scope_uses_all_reviewed_ordinary_archives(candidate):
     assert rows[-1]["snapshot"]["target_release_id"] == registry["active"]["target_release_id"]
     assert {row["snapshot"]["target_release_id"] for row in rows} == (
         set(refs) - set(registry["archived_qualification_ids"]))
-    assert len(rows) == 9
+    assert len(rows) == len(registry["releases"]) - len(registry["archived_qualification_ids"])
     from scripts import verify_clientflow_direct_candidate as matrix
     assert matrix.scope(candidate) == (registry, rows, refs)
 
