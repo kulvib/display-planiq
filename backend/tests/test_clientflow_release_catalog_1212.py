@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from scripts.clientflow_69f_candidate_contract import SEALED_SUCCESSOR_VERSION, SEALED_SUCCESSOR_SEQUENCE
+from scripts.tests.qualification_registry_fixture import reviewed_source_identity
 
 import json
 from pathlib import Path
@@ -77,8 +77,8 @@ def test_catalog_1239_promoted_after_exact_approval_and_publication() -> None:
 
     # Only exactly approved and published 1.3.38/1239 is selectable.
     # The previous 1.3.37/1238 selector is removed; history is preserved as evidence.
-    assert source_version == SEALED_SUCCESSOR_VERSION  # unsigned successor source identity
-    assert release_input["release_sequence"] == SEALED_SUCCESSOR_SEQUENCE
+    assert source_version == reviewed_source_identity(ROOT)[0]  # unsigned successor source identity
+    assert release_input["release_sequence"] == reviewed_source_identity(ROOT)[1]
     assert release_input["runtime_python"] == "3.13.14"
     assert data["catalog_sequence"] == 1243
     assert data["catalog_sequence"] == 1243  # immutable pre-reset history
@@ -87,7 +87,7 @@ def test_catalog_1239_promoted_after_exact_approval_and_publication() -> None:
     assert current["catalog_sequence"] == 1255
     from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog
     assert current == closed_managed_catalog(load_registry(), "clientflow-1.4.5-seq-1255")
-    assert release_input["release_sequence"] == SEALED_SUCCESSOR_SEQUENCE
+    assert release_input["release_sequence"] == reviewed_source_identity(ROOT)[1]
     assert data["latest_stable"] == "1.3.38"
     assert data["default_install_version"] == "1.3.38"
     assert release["release_id"] == "clientflow-1.3.38-seq-1239"
