@@ -6,7 +6,8 @@ legacy environment flag, private artifact or public creation API.
 A root controller may discover an existing reviewed order and arm it using
 the same authenticated durable receipt contract as the attended path.
 Review pins are append-only and historical validation is independent of
-live execution authority. No exercise is currently pinned.
+live execution authority. An exact reviewed pin still requires a durable
+client arm before any activation.
 """
 from __future__ import annotations
 
@@ -26,7 +27,22 @@ FIRST_SCOPED_SEQUENCE = 1260
 # Append an exact independently verified guard/unit + ordinary archive
 # identity only after reviewing the actual source and approved archive.
 # Never add a placeholder or activate an existing completed release.
-REVIEW_PINS = ()
+# 69F-I63M: live Render rotation receipt, retained store, database and
+# exact approved guard/unit bytes independently verified. Deployment must
+# be coordinated with physically attended source-console arming; 1259
+# cannot discover the order automatically. No ordinary release opening.
+REVIEW_PINS = (
+    {
+        "registry_sha256": "2b8045fce7c876657d3f319ef27149103c3b0e760cf268ce31fea25764787b16",
+        "source_release_id": "clientflow-1.4.9-seq-1259",
+        "target_release_id": "clientflow-1.4.10-seq-1260",
+        "source_bundle_sha256": "e27da7e0f7a15267c9ffcdc47bf33de3180844cf3311791a66e8850d07d01729",
+        "target_bundle_sha256": "c072b8188ba9dc48820a086e180e194588bf284665566c752e3f886edef469d0",
+        "target_source_commit": "4aea84547a8a4f29a16e84eecbc28b129c48ed15",
+        "guard_sha256": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
+        "unit_sha256": "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
+    },
+)
 KEYS = {"registry_sha256", "source_release_id", "target_release_id",
         "source_bundle_sha256", "target_bundle_sha256", "target_source_commit",
         "guard_sha256", "unit_sha256"}

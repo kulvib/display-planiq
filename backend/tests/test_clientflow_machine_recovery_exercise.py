@@ -212,3 +212,35 @@ def test_new_release_scope_uses_only_actual_reviewed_exercise_not_all_100_client
         exercise.qualification_clients(session, policy, approved)
     monkeypatch.setattr(exercise, "FIRST_SCOPED_SEQUENCE", policy.target["target_release_sequence"] + 1)
     assert exercise.qualification_clients(session, policy, approved) == approved
+
+
+def test_registered_1260_review_is_exact_and_never_ordinary_authority():
+    from service1.clientflow_fleet_review_chain import reviewed_chain
+    from service1.clientflow_managed_release_registry import transition_record
+    entry = next(item for item in reviewed_chain()
+                 if item["review"]["incoming"]["target_release_sequence"] == 1260)
+    registry = entry["review"]["registry_draft"]
+    active = registry["active"]
+    assert active["enabled"] is False
+    assert active["revision"] == 10
+    reviewed = []
+    for edge in registry["transitions"]:
+        if edge["target_release_id"] != active["target_release_id"] or edge["revision"] != active["revision"]:
+            continue
+        source, target = transition_record(registry, source=edge["source_release_id"],
+            target=edge["target_release_id"], revision=edge["revision"])
+        policy = managed.ReleasePolicy(source["snapshot"], target["snapshot"],
+            target["release"], active["revision"], False)
+        result = exercise.reviewed_for(policy, 3)
+        if source["snapshot"]["target_release_sequence"] == 1259:
+            assert result is not None
+            assert exercise.reviewed_for(policy, 100) == result
+            reviewed.append(result)
+        else:
+            assert result is None
+    assert len(reviewed) == 1
+    pin = next(pin for pin in exercise.REVIEW_PINS
+               if pin["target_release_id"] == active["target_release_id"])
+    assert pin["registry_sha256"] == entry["review"]["draft_registry_fingerprint"]
+    assert pin["guard_sha256"] == "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156"
+    assert pin["unit_sha256"] == "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8"
