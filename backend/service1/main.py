@@ -417,6 +417,10 @@ def observe_machine_qualification_once() -> None:
                             deployed, rid, ",".join(blockers) or "none",
                             counts["observed_clients"], counts["required_gates"],
                             gates["pass"], gates["fail"], gates["not_observed"])
+        scope = report.get("qualification_scope")
+        if scope is not None:
+            release_logger.info("machine_qualification_scope runtime=%s release=%s scope=reviewed_release_exercise approved_fleet_count=%s observed_qualification_clients=%s",
+                                deployed, rid, scope["approved_fleet_count"], counts["observed_clients"])
         rollback = report.get("rollback_observation")
         if rollback is not None:
             from .clientflow_machine_rollback_summary import log_summary

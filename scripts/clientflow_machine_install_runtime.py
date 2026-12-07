@@ -41,9 +41,10 @@ class AttemptPending(RuntimeError):
 
 
 def select_fleet_install(session, primary):
-    """Select an eligible client, not a designated ID or inferred version range."""
+    """Select a reviewed release exercise or its exact recovery retry, never a fleet rollout."""
     from service1.client_presence import load_client_presence
     from service1 import clientflow_machine_recovery_retry as recovery
+    from service1 import clientflow_machine_recovery_exercise as exercise
     from service1.clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
     clients = session.exec(select(managed.Client).where(
         managed.Client.status == "approved", managed.Client.deleted_at.is_(None)
@@ -62,6 +63,8 @@ def select_fleet_install(session, primary):
                                             client_id=client.id)
                 if recovery.eligible_parent(session, rows, policy) is None:
                     continue
+            elif exercise.available_binding(session, policy, client.id) is None:
+                continue
             managed.require_client(session, client.id, policy, lock=False)
         except (ValueError, RuntimeError, OSError):
             continue
@@ -153,7 +156,7 @@ def attempt():
                     requested_by_user_id=None, **policy.target, allow_downgrade=False,
                     reason=("Automatisk genoptagelse efter autentificeret kvalifikationsrecovery"
                             if "recovery_retry_id" in context else
-                            "Automatisk installation af registreret release"),
+                            "Automatisk kvalifikationsinstallation af registreret release"),
                     managed_authority=machine.AUTHORITY,
                     managed_expected_source_version=policy.source["target_version"],
                     managed_expected_organization_id=client.organization_id,

@@ -89,6 +89,14 @@ def aggregate_counts(report):
             or report["promotion_authorized"] is not False
             or report["deployment_authorized"] is not False):
         raise ValueError("Invalid fleet qualification coverage")
+    if "qualification_scope" in report:
+        scope = report["qualification_scope"]
+        if (not isinstance(scope, dict) or set(scope) != {"mode", "approved_fleet_count"}
+                or scope["mode"] != "reviewed_release_exercise"
+                or type(scope["approved_fleet_count"]) is not int
+                or not count <= scope["approved_fleet_count"] <= MAX_REVIEW_CLIENTS
+                or count > 1):
+            raise ValueError("Invalid reviewed release qualification scope")
     totals = dict.fromkeys(("pass", "fail", "not_observed"), 0)
     gates = dict.fromkeys(totals, 0)
     blockers = []

@@ -167,11 +167,16 @@ def observe_runtime():
                 if conn.execute(text("SHOW transaction_read_only")).scalar_one() != "on":
                     raise ValueError("Read-only transaction required")
                 with Session(bind=conn, autoflush=False) as session:
+                    scope = None
                     if fleet:
                         clients = set(session.exec(select(managed.Client.id).where(
                             managed.Client.status == "approved", managed.Client.deleted_at.is_(None)
                         ).order_by(managed.Client.id).limit(MAX_REVIEW_CLIENTS + 1)).all())
                         managed.require(len(clients) <= MAX_REVIEW_CLIENTS, "Fleet observation bound exceeded")
+                        from service1 import clientflow_machine_recovery_exercise as exercise
+                        if policy.target["target_release_sequence"] >= exercise.FIRST_SCOPED_SEQUENCE:
+                            scope = {"mode": "reviewed_release_exercise", "approved_fleet_count": len(clients)}
+                            clients = exercise.qualification_clients(session, policy, clients)
                     observed_at = datetime.now(timezone.utc)
                     reports = [summarize(report, runtime_commit=deployed, release=policy.target)
                         for report in observe_fleet_qualification(session, clients,
@@ -196,6 +201,8 @@ def observe_runtime():
                                      for state in RECOVERY_SCOPE_FIELDS},
                 "rollback_observation": rollback,
                 "promotion_authorized": False, "deployment_authorized": False}
+        if scope is not None:
+            report["qualification_scope"] = scope
         blockers = {b for r in reports for b in r["blockers"]}
         recovery_state = recovery_gate_state(len(reports), report["checks"]["authenticated_recovery"],
                                              report["release_recovery"])

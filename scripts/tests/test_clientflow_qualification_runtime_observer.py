@@ -241,3 +241,22 @@ def test_summary_distinguishes_absent_recovery_from_unavailable_verifier():
     row["recovery_inventory"] = {"candidate_count": 0, "rejected_by_stage": {}}
     assert observer.summarize(report, runtime_commit="b"*40,
                               release=report["release"])["recovery_observation"] == "absent"
+
+
+def test_release_exercise_scope_distinguishes_one_qualification_from_fleet_distribution():
+    report = fleet_report(1)
+    report["qualification_scope"] = {"mode": "reviewed_release_exercise", "approved_fleet_count": 100}
+    assert observer.aggregate_counts(report)["observed_clients"] == 1
+    assert not report["promotion_authorized"]
+    for scope in ({"mode": "all", "approved_fleet_count": 100},
+                  {"mode": "reviewed_release_exercise", "approved_fleet_count": 0},
+                  {"mode": "reviewed_release_exercise", "approved_fleet_count": True}):
+        with pytest.raises(ValueError):
+            observer.aggregate_counts({**report, "qualification_scope": scope})
+    larger = fleet_report(100)
+    larger["qualification_scope"] = report["qualification_scope"]
+    with pytest.raises(ValueError):
+        observer.aggregate_counts(larger)
+    empty = fleet_report(0)
+    empty["qualification_scope"] = report["qualification_scope"]
+    assert observer.aggregate_counts(empty)["gate_counts"]["pass"] == 0

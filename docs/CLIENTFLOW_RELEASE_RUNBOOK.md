@@ -1224,3 +1224,42 @@ actual recovery or complete the remaining graphical/browser qualification
 producers, nor does it grant standard-promotion authority or authorize a
 new release. Ordinary operator orders and their existing permissions are
 unchanged. A fresh exact live observation is needed after deployment.
+
+
+### 69F-I62N — reviewed qualification-only machine admission and root arm
+
+A new fleet machine installation now requires the single exact independently
+reviewed recovery exercise, both when selecting a client and inside the locked
+creation boundary. The only other automatic first-installation path is the
+existing one-shot authenticated recovery retry. No ordinary fleet installation
+can be created merely because a client is approved and online. Historical
+machine order validation and already-authorized rollback/reinstall closure are
+preserved. The human standard order path is not widened by this change.
+
+For general candidates starting at sequence 1260, the qualification observer
+selects the actual server-owned reviewed exercise marker, not every approved
+client. Zero or ambiguous exercise markers cannot produce a qualified release.
+The full approved fleet count is reported separately from the observed
+qualification clients; the existing durable inventory gate still inspects the
+complete fleet. This does not claim that every client was updated or tested,
+and does not authorize ordinary deployment, promotion or deletion. The prior
+sequence reports preserve their original scope.
+
+The root controller can discover its own existing machine exercise through the
+DPoP Update credential. The endpoint returns only the exact existing receipt
+contract, never an order or new fault authority. An idle root controller
+verifies the active source tree, source bundle, client, high-water and empty
+coordinator under the existing lock order, and uses the sealed guard's durable
+receipt writer. Only afterwards does it submit the same authenticated arm
+POST. The normal unprivileged updater, activation, recovery and retry protocol
+are unchanged. Ordinary orders cannot be armed through discovery; old servers
+return 404 and remain compatible. A lost response retains the operation-scoped
+receipt. The new source controller must be installed before it can discover
+and arm automatically; installed 1259 does not have this producer. A first
+transition from such a predecessor still needs the existing attended exact
+arm path if an exercise is reviewed. No review pin or release is fabricated.
+
+No graphical/browser functional gate has been promoted. No review pin,
+authorization, deployment or release activation is created by this source
+change. Independent actual functional producers and promotion authority remain
+required.
