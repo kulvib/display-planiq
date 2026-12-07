@@ -1507,3 +1507,26 @@ advances 9 -> 10, and ordinary distribution and fresh install remain closed.
 The historical review is not live rotation evidence. Physical recovery,
 installation and promotion require their separate exact evidence and
 authority. No recovery exercise pin or order is introduced in this registration.
+
+
+### 69F-I63N — exact reviewed 1259 -> 1260 recovery exercise
+
+The 69F-I63M live read-only preflight on b8197e4c79c262a971f2f04dd6a2597cdd1f7c27 verified
+the exact 1260 fleet rotation receipt and store, revision 10 closed control,
+quiescent database and durable online 1259 installation. The approved 1260
+bundle was independently checked for the exact guard and stable promotion
+unit bytes. Both files also match the immutable 1259 source bytes.
+
+The appended pin admits one original machine qualification exercise for
+the exact retained 1259 -> 1260 edge only. The order can be created by
+the machine coordinator after deployment; it cannot be delivered or staged
+until the authenticated root arm has been persisted. Do not deploy this
+registration until the operator has confirmed physical attendance and
+local console access on the eligible host. The 1259 source lacks automatic
+arm discovery, so this first exercise needs the existing attended exact
+arm protocol. Never use a remote PTY as a substitute for physical attendance.
+The 30-minute admission window starts when the order is created; inspect
+the actual committed order, never invent a deployment ID. The recovery
+retry is independently authenticated and must use its own operation ID.
+No ordinary distribution, fresh installation, promotion or human UI approval
+is opened. All physical results remain unobserved until they actually occur.
