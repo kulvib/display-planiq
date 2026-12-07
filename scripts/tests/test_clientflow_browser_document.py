@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import socket
 import subprocess
 import sys
 import threading
@@ -17,6 +16,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "client/runtime"))
 from clientflow_runtime import browser_document as doc  # noqa: E402
+from clientflow_runtime import browser_fullscreen as fullscreen  # noqa: E402
 
 
 @pytest.mark.parametrize("value", [
@@ -85,21 +85,62 @@ def test_missing_or_ambiguous_page(monkeypatch):
         assert doc.probe_browser_document("https://example.test/") == {"state":"unknown"}
 
 
-def test_real_chromium_document_and_paint(tmp_path):
+def _chrome_stderr(path):
+    with path.open("rb") as stream:
+        stream.seek(max(0, path.stat().st_size - 12000))
+        return stream.read(12000).decode("utf-8", errors="replace")
+
+
+def _fixture_page_socket(raw, page_id, port):
+    """Adapt only the fixture's assigned port; preserve all kiosk URL checks."""
+    from urllib.parse import urlsplit
+    if not isinstance(raw, str) or type(port) is not int or not 0 < port <= 65535:
+        raise ValueError("Invalid fixture socket")
+    parsed = urlsplit(raw)
+    if parsed.netloc != f"127.0.0.1:{port}":
+        raise ValueError("Untrusted fixture socket")
+    doc_socket = _production_page_socket
+    doc_socket(parsed._replace(netloc="127.0.0.1:9222").geturl(), page_id)
+    return raw
+
+
+_production_page_socket = doc._page_socket
+
+
+@pytest.mark.parametrize("raw", [
+    "ws://localhost:32123/devtools/page/id",
+    "ws://127.0.0.1:9222/devtools/page/id",
+    "ws://127.0.0.1:32123/devtools/page/other",
+    "ws://127.0.0.1:32123/devtools/page/id?x=1",
+    "ws://user@127.0.0.1:32123/devtools/page/id",
+    "wss://127.0.0.1:32123/devtools/page/id",
+])
+def test_fixture_socket_never_escapes_allocated_loopback_port(raw):
+    with pytest.raises(ValueError):
+        _fixture_page_socket(raw, "id", 32123)
+
+
+def test_fixture_socket_preserves_exact_target_and_production_port():
+    raw = "ws://127.0.0.1:32123/devtools/page/id"
+    assert _fixture_page_socket(raw, "id", 32123) == raw
+    with pytest.raises(ValueError):
+        doc._page_socket(raw, "id")
+    kiosk = "ws://127.0.0.1:9222/devtools/page/id"
+    assert doc._page_socket(kiosk, "id") == kiosk
+
+
+def test_real_chromium_document_and_paint(tmp_path, monkeypatch):
+    import asyncio
     browser = next((p for name in ("google-chrome","chromium","chromium-browser")
                     if (p := shutil.which(name))), None)
     if browser is None:
         if os.environ.get("GITHUB_ACTIONS") == "true":
             pytest.fail("Real Chromium browser required in CI")
         pytest.skip("No local Chromium")
-    # Never connect to a pre-existing user Chrome. CI owns a clean runner.
-    with socket.socket() as port:
-        try:
-            port.bind(("127.0.0.1",9222))
-        except OSError:
-            if os.environ.get("GITHUB_ACTIONS") == "true":
-                pytest.fail("Reserved CDP port unavailable")
-            pytest.skip("Local CDP port already in use")
+    # The test owns a unique Chrome profile and an OS-allocated debug port.
+    # Do not change the production kiosk's fixed-port security contract.
+    profile = tmp_path / "chrome"
+    stderr_path = tmp_path / "chrome.stderr"
 
     class Fixture(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -117,19 +158,62 @@ def test_real_chromium_document_and_paint(tmp_path):
     thread.start()
     url=f"http://127.0.0.1:{server.server_port}/fixture?probe=local#section"
     process=None
+    stderr = stderr_path.open("wb")
     try:
         process=subprocess.Popen([browser,"--headless","--no-sandbox","--disable-dev-shm-usage",
             "--no-first-run","--no-default-browser-check","--remote-debugging-address=127.0.0.1",
-            "--remote-debugging-port=9222",f"--user-data-dir={tmp_path / 'chrome'}",url],
-            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        deadline=time.monotonic()+15
+            "--remote-debugging-port=0",f"--user-data-dir={profile}",url],
+            stdout=subprocess.DEVNULL,stderr=stderr)
+        deadline=time.monotonic()+30
+        port = None
+        startup_error = None
+        while time.monotonic()<deadline and process.poll() is None:
+            try:
+                port = int((profile / "DevToolsActivePort").read_text(
+                    encoding="ascii").splitlines()[0])
+                if not 0 < port <= 65535:
+                    raise ValueError("Invalid fixture CDP port")
+                monkeypatch.setattr(fullscreen, "LOCAL_CDP", f"http://127.0.0.1:{port}")
+                targets = doc._read_json("/json")
+                if not isinstance(targets, list):
+                    raise ValueError("Invalid fixture target list")
+                pages = [t for t in targets if t.get("type") == "page"]
+                if len(pages) != 1 or pages[0].get("url") != url:
+                    raise ValueError("Fixture page not ready or ambiguous")
+                _fixture_page_socket(pages[0].get("webSocketDebuggerUrl"),
+                                     pages[0].get("id"), port)
+                break
+            except (OSError, ValueError, IndexError, KeyError) as exc:
+                startup_error = repr(exc)
+                time.sleep(.2)
+        else:
+            pytest.fail(f"Chromium fixture startup failed: exit={process.poll()}, "
+                        f"last={startup_error}, stderr={_chrome_stderr(stderr_path)}")
+        monkeypatch.setattr(doc, "_page_socket",
+                            lambda raw, page_id: _fixture_page_socket(raw, page_id, port))
+        deadline=time.monotonic()+20
         result={}
+        last_error = None
         while time.monotonic()<deadline and process.poll() is None:
             result=doc.probe_browser_document(url)
             if result.get("state")=="observed" and all(result.get(key) is True for key in doc.FIELDS):
                 break
+            # Keep the public fail-closed result unchanged. On failure expose the
+            # underlying exception from the same real CDP observation in CI.
+            try:
+                pages = [t for t in doc._read_json("/json") if t.get("type") == "page"]
+                if len(pages) != 1:
+                    raise ValueError(f"Expected one fixture page, found {len(pages)}")
+                ws = doc._page_socket(pages[0].get("webSocketDebuggerUrl"), pages[0].get("id"))
+                detail = asyncio.run(asyncio.wait_for(
+                    doc._observe_page(ws, doc._url_identity(url)), timeout=3))
+                last_error = repr(detail)
+            except Exception as exc:
+                last_error = f"{type(exc).__name__}: {exc}"
             time.sleep(.2)
-        assert result == {"state":"observed","configured_document_match":True,**dict.fromkeys(doc.FIELDS,True)}
+        assert result == {"state":"observed","configured_document_match":True,**dict.fromkeys(doc.FIELDS,True)}, (
+            f"Chromium observation failed: exit={process.poll()}, last={last_error}, "
+            f"stderr={_chrome_stderr(stderr_path)}")
         pixels = doc.probe_browser_document(url, capture_surface=True)
         assert all(pixels.get(key) is True for key in doc.FIELDS)
         assert pixels["surface"]["nonuniform"] is True
@@ -145,6 +229,7 @@ def test_real_chromium_document_and_paint(tmp_path):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=3)
+        stderr.close()
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
