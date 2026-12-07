@@ -8,7 +8,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import re
 import secrets
 import signal
 import subprocess
@@ -35,17 +34,23 @@ def resource_ready():
         return False
 
 
-def run_browser(header, assets, *, binary=CHROME, spawn=subprocess.Popen, check_resources=True):
+def trusted_chrome(binary):
+    binary = Path(binary).resolve(strict=True)
+    meta = binary.stat()
+    if not binary.is_file() or meta.st_uid != 0 or meta.st_mode & 0o022 or not os.access(binary,os.X_OK):
+        raise RuntimeError("Untrusted Chrome executable")
+    return binary
+
+
+def run_browser(header, assets, *, binary=CHROME, spawn=subprocess.Popen, check_resources=True,
+                validate_binary=trusted_chrome):
     wire.validate_header(header)
     for item in header["assets"]:
         wire.verify_asset(item,assets[item["name"]])
     wire.require(set(assets)=={item["name"] for item in header["assets"]})
     if check_resources and not resource_ready():
         raise RuntimeError("Browser qualification resource reserve unavailable")
-    binary = Path(binary).resolve(strict=True)
-    meta = binary.stat()
-    if meta.st_uid != 0 or meta.st_mode & 0o022 or not os.access(binary,os.X_OK):
-        raise RuntimeError("Untrusted Chrome executable")
+    binary = validate_binary(binary)
     prefix = "/" + secrets.token_hex(24) + "/"
     config = json.dumps({k:header[k] for k in ("nonce","width","height")}).encode("ascii")
     bodies = {**assets,"":HTML,"config.json":config}

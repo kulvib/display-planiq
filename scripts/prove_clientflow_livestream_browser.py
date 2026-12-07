@@ -57,7 +57,10 @@ def prove(ext):
         # contract or installed service.
         def spawn(command,**kwargs):
             return subprocess.Popen([command[0],"--no-sandbox",*command[1:]],**kwargs)
-        proof=worker.run_browser(header,assets,binary=Path(chrome),spawn=spawn,check_resources=False)
+        # Hosted CI Chrome is not a trusted installed client executable. Only
+        # the offline fixture harness can inject its own executable resolver.
+        proof=worker.run_browser(header,assets,binary=Path(chrome),spawn=spawn,check_resources=False,
+                                 validate_binary=lambda path:path.resolve(strict=True))
         assert proof["asset_sha256"]==wire.asset_fingerprint(header)
         assert proof["metrics"]["width"]==480 and proof["metrics"]["height"]==200
         print("ACTUAL_BROWSER_HLS_"+ext.upper()+"=PASS",json.dumps(proof["metrics"]))

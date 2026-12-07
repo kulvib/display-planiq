@@ -106,3 +106,18 @@ def test_actual_source_caps_must_be_fresh_and_unchanged():
 def test_no_browser_grant_for_old_or_unadvertised_client():
     session=SimpleNamespace(exec=lambda *_:SimpleNamespace(one_or_none=lambda:SimpleNamespace(status_payload={})))
     assert q.context(session,27,runtime_commit="a"*40,now=datetime.now(timezone.utc)) is None
+
+
+def test_execution_rejects_stale_backend_before_accessing_database(monkeypatch):
+    monkeypatch.setenv("RENDER_GIT_COMMIT","b"*40)
+    with pytest.raises(ValueError,match="current backend runtime"):
+        q.context(None,27,runtime_commit="a"*40,now=datetime.now(timezone.utc),execution=True)
+
+
+def test_installed_browser_executable_rejects_writable_binary(tmp_path):
+    from clientflow_runtime import livestream_browser_worker as worker
+    binary=tmp_path/"chrome"
+    binary.write_text("test-only")
+    binary.chmod(0o777)
+    with pytest.raises(RuntimeError,match="Untrusted Chrome executable"):
+        worker.trusted_chrome(binary)

@@ -5,7 +5,7 @@ own the generation. A separate machine job is never claimed by the ordinary
 start/stop command queue. It grants only exact snapshot bytes to the matching
 current Livestream credential. Browser work runs on the reviewed client.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import hashlib
 import json
 import math
@@ -158,6 +158,9 @@ def context(session,client_id,*,runtime_commit,now,execution=False):
     from scripts.clientflow_qualification_live_runtime import observe_live_runtime
     require(isinstance(runtime_commit,str) and re.fullmatch(r"[a-f0-9]{40}",runtime_commit),
             "Exact backend runtime required")
+    if execution:
+        require(os.environ.get("RENDER_GIT_COMMIT")==runtime_commit,
+                "Browser qualification execution requires current backend runtime")
     status = session.exec(select(LivestreamV2AgentStatus).where(
         LivestreamV2AgentStatus.client_id==client_id)).one_or_none()
     if (status is None or not isinstance(status.status_payload,dict)
@@ -220,6 +223,7 @@ def _viewer(session,row):
 
 def close(session,row,now,*,success=False,result=None):
     viewer = _viewer(session,row)
+    require(not success or viewer.ended_at is None,"Qualification viewer already ended")
     if viewer.ended_at is None:
         viewer.ended_at = utc(now).replace(tzinfo=None)
         viewer.end_reason = "qualification_complete" if success else "qualification_closed"
@@ -280,6 +284,7 @@ def _validate_running(session,row,credential,claim,now):
         and utc(now)<_deadline(row),"Browser qualification claim unavailable")
     bound = row.payload["binding"]
     _credential(bound,credential)
+    require(_viewer(session,row).ended_at is None,"Qualification viewer already ended")
     require(context(session,row.client_id,runtime_commit=bound["runtime_commit"],now=now,execution=True)==bound,
             "Browser qualification installation changed")
     generation = ls.current_generation(session,row.client_id)
@@ -302,6 +307,11 @@ def claim(session,credential,now):
     require(utc(now)<_deadline(row)
         and context(session,row.client_id,runtime_commit=bound["runtime_commit"],now=now,execution=True)==bound,
         "Expired or changed browser qualification job")
+    from . import livestream_v2 as ls
+    generation=ls.current_generation(session,row.client_id)
+    require(_viewer(session,row).ended_at is None and generation is not None
+            and generation.id==row.payload["generation_id"] and generation.state=="running"
+            and not ls.explicit_stop_latched(session,row.client_id),"Browser qualification generation changed")
     raw=secrets.token_urlsafe(32)
     row.claim_token_digest=digest(raw.encode("ascii"))
     row.lease_expires_at=min(_deadline(row),utc(now)+timedelta(seconds=CLAIM_SECONDS)).replace(tzinfo=None)
@@ -314,6 +324,8 @@ def claim(session,credential,now):
 
 def read_asset(session,row,credential,claim_token,name,now,*,asset_root=ASSET_ROOT):
     from .routers.livestream_media import safe_client_dir
+    managed.lock_system_client(session,credential.client_id)
+    session.refresh(row)
     _validate_running(session,row,credential,claim_token,now)
     snap=row.payload["snapshot"]
     descriptor=next((x for x in snap["assets"] if x["name"]==name),None)
@@ -330,6 +342,7 @@ def read_asset(session,row,credential,claim_token,name,now,*,asset_root=ASSET_RO
 
 def finish(session,row,credential,claim_token,now,*,result=None):
     managed.lock_system_client(session,credential.client_id)
+    session.refresh(row)
     _validate_running(session,row,credential,claim_token,now)
     if result is None:
         close(session,row,now)
@@ -374,18 +387,20 @@ def tick(session,*,runtime_commit,now):
     from scripts.clientflow_qualification_live_runtime import _livestream_publication
     from .routers.livestream_media import safe_client_dir
     primary=current_install_policy()
-    if primary.target["target_release_sequence"]<FIRST_SCOPED_SEQUENCE:
-        return
     approved=set(session.exec(select(Client.id).where(Client.status=="approved",Client.deleted_at.is_(None))
         .limit(MAX_REVIEW_CLIENTS+1)).all())
     require(len(approved)<=MAX_REVIEW_CLIENTS,"Browser qualification fleet bound exceeded")
-    selected=qualification_clients(session,primary,approved)
+    selected=(qualification_clients(session,primary,approved)
+              if primary.target["target_release_sequence"]>=FIRST_SCOPED_SEQUENCE else set())
     active=session.exec(select(LivestreamV2Command).where(LivestreamV2Command.command_type==COMMAND,
         LivestreamV2Command.state.in_(ACTIVE)).limit(2)).all()
     require(len(active)<=1,"Multiple active browser qualification jobs")
     if active:
         row=active[0]
         managed.lock_system_client(session,row.client_id)
+        session.refresh(row)
+        if row.state not in ACTIVE:
+            return
         # Cleanup is still available if the release/boot/credential changed.
         if row.client_id not in selected or utc(now)>=_deadline(row) or (
                 row.state==RUNNING and utc(now)>=utc(row.lease_expires_at)):
@@ -402,7 +417,9 @@ def tick(session,*,runtime_commit,now):
             close(session,row,now)
             return
         viewer=_viewer(session,row)
-        require(viewer.ended_at is None,"Qualification viewer already ended")
+        if viewer.ended_at is not None:
+            close(session,row,now)
+            return
         viewer.last_seen_at=utc(now).replace(tzinfo=None)
         session.add(viewer)
         if row.state!=WAITING or generation.state!="running":

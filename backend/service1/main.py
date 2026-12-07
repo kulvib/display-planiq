@@ -558,6 +558,7 @@ async def release_inventory_maintenance_loop() -> None:
 
 
 def browser_qualification_tick_once() -> None:
+    import re
     from . import clientflow_machine_install as machine
     from . import clientflow_livestream_browser_qualification as qualification
     deployed=os.environ.get("RENDER_GIT_COMMIT","")
@@ -577,7 +578,7 @@ async def browser_qualification_loop() -> None:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            release_logger.info("machine_browser_qualification_pending reason=%s",type(exc).__name__)
+            logging.getLogger("uvicorn.error").info("machine_browser_qualification_pending reason=%s",type(exc).__name__)
 
 
 async def refresh_token_cleanup_loop() -> None:
