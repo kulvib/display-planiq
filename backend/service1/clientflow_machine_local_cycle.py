@@ -12,19 +12,23 @@ from . import clientflow_managed_rollout as managed
 # high-water and baseline all passed. Live gates still run before every order.
 # Only machine qualification of exact pinned pairs, not ordinary release authority.
 LOCAL_CREATION_ENABLED = True
-PINS = (("clientflow_local_pair_1259_review.stage.json", "76c3d4cf0041fafda04bd18262d39ab46e7e8f3f1539665605f1a5a202ab99b6"),)
+PINS = (
+    ("clientflow_local_pair_1259_review.stage.json", "76c3d4cf0041fafda04bd18262d39ab46e7e8f3f1539665605f1a5a202ab99b6"),
+    ("clientflow_local_pair_1260_review.stage.json", "ec374f8d25aa0423999dd80d2f65b63725e813277c0d0dd44d74f93162f0f133"),
+)
 FLAGS = ("actual_activation_verified", "actual_client_rollback_verified",
     "direct_forward_certified", "rollback_authorized", "reinstall_authorized",
     "promotion_authorized", "deployment_authorized", "rotation_authorized",
     "deletion_authorized", "registry_write_authorized")
 
 
-def reviewed_policies(policy):
+def reviewed_policies(policy, *, previous_release_id=None):
     """Return exact reviewed local return edges for this closed successor."""
     from .clientflow_fleet_review_chain import reviewed_chain, pinned_document
     from .clientflow_managed_release_registry import transition_record
     from .clientflow_rotation_planning import fingerprint
     result = []
+    reviewed_ids = set()
     for name, sha in PINS:
         evidence = pinned_document(name, sha)
         report = evidence["report"]
@@ -66,10 +70,11 @@ def reviewed_policies(policy):
                 and all(rows[key]["manifest_sha256"] == refs[key]["manifest_sha256"]
                     and rows[key]["source_tree_sha256"] == refs[key]["source_tree_sha256"]
                     for key in rows), "Local pair archive identities differ")
-            result.append(managed.ReleasePolicy(lower["snapshot"], upper["snapshot"],
-                upper["release"], policy.revision, False))
-    managed.require(len({p.source["target_release_id"] for p in result}) == len(result),
-                    "Ambiguous reviewed local pairs")
+            managed.require(rid not in reviewed_ids, "Ambiguous reviewed local pairs")
+            reviewed_ids.add(rid)
+            if previous_release_id is None or pair["previous_release_id"] == previous_release_id:
+                result.append(managed.ReleasePolicy(lower["snapshot"], upper["snapshot"],
+                    upper["release"], policy.revision, False))
     return result
 
 
@@ -93,6 +98,9 @@ def require_server_anchor(session, anchor, policy, *, rows=None):
                 for row in rows), "Exact ordered machine Server anchor required")
     first = rows[0]
     prior = managed.historical_order_policy(session, anchor)
+    managed.require(policy in reviewed_policies(policy,
+        previous_release_id=prior.source["target_release_id"]),
+        "Server anchor is not the reviewed previous release")
     original = install.bound_order(session, first)
     binding = install.bound_order(session, anchor)
     exact = reinstall.order_binding(session, anchor, prior)
