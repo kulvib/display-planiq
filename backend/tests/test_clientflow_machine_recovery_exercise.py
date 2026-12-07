@@ -176,3 +176,39 @@ def test_historical_arm_activation_and_recovery_chronology(arming,monkeypatch):
     journal["activation_started"].received_at=base+timedelta(seconds=1)
     with pytest.raises(ValueError):
         qualification.require_recovery_arm(session,row)
+
+
+def test_pending_discovery_is_machine_only_and_does_not_create_or_arm(arming, monkeypatch):
+    session, policy, row, exact, events = arming
+    credential = exact["credential_id"]
+    assert exercise.pending_arm(session, None, credential) is None
+    row.requested_by_user_id = 4
+    assert exercise.pending_arm(session, row, credential) is None
+    row.requested_by_user_id = None
+    assert exercise.pending_arm(session, row, credential) == qualification.receipt(row, policy)
+    assert not events.get(qualification.ARM_EVENT)
+    assert not events.get(managed.SLOT_EVENT)
+    with pytest.raises(ValueError):
+        exercise.pending_arm(session, row, str(uuid4()))
+    qualification.arm(session, row, credential,
+        qualification.receipt_digest(qualification.receipt(row, policy)))
+    assert exercise.pending_arm(session, row, credential) is None
+
+
+def test_new_release_scope_uses_only_actual_reviewed_exercise_not_all_100_clients(arming, monkeypatch):
+    session, policy, row, exact, events = arming
+    monkeypatch.setattr(exercise, "FIRST_SCOPED_SEQUENCE", policy.target["target_release_sequence"])
+    monkeypatch.setattr(managed, "active_policies", lambda: (policy,))
+    approved = set(range(1, 101))
+    rows = []
+    session.exec = lambda _: SimpleNamespace(all=lambda: rows)
+    assert exercise.qualification_clients(session, policy, approved) == set()
+    rows.append(row)
+    assert exercise.qualification_clients(session, policy, approved) == {row.client_id}
+    with pytest.raises(ValueError):
+        exercise.qualification_clients(session, policy, approved - {row.client_id})
+    rows.append(row)
+    with pytest.raises(ValueError):
+        exercise.qualification_clients(session, policy, approved)
+    monkeypatch.setattr(exercise, "FIRST_SCOPED_SEQUENCE", policy.target["target_release_sequence"] + 1)
+    assert exercise.qualification_clients(session, policy, approved) == approved

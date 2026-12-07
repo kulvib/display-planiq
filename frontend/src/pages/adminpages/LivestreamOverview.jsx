@@ -26,6 +26,8 @@ import { MOBILE_LIVESTREAM_DURATIONS } from "../../utils/mobileLivestreamTiming.
 import { isPlayableHlsHealth } from "../../utils/livestreamHealth.mjs";
 import { useMobileLivestreamSession } from "../../utils/useMobileLivestreamSession";
 import { createHlsReserveController, hlsHttpTransportLabel, livestreamLatencyStatus } from "../clientdetailspage/livestreamBrowserTiming.mjs";
+import LivestreamFullscreenViewport from "../clientdetailspage/LivestreamFullscreenViewport.jsx";
+import { toggleLivestreamFullscreen } from "../clientdetailspage/livestreamViewport.mjs";
 import { createHlsGenerationObserver, createPilotTransport, generationFromHeartbeat, pilotGenerationFromHeartbeat } from "../clientdetailspage/livestreamPilotTransport.mjs";
 
 const VIEWER_HEARTBEAT_MS = 25_000;
@@ -116,22 +118,9 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
   }, []);
 
   const handleFullscreen = useCallback(async () => {
-    const video = videoRef.current;
-    // Safari on iPhone only exposes video.webkitEnterFullscreen.
-    if (typeof video?.webkitEnterFullscreen === "function") {
-      video.webkitEnterFullscreen();
-      return;
-    }
-    const element = previewRef.current;
-    if (!element) return;
     try {
-      if (document.fullscreenElement === element) {
-        await document.exitFullscreen?.();
-      } else if (element.requestFullscreen) {
-        await element.requestFullscreen();
-      } else if (element.webkitRequestFullscreen) {
-        element.webkitRequestFullscreen();
-      }
+      if (!await toggleLivestreamFullscreen(previewRef.current,videoRef.current))
+        throw new Error("fullscreen-unavailable");
     } catch {
       setMessage("Browseren kunne ikke åbne preview i fuld skærm.");
     }
@@ -553,9 +542,14 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
           "@media (orientation: landscape) and (hover: none) and (pointer: coarse) and (max-width: 1023.95px)": {
             maxHeight: "min(72dvh, 480px)",
           },
-          "&:fullscreen": { width: "100vw", height: "100vh", aspectRatio: "auto" },
+          "&:fullscreen": { width: "100vw", height: "100vh", maxHeight:"none", aspectRatio: "auto",
+            overflow:"hidden", "& [data-livestream-fullscreen-trigger]":{display:"none"} },
+          "&:-webkit-full-screen": { width: "100vw", height: "100vh", maxHeight:"none", aspectRatio: "auto",
+            overflow:"hidden", "& [data-livestream-fullscreen-trigger]":{display:"none"} },
         }}
       >
+        <LivestreamFullscreenViewport containerRef={previewRef} videoRef={videoRef}
+          mediaKey={client.id} active={shouldRun}>
         <video
           ref={videoRef}
           muted
@@ -567,6 +561,7 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
           onTimeUpdate={updateLatency}
           style={{ width: "100%", height: "100%", display: "block", objectFit: "contain" }}
         />
+        </LivestreamFullscreenViewport>
         {needsTapToPlay && shouldRun && (
           <Button
             variant="contained"
@@ -588,6 +583,7 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
           <IconButton
             aria-label={`Vis ${client.name || "livestream"} i fuld skærm`}
             onClick={() => void handleFullscreen()}
+            data-livestream-fullscreen-trigger
             size="small"
             sx={{
               position: "absolute",

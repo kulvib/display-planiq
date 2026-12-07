@@ -20,7 +20,7 @@ from scripts.clientflow_automated_qualification import (
 from scripts.clientflow_qualification_source_ci import collect_source_ci
 from service1.clientflow_rotation_planning import fingerprint
 from service1.clientflow_qualification_summary import (
-    RECOVERY_SCOPE_FIELDS, aggregate_counts, recovery_gate_state,
+    RECOVERY_SCOPE_FIELDS, KIOSK_FAILURE_REASONS, aggregate_counts, recovery_gate_state,
 )
 
 
@@ -95,8 +95,14 @@ def summarize(report, *, runtime_commit, release):
     blockers = [row["check"] for row in rows if row["state"] != "PASS"]
     if blockers != report["blockers"] or report["all_required_checks_passed"] is not (not blockers):
         raise ValueError("Qualification blocker inventory differs")
+    kiosk = next(row for row in rows if row["check"] == "live_kiosk_runtime_and_fullscreen")
+    diagnostic = kiosk.get("diagnostic")
+    if diagnostic is not None and (not isinstance(diagnostic, str)
+            or diagnostic not in KIOSK_FAILURE_REASONS or kiosk["state"] != "FAIL"):
+        raise ValueError("Invalid kiosk diagnostic")
     return {"release_id": release["target_release_id"], "source_commit": release["source_commit"],
             "checks": {row["check"]: row["state"] for row in rows},
+            "kiosk_diagnostic": diagnostic,
             "recovery_observation": recovery_observation(report, release),
             "blockers": blockers, "all_required_checks_passed": not blockers,
             "promotion_authorized": False, "deployment_authorized": False}
@@ -167,11 +173,16 @@ def observe_runtime():
                 if conn.execute(text("SHOW transaction_read_only")).scalar_one() != "on":
                     raise ValueError("Read-only transaction required")
                 with Session(bind=conn, autoflush=False) as session:
+                    scope = None
                     if fleet:
                         clients = set(session.exec(select(managed.Client.id).where(
                             managed.Client.status == "approved", managed.Client.deleted_at.is_(None)
                         ).order_by(managed.Client.id).limit(MAX_REVIEW_CLIENTS + 1)).all())
                         managed.require(len(clients) <= MAX_REVIEW_CLIENTS, "Fleet observation bound exceeded")
+                        from service1 import clientflow_machine_recovery_exercise as exercise
+                        if policy.target["target_release_sequence"] >= exercise.FIRST_SCOPED_SEQUENCE:
+                            scope = {"mode": "reviewed_release_exercise", "approved_fleet_count": len(clients)}
+                            clients = exercise.qualification_clients(session, policy, clients)
                     observed_at = datetime.now(timezone.utc)
                     reports = [summarize(report, runtime_commit=deployed, release=policy.target)
                         for report in observe_fleet_qualification(session, clients,
@@ -196,6 +207,10 @@ def observe_runtime():
                                      for state in RECOVERY_SCOPE_FIELDS},
                 "rollback_observation": rollback,
                 "promotion_authorized": False, "deployment_authorized": False}
+        report["kiosk_diagnostics"] = {reason: sum(r["kiosk_diagnostic"] == reason for r in reports)
+            for reason in sorted(KIOSK_FAILURE_REASONS) if any(r["kiosk_diagnostic"] == reason for r in reports)}
+        if scope is not None:
+            report["qualification_scope"] = scope
         blockers = {b for r in reports for b in r["blockers"]}
         recovery_state = recovery_gate_state(len(reports), report["checks"]["authenticated_recovery"],
                                              report["release_recovery"])

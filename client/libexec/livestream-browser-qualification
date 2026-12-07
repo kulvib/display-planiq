@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /opt/clientflow/active/runtime/bin/python -I -m clientflow_runtime.livestream_browser_worker

@@ -180,6 +180,7 @@ const expected=[
   "invalid_snapshot_fail_closed","rendered_server_first_local_only_and_unverified_rollback",
   "rollback_live_status_invalidates_review","rollback_local_exact_order_and_receipt_recovery",
   "rollback_server_exact_order_and_receipt_recovery",
+  "livestream_fullscreen_native_zoom_fit_scroll_same_video",
 ];
 function chrome(){
   for(const name of ["google-chrome","google-chrome-stable","chromium","chromium-browser"]){
@@ -282,11 +283,27 @@ try{
   await cdp.send("Network.enable");
   const navigation=await cdp.send("Page.navigate",{url});
   assert.ok(!navigation.errorText,navigation.errorText||"Browser navigation failed");
+  let requestedZoomFullscreen=false;
   const result=await until(async()=>{
     const evaluated=await cdp.send("Runtime.evaluate",{expression:
       '(()=>{const e=document.getElementById("result");return {url:location.href,ready:document.readyState,state:e?.dataset.state||"missing",stage:e?.dataset.stage||"",result:e?.textContent||"",text:document.getElementById("root")?.innerText?.slice(0,1800)||"",controls:[...document.querySelectorAll("[aria-expanded],input,button,[role=combobox]")].slice(0,45).map(x=>({tag:x.tagName,id:x.id,role:x.getAttribute("role"),label:x.getAttribute("aria-label"),labelledBy:x.getAttribute("aria-labelledby"),controls:x.getAttribute("aria-controls"),expanded:x.getAttribute("aria-expanded"),disabled:x.disabled===true,text:x.tagName==="INPUT"?"":(x.innerText||"").slice(0,120)}))}})()',
       returnByValue:true});
     lastPage=evaluated?.result?.value||lastPage;
+    if(lastPage?.stage==="livestream_zoom_fullscreen_ready"&&!requestedZoomFullscreen){
+      requestedZoomFullscreen=true;
+      // Exercise the same fullscreen helper as the real pages using a trusted
+      // pointer event, not an injected Promise or synthetic fullscreen state.
+      const evaluated=await cdp.send("Runtime.evaluate",{
+        expression:'(()=>{const el=document.getElementById("zoom-enter-fullscreen");if(!el)return null;el.scrollIntoView({block:"center"});const r=el.getBoundingClientRect();const x=r.left+r.width/2,y=r.top+r.height/2;return document.elementFromPoint(x,y)===el?{x,y}:null;})()',
+        returnByValue:true});
+      const point=evaluated?.result?.value;
+      assert.ok(point&&Number.isFinite(point.x)&&Number.isFinite(point.y),"Actual fullscreen trigger missing");
+      await cdp.send("Input.dispatchMouseEvent",{type:"mouseMoved",x:point.x,y:point.y});
+      await cdp.send("Input.dispatchMouseEvent",{type:"mousePressed",x:point.x,y:point.y,button:"left",buttons:1,clickCount:1});
+      await cdp.send("Input.dispatchMouseEvent",{type:"mouseReleased",x:point.x,y:point.y,button:"left",buttons:0,clickCount:1});
+      // The fixture independently requires document.fullscreenElement, toolbar,
+      // exact geometry, reachable overflow and unchanged video identity.
+    }
     if(lastPage?.state==="passed"||lastPage?.state==="failed")return lastPage.result;
     if(cdp.errors.length)throw Error("Browser exception before completion");
     return null;

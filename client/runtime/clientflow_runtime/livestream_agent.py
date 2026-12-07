@@ -10,6 +10,8 @@ from .command_agent import CommandContext, CommandRejected, QueueAgent
 from .config import DomainCredential
 from .constants import Domain
 from .livestream_paths import BROKER_SOCKET, PRODUCER_STATUS_PATH, UPLOADER_STATUS_PATH
+from . import livestream_browser_agent as browser_qualification
+from .livestream_browser_protocol import CAPABILITY as BROWSER_QUALIFICATION_CAPABILITY
 from .net import DomainTransport
 from .unix_rpc import RpcError, call
 
@@ -94,15 +96,20 @@ def _read_status(path: Path) -> dict[str, Any] | None:
         return None
 
 
+def _status_payload():
+    producer = _read_status(PRODUCER_STATUS_PATH)
+    return {"producer":producer,"uploader":_read_status(UPLOADER_STATUS_PATH),
+        BROWSER_QUALIFICATION_CAPABILITY:browser_qualification.capability(),
+        "capture_geometry":browser_qualification.geometry(producer)}
+
+
 def main() -> int:
     credential = DomainCredential.load(Domain.LIVESTREAM)
     transport = DomainTransport(credential)
-    QueueAgent(
-        transport,
-        LivestreamHandler(transport),
-        status_payload=lambda: {
-            "producer": _read_status(PRODUCER_STATUS_PATH),
-            "uploader": _read_status(UPLOADER_STATUS_PATH),
-        },
-    ).run_forever()
+    stopped,thread = browser_qualification.start(transport)
+    try:
+        QueueAgent(transport,LivestreamHandler(transport),status_payload=_status_payload).run_forever()
+    finally:
+        stopped.set()
+        thread.join(timeout=1)
     return 0

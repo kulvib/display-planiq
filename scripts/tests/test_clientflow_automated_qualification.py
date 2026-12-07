@@ -215,6 +215,8 @@ def test_recovery_diagnostics_do_not_grant_authority(monkeypatch, observed):
 
 
 def test_overlay_lifecycle_support_never_promotes_physical_shout_gate(monkeypatch, observed):
+    from service1 import clientflow_visual_shout_qualification as visual
+    monkeypatch.setattr(visual,"observe",lambda *a,**k:None)
     from service1 import clientflow_shout_qualification as shout
     from service1 import clientflow_native_rdp_qualification as native
     from service1 import clientflow_file_qualification as files
@@ -234,3 +236,45 @@ def test_overlay_lifecycle_support_never_promotes_physical_shout_gate(monkeypatc
     check=next(r for r in report["checks"] if r["check"]=="shout_out_round_trip")
     assert check["state"]=="NOT_OBSERVED" and check["supporting_evidence"]==proof
     assert report["promotion_authorized"] is False
+
+
+def test_actual_kiosk_software_surface_requires_all_independent_live_gates(monkeypatch, observed):
+    live = [{"check":name,"state":"PASS","source":"synthetic_test_only"}
+            for name in qualification.LIVE_REQUIRED]
+    document = {"configured_document_and_paint_observed":True,"actual_screen_content_verified":False}
+    live[1]["evidence"] = {"browser_document":document}
+    monkeypatch.setattr(qualification, "observe_live_runtime", lambda *a:live)
+    def kiosk():
+        return next(r for r in run()["checks"] if r["check"] == "current_boot_and_kiosk_content")
+    assert kiosk()["state"] == "NOT_OBSERVED"
+    document["surface"] = {"browser_compositor_pixels_verified":True,"physical_monitor_verified":False,
+                           "content_semantics_verified":False}
+    assert kiosk()["state"] == "PASS"
+    assert not run()["promotion_authorized"]
+    for i in (0,1,2,5):
+        live[i]["state"] = "FAIL"
+        assert kiosk()["state"] == "NOT_OBSERVED"
+        live[i]["state"] = "PASS"
+
+
+def test_livestream_decoded_proof_is_independent_of_publication_and_concurrency(monkeypatch,observed):
+    from service1 import clientflow_livestream_browser_qualification as browser
+    from service1 import clientflow_file_qualification as files
+    from service1 import clientflow_terminal_qualification as terminal
+    from service1 import clientflow_visual_shout_qualification as visual
+    from service1 import clientflow_shout_qualification as shout
+    from service1 import clientflow_native_rdp_qualification as rd
+    live=[{"check":name,"state":"PASS","source":"synthetic"} for name in qualification.LIVE_REQUIRED]
+    live[0]["evidence"]={"boot_id":"test-only"}
+    monkeypatch.setattr(qualification,"observe_live_runtime",lambda *a:live)
+    for module in (files,terminal,visual,shout,rd):
+        monkeypatch.setattr(module,"observe",lambda *a,**k:None)
+    monkeypatch.setattr(browser,"observe",lambda *a,**k:None)
+    def states():
+        return {row["check"]:row["state"] for row in run()["checks"]}
+    assert states()["livestream_actual_frames_and_proportions"]=="NOT_OBSERVED"
+    monkeypatch.setattr(browser,"observe",lambda *a,**k:{"actual_browser_frames_verified":True,
+        "native_proportions_verified":True})
+    assert states()["livestream_actual_frames_and_proportions"]=="PASS"
+    assert states()["livestream_tab_visibility_and_concurrent_remote_desktop"]=="NOT_OBSERVED"
+    assert not run()["promotion_authorized"]

@@ -215,13 +215,19 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
             except FILE_DENIED:
                 checks.append(_entry(name, "FAIL", "authenticated_private_file_area_round_trip"))
         elif name == "shout_out_round_trip" and live[0].get("evidence", {}).get("boot_id"):
+            from service1.clientflow_visual_shout_qualification import DENIED as VISUAL_DENIED, observe as visual
             from service1.clientflow_shout_qualification import DENIED as SHOUT_DENIED, observe
             try:
-                proof = observe(session, client_id, runtime_commit=expected_runtime_commit, now=now)
-                checks.append(_entry(name, "NOT_OBSERVED", "authenticated_operator_overlay_lifecycle_only",
-                    **({"supporting_evidence": proof} if proof else {})))
-            except SHOUT_DENIED:
-                checks.append(_entry(name, "FAIL", "authenticated_operator_overlay_lifecycle_only"))
+                proof = visual(session,client_id,runtime_commit=expected_runtime_commit,now=now)
+                if proof is not None:
+                    checks.append(_entry(name,"PASS","authenticated_actual_compositor_shout_and_restored_browser_surface",
+                        evidence=proof))
+                else:
+                    proof = observe(session, client_id, runtime_commit=expected_runtime_commit, now=now)
+                    checks.append(_entry(name, "NOT_OBSERVED", "authenticated_operator_overlay_lifecycle_only",
+                        **({"supporting_evidence": proof} if proof else {})))
+            except (*VISUAL_DENIED,*SHOUT_DENIED):
+                checks.append(_entry(name, "FAIL", "authenticated_visual_shout_qualification"))
         elif name == "remote_desktop_connect_and_login" and live[0].get("evidence", {}).get("boot_id"):
             from service1.clientflow_native_rdp_qualification import DENIED as RD_DENIED, observe
             try:
@@ -233,12 +239,45 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
         elif name == "current_boot_and_kiosk_content":
             evidence = live[1].get("evidence", {})
             document = evidence.get("browser_document")
-            checks.append(_entry(name, "NOT_OBSERVED",
-                "authenticated_current_kiosk_document_and_paint_only" if document else "no_authenticated_functional_producer",
-                **({"supporting_evidence": document} if document else {})))
+            surface = document.get("surface") if isinstance(document, dict) else None
+            # Actual software-rendered configured kiosk content; never claim
+            # physical panel light or semantic correctness of an arbitrary URL.
+            # Same-boot credential, current fullscreen, lockdown and applied
+            # configuration must independently agree with the decoded surface.
+            if (isinstance(surface, dict) and surface.get("browser_compositor_pixels_verified") is True
+                    and all(live[i]["state"] == "PASS" for i in (0, 1, 2, 5))):
+                checks.append(_entry(name, "PASS", "authenticated_exact_kiosk_browser_compositor_surface",
+                    evidence=document))
+            else:
+                checks.append(_entry(name, "NOT_OBSERVED",
+                    "authenticated_current_kiosk_document_and_paint_only" if document else "no_authenticated_functional_producer",
+                    **({"supporting_evidence": document} if document else {})))
+        elif name == "livestream_actual_frames_and_proportions" and live[0].get("evidence",{}).get("boot_id"):
+            from service1.clientflow_livestream_browser_qualification import DENIED as LS_DENIED, observe
+            try:
+                proof=observe(session,client_id,runtime_commit=expected_runtime_commit,now=now)
+                if proof:
+                    checks.append(_entry(name,"PASS","authenticated_actual_published_media_browser_frames",evidence=proof))
+                else:
+                    checks.append(_entry(name,"NOT_OBSERVED","server_media_publication_only",
+                        **({"supporting_evidence":publication} if publication is not None else {})))
+            except LS_DENIED:
+                checks.append(_entry(name,"FAIL","authenticated_actual_published_media_browser_frames"))
         elif name == "livestream_actual_frames_and_proportions" and publication is not None:
-            checks.append(_entry(name, "NOT_OBSERVED", "server_media_publication_only",
-                                 supporting_evidence=publication))
+            checks.append(_entry(name,"NOT_OBSERVED","server_media_publication_only",supporting_evidence=publication))
+        elif name == "system_network_diagnostics_configuration_updates" and all(row["state"]=="PASS" for row in live):
+            from scripts.clientflow_qualification_control_room import observe as observe_control_room
+            from scripts.clientflow_qualification_live_runtime import DENIED as CONTROL_ROOM_DENIED
+            try:
+                latest=managed.latest_order(session,client_id)
+                managed.require(latest is not None and latest.completed_at is not None,
+                                "Control Room installation missing")
+                proof=observe_control_room(session,client_id,policy,now=now,
+                    completed_at=latest.completed_at,boot=live[0]["evidence"]["boot_id"])
+                checks.append(_entry(name,"NOT_OBSERVED","authenticated_control_room_projection_only",
+                    **({"supporting_evidence":proof} if proof else {})))
+            except CONTROL_ROOM_DENIED:
+                checks.append(_entry(name,"FAIL","authenticated_control_room_projection_only"))
         else:
             checks.append(_entry(name, "NOT_OBSERVED", "no_authenticated_functional_producer"))
     managed.require(tuple(row["check"] for row in checks) == MACHINE_REQUIRED + FUNCTIONAL_REQUIRED,

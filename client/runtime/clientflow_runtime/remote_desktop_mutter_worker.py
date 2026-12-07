@@ -470,6 +470,17 @@ class Worker:
                     native=native, source_mode=self.source_mode,
                 )
                 frame, actual_width, actual_height, sample_kind, observed_ns, observed_at = self.pipeline.capture()
+                if "visual_marker" in request:
+                    # No base64 screenshot crosses the worker IPC for a machine
+                    # visual probe. It uses the same real Mutter capture path.
+                    from remote_desktop_visual_pattern import measure_jpeg, valid_marker, WIDTH, HEIGHT
+                    marker = request["visual_marker"]
+                    if (not valid_marker(marker) or native or (width,height) != (WIDTH,HEIGHT)
+                            or (actual_width,actual_height) != (WIDTH,HEIGHT)
+                            or sample_kind != "new"):
+                        raise ValueError("Missing new exact visual capture")
+                    return {"ok": True, **measure_jpeg(frame, marker), "monitor": self.monitor,
+                            "sample_observed_ns": observed_ns}
                 return {
                     "ok": True,
                     "encoding": "base64",

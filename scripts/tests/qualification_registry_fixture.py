@@ -158,6 +158,15 @@ def historical_1256_dispatcher_bytes():
     assert hashlib.sha256(raw).hexdigest() == "8554c02ed1bd02edd867a73b687a442fececf8488ba596e0e0c9eb31b1e80b8d"
     return raw
 
+# Exact controller shared by the independently pinned 1256–1259 builds.
+# Verified against approved 1259 source 9b543c4c8753c392f4edadf937457caee6d621ae.
+# Test-only bytes; live code may evolve without changing historical approval pins.
+def historical_1256_1259_controller_bytes():
+    raw = (Path(__file__).parent / "fixtures/clientflow_1256_1259_update_controller.py.txt").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == "5b832373451f8d9791c8f8d2300ce6142b8058946e0045bd93850b605a98f800"
+    return raw
+
+
 def historical_1258_build_registry_bytes():
     """Exact revision-7 build input; never use the registered successor to rebuild it."""
     raw = (Path(__file__).resolve().parents[2] /
@@ -174,6 +183,8 @@ def historical_1258_source_bytes(name):
         return b"{\n  \"schema_version\": 1,\n  \"release_sequence\": 1258,\n  \"minimum_ubuntu_lts\": \"26.04\",\n  \"architecture\": \"amd64\",\n  \"runtime_python\": \"3.13.14\"\n}\n"
     if name == "backend/service1/clientflow_managed_release_registry.json":
         return historical_1258_build_registry_bytes()
+    if name == "client/release/lib/clientflow_release/update_controller.py":
+        return historical_1256_1259_controller_bytes()
     if name == "client/release/lib/clientflow_release/transaction.py":
         raw = (Path(__file__).parent / "fixtures/clientflow_1258_transaction.py.txt").read_bytes()
         assert hashlib.sha256(raw).hexdigest() == "95cbc8a9540bea73a7e1e38bd7905a5ef2bc8a569e0f057bcfaa7b6f7dc40e7b"
@@ -194,6 +205,7 @@ def historical_1259_source_bytes(name):
     special = {
         "backend/service1/clientflow_managed_release_registry.json": "clientflow_1259_build_registry.json",
         "backend/service1/clientflow_fleet_review_chain.py": "clientflow_1259_build_review_chain.py.txt",
+        "client/release/lib/clientflow_release/update_controller.py": "clientflow_1256_1259_update_controller.py.txt",
     }
     raw = (fixtures / special[name] if name in special else root / name).read_bytes()
     if name in SEALED_SUCCESSOR_PINS:

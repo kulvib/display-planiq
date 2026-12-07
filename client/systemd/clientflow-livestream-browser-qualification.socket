@@ -1,0 +1,13 @@
+[Unit]
+Description=ClientFlow isolated Livestream browser qualification socket
+
+[Socket]
+ListenStream=/run/clientflow/livestream-browser-qualification.sock
+SocketUser=root
+SocketGroup=clientflow-livestream-agent
+SocketMode=0660
+RemoveOnStop=yes
+Service=clientflow-livestream-browser-qualification.service
+
+[Install]
+WantedBy=clientflow.target

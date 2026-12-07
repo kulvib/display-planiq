@@ -1224,3 +1224,236 @@ actual recovery or complete the remaining graphical/browser qualification
 producers, nor does it grant standard-promotion authority or authorize a
 new release. Ordinary operator orders and their existing permissions are
 unchanged. A fresh exact live observation is needed after deployment.
+
+
+### 69F-I62N — reviewed qualification-only machine admission and root arm
+
+A new fleet machine installation now requires the single exact independently
+reviewed recovery exercise, both when selecting a client and inside the locked
+creation boundary. The only other automatic first-installation path is the
+existing one-shot authenticated recovery retry. No ordinary fleet installation
+can be created merely because a client is approved and online. Historical
+machine order validation and already-authorized rollback/reinstall closure are
+preserved. The human standard order path is not widened by this change.
+
+For general candidates starting at sequence 1260, the qualification observer
+selects the actual server-owned reviewed exercise marker, not every approved
+client. Zero or ambiguous exercise markers cannot produce a qualified release.
+The full approved fleet count is reported separately from the observed
+qualification clients; the existing durable inventory gate still inspects the
+complete fleet. This does not claim that every client was updated or tested,
+and does not authorize ordinary deployment, promotion or deletion. The prior
+sequence reports preserve their original scope.
+
+The root controller can discover its own existing machine exercise through the
+DPoP Update credential. The endpoint returns only the exact existing receipt
+contract, never an order or new fault authority. An idle root controller
+verifies the active source tree, source bundle, client, high-water and empty
+coordinator under the existing lock order, and uses the sealed guard's durable
+receipt writer. Only afterwards does it submit the same authenticated arm
+POST. The normal unprivileged updater, activation, recovery and retry protocol
+are unchanged. Ordinary orders cannot be armed through discovery; old servers
+return 404 and remain compatible. A lost response retains the operation-scoped
+receipt. The new source controller must be installed before it can discover
+and arm automatically; installed 1259 does not have this producer. A first
+transition from such a predecessor still needs the existing attended exact
+arm path if an exercise is reviewed. No review pin or release is fabricated.
+
+No graphical/browser functional gate has been promoted. No review pin,
+authorization, deployment or release activation is created by this source
+change. Independent actual functional producers and promotion authority remain
+required.
+
+
+### 69F-I62O — actual configured kiosk browser-compositor qualification
+
+The fullscreen document observer now samples a bounded PNG from the actual
+Chrome compositor surface using the existing loopback CDP. The exact page
+target is fullscreen before and after; the configured document frame/loader,
+viewport, browser PID, applied revision, fresh boot and fullscreen timestamp
+must agree. PNG bytes are decoded in memory, strictly bounded and discarded.
+Only integer geometry and a nonuniform-pixel observation leave the process.
+Neither page text, URLs, image data, colours nor image hashes are exported.
+Legacy document-only evidence remains supporting evidence and cannot pass.
+
+The current boot and kiosk content gate now has an actual software-rendered
+content producer, not a paint-timing or synthetic CI substitute. It also
+requires the independent live same-boot, fullscreen, lockdown and applied
+configuration gates. This certifies the actual configured browser surface,
+not a physical monitor, a separate desktop compositor, or semantic
+correctness of arbitrary external page content. Blank/ambiguous/stale
+observations remain unqualified. The other graphical gates are unchanged.
+
+The runtime observer also emits a fixed bounded aggregate kiosk diagnostic
+reason (missing/invalid runtime, not running, missing browser identity,
+unknown/windowed/invalid/stale fullscreen). No raw agent errors or URL data
+are emitted. CI exercises a real isolated Chrome page and strict negative
+geometry/PNG, target transition and backend epoch cases. A new approved
+ClientFlow release and physical runtime observation are still required.
+
+
+### 69F-I62P — authenticated machine Shout visual round trip
+
+The reviewed release exercise is the only eligible client for the new visual
+producer (general candidates from sequence 1260). The server reserves a
+bounded, server-owned RD session under the client lock and sends a random
+24-bit visual challenge over the existing authenticated control connection.
+No browser or agent event API can create these journal events. The ordinary
+Shout path is unchanged. The local GTK Shout uses its usual mapped/fullscreen/
+dwell/unmap lifecycle, with a fixed qualification message and synthetic
+color bands. The same real Mutter/PipeWire JPEG worker samples the same
+monitor before, twice during, and twice after the overlay, rejects cached
+frames and requires both fullscreen bands to match the challenge. Pixels are
+decoded in memory in the unprivileged worker, not exported. The overlay
+self-closes after 12 seconds even if transport is lost. No input or arbitrary
+command is issued. A conflicting operator RD admission is denied for the
+bounded qualification lease (maximum 75 seconds); ordinary clients are not
+selected for this exercise. Existing operator sessions block reservation.
+
+The independent verifier requires the server-owned exact installation,
+credential, boot, runtime, bounded attempt inventory, challenge and chronology,
+and a new independently verified current configured browser surface after
+the overlay closes. Operator lifecycle-only evidence remains support-only.
+This verifies actual software compositor Shout and disappearance plus
+subsequent browser surface, not panel hardware, arbitrary content semantics
+or browser UI interaction. General functional probe identity is also fenced
+to the exact reviewed release exercise rather than other approved clients.
+No physical PASS, release pin, promotion or deployment authorization is
+created by these source changes. The test-only RGB buffer and simulated
+broker lifecycle contracts are not physical evidence.
+
+The visual challenge additionally carries a bounded server issuance/expiry
+window. Delayed or future-dated control messages are refused before any local
+capture; the network agent and local capture broker independently refuse to
+start the overlay near expiry. The test display still self-closes on its own.
+
+
+### 69F-I62Q — bounded machine Livestream browser playback
+
+The current HLS capture uses MPEG-TS; fMP4 is also supported by the frontend
+and the independent snapshot verifier. The ordinary producer, encoder, HLS
+transport and human viewer lifecycle are not replaced. Actual source caps
+are observed after real source buffers, with generation identity and
+geometry-change rejection. The reviewed general-release exercise is the
+only eligible machine browser job. No human user, MFA bypass or normal
+superadmin token is created.
+
+The backend reserves a single durable machine viewer using the existing
+generation and viewer lifecycle, never overrides an explicit stop or adds
+a machine viewer during an existing operator viewing session. Only a
+bounded job can read the exact generation's selected contiguous segments
+under the matching current Livestream credential and one-time claim.
+Canonical HLS files are revalidated by SHA-256; no second persistent media
+store, screenshot or user credentials are introduced. A separate agent
+thread handles the machine job; human start/stop/restart remains on the
+existing queue. Lost jobs expire and the viewer is closed. At most three
+attempts per exact installation/boot/backend/credential binding.
+
+The one-shot browser runs on the reviewed client, not the 512-MiB Render
+backend. A socket-activated dedicated non-login UID has no domain
+credential, a private network namespace, isolated temporary profile,
+Chrome sandbox enabled, resource ceiling and bounded lifetime. It serves
+only the exact finite snapshot and locked Hls.js + shared frontend
+presentation observer over its private loopback. The Hls.js archive is
+verified against the exact frontend package-lock integrity at image build.
+The source caps must agree with actually advancing decoded browser frames
+and both intrinsic media dimensions; a manifest or configured dimensions
+alone never suffice. Real Chrome CI exercises generated TS and fMP4
+fixtures. Those CI fixtures do not qualify a live release.
+
+The resulting gate is software playback of authentic published HLS media
+and native pixel proportions, not the entire human Control Room UI,
+actual live tab visibility/resume, concurrent native RDP or physical
+monitor evidence. The new isolated systemd service/sandbox and actual
+client resource availability still require verification on the next
+approved physical release. The worker refuses to start below 1 GiB
+available memory or two available CPUs. No new service, deployment,
+release review pin, physical PASS or promotion is authorized by this
+source change.
+
+
+### 69F-I62R — shared Livestream fullscreen presentation
+
+Both Control Room Livestream and overview tiles use a presentation-only
+viewport: fit without upscaling, native 1:1 CSS pixels, 25–200% explicit
+zoom, mouse drag / scroll / touch panning, decoded intrinsic resolution
+and accessible fullscreen exit. The actual video and stream stay mounted
+during display-mode transitions; no client resolution, playback seek,
+encoder, viewer lease or credential changes. Unavailable source geometry
+disables zoom. Element fullscreen is preferred; iPhone native-video-only
+fullscreen retains its native player without custom HTML zoom controls.
+Unit tests compare the native RDP geometry contract and real Chromium CI
+exercises canvas-stream video, fullscreen, zoom, fit, overflow and exit.
+The synthetic fixture never supplies physical release qualification.
+
+The bounded Livestream browser job also revalidates the current negotiated
+source geometry at claim, media access, successful completion and active
+job reconciliation. The local agent checks its actual producer geometry
+before handing media to the isolated browser and again before submitting
+the receipt. Missing, stale, changed or wrong-generation geometry cannot
+complete a verified job; the failure cleanup remains available. This
+strengthens the actual frame/proportions gate without changing normal
+Livestream controls or qualifying tab visibility/concurrent Remote Desktop.
+
+### Native RDP independent browser visual observation
+
+The same bounded two-band synthetic visual challenge used by the real
+Mutter/PipeWire observation can now be checked independently on the actual
+Chrome-composited native RDP canvas. The observer accepts only an existing
+caller-owned isolated CDP connection. It checks the exact same-origin viewer
+frame and loader, fitted source geometry, canvas visibility and layout before
+and after a bounded PNG capture. It rejects a blank or wrong challenge, changed
+source/loader/layout or an occluded sample. Only geometry and the challenge
+match leave the process; no image bytes, text, URL, credentials or colours
+are returned. The regular kiosk decoder contract is unchanged.
+
+Real Chromium CI uses the shipped native viewer and viewport code with a
+synthetic canvas. This does not open GNOME RDP, exercise remote input or
+establish an authenticated release gate. The observer still needs to be
+connected to the reviewed machine-only session, sealed autologin, independent
+actual client challenge lifecycle, input and fullscreen/zoom exercise. No
+human impersonation, new authority, deployment or graphical PASS is created.
+
+### Native RDP ordered client input challenge
+
+A fixed fullscreen GTK4 fixture receives local pointer motion, primary-button
+click, drag with intermediate crossing, downward scroll and unmodified
+space press/release in order. Each completed step changes the same bounded
+two-band visual pattern to a distinct seed-derived marker. An independent
+browser compositor can therefore distinguish actual local state transitions
+from mere browser input dispatch or encrypted transport counters. No
+arbitrary keyboard content, coordinate history, screenshot, command,
+network or persistent state is retained. The fixture refuses to advance
+unless mapped, fullscreen, active and focused, and self-closes on loss of
+that state, deadline or completion. It is not exposed through ordinary
+Shout, capture or input RPC. Its invocation and remote input must still be
+fenced to the exact reviewed machine session, including prevention of
+input reaching normal kiosk content if the fixture closes. The synthetic
+state tests do not establish GTK/Wayland behavior, native RDP login, remote
+input, or physical release qualification.
+
+The isolated real-Chromium native-viewer fixture also exercises all five
+ordered input transitions using actual Chrome CDP input and the shared
+Python input challenge state machine. Each action must produce its distinct
+next compositor-visible marker before the following action is dispatched.
+The HTTP event adapter is confined to the synthetic loopback test, never
+the production viewer or client. This connects the two observation
+components in CI without pretending to verify the real GNOME RDP transport,
+GTK focus behavior or physical qualification. An actual automated native
+input exercise still requires a positively enforced compositor-level
+input fence or isolated test surface/session that cannot deliver input to
+ordinary kiosk content on loss of focus; polling GTK focus alone does not
+provide that guarantee. No runtime input authority is opened here.
+
+### Authenticated Control Room read projection
+
+The automatic qualification observer now independently compares the exact
+production hot-read projection used by GET /clients/{id}/chrome-status with
+the authenticated same-boot Status, Display and System observations and the
+applied desired configuration. The existing HTTP route still requires its
+normal authorization; the shared internal projection is not an endpoint.
+System, network/time, diagnostic services, configured URL/refresh interval,
+APT and firmware counts/freshness must agree. No private projection values
+are returned in qualification evidence. The result remains supporting
+evidence (NOT_OBSERVED for the functional gate); the real browser rendering
+and live refresh are not inferred from a valid server projection.

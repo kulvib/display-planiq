@@ -337,6 +337,7 @@ def require_creation(session, *, snapshot, client_id, requested_by_user_id,
     failed = None
     original_order = None
     retry_binding = None
+    exercise_binding = None
     if retry:
         failed = recovery.eligible_parent(session, attempt_rows(
             session, target_id=scope["target"], client_id=client_id), policy)
@@ -345,6 +346,11 @@ def require_creation(session, *, snapshot, client_id, requested_by_user_id,
         retry_binding, original_order = recovery.parent_evidence(session, failed, policy)
     else:
         managed.require(previous is None, "Machine installation already attempted")
+        if scope.get("fleet") is True:
+            from . import clientflow_machine_recovery_exercise as exercise
+            exercise_binding = exercise.available_binding(session, policy, client_id)
+            managed.require(exercise_binding is not None,
+                "No reviewed release qualification exercise; ordinary updates require an operator order")
     client = managed.require_client(session, client_id, policy)
     managed.require(client.organization_id == expected_organization_id,
         "Machine installation organization changed")
@@ -394,9 +400,8 @@ def require_creation(session, *, snapshot, client_id, requested_by_user_id,
         binding[recovery.FIELD] = retry_binding
     elif scope.get("fleet") is True:
         from . import clientflow_machine_recovery_exercise as exercise
-        reviewed = exercise.available_binding(session, policy, client_id)
-        if reviewed is not None:
-            binding[exercise.FIELD] = reviewed
+        managed.require(exercise_binding is not None, "Reviewed qualification exercise missing")
+        binding[exercise.FIELD] = exercise_binding
     return {**managed.authorization_payload(policy), ORDER_FIELD: binding}
 
 

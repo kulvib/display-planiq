@@ -417,6 +417,14 @@ def observe_machine_qualification_once() -> None:
                             deployed, rid, ",".join(blockers) or "none",
                             counts["observed_clients"], counts["required_gates"],
                             gates["pass"], gates["fail"], gates["not_observed"])
+        diagnostic = report.get("kiosk_diagnostics")
+        if diagnostic:
+            release_logger.info("machine_qualification_kiosk_diagnostics runtime=%s release=%s reasons=%s",
+                                deployed, rid, ",".join(f"{key}:{diagnostic[key]}" for key in sorted(diagnostic)))
+        scope = report.get("qualification_scope")
+        if scope is not None:
+            release_logger.info("machine_qualification_scope runtime=%s release=%s scope=reviewed_release_exercise approved_fleet_count=%s observed_qualification_clients=%s",
+                                deployed, rid, scope["approved_fleet_count"], counts["observed_clients"])
         rollback = report.get("rollback_observation")
         if rollback is not None:
             from .clientflow_machine_rollback_summary import log_summary
@@ -531,8 +539,9 @@ async def release_inventory_maintenance_loop() -> None:
             await asyncio.to_thread(maintain_release_inventory_once)
             scans += 1
             from .routers.terminal import terminal_qualification_tick
-            from .routers.remote_desktop_v2 import file_qualification_tick
+            from .routers.remote_desktop_v2 import file_qualification_tick, visual_qualification_tick
             await asyncio.gather(terminal_qualification_tick(), file_qualification_tick())
+            await visual_qualification_tick()
             if not observed and (scans == 2 or scans % 5 == 0):
                 observed = await asyncio.to_thread(observe_next_rotation_once)
             # The historical post-rotation inventory may no longer match after
@@ -546,6 +555,30 @@ async def release_inventory_maintenance_loop() -> None:
             raise
         except Exception as exc:
             log_safe_exception(logger, exc, event="release_inventory_loop_failed")
+
+
+def browser_qualification_tick_once() -> None:
+    import re
+    from . import clientflow_machine_install as machine
+    from . import clientflow_livestream_browser_qualification as qualification
+    deployed=os.environ.get("RENDER_GIT_COMMIT","")
+    if (not IS_PRODUCTION or os.environ.get("DATABASE_URL")!=machine.DB_URL
+            or not re.fullmatch(r"[a-f0-9]{40}",deployed)):
+        return
+    with Session(engine) as session:
+        qualification.tick(session,runtime_commit=deployed,now=datetime.now(timezone.utc))
+        session.commit()
+
+
+async def browser_qualification_loop() -> None:
+    while True:
+        try:
+            await asyncio.sleep(10)
+            await asyncio.to_thread(browser_qualification_tick_once)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logging.getLogger("uvicorn.error").info("machine_browser_qualification_pending reason=%s",type(exc).__name__)
 
 
 async def refresh_token_cleanup_loop() -> None:
@@ -606,6 +639,7 @@ async def lifespan(app: FastAPI):
     season_task = asyncio.create_task(season_maintenance_loop())
     incident_task = asyncio.create_task(operational_incident_loop())
     release_inventory_task = asyncio.create_task(release_inventory_maintenance_loop())
+    browser_qualification_task = asyncio.create_task(browser_qualification_loop())
     try:
         yield
     finally:
@@ -613,7 +647,8 @@ async def lifespan(app: FastAPI):
         season_task.cancel()
         incident_task.cancel()
         release_inventory_task.cancel()
-        for task in (cleanup_task, season_task, incident_task, release_inventory_task):
+        browser_qualification_task.cancel()
+        for task in (cleanup_task, season_task, incident_task, release_inventory_task,browser_qualification_task):
             try:
                 await task
             except asyncio.CancelledError:

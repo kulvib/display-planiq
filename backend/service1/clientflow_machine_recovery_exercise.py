@@ -1,8 +1,10 @@
 """Exact, default-closed machine recovery exercise admission.
 
 Only an independently reviewed, ordinary retained source/target pair can
-create a single physically attended exercise per release. No client ID
-allowlist, legacy environment flag, private artifact or public creation API.
+create a single release qualification exercise. No client ID allowlist,
+legacy environment flag, private artifact or public creation API.
+A root controller may discover an existing reviewed order and arm it using
+the same authenticated durable receipt contract as the attended path.
 Review pins are append-only and historical validation is independent of
 live execution authority. No exercise is currently pinned.
 """
@@ -19,6 +21,8 @@ from .clientflow_rotation_planning import fingerprint
 from .clientflow_update_models import ClientFlowDeployment, ClientFlowDeploymentEvent
 
 FIELD = "recovery_exercise"
+# The first general candidate sequence, following the closed 1259 history.
+FIRST_SCOPED_SEQUENCE = 1260
 # Append an exact independently verified guard/unit + ordinary archive
 # identity only after reviewing the actual source and approved archive.
 # Never add a placeholder or activate an existing completed release.
@@ -96,6 +100,57 @@ def available_binding(session, policy, client_id):
     ).where(ClientFlowDeployment.target_release_id == policy.target["target_release_id"],
         ClientFlowDeploymentEvent.event_type == QUALIFICATION_EVENT).limit(1)).first()
     return reviewed if prior is None else None
+
+
+def pending_arm(session, deployment, credential_id):
+    """Discover only an already-created, exact reviewed machine order.
+
+    This cannot create an order, change its target or arm a human exercise.
+    A root-side durable receipt is still mandatory before the POST.
+    """
+    from . import clientflow_qualification_authority as qualification
+
+    if (deployment is None or deployment.requested_by_user_id is not None
+            or deployment.completed_at is not None or deployment.state != "authorized"):
+        return None
+    policy = qualification.marker(session, deployment)
+    if policy is None:
+        return None
+    qualification.credential_binding(session, deployment, credential_id)
+    managed.require_credential(session, deployment, credential_id)
+    if qualification.armed(session, deployment, policy):
+        return None
+    return qualification.preview_arm(session, deployment, credential_id)
+
+
+def qualification_clients(session, policy, approved):
+    """Scope general release qualification to its actual reviewed exercise.
+
+    Other approved clients remain in the full durable installation inventory.
+    They must not receive implicit updates or deliberate recovery tests.
+    Old observations retain their original scope and semantics.
+    """
+    from . import clientflow_qualification_authority as qualification
+    from .clientflow_qualification_planning import QUALIFICATION_EVENT
+
+    if policy.target["target_release_sequence"] < FIRST_SCOPED_SEQUENCE:
+        return set(approved)
+    rows = session.exec(select(ClientFlowDeployment).join(
+        ClientFlowDeploymentEvent,
+        ClientFlowDeployment.id == ClientFlowDeploymentEvent.deployment_id,
+    ).where(ClientFlowDeployment.target_release_id == policy.target["target_release_id"],
+        ClientFlowDeploymentEvent.event_type == QUALIFICATION_EVENT).limit(2)).all()
+    managed.require(len(rows) <= 1, "Ambiguous release qualification exercise")
+    if not rows:
+        return set()
+    row = rows[0]
+    historical = qualification.marker(session, row)
+    managed.require(row.requested_by_user_id is None and historical is not None
+        and historical.target == policy.target and historical.revision == policy.revision
+        and historical in managed.active_policies()
+        and row.client_id in approved and order_binding(session, row, historical) is not None,
+        "Release qualification exercise scope differs")
+    return {row.client_id}
 
 
 def require_pre_activation(session, deployment, policy, *, lock=False):

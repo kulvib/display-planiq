@@ -35,6 +35,13 @@ def main() -> int:
     if not text or len(text) > 120:
         raise ValueError("Shout-beskeden skal være 1-120 tegn")
     duration = max(3, min(30, int(payload.get("duration") or 8)))
+    marker = payload.get("visual_marker")
+    if marker is not None:
+        # This marker is available only through the dedicated local machine
+        # qualification action, never through an ordinary operator Shout.
+        from remote_desktop_visual_pattern import valid_marker
+        if not valid_marker(marker) or text != "CLIENTFLOW KVALIFIKATION" or duration != 12:
+            raise ValueError("Invalid bounded Shout qualification marker")
 
     os.environ.setdefault("GDK_BACKEND", "wayland")
     os.environ["WAYLAND_DISPLAY"] = _wayland_display()
@@ -55,9 +62,10 @@ def main() -> int:
     def activate(application: Gtk.Application) -> None:
         nonlocal ready, completed
         provider = Gtk.CssProvider()
-        provider.load_from_data(
-            b"window { background: #000000; } label { color: #ffffff; font-weight: 800; font-size: 72px; padding: 72px; }"
-        )
+        css = b"window { background: #000000; } label { color: #ffffff; font-weight: 800; font-size: 72px; padding: 72px; }"
+        if marker is not None:
+            css += b" .visual-zero { background: #c02020; } .visual-one { background: #2020c0; }"
+        provider.load_from_data(css)
         display = Gdk.Display.get_default()
         if display is None:
             raise RuntimeError("Wayland-display kunne ikke åbnes for Remote Desktop shout")
@@ -76,7 +84,20 @@ def main() -> int:
         label.set_justify(Gtk.Justification.CENTER)
         label.set_xalign(0.5)
         label.set_yalign(0.5)
-        window.set_child(label)
+        if marker is None:
+            window.set_child(label)
+        else:
+            surface = Gtk.Overlay()
+            stripes = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, homogeneous=True)
+            for bit in marker:
+                stripe = Gtk.Box()
+                stripe.set_hexpand(True)
+                stripe.set_vexpand(True)
+                stripe.add_css_class("visual-one" if bit == "1" else "visual-zero")
+                stripes.append(stripe)
+            surface.set_child(stripes)
+            surface.add_overlay(label)
+            window.set_child(surface)
         window.fullscreen()
         window.present()
 

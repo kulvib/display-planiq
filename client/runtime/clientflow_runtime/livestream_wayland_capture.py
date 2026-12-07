@@ -8,6 +8,7 @@ livestream start/stop never requires a screen-selection dialog.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -324,6 +325,37 @@ def _build_pipeline(
     return pipeline
 
 
+def _observe_source_geometry(pipeline, output, previous, changes):
+    """Actual negotiated source caps after a real buffer, not desired resolution.
+
+    Record only geometry. A geometry transition invalidates this generation for
+    browser qualification; the existing capture and HLS pipeline is unchanged.
+    """
+    pad = pipeline.get_by_name("capture_source").get_static_pad("src")
+    caps = pad.get_current_caps()
+    current = None
+    if caps is not None and caps.get_size() == 1:
+        structure = caps.get_structure(0)
+        ok_w,width = structure.get_int("width")
+        ok_h,height = structure.get_int("height")
+        if ok_w and ok_h and 16 <= width <= 8192 and 16 <= height <= 8192:
+            current = (int(width),int(height))
+    if previous is not None and current != previous:
+        changes += 1
+    document = {"generation_id":output.parent.name,"width":current[0] if current else None,
+        "height":current[1] if current else None,"changes":changes,"observed_at":time.time()}
+    path = output / ".qualification-geometry.json"
+    temporary = output / (".qualification-geometry." + str(os.getpid()) + ".tmp")
+    try:
+        fd = os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o640)
+        with os.fdopen(fd,"w",encoding="ascii") as stream:
+            json.dump(document,stream,separators=(",",":"),allow_nan=False)
+        os.replace(temporary,path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return current,changes
+
+
 def _run_pipeline(pipeline: Gst.Pipeline, output: Path) -> None:
     """Log bounded stage progress without copying pixels or exposing screenshots.
 
@@ -373,6 +405,9 @@ def _run_pipeline(pipeline: Gst.Pipeline, output: Path) -> None:
     last_output_counters = counters.copy()
     last_running_report = started
     last_startup_report = started
+    last_geometry_report = started - 5
+    source_geometry = None
+    geometry_changes = 0
 
     def pipeline_state():
         """Low-cost, content-free GStreamer state for zero-buffer diagnosis."""
@@ -452,6 +487,16 @@ def _run_pipeline(pipeline: Gst.Pipeline, output: Path) -> None:
                         raise RuntimeError("GStreamer stream ended unexpectedly")
                     break
             now = time.monotonic()
+            if (counters["source"] > 0 and now-last_geometry_report >= 3
+                    and callable(getattr(pipeline.get_by_name("capture_source").get_static_pad("src"),
+                                         "get_current_caps",None))):
+                last_geometry_report = now
+                try:
+                    source_geometry,geometry_changes = _observe_source_geometry(
+                        pipeline,output,source_geometry,geometry_changes)
+                except (OSError,ValueError,TypeError,AttributeError,RuntimeError):
+                    # Qualification diagnostics must not stop ordinary capture.
+                    pass
             marker = output_marker()
             if not ready_seen and marker is not None:
                 ready_seen = True

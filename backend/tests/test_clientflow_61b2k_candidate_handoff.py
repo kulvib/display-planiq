@@ -437,11 +437,14 @@ def _scenario_closed(scenario, version, seq):
             shutil.copy2(ROOT / source, destination)
         from scripts.tests.qualification_registry_fixture import (
             historical_1256_registry_bytes, historical_1256_1257_transaction_bytes,
+            historical_1256_1259_controller_bytes,
         )
         (repo / 'backend/service1/clientflow_managed_release_registry.json').write_bytes(
             historical_1256_registry_bytes())
         (repo / 'client/release/lib/clientflow_release/transaction.py').write_bytes(
             historical_1256_1257_transaction_bytes())
+        (repo / 'client/release/lib/clientflow_release/update_controller.py').write_bytes(
+            historical_1256_1259_controller_bytes())
         inputs = json.loads((ROOT / 'client/release/release-input.json').read_bytes())
         inputs['release_sequence'] = 1256
         _save(input_path, inputs)
@@ -456,11 +459,14 @@ def _scenario_closed(scenario, version, seq):
             shutil.copy2(ROOT / name, destination)
         from scripts.tests.qualification_registry_fixture import (
             historical_1257_build_registry_bytes, historical_1256_1257_transaction_bytes,
+            historical_1256_1259_controller_bytes,
         )
         (repo / 'backend/service1/clientflow_managed_release_registry.json').write_bytes(
             historical_1257_build_registry_bytes())
         (repo / 'client/release/lib/clientflow_release/transaction.py').write_bytes(
             historical_1256_1257_transaction_bytes())
+        (repo / 'client/release/lib/clientflow_release/update_controller.py').write_bytes(
+            historical_1256_1259_controller_bytes())
         inputs = json.loads((ROOT / 'client/release/release-input.json').read_bytes())
         inputs['release_sequence'] = 1257
         _save(input_path, inputs)

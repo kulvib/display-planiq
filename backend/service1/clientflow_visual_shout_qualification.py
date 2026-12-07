@@ -1,0 +1,237 @@
+"""Server-owned one-shot visual Shout qualification journal.
+
+A reviewed release exercise is the only eligible client. Actual fresh local
+Mutter/JPEG observations and current configured browser surface are required.
+No arbitrary user event can mint a proof; no screenshot is exported.
+"""
+from datetime import datetime, timedelta
+import hashlib
+import re
+import secrets
+import uuid
+
+from sqlmodel import select
+
+from . import clientflow_managed_rollout as managed
+from .clientflow_rd_qualification_binding import binding as rd_binding, require, utc
+from .clientflow_file_qualification import events, server_event
+from .remote_desktop_session_models import RemoteDesktopSession, RemoteDesktopSessionEvent
+
+REQUEST = "machine_visual_shout_v1"
+RESULT = "machine_visual_shout_result_v1"
+ERROR = "machine_visual_shout_error_v1"
+CAPABILITY = "visual_shout_probe"
+REASON = "clientflow_machine_visual_shout_v1"
+START = "machine_visual_shout_started"
+PROOF = "machine_visual_shout_verified"
+PROBE_SECONDS = 75
+MAX_ATTEMPTS = 3
+COOLDOWN = 300
+TIMINGS = ("before_ms","mapped_ms","during_first_ms","during_second_ms",
+           "completed_ms","after_first_ms","after_second_ms")
+DENIED = (ValueError, RuntimeError, OSError, TypeError, KeyError, AttributeError)
+
+
+def digest(marker):
+    return hashlib.sha256(marker.encode("ascii")).hexdigest()
+
+
+def is_probe(row):
+    return row is not None and row.requested_by_user_id is None and row.user_agent == REASON
+
+
+def validate_timings(value):
+    marks = [value[key] for key in TIMINGS]
+    require(all(type(n) is int and 0 <= n <= 55000 for n in marks)
+            and all(a < b for a,b in zip(marks,marks[1:]))
+            and marks[3]-marks[2] >= 200 and marks[6]-marks[5] >= 200
+            and 11000 <= marks[4]-marks[1] <= 18000
+            and marks[3]-marks[1] < 12000,
+            "Visual challenge chronology differs")
+
+
+class Challenge:
+    def __init__(self):
+        # Exclude uniform or nearly uniform patterns. This is a random visual
+        # challenge, not a credential and not a test of arbitrary user content.
+        while True:
+            marker = format(secrets.randbits(24), "024b")
+            if 6 <= marker.count("1") <= 18:
+                self.marker = marker
+                break
+        self.sha256 = digest(self.marker)
+
+    def request(self, sid, *, now):
+        issued = int(utc(now).timestamp()*1000)
+        return {"type":REQUEST,"session_id":sid,"marker":self.marker,
+                "issued_unix_ms":issued,"expires_unix_ms":issued+PROBE_SECONDS*1000}
+
+    def verify(self, message, sid):
+        require(isinstance(message,dict) and set(message) == {
+            "type","session_id","marker","same_monitor",*TIMINGS}
+            and message["type"] == RESULT and message["session_id"] == sid
+            and isinstance(message["marker"],str)
+            and secrets.compare_digest(message["marker"],self.marker)
+            and message["same_monitor"] is True,
+            "Visual challenge identity differs")
+        validate_timings(message)
+        return {"challenge_sha256":self.sha256,"same_monitor":True,
+                **{key:message[key] for key in TIMINGS}}
+
+
+def context(session, client_id, *, runtime_commit, now, execution=False):
+    from .clientflow_qualification_installation import resolve
+    from .clientflow_machine_recovery_exercise import FIRST_SCOPED_SEQUENCE, qualification_clients
+    current = rd_binding(session,client_id,runtime_commit=runtime_commit,now=now,
+                         execution=execution,capability=CAPABILITY)
+    if current is None:
+        return None
+    _,policy = resolve(session,client_id,execution=execution)
+    if policy.target["target_release_sequence"] < FIRST_SCOPED_SEQUENCE:
+        return None
+    require(qualification_clients(session,policy,{client_id}) == {client_id},
+            "Visual challenge not in the reviewed release exercise")
+    return current
+
+
+def surface_after(session, client_id, *, now, after=None):
+    from .clientflow_qualification_installation import resolve
+    from scripts.clientflow_qualification_live_runtime import observe_live_runtime
+    _,policy = resolve(session,client_id)
+    live = observe_live_runtime(session,client_id,policy,now)
+    if not all(live[i]["state"] == "PASS" for i in (0,1,2,5)):
+        return False
+    document = live[1].get("evidence",{}).get("browser_document",{})
+    surface = document.get("surface",{})
+    if surface.get("browser_compositor_pixels_verified") is not True:
+        return False
+    return after is None or utc(datetime.fromisoformat(document["observed_at"])) >= utc(after)
+
+
+def attempts(session, bound):
+    after = datetime.fromisoformat(bound["installation_completed_at"]).replace(tzinfo=None)
+    rows = session.exec(select(RemoteDesktopSession).where(
+        RemoteDesktopSession.client_id == bound["client_id"],
+        RemoteDesktopSession.user_agent == REASON,
+        RemoteDesktopSession.requested_by_user_id.is_(None),
+        RemoteDesktopSession.created_at >= after
+    ).order_by(RemoteDesktopSession.created_at.desc(),RemoteDesktopSession.id.desc()).limit(33)).all()
+    require(len(rows) <= 32,"Visual qualification attempt inventory exceeded")
+    for row in rows:
+        starts = events(session,row.id,START)
+        require(is_probe(row) and len(starts) == 1 and server_event(starts[0]),
+                "Invalid visual challenge journal")
+        if starts[0].details.get("binding") == bound:
+            yield row,starts[0]
+
+
+def may_attempt(session,bound,*,now):
+    rows = list(attempts(session,bound))
+    require(len(rows) <= MAX_ATTEMPTS,"Visual attempt bound exceeded")
+    return (len(rows) < MAX_ATTEMPTS and not any(events(session,row.id,PROOF) for row,_ in rows)
+            and (not rows or utc(now) >= utc(rows[0][0].expires_at)+timedelta(seconds=COOLDOWN)))
+
+
+def active_probe(session,client_id,*,now):
+    naive = utc(now).replace(tzinfo=None)
+    return session.exec(select(RemoteDesktopSession.id).where(
+        RemoteDesktopSession.client_id == client_id,
+        RemoteDesktopSession.requested_by_user_id.is_(None),
+        RemoteDesktopSession.user_agent == REASON,
+        RemoteDesktopSession.status == "authorized",
+        RemoteDesktopSession.expires_at > naive).limit(1)).first() is not None
+
+
+def reserve(session, client_id, *, credential_id, token_version, runtime_commit, challenge, now):
+    managed.lock_system_client(session,client_id)
+    bound = context(session,client_id,runtime_commit=runtime_commit,now=now,execution=True)
+    if bound is None:
+        return None
+    require(bound["credential_id"] == credential_id and bound["token_version"] == token_version,
+            "Connected visual credential differs")
+    managed.require_quiescent_release_authority(session,now=now)
+    if not may_attempt(session,bound,now=now) or not surface_after(session,client_id,now=now):
+        return None
+    naive = utc(now).replace(tzinfo=None)
+    if session.exec(select(RemoteDesktopSession.id).where(
+        RemoteDesktopSession.client_id == client_id,
+        RemoteDesktopSession.status.in_(("requested","authorized","connected")),
+        RemoteDesktopSession.expires_at > naive).limit(1)).first() is not None:
+        return None
+    row = RemoteDesktopSession(id=str(uuid.uuid4()),client_id=client_id,
+        requested_by_user_id=None,user_agent=REASON,created_at=naive,
+        expires_at=naive+timedelta(seconds=PROBE_SECONDS),status="authorized")
+    session.add(row)
+    session.flush([row])
+    session.add(RemoteDesktopSessionEvent(id=str(uuid.uuid4()),remote_desktop_session_id=row.id,
+        event_type=START,created_at=naive,details={"binding":bound,"challenge_sha256":challenge.sha256}))
+    return challenge.request(row.id,now=now),bound
+
+
+def verify(row,start,proof,bound,*,now):
+    value = proof.details
+    require(is_probe(row) and row.client_id == bound["client_id"]
+        and row.status == "disconnected" and row.close_reason == REASON
+        and server_event(start) and server_event(proof)
+        and start.event_type == START and proof.event_type == PROOF
+        and start.remote_desktop_session_id == proof.remote_desktop_session_id == row.id
+        and isinstance(value,dict) and set(value) == {"binding","challenge_sha256","same_monitor",*TIMINGS}
+        and value["binding"] == bound and value["same_monitor"] is True
+        and isinstance(value["challenge_sha256"],str) and re.fullmatch(r"[a-f0-9]{64}",value["challenge_sha256"])
+        and start.details == {"binding":bound,"challenge_sha256":value["challenge_sha256"]}
+        and utc(row.created_at) <= utc(start.created_at) <= utc(row.disconnected_at) == utc(proof.created_at)
+        <= utc(row.expires_at) and utc(proof.created_at) <= utc(now),
+        "Visual journal identity or lifecycle differs")
+    validate_timings(value)
+    require((utc(proof.created_at)-utc(start.created_at)).total_seconds()*1000+1000
+            >= value["after_second_ms"],"Visual challenge server chronology differs")
+    return {"session_id":row.id,"deployment_id":bound["deployment_id"],"boot_id":bound["boot_id"],
+            "runtime_commit":bound["runtime_commit"],"actual_compositor_shout_marker_verified":True,
+            "same_monitor_marker_removed":True,"physical_monitor_verified":False,
+            "browser_ui_verified":False}
+
+
+def record_success(session,sid,bound,result,*,now):
+    managed.lock_system_client(session,bound["client_id"])
+    require(context(session,bound["client_id"],runtime_commit=bound["runtime_commit"],now=now,
+                    execution=True) == bound,"Visual qualification binding changed")
+    managed.require_quiescent_release_authority(session,now=now)
+    row = session.get(RemoteDesktopSession,sid)
+    rows = list(attempts(session,bound))
+    require(is_probe(row) and row.status == "authorized" and 0 < len(rows) <= MAX_ATTEMPTS
+            and rows[0][0].id == sid and all(not events(session,r.id,PROOF) for r,_ in rows),
+            "Visual challenge missing, superseded or duplicate")
+    stamp = utc(now).replace(tzinfo=None)
+    row.status = "disconnected"
+    row.disconnected_at = row.last_activity_at = stamp
+    row.close_reason = REASON
+    proof = RemoteDesktopSessionEvent(id=str(uuid.uuid4()),remote_desktop_session_id=sid,
+        event_type=PROOF,created_at=stamp,details={"binding":bound,**result})
+    verify(row,rows[0][1],proof,bound,now=now)
+    session.add(row)
+    session.add(proof)
+
+
+def observe(session,client_id,*,runtime_commit,now):
+    bound = context(session,client_id,runtime_commit=runtime_commit,now=now)
+    if bound is None:
+        return None
+    rows = list(attempts(session,bound))
+    require(len(rows) <= MAX_ATTEMPTS,"Visual attempt bound exceeded")
+    if not rows:
+        return None
+    row,start = rows[0]
+    proofs = events(session,row.id,PROOF)
+    for older,_ in rows[1:]:
+        require(not events(session,older.id,PROOF)
+            and utc(older.expires_at)+timedelta(seconds=COOLDOWN) <= utc(row.created_at),
+            "Ambiguous visual retry history")
+    if not proofs:
+        return None
+    require(len(proofs)==1,"Duplicate visual proof")
+    result = verify(row,start,proofs[0],bound,now=now)
+    # Independent current browser surface after overlay closure, not a
+    # fabricated assertion that disappearance alone restored kiosk content.
+    if not surface_after(session,client_id,now=now,after=row.disconnected_at):
+        return None
+    return {**result,"configured_browser_surface_observed_after_shout":True}

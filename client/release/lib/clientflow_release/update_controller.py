@@ -26,7 +26,7 @@ from .filesystem import atomic_write_json, ensure_real_directory, fsync_director
 from .transaction import Layout, TransactionError, activate_release, recover_failed_update, stage_bundle, status, _health_check, _assert_no_temporary_media_override, prepare_post_boot_recovery, _definition_kiosk_user, TransactionLock, load_state, save_state, _read_active_release_id
 from .updater_config import UpdaterConfig
 from .updater_state import DeploymentSnapshot
-from .updater_transport import UpdaterTransport, UpdaterTransportError
+from .updater_transport import UpdaterTransport, UpdaterTransportError, UpdaterHTTPError
 from . import release_public_status, install_coordinator
 import sys
 
@@ -196,6 +196,24 @@ class UpdateControllerTransport(UpdaterTransport):
     existing DPoP-authenticated staged -> activating endpoint before any local
     activation mutation is attempted.
     """
+
+    def pending_qualification_arm(self, access_token: str) -> dict[str, Any] | None:
+        try:
+            return self._json_request(method="GET",
+                path="/api/clientflow-update/qualification-arm/pending",
+                access_token=access_token)
+        except UpdaterHTTPError as exc:
+            if exc.status == 404:
+                return None  # older backend; normal updates remain compatible
+            raise
+
+    def arm_qualification(self, access_token: str, deployment_id: str, digest: str) -> dict[str, Any]:
+        response = self._json_request(method="POST",
+            path=f"/api/clientflow-update/deployments/{deployment_id}/qualification-arm",
+            access_token=access_token, payload={"receipt_sha256": digest})
+        if response != {"deployment_id": deployment_id, "armed": True}:
+            raise UpdaterTransportError("Exact qualification arm acknowledgement missing")
+        return response
 
     def get_pre_activation_terminal(self, access_token: str, deployment_id: str) -> dict[str, Any]:
         response = self._json_request(method="GET",
@@ -1706,6 +1724,10 @@ class UpdateController:
                     raise UpdateControllerError("Uafklaret lokal recovery mangler deployment")
             if self.controller_state.phase != "idle":
                 self.controller_state.clear()
+            from .qualification_arm import maybe_arm
+            qualification = maybe_arm(self, access_token)
+            if qualification is not None:
+                return qualification
             return {"status": "idle", "deployment_id": None, "release_id": None}
         snapshot = self._bind_deployment(deployment)
         self.controller_state.bind(snapshot)

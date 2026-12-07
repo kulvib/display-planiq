@@ -27,6 +27,7 @@ from .native_rdp_autologin import (
 )
 from .remote_desktop_files import FileArea
 from . import remote_desktop_file_probe as file_probe
+from . import remote_desktop_visual_probe as visual_probe
 from .remote_desktop_input_queue import InputLaneQueue
 from .status import report_status_periodically
 from .unix_rpc import RpcError, call
@@ -581,6 +582,20 @@ class RemoteDesktopAgent:
     async def _handle_control(self, message: dict[str, Any]) -> None:
         message_type = str(message.get("type") or "")
         session_id = self._session_id(message)
+        if message_type == visual_probe.REQUEST:
+            channel = self.control_ws
+            if (channel is None or self.control_sessions or self.stream_tasks
+                    or self.managed_rdp_logins or self.native_rdp_tasks):
+                await self._send_control({"type":visual_probe.ERROR,"session_id":session_id})
+                return
+            try:
+                result = await asyncio.wait_for(visual_probe.run_probe(message, CAPTURE_SOCKET), timeout=55)
+            except (ValueError, RuntimeError, OSError, asyncio.TimeoutError):
+                result = {"type":visual_probe.ERROR,"session_id":session_id}
+            async with self.control_send_lock:
+                if self.control_ws is channel and not self.control_sessions:
+                    await channel.send(json.dumps(result, separators=(",",":")))
+            return
         if message_type == "session_open":
             self.control_sessions.add(session_id)
             self.input_demand.set()
@@ -1108,6 +1123,7 @@ class RemoteDesktopAgent:
             "input_socket": os.path.exists(INPUT_SOCKET),
             "file_root": str(FILE_ROOT),
             file_probe.CAPABILITY: 1,
+            visual_probe.CAPABILITY: 1,
         }
 
     async def run(self) -> None:

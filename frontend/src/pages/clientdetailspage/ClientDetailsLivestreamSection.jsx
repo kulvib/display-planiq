@@ -14,6 +14,8 @@ import { isPlayableHlsHealth } from "../../utils/livestreamHealth.mjs";
 import { createLivestreamBrowserTiming, createHlsReserveController, latestManifestSegment, hlsHttpTransportLabel, livestreamLatencyStatus } from "./livestreamBrowserTiming.mjs";
 import { useMobileLivestreamSession } from "../../utils/useMobileLivestreamSession";
 import { bindLivestreamFrameObservation } from "./livestreamFrameObservation.mjs";
+import LivestreamFullscreenViewport from "./LivestreamFullscreenViewport.jsx";
+import { toggleLivestreamFullscreen } from "./livestreamViewport.mjs";
 import { createHlsGenerationObserver, createPilotTransport, generationFromHeartbeat, pilotGenerationFromHeartbeat } from "./livestreamPilotTransport.mjs";
 
 const HEALTH_STARTUP_POLL_MS = 1000;
@@ -1747,21 +1749,15 @@ export default function ClientDetailsLivestreamSection({
     }
   };
 
-  const handleFullscreen = () => {
-    // iPhone Safari exposes fullscreen on the video, not its containing Box.
-    const nativeVideo = videoRef.current;
-    if (isTouchHandset && typeof nativeVideo?.webkitEnterFullscreen === "function") {
-      nativeVideo.webkitEnterFullscreen();
-      return;
+  const handleFullscreen = async () => {
+    try {
+      if (!await toggleLivestreamFullscreen(videoContainerRef.current, videoRef.current))
+        throw new Error("fullscreen-unavailable");
+      // Fullscreen must not seek forward or spend the playback reserve.
+      hlsReserveRef.current?.pump();
+    } catch {
+      setError("Fuldskærm er ikke tilgængelig i denne browser.");
     }
-    const el = videoContainerRef.current || nativeVideo;
-    if (!el) return;
-    if      (el.requestFullscreen)       el.requestFullscreen();
-    else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
-    else if (el.msRequestFullscreen)     el.msRequestFullscreen();
-
-    // Fullscreen must not seek forward or spend the playback reserve.
-    hlsReserveRef.current?.pump();
   };
 
   useEffect(() => {
@@ -2507,22 +2503,29 @@ export default function ClientDetailsLivestreamSection({
                   inset: 0,
                   width: "100vw",
                   height: "100vh",
-                  maxHeight: "100vh",
-                  aspectRatio: livestreamAspectRatio,
+                  maxHeight: "none",
+                  aspectRatio: "auto",
+                  overflow: "hidden",
                   background: "#000",
+                  "& [data-livestream-fullscreen-trigger]": { display: "none" },
                 },
                 "&:-webkit-full-screen": {
                   position: "fixed",
                   inset: 0,
                   width: "100vw",
                   height: "100vh",
-                  maxHeight: "100vh",
+                  maxHeight: "none",
+                  aspectRatio: "auto",
+                  overflow: "hidden",
                   background: "#000",
+                  "& [data-livestream-fullscreen-trigger]": { display: "none" },
                 },
                 alignItems: "center",
                 justifyContent: "center",
               }}
             >
+              <LivestreamFullscreenViewport containerRef={videoContainerRef} videoRef={videoRef}
+                mediaKey={String(clientId)+":"+effectiveRefreshKey} active={serverReady && pageVisible && mobileViewerActive}>
               <video
                 ref={videoRef}
                 id="livestream-video"
@@ -2541,6 +2544,7 @@ export default function ClientDetailsLivestreamSection({
                 tabIndex={-1}
                 key={effectiveRefreshKey}
               />
+              </LivestreamFullscreenViewport>
               {needsTapToPlay && (
                 <Button
                   variant="contained"
@@ -2681,7 +2685,8 @@ export default function ClientDetailsLivestreamSection({
 
               {manifestReady && mobileViewerActive && (
                 <IconButton
-                  onClick={handleFullscreen}
+                  onClick={()=>void handleFullscreen()}
+                  data-livestream-fullscreen-trigger
                   aria-label="Fuld skærm"
                   sx={{
                     position: "absolute",

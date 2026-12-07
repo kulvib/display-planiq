@@ -8,6 +8,8 @@ import theme from "../../src/theme.js";
 import ClientFlowReleaseAdministration from "../../src/pages/adminpages/ClientFlowReleaseAdministration.jsx";
 import ClientFlowSelectedRollback from "../../src/pages/adminpages/ClientFlowSelectedRollback.jsx";
 import {setAuthToken,clearAuthToken,apiUrl} from "../../src/api/api.js";
+import LivestreamFullscreenViewport from "../../src/pages/clientdetailspage/LivestreamFullscreenViewport.jsx";
+import { toggleLivestreamFullscreen } from "../../src/pages/clientdetailspage/livestreamViewport.mjs";
 
 const rootNode=document.getElementById("root");
 const result=document.getElementById("result");
@@ -81,6 +83,77 @@ async function choose(scope,label,option){
 async function transition(state){
   const response=await fetch("/__qualification/transition/"+state,{method:"POST"});
   require(response.ok,"Synthetic transition refused");
+}
+function ZoomFixture(){
+  const containerRef=React.useRef(null),videoRef=React.useRef(null);
+  React.useEffect(()=>{
+    const canvas=document.createElement("canvas");
+    canvas.width=2560;canvas.height=1080;
+    const ctx=canvas.getContext("2d");
+    let n=0;
+    const paint=()=>{ctx.fillStyle=n++%2?"#135780":"#782135";ctx.fillRect(0,0,2560,1080);};
+    paint();
+    const stream=canvas.captureStream(10);
+    const video=videoRef.current;
+    video.srcObject=stream;
+    video.play().catch(()=>{});
+    const timer=setInterval(paint,100);
+    return ()=>{clearInterval(timer);stream.getTracks().forEach(track=>track.stop());};
+  },[]);
+  return React.createElement("div",null,
+    React.createElement("button",{id:"zoom-enter-fullscreen",type:"button",
+      onClick:()=>{void toggleLivestreamFullscreen(containerRef.current,videoRef.current).then(entered=>{
+        require(entered,"Element fullscreen unavailable");
+      }).catch(error=>{result.dataset.zoomFullscreenError=String(error?.name||"Error");});}},
+      "Enter actual fullscreen"),
+    React.createElement("div",{ref:containerRef,id:"zoom-fixture",style:{width:640,height:360,background:"#000"}},
+      React.createElement(LivestreamFullscreenViewport,{containerRef,videoRef,mediaKey:"synthetic-geometry"},
+        React.createElement("video",{ref:videoRef,muted:true,playsInline:true,style:{width:"100%",height:"100%",display:"block"}}))));
+}
+async function proveLivestreamZoom(){
+  render(ZoomFixture);
+  const video=await until(()=>{
+    const el=document.querySelector("#zoom-fixture video");
+    return el?.videoWidth===2560 && el.videoHeight===1080 && el.readyState>=2 && el;
+  },"Synthetic video not decoded");
+  const stream=video.srcObject;
+  result.dataset.stage="livestream_zoom_fullscreen_ready";
+  await until(()=>{
+    require(!result.dataset.zoomFullscreenError,"Actual fullscreen failed: "+result.dataset.zoomFullscreenError);
+    return document.fullscreenElement?.id==="zoom-fixture" && document.querySelector('[aria-label="Zoomniveau"]');
+  },"Actual fullscreen toolbar missing");
+  const viewport=document.querySelector('[data-testid="livestream-zoom-viewport"]');
+  const sameVideo=()=>document.querySelector("#zoom-fixture video")===video && video.srcObject===stream &&
+    video.videoWidth===2560 && video.videoHeight===1080;
+  const size=()=>({w:Math.round(video.getBoundingClientRect().width),h:Math.round(video.getBoundingClientRect().height)});
+  const exact=async(w,h)=>until(()=>{const actual=size();return actual.w===w&&actual.h===h;},"Zoom geometry differs: "+w+"x"+h);
+  const native=await until(()=>{const el=button("1:1");return el&&!el.disabled&&el;},"Native zoom unavailable");
+  native.click();
+  await exact(2560,1080);
+  require(sameVideo(),"Native mode replaced video or changed its source");
+  require(viewport.scrollWidth>=2560,"Native oversize pixels clipped");
+  viewport.scrollLeft=viewport.scrollWidth;
+  require(viewport.scrollLeft+viewport.clientWidth>=viewport.scrollWidth-2,"Right edge unreachable");
+  const select=document.querySelector('[aria-label="Zoomniveau"]');
+  const chooseZoom=async n=>{
+    select.value=String(n);
+    select.dispatchEvent(new Event("change",{bubbles:true}));
+    await exact(2560*n/100,1080*n/100);
+    require(sameVideo(),"Zoom changed video identity");
+  };
+  await chooseZoom(50);
+  await chooseZoom(200);
+  viewport.scrollTop=viewport.scrollHeight;
+  require(viewport.scrollTop+viewport.clientHeight>=viewport.scrollHeight-2,"Bottom edge unreachable");
+  button("Tilpas").click();
+  await until(()=>size().w<=viewport.clientWidth&&size().h<=viewport.clientHeight&&size().w<=2560,
+    "Fit does not fit without upscaling");
+  require(getComputedStyle(video).objectFit==="contain","Video proportions not preserved");
+  require(sameVideo(),"Fit replaced source");
+  document.querySelector('[aria-label="Afslut fuldskærm"]').click();
+  await until(()=>!document.fullscreenElement&&!document.querySelector('[aria-label="Zoomniveau"]'),"Fullscreen not exited");
+  require(sameVideo(),"Exit replaced the video or source");
+  mark("livestream_fullscreen_native_zoom_fit_scroll_same_video");
 }
 async function run(){
   require(location.hostname==="127.0.0.1"&&apiUrl==="","Only isolated same-origin fixture allowed");
@@ -257,6 +330,7 @@ async function run(){
   await until(()=>text().includes("Rollbackversion"),"Server rollback inventory missing");
   await submitRollback("server",/^9\.8\.6 · Server \+ Lokal$/);
   mark("rollback_server_exact_order_and_receipt_recovery");
+  await proveLivestreamZoom();
   root.unmount();
   clearAuthToken();
   result.dataset.state="passed";

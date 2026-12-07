@@ -51,6 +51,11 @@ def resolve(session, client_id, *, execution=False):
                     "Reviewed registry differs")
     if execution:
         machine.require_current_scope(policy)
+    if scope.get("fleet") is True:
+        from .clientflow_machine_recovery_exercise import FIRST_SCOPED_SEQUENCE, qualification_clients
+        if policy.target["target_release_sequence"] >= FIRST_SCOPED_SEQUENCE:
+            managed.require(qualification_clients(session,policy,{client_id}) == {client_id},
+                            "Functional qualification requires the exact reviewed exercise")
     machine.bound_order(session, original)
     managed.require_control_binding(session, policy)
     managed.require_transition_security(policy)

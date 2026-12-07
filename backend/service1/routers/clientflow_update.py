@@ -696,6 +696,22 @@ class QualificationArmRequest(BaseModel):
     receipt_sha256: str = PydanticField(pattern=r"^[a-f0-9]{64}$")
 
 
+@router.get("/clientflow-update/qualification-arm/pending")
+def discover_machine_qualification_arm(request: Request, response: Response,
+                                       session: Session = Depends(get_session)):
+    from ..clientflow_machine_recovery_exercise import pending_arm
+    response.headers["Cache-Control"] = "no-store"
+    principal = _principal(session, request, scope="deployment:report")
+    deployment = active_deployment(session, client_id=int(principal.client.id))
+    try:
+        result = pending_arm(session, deployment, principal.credential.id)
+        session.commit()
+        return result
+    except (ValueError, RuntimeError, OSError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Kvalificering kunne ikke verificeres") from exc
+
+
 @router.get("/clientflow-update/deployments/{deployment_id}/qualification-arm")
 def preview_qualification_arm(deployment_id: str, request: Request,
                               session: Session = Depends(get_session)):

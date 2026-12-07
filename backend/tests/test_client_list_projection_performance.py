@@ -501,3 +501,18 @@ def test_livestream_diagnostics_is_read_only_scoped_and_generation_bound():
         assert result["generation_current"] is False
         assert result["media_recent"] is False
         assert result["producer_state"] is None
+
+
+def test_control_room_qualification_uses_exact_existing_authorized_hot_projection():
+    from service1.client_presence import load_client_with_presence_rows
+    engine=create_engine("sqlite:///:memory:")
+    SQLModel.metadata.create_all(engine)
+    _seed(engine,2)
+    with Session(engine) as session:
+        client,presence,rows=load_client_with_presence_rows(session,1)
+        internal=clients_router._project_control_room_hot_read(session,client,presence,rows)
+        authorized=clients_router.get_chrome_status(1,session=session,
+            user=SimpleNamespace(is_superadmin=True))
+        assert internal==authorized
+        assert internal["client_id"]==1 and not session.dirty and not session.new
+        assert internal["name"]!="perf-001"

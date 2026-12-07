@@ -307,3 +307,49 @@ def test_document_is_support_only_and_requires_fresh_exact_context(sample):
         runtime["browser_document"][key]=original
     runtime["browser_document"]["contentful_paint"]=False
     assert "browser_document" not in run(sample)[1]["evidence"]
+
+
+def test_actual_browser_surface_requires_exact_same_fullscreen_epoch_and_geometry(sample):
+    presence, desired = sample
+    runtime = presence.display.status_payload["runtime"]
+    surface = {"sample_width":128,"sample_height":72,"viewport_width":1920,
+               "viewport_height":1080,"nonuniform":True}
+    doc = {"state":"observed","schema_version":2,"browser_pid":123,
+        "configuration_revision":5,"observed_at":NOW.timestamp(),
+        **dict.fromkeys(("configured_document_match","ready","visible","has_body",
+                         "viewport_positive","contentful_paint"),True), "surface":surface}
+    runtime["browser_document"] = doc
+    result = run(sample)[1]["evidence"]["browser_document"]
+    assert result["surface"]["browser_compositor_pixels_verified"] is True
+    assert result["surface"]["physical_monitor_verified"] is False
+    assert not result["actual_screen_content_verified"]
+    for key, wrong in (("sample_width",64),("sample_height",True),("viewport_width",0),("nonuniform",1)):
+        prior = surface[key]
+        surface[key] = wrong
+        assert run(sample)[1]["evidence"]["browser_document_state"] == "INVALID"
+        surface[key] = prior
+    surface["nonuniform"] = False
+    assert "surface" not in run(sample)[1]["evidence"]["browser_document"]
+    surface["nonuniform"] = True
+    doc["observed_at"] -= 1
+    assert run(sample)[1]["evidence"]["browser_document_state"] == "INVALID"
+    doc["observed_at"] += 1
+    runtime["browser_fullscreen"] = "windowed"
+    assert run(sample)[1]["diagnostic"] == "fullscreen_windowed"
+
+
+@pytest.mark.parametrize("changes,reason", [
+    ({"state":"starting"},"runtime_not_running"),
+    ({"browser_requested":False},"browser_not_requested"),
+    ({"browser_pid":None},"browser_pid_missing"),
+    ({"browser_fullscreen_updated_at":None},"fullscreen_timestamp_invalid"),
+    ({"browser_fullscreen_updated_at":NOW.timestamp()-121},"fullscreen_timestamp_stale"),
+    ({"browser_fullscreen":"unknown"},"fullscreen_unknown"),
+    ({"browser_fullscreen":"private arbitrary error"},"fullscreen_state_invalid"),
+])
+def test_kiosk_failure_reason_is_bounded_and_content_free(sample, changes, reason):
+    runtime = sample[0].display.status_payload["runtime"]
+    runtime.update(changes)
+    row = run(sample)[1]
+    assert row["state"] == "FAIL" and row["diagnostic"] == reason
+    assert "private arbitrary error" not in json.dumps(row)

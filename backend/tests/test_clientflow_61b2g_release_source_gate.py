@@ -360,6 +360,7 @@ def _stage_general_source(root):
     from clientflow_69f_candidate_contract import GENERAL_PINS
     from scripts.tests.qualification_registry_fixture import (
         historical_1256_registry_bytes, historical_1256_1257_transaction_bytes,
+        historical_1256_1259_controller_bytes,
     )
     for name in (*GENERAL_PINS, 'client/VERSION', 'client/release/release-input.json'):
         source = 'backend/service1/clientflow_release_catalog_1254_closed.stage.json' if name == 'backend/service1/clientflow_release_catalog.json' else name
@@ -367,6 +368,8 @@ def _stage_general_source(root):
                if name == 'backend/service1/clientflow_managed_release_registry.json'
                else historical_1256_1257_transaction_bytes()
                if name == 'client/release/lib/clientflow_release/transaction.py'
+               else historical_1256_1259_controller_bytes()
+               if name == 'client/release/lib/clientflow_release/update_controller.py'
                else (REPO / source).read_bytes())
         (root / name).write_bytes(raw)
         _rehash(root, name)
@@ -425,12 +428,15 @@ def _stage_corrected_source(root):
     from clientflow_69f_candidate_contract import CORRECTED_PINS
     from scripts.tests.qualification_registry_fixture import (
         historical_1257_build_registry_bytes, historical_1256_1257_transaction_bytes,
+        historical_1256_1259_controller_bytes,
     )
     for name in (*CORRECTED_PINS, 'client/VERSION', 'client/release/release-input.json'):
         raw = (historical_1257_build_registry_bytes()
                if name == 'backend/service1/clientflow_managed_release_registry.json'
                else historical_1256_1257_transaction_bytes()
                if name == 'client/release/lib/clientflow_release/transaction.py'
+               else historical_1256_1259_controller_bytes()
+               if name == 'client/release/lib/clientflow_release/update_controller.py'
                else (REPO / name).read_bytes())
         (root / name).write_bytes(raw)
         _rehash(root, name)

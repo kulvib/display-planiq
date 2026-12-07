@@ -6,6 +6,9 @@ on:
     paths:
       - ".github/workflows/livestream-mse-chromium.yml"
       - "scripts/prove_livestream_mse_chromium63d75.mjs"
+      - "scripts/prove_clientflow_livestream_browser.py"
+      - "client/runtime/clientflow_runtime/livestream_browser*.py"
+      - "frontend/package-lock.json"
       - "frontend/src/pages/clientdetailspage/livestream*"
   workflow_dispatch:
 
@@ -41,3 +44,8 @@ jobs:
           node --check scripts/prove_livestream_mse_chromium63d75.mjs
       - name: Decode generated fMP4 using real Chromium MediaSource
         run: node scripts/prove_livestream_mse_chromium63d75.mjs
+      - name: Install exact frontend dependencies without lifecycle scripts
+        working-directory: frontend
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Decode bounded TS and fMP4 snapshots with actual Chrome and pinned Hls.js
+        run: python3 scripts/prove_clientflow_livestream_browser.py

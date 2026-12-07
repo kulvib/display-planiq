@@ -108,26 +108,64 @@ def _domains(presence, policy, now, completed_at):
     return {"boot_id": boot, "domains": [domain.domain for domain in domains]}
 
 
-def _kiosk(display, now):
-    runtime = _mapping(display.get("runtime"))
+def kiosk_failure_reason(display, now):
+    """A fixed code, never a URL, exception message or raw runtime payload."""
+    runtime = display.get("runtime")
+    if not isinstance(runtime, dict):
+        return "runtime_missing"
+    if type(runtime.get("schema_version")) is not int or runtime["schema_version"] != 1:
+        return "runtime_schema_invalid"
+    if runtime.get("state") != "running":
+        return "runtime_not_running"
+    if runtime.get("browser_requested") is not True:
+        return "browser_not_requested"
+    if not _positive(runtime.get("browser_pid")):
+        return "browser_pid_missing"
     fullscreen_at = runtime.get("browser_fullscreen_updated_at")
-    managed.require(type(fullscreen_at) in (float, int) and math.isfinite(fullscreen_at)
-                    and abs(fullscreen_at) < 253402300799, "Fullscreen timestamp missing")
+    if (type(fullscreen_at) not in (float, int) or not math.isfinite(fullscreen_at)
+            or not 0 <= fullscreen_at < 253402300799):
+        return "fullscreen_timestamp_invalid"
     measured = datetime.fromtimestamp(fullscreen_at, timezone.utc)
-    managed.require(runtime.get("schema_version") == 1
-                    and runtime.get("state") == "running"
-                    and runtime.get("browser_requested") is True
-                    and _positive(runtime.get("browser_pid"))
-                    and runtime.get("browser_fullscreen") == "fullscreen"
-                    and fresh(measured, now, MAX_FULLSCREEN_AGE_SECONDS,
-                              skew=MAX_CLOCK_SKEW_SECONDS),
-                    "Running fullscreen kiosk not observed")
+    if not fresh(measured, now, MAX_FULLSCREEN_AGE_SECONDS, skew=MAX_CLOCK_SKEW_SECONDS):
+        return "fullscreen_timestamp_stale"
+    state = runtime.get("browser_fullscreen")
+    if state == "fullscreen":
+        return None
+    if state == "unknown":
+        return "fullscreen_unknown"
+    if state == "windowed":
+        return "fullscreen_windowed"
+    return "fullscreen_state_invalid"
+
+
+def _kiosk(display, now):
+    reason = kiosk_failure_reason(display, now)
+    managed.require(reason is None, "Running fullscreen kiosk not observed")
+    measured = datetime.fromtimestamp(display["runtime"]["browser_fullscreen_updated_at"], timezone.utc)
     return {"reported_running": True, "fullscreen_measurement_at": measured.isoformat(),
             "actual_screen_content_verified": False}
 
 
+def _browser_surface(surface):
+    """Validate only content-free metrics from the bounded local decoder."""
+    expected = {"sample_width", "sample_height", "viewport_width", "viewport_height", "nonuniform"}
+    managed.require(isinstance(surface, dict) and set(surface) == expected
+        and all(type(surface[key]) is int for key in expected - {"nonuniform"})
+        and type(surface["nonuniform"]) is bool, "Invalid decoded browser surface")
+    w, h, vw, vh = (surface[key] for key in ("sample_width", "sample_height", "viewport_width", "viewport_height"))
+    managed.require(16 <= w <= 512 and 16 <= h <= 512 and 32 <= vw <= 16384 and 32 <= vh <= 16384
+        and abs(w * vh - h * vw) <= 2 * max(vw, vh)
+        and min(128, max(vw, vh)) - 1 <= max(w, h) <= min(512, 4 * min(128, max(vw, vh)) + 1),
+        "Decoded surface geometry differs")
+    if not surface["nonuniform"]:
+        return None
+    return {"browser_compositor_pixels_verified": True,
+            "sample_width": w, "sample_height": h, "viewport_width": vw, "viewport_height": vh,
+            "physical_monitor_verified": False, "content_semantics_verified": False}
+
+
 def _kiosk_document(display, desired, now, completed_at):
-    """Allowlisted document evidence, never actual screen pixels."""
+    """Exact configured document and optional actual browser-compositor pixels."""
     runtime = _mapping(display.get("runtime"))
     document = runtime.get("browser_document")
     if document is None:
@@ -137,8 +175,10 @@ def _kiosk_document(display, desired, now, completed_at):
         return None
     expected = {"state", "schema_version", "browser_pid", "configuration_revision", "observed_at",
         "configured_document_match", "ready", "visible", "has_body", "viewport_positive", "contentful_paint"}
-    managed.require(set(document) == expected and document["state"] == "observed"
-                    and type(document["schema_version"]) is int and document["schema_version"] == 1
+    schema = document.get("schema_version")
+    managed.require(type(schema) is int and schema in (1, 2)
+                    and set(document) == (expected | {"surface"} if schema == 2 else expected)
+                    and document["state"] == "observed"
                     and _positive(document["browser_pid"]) and document["browser_pid"] == runtime.get("browser_pid")
                     and type(document["configuration_revision"]) is int
                     and desired is not None and document["configuration_revision"] == desired.revision
@@ -155,9 +195,19 @@ def _kiosk_document(display, desired, now, completed_at):
     managed.require(all(type(document[key]) is bool for key in flags), "Document metrics differ")
     if not all(document[key] for key in flags):
         return None
-    return {"configured_document_and_paint_observed": True,
-            "configuration_revision": desired.revision, "observed_at": measured.isoformat(),
-            "actual_screen_content_verified": False}
+    evidence = {"configured_document_and_paint_observed": True,
+                "configuration_revision": desired.revision, "observed_at": measured.isoformat(),
+                "actual_screen_content_verified": False}
+    if schema == 2:
+        # The producer timestamps the paired fullscreen/window-fenced sample
+        # and document together. A stale/independently refreshed status may
+        # not lend its fullscreen state to old pixels.
+        managed.require(document["observed_at"] == runtime.get("browser_fullscreen_updated_at"),
+                        "Surface and fullscreen observation epochs differ")
+        surface = _browser_surface(document["surface"])
+        if surface is not None:
+            evidence["surface"] = surface
+    return evidence
 
 
 def _lockdown(display):
@@ -271,6 +321,10 @@ def evaluate_live_runtime(presence, policy, desired, now, completed_at):
         lambda: _inventory(system, now),
     )
     checks = [identity] + [_check(name, verify) for name, verify in zip(CHECKS[1:], verifiers, strict=True)]
+    if checks[1]["state"] == "FAIL":
+        reason = kiosk_failure_reason(display, now)
+        if reason is not None:
+            checks[1]["diagnostic"] = reason
     # Only use a document observed with the currently running fullscreen
     # browser and exact applied configuration. Legacy clients remain valid.
     if checks[1]["state"] == "PASS" and checks[5]["state"] == "PASS":
