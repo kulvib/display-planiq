@@ -199,6 +199,14 @@ def historical_1258_source_bytes(name):
 
 def historical_1259_source_bytes(name):
     """Read exact pinned revision-8 build inputs; no substitution of revision 9."""
+    if name == "client/VERSION":
+        raw = b"1.4.9\n"
+        assert hashlib.sha256(raw).hexdigest() == "c7ec5b917108bf8f2189f99515c56d2437598fa77f6e65f0cb72e9e1de693d56"
+        return raw
+    if name == "client/release/release-input.json":
+        raw = b"{\n  \"schema_version\": 1,\n  \"release_sequence\": 1259,\n  \"minimum_ubuntu_lts\": \"26.04\",\n  \"architecture\": \"amd64\",\n  \"runtime_python\": \"3.13.14\"\n}\n"
+        assert hashlib.sha256(raw).hexdigest() == "630a400e98f540ba12f5558d10f4722e22c05f5f0a32c72b183514ad5d264360"
+        return raw
     from scripts.clientflow_69f_candidate_contract import SEALED_SUCCESSOR_PINS
     root = Path(__file__).resolve().parents[2]
     fixtures = Path(__file__).parent / "fixtures"
@@ -211,3 +219,46 @@ def historical_1259_source_bytes(name):
     if name in SEALED_SUCCESSOR_PINS:
         assert hashlib.sha256(raw).hexdigest() == SEALED_SUCCESSOR_PINS[name]
     return raw
+
+
+def registered_source_identity(root):
+    """Exact highest registered identity from the reviewed registry, not client/VERSION."""
+    from scripts import clientflow_general_candidate_contract as gate
+    from service1.clientflow_fleet_review_chain import reviewed_chain
+
+    registry = gate.document(root, gate.REGISTRY)
+    assert registry == reviewed_chain()[-1]["review"]["registry_draft"]
+    highest = max(registry["releases"], key=lambda row: row["snapshot"]["target_release_sequence"])["snapshot"]
+    assert highest["target_release_sequence"] >= 1259
+    return highest["target_version"], highest["target_release_sequence"]
+
+
+def reviewed_source_identity(root):
+    """Test actual source against registered history or the exact general candidate gate."""
+    from scripts import clientflow_general_candidate_contract as gate
+
+    version, inputs = gate.identity(root)
+    observed = version, inputs["release_sequence"]
+    registered = registered_source_identity(root)
+    if observed != registered:
+        assert observed[1] == registered[1] + 1
+        assert tuple(map(int, observed[0].split("."))) > tuple(map(int, registered[0].split(".")))
+        gate.general_candidate(root)
+    return observed
+
+
+def stage_registered_source_identity(root, destination):
+    """Test-only negative fixture: select the exact registered identity."""
+    from scripts import clientflow_general_candidate_contract as gate
+
+    version, sequence = registered_source_identity(root)
+    for name in (gate.REGISTRY, gate.CATALOG, gate.POLICY, gate.RUNTIME_LOCK):
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((root / name).read_bytes())
+    inputs = gate.document(root, gate.INPUT)
+    inputs["release_sequence"] = sequence
+    target = destination / gate.INPUT
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(inputs))
+    (destination / "client/VERSION").write_text(version + "\n")

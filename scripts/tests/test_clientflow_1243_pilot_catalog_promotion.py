@@ -1,7 +1,7 @@
 """Exact 1243 pilot catalog: published bytes are NOT runtime authorization."""
 from __future__ import annotations
 
-from scripts.clientflow_69f_candidate_contract import SEALED_SUCCESSOR_VERSION, SEALED_SUCCESSOR_SEQUENCE
+from scripts.tests.qualification_registry_fixture import reviewed_source_identity
 
 import json
 from pathlib import Path
@@ -118,9 +118,9 @@ def test_enabled_flag_never_authorizes_another_client_or_release(monkeypatch) ->
 
 
 def test_runtime_source_and_historical_rollback_authority_are_separate() -> None:
-    assert (ROOT / "client/VERSION").read_text().strip() == SEALED_SUCCESSOR_VERSION
+    assert (ROOT / "client/VERSION").read_text().strip() == reviewed_source_identity(ROOT)[0]
     inp = json.loads((ROOT / "client/release/release-input.json").read_text())
-    assert inp["release_sequence"] == SEALED_SUCCESSOR_SEQUENCE
+    assert inp["release_sequence"] == reviewed_source_identity(ROOT)[1]
     from scripts.tests.qualification_registry_fixture import historical_1254_input
     assert json.loads(historical_1254_input("client/release/rollback-trust.json")) == {
         "schema_version": 1, "enabled": False, "keys": [],

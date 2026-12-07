@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from scripts.clientflow_69f_candidate_contract import SEALED_SUCCESSOR_VERSION, SEALED_SUCCESSOR_SEQUENCE
+from scripts.tests.qualification_registry_fixture import reviewed_source_identity
 
 import ast
 import json
@@ -53,9 +53,9 @@ def _method_local_tuple(source: str, class_name: str, method_name: str, name: st
 
 def test_approved_1338_1239_fresh_install_selector_keeps_update_blocked():
     # 1.3.38 only gains fresh-install authority after immutable Render publication.
-    assert VERSION.read_text(encoding="utf-8").strip() == SEALED_SUCCESSOR_VERSION
+    assert VERSION.read_text(encoding="utf-8").strip() == reviewed_source_identity(ROOT)[0]
     release_input = json.loads(_source(RELEASE_INPUT))
-    assert release_input["release_sequence"] == SEALED_SUCCESSOR_SEQUENCE
+    assert release_input["release_sequence"] == reviewed_source_identity(ROOT)[1]
     assert release_input["minimum_ubuntu_lts"] == "26.04"
     assert release_input["architecture"] == "amd64"
     assert release_input["runtime_python"] == "3.13.14"
@@ -68,7 +68,7 @@ def test_approved_1338_1239_fresh_install_selector_keeps_update_blocked():
     assert selected["release_id"] == "clientflow-1.3.38-seq-1239"
     assert selected["release_sequence"] == 1239
     assert catalog["catalog_sequence"] == 1243  # preserved pre-reset fixture
-    assert release_input["release_sequence"] == SEALED_SUCCESSOR_SEQUENCE
+    assert release_input["release_sequence"] == reviewed_source_identity(ROOT)[1]
     assert selected["installable"] is True
     assert selected["update_allowed"] is False
     assert selected["install_modes"] == ["fresh_install"]

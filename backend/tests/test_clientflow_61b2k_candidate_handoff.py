@@ -230,9 +230,11 @@ def test_workflows_run_same_strict_handoff_gate_before_attestation_and_manual_ap
 
 
 def test_actual_source_catalog_preserves_stable_1245_and_only_update_only_1248():
-    assert (ROOT / 'client/VERSION').read_text().strip() == '1.4.9'
+    from scripts.tests.qualification_registry_fixture import reviewed_source_identity
+    version, sequence = reviewed_source_identity(ROOT)
+    assert (ROOT / 'client/VERSION').read_text().strip() == version
     inputs = json.loads((ROOT / 'client/release/release-input.json').read_text())
-    assert inputs['release_sequence'] == 1259
+    assert inputs['release_sequence'] == sequence
     cat = json.loads((ROOT / 'backend/service1/clientflow_release_catalog_1248_pilot.stage.json').read_text())
     assert cat['latest_stable'] == cat['default_install_version'] == '1.3.44'
     assert cat['catalog_sequence'] == 1248
@@ -342,8 +344,16 @@ def test_full_unsigned_1248_handoff_with_exact_active_1248_catalog(scenario):
 
 
 def test_actual_sealed_successor_source_preflight_does_not_authorize_release(scenario):
-    with pytest.raises(handoff_gate.HandoffError, match='stable_catalog_changed'):
-        handoff_gate.source_preflight(ROOT)
+    from scripts.tests.qualification_registry_fixture import reviewed_source_identity, registered_source_identity
+    version, sequence = reviewed_source_identity(ROOT)
+    if (version, sequence) == registered_source_identity(ROOT):
+        with pytest.raises(handoff_gate.HandoffError, match='stable_catalog_changed'):
+            handoff_gate.source_preflight(ROOT)
+    else:
+        current = handoff_gate.source_preflight(ROOT)
+        assert current['release_id'] == f'clientflow-{version}-seq-{sequence}'
+        assert not current['artifact_verified'] and not current['release_approved']
+        assert not current['deployment_authorized'] and not current['physical_pilot_accepted']
     repo, _, _, _ = _scenario_closed(scenario, '1.4.8', 1258)
     report = handoff_gate.source_preflight(repo)
     assert report['release_id'] == 'clientflow-1.4.8-seq-1258'

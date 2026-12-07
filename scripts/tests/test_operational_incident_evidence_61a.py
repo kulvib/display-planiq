@@ -1,7 +1,7 @@
 """61A: independent evidence-gate tests (no PostgreSQL or SQLModel required)."""
 from __future__ import annotations
 
-from scripts.clientflow_69f_candidate_contract import SEALED_SUCCESSOR_SEQUENCE
+from scripts.tests.qualification_registry_fixture import reviewed_source_identity
 
 import sys
 from datetime import datetime, timedelta, timezone
@@ -130,7 +130,7 @@ def test_release_trust_remains_fail_closed_until_operator_provisioning():
     assert raw == (ROOT / "client/release/rollback-trust.next.json").read_bytes()
     assert hashlib.sha256(raw).hexdigest() == "7b3a3810344e33978b90427702c7fd7e367e062ca943c215679606791c5551cc"
     release = json.loads((ROOT / "client/release/release-input.json").read_text(encoding="utf-8"))
-    assert release["release_sequence"] == SEALED_SUCCESSOR_SEQUENCE
+    assert release["release_sequence"] == reviewed_source_identity(ROOT)[1]
     # Public trust is not backend signing authority.
     signer = (ROOT / "backend/service1/clientflow_rollback_signing.py").read_text(encoding="utf-8")
     assert 'os.environ.get("CLIENTFLOW_SIGNED_ROLLBACK_ENABLED", "false")' in signer

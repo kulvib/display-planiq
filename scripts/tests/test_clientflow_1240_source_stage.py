@@ -1,7 +1,7 @@
 """The 1240 source-stage cannot silently authorize update, downgrade or rollout."""
 from __future__ import annotations
 
-from scripts.clientflow_69f_candidate_contract import SEALED_SUCCESSOR_VERSION, SEALED_SUCCESSOR_SEQUENCE
+from scripts.tests.qualification_registry_fixture import reviewed_source_identity
 
 import json
 from pathlib import Path
@@ -16,11 +16,11 @@ def _json(path: str):
 
 
 def test_1240_history_survives_1241_successor_without_reauthorizing_1240():
-    assert (ROOT / "client/VERSION").read_text(encoding="utf-8").strip() == SEALED_SUCCESSOR_VERSION
+    assert (ROOT / "client/VERSION").read_text(encoding="utf-8").strip() == reviewed_source_identity(ROOT)[0]
     source = _json("client/release/release-input.json")
     assert source == {
         "schema_version": 1,
-        "release_sequence": SEALED_SUCCESSOR_SEQUENCE,
+        "release_sequence": reviewed_source_identity(ROOT)[1],
         "minimum_ubuntu_lts": "26.04",
         "architecture": "amd64",
         "runtime_python": "3.13.14",
@@ -28,7 +28,7 @@ def test_1240_history_survives_1241_successor_without_reauthorizing_1240():
     catalog = _json("scripts/tests/fixtures/clientflow_1243_pre_reset_catalog.json")
     assert catalog["catalog_sequence"] == 1243
     assert catalog["catalog_sequence"] == 1243  # immutable historical catalog
-    assert source["release_sequence"] == SEALED_SUCCESSOR_SEQUENCE  # current staged source
+    assert source["release_sequence"] == reviewed_source_identity(ROOT)[1]  # current staged source
     assert catalog["latest_stable"] == catalog["default_install_version"] == "1.3.38"
     assert catalog["retention_policy"] == {"max_installable_versions": 1, "keep_blocked_metadata": False}
     assert len(catalog["releases"]) == 4

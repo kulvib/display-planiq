@@ -240,8 +240,13 @@ def test_sealed_successor_matrix_includes_1258_and_preserves_exact_registry(tmp_
         target.write_bytes(historical_1259_source_bytes(relative))
     registry, rows, refs = matrix.scope(repo)
     assert registry == reviewed_chain()[0]["review"]["registry_draft"]
-    with pytest.raises(ValueError):
-        matrix.scope(ROOT)
+    from scripts.tests.qualification_registry_fixture import reviewed_source_identity, registered_source_identity
+    if reviewed_source_identity(ROOT) == registered_source_identity(ROOT):
+        with pytest.raises(ValueError):
+            matrix.scope(ROOT)
+    else:
+        from scripts.clientflow_general_candidate_contract import general_candidate
+        assert matrix.scope(ROOT) == general_candidate(ROOT)
     assert {row["snapshot"]["target_release_sequence"] for row in rows} == matrix.SEALED_SUCCESSOR_SCOPE
     assert len(rows) == 8
     assert rows[-1]["snapshot"]["target_release_id"] == "clientflow-1.4.8-seq-1258"

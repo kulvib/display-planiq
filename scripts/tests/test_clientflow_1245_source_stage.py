@@ -1,7 +1,7 @@
 """Source-only 1245 identity must never silently publish or enable an update."""
 from __future__ import annotations
 
-from scripts.clientflow_69f_candidate_contract import SEALED_SUCCESSOR_SEQUENCE
+from scripts.tests.qualification_registry_fixture import reviewed_source_identity
 
 import json
 from pathlib import Path
@@ -59,7 +59,7 @@ def test_exact_new_identity_staged_without_any_deployment_authority(tmp_path):
 def test_staged_identity_is_now_exact_live_pilot_catalog():
     release = json.loads((ROOT / "client/release/release-input.json").read_text())
     catalog = json.loads((ROOT / "backend/service1/clientflow_release_catalog_1248_pilot.stage.json").read_text())
-    assert release["release_sequence"] == SEALED_SUCCESSOR_SEQUENCE  # current unapproved general build identity
+    assert release["release_sequence"] == reviewed_source_identity(ROOT)[1]  # current unapproved general build identity
     assert catalog["catalog_sequence"] == 1248  # 1245 stable + 1247/1248 update-only
     assert len(catalog["releases"]) == 3
     assert catalog["releases"][1]["installable"] is False

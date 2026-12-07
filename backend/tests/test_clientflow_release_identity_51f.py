@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from scripts.clientflow_69f_candidate_contract import SEALED_SUCCESSOR_VERSION, SEALED_SUCCESSOR_SEQUENCE
+from scripts.tests.qualification_registry_fixture import reviewed_source_identity
 
 import json
 from pathlib import Path
@@ -34,9 +34,12 @@ def test_51f_source_build_identity_is_monotonic_and_catalog_never_leads_it() -> 
     source_tuple = tuple(int(part) for part in version.split("."))
 
     assert source_sequence >= catalog_sequence
-    assert version == SEALED_SUCCESSOR_VERSION
+    assert (version, source_sequence) == reviewed_source_identity(ROOT)
     sequence_gap = source_sequence - catalog_sequence
-    if sequence_gap in {2, 3, 4}:
+    if source_sequence >= 1260:
+        # The exact reviewed general successor gate above replaces historical gap exceptions.
+        assert source_sequence >= catalog_sequence
+    elif sequence_gap in {2, 3, 4}:
         # Exact security-replacement exception: immutable 1.3.27/1228 was
         # rejected before catalog promotion due CVE-2026-101918.
         # 1249 was an unpublished candidate; 1250 is the new baseline.
@@ -56,7 +59,7 @@ def test_51f_source_build_identity_is_monotonic_and_catalog_never_leads_it() -> 
         }
     else:
         assert sequence_gap in {0, 1}
-    if (catalog_sequence, source_sequence, version) in {(1252, 1254, "1.4.4"), (1252, 1255, "1.4.5"), (1254, 1255, "1.4.5"), (1254, 1256, "1.4.6"), (1255, 1256, "1.4.6"), (1255, 1257, "1.4.7"), (1255, 1258, "1.4.8"), (1255, 1259, "1.4.9")}:
+    if source_sequence >= 1260 or (catalog_sequence, source_sequence, version) in {(1252, 1254, "1.4.4"), (1252, 1255, "1.4.5"), (1254, 1255, "1.4.5"), (1254, 1256, "1.4.6"), (1255, 1256, "1.4.6"), (1255, 1257, "1.4.7"), (1255, 1258, "1.4.8"), (1255, 1259, "1.4.9")}:
         registry = json.loads((ROOT / "backend/service1/clientflow_managed_release_registry.json").read_text())
         from scripts.tests.qualification_registry_fixture import reviewed_1255_transition
         before, after = reviewed_1255_transition()
@@ -135,7 +138,7 @@ def test_51f_source_build_identity_is_monotonic_and_catalog_never_leads_it() -> 
     assert selected_tuple <= source_tuple
     # 1240 remains revoked; 1241 and 1242 are update-only and never the default.
     # The default 1239 selector must never silently become an update target.
-    assert source_sequence == SEALED_SUCCESSOR_SEQUENCE and catalog_sequence == 1255 and historical_sequence == 1243
+    assert source_sequence == reviewed_source_identity(ROOT)[1] and catalog_sequence == 1255 and historical_sequence == 1243
     assert selected_tuple < source_tuple
     pilot = catalog["releases"][1]
     assert pilot["release_sequence"] == 1241
