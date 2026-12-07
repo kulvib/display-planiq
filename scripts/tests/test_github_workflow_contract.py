@@ -94,8 +94,25 @@ def test_pyjwt_security_floor_survives_retirement_of_dependency_maintenance_reci
         assert '"security_floor": {"PyJWT": "2.15.1"}' in source
 
 def test_backend_ci_does_not_duplicate_dedicated_python_gates():
-    source, _ = _load("ci.yml")
+    source, workflow = _load("ci.yml")
     manifest = json.loads((ROOT / "client/legacy-client-parity.json").read_text(encoding="utf-8"))
+
+    # An excluded file must have an explicit, mandatory execution path.
+    # Parse the actual step rather than accepting a new ignore-list exception.
+    steps = workflow["jobs"]["backend"]["steps"]
+    browser_name = "Execute isolated real Chromium document and native RDP browser contracts"
+    browser_steps = [step for step in steps if step.get("name") == browser_name]
+    assert len(browser_steps) == 1
+    browser = browser_steps[0]
+    assert set(browser) == {"name", "shell", "run"}
+    assert browser["shell"] == "bash"
+    assert browser["run"].splitlines() == [
+        "set -euo pipefail",
+        "python -m pytest -q -rA scripts/tests/test_clientflow_browser_document.py",
+    ]
+    assert steps.index(browser) < next(
+        i for i, step in enumerate(steps) if step.get("name") == "Run Python test suite")
+    assert not workflow["jobs"]["backend"].get("continue-on-error", False)
 
     broad_start = source.index("- name: Run Python test suite")
     operational_start = source.index("- name: Execute ClientFlow synthetic end-to-end operational gate")
@@ -118,8 +135,11 @@ def test_backend_ci_does_not_duplicate_dedicated_python_gates():
 
     assert operational_paths
     assert legacy_paths
+    browser_paths = set(path_re.findall(browser["run"]))
+    assert browser_paths == {"scripts/tests/test_clientflow_browser_document.py"}
     assert not (operational_paths & legacy_paths)
-    assert ignored == operational_paths | legacy_paths
+    assert not (browser_paths & (operational_paths | legacy_paths))
+    assert ignored == operational_paths | legacy_paths | browser_paths
     assert "python -m pytest -q" in broad
     assert "backend/tests scripts/tests" in broad
     assert "--scope python" in legacy
