@@ -1263,3 +1263,30 @@ No graphical/browser functional gate has been promoted. No review pin,
 authorization, deployment or release activation is created by this source
 change. Independent actual functional producers and promotion authority remain
 required.
+
+
+### 69F-I62O — actual configured kiosk browser-compositor qualification
+
+The fullscreen document observer now samples a bounded PNG from the actual
+Chrome compositor surface using the existing loopback CDP. The exact page
+target is fullscreen before and after; the configured document frame/loader,
+viewport, browser PID, applied revision, fresh boot and fullscreen timestamp
+must agree. PNG bytes are decoded in memory, strictly bounded and discarded.
+Only integer geometry and a nonuniform-pixel observation leave the process.
+Neither page text, URLs, image data, colours nor image hashes are exported.
+Legacy document-only evidence remains supporting evidence and cannot pass.
+
+The current boot and kiosk content gate now has an actual software-rendered
+content producer, not a paint-timing or synthetic CI substitute. It also
+requires the independent live same-boot, fullscreen, lockdown and applied
+configuration gates. This certifies the actual configured browser surface,
+not a physical monitor, a separate desktop compositor, or semantic
+correctness of arbitrary external page content. Blank/ambiguous/stale
+observations remain unqualified. The other graphical gates are unchanged.
+
+The runtime observer also emits a fixed bounded aggregate kiosk diagnostic
+reason (missing/invalid runtime, not running, missing browser identity,
+unknown/windowed/invalid/stale fullscreen). No raw agent errors or URL data
+are emitted. CI exercises a real isolated Chrome page and strict negative
+geometry/PNG, target transition and backend epoch cases. A new approved
+ClientFlow release and physical runtime observation are still required.

@@ -83,7 +83,7 @@ async def _window_state(socket_url: str, page_id: str) -> str:
             return "fullscreen" if state == "fullscreen" else "windowed"
 
 
-def probe_browser_fullscreen() -> str:
+def probe_browser_fullscreen(*, expected_page_id=None) -> str:
     """Return 'fullscreen'/'windowed'/'unknown'; never modify Chrome."""
     try:
         version = _read_json("/json/version")
@@ -92,6 +92,8 @@ def probe_browser_fullscreen() -> str:
             return "unknown"
         pages = [t for t in targets if isinstance(t, dict) and t.get("type") == "page"]
         if len(pages) != 1 or not isinstance(pages[0].get("id"), str) or not pages[0]["id"]:
+            return "unknown"
+        if expected_page_id is not None and pages[0]["id"] != expected_page_id:
             return "unknown"
         socket_url = _validated_browser_socket(version.get("webSocketDebuggerUrl"))
         return asyncio.run(asyncio.wait_for(_window_state(socket_url, pages[0]["id"]), timeout=2.5))

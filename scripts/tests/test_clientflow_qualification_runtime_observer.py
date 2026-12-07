@@ -260,3 +260,25 @@ def test_release_exercise_scope_distinguishes_one_qualification_from_fleet_distr
     empty = fleet_report(0)
     empty["qualification_scope"] = report["qualification_scope"]
     assert observer.aggregate_counts(empty)["gate_counts"]["pass"] == 0
+
+
+def test_kiosk_diagnostics_are_validated_without_raw_payloads():
+    report = sample()
+    row = next(r for r in report["checks"] if r["check"] == "live_kiosk_runtime_and_fullscreen")
+    row["state"] = "FAIL"
+    row["diagnostic"] = "fullscreen_unknown"
+    result = observer.summarize(report, runtime_commit="b"*40, release=report["release"])
+    assert result["kiosk_diagnostic"] == "fullscreen_unknown"
+    row["diagnostic"] = "https://private.example/"
+    with pytest.raises(ValueError):
+        observer.summarize(report, runtime_commit="b"*40, release=report["release"])
+    fleet = fleet_report(100)
+    name = "live_kiosk_runtime_and_fullscreen"
+    fleet["checks"][name] = {"pass":97,"fail":3,"not_observed":0}
+    fleet["blockers"] = [name]
+    fleet["all_required_checks_passed"] = False
+    fleet["kiosk_diagnostics"] = {"fullscreen_unknown":2,"fullscreen_windowed":1}
+    assert observer.aggregate_counts(fleet)["gate_counts"]["fail"] == 1
+    for bad in ({"fullscreen_unknown":4},{"private":1},{"fullscreen_windowed":True}):
+        with pytest.raises(ValueError):
+            observer.aggregate_counts({**fleet,"kiosk_diagnostics":bad})

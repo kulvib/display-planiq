@@ -234,3 +234,22 @@ def test_overlay_lifecycle_support_never_promotes_physical_shout_gate(monkeypatc
     check=next(r for r in report["checks"] if r["check"]=="shout_out_round_trip")
     assert check["state"]=="NOT_OBSERVED" and check["supporting_evidence"]==proof
     assert report["promotion_authorized"] is False
+
+
+def test_actual_kiosk_software_surface_requires_all_independent_live_gates(monkeypatch, observed):
+    live = [{"check":name,"state":"PASS","source":"synthetic_test_only"}
+            for name in qualification.LIVE_REQUIRED]
+    document = {"configured_document_and_paint_observed":True,"actual_screen_content_verified":False}
+    live[1]["evidence"] = {"browser_document":document}
+    monkeypatch.setattr(qualification, "observe_live_runtime", lambda *a:live)
+    def kiosk():
+        return next(r for r in run()["checks"] if r["check"] == "current_boot_and_kiosk_content")
+    assert kiosk()["state"] == "NOT_OBSERVED"
+    document["surface"] = {"browser_compositor_pixels_verified":True,"physical_monitor_verified":False,
+                           "content_semantics_verified":False}
+    assert kiosk()["state"] == "PASS"
+    assert not run()["promotion_authorized"]
+    for i in (0,1,2,5):
+        live[i]["state"] = "FAIL"
+        assert kiosk()["state"] == "NOT_OBSERVED"
+        live[i]["state"] = "PASS"

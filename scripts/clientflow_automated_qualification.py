@@ -233,9 +233,19 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
         elif name == "current_boot_and_kiosk_content":
             evidence = live[1].get("evidence", {})
             document = evidence.get("browser_document")
-            checks.append(_entry(name, "NOT_OBSERVED",
-                "authenticated_current_kiosk_document_and_paint_only" if document else "no_authenticated_functional_producer",
-                **({"supporting_evidence": document} if document else {})))
+            surface = document.get("surface") if isinstance(document, dict) else None
+            # Actual software-rendered configured kiosk content; never claim
+            # physical panel light or semantic correctness of an arbitrary URL.
+            # Same-boot credential, current fullscreen, lockdown and applied
+            # configuration must independently agree with the decoded surface.
+            if (isinstance(surface, dict) and surface.get("browser_compositor_pixels_verified") is True
+                    and all(live[i]["state"] == "PASS" for i in (0, 1, 2, 5))):
+                checks.append(_entry(name, "PASS", "authenticated_exact_kiosk_browser_compositor_surface",
+                    evidence=document))
+            else:
+                checks.append(_entry(name, "NOT_OBSERVED",
+                    "authenticated_current_kiosk_document_and_paint_only" if document else "no_authenticated_functional_producer",
+                    **({"supporting_evidence": document} if document else {})))
         elif name == "livestream_actual_frames_and_proportions" and publication is not None:
             checks.append(_entry(name, "NOT_OBSERVED", "server_media_publication_only",
                                  supporting_evidence=publication))

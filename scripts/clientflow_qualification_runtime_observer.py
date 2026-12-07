@@ -20,7 +20,7 @@ from scripts.clientflow_automated_qualification import (
 from scripts.clientflow_qualification_source_ci import collect_source_ci
 from service1.clientflow_rotation_planning import fingerprint
 from service1.clientflow_qualification_summary import (
-    RECOVERY_SCOPE_FIELDS, aggregate_counts, recovery_gate_state,
+    RECOVERY_SCOPE_FIELDS, KIOSK_FAILURE_REASONS, aggregate_counts, recovery_gate_state,
 )
 
 
@@ -95,8 +95,14 @@ def summarize(report, *, runtime_commit, release):
     blockers = [row["check"] for row in rows if row["state"] != "PASS"]
     if blockers != report["blockers"] or report["all_required_checks_passed"] is not (not blockers):
         raise ValueError("Qualification blocker inventory differs")
+    kiosk = next(row for row in rows if row["check"] == "live_kiosk_runtime_and_fullscreen")
+    diagnostic = kiosk.get("diagnostic")
+    if diagnostic is not None and (not isinstance(diagnostic, str)
+            or diagnostic not in KIOSK_FAILURE_REASONS or kiosk["state"] != "FAIL"):
+        raise ValueError("Invalid kiosk diagnostic")
     return {"release_id": release["target_release_id"], "source_commit": release["source_commit"],
             "checks": {row["check"]: row["state"] for row in rows},
+            "kiosk_diagnostic": diagnostic,
             "recovery_observation": recovery_observation(report, release),
             "blockers": blockers, "all_required_checks_passed": not blockers,
             "promotion_authorized": False, "deployment_authorized": False}
@@ -201,6 +207,8 @@ def observe_runtime():
                                      for state in RECOVERY_SCOPE_FIELDS},
                 "rollback_observation": rollback,
                 "promotion_authorized": False, "deployment_authorized": False}
+        report["kiosk_diagnostics"] = {reason: sum(r["kiosk_diagnostic"] == reason for r in reports)
+            for reason in sorted(KIOSK_FAILURE_REASONS) if any(r["kiosk_diagnostic"] == reason for r in reports)}
         if scope is not None:
             report["qualification_scope"] = scope
         blockers = {b for r in reports for b in r["blockers"]}

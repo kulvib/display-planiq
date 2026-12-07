@@ -1,19 +1,22 @@
-"""Bounded local CDP document and paint observation; no page content exported.
+"""Bounded local CDP document, paint and compositor-surface observation.
 
-The existing Chrome loopback debugging endpoint is used read-only. The only
-new context is an isolated evaluation world; no navigation, input, screenshot,
-page-script injection into the main world or persistent storage is performed.
+The existing Chrome loopback endpoint is used read-only. The optional tiny
+viewport PNG is decoded in memory; no bytes, hashes, URL or page content are
+exported or persisted. No navigation, input or page-script injection into the
+main world is performed.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import zlib
 from urllib.parse import urlsplit
 
 from websockets.exceptions import WebSocketException
 from websockets.legacy.client import connect
 
 from .browser_fullscreen import _read_json, probe_browser_fullscreen
+from .browser_pixels import MAX_BASE64_BYTES, clip_for_viewport, observe_png
 
 # Fixed expression, not derived from a URL or user input. Neither text nor
 # image data is read. FCP is a document metric, not a physical pixel proof.
@@ -87,10 +90,11 @@ def _frame(result):
     return frame["id"], frame["loaderId"], _url_identity(url + fragment)
 
 
-async def _observe_page(socket_url, expected):
+async def _observe_page(socket_url, expected, *, capture_surface=False):
     # Legacy client connects directly (no automatic environment proxy) on
     # both the pinned client websocket version and the CI Python version.
-    async with connect(socket_url, open_timeout=1, close_timeout=1, max_size=65536) as socket:
+    max_size = MAX_BASE64_BYTES + 65536 if capture_surface else 65536
+    async with connect(socket_url, open_timeout=1, close_timeout=1, max_size=max_size) as socket:
         before = _frame(await _rpc(socket, 1, "Page.getFrameTree"))
         if before[2] != expected:
             return {"state": "different_document"}
@@ -108,13 +112,29 @@ async def _observe_page(socket_url, expected):
         value = response.get("result", {}).get("value")
         if not isinstance(value, dict) or set(value) != FIELDS or any(type(v) is not bool for v in value.values()):
             raise ValueError("Invalid document metrics")
+        surface = None
+        if capture_surface and all(value.values()):
+            try:
+                clip = clip_for_viewport(await _rpc(socket, 5, "Page.getLayoutMetrics"))
+                screenshot = await _rpc(socket, 6, "Page.captureScreenshot", {
+                    "format": "png", "fromSurface": True, "captureBeyondViewport": False,
+                    "clip": clip,
+                })
+                candidate = observe_png(screenshot.get("data"), clip)
+                if clip_for_viewport(await _rpc(socket, 7, "Page.getLayoutMetrics")) == clip:
+                    surface = candidate
+            except (ValueError, KeyError, TypeError, zlib.error):
+                pass  # retain document support, never substitute paint timing for pixels
         after = _frame(await _rpc(socket, 4, "Page.getFrameTree"))
         if before != after:
             return {"state": "unknown"}
-        return {"state": "observed", "configured_document_match": True, **value}
+        result = {"state": "observed", "configured_document_match": True, **value}
+        if surface is not None:
+            result["surface"] = surface
+        return result
 
 
-def probe_browser_document(expected_url):
+def probe_browser_document(expected_url, *, capture_surface=False, expected_page_id=None):
     try:
         expected = _url_identity(expected_url)
         targets = _read_json("/json")
@@ -124,13 +144,32 @@ def probe_browser_document(expected_url):
         if len(pages) != 1:
             return {"state": "unknown"}
         page = pages[0]
+        if expected_page_id is not None and page.get("id") != expected_page_id:
+            return {"state": "unknown"}
         socket = _page_socket(page.get("webSocketDebuggerUrl"), page.get("id"))
-        return asyncio.run(asyncio.wait_for(_observe_page(socket, expected), timeout=3.0))
+        return asyncio.run(asyncio.wait_for(_observe_page(socket, expected,
+            capture_surface=capture_surface), timeout=5.0 if capture_surface else 3.0))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
             TimeoutError, WebSocketException):
         return {"state": "unknown"}
 
 
 def probe_browser_observation(expected_url):
-    return {"fullscreen": probe_browser_fullscreen(),
-            "document": probe_browser_document(expected_url)}
+    # Fence the actual captured page to the same fullscreen browser target,
+    # before AND after the pixel sample. An ambiguous window cannot pass.
+    try:
+        targets = _read_json("/json")
+        pages = [t for t in targets if isinstance(t, dict) and t.get("type") == "page"]
+        if len(pages) != 1 or not isinstance(pages[0].get("id"), str) or not pages[0]["id"]:
+            raise ValueError("Ambiguous kiosk page")
+        page_id = pages[0]["id"]
+    except (OSError, ValueError, TypeError, KeyError):
+        return {"fullscreen": "unknown", "document": {"state": "unknown"}}
+    fullscreen = probe_browser_fullscreen(expected_page_id=page_id)
+    document = probe_browser_document(expected_url, capture_surface=fullscreen == "fullscreen",
+                                      expected_page_id=page_id)
+    if fullscreen == "fullscreen":
+        fullscreen = probe_browser_fullscreen(expected_page_id=page_id)
+        if fullscreen != "fullscreen":
+            document.pop("surface", None)
+    return {"fullscreen": fullscreen, "document": document}

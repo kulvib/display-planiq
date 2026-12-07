@@ -224,7 +224,7 @@ class DisplayRuntime:
                         and probe_configuration == self._document_binding()):
                     document = measured.get("document")
                     if isinstance(document, dict):
-                        self.browser_document = {**document, "schema_version": 1,
+                        self.browser_document = {**document, "schema_version": 2 if "surface" in document else 1,
                             "browser_pid": live_pid, "configuration_revision": probe_configuration[1],
                             "observed_at": self.browser_fullscreen_at}
                         self.browser_document_binding = probe_configuration

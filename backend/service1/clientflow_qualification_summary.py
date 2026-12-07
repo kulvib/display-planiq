@@ -48,6 +48,19 @@ MACHINE_REQUIRED = (
 )
 
 RECOVERY_SCOPE_FIELDS = ("verified", "absent", "unavailable", "not_observed")
+KIOSK_FAILURE_REASONS = frozenset({
+    "runtime_missing", "runtime_schema_invalid", "runtime_not_running",
+    "browser_not_requested", "browser_pid_missing", "fullscreen_timestamp_invalid",
+    "fullscreen_timestamp_stale", "fullscreen_unknown", "fullscreen_windowed", "fullscreen_state_invalid",
+})
+
+
+def kiosk_diagnostic_counts(value, *, count, kiosk_failures):
+    if (not isinstance(value, dict) or not set(value) <= KIOSK_FAILURE_REASONS
+            or any(type(n) is not int or not 0 < n <= count for n in value.values())
+            or sum(value.values()) > kiosk_failures):
+        raise ValueError("Invalid kiosk diagnostic counts")
+    return value
 
 
 def recovery_gate_state(count, row, scope):
@@ -115,6 +128,9 @@ def aggregate_counts(report):
         gates[state] += 1
         if count and state != "pass":
             blockers.append(name)
+    if "kiosk_diagnostics" in report:
+        kiosk_diagnostic_counts(report["kiosk_diagnostics"], count=count,
+                                kiosk_failures=checks["live_kiosk_runtime_and_fullscreen"]["fail"])
     if (report["blockers"] != sorted(blockers)
             or report["all_required_checks_passed"] is not
                 (count > 0 and gates["pass"] == len(expected))):

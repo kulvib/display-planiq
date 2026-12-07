@@ -130,7 +130,13 @@ def test_real_chromium_document_and_paint(tmp_path):
                 break
             time.sleep(.2)
         assert result == {"state":"observed","configured_document_match":True,**dict.fromkeys(doc.FIELDS,True)}
-        assert doc.probe_browser_document(url+"/different")=={"state":"different_document"}
+        pixels = doc.probe_browser_document(url, capture_surface=True)
+        assert all(pixels.get(key) is True for key in doc.FIELDS)
+        assert pixels["surface"]["nonuniform"] is True
+        assert set(pixels["surface"]) == {"sample_width", "sample_height", "viewport_width",
+                                          "viewport_height", "nonuniform"}
+        assert "data" not in pixels and "probe=local" not in json.dumps(pixels)
+        assert doc.probe_browser_document(url+"/different", capture_surface=True)=={"state":"different_document"}
     finally:
         if process is not None:
             process.terminate()
@@ -142,3 +148,23 @@ def test_real_chromium_document_and_paint(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+
+
+def test_fullscreen_surface_is_fenced_to_same_target_before_and_after(monkeypatch):
+    surface = {"sample_width":128, "sample_height":72, "viewport_width":1920,
+               "viewport_height":1080, "nonuniform":True}
+    monkeypatch.setattr(doc, "_read_json", lambda _:[{"type":"page","id":"one"}])
+    calls = []
+    def document(url, *, capture_surface, expected_page_id):
+        assert capture_surface and expected_page_id == "one"
+        calls.append("document")
+        return {"state":"observed", "surface":surface}
+    monkeypatch.setattr(doc, "probe_browser_document", document)
+    def fullscreen(*, expected_page_id):
+        assert expected_page_id == "one"
+        calls.append("fullscreen")
+        return "fullscreen" if len(calls) == 1 else "windowed"
+    monkeypatch.setattr(doc, "probe_browser_fullscreen", fullscreen)
+    assert doc.probe_browser_observation("https://example.test/") == {
+        "fullscreen":"windowed","document":{"state":"observed"}}
+    assert calls == ["fullscreen","document","fullscreen"]
