@@ -92,6 +92,14 @@ jobs:
       - name: Verify migration runner is idempotent at head
         run: python backend/scripts/run_migrations.py
 
+      - name: Execute isolated real Chromium document and native RDP browser contracts
+        # Run the entire file in a fresh pytest process before the large
+        # backend suite. Keep the actual browser and pixel assertions mandatory.
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pytest -q -rA scripts/tests/test_clientflow_browser_document.py
+
       - name: Run Python test suite
         shell: bash
         run: |
@@ -112,6 +120,7 @@ jobs:
             --ignore=backend/tests/test_system_authority_53b_source.py \
             --ignore=backend/tests/test_terminal_auth_trust_boundary.py \
             --ignore=backend/tests/test_terminal_v2_contract.py \
+            --ignore=scripts/tests/test_clientflow_browser_document.py \
             --ignore=scripts/tests/test_clientflow_calendar_53c.py \
             --ignore=scripts/tests/test_clientflow_code_only_fresh_install.py \
             --ignore=scripts/tests/test_clientflow_display_platform_53a.py \
