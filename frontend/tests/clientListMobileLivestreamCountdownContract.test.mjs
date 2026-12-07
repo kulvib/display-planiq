@@ -37,9 +37,13 @@ test("mobile livestream panels are single column for touch portrait and landscap
   assert.match(detail, /"@media \(orientation: landscape\) and \(hover: none\) and \(pointer: coarse\) and \(max-width: 1023\.95px\)"/);
   assert.match(wall, /gridTemplateColumns: \{ xs: "1fr", sm: "repeat\(2, minmax\(0, 1fr\)\)", xl: "repeat\(3, minmax\(0, 1fr\)\)" \}/);
   assert.match(wall, /"@media \(hover: none\) and \(pointer: coarse\) and \(max-width: 1023\.95px\)"/);
+  const fullscreen = source("src/pages/clientdetailspage/livestreamViewport.mjs");
+  assert.match(fullscreen, /video\?\.webkitEnterFullscreen/);
+  assert.match(fullscreen, /video\.webkitEnterFullscreen\(\)/);
   for (const view of [detail, wall]) {
     assert.match(view, /Afspil livestream/);
-    assert.match(view, /webkitEnterFullscreen/);
+    assert.match(view, /toggleLivestreamFullscreen\(/);
+    assert.match(view, /<LivestreamFullscreenViewport\b/);
     assert.match(view, /video\.play\(\)\.then\(\(\) => setNeedsTapToPlay\(false\)\)/);
     assert.doesNotMatch(view, /mediaCapability.*\$\{hlsParams/);
   }

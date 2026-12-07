@@ -156,7 +156,10 @@ test("livestream control and viewer heartbeat use refresh-aware auth and hide ra
 test("livestream overview exposes playback latency and fullscreen per tile", () => {
   const overview = read("src/pages/adminpages/LivestreamOverview.jsx");
   assert.match(overview, /FullscreenIcon/);
-  assert.match(overview, /requestFullscreen/);
+  assert.match(overview, /toggleLivestreamFullscreen\(previewRef\.current,\s*videoRef\.current\)/);
+  assert.match(overview, /<LivestreamFullscreenViewport\b/);
+  const fullscreen = read("src/pages/clientdetailspage/livestreamViewport.mjs");
+  assert.match(fullscreen, /container\.requestFullscreen\(\)/);
   assert.match(overview, /aria-label=\{`Vis \$\{client\.name/);
   assert.match(overview, /livestreamLatencyStatus\(visibleState === "live" && shouldRun \? latencySeconds : null\)/);
   assert.match(overview, /label=\{visibleState === "live" \? latencyStatus\.text/);

@@ -46,3 +46,28 @@ test("both real Livestream pages use the same presentation component",()=>{
     assert.match(src,/toggleLivestreamFullscreen\(/);
   }
 });
+
+test("prefixed Safari element fullscreen retains custom controls and exits",async()=>{
+  const calls=[];
+  const container={webkitRequestFullscreen:()=>calls.push("webkit-enter")};
+  const video={webkitEnterFullscreen:()=>calls.push("native")};
+  const doc={webkitFullscreenEnabled:true,webkitExitFullscreen:()=>calls.push("webkit-exit")};
+  assert.equal(await toggleLivestreamFullscreen(container,video,doc),true);
+  doc.webkitFullscreenElement=container;
+  assert.equal(await toggleLivestreamFullscreen(container,video,doc),true);
+  assert.deepEqual(calls,["webkit-enter","webkit-exit"]);
+});
+test("native-only iPhone fallback remains reachable when element fullscreen is unavailable",async()=>{
+  const calls=[];
+  const container={requestFullscreen:async()=>calls.push("disabled-standard"),
+    webkitRequestFullscreen:()=>calls.push("disabled-prefixed")};
+  const video={webkitEnterFullscreen:()=>calls.push("native")};
+  assert.equal(await toggleLivestreamFullscreen(container,video,{
+    fullscreenEnabled:false,webkitFullscreenEnabled:false}),true);
+  assert.deepEqual(calls,["native"]);
+});
+test("rejected element fullscreen reports failure instead of silently changing mode",async()=>{
+  const container={requestFullscreen:async()=>{throw new Error("denied");}};
+  const video={webkitEnterFullscreen:()=>assert.fail("Unexpected native fallback")};
+  await assert.rejects(toggleLivestreamFullscreen(container,video,{fullscreenEnabled:true}),/denied/);
+});
