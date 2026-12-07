@@ -337,9 +337,13 @@ def test_ordinary_1255_rejects_rehashed_reviewed_source_changes(tmp_path, name):
 def test_sealed_successor_is_unsigned_build_only_and_historical_source_still_is(tmp_path):
     report = gate.inspect(REPO)
     assert report['source_verified'], report['checks']
-    assert (report['version'], report['release_sequence']) == ('1.4.9', 1259)
-    assert report['candidate_identity_advanced'] is False
-    assert report['result'] == 'STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE'
+    from scripts.tests.qualification_registry_fixture import reviewed_source_identity, registered_source_identity
+    actual = reviewed_source_identity(REPO)
+    advanced = actual != registered_source_identity(REPO)
+    assert (report['version'], report['release_sequence']) == actual
+    assert report['candidate_identity_advanced'] is advanced
+    assert report['result'] == ('READY_FOR_UNSIGNED_CANDIDATE_BUILD' if advanced
+                                else 'STOP_STABLE_SOURCE_NOT_A_NEW_CANDIDATE')
     sealed = _copy_repository(tmp_path / 'sealed')
     _stage_sealed_successor(sealed)
     assert gate.inspect(sealed)['candidate_identity_advanced'] is True

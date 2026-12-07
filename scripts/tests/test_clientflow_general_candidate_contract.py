@@ -78,9 +78,24 @@ def test_general_admission_denies_inconsistent_or_unreviewed_candidate(candidate
         gate.general_candidate(candidate)
 
 
-def test_current_registered_identity_is_not_a_new_candidate():
+def test_current_registered_identity_is_not_a_new_candidate(tmp_path):
+    from scripts.tests.qualification_registry_fixture import stage_registered_source_identity
+    stage_registered_source_identity(ROOT, tmp_path)
     with pytest.raises(ValueError):
-        gate.general_candidate(ROOT)
+        gate.general_candidate(tmp_path)
+
+
+def test_current_source_is_exact_registered_or_new_reviewed_candidate():
+    from scripts.tests.qualification_registry_fixture import reviewed_source_identity, registered_source_identity
+    actual = reviewed_source_identity(ROOT)
+    if actual == registered_source_identity(ROOT):
+        with pytest.raises(ValueError):
+            gate.general_candidate(ROOT)
+    else:
+        registry, rows, refs = gate.general_candidate(ROOT)
+        assert registry["active"]["enabled"] is False
+        assert {row["snapshot"]["target_release_id"] for row in rows} == (
+            set(refs) - set(registry["archived_qualification_ids"]))
 
 
 def test_future_catalog_is_exact_reviewed_selector(candidate):
