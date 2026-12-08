@@ -29,6 +29,65 @@ APPROVAL = "release-approve.yml"
 ARCHIVE = "release-archive-approved.yml"
 MAX_METADATA = 1024 * 1024
 
+# Candidate bytes and the policy that admits them must not be superseded by
+# a later client or release-contract change. Backend-only merges may advance
+# the trusted coordinator without changing the immutable candidate source.
+CONTINUITY_PATHS = (
+    "client", "backend/clientflow_release_format",
+    "backend/service1/clientflow_managed_release_registry.json",
+    "backend/service1/clientflow_release_catalog.json",
+    "backend/service1/clientflow_release_security_policy.json",
+    ".github/workflows/release-build.yml",
+    "scripts/build_clientflow_release.py",
+    "scripts/clientflow_general_candidate_contract.py",
+    "scripts/verify_clientflow_candidate_handoff.py",
+    "scripts/verify_clientflow_reproducible_builds.py",
+    "scripts/verify_clientflow_direct_candidate.py",
+    "scripts/verify_clientflow_approval_matrix.py",
+)
+
+
+def stage(name):
+    # Constant stage labels only; never expose token, command or remote data.
+    print("CLIENTFLOW_CONTINUATION_STAGE=" + name, flush=True)
+
+
+def require_candidate_continuity(repo, source, head):
+    require(isinstance(source, str) and SHA.fullmatch(source)
+            and isinstance(head, str) and SHA.fullmatch(head)
+            and matrix.git(repo, "rev-parse", "HEAD") == head,
+            "Untrusted continuation checkout")
+    matrix.git(repo, "merge-base", "--is-ancestor", source, head)
+    for path in CONTINUITY_PATHS:
+        require(matrix.git(repo, "rev-parse", source + ":" + path)
+                == matrix.git(repo, "rev-parse", head + ":" + path),
+                "Candidate inputs or release policy changed")
+
+
+def artifact_source(run_id, prefix):
+    require(type(run_id) is int and run_id > 0
+            and prefix in {"clientflow-candidate-preparation-",
+                           "clientflow-approved-metadata-"},
+            "Invalid source artifact request")
+    data = api(f"actions/runs/{run_id}/artifacts?per_page=100")
+    items = data["artifacts"]
+    require(type(data["total_count"]) is int
+            and data["total_count"] == len(items) <= 100,
+            "Incomplete source artifact inventory")
+    matches = [item for item in items
+               if isinstance(item.get("name"), str)
+               and item["name"].startswith(prefix)]
+    require(len(matches) == 1, "Missing or ambiguous source artifact")
+    item = matches[0]
+    source = item["name"][len(prefix):]
+    require(SHA.fullmatch(source) and item.get("expired") is False
+            and type(item.get("id")) is int and item["id"] > 0
+            and type(item.get("size_in_bytes")) is int
+            and 0 < item["size_in_bytes"] <= MAX_METADATA
+            and (item.get("workflow_run") or {}).get("id") == run_id,
+            "Invalid source artifact binding")
+    return source
+
 
 def require(ok, message):
     if not ok:
@@ -139,38 +198,46 @@ def existing_attempt(pages, workflow, sha):
         rows.extend(page["workflow_runs"])
     require(len(rows) == count and len({r["id"] for r in rows}) == count,
             "Incomplete dispatch inventory")
+    require(workflow in {APPROVAL, ARCHIVE} and SHA.fullmatch(sha),
+            "Invalid continuation attempt identity")
+    title = ("ClientFlow approval " if workflow == APPROVAL else "ClientFlow archive ") + sha
     for row in rows:
         require(row.get("path") == ".github/workflows/" + workflow
                 and row.get("event") == "workflow_dispatch" and row.get("head_branch") == "main"
-                and row.get("head_sha") == sha
+                and isinstance(row.get("head_sha"), str) and SHA.fullmatch(row["head_sha"])
+                and isinstance(row.get("display_title"), str)
                 and (row.get("head_repository") or {}).get("full_name") == REPO,
                 "Unexpected dispatch inventory row")
-    return bool(rows)
+    # Include attempts from later workflow commits for this immutable source.
+    # An ambiguous failed attempt must never cause an automatic retry.
+    return any(row["head_sha"] == sha or row["display_title"] == title for row in rows)
 
 
 def dispatch(workflow, sha, inputs):
     require(workflow in {APPROVAL, ARCHIVE}, "Unexpected continuation destination")
+    source = inputs.get("expected_source_sha", sha)
+    require(SHA.fullmatch(source) and SHA.fullmatch(sha), "Invalid dispatch SHA")
     endpoint = (f"repos/{REPO}/actions/workflows/{workflow}/runs"
-                f"?event=workflow_dispatch&branch=main&head_sha={sha}&per_page=100")
+                "?event=workflow_dispatch&branch=main&per_page=100")
     pages = json.loads(command("gh", "api", "--paginate", "--slurp", endpoint))
-    if existing_attempt(pages, workflow, sha):
+    if existing_attempt(pages, workflow, source):
         return "ALREADY_ATTEMPTED_NO_DISPATCH"
     if main_head() != sha:
         return "STALE_MAIN_NO_DISPATCH"
     args = ["gh", "api", "--method", "POST",
             f"repos/{REPO}/actions/workflows/{workflow}/dispatches", "-f", "ref=main"]
-    for key, value in inputs.items():
+    for key, value in {**inputs, "expected_workflow_sha": sha}.items():
         args += ["-f", f"inputs[{key}]={value}"]
     command(*args)
     return "CANONICAL_" + ("APPROVAL" if workflow == APPROVAL else "ARCHIVE") + "_DISPATCH_ACCEPTED"
 
 
 def matrix_proof(sha, rid, version, run_id):
-    require_run(api(f"actions/runs/{run_id}"), run_id=run_id, workflow=MATRIX, sha=sha,
-                events={"workflow_run", "workflow_dispatch"})
     binding = matrix.resolve(sha, ROOT)
-    require(binding["matrix_run_id"] == run_id and binding["matrix_audit_commit"] == sha,
-            "Matrix is not the selected canonical run")
+    audit = binding["matrix_audit_commit"]
+    require(binding["matrix_run_id"] == run_id, "Matrix is not the selected canonical run")
+    require_run(api(f"actions/runs/{run_id}"), run_id=run_id, workflow=MATRIX, sha=audit,
+                events={"workflow_run", "workflow_dispatch"})
     report, digest, artifact_id = metadata(run_id, "clientflow-candidate-preparation-" + sha,
                                            "CANDIDATE_PREPARATION_MATRIX.json")
     require(artifact_id == binding["matrix_artifact_id"], "Matrix artifact identity changed")
@@ -180,11 +247,11 @@ def matrix_proof(sha, rid, version, run_id):
     record, _, _ = metadata(build_id, "clientflow-reproducible-metadata-" + sha,
                             "REPRODUCIBILITY.json")
     candidate, installer = build_digests(record, sha=sha, rid=rid, version=version)
-    matrix.verify(report, repo=ROOT, source=sha, candidate=candidate, build_run_id=build_id, audit=sha)
+    matrix.verify(report, repo=ROOT, source=sha, candidate=candidate, build_run_id=build_id, audit=audit)
     return {"build_id": build_id, "candidate": candidate, "installer": installer,
             "reference": reference(rid, build_id, run_id),
             "matrix": {"run_id": run_id, "artifact_id": artifact_id,
-                       "audit_commit": sha, "report_sha256": digest}}
+                       "audit_commit": audit, "report_sha256": digest}}
 
 
 def archive_inputs(record, proof, *, sha, approval_id):
@@ -205,15 +272,51 @@ def archive_inputs(record, proof, *, sha, approval_id):
             "expected_approval_reference": proof["reference"], "confirm_archive": "true"}
 
 
+def evidence_identity(head):
+    event_name = os.environ["GITHUB_EVENT_NAME"]
+    if event_name == "workflow_run":
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+        audit = event["workflow_run"]["head_sha"]
+        workflow, run_id = event_identity(event, audit)
+    elif event_name == "workflow_dispatch":
+        raw = os.environ.get("EVIDENCE_RUN_ID", "")
+        require(os.environ.get("GITHUB_REF") == "refs/heads/main"
+                and re.fullmatch(r"[1-9][0-9]{0,18}", raw),
+                "Invalid explicit recovery evidence")
+        run_id = int(raw)
+        run = api(f"actions/runs/{run_id}")
+        audit = run.get("head_sha")
+        path = run.get("path")
+        require(path in {".github/workflows/" + MATRIX, ".github/workflows/" + APPROVAL},
+                "Unexpected recovery evidence workflow")
+        workflow = path.rsplit("/", 1)[1]
+    else:
+        raise ValueError("Unexpected continuation event")
+    run = api(f"actions/runs/{run_id}")
+    require_run(run, run_id=run_id, workflow=workflow, sha=audit,
+                events={"workflow_run", "workflow_dispatch"} if workflow == MATRIX
+                else {"workflow_dispatch"})
+    matrix.git(ROOT, "merge-base", "--is-ancestor", audit, head)
+    return workflow, run_id, audit
+
+
 def run():
-    sha = os.environ["GITHUB_SHA"]
-    require(os.environ["GITHUB_REPOSITORY"] == REPO and os.environ["GITHUB_EVENT_NAME"] == "workflow_run",
-            "Unexpected repository or event")
-    workflow, run_id = event_identity(json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes()), sha)
-    require(command("git", "rev-parse", "HEAD").strip() == sha and not command(
+    head = os.environ["GITHUB_SHA"]
+    stage("trusted_main")
+    require(os.environ["GITHUB_REPOSITORY"] == REPO and SHA.fullmatch(head),
+            "Unexpected repository or checkout SHA")
+    require(command("git", "rev-parse", "HEAD").strip() == head and not command(
         "git", "status", "--porcelain=v1", "--untracked-files=all").strip(), "Untrusted checkout")
-    if main_head() != sha:
+    if main_head() != head:
         return "STALE_MAIN_NO_DISPATCH"
+    stage("evidence_provenance")
+    workflow, run_id, audit = evidence_identity(head)
+    stage("candidate_source")
+    source = artifact_source(run_id, "clientflow-candidate-preparation-" if workflow == MATRIX
+                             else "clientflow-approved-metadata-")
+    require_candidate_continuity(ROOT, source, head)
+    matrix.git(ROOT, "merge-base", "--is-ancestor", source, audit)
+    stage("current_source_gate")
     report = inspect(ROOT)
     require(report["source_verified"], "Source integrity failed")
     if not report["candidate_identity_advanced"]:
@@ -221,22 +324,31 @@ def run():
     version = report["version"]
     rid = f"clientflow-{version}-seq-{report['release_sequence']}"
     require(source_preflight(ROOT)["release_id"] == rid, "Candidate source differs")
-    command(sys.executable, "scripts/verify_github_ci_run.py", "--repository", REPO,
-            "--sha", sha, "--workflow", "ci.yml", "--head-branch", "main")
+    stage("green_ci")
+    for sha in dict.fromkeys((head, source)):
+        command(sys.executable, "scripts/verify_github_ci_run.py", "--repository", REPO,
+                "--sha", sha, "--workflow", "ci.yml", "--head-branch", "main")
+    stage("remote_inventory")
     verify_remote_inventory(REPO, ROOT)
     if workflow == MATRIX:
-        proof = matrix_proof(sha, rid, version, run_id)
-        return dispatch(APPROVAL, sha, {"expected_source_sha": sha,
+        stage("matrix_proof")
+        proof = matrix_proof(source, rid, version, run_id)
+        stage("approval_dispatch")
+        return dispatch(APPROVAL, head, {"expected_source_sha": source,
             "expected_candidate_sha256": proof["candidate"], "expected_installer_sha256": proof["installer"],
             "approval_reference": proof["reference"], "approve_release": "true"})
-    require_run(api(f"actions/runs/{run_id}"), run_id=run_id, workflow=APPROVAL, sha=sha,
-                events={"workflow_dispatch"})
-    record, _, _ = metadata(run_id, "clientflow-approved-metadata-" + sha, "APPROVAL.json")
-    proof = matrix_proof(sha, rid, version, record["compatibility_matrix"]["run_id"])
+    stage("approval_proof")
+    # A new producer definition requires a separately reviewed approval.
+    approval_path = ".github/workflows/" + APPROVAL
+    require(matrix.git(ROOT, "rev-parse", audit + ":" + approval_path)
+            == matrix.git(ROOT, "rev-parse", head + ":" + approval_path),
+            "Approval producer changed")
+    record, _, _ = metadata(run_id, "clientflow-approved-metadata-" + source, "APPROVAL.json")
+    proof = matrix_proof(source, rid, version, record["compatibility_matrix"]["run_id"])
     if record.get("approval_reference") != proof["reference"]:
         return "MANUAL_APPROVAL_NO_AUTOMATIC_ARCHIVE"
-    return dispatch(ARCHIVE, sha, archive_inputs(record, proof, sha=sha, approval_id=run_id))
-
+    stage("archive_dispatch")
+    return dispatch(ARCHIVE, head, archive_inputs(record, proof, sha=source, approval_id=run_id))
 
 def main():
     try:
