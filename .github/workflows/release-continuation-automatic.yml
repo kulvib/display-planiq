@@ -5,6 +5,12 @@ name: ClientFlow automatic technical release continuation
     workflows: [ClientFlow exact archive candidate preparation matrix, Canonical ClientFlow release approval]
     types: [completed]
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      evidence_run_id:
+        description: Exact successful canonical matrix or approval run (engineering recovery only)
+        required: true
+        type: string
 
 permissions: {}
 
@@ -16,10 +22,11 @@ jobs:
   dispatch:
     name: Admit exact verified technical continuation
     if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.head_sha == github.sha
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -37,4 +44,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
+          EVIDENCE_RUN_ID: ${{ inputs.evidence_run_id }}
         run: python3 scripts/clientflow_automatic_release_continuation.py
