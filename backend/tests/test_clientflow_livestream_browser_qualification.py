@@ -270,3 +270,29 @@ def test_worker_cgroup_diagnostics_are_numeric_and_content_free(tmp_path, monkey
     assert worker.resource_counters(root,membership)=={}
     membership.unlink()
     assert worker.resource_counters(root,membership)=={}
+
+
+def test_isolated_browser_worker_keeps_measured_task_budget_and_security_boundary():
+    from configparser import ConfigParser
+    parser = ConfigParser(interpolation=None, strict=True)
+    parser.read(ROOT / "client/systemd/clientflow-livestream-browser-qualification.service")
+    service = parser["Service"]
+    assert service["TasksMax"] == "256"
+    assert service["MemoryMax"] == "768M"
+    assert service["CPUQuota"] == "100%"
+    assert service["RuntimeMaxSec"] == "60"
+    assert service["TimeoutStopSec"] == "5"
+    assert service["KillMode"] == "control-group"
+    assert service["User"] == service["Group"] == "clientflow-ls-browser"
+    assert service["CapabilityBoundingSet"] == ""
+    assert service["UMask"] == "0077"
+    assert service["ProtectSystem"] == "strict"
+    for key in ("NoNewPrivileges", "PrivateNetwork", "PrivateTmp", "PrivateDevices",
+                "ProtectHome", "ProtectKernelTunables", "ProtectKernelModules",
+                "ProtectKernelLogs", "ProtectControlGroups", "RestrictSUIDSGID",
+                "LockPersonality", "RestrictRealtime"):
+        assert service.getboolean(key)
+    assert set(service["RestrictAddressFamilies"].split()) == {
+        "AF_UNIX", "AF_INET", "AF_INET6", "AF_NETLINK"}
+    assert service["ExecStart"] == (
+        "/opt/clientflow/active/client-runtime/libexec/livestream-browser-qualification")

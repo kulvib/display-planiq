@@ -1657,3 +1657,23 @@ Shout similarly reports fixed local failure stages while preserving its
 existing denial, cleanup, timeout and proof contract. No automatic retry
 reset or change to the signed 1260 installation. This is diagnostics,
 not a claim that the underlying HLS or visual Shout problem is fixed.
+
+### 69F-I66D-B — measured isolated Chromium task budget
+
+Physical Viborg1 test, 2026-12-08 06:28:53 UTC onward, unchanged signed
+1260 runtime and Chrome 152.0.7977.82. Two temporary services ran the same
+2560x1080 Canvas animation and 128 local HTTP requests, with the same
+768 MiB memory cap, one-core CPU quota, dedicated account, Chrome sandbox
+and private network. At TasksMax=128, pids.peak=128, pids.events.max=8,
+four HTTP-handler RuntimeErrors, workload_completed=false, memory peak
+306421760 bytes. At TasksMax=256, pids.peak=136, pids.events.max=0,
+no HTTP-handler errors, workload_completed=true, 188 animation frames,
+128 requests in 4172 ms, memory peak 338898944 bytes. Neither run had
+memory max or OOM events. This reproduces the observed thread-start
+failure under the original task limit. Set the versioned one-shot unit
+TasksMax=256; leave memory, CPU, sandbox, identity, network, runtime timeout
+and cleanup unchanged. The additional capacity is a bounded measured
+correction, not an unlimited task budget. The Canvas probe does not decode
+HLS; actual Hls.js playback under the new installed service remains a
+required successor acceptance. No qualification PASS was created and no
+signed client files or existing service configuration were modified.
