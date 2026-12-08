@@ -151,7 +151,7 @@ export default function LivestreamFullscreenViewport({containerRef,videoRef,medi
       </Tooltip>
       {fullscreenError && <Typography role="alert" variant="caption">{fullscreenError}</Typography>}
     </Stack>}
-    {fullscreen && statusMeta && <Stack direction="row" alignItems="center" gap={1}
+    {fullscreen && statusMeta && <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap" useFlexGap
       data-testid="livestream-fullscreen-status" role="status" aria-live="polite"
       sx={{position:"relative",zIndex:50,flex:"0 0 auto",px:1.5,py:.75,
         bgcolor:statusMeta.severity==="success"?"#064e3b":statusMeta.severity==="error"?"#7f1d1d":

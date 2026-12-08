@@ -1696,3 +1696,23 @@ metadata and verify the shared fullscreen integration. Physical browser
 acceptance remains required. Native RDP input is not yet automatically
 qualified; the isolated challenge surface still lacks compositor-level
 input routing isolation and verified browser session orchestration.
+
+### 69F-I67B — scoped Home status projection
+
+Home presents the existing authorized Control Room bulk list rather than
+opening per-client endpoints or starting any RD/LS sessions. One request
+per visible page every 60s, no overlap, ten-second timeout, cancellation
+on hidden/unmount/logout and principal-keyed component identity. The
+local five-second expiry clock does not generate network traffic. Expired
+snapshot or canonical domain lease cannot remain green; same-boot Display
+and System reports are independently required. A reported stopped kiosk
+is neutral, an expected but stopped kiosk is red, pending operations and
+windowed mode are warning, and absent evidence stays neutral. Version
+and last contact are explicitly last reported. The existing display
+projection's browser_requested boolean is added to the narrow list schema;
+no additional database query, mutation, credential or privilege. The list
+is paged at 12 and preserves backend organization/role scope. This first
+Home view deliberately does not claim RD, LS or release-operation health
+from the shared Status/Display/System projection; these need their own
+current authenticated lifecycle evidence. No operator acceptance or
+functional qualification gate is awarded by the Home presentation.

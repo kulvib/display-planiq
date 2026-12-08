@@ -435,6 +435,7 @@ class ClientControlRoomListRead(ClientBase):
     browser_fullscreen: str = "unknown"
     chrome_color: Optional[str] = None
     chrome_running: Optional[bool] = None
+    browser_requested: Optional[bool] = None
     chrome_step: Optional[str] = None
     # Read-only Display deadline, derived from the already-loaded status row.
     # List-page interpolation must never require a per-client read or DB tick.
