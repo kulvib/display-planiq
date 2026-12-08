@@ -1716,3 +1716,24 @@ Home view deliberately does not claim RD, LS or release-operation health
 from the shared Status/Display/System projection; these need their own
 current authenticated lifecycle evidence. No operator acceptance or
 functional qualification gate is awarded by the Home presentation.
+
+### 69F-I68B — native RDP independent presentation observation
+
+The existing content-free browser observation formerly checked only fit
+geometry. It now checks explicitly selected fit, native and 25–200 percent
+zoom against the independent source and actual viewport, including the
+expected fullscreen state, complete unscrolled canvas, centered placement,
+unchanged frame tree and geometry, and matching actual challenge pixels.
+Qualification requires a sufficiently large viewport for complete native
+or zoom observation; operator scroll/zoom behavior remains unchanged.
+No input, navigation, emulation, credentials or new session authority is
+introduced. The existing clipped pixel capture is confined to the
+caller-owned dedicated qualification browser, not the physical kiosk.
+Synthetic CDP tests exercise actual PNG decoding and negative navigation,
+geometry, fullscreen, mode and marker cases. These are component tests,
+not an actual native RDP login, input or concurrent Livestream PASS.
+The ordinary encrypted transport currently does not independently prove
+successful RDP login; do not infer it from forwarded byte counters. Native
+GNOME desktop sharing routes input to the real desktop, and the isolated
+GTK challenge surface's focus polling alone cannot guarantee input routing
+on focus loss. No machine input admission has been opened.

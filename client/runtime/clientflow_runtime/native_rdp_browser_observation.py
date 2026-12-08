@@ -21,7 +21,11 @@ EXPRESSION = """(() => {
   const canvas = d.querySelector('#viewport > canvas#canvas');
   const v = d.getElementById('viewport'), status = d.getElementById('status');
   if (!canvas || canvas.tagName !== 'CANVAS' || !v || !status || !status.hidden) return null;
-  const fr = f.getBoundingClientRect(), cr = canvas.getBoundingClientRect();
+  const fr = f.getBoundingClientRect(), cr = canvas.getBoundingClientRect(), vr = v.getBoundingClientRect();
+  const fs = getComputedStyle(f), vs = w.getComputedStyle(v);
+  if (fs.transform!=='none'||fs.filter!=='none'||Number(fs.opacity)!==1||
+      vs.transform!=='none'||vs.filter!=='none'||Number(vs.opacity)!==1||
+      v.clientLeft!==0||v.clientTop!==0||v.scrollLeft!==0||v.scrollTop!==0) return null;
   if (Math.abs(fr.width-w.innerWidth)>1 || Math.abs(fr.height-w.innerHeight)>1 ||
       f.clientLeft!==0 || f.clientTop!==0) return null;
   const points = [[.125,.125],[.875,.125],[.125,.875],[.875,.875],[.5,.5]];
@@ -34,12 +38,13 @@ EXPRESSION = """(() => {
      cs.transform!=='none'||cs.filter!=='none') return null;
   return {source_width:canvas.width,source_height:canvas.height,
     left:fr.left+cr.left,top:fr.top+cr.top,width:cr.width,height:cr.height,
+    viewport_left:fr.left+vr.left,viewport_top:fr.top+vr.top,
     viewport_width:v.clientWidth,viewport_height:v.clientHeight,
     unoccluded,fullscreen:!!document.fullscreenElement?.contains(f)};
 })()"""
 
 FIELDS = {"source_width","source_height","left","top","width","height",
-          "viewport_width","viewport_height","unoccluded","fullscreen"}
+          "viewport_left","viewport_top","viewport_width","viewport_height","unoccluded","fullscreen"}
 
 
 def _tree(result, expected_page, expected_viewer):
@@ -57,7 +62,7 @@ def _tree(result, expected_page, expected_viewer):
     return outer, inner["id"], inner["loaderId"]
 
 
-def _clip(value, metrics, source):
+def _clip(value, metrics, source, *, mode="fit", zoom=100, expected_fullscreen=None):
     require(isinstance(value,dict) and set(value)==FIELDS
             and value["unoccluded"] is True and type(value["fullscreen"]) is bool)
     sw,sh = source
@@ -68,16 +73,25 @@ def _clip(value, metrics, source):
             and (value["source_width"],value["source_height"])==source)
     vw,vh = value["viewport_width"],value["viewport_height"]
     require(32<=vw<=16384 and 32<=vh<=16384)
-    x,y,w,h = (value[k] for k in ("left","top","width","height"))
-    require(all(type(v) in (int,float) and math.isfinite(v) for v in (x,y,w,h)))
-    fit = min(1,vw/sw,vh/sh)
-    require(abs(w-math.floor(sw*fit))<=1 and abs(h-math.floor(sh*fit))<=1)
+    x,y,w,h,vx,vy = (value[k] for k in ("left","top","width","height","viewport_left","viewport_top"))
+    require(all(type(v) in (int,float) and math.isfinite(v) for v in (x,y,w,h,vx,vy)))
+    require(expected_fullscreen is None or type(expected_fullscreen) is bool)
+    require(expected_fullscreen is None or value["fullscreen"] is expected_fullscreen)
+    require(mode in ("fit","native","zoom") and type(zoom) is int and 25<=zoom<=200)
+    scale = min(1,vw/sw,vh/sh) if mode=="fit" else 1 if mode=="native" else zoom/100
+    expected_w,expected_h=math.floor(sw*scale),math.floor(sh*scale)
+    require(w==expected_w and h==expected_h)
+    # Only complete unscrolled challenge surfaces can be qualified.
+    # This does not restrict ordinary operator scroll or zoom.
+    require(0<w<=vw and 0<h<=vh
+            and abs(x-(vx+(vw-w)/2))<=1 and abs(y-(vy+(vh-h)/2))<=1)
     viewport=metrics["cssVisualViewport"]
     px,py,pw,ph,scale=(viewport[k] for k in ("pageX","pageY","clientWidth","clientHeight","scale"))
     require(all(type(n) in (int,float) and math.isfinite(n) for n in (px,py,pw,ph,scale))
             and 0<=px<=10000000 and 0<=py<=10000000
             and 32<=pw<=16384 and 32<=ph<=16384 and scale==1)
-    require(x>=0 and y>=0 and x+w<=pw+0.01 and y+h<=ph+0.01)
+    require(vx>=0 and vy>=0 and vx+vw<=pw+0.01 and vy+vh<=ph+0.01
+            and x>=0 and y>=0 and x+w<=pw+0.01 and y+h<=ph+0.01)
     left,top=math.ceil(px+x),math.ceil(py+y)
     width,height=math.floor(px+x+w)-left,math.floor(py+y+h)-top
     require(width>=192 and height>=64)
@@ -86,8 +100,9 @@ def _clip(value, metrics, source):
     return {"x":left,"y":top,"width":width,"height":height,"scale":sample_scale}
 
 
-async def observe_native_surface(socket, *, page_url, viewer_url, marker, source):
-    """Read the exact fitted RDP canvas twice around a real CDP pixel capture.
+async def observe_native_surface(socket, *, page_url, viewer_url, marker, source,
+                                 mode="fit", zoom=100, expected_fullscreen=None):
+    """Read an exact fully visible RDP canvas twice around a real CDP pixel capture.
 
     The socket is an existing caller-owned dedicated Chrome page connection;
     never discover or attach to a user's or the kiosk's debugging port here.
@@ -109,7 +124,8 @@ async def observe_native_surface(socket, *, page_url, viewer_url, marker, source
             "contextId":context,"returnByValue":True,"silent":True,"awaitPromise":False})
         require("exceptionDetails" not in response)
         value=response.get("result",{}).get("value")
-        clip=_clip(value,await _rpc(socket,ident+1,"Page.getLayoutMetrics"),source)
+        clip=_clip(value,await _rpc(socket,ident+1,"Page.getLayoutMetrics"),source,
+                   mode=mode,zoom=zoom,expected_fullscreen=expected_fullscreen)
         return value,clip
 
     value,clip=await geometry(103)
@@ -123,4 +139,5 @@ async def observe_native_surface(socket, *, page_url, viewer_url, marker, source
     require(proof["marker_visible"] is True and proof["nonuniform"] is True)
     return {"source_width":source[0],"source_height":source[1],
             "display_width":value["width"],"display_height":value["height"],
-            "actual_compositor_challenge_match":True,"fullscreen":value["fullscreen"]}
+            "actual_compositor_challenge_match":True,"fullscreen":value["fullscreen"],
+            "display_mode":mode,"zoom_percent":zoom if mode=="zoom" else None}

@@ -66,3 +66,77 @@ def test_bounded_png_matches_same_visual_challenge_not_generic_nonuniformity():
     assert not pixels.observe_png(encode((b"\x00"+row)*height),clip,marker="1"*24)["marker_visible"]
     mixed=(b"\x00"+row)*(height//2)+(b"\x00"+bytes((192,32,32))*width)*(height-height//2)
     assert not pixels.observe_png(encode(mixed),clip,marker=marker)["marker_visible"]
+
+
+@pytest.mark.parametrize("source,viewport,mode,zoom,dimensions", [
+    ((2560,1080),(1280,720),"fit",100,(1280,540)),
+    ((1080,1920),(1280,960),"fit",100,(540,960)),
+    ((640,480),(1280,720),"fit",100,(640,480)),
+    ((2560,1080),(3000,1600),"native",100,(2560,1080)),
+    ((2560,1080),(1600,900),"zoom",50,(1280,540)),
+    ((1280,720),(2800,1600),"zoom",200,(2560,1440)),
+])
+@pytest.mark.parametrize("fullscreen", [False, True])
+def test_native_rdp_canvas_modes_use_independent_geometry_and_fullscreen(source,viewport,mode,zoom,dimensions,fullscreen):
+    from clientflow_runtime import native_rdp_browser_observation as rd
+    sw,sh=source
+    vw,vh=viewport
+    w,h=dimensions
+    value={"source_width":sw,"source_height":sh,"left":(vw-w)/2+10,"top":(vh-h)/2+20,
+        "width":w,"height":h,"viewport_left":10,"viewport_top":20,
+        "viewport_width":vw,"viewport_height":vh,"unoccluded":True,"fullscreen":fullscreen}
+    metrics={"cssVisualViewport":{"pageX":0,"pageY":0,"clientWidth":vw+20,"clientHeight":vh+40,"scale":1}}
+    clip=rd._clip(value,metrics,source,mode=mode,zoom=zoom,expected_fullscreen=fullscreen)
+    assert abs(clip["width"]-w)<=1 and abs(clip["height"]-h)<=1
+    for changes in ({"fullscreen":not fullscreen},{"unoccluded":False},{"width":w+2},
+                    {"left":value["left"]+3},{"source_width":sw+1},
+                    {"viewport_left":-100},{"viewport_width":w-1},
+                    {"top":-10},{"height":float("nan")}):
+        with pytest.raises(ValueError):
+            rd._clip({**value,**changes},metrics,source,mode=mode,zoom=zoom,expected_fullscreen=fullscreen)
+
+
+@pytest.mark.parametrize("failure", ["none","navigation","inner_navigation","geometry","wrong_marker","wrong_mode","wrong_fullscreen"])
+def test_native_rdp_observation_requires_matching_pixels_and_stable_frame_tree(monkeypatch, failure):
+    import asyncio
+    from clientflow_runtime import native_rdp_browser_observation as rd
+    marker="010011100101010110101001"
+    outer="http://127.0.0.1:8123/clients/3"
+    inner="http://127.0.0.1:8123/native-rdp/viewer.html"
+    def tree(after):
+        return {"frameTree":{"frame":{"id":"outer","loaderId":"outer2" if after and failure=="navigation" else "outer1","url":outer},
+            "childFrames":[{"frame":{"id":"inner","loaderId":"inner2" if after and failure=="inner_navigation" else "inner1",
+              "parentId":"outer","url":inner}}]}}
+    geometry={"source_width":2560,"source_height":1080,"left":0,"top":90,"width":1280,"height":540,
+              "viewport_left":0,"viewport_top":0,"viewport_width":1280,"viewport_height":720,
+              "unoccluded":True,"fullscreen":True}
+    metrics={"cssVisualViewport":{"pageX":0,"pageY":0,"clientWidth":1280,"clientHeight":720,"scale":1}}
+    width,height=480,202
+    row=b"".join(bytes((192,32,32) if bit=="0" else (32,32,192))*20
+                 for bit in (marker if failure!="wrong_marker" else "1"*24))
+    raw=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",width,height,8,2,0,0,0)) \
+        +chunk(b"IDAT",zlib.compress((b"\x00"+row)*height))+chunk(b"IEND",b"")
+    calls=[]
+    async def rpc(socket,ident,method,params=None):
+        calls.append(method)
+        if method=="Page.getFrameTree": return tree(ident==108)
+        if method=="Page.createIsolatedWorld": return {"executionContextId":2}
+        if method=="Runtime.evaluate":
+            return {"result":{"value":{**geometry, "left":1 if ident==106 and failure=="geometry" else 0}}}
+        if method=="Page.getLayoutMetrics": return metrics
+        if method=="Page.captureScreenshot": return {"data":base64.b64encode(raw).decode()}
+        pytest.fail("unexpected CDP action")
+    monkeypatch.setattr(rd,"_rpc",rpc)
+    run=lambda:asyncio.run(rd.observe_native_surface(None,page_url=outer,viewer_url=inner,marker=marker,
+        source=(2560,1080),mode="native" if failure=="wrong_mode" else "zoom",zoom=50,
+        expected_fullscreen=failure!="wrong_fullscreen"))
+    if failure=="none":
+        result=run()
+        assert result=={"source_width":2560,"source_height":1080,"display_width":1280,"display_height":540,
+            "actual_compositor_challenge_match":True,"fullscreen":True,"display_mode":"zoom","zoom_percent":50}
+        assert calls.count("Page.captureScreenshot")==1
+    else:
+        with pytest.raises(ValueError):
+            run()
+    assert not any(method.startswith(("Input.","Emulation.")) for method in calls)
+
