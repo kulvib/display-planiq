@@ -11,6 +11,7 @@ from pathlib import Path
 import secrets
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -24,6 +25,66 @@ HTML = b"""<!doctype html><meta charset="utf-8"><title>ClientFlow qualification<
 <script src="./hls.js"></script><script type="module" src="./proof.mjs"></script>"""
 CSP = ("default-src 'none'; script-src 'self'; connect-src 'self'; media-src 'self' blob:; "
        "worker-src blob: 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+
+
+DIAGNOSTIC_PHASES = frozenset({
+    "request_handler", "resource_reserve", "chrome_launch",
+    "chrome_exited", "playback_deadline", "socket_job_failed",
+})
+
+
+def resource_counters(root=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup")):
+    """Optional numeric cgroup v2 evidence only; never paths or raw errors."""
+    try:
+        lines = membership.read_text().splitlines()
+        members = [line[3:] for line in lines if line.startswith("0::")]
+        if len(members) != 1 or not members[0].startswith("/"):
+            return {}
+        root = root.resolve()
+        directory = (root / members[0].lstrip("/")).resolve()
+        if not directory.is_relative_to(root):
+            return {}
+    except (OSError, ValueError):
+        return {}
+    result = {}
+    def integer(raw):
+        return int(raw) if raw.isascii() and raw.isdecimal() and len(raw) <= 20 else None
+    for name in ("pids.current", "pids.max", "pids.peak", "memory.current", "memory.peak", "memory.max"):
+        try:
+            raw = (directory / name).read_text().strip()
+            value = integer(raw)
+            if value is not None:
+                result[name] = value
+            elif raw == "max" and name.endswith(".max"):
+                result[name] = "max"
+        except (OSError, ValueError):
+            pass
+    for name, keys in (("pids.events", {"max"}), ("memory.events", {"max", "oom", "oom_kill"})):
+        try:
+            for line in (directory / name).read_text().splitlines():
+                parts = line.split()
+                if len(parts) == 2 and parts[0] in keys:
+                    value = integer(parts[1])
+                    if value is not None:
+                        result[name + "." + parts[0]] = value
+        except (OSError, ValueError):
+            pass
+    return result
+
+
+def diagnostic(phase):
+    if phase not in DIAGNOSTIC_PHASES:
+        return
+    print("CLIENTFLOW_LS_BROWSER_DIAGNOSTIC=" + json.dumps(
+        {"phase": phase, "resources": resource_counters()}, sort_keys=True),
+        file=sys.stderr, flush=True)
+
+
+class QualificationHTTPServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        # Includes thread creation failure before a handler even runs.
+        # Do not log paths, URLs, request bodies, addresses or tracebacks.
+        diagnostic("request_handler")
 
 
 def resource_ready():
@@ -49,6 +110,7 @@ def run_browser(header, assets, *, binary=CHROME, spawn=subprocess.Popen, check_
         wire.verify_asset(item,assets[item["name"]])
     wire.require(set(assets)=={item["name"] for item in header["assets"]})
     if check_resources and not resource_ready():
+        diagnostic("resource_reserve")
         raise RuntimeError("Browser qualification resource reserve unavailable")
     binary = validate_binary(binary)
     prefix = "/" + secrets.token_hex(24) + "/"
@@ -98,7 +160,7 @@ def run_browser(header, assets, *, binary=CHROME, spawn=subprocess.Popen, check_
             except (ValueError,TypeError,KeyError,OSError):
                 self.send_error(400)
 
-    server = ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    server = QualificationHTTPServer(("127.0.0.1",0),Handler)
     server.daemon_threads = True
     thread = threading.Thread(target=server.serve_forever,daemon=True)
     thread.start()
@@ -120,11 +182,19 @@ def run_browser(header, assets, *, binary=CHROME, spawn=subprocess.Popen, check_
                 "--user-data-dir="+str(path/"profile"),
                 f"http://127.0.0.1:{server.server_port}{prefix}"]
             try:
-                process = spawn(command,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,env=environment,start_new_session=True,close_fds=True)
+                try:
+                    process = spawn(command,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,env=environment,start_new_session=True,close_fds=True)
+                except (OSError, RuntimeError, subprocess.SubprocessError):
+                    diagnostic("chrome_launch")
+                    raise
                 deadline = time.monotonic()+26
                 while not completed.wait(.1):
-                    if process.poll() is not None or time.monotonic() >= deadline:
+                    if process.poll() is not None:
+                        diagnostic("chrome_exited")
+                        raise RuntimeError("Actual Chromium playback not observed")
+                    if time.monotonic() >= deadline:
+                        diagnostic("playback_deadline")
                         raise RuntimeError("Actual Chromium playback not observed")
                 return {"job_id":header["job_id"],"nonce":header["nonce"],
                     "generation_id":header["generation_id"],"asset_sha256":wire.asset_fingerprint(header),
@@ -171,6 +241,7 @@ def main():
                 result = run_browser(header,assets)
                 wire.send_json(connection,{"ok":True,"result":result})
             except (ValueError,TypeError,KeyError,RuntimeError,OSError,subprocess.SubprocessError):
+                diagnostic("socket_job_failed")
                 try:
                     wire.send_json(connection,{"ok":False})
                 except OSError:

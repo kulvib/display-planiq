@@ -1639,3 +1639,21 @@ an unrelated candidate and failing later in the anchor verifier. No changes
 to the original recovery, closure, release authority or ordinary operator
 admission. Regression cases cover alternate predecessors and incomplete,
 duplicate or failed return history across distinct client identities.
+
+### 69F-I66C — isolated browser resource diagnostics
+
+The installed 1260 worker failed at 2026-12-08 05:45:58 UTC with Python
+RuntimeError: can't start new thread while ThreadingHTTPServer started a
+request thread. The unit had TasksMax=128, MemoryMax=768M, CPUQuota=100%,
+PrivateNetwork=yes and NoNewPrivileges=yes. Systemd reported 442.7M peak
+memory. This is direct thread-start failure evidence, not proof of the
+specific cgroup limit that caused it. No Chrome OOM or relevant AppArmor
+denial was identified in the provided kernel journal. Preserve the resource
+and sandbox limits pending an isolated measurement of pids.events.max.
+The worker now reports only fixed failure stages and numeric cgroup v2
+resource counters, including PID-limit events and memory events, before
+cleanup; no raw request traceback, media, URLs or credentials. Visual
+Shout similarly reports fixed local failure stages while preserving its
+existing denial, cleanup, timeout and proof contract. No automatic retry
+reset or change to the signed 1260 installation. This is diagnostics,
+not a claim that the underlying HLS or visual Shout problem is fixed.

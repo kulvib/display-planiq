@@ -238,3 +238,34 @@ def test_context_reports_actual_denied_admission_stage(monkeypatch, phase):
     with pytest.raises(q.BrowserQualificationPending) as caught:
         q.context(session,27,runtime_commit="a"*40,now=datetime.now(timezone.utc))
     assert q.pending_phase(caught.value)==phase
+
+
+def test_worker_cgroup_diagnostics_are_numeric_and_content_free(tmp_path, monkeypatch, capsys):
+    from clientflow_runtime import livestream_browser_worker as worker
+    root = tmp_path / "cgroups"
+    group = root / "example"
+    group.mkdir(parents=True)
+    membership = tmp_path / "membership"
+    membership.write_text("0::/example\n")
+    for name, value in {
+        "pids.current": "128\n", "pids.max": "128\n", "pids.peak": "128\n",
+        "pids.events": "max 3\nprivate 7\n", "memory.current": "123\n",
+        "memory.max": "max\n", "memory.peak": "private path\n",
+        "memory.events": "max 2\noom 0\noom_kill 0\nprivate 7\n",
+    }.items():
+        (group / name).write_text(value)
+    observed = worker.resource_counters(root, membership)
+    assert observed == {"pids.current":128,"pids.max":128,"pids.peak":128,
+        "pids.events.max":3,"memory.current":123,"memory.max":"max",
+        "memory.events.max":2,"memory.events.oom":0,"memory.events.oom_kill":0}
+    monkeypatch.setattr(worker,"resource_counters",lambda:observed)
+    worker.QualificationHTTPServer.handle_error(None,None,"private address")
+    worker.diagnostic("private path")
+    import json
+    line = capsys.readouterr().err.strip()
+    assert json.loads(line.split("=",1)[1]) == {"phase":"request_handler","resources":observed}
+    assert "private" not in line
+    membership.write_text("0::/../private\n")
+    assert worker.resource_counters(root,membership)=={}
+    membership.unlink()
+    assert worker.resource_counters(root,membership)=={}
