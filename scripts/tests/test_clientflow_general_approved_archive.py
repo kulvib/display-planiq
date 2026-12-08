@@ -56,7 +56,8 @@ def test_approval_run_inventory_denies_ambiguity(monkeypatch):
     row = {"id": 10, "path": ".github/workflows/release-approve.yml",
            "head_branch": "main", "head_sha": SHA, "event": "workflow_dispatch",
            "head_repository": {"full_name": gate.continuation.REPO},
-           "status": "completed", "conclusion": "success"}
+           "status": "completed", "conclusion": "success",
+           "display_title": "ClientFlow approval " + SHA}
     monkeypatch.setattr(gate.continuation, "command", lambda *a: json.dumps(
         [{"total_count": 1, "workflow_runs": [row]}]))
     monkeypatch.setattr(gate.continuation, "api", lambda _: row)
@@ -77,3 +78,55 @@ def test_workflow_read_only_and_credentials_do_not_enter_reconstruction():
     assert "GH_TOKEN" in job["steps"][1]["env"]
     assert "env" not in job["steps"][2]
     assert set(gate.AUTHORITY) >= {"deployment_authorized", "promotion_authorized", "registry_write_authorized"}
+
+
+def test_prior_source_approval_inventory_filters_unrelated_workflow_commits(monkeypatch):
+    head = "b" * 40
+    row = {"id": 10, "path": ".github/workflows/release-approve.yml",
+           "head_branch": "main", "head_sha": head, "event": "workflow_dispatch",
+           "head_repository": {"full_name": gate.continuation.REPO},
+           "status": "completed", "conclusion": "success",
+           "display_title": "ClientFlow approval " + SHA}
+    other = {**row, "id": 11, "display_title": "ClientFlow approval " + "c"*40}
+    calls = []
+    def command(*args):
+        calls.append(args)
+        return json.dumps([{"total_count": 2, "workflow_runs": [row, other]}])
+    monkeypatch.setattr(gate.continuation, "command", command)
+    monkeypatch.setattr(gate.continuation, "api", lambda path: row)
+    assert gate.successful_approval(SHA) == 10
+    assert "head_sha=" not in calls[0][-1]
+    git_calls = []
+    monkeypatch.setattr(gate, "git", lambda *args: git_calls.append(args) or "d"*40)
+    assert gate.approval_dispatch(10, SHA, head) == head
+    assert ("merge-base", "--is-ancestor", SHA, head) in git_calls
+    row["display_title"] = other["display_title"]
+    with pytest.raises(ValueError, match="source differs"):
+        gate.approval_dispatch(10, SHA, head)
+
+
+def test_archive_provenance_keeps_candidate_separate_from_workflow(monkeypatch):
+    head = "b" * 40
+    row = {"id": 20, "path": ".github/workflows/release-archive-approved.yml",
+           "head_branch": "main", "head_sha": head, "event": "workflow_dispatch",
+           "head_repository": {"full_name": gate.continuation.REPO},
+           "status": "completed", "conclusion": "success",
+           "display_title": "ClientFlow archive " + SHA}
+    monkeypatch.setenv("GITHUB_REPOSITORY", gate.continuation.REPO)
+    monkeypatch.setenv("GITHUB_SHA", head)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setattr(gate, "git", lambda *args: head)
+    monkeypatch.setattr(gate.continuation, "main_head", lambda: head)
+    monkeypatch.setattr(gate.continuation, "api", lambda path: row)
+    seen = []
+    monkeypatch.setattr(gate.continuation, "require_candidate_continuity",
+                        lambda repo, source, current: seen.append((source, current)))
+    commands = []
+    monkeypatch.setattr(gate.continuation, "command", lambda *args: commands.append(args))
+    assert gate.archive_provenance(20, head) == SHA
+    assert seen == [(SHA, head)]
+    assert len(commands) == 2
+    assert {args[args.index("--sha")+1] for args in commands} == {SHA, head}
+    row["display_title"] = "ClientFlow archive invalid"
+    with pytest.raises(ValueError, match="source identity"):
+        gate.archive_provenance(20, head)
