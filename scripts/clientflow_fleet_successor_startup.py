@@ -100,6 +100,12 @@ def entry_scope(mount, fd, *, artifact_owner):
     verify_predecessors(fd, plan)
     from scripts import clientflow_rotation_startup as startup
     startup.verify_retirement_journals(fd, plan, None)
+    from scripts import clientflow_chain_retirement_startup as retirement
+    from service1.clientflow_chain_retirement import journal_scope
+    pending = journal_scope(fd, retirement.reviewed_scopes(plan))
+    require(not pending or (selected[0] == MODES[0]
+                and completion_present(fd, plan) and not present(fd)),
+            "Pending retirement must resume on its completed binding")
     return selected
 
 
