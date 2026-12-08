@@ -258,13 +258,14 @@ def test_worker_cgroup_diagnostics_are_numeric_and_content_free(tmp_path, monkey
     assert observed == {"pids.current":128,"pids.max":128,"pids.peak":128,
         "pids.events.max":3,"memory.current":123,"memory.max":"max",
         "memory.events.max":2,"memory.events.oom":0,"memory.events.oom_kill":0}
-    monkeypatch.setattr(worker,"resource_counters",lambda:observed)
-    worker.QualificationHTTPServer.handle_error(None,None,"private address")
-    worker.diagnostic("private path")
-    import json
-    line = capsys.readouterr().err.strip()
-    assert json.loads(line.split("=",1)[1]) == {"phase":"request_handler","resources":observed}
-    assert "private" not in line
+    with monkeypatch.context() as scoped:
+        scoped.setattr(worker,"resource_counters",lambda:observed)
+        worker.QualificationHTTPServer.handle_error(None,None,"private address")
+        worker.diagnostic("private path")
+        import json
+        line = capsys.readouterr().err.strip()
+        assert json.loads(line.split("=",1)[1]) == {"phase":"request_handler","resources":observed}
+        assert "private" not in line
     membership.write_text("0::/../private\n")
     assert worker.resource_counters(root,membership)=={}
     membership.unlink()
