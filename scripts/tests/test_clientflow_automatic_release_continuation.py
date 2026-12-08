@@ -21,7 +21,8 @@ VERSION = "1.4.10"
 def successful(workflow=gate.MATRIX, event="workflow_run"):
     return {"id": 8, "path": ".github/workflows/" + workflow,
             "head_branch": "main", "head_sha": SHA, "event": event,
-            "head_repository": {"full_name": gate.REPO}, "status": "completed", "conclusion": "success"}
+            "head_repository": {"full_name": gate.REPO}, "status": "completed", "conclusion": "success",
+            "display_title": "ClientFlow approval " + SHA}
 
 
 @pytest.mark.parametrize("key,value", [
@@ -120,7 +121,9 @@ def test_workflow_permission_and_trigger_boundaries():
     assert workflow["permissions"] == {}
     job = workflow["jobs"]["dispatch"]
     assert job["permissions"] == {"contents": "read", "actions": "write"}
-    assert "github.event.workflow_run.head_sha == github.sha" in job["if"]
+    assert "github.event.workflow_run.head_repository.full_name == github.repository" in job["if"]
+    assert "github.ref == 'refs/heads/main'" in job["if"]
+    assert workflow["on"]["workflow_dispatch"]["inputs"]["evidence_run_id"]["required"] is True
     assert job["steps"][0]["with"]["persist-credentials"] is False
     assert workflow["concurrency"]["cancel-in-progress"] is False
     assert "secrets." not in source and "contents: write" not in source
@@ -134,5 +137,105 @@ def test_downstream_automatic_dispatch_fences_concurrent_main_and_reference():
     for source in (approval, archive):
         assert '== ClientFlow/clientflow-*' in source
         assert 'test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"' in source
+        assert 'test "$GITHUB_SHA" = "$EXPECTED_WORKFLOW_SHA"' in source
+        assert "require_candidate_continuity" in source
     assert "automatic_approval_reference_mismatch" in approval
     assert "MATRIX_RUN_ID: ${{ steps.matrix.outputs.matrix_run_id }}" in approval
+
+
+def test_prior_source_is_distinct_from_current_workflow_and_deduplicated(monkeypatch):
+    head = "b" * 40
+    row = successful(gate.APPROVAL, "workflow_dispatch")
+    row["head_sha"] = head
+    row["conclusion"] = "failure"
+    assert gate.existing_attempt([{"total_count": 1, "workflow_runs": [row]}], gate.APPROVAL, SHA)
+    row["display_title"] = "ClientFlow approval " + "c" * 40
+    assert not gate.existing_attempt([{"total_count": 1, "workflow_runs": [row]}], gate.APPROVAL, SHA)
+
+    calls = []
+    monkeypatch.setattr(gate, "command", lambda *args: calls.append(args) or json.dumps(
+        [{"total_count": 0, "workflow_runs": []}]))
+    monkeypatch.setattr(gate, "main_head", lambda: head)
+    assert gate.dispatch(gate.APPROVAL, head, {"expected_source_sha": SHA}) == "CANONICAL_APPROVAL_DISPATCH_ACCEPTED"
+    assert f"inputs[expected_source_sha]={SHA}" in calls[-1]
+    assert f"inputs[expected_workflow_sha]={head}" in calls[-1]
+
+
+def test_candidate_continuity_checks_ancestry_and_exact_inputs(monkeypatch):
+    head = "b" * 40
+    calls = []
+    def git(repo, *args):
+        calls.append(args)
+        if args == ("rev-parse", "HEAD"):
+            return head
+        if args[0] == "merge-base":
+            return ""
+        return "c" * 40
+    monkeypatch.setattr(gate.matrix, "git", git)
+    gate.require_candidate_continuity(ROOT, SHA, head)
+    assert ("merge-base", "--is-ancestor", SHA, head) in calls
+    assert ("rev-parse", SHA + ":client") in calls
+    assert ("rev-parse", head + ":" + gate.matrix.POLICY) in calls
+
+    def changed(repo, *args):
+        if args == ("rev-parse", head + ":client"):
+            return "d" * 40
+        return git(repo, *args)
+    monkeypatch.setattr(gate.matrix, "git", changed)
+    with pytest.raises(ValueError, match="Candidate inputs"):
+        gate.require_candidate_continuity(ROOT, SHA, head)
+
+
+def test_matrix_source_is_read_from_exact_bounded_run_artifact(monkeypatch):
+    prefix = "clientflow-candidate-preparation-"
+    item = {"id": 12, "name": prefix + SHA, "expired": False,
+            "size_in_bytes": 100, "workflow_run": {"id": 8}}
+    monkeypatch.setattr(gate, "api", lambda path: {"total_count": 1, "artifacts": [item]})
+    assert gate.artifact_source(8, prefix) == SHA
+    item["workflow_run"] = {"id": 9}
+    with pytest.raises(ValueError):
+        gate.artifact_source(8, prefix)
+    item["workflow_run"] = {"id": 8}
+    monkeypatch.setattr(gate, "api", lambda path: {"total_count": 2, "artifacts": [
+        item, {**item, "id": 13, "name": prefix + "b" * 40}]})
+    with pytest.raises(ValueError, match="ambiguous"):
+        gate.artifact_source(8, prefix)
+
+
+def test_matrix_proof_accepts_reviewed_audit_commit_distinct_from_source(monkeypatch):
+    audit = "b" * 40
+    row = successful()
+    row["head_sha"] = audit
+    build = successful(gate.BUILD, "workflow_dispatch")
+    build["id"] = 7
+    monkeypatch.setattr(gate, "api", lambda path: row if path.endswith("/8") else build)
+    monkeypatch.setattr(gate.matrix, "resolve", lambda source, repo: {
+        "matrix_run_id": 8, "matrix_artifact_id": 12, "matrix_audit_commit": audit})
+    record = {"schema_version": 1, "reproducible": True, "source_commit": SHA,
+              "release_id": RID, "version": VERSION, "artifacts": {
+                  RID+"-candidate.tar": {"size": 20, "sha256": "c"*64},
+                  "clientflow-installer-"+VERSION+".pyz": {"size": 10, "sha256": "d"*64}}}
+    monkeypatch.setattr(gate, "metadata", lambda run, name, filename:
+        ({"canonical_build_run_id": 7}, "e"*64, 12) if run == 8 else (record, "f"*64, 13))
+    seen = []
+    monkeypatch.setattr(gate.matrix, "verify", lambda report, **kwargs: seen.append(kwargs))
+    proof = gate.matrix_proof(SHA, RID, VERSION, 8)
+    assert seen[0]["source"] == SHA and seen[0]["audit"] == audit
+    assert proof["matrix"]["audit_commit"] == audit
+    assert proof["reference"] == gate.reference(RID, 7, 8)
+
+
+def test_explicit_recovery_uses_successful_ancestor_evidence(monkeypatch):
+    head = "b" * 40
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("EVIDENCE_RUN_ID", "8")
+    row = successful(gate.MATRIX, "workflow_dispatch")
+    monkeypatch.setattr(gate, "api", lambda path: row)
+    calls = []
+    monkeypatch.setattr(gate.matrix, "git", lambda repo, *args: calls.append(args) or "")
+    assert gate.evidence_identity(head) == (gate.MATRIX, 8, SHA)
+    assert calls == [("merge-base", "--is-ancestor", SHA, head)]
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/feature")
+    with pytest.raises(ValueError):
+        gate.evidence_identity(head)
