@@ -227,14 +227,32 @@ def retire_scope(mount, store, scope, *, artifact_owner, active_snapshots,
     digest; the coordinator revalidates the live database and remote bytes.
     """
     required = {row["snapshot"]["target_release_id"]: row["snapshot"]
-                for row in scope["rows"]}
+                for row in scope["rows"]
+                if row["snapshot"]["target_release_id"] not in active_snapshots}
     require(all(verified_archive.get(rid) == snap for rid, snap in required.items()),
             "Fresh independent archive bytes missing")
     intent_name, done_name = journal_names(scope)
     with _directories(mount, store, scope, artifact_owner=artifact_owner) as (dirs, check):
+        # Hash the complete active store once on entry. The exclusive store
+        # and runtime fences remain held; recheck name/inode/size/mtime for
+        # every removal, then rehash the active bytes before completion.
+        active = verify_active(mount, store, active_snapshots, artifact_owner=artifact_owner)
+        metadata = {}
+        for rid, key in active.items():
+            info = os.stat(rid + ".tar", dir_fd=store, follow_symlinks=False)
+            require(inode(info) == key, "Active release replaced")
+            metadata[rid] = (key, info.st_size, info.st_mtime_ns)
+
         def observe():
             require(observe_authority() == authority, "Retirement authority changed")
-            verify_active(mount, store, active_snapshots, artifact_owner=artifact_owner)
+            require(set(os.listdir(store)) - {".managed-publication"} ==
+                    {rid + ".tar" for rid in active}, "Active inventory changed")
+            for rid, expected in metadata.items():
+                info = os.stat(rid + ".tar", dir_fd=store, follow_symlinks=False)
+                require(stat.S_ISREG(info.st_mode) and info.st_uid in {0, artifact_owner}
+                        and not info.st_mode & 0o022
+                        and (inode(info), info.st_size, info.st_mtime_ns) == expected,
+                        "Active release changed during retirement")
             return _observe(mount, scope, dirs, check, artifact_owner=artifact_owner)
 
         state = observe()
@@ -267,6 +285,8 @@ def retire_scope(mount, store, scope, *, artifact_owner, active_snapshots,
             os.fsync(fd)
             checkpoint("removed_" + str(index))
         require(not any(observe()["remaining"]), "Private names remain")
+        require(verify_active(mount, store, active_snapshots, artifact_owner=artifact_owner) == active,
+                "Active release identity changed")
         done = _completion(record)
         _publish_record(mount, done_name, done)
         checkpoint("completion_durable")
