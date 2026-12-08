@@ -26,6 +26,11 @@ IDENTITY = re.compile(r"clientflow-[0-9]+\.[0-9]+\.[0-9]+-seq-[1-9][0-9]*\Z")
 WORKFLOW = "release-build.yml"
 
 
+def stage(name):
+    # Fixed labels only: never print remote output or credentials.
+    print("CLIENTFLOW_BUILD_STAGE=" + name, flush=True)
+
+
 def require_event(event: dict, repository: str, sha: str) -> None:
     run = event["workflow_run"]
     if (not SHA.fullmatch(sha)
@@ -107,6 +112,7 @@ def main_head(repository: str) -> str:
 
 def run() -> str:
     repository, sha = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"]
+    stage("trusted_event")
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     require_event(event, repository, sha)
     if os.environ.get("GITHUB_EVENT_NAME") != "workflow_run":
@@ -117,27 +123,40 @@ def run() -> str:
     if main_head(repository) != sha:
         return "STALE_MAIN_NO_DISPATCH"
     # inspect validates the whole tracked integrity manifest and historic pins.
+    stage("source_integrity")
     report = inspect(ROOT)
     if not report["source_verified"]:
+        print("CLIENTFLOW_BUILD_SOURCE_CHECKS_FAILED=" + ",".join(
+            key for key, result in report.get("checks", {}).items()
+            if result.get("pass") is False), flush=True)
         raise ValueError("source_integrity_failed")
     if not report["candidate_identity_advanced"]:
         return "NO_NEW_BUILD_ELIGIBLE_SOURCE"
     release_id = f"clientflow-{report['version']}-seq-{report['release_sequence']}"
+    stage("source_identity")
     if not IDENTITY.fullmatch(release_id) or source_preflight(ROOT)["release_id"] != release_id:
         raise ValueError("source_handoff_identity_mismatch")
+    stage("green_ci")
     command(sys.executable, "scripts/verify_github_ci_run.py", "--repository", repository,
             "--sha", sha, "--workflow", "ci.yml", "--head-branch", "main")
-    verify(sha, ROOT)
-    url, digest = transport(ROOT, repository)
+    # Observe a previously admitted attempt before transport and unpublished
+    # inventory checks. This is a no-op, not new build or release authority.
+    stage("attempt_inventory")
     endpoint = f"repos/{repository}/actions/workflows/{WORKFLOW}/runs?event=workflow_dispatch&branch=main&per_page=100"
     pages = json.loads(command("gh", "api", "--paginate", "--slurp", endpoint))
     if existing_attempt(pages, sha, release_id):
         return "BUILD_ALREADY_ATTEMPTED_NO_DISPATCH"
+    stage("new_build_eligibility")
+    verify(sha, ROOT)
+    stage("transport")
+    url, digest = transport(ROOT, repository)
+    stage("remote_inventory")
     verify_remote_inventory(repository, ROOT)
     # Recheck main immediately before dispatch; the build independently checks
     # its actual workflow-dispatch SHA, so even a concurrent merge fails shut.
     if main_head(repository) != sha:
         return "STALE_MAIN_NO_DISPATCH"
+    stage("build_dispatch")
     command("gh", "api", "--method", "POST",
             f"repos/{repository}/actions/workflows/{WORKFLOW}/dispatches",
             "-f", "ref=main", "-f", f"inputs[expected_source_sha]={sha}",
