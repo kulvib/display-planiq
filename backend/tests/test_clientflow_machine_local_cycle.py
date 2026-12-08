@@ -170,3 +170,39 @@ def test_wrong_server_anchor_previous_is_denied_before_other_evidence(monkeypatc
     monkeypatch.setattr(managed, "historical_order_policy", lambda *a: lower)
     with pytest.raises(ValueError, match="Server anchor is not the reviewed previous release"):
         local.require_server_anchor(None, anchor, lower, rows=[first, anchor])
+
+
+@pytest.mark.parametrize("target_id, local_seq, server_seq", [
+    ("clientflow-1.4.9-seq-1259", 1257, 1258),
+    ("clientflow-1.4.10-seq-1260", 1258, 1259),
+])
+@pytest.mark.parametrize("cid", [3, 42, 100, 1000])
+@pytest.mark.parametrize("reviewed_previous", [True, False])
+def test_fleet_cycle_selection_never_substitutes_another_server_predecessor(
+        monkeypatch, target_id, local_seq, server_seq, cid, reviewed_previous):
+    from scripts import clientflow_machine_rollback_cycle as cycle
+    entry, edges = policies(target_id)
+    server = next(p for p in edges if p.source["target_release_sequence"] == server_seq)
+    lower = next(p for p in edges if p.source["target_release_sequence"] == local_seq)
+    registry = entry["review"]["registry_draft"]
+    if not reviewed_previous:
+        # A distinct retained predecessor, with the same exact target/revision.
+        # The real pinned local-pair matcher must return no candidate.
+        other = next(rid for rid in registry["retained_release_ids"]
+                     if rid not in {target_id, server.source["target_release_id"]})
+        server = replace(server, source={**server.source, "target_release_id": other})
+    row = SimpleNamespace(client_id=cid)
+    session = SimpleNamespace(exec=lambda _: SimpleNamespace(all=lambda: [row]))
+    monkeypatch.setattr(managed, "load_registry", lambda: registry)
+    monkeypatch.setattr(managed, "historical_order_policy", lambda *a: server)
+    monkeypatch.setattr(install, "_scope", lambda *a: {})
+    seen = []
+    def observe(session, *, client_id, policy):
+        assert client_id == cid
+        seen.append(policy)
+        return "cycle_complete" if policy == server else "rollback_ready"
+    monkeypatch.setattr(cycle, "observe", observe)
+    selected = cycle.select_fleet_cycle(session, server)
+    assert selected == ((cid, lower, "rollback_ready") if reviewed_previous
+                        else (cid, server, "cycle_complete"))
+    assert seen == ([server, lower] if reviewed_previous else [server])

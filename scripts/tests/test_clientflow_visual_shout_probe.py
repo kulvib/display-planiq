@@ -94,3 +94,19 @@ def test_local_overlay_cannot_start_near_expiry():
     probe.validate_window(1000,76000,56000,admission=False)
     with pytest.raises(ValueError):
         probe.validate_window(1000,76001,1000,admission=True)
+
+
+def test_failed_visual_surface_logs_only_fixed_phase_and_still_cleans_up(capsys):
+    sid = str(uuid.uuid4())
+    calls = []
+    def rpc(_, request, **kwargs):
+        calls.append(request["action"])
+        if request["action"] == "qualification_visual_frame":
+            raise ValueError("private monitor and pixels")
+        return {}
+    with pytest.raises(ValueError):
+        asyncio.run(probe.run_probe({"type":probe.REQUEST,"session_id":sid,"marker":MARKER,
+            "issued_unix_ms":1000,"expires_unix_ms":76000},
+            "local",rpc=rpc,clock=lambda:1_000_000_000,wall=lambda:1_000_000_000))
+    assert calls == ["qualification_visual_frame","stop_capture"]
+    assert capsys.readouterr().err.strip() == "CLIENTFLOW_VISUAL_SHOUT_DENIED=before_surface"

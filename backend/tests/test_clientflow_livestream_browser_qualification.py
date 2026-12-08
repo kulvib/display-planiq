@@ -186,3 +186,113 @@ def test_local_source_geometry_is_checked_at_both_browser_boundaries(tmp_path,mo
     monkeypatch.setattr(agent,"geometry",lambda _:None)
     with pytest.raises(ValueError,match="source geometry"):
         agent.require_job_geometry(header)
+
+
+@pytest.mark.parametrize("phase", sorted(q.PENDING_PHASES))
+def test_browser_pending_phase_redacts_denial_and_preserves_fail_closed(phase):
+    with pytest.raises(ValueError) as caught:
+        with q._phase(phase):
+            raise ValueError("private URL, credential and journal details")
+    assert q.pending_phase(caught.value) == phase
+    assert str(caught.value) == phase
+    assert "private" not in str(caught.value)
+    with pytest.raises(ValueError):
+        q.BrowserQualificationPending("private")
+    assert q.pending_phase(ValueError("secret")) == "unclassified"
+
+
+def test_browser_pending_does_not_replace_inner_phase_or_hide_unexpected_error():
+    with pytest.raises(q.BrowserQualificationPending) as caught:
+        with q._phase("installation_identity"):
+            with q._phase("exercise_scope"):
+                raise ValueError("private")
+    assert q.pending_phase(caught.value) == "exercise_scope"
+    with pytest.raises(IndexError):
+        with q._phase("live_same_boot"):
+            raise IndexError("unexpected")
+
+
+@pytest.mark.parametrize("phase", ["installation_identity", "exercise_scope",
+    "live_same_boot", "live_configuration", "livestream_credential"])
+def test_context_reports_actual_denied_admission_stage(monkeypatch, phase):
+    from scripts import clientflow_qualification_live_runtime as live_module
+    status=SimpleNamespace(status_payload={q.CAPABILITY:1})
+    session=SimpleNamespace(exec=lambda *_:SimpleNamespace(
+        one_or_none=lambda:status,limit=lambda *_:SimpleNamespace(all=lambda:[])))
+    policy=SimpleNamespace(target={"target_release_sequence":q.FIRST_SCOPED_SEQUENCE})
+    def resolve(*a, **k):
+        if phase=="installation_identity":
+            raise ValueError("private identity")
+        return object(),policy
+    monkeypatch.setattr(q,"resolve",resolve)
+    monkeypatch.setattr(q,"qualification_clients",
+        lambda *a: set() if phase=="exercise_scope" else {27})
+    def live(*a):
+        rows=[{"state":"PASS"} for _ in range(6)]
+        if phase=="live_same_boot":
+            rows[0]["state"]="FAIL"
+        if phase=="live_configuration":
+            rows[5]["state"]="FAIL"
+        return rows
+    monkeypatch.setattr(live_module,"observe_live_runtime",live)
+    with pytest.raises(q.BrowserQualificationPending) as caught:
+        q.context(session,27,runtime_commit="a"*40,now=datetime.now(timezone.utc))
+    assert q.pending_phase(caught.value)==phase
+
+
+def test_worker_cgroup_diagnostics_are_numeric_and_content_free(tmp_path, monkeypatch, capsys):
+    from clientflow_runtime import livestream_browser_worker as worker
+    root = tmp_path / "cgroups"
+    group = root / "example"
+    group.mkdir(parents=True)
+    membership = tmp_path / "membership"
+    membership.write_text("0::/example\n")
+    for name, value in {
+        "pids.current": "128\n", "pids.max": "128\n", "pids.peak": "128\n",
+        "pids.events": "max 3\nprivate 7\n", "memory.current": "123\n",
+        "memory.max": "max\n", "memory.peak": "private path\n",
+        "memory.events": "max 2\noom 0\noom_kill 0\nprivate 7\n",
+    }.items():
+        (group / name).write_text(value)
+    observed = worker.resource_counters(root, membership)
+    assert observed == {"pids.current":128,"pids.max":128,"pids.peak":128,
+        "pids.events.max":3,"memory.current":123,"memory.max":"max",
+        "memory.events.max":2,"memory.events.oom":0,"memory.events.oom_kill":0}
+    with monkeypatch.context() as scoped:
+        scoped.setattr(worker,"resource_counters",lambda:observed)
+        worker.QualificationHTTPServer.handle_error(None,None,"private address")
+        worker.diagnostic("private path")
+        import json
+        line = capsys.readouterr().err.strip()
+        assert json.loads(line.split("=",1)[1]) == {"phase":"request_handler","resources":observed}
+        assert "private" not in line
+    membership.write_text("0::/../private\n")
+    assert worker.resource_counters(root,membership)=={}
+    membership.unlink()
+    assert worker.resource_counters(root,membership)=={}
+
+
+def test_isolated_browser_worker_keeps_measured_task_budget_and_security_boundary():
+    from configparser import ConfigParser
+    parser = ConfigParser(interpolation=None, strict=True)
+    parser.read(ROOT / "client/systemd/clientflow-livestream-browser-qualification.service")
+    service = parser["Service"]
+    assert service["TasksMax"] == "256"
+    assert service["MemoryMax"] == "768M"
+    assert service["CPUQuota"] == "100%"
+    assert service["RuntimeMaxSec"] == "60"
+    assert service["TimeoutStopSec"] == "5"
+    assert service["KillMode"] == "control-group"
+    assert service["User"] == service["Group"] == "clientflow-ls-browser"
+    assert service["CapabilityBoundingSet"] == ""
+    assert service["UMask"] == "0077"
+    assert service["ProtectSystem"] == "strict"
+    for key in ("NoNewPrivileges", "PrivateNetwork", "PrivateTmp", "PrivateDevices",
+                "ProtectHome", "ProtectKernelTunables", "ProtectKernelModules",
+                "ProtectKernelLogs", "ProtectControlGroups", "RestrictSUIDSGID",
+                "LockPersonality", "RestrictRealtime"):
+        assert service.getboolean(key)
+    assert set(service["RestrictAddressFamilies"].split()) == {
+        "AF_UNIX", "AF_INET", "AF_INET6", "AF_NETLINK"}
+    assert service["ExecStart"] == (
+        "/opt/clientflow/active/client-runtime/libexec/livestream-browser-qualification")

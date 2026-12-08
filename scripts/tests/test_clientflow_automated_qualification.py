@@ -278,3 +278,90 @@ def test_livestream_decoded_proof_is_independent_of_publication_and_concurrency(
     assert states()["livestream_actual_frames_and_proportions"]=="PASS"
     assert states()["livestream_tab_visibility_and_concurrent_remote_desktop"]=="NOT_OBSERVED"
     assert not run()["promotion_authorized"]
+
+
+@pytest.mark.parametrize("client_id", [3, 42, 100, 1000])
+@pytest.mark.parametrize("case", ["valid", "wrong_client", "wrong_latest",
+    "wrong_edge", "wrong_revision", "wrong_previous", "human_order",
+    "missing_history", "unverified_history", "denied_history",
+    "pending_return", "failed_return", "missing_completion",
+    "duplicate_order", "unverified_terminal_state"])
+def test_local_return_recovery_uses_only_verified_original_edge(monkeypatch, client_id, case):
+    from types import SimpleNamespace
+    from service1 import clientflow_machine_install as machine
+    from service1 import clientflow_machine_local_cycle as local
+    original = qualification.managed.current_policy()
+    original = replace(original, enabled=False)
+    local_policy = replace(original, source={**original.source,
+        "target_release_id": "test-local-predecessor"})
+    rows = [SimpleNamespace(id=str(i), client_id=client_id,
+        requested_by_user_id=None, state="succeeded", completed_at=i+1)
+        for i in range(3)]
+    latest = rows[-1]
+    observed = {"state": "already_attempted", "deployment_id": latest.id,
+                "deployment_state": "succeeded"}
+    historic = {rows[0].id: original, rows[-1].id: local_policy}
+    candidates = [local_policy]
+    monkeypatch.setattr(machine, "fleet_scope", lambda *a: {})
+    monkeypatch.setattr(local, "is_reviewed", lambda p: p == local_policy)
+    monkeypatch.setattr(local, "reviewed_policies", lambda p, *, previous_release_id:
+        candidates if p == original and previous_release_id == original.source["target_release_id"] else [])
+    monkeypatch.setattr(qualification.managed, "latest_order", lambda *a: latest)
+    monkeypatch.setattr(machine, "installation_rows", lambda *a, **k: rows)
+    monkeypatch.setattr(qualification.managed, "historical_order_policy",
+        lambda session, row: historic[row.id])
+    monkeypatch.setattr(machine, "observe_existing_attempt", lambda *a, **k: observed)
+    if case == "wrong_client":
+        rows[0].client_id = client_id + 1
+    elif case == "wrong_latest":
+        observed["deployment_id"] = "unrelated"
+    elif case == "wrong_edge":
+        historic[latest.id] = original
+    elif case == "wrong_revision":
+        historic[rows[0].id] = replace(original, revision=original.revision + 1)
+    elif case == "wrong_previous":
+        candidates.clear()
+    elif case == "human_order":
+        rows[0].requested_by_user_id = 1
+    elif case == "missing_history":
+        rows.pop(0)
+    elif case == "unverified_history":
+        observed["state"] = "previous_attempt"
+    elif case == "pending_return":
+        latest.state = "activating"
+    elif case == "failed_return":
+        latest.state = "failed"
+    elif case == "missing_completion":
+        latest.completed_at = None
+    elif case == "duplicate_order":
+        rows[1] = rows[0]
+    elif case == "unverified_terminal_state":
+        observed["deployment_state"] = "activating"
+    elif case == "denied_history":
+        def deny(*a, **k):
+            raise qualification.managed.ManagedRolloutDenied("missing signed history")
+        monkeypatch.setattr(machine, "observe_existing_attempt", deny)
+    calls = []
+    def inventory(session, cid, p):
+        calls.append((cid, p))
+        return {"candidate_count": 1, "proofs": [{"kind": "incoming_failed_update"}],
+                "rejected_by_stage": {}}
+    monkeypatch.setattr(qualification, "observe_recovery_inventory", inventory)
+    check = qualification._recovery_check(None, client_id, local_policy)
+    if case == "valid":
+        assert check["state"] == "PASS"
+        assert calls == [(client_id, original)]
+    else:
+        assert check["state"] == "FAIL"
+        assert not calls and "proofs" not in check
+
+
+def test_recovery_edge_without_local_return_is_unchanged(monkeypatch):
+    from service1 import clientflow_machine_install as machine
+    from service1 import clientflow_machine_local_cycle as local
+    policy = qualification.managed.current_policy()
+    monkeypatch.setattr(machine, "fleet_scope", lambda *a: {})
+    monkeypatch.setattr(local, "is_reviewed", lambda *a: False)
+    monkeypatch.setattr(qualification.managed, "latest_order",
+        lambda *a: pytest.fail("unrelated edge must not inspect local history"))
+    assert qualification._recovery_policy(None, 3, policy) == policy

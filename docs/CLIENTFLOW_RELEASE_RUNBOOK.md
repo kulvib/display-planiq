@@ -1569,3 +1569,184 @@ permission or physical PASS is implied by the pin. Do not copy fixture
 seals onto a physical host. The return must preserve high-water 1260.
 Inspect actual signed rollback closure and automatic reinstall before
 counting the local functional gate. No new client bundle is required.
+
+### 69F-I65A — original recovery edge after the signed local return
+
+The authenticated 69F-I64H runtime observation on d05c4d99fe491fb5f21d4a39ca4673d7cc1d4c0b
+confirmed completed local operation a0470dc9-8917-44f6-b1f3-6e63386cfa7b
+and reinstall 260a981e-f893-4dd2-b870-62ed7cd5dfb6, completed at
+2026-12-07 21:23:52.566274 UTC. Local closure SHA-256:
+139889765b28a4e85eb4ba816a683e55521aed0364395d2aff3ccc5c5899b3ff.
+The current installed edge is 1258 -> 1260, but the original incoming
+armed recovery is 1259 -> 1260. Keep live qualification on the actual
+installed edge. For recovery observation only, resolve the original edge
+through the bounded authenticated machine installation/cycle history,
+including exact reviewed Server anchor, original retry parent and local
+closure. Missing, mismatched or unverified history fails closed. The
+existing exact recovery verifier is unchanged; neither selected rollback
+alone nor a new source edge constitutes recovery evidence. No new order,
+client release, standard authority or promotion is introduced by this fix.
+
+### 69F-I65B — browser admission diagnostics
+
+After the successful local return, the Render browser coordinator logged
+only ManagedRolloutDenied / ValueError, without the rejecting stage.
+Report fixed allowlisted phases for installation identity, exercise scope,
+same-boot status, applied configuration, Livestream credential, quiescence,
+job history, immutable browser assets and generation start. Preserve all
+existing denial, transaction rollback, active-job cleanup and explicit
+operator stop conditions. Never log exception strings, credentials, URLs,
+media or raw journal payloads. Unknown failures remain unclassified.
+These diagnostics are not new authority and do not certify rendered frames.
+
+### 69F-I65E — avoid clipped screenshot viewport changes on the visible kiosk
+
+Physical 1260 A/B/A observation: fullscreen blinks approximately every ten
+seconds, windowed does not blink, fullscreen again blinks. The installed
+runtime probes every ten seconds and requests a scaled Page.captureScreenshot
+clip only in fullscreen. Chromium PageHandler::CaptureScreenshot explicitly
+sets a temporary view size and emulation viewport when a clip is supplied.
+This supports a concrete correction, not yet a physical no-blink proof.
+Replace only the kiosk pixel sample with one bounded Page.startScreencast
+frame, scaled by the compositor capture path (max 128 x 128), acknowledge it
+and stop in finally. Retain the existing exact page, document loader,
+geometry, fullscreen and PNG checks; no clipped screenshot fallback. No
+navigation, input, image export, new authority, or changed protocol schema.
+The real Chromium CI fixture must still decode actual nonuniform pixels.
+A physical acceptance of the successor must verify uninterrupted fullscreen
+kiosk, current boot and document evidence, and regression of RD/LS. The
+current approved 1260 artifact is immutable; this source change alone does
+not change Viborg1 and does not authorize an update.
+
+### 69F-I65F / I66A — physical component evidence and completed history fence
+
+On 2026-12-08 05:55:25–05:55:43 UTC, the isolated screencast component
+was exercised six times on the installed 1260 kiosk without mutating its
+release files or restarting services. All six captures and stop acknowledgements
+succeeded. The 2560 x 1080 viewport yielded 128 x 54 decoded nonuniform pixels;
+PID 266873, fullscreen and configuration revision 1 remained unchanged.
+Measured round trips: 51, 46, 44, 58, 62 and 50 ms. The operator observed no
+new blink at the six capture samples; the existing ten-second blink continued.
+This is physical component evidence only, not a successor installation or
+continuous blink-free acceptance. Keep the approved 1260 artifact immutable.
+
+The local-return recovery observer now explicitly requires three distinct,
+successful completed logical orders and the existing verifier's succeeded
+terminal result. Pending or failed returns cannot project the original edge
+as a completed return. Fleet cycle selection filters the reviewed local pair
+on the exact previously completed Server predecessor, rather than selecting
+an unrelated candidate and failing later in the anchor verifier. No changes
+to the original recovery, closure, release authority or ordinary operator
+admission. Regression cases cover alternate predecessors and incomplete,
+duplicate or failed return history across distinct client identities.
+
+### 69F-I66C — isolated browser resource diagnostics
+
+The installed 1260 worker failed at 2026-12-08 05:45:58 UTC with Python
+RuntimeError: can't start new thread while ThreadingHTTPServer started a
+request thread. The unit had TasksMax=128, MemoryMax=768M, CPUQuota=100%,
+PrivateNetwork=yes and NoNewPrivileges=yes. Systemd reported 442.7M peak
+memory. This is direct thread-start failure evidence, not proof of the
+specific cgroup limit that caused it. No Chrome OOM or relevant AppArmor
+denial was identified in the provided kernel journal. Preserve the resource
+and sandbox limits pending an isolated measurement of pids.events.max.
+The worker now reports only fixed failure stages and numeric cgroup v2
+resource counters, including PID-limit events and memory events, before
+cleanup; no raw request traceback, media, URLs or credentials. Visual
+Shout similarly reports fixed local failure stages while preserving its
+existing denial, cleanup, timeout and proof contract. No automatic retry
+reset or change to the signed 1260 installation. This is diagnostics,
+not a claim that the underlying HLS or visual Shout problem is fixed.
+
+### 69F-I66D-B — measured isolated Chromium task budget
+
+Physical Viborg1 test, 2026-12-08 06:28:53 UTC onward, unchanged signed
+1260 runtime and Chrome 152.0.7977.82. Two temporary services ran the same
+2560x1080 Canvas animation and 128 local HTTP requests, with the same
+768 MiB memory cap, one-core CPU quota, dedicated account, Chrome sandbox
+and private network. At TasksMax=128, pids.peak=128, pids.events.max=8,
+four HTTP-handler RuntimeErrors, workload_completed=false, memory peak
+306421760 bytes. At TasksMax=256, pids.peak=136, pids.events.max=0,
+no HTTP-handler errors, workload_completed=true, 188 animation frames,
+128 requests in 4172 ms, memory peak 338898944 bytes. Neither run had
+memory max or OOM events. This reproduces the observed thread-start
+failure under the original task limit. Set the versioned one-shot unit
+TasksMax=256; leave memory, CPU, sandbox, identity, network, runtime timeout
+and cleanup unchanged. The additional capacity is a bounded measured
+correction, not an unlimited task budget. The Canvas probe does not decode
+HLS; actual Hls.js playback under the new installed service remains a
+required successor acceptance. No qualification PASS was created and no
+signed client files or existing service configuration were modified.
+
+### 69F-I67A — Livestream presentation and fullscreen status
+
+Both actual Livestream routes use the common fullscreen viewport. The
+status paper is now a reserved layout row in element fullscreen, independent
+of mouse movement, and not an overlay that obscures the fitted video or
+controls. Client details hide the duplicate inline status only in element
+fullscreen; native-only Safari continues to use the native player fallback.
+Connection contact and manifest availability do not produce green playback
+status. Both pages use the existing actual frame callback observer with a
+five-second advancing-frame freshness budget; duplicate callbacks cannot
+extend freshness, and pause, source reset, hidden page and disposal clear
+it. No network polling, media reload, resolution change, new user authority
+or machine qualification PASS is introduced by this presentation change.
+Unit and frontend contract tests distinguish actual frame freshness from
+metadata and verify the shared fullscreen integration. Physical browser
+acceptance remains required. Native RDP input is not yet automatically
+qualified; the isolated challenge surface still lacks compositor-level
+input routing isolation and verified browser session orchestration.
+
+### 69F-I67B — scoped Home status projection
+
+Home presents the existing authorized Control Room bulk list rather than
+opening per-client endpoints or starting any RD/LS sessions. One request
+per visible page every 60s, no overlap, ten-second timeout, cancellation
+on hidden/unmount/logout and principal-keyed component identity. The
+local five-second expiry clock does not generate network traffic. Expired
+snapshot or canonical domain lease cannot remain green; same-boot Display
+and System reports are independently required. A reported stopped kiosk
+is neutral, an expected but stopped kiosk is red, pending operations and
+windowed mode are warning, and absent evidence stays neutral. Version
+and last contact are explicitly last reported. The existing display
+projection's browser_requested boolean is added to the narrow list schema;
+no additional database query, mutation, credential or privilege. The list
+is paged at 12 and preserves backend organization/role scope. This first
+Home view deliberately does not claim RD, LS or release-operation health
+from the shared Status/Display/System projection; these need their own
+current authenticated lifecycle evidence. No operator acceptance or
+functional qualification gate is awarded by the Home presentation.
+
+### 69F-I68B — native RDP independent presentation observation
+
+The existing content-free browser observation formerly checked only fit
+geometry. It now checks explicitly selected fit, native and 25–200 percent
+zoom against the independent source and actual viewport, including the
+expected fullscreen state, complete unscrolled canvas, centered placement,
+unchanged frame tree and geometry, and matching actual challenge pixels.
+Qualification requires a sufficiently large viewport for complete native
+or zoom observation; operator scroll/zoom behavior remains unchanged.
+No input, navigation, emulation, credentials or new session authority is
+introduced. The existing clipped pixel capture is confined to the
+caller-owned dedicated qualification browser, not the physical kiosk.
+Synthetic CDP tests exercise actual PNG decoding and negative navigation,
+geometry, fullscreen, mode and marker cases. These are component tests,
+not an actual native RDP login, input or concurrent Livestream PASS.
+The ordinary encrypted transport currently does not independently prove
+successful RDP login; do not infer it from forwarded byte counters. Native
+GNOME desktop sharing routes input to the real desktop, and the isolated
+GTK challenge surface's focus polling alone cannot guarantee input routing
+on focus loss. No machine input admission has been opened.
+
+### 69F-I69A — actual browser presentation matrix
+
+CI run 48033204140 observed the native RDP synthetic challenge in actual
+Chromium, but the prior six-field expected result did not include the two
+new independently checked mode fields. Correct the exact result contract
+and extend the same isolated real Chromium fixture, not just the mock CDP
+path: fit, 25% zoom, 1:1, 200% zoom, actual fullscreen entry/exit, followed
+by the existing ordered synthetic input exercise. The fixture uses the
+shipped viewer and CSS presentation controller, actual browser screenshot
+pixels and fixed fixture-only mode selection. No GNOME desktop, live RDP
+connection, operator credential, or qualification PASS is created. Keep
+the separate cold-browser startup bound and per-observation deadlines.

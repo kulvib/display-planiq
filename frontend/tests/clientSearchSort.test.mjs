@@ -73,3 +73,42 @@ test("online ordering keeps confirmed offline separate from unknown", async () =
   assert.equal(clientPresenceState({}), "unknown");
   assert.deepEqual(sort([unknown, offline, online]).map((client) => client.id), [1, 2, 3]);
 });
+
+
+test("home status trusts fresh canonical same-boot evidence and separates stopped from failure", async ()=>{
+  const {homeClientStatus}=await import("../src/utils/clientSearchSort.mjs");
+  const now=Date.parse("2026-12-08T09:00:00Z");
+  const domain={is_online:true,reason:"fresh_online_status",reported_at:"2026-12-08T08:59:30",
+    expires_at:"2026-12-08T09:01:00",boot_id:"same",agent_version:"1.4.10"};
+  const client={presence:{is_online:true,status:domain,display:domain,system:domain},
+    chrome_running:true,browser_requested:true,browser_fullscreen:"fullscreen",pending_chrome_action:"none"};
+  const live=homeClientStatus(client,now);
+  assert.equal(live.presence.tone,"success");
+  assert.equal(live.kiosk.tone,"success");
+  assert.equal(live.system.tone,"success");
+  assert.equal(live.version,"1.4.10");
+  assert.equal(live.reportedAt,Date.parse("2026-12-08T08:59:30Z"));
+  assert.equal(homeClientStatus(client,now+60000).presence.tone,"neutral");
+  assert.equal(homeClientStatus(client,now+60000).kiosk.tone,"neutral");
+  assert.equal(homeClientStatus({...client,browser_fullscreen:"windowed"},now).kiosk.tone,"warning");
+  assert.equal(homeClientStatus({...client,chrome_running:false,browser_requested:false},now).kiosk.label,"Kiosk stoppet");
+  assert.equal(homeClientStatus({...client,chrome_running:false},now).kiosk.tone,"error");
+  assert.equal(homeClientStatus({...client,pending_chrome_action:"restart"},now).kiosk.tone,"warning");
+  assert.equal(homeClientStatus({...client,pending_reboot:true},now).system.tone,"warning");
+  assert.equal(homeClientStatus({...client,presence:{...client.presence,display:{...domain,boot_id:"different"}}},now).kiosk.tone,"neutral");
+  assert.equal(homeClientStatus({...client,presence:{...client.presence,is_online:false,status:{...domain,is_online:false,reason:"status_stale"}}},now).presence.label,"Offline");
+  assert.equal(homeClientStatus({presence:{is_online:false,status:{is_online:false,reason:"missing_status"}}},now).presence.tone,"neutral");
+  assert.equal(homeClientStatus({...client,presence:{...client.presence,status:{...domain,reported_at:"2026-12-08T09:00:05"}}},now).presence.tone,"neutral");
+});
+
+test("home uses one scoped bulk snapshot and clears it on hidden or logout",()=>{
+  const home=readFileSync(new URL("../src/HomePage.jsx",import.meta.url),"utf8");
+  assert.equal((home.match(/getControlRoomClients\(/g)||[]).length,1);
+  assert.match(home,/if \(!active\(\) \|\| request\) return/);
+  assert.match(home,/AbortSignal.any\(\[session, controller.signal, AbortSignal.timeout\(10000\)\]\)/);
+  assert.match(home,/session.addEventListener\("abort", stop/);
+  assert.match(home,/document.addEventListener\("visibilitychange", resume\)/);
+  assert.match(home,/HOME_FLEET_MAX_AGE_MS/);
+  assert.match(home,/rows.slice\(safePage\*pageSize/);
+  assert.doesNotMatch(home,/getClientById\(/);
+});

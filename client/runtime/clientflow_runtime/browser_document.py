@@ -1,9 +1,9 @@
 """Bounded local CDP document, paint and compositor-surface observation.
 
-The existing Chrome loopback endpoint is used read-only. The optional tiny
-viewport PNG is decoded in memory; no bytes, hashes, URL or page content are
-exported or persisted. No navigation, input or page-script injection into the
-main world is performed.
+The existing Chrome loopback endpoint is used for observation only. A single
+bounded compositor frame is decoded in memory, without screenshot clipping
+or viewport emulation. No image bytes, hashes, URL or page content are
+exported or persisted. No navigation, input or main-world injection.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from websockets.exceptions import WebSocketException
 from websockets.legacy.client import connect
 
 from .browser_fullscreen import _read_json, probe_browser_fullscreen
-from .browser_pixels import MAX_BASE64_BYTES, clip_for_viewport, observe_png
+from .browser_pixels import MAX_BASE64_BYTES, SAMPLE_DIMENSION, clip_for_viewport, observe_png
 
 # Fixed expression, not derived from a URL or user input. Neither text nor
 # image data is read. FCP is a document metric, not a physical pixel proof.
@@ -90,6 +90,52 @@ def _frame(result):
     return frame["id"], frame["loaderId"], _url_identity(url + fragment)
 
 
+async def _start_and_read_frame(socket):
+    # The first frame can arrive before the start response. Never discard it,
+    # accept a frame without a successful response, or keep a stream alive.
+    await socket.send(json.dumps({"id": 6, "method": "Page.startScreencast",
+        "params": {"format": "png", "maxWidth": SAMPLE_DIMENSION,
+                   "maxHeight": SAMPLE_DIMENSION, "everyNthFrame": 1}}))
+    started = False
+    frame = None
+    while not started or frame is None:
+        reply = json.loads(await socket.recv())
+        if not isinstance(reply, dict):
+            raise ValueError("Invalid compositor observation")
+        if reply.get("id") == 6:
+            if "error" in reply or not isinstance(reply.get("result"), dict):
+                raise ValueError("Compositor capture rejected")
+            started = True
+        elif reply.get("method") == "Page.screencastFrame" and frame is None:
+            params = reply.get("params")
+            if not isinstance(params, dict):
+                raise ValueError("Invalid compositor frame")
+            sid, data = params.get("sessionId"), params.get("data")
+            if (type(sid) is not int or sid <= 0 or not isinstance(data, str)
+                    or not 0 < len(data) <= MAX_BASE64_BYTES):
+                raise ValueError("Invalid bounded compositor frame")
+            frame = (sid, data)
+    return frame
+
+
+async def _sample_compositor(socket, clip):
+    """One bounded frame from the actual surface, not a rescaled live viewport.
+
+    Page.captureScreenshot with a clip can invoke device emulation and change
+    the widget's view size. Screencast max dimensions scale the captured frame
+    instead. Never fall back to a clipped screenshot on the visible kiosk.
+    """
+    try:
+        sid, data = await asyncio.wait_for(_start_and_read_frame(socket), timeout=2.5)
+        await asyncio.wait_for(_rpc(socket, 8, "Page.screencastFrameAck",
+                                    {"sessionId": sid}), timeout=0.5)
+        return observe_png(data, clip)
+    finally:
+        # Even a timeout or invalid frame must end the session. If stop cannot
+        # be confirmed, fail closed; the enclosing page socket is then closed.
+        await asyncio.wait_for(_rpc(socket, 9, "Page.stopScreencast"), timeout=0.75)
+
+
 async def _observe_page(socket_url, expected, *, capture_surface=False):
     # Legacy client connects directly (no automatic environment proxy) on
     # both the pinned client websocket version and the CI Python version.
@@ -116,11 +162,7 @@ async def _observe_page(socket_url, expected, *, capture_surface=False):
         if capture_surface and all(value.values()):
             try:
                 clip = clip_for_viewport(await _rpc(socket, 5, "Page.getLayoutMetrics"))
-                screenshot = await _rpc(socket, 6, "Page.captureScreenshot", {
-                    "format": "png", "fromSurface": True, "captureBeyondViewport": False,
-                    "clip": clip,
-                })
-                candidate = observe_png(screenshot.get("data"), clip)
+                candidate = await _sample_compositor(socket, clip)
                 if clip_for_viewport(await _rpc(socket, 7, "Page.getLayoutMetrics")) == clip:
                     surface = candidate
             except (ValueError, KeyError, TypeError, zlib.error):

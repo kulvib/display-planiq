@@ -2,14 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {bindLivestreamFrameObservation} from "../src/pages/clientdetailspage/livestreamFrameObservation.mjs";
 
-function setup() {
+function setup(options = {}) {
   const video = new EventTarget(), doc = new EventTarget(), pending = new Map(), values = [];
   let next = 0;
   Object.assign(video,{paused:false,seeking:false,readyState:4,videoWidth:1920,videoHeight:1080,
     requestVideoFrameCallback:fn=>{pending.set(++next,fn);return next;},
     cancelVideoFrameCallback:id=>pending.delete(id)});
   doc.visibilityState="visible";
-  const obs=bindLivestreamFrameObservation(video,{documentRef:doc,onObservation:x=>values.push(x)});
+  const obs=bindLivestreamFrameObservation(video,{documentRef:doc,onObservation:x=>values.push(x),...options});
   function frame(mediaTime,presentedFrames,extra={}) {
     assert.equal(pending.size,1);
     const [id,cb]=pending.entries().next().value;
@@ -66,4 +66,32 @@ test("invalid metadata and unsupported video never synthesize observation",()=>{
   const doc=new EventTarget();doc.visibilityState="visible";
   const fallback=bindLivestreamFrameObservation(new EventTarget(),{documentRef:doc});
   assert.equal(fallback.snapshot(),null);fallback.dispose();
+});
+
+test("fresh progression expires without advancing frames and cleanup cancels the sole timer",()=>{
+  let now=0, next=0;
+  const timers=new Map();
+  const scheduleTimeout=(fn,ms)=>{timers.set(++next,{fn,at:now+ms});return next;};
+  const cancelTimeout=id=>timers.delete(id);
+  const tick=target=>{
+    while(true){
+      const due=[...timers.entries()].sort((a,b)=>a[1].at-b[1].at)[0];
+      if(!due || due[1].at>target)break;
+      now=due[1].at;timers.delete(due[0]);due[1].fn();
+    }
+    now=target;
+  };
+  const {obs,frame,video}=setup({maxFrameAgeMs:5000,clock:()=>now,scheduleTimeout,cancelTimeout});
+  frame(1,1);frame(2,2);
+  assert.equal(obs.snapshot().progressed,true);
+  tick(4000);frame(3,3);
+  assert.equal(timers.size,1);
+  tick(5000);assert.equal(obs.snapshot().progressed,true);
+  frame(3,3); // repeated callback does not renew freshness
+  tick(9000);assert.equal(obs.snapshot(),null);
+  frame(4,4);assert.equal(obs.snapshot().progressed,false);
+  frame(5,5);assert.equal(obs.snapshot().progressed,true);
+  video.dispatchEvent(new Event("pause"));assert.equal(timers.size,0);
+  frame(6,6);frame(7,7);assert.equal(timers.size,1);
+  obs.dispose();assert.equal(timers.size,0);
 });

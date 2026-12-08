@@ -1,11 +1,13 @@
 import React, { useState, useEffect } from "react";
-import { Box, Typography, Paper, Stack, Grid } from "@mui/material";
+import { Box, Typography, Paper, Stack, Grid, Chip, Button } from "@mui/material";
 import { Link } from "react-router-dom";
 import PeopleIcon from "@mui/icons-material/People";
 import CalendarMonthIcon from "@mui/icons-material/CalendarMonth";
 import AdminPanelSettingsIcon from "@mui/icons-material/AdminPanelSettings";
 import { useAuth } from "./auth/AuthProvider";
-import { getOrganizations } from "./api";
+import { getOrganizations, getControlRoomClients, getAuthSessionSignal } from "./api";
+import { homeClientStatus, HOME_FLEET_REFRESH_MS, HOME_FLEET_MAX_AGE_MS } from "./utils/clientSearchSort.mjs";
+import { compactDarkChipSx } from "./utils/chipStyles";
 import { PRODUCT_BRAND } from "./branding";
 import PlanIQBrandLockup from "./PlanIQBrandLockup";
 
@@ -71,6 +73,131 @@ function ActionCard({ title, description, to, icon }) {
 
     </Paper>
   );
+}
+
+function HomeFleetStatus() {
+  const [snapshot, setSnapshot] = useState(null);
+  const [now, setNow] = useState(() => Date.now());
+  const [unavailable, setUnavailable] = useState(false);
+  const [page, setPage] = useState(0);
+  const pageSize = 12;
+
+  useEffect(() => {
+    const session = getAuthSessionSignal();
+    let disposed = false, request = null, refresh = null, expiry = null;
+    const visible = () => document.visibilityState !== "hidden";
+    function stop() {
+      if (refresh !== null) window.clearTimeout(refresh);
+      if (expiry !== null) window.clearInterval(expiry);
+      refresh = expiry = null;
+      request?.abort();
+      request = null;
+      setSnapshot(null);
+    }
+    const active = () => !disposed && !session.aborted && visible();
+    async function load() {
+      if (!active() || request) return;
+      const controller = new AbortController();
+      request = controller;
+      try {
+        const data = await getControlRoomClients({
+          signal: AbortSignal.any([session, controller.signal, AbortSignal.timeout(10000)]),
+        });
+        if (!active() || request !== controller) return;
+        if (!Array.isArray(data)) throw new Error("Klientstatus ikke verificeret");
+        const rows = data.filter(client => client?.status === "approved");
+        if (rows.some(client => !Number.isSafeInteger(client.id) || client.id <= 0 ||
+            typeof client.name !== "string") || new Set(rows.map(client => client.id)).size !== rows.length)
+          throw new Error("Ugyldig klientstatus");
+        const at = Date.now();
+        setNow(at);
+        setSnapshot({rows,at});
+        setUnavailable(false);
+      } catch {
+        if (!active() || request !== controller) return;
+        setSnapshot(null);
+        setUnavailable(true);
+      } finally {
+        if (request === controller) {
+          request = null;
+          if (active()) refresh = window.setTimeout(load, HOME_FLEET_REFRESH_MS);
+        }
+      }
+    }
+    function resume() {
+      stop();
+      if (!active()) return;
+      setUnavailable(false);
+      setNow(Date.now());
+      expiry = window.setInterval(() => setNow(Date.now()), 5000);
+      void load();
+    }
+    document.addEventListener("visibilitychange", resume);
+    session.addEventListener("abort", stop, {once:true});
+    resume();
+    return () => {
+      disposed = true;
+      if (refresh !== null) window.clearTimeout(refresh);
+      if (expiry !== null) window.clearInterval(expiry);
+      request?.abort();
+      session.removeEventListener("abort", stop);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, []);
+
+  const fresh = snapshot && now >= snapshot.at && now - snapshot.at <= HOME_FLEET_MAX_AGE_MS;
+  const rows = fresh ? snapshot.rows.map(client => ({client, ...homeClientStatus(client, now)})) : [];
+  const online = rows.filter(row => row.presence.label === "Online").length;
+  const offline = rows.filter(row => row.presence.label === "Offline").length;
+  const unknown = rows.length - online - offline;
+  const lastPage = Math.max(0, Math.ceil(rows.length / pageSize) - 1);
+  const safePage = Math.min(page, lastPage);
+  const chip = (status) => <Chip size="small" label={status.label} sx={compactDarkChipSx(status.tone)} />;
+  const date = value => value == null ? "Ikke rapporteret" : new Intl.DateTimeFormat("da-DK", {
+    dateStyle:"short", timeStyle:"medium", timeZone:"Europe/Copenhagen",
+  }).format(value);
+  return <Paper elevation={0} aria-label="System- og klientstatus"
+    sx={{mt:2,p:{xs:2,sm:2.5},borderRadius:2,background:"rgba(15,23,42,0.62)",
+      border:"1px solid rgba(148,163,184,0.16)"}}>
+    <Stack spacing={1.5}>
+      <Typography variant="h6" sx={{fontWeight:900}}>System- og klientstatus</Typography>
+      <Stack direction="row" gap={1} useFlexGap flexWrap="wrap" alignItems="center">
+        {chip(fresh ? {tone:"success",label:"Statusdata tilgængelige"} :
+          {tone:unavailable?"warning":"neutral",label:unavailable?"Statusdata utilgængelige":"Afventer aktuelle statusdata"})}
+        {fresh && <>
+          {chip({tone:"success",label:online+" online"})}
+          {chip({tone:"error",label:offline+" offline"})}
+          {chip({tone:"neutral",label:unknown+" ukendt"})}
+          <Typography variant="caption" color="text.secondary">Hentet {date(snapshot.at)}</Typography>
+        </>}
+      </Stack>
+      {fresh && !rows.length && <Typography color="text.secondary">Ingen godkendte klienter i din adgang.</Typography>}
+      {fresh && rows.slice(safePage*pageSize,(safePage+1)*pageSize).map(row =>
+        <Box key={row.client.id} sx={{p:1.25,borderRadius:1.5,border:"1px solid rgba(148,163,184,0.16)"}}>
+          <Stack direction={{xs:"column",sm:"row"}} gap={1} alignItems={{sm:"center"}}>
+            <Box sx={{flex:"1 1 200px",minWidth:0}}>
+              <Typography sx={{fontWeight:800,overflowWrap:"anywhere"}}>{row.client.name}</Typography>
+              <Typography variant="caption" color="text.secondary">
+                ClientFlow {row.version || "ukendt"} · Sidst rapporteret {date(row.reportedAt)}
+              </Typography>
+            </Box>
+            <Stack direction="row" gap={.5} flexWrap="wrap" useFlexGap>
+              {chip(row.presence)}{chip(row.kiosk)}{chip(row.system)}{row.health && chip(row.health)}
+            </Stack>
+          </Stack>
+        </Box>)}
+      {fresh && rows.length > pageSize && <Stack direction="row" gap={1} alignItems="center">
+        <Typography variant="caption" sx={{flex:1}}>{safePage*pageSize+1}–{Math.min(rows.length,(safePage+1)*pageSize)} af {rows.length}</Typography>
+        <Button size="small" disabled={safePage===0} onClick={()=>setPage(safePage-1)}>Forrige</Button>
+        <Button size="small" disabled={safePage===lastPage} onClick={()=>setPage(safePage+1)}>Næste</Button>
+      </Stack>}
+      <Typography variant="caption" color="text.secondary">
+        Statusdata viser den seneste verificerede klientkontakt og agenttilstand. Remote Desktop, Livestream,
+        opdatering og rollback kræver deres egne aktuelle driftsbeviser i Control Room.
+      </Typography>
+      <Button component={Link} to="/clients" size="small" sx={{alignSelf:"flex-start"}}>Åbn Control Room</Button>
+    </Stack>
+  </Paper>;
 }
 
 export default function HomePage() {
@@ -203,6 +330,7 @@ export default function HomePage() {
           </Grid>
         </Stack>
       </Paper>
+      {user && <HomeFleetStatus key={JSON.stringify([user.id,user.role,user.organization_id])} />}
     </Box>
   );
 }

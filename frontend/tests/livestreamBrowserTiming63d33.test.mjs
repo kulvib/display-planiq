@@ -330,7 +330,10 @@ test("63D-74 both live views use numeric presentation, no false green on unknown
   assert.doesNotMatch(detail, /title: "Stream live"/);
   assert.match(detail, /title: latencyStatus\.text/);
   assert.match(detail, /severity: latencyStatus\.severity/);
-  assert.match(wall, /visibleState === "live" \? latencyStatus\.text/);
+  assert.match(wall, /visibleState === "live" \? \(currentFrames \? latencyStatus\.text/);
+  assert.match(detail, /presentedVideo\?\.progressed !== true/);
+  const latencyExpression = wall.match(/const latencyStatus = livestreamLatencyStatus\(([^\n;]+)\);/)?.[1];
+  assert.ok(latencyExpression);
   const expression = wall.match(/const visibleState = ([^\n;]+);/)?.[1];
   assert.ok(expression);
   for (const [presence, state, shouldRun, expected] of [
@@ -343,8 +346,11 @@ test("63D-74 both live views use numeric presentation, no false green on unknown
   ]) {
     const visibleState = runInNewContext(expression, { presence, state, shouldRun });
     assert.equal(visibleState, expected);
-    const latency = livestreamLatencyStatus(visibleState === "live" && shouldRun ? 5.2 : null);
-    assert.equal(latency.severity, expected === "live" ? "success" : "neutral");
+    for (const currentFrames of [false, true]) {
+      const seconds = runInNewContext(latencyExpression, {visibleState,shouldRun,currentFrames,latencySeconds:5.2});
+      const latency = livestreamLatencyStatus(seconds);
+      assert.equal(latency.severity, expected === "live" && currentFrames ? "success" : "neutral");
+    }
   }
   assert.doesNotMatch(wall, /Number\(hlsRef\.current\?\.latency\)/);
   assert.doesNotMatch(wall, /const value = Number\(seconds\)/);

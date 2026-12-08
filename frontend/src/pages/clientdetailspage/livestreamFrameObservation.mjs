@@ -4,8 +4,36 @@
  * Content-free, local only, no polling or persistence. Unsupported browsers
  * keep ordinary playback but provide no presentation observation.
  */
-export function bindLivestreamFrameObservation(video, {documentRef = document, onObservation = () => {}} = {}) {
+export const LIVE_FRAME_MAX_AGE_MS = 5000;
+
+export function bindLivestreamFrameObservation(video, {documentRef = document, onObservation = () => {},
+  maxFrameAgeMs = 0, clock = () => performance.now(), scheduleTimeout = setTimeout,
+  cancelTimeout = clearTimeout} = {}) {
   let disposed = false, callback = null, epoch = 0, previous = null, published = null;
+  let freshnessTimer = null, lastAdvance = null;
+  const freshnessEnabled = Number.isFinite(maxFrameAgeMs) && maxFrameAgeMs > 0;
+  function clearFreshness() {
+    if (freshnessTimer !== null) cancelTimeout(freshnessTimer);
+    freshnessTimer = lastAdvance = null;
+  }
+  function checkFreshness() {
+    freshnessTimer = null;
+    if (disposed || lastAdvance === null) return;
+    const remaining = maxFrameAgeMs - (clock() - lastAdvance);
+    if (remaining > 0) {
+      freshnessTimer = scheduleTimeout(checkFreshness, remaining);
+      return;
+    }
+    // Require two fresh samples after the old stream stopped progressing.
+    previous = null;
+    lastAdvance = null;
+    publish(null);
+  }
+  function noteAdvance() {
+    if (!freshnessEnabled) return;
+    lastAdvance = clock();
+    if (freshnessTimer === null) freshnessTimer = scheduleTimeout(checkFreshness, maxFrameAgeMs);
+  }
   const supported = typeof video.requestVideoFrameCallback === "function" &&
     typeof video.cancelVideoFrameCallback === "function";
   const visible = () => documentRef.visibilityState !== "hidden";
@@ -35,6 +63,7 @@ export function bindLivestreamFrameObservation(video, {documentRef = document, o
           sample.presentedFrames > previous.presentedFrames);
         const sameCounter = Boolean(sameGeometry && sample.presentedFrames === previous.presentedFrames &&
           sample.mediaTime === previous.mediaTime);
+        if (advanced) noteAdvance();
         publish({width:sample.width, height:sample.height, mediaWidth:sample.mediaWidth,
           mediaHeight:sample.mediaHeight, progressed:advanced || (sameCounter && published?.progressed === true)});
         previous = sample;
@@ -43,6 +72,7 @@ export function bindLivestreamFrameObservation(video, {documentRef = document, o
     });
   }
   function reset() {
+    clearFreshness();
     epoch++;
     if (callback !== null) video.cancelVideoFrameCallback(callback);
     callback = null;
@@ -56,9 +86,11 @@ export function bindLivestreamFrameObservation(video, {documentRef = document, o
   schedule();
   return {
     snapshot: () => published ? {...published} : null,
+    reset,
     dispose() {
       if (disposed) return;
       disposed = true;
+      clearFreshness();
       epoch++;
       if (callback !== null) video.cancelVideoFrameCallback(callback);
       callback = null;

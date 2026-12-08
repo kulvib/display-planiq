@@ -5,6 +5,7 @@ own the generation. A separate machine job is never claimed by the ordinary
 start/stop command queue. It grants only exact snapshot bytes to the matching
 current Livestream credential. Browser work runs on the reviewed client.
 """
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 import hashlib
 import json
@@ -43,6 +44,39 @@ CLAIM_SECONDS = 60
 COOLDOWN_SECONDS = 300
 CAPABILITY = "browser_playback_probe"
 DENIED = (ValueError,RuntimeError,OSError,TypeError,KeyError,AttributeError)
+PENDING_PHASES = frozenset({
+    "installation_identity", "exercise_scope", "live_same_boot",
+    "live_configuration", "livestream_credential", "quiescence",
+    "job_history", "locked_browser_assets", "generation_start",
+})
+
+
+class BrowserQualificationPending(ValueError):
+    """Fixed diagnostic only; not a new authorization or result."""
+    def __init__(self, phase):
+        if phase not in PENDING_PHASES:
+            raise ValueError("Invalid browser qualification diagnostic")
+        self.phase = phase
+        super().__init__(phase)
+
+
+@contextmanager
+def _phase(name):
+    if name not in PENDING_PHASES:
+        raise ValueError("Invalid browser qualification diagnostic")
+    try:
+        yield
+    except BrowserQualificationPending:
+        raise
+    except DENIED as exc:
+        # Keep the denial fail-closed and do not expose exception strings.
+        raise BrowserQualificationPending(name) from exc
+
+
+def pending_phase(exc):
+    if isinstance(exc, BrowserQualificationPending) and exc.phase in PENDING_PHASES:
+        return exc.phase
+    return "unclassified"
 
 
 def digest(data):
@@ -167,19 +201,24 @@ def context(session,client_id,*,runtime_commit,now,execution=False):
             or type(status.status_payload.get(CAPABILITY)) is not int
             or status.status_payload[CAPABILITY]!=1):
         return None
-    latest,policy = resolve(session,client_id,execution=execution)
+    with _phase("installation_identity"):
+        latest,policy = resolve(session,client_id,execution=execution)
     if policy.target["target_release_sequence"] < FIRST_SCOPED_SEQUENCE:
         return None
-    require(qualification_clients(session,policy,{client_id})=={client_id},
-            "Browser job not in exact reviewed release exercise")
-    live = observe_live_runtime(session,client_id,policy,now)
-    require(live[0]["state"]=="PASS" and live[5]["state"]=="PASS",
-            "Live installation/configuration identity differs")
-    creds = session.exec(select(LivestreamV2Credential).where(
-        LivestreamV2Credential.client_id==client_id,LivestreamV2Credential.revoked_at.is_(None)
-    ).limit(2)).all()
-    require(len(creds)==1 and status.status_payload.get(LIVESTREAM_STATUS_BINDING)==livestream_status_binding(creds[0]),
-            "Exact Livestream credential missing")
+    with _phase("exercise_scope"):
+        require(qualification_clients(session,policy,{client_id})=={client_id},
+                "Browser job not in exact reviewed release exercise")
+    with _phase("live_same_boot"):
+        live = observe_live_runtime(session,client_id,policy,now)
+        require(live[0]["state"]=="PASS", "Live installation identity differs")
+    with _phase("live_configuration"):
+        require(live[5]["state"]=="PASS", "Live configuration identity differs")
+    with _phase("livestream_credential"):
+        creds = session.exec(select(LivestreamV2Credential).where(
+            LivestreamV2Credential.client_id==client_id,LivestreamV2Credential.revoked_at.is_(None)
+        ).limit(2)).all()
+        require(len(creds)==1 and status.status_payload.get(LIVESTREAM_STATUS_BINDING)==livestream_status_binding(creds[0]),
+                "Exact Livestream credential missing")
     cred = creds[0]
     return {"client_id":client_id,"deployment_id":latest.id,"release_id":policy.target["target_release_id"],
         "bundle_sha256":policy.target["bundle_sha256"],"runtime_commit":runtime_commit,
@@ -462,8 +501,10 @@ def tick(session,*,runtime_commit,now):
     bound=context(session,cid,runtime_commit=runtime_commit,now=now,execution=True)
     if bound is None:
         return
-    managed.require_quiescent_release_authority(session,now=now)
-    rows=_jobs(session,bound)
+    with _phase("quiescence"):
+        managed.require_quiescent_release_authority(session,now=now)
+    with _phase("job_history"):
+        rows=_jobs(session,bound)
     if (len(rows)>=MAX_ATTEMPTS or any(row.state==VERIFIED for row in rows)
             or rows and (rows[0].completed_at is None
                 or utc(now)<utc(rows[0].completed_at)+timedelta(seconds=COOLDOWN_SECONDS))):
@@ -475,9 +516,11 @@ def tick(session,*,runtime_commit,now):
     generation=ls.current_generation(session,cid)
     if generation is not None and generation.state not in {"starting","running"}:
         return
-    browser_assets()  # missing assets must not start any capture
+    with _phase("locked_browser_assets"):
+        browser_assets()  # missing assets must not start any capture
     if generation is None:
-        generation,_=ls.request_start(session,cid,source=SOURCE)
+        with _phase("generation_start"):
+            generation,_=ls.request_start(session,cid,source=SOURCE)
     identity=str(uuid.uuid4())
     stamp=utc(now).replace(tzinfo=None)
     row=LivestreamV2Command(id=identity,client_id=cid,command_type=COMMAND,

@@ -183,7 +183,10 @@ def select_fleet_cycle(session, primary):
         state = observe(session, client_id=row.client_id, policy=policy)
         if state == "cycle_complete":
             from service1 import clientflow_machine_local_cycle as local
-            candidates = local.reviewed_policies(policy)
+            candidates = local.reviewed_policies(policy,
+                previous_release_id=policy.source["target_release_id"])
+            # Match the exact completed Server edge before selecting a local
+            # exercise. An alternate retained predecessor is not a local grant.
             # One reviewed local exercise, no automatic alternate after failure.
             managed.require(len(candidates) <= 1, "Ambiguous machine local cycle")
             if candidates:

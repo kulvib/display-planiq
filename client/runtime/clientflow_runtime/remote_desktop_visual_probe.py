@@ -4,6 +4,7 @@ The only display mutation is a fixed, self-closing 12-second Shout. No mouse,
 keyboard, arbitrary message, navigation, user file or image is sent.
 """
 import asyncio
+import sys
 import time
 import uuid
 
@@ -64,8 +65,10 @@ async def run_probe(message, capture_socket, *, rpc=call, sleep=asyncio.sleep,
         require(value.get("request_id") == request_id and value.get("duration") == DURATION)
         return value.get("state")
 
+    phase = "before_surface"
     try:
         before = await sample(False)
+        phase = "overlay_admission"
         validate_window(issued,expires,wall()//1_000_000,admission=False)
         reply = await invoke("qualification_visual_shout", marker=marker, request_id=request_id,
                              issued_unix_ms=issued,expires_unix_ms=expires)
@@ -73,12 +76,14 @@ async def run_probe(message, capture_socket, *, rpc=call, sleep=asyncio.sleep,
                 and reply.get("mapped_fullscreen") is True and reply.get("lifecycle_supported") is True
                 and reply.get("duration") == DURATION)
         mapped = (clock()-start)//1_000_000
+        phase = "overlay_visible"
         await sleep(.4)
         during_first = await sample(True)
         await sleep(.4)
         during_second = await sample(True)
         require(await status() == "running")
         # No long-held broker RPC while the window dwells.
+        phase = "overlay_completion"
         deadline = clock() + (DURATION+3)*1_000_000_000
         while clock() < deadline:
             if await status() == "completed":
@@ -87,6 +92,7 @@ async def run_probe(message, capture_socket, *, rpc=call, sleep=asyncio.sleep,
         else:
             raise ValueError("Visual Shout did not complete")
         completed = (clock()-start)//1_000_000
+        phase = "restored_surface"
         await sleep(.5)
         after_first = await sample(False)
         await sleep(.4)
@@ -96,6 +102,11 @@ async def run_probe(message, capture_socket, *, rpc=call, sleep=asyncio.sleep,
             "before_ms":before,"mapped_ms":mapped,"during_first_ms":during_first,
             "during_second_ms":during_second,"completed_ms":completed,
             "after_first_ms":after_first,"after_second_ms":after_second}
+    except (ValueError, RuntimeError, OSError, asyncio.CancelledError):
+        # Fixed stage only: never emit the challenge, monitor, raw RPC,
+        # exception string, or a pixel buffer. Propagate the original denial.
+        print("CLIENTFLOW_VISUAL_SHOUT_DENIED=" + phase, file=sys.stderr, flush=True)
+        raise
     finally:
         try:
             await invoke("stop_capture")

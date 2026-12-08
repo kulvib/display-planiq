@@ -578,7 +578,10 @@ async def browser_qualification_loop() -> None:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logging.getLogger("uvicorn.error").info("machine_browser_qualification_pending reason=%s",type(exc).__name__)
+            from .clientflow_livestream_browser_qualification import pending_phase
+            logging.getLogger("uvicorn.error").info(
+                "machine_browser_qualification_pending reason=%s phase=%s",
+                type(exc).__name__, pending_phase(exc))
 
 
 async def refresh_token_cleanup_loop() -> None:
