@@ -1586,3 +1586,15 @@ closure. Missing, mismatched or unverified history fails closed. The
 existing exact recovery verifier is unchanged; neither selected rollback
 alone nor a new source edge constitutes recovery evidence. No new order,
 client release, standard authority or promotion is introduced by this fix.
+
+### 69F-I65B — browser admission diagnostics
+
+After the successful local return, the Render browser coordinator logged
+only ManagedRolloutDenied / ValueError, without the rejecting stage.
+Report fixed allowlisted phases for installation identity, exercise scope,
+same-boot status, applied configuration, Livestream credential, quiescence,
+job history, immutable browser assets and generation start. Preserve all
+existing denial, transaction rollback, active-job cleanup and explicit
+operator stop conditions. Never log exception strings, credentials, URLs,
+media or raw journal payloads. Unknown failures remain unclassified.
+These diagnostics are not new authority and do not certify rendered frames.
