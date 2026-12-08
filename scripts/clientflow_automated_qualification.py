@@ -57,10 +57,49 @@ def _archive(registry, policy):
             "source_tree_sha256": target["source_tree_sha256"]}
 
 
+def _recovery_policy(session, client_id, policy):
+    """Retain the original incoming edge after a verified local return.
+
+    The latest installation edge is still used for all live and release
+    control checks. Only the historical recovery observer follows the
+    independently verified machine cycle back to the original edge.
+    """
+    from service1 import clientflow_machine_install as machine
+    from service1 import clientflow_machine_local_cycle as local
+    if machine.fleet_scope(policy, client_id) is None or not local.is_reviewed(policy):
+        return policy
+    latest = managed.latest_order(session, client_id)
+    rows = machine.installation_rows(session,
+        target_id=policy.target["target_release_id"], client_id=client_id)
+    managed.require(latest is not None and len(rows) == 3
+        and latest.id == rows[-1].id
+        and all(row.client_id == client_id and row.requested_by_user_id is None
+                for row in rows)
+        and managed.historical_order_policy(session, latest) == policy,
+        "Exact local recovery observation history required")
+    # This revalidates the original retry's authenticated parent, the exact
+    # completed Server anchor, signed local closure and reinstall binding.
+    # It does not create an order or infer a new recovery from a rollback.
+    observed = machine.observe_existing_attempt(session,
+        target_id=policy.target["target_release_id"], client_id=client_id)
+    managed.require(observed is not None and observed.get("state") == "already_attempted"
+        and observed.get("deployment_id") == latest.id,
+        "Local recovery observation history is unverified")
+    original = managed.historical_order_policy(session, rows[0])
+    managed.require(original.target == policy.target
+        and original.revision == policy.revision
+        and original.enabled is False
+        and policy in local.reviewed_policies(original,
+            previous_release_id=original.source["target_release_id"]),
+        "Original recovery edge differs from reviewed Server anchor")
+    return original
+
+
 def _recovery_check(session, client_id, policy):
     source = "credential_bound_recovery_journal"
     try:
-        inventory = observe_recovery_inventory(session, client_id, policy)
+        recovery_policy = _recovery_policy(session, client_id, policy)
+        inventory = observe_recovery_inventory(session, client_id, recovery_policy)
     except DENIED:
         return _entry("authenticated_recovery", "FAIL", source)
     proofs = inventory["proofs"]

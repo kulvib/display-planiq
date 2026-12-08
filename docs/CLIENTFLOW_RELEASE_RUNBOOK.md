@@ -1569,3 +1569,20 @@ permission or physical PASS is implied by the pin. Do not copy fixture
 seals onto a physical host. The return must preserve high-water 1260.
 Inspect actual signed rollback closure and automatic reinstall before
 counting the local functional gate. No new client bundle is required.
+
+### 69F-I65A — original recovery edge after the signed local return
+
+The authenticated 69F-I64H runtime observation on d05c4d99fe491fb5f21d4a39ca4673d7cc1d4c0b
+confirmed completed local operation a0470dc9-8917-44f6-b1f3-6e63386cfa7b
+and reinstall 260a981e-f893-4dd2-b870-62ed7cd5dfb6, completed at
+2026-12-07 21:23:52.566274 UTC. Local closure SHA-256:
+139889765b28a4e85eb4ba816a683e55521aed0364395d2aff3ccc5c5899b3ff.
+The current installed edge is 1258 -> 1260, but the original incoming
+armed recovery is 1259 -> 1260. Keep live qualification on the actual
+installed edge. For recovery observation only, resolve the original edge
+through the bounded authenticated machine installation/cycle history,
+including exact reviewed Server anchor, original retry parent and local
+closure. Missing, mismatched or unverified history fails closed. The
+existing exact recovery verifier is unchanged; neither selected rollback
+alone nor a new source edge constitutes recovery evidence. No new order,
+client release, standard authority or promotion is introduced by this fix.
