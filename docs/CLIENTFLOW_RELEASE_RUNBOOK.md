@@ -1857,3 +1857,12 @@ no new candidate build, manual byte substitution, or client deployment is
 permitted. A changed client tree, release policy, or verifier contract blocks
 continuation and requires a separately reviewed resolution. The controller
 does not bypass standard promotion, physical qualification, or rotation.
+
+The independent general archive audit also resolves the exact original
+candidate SHA from the successful canonical archive run and verifies the
+unique approval run by immutable source identity across dispatch commits.
+It records the real approval, archive and matrix audit commits separately,
+then reconstructs bytes from the original candidate source. The successor
+review rechecks these bindings and the original metadata and matrix; its
+current audit checkout must remain on the same green main until review.
+No historical reviewed evidence or existing registry registration is rewritten.
