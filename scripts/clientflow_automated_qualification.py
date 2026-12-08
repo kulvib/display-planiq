@@ -73,8 +73,11 @@ def _recovery_policy(session, client_id, policy):
         target_id=policy.target["target_release_id"], client_id=client_id)
     managed.require(latest is not None and len(rows) == 3
         and latest.id == rows[-1].id
+        and len({row.id for row in rows}) == 3
         and all(row.client_id == client_id and row.requested_by_user_id is None
+                and row.state == "succeeded" and row.completed_at is not None
                 for row in rows)
+        and latest.state == "succeeded" and latest.completed_at is not None
         and managed.historical_order_policy(session, latest) == policy,
         "Exact local recovery observation history required")
     # This revalidates the original retry's authenticated parent, the exact
@@ -83,7 +86,8 @@ def _recovery_policy(session, client_id, policy):
     observed = machine.observe_existing_attempt(session,
         target_id=policy.target["target_release_id"], client_id=client_id)
     managed.require(observed is not None and observed.get("state") == "already_attempted"
-        and observed.get("deployment_id") == latest.id,
+        and observed.get("deployment_id") == latest.id
+        and observed.get("deployment_state") == "succeeded",
         "Local recovery observation history is unverified")
     original = managed.historical_order_policy(session, rows[0])
     managed.require(original.target == policy.target

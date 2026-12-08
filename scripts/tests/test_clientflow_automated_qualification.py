@@ -283,7 +283,9 @@ def test_livestream_decoded_proof_is_independent_of_publication_and_concurrency(
 @pytest.mark.parametrize("client_id", [3, 42, 100, 1000])
 @pytest.mark.parametrize("case", ["valid", "wrong_client", "wrong_latest",
     "wrong_edge", "wrong_revision", "wrong_previous", "human_order",
-    "missing_history", "unverified_history", "denied_history"])
+    "missing_history", "unverified_history", "denied_history",
+    "pending_return", "failed_return", "missing_completion",
+    "duplicate_order", "unverified_terminal_state"])
 def test_local_return_recovery_uses_only_verified_original_edge(monkeypatch, client_id, case):
     from types import SimpleNamespace
     from service1 import clientflow_machine_install as machine
@@ -293,9 +295,11 @@ def test_local_return_recovery_uses_only_verified_original_edge(monkeypatch, cli
     local_policy = replace(original, source={**original.source,
         "target_release_id": "test-local-predecessor"})
     rows = [SimpleNamespace(id=str(i), client_id=client_id,
-        requested_by_user_id=None) for i in range(3)]
+        requested_by_user_id=None, state="succeeded", completed_at=i+1)
+        for i in range(3)]
     latest = rows[-1]
-    observed = {"state": "already_attempted", "deployment_id": latest.id}
+    observed = {"state": "already_attempted", "deployment_id": latest.id,
+                "deployment_state": "succeeded"}
     historic = {rows[0].id: original, rows[-1].id: local_policy}
     candidates = [local_policy]
     monkeypatch.setattr(machine, "fleet_scope", lambda *a: {})
@@ -323,6 +327,16 @@ def test_local_return_recovery_uses_only_verified_original_edge(monkeypatch, cli
         rows.pop(0)
     elif case == "unverified_history":
         observed["state"] = "previous_attempt"
+    elif case == "pending_return":
+        latest.state = "activating"
+    elif case == "failed_return":
+        latest.state = "failed"
+    elif case == "missing_completion":
+        latest.completed_at = None
+    elif case == "duplicate_order":
+        rows[1] = rows[0]
+    elif case == "unverified_terminal_state":
+        observed["deployment_state"] = "activating"
     elif case == "denied_history":
         def deny(*a, **k):
             raise qualification.managed.ManagedRolloutDenied("missing signed history")

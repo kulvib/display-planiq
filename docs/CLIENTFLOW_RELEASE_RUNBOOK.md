@@ -1617,3 +1617,25 @@ A physical acceptance of the successor must verify uninterrupted fullscreen
 kiosk, current boot and document evidence, and regression of RD/LS. The
 current approved 1260 artifact is immutable; this source change alone does
 not change Viborg1 and does not authorize an update.
+
+### 69F-I65F / I66A — physical component evidence and completed history fence
+
+On 2026-12-08 05:55:25–05:55:43 UTC, the isolated screencast component
+was exercised six times on the installed 1260 kiosk without mutating its
+release files or restarting services. All six captures and stop acknowledgements
+succeeded. The 2560 x 1080 viewport yielded 128 x 54 decoded nonuniform pixels;
+PID 266873, fullscreen and configuration revision 1 remained unchanged.
+Measured round trips: 51, 46, 44, 58, 62 and 50 ms. The operator observed no
+new blink at the six capture samples; the existing ten-second blink continued.
+This is physical component evidence only, not a successor installation or
+continuous blink-free acceptance. Keep the approved 1260 artifact immutable.
+
+The local-return recovery observer now explicitly requires three distinct,
+successful completed logical orders and the existing verifier's succeeded
+terminal result. Pending or failed returns cannot project the original edge
+as a completed return. Fleet cycle selection filters the reviewed local pair
+on the exact previously completed Server predecessor, rather than selecting
+an unrelated candidate and failing later in the anchor verifier. No changes
+to the original recovery, closure, release authority or ordinary operator
+admission. Regression cases cover alternate predecessors and incomplete,
+duplicate or failed return history across distinct client identities.
