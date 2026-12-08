@@ -1750,3 +1750,36 @@ shipped viewer and CSS presentation controller, actual browser screenshot
 pixels and fixed fixture-only mode selection. No GNOME desktop, live RDP
 connection, operator credential, or qualification PASS is created. Keep
 the separate cold-browser startup bound and per-observation deadlines.
+
+### 69F-I70B — ordinary 1261 unsigned candidate source
+
+PR #584 merged to e040afb80217ab03340d7f2d6fd638098702c032; main CI
+48037826992 passed and both Render services are live at that exact commit.
+The 2026-12-08T11:38:31.731056+00:00 read-only successor preflight returned
+PASS_NOT_AUTHORIZED: closed registry revision 10, fingerprint
+2b8045fce7c876657d3f319ef27149103c3b0e760cf268ce31fea25764787b16,
+complete database with no blockers, authenticated online client 3 active
+1260, local previous 1258, high-water 1260 and 15 retained local records.
+All three registered server archives (1255, 1259, 1260) verified. Recovery,
+Server/local rollback and forward reinstall are observed PASS; aggregate
+qualification remains 22/32 PASS, 1 FAIL (fullscreen_windowed) and 9
+NOT_OBSERVED. This does not certify the new client source.
+
+Advance only the candidate identity to 1.4.11/1261, retaining the registered
+1260 bytes, catalog, closed authority, platform inputs and reviewed chain.
+All ten ordinary supported source archives remain in the exact compatibility
+scope; archived qualification 1253 remains outside ordinary scope. Existing
+main CI, duplicate identity checks, canonical independent builds, executable
+candidate gate, full matrix, signer approval and independent archive audit
+remain required. The source change itself authorizes no release operation.
+
+Capacity is a separate blocking condition for Render staging. Observed
+available_bytes=183685120; current 1260 bundle_size=224348160; the unchanged
+rotation reserve is 67108864 bytes. At the old bundle size the required
+capacity would be 291457024 bytes (shortfall 107771904). Do not use that
+estimate as the new archive size. Require fresh capacity >= actual approved
+1261 bundle size + 64 MiB before staging, preserve all protected artifacts
+and never pre-prune or relax the reserve. Unsigned GitHub build does not use
+Render disk capacity. No repeat 1260 exercise, no manual archive deletion,
+no pilot, no ordinary distribution, fresh install, rotation or promotion
+authority is introduced by this source-only stage.
