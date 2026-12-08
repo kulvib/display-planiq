@@ -113,7 +113,8 @@ test("backend restart recovery keeps health observation alive and recreates HLS 
 test("livestream surfaces viewer contact immediately and keeps the in-video overlay as the single status authority", () => {
   assert.match(source, /setViewerContactEstablished\(true\)/);
   assert.match(source, /Kontakt til Livestream etableret/);
-  assert.match(source, /severity:\s*"success"[\s\S]*Kontakt til Livestream etableret/);
+  assert.match(source, /severity:\s*"info",\s*title: "Kontakt til Livestream etableret"/);
+  assert.match(source, /presentedVideo\?\.progressed !== true/);
   assert.match(source, /rgba\(6,78,59,0\.72\)/);
   assert.doesNotMatch(source, /\? "Stream offline"[\s\S]*\? "Stream live"[\s\S]*"Afventer stream"/);
 });
@@ -161,8 +162,9 @@ test("livestream overview exposes playback latency and fullscreen per tile", () 
   const fullscreen = read("src/pages/clientdetailspage/livestreamViewport.mjs");
   assert.match(fullscreen, /container\.requestFullscreen\(\)/);
   assert.match(overview, /aria-label=\{`Vis \$\{client\.name/);
-  assert.match(overview, /livestreamLatencyStatus\(visibleState === "live" && shouldRun \? latencySeconds : null\)/);
-  assert.match(overview, /label=\{visibleState === "live" \? latencyStatus\.text/);
+  assert.match(overview, /livestreamLatencyStatus\(visibleState === "live" && shouldRun && currentFrames \? latencySeconds : null\)/);
+  assert.match(overview, /label=\{statusLabel\}/);
+  assert.match(overview, /frameObservation\?\.progressed === true/);
   assert.doesNotMatch(overview, /formatLatency\(/);
   assert.match(overview, /hlsRef\.current\?\.latency/);
   assert.match(overview, /seekable\.end/);

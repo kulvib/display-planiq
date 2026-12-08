@@ -27,6 +27,7 @@ import { isPlayableHlsHealth } from "../../utils/livestreamHealth.mjs";
 import { useMobileLivestreamSession } from "../../utils/useMobileLivestreamSession";
 import { createHlsReserveController, hlsHttpTransportLabel, livestreamLatencyStatus } from "../clientdetailspage/livestreamBrowserTiming.mjs";
 import LivestreamFullscreenViewport from "../clientdetailspage/LivestreamFullscreenViewport.jsx";
+import { bindLivestreamFrameObservation, LIVE_FRAME_MAX_AGE_MS } from "../clientdetailspage/livestreamFrameObservation.mjs";
 import { toggleLivestreamFullscreen } from "../clientdetailspage/livestreamViewport.mjs";
 import { createHlsGenerationObserver, createPilotTransport, generationFromHeartbeat, pilotGenerationFromHeartbeat } from "../clientdetailspage/livestreamPilotTransport.mjs";
 
@@ -89,11 +90,28 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
   const [latencySeconds, setLatencySeconds] = useState(null);
   const [mediaTransport, setMediaTransport] = useState(null);
   const [videoResolution, setVideoResolution] = useState(null);
+  const [frameObservation, setFrameObservation] = useState(null);
+  const frameObserverRef = useRef(null);
   const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
 
   const presence = inventoryValid ? clientPresenceState(client) : "unknown";
   const clientOnline = presence === "online";
   const shouldRun = Boolean(pageMediaActive && intersecting && clientOnline && mobileViewerActive);
+
+  useEffect(() => {
+    setFrameObservation(null);
+    const video = videoRef.current;
+    if (!shouldRun || !video) return undefined;
+    const observer = bindLivestreamFrameObservation(video, {
+      documentRef: document, maxFrameAgeMs: LIVE_FRAME_MAX_AGE_MS,
+      onObservation: setFrameObservation,
+    });
+    frameObserverRef.current = observer;
+    return () => {
+      observer.dispose();
+      if (frameObserverRef.current === observer) frameObserverRef.current = null;
+    };
+  }, [shouldRun, client.id]);
 
   const updateVideoResolution = useCallback(() => {
     const video = videoRef.current;
@@ -127,6 +145,8 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
   }, []);
 
   const destroyPlayer = useCallback(() => {
+    frameObserverRef.current?.reset();
+    setFrameObservation(null);
     transportControllerRef.current?.dispose();
     transportControllerRef.current = null;
     wssActiveRef.current = false;
@@ -485,8 +505,16 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
   useEffect(() => () => stopLocalWork(true), [stopLocalWork]);
 
   const visibleState = presence === "unknown" ? "unknown" : presence === "offline" ? "offline" : state === "live" && !shouldRun ? "paused" : state;
-  const latencyStatus = livestreamLatencyStatus(visibleState === "live" && shouldRun ? latencySeconds : null);
-  const tone = visibleState === "live" ? latencyStatus.severity : visibleState === "error" ? "error" : ["unknown", "offline"].includes(visibleState) ? "neutral" : "info";
+  const currentFrames = shouldRun && frameObservation?.progressed === true;
+  const latencyStatus = livestreamLatencyStatus(visibleState === "live" && shouldRun && currentFrames ? latencySeconds : null);
+  const statusLabel = visibleState === "live" ? (currentFrames ? latencyStatus.text : "Afventer aktuelle videobilleder")
+    : visibleState === "unknown" ? "Ukendt" : visibleState === "offline" ? "Offline"
+    : visibleState === "error" ? "Fejl" : visibleState === "paused" ? "På pause" : "Klargør";
+  const tone = visibleState === "live" ? (currentFrames ? latencyStatus.severity : "info")
+    : visibleState === "error" ? "error" : ["unknown", "offline"].includes(visibleState) ? "neutral" : "info";
+  const fullscreenStatus = {title: statusLabel, severity: tone, detail: visibleState === "live"
+    ? (currentFrames ? [client.name, frameObservation.width + " × " + frameObservation.height].filter(Boolean).join(" · ") : "Billedfremdrift er ikke verificeret.")
+    : message};
   const statusChipSx = tone === "elevated"
     ? compactDarkChipSx("neutral", { color: "#fb923c", bgcolor: "rgba(249,115,22,0.14)", borderColor: "rgba(251,146,60,0.45)" })
     : compactDarkChipSx(tone);
@@ -549,7 +577,7 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
         }}
       >
         <LivestreamFullscreenViewport containerRef={previewRef} videoRef={videoRef}
-          mediaKey={client.id} active={shouldRun}>
+          mediaKey={client.id} active={shouldRun} statusMeta={fullscreenStatus}>
         <video
           ref={videoRef}
           muted
@@ -631,7 +659,7 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
             {mediaTransport && shouldRun && <Chip size="small" label={mediaTransport === "WSS" ? "WSS" : `HLS · ${mediaTransport}`} sx={compactDarkChipSx("neutral")} />}
             <Chip
               size="small"
-              label={visibleState === "live" ? latencyStatus.text : visibleState === "unknown" ? "Ukendt" : visibleState === "offline" ? "Offline" : visibleState === "error" ? "Fejl" : visibleState === "paused" ? "På pause" : "Klargør"}
+              label={statusLabel}
               sx={statusChipSx}
             />
           </Stack>

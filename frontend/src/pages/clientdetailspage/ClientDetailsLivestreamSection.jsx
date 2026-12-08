@@ -13,7 +13,7 @@ import { MOBILE_LIVESTREAM_DURATIONS } from "../../utils/mobileLivestreamTiming.
 import { isPlayableHlsHealth } from "../../utils/livestreamHealth.mjs";
 import { createLivestreamBrowserTiming, createHlsReserveController, latestManifestSegment, hlsHttpTransportLabel, livestreamLatencyStatus } from "./livestreamBrowserTiming.mjs";
 import { useMobileLivestreamSession } from "../../utils/useMobileLivestreamSession";
-import { bindLivestreamFrameObservation } from "./livestreamFrameObservation.mjs";
+import { bindLivestreamFrameObservation, LIVE_FRAME_MAX_AGE_MS } from "./livestreamFrameObservation.mjs";
 import LivestreamFullscreenViewport from "./LivestreamFullscreenViewport.jsx";
 import { toggleLivestreamFullscreen } from "./livestreamViewport.mjs";
 import { createHlsGenerationObserver, createPilotTransport, generationFromHeartbeat, pilotGenerationFromHeartbeat } from "./livestreamPilotTransport.mjs";
@@ -1298,6 +1298,7 @@ export default function ClientDetailsLivestreamSection({
     if (!video) return undefined;
     const frameObserver = bindLivestreamFrameObservation(video, {
       documentRef: document,
+      maxFrameAgeMs: LIVE_FRAME_MAX_AGE_MS,
       onObservation: value => setFrameObservation(value
         ? {clientId, refreshKey: effectiveRefreshKey, value} : null),
     });
@@ -2016,7 +2017,7 @@ export default function ClientDetailsLivestreamSection({
           ? `${viewerContactActiveViewers} aktiv${viewerContactActiveViewers === 1 ? "" : "e"} viewer${viewerContactActiveViewers === 1 ? "" : "e"}`
           : null;
         return {
-          severity: "success",
+          severity: "info",
           title: "Kontakt til Livestream etableret",
           detail: [viewerText, healthMessage || "Afventer HLS-manifest og segmenter …"].filter(Boolean).join(" · "),
           persistent: true,
@@ -2026,6 +2027,15 @@ export default function ClientDetailsLivestreamSection({
         severity: "info",
         title: !serverReady ? "Venter på stream" : "Forbinder til stream",
         detail: healthMessage || "Afventer HLS-manifest og segmenter …",
+        persistent: true,
+      };
+    }
+
+    if (presentedVideo?.progressed !== true) {
+      return {
+        severity: "info",
+        title: "Afventer aktuelle videobilleder",
+        detail: "Forbindelsen er etableret; billedfremdrift er ikke verificeret.",
         persistent: true,
       };
     }
@@ -2057,6 +2067,7 @@ export default function ClientDetailsLivestreamSection({
     startupWarningVisible,
     viewerContactActiveViewers,
     viewerContactEstablished,
+    presentedVideo,
   ]);
 
   const streamOverlaySx = useMemo(() => {
@@ -2508,6 +2519,7 @@ export default function ClientDetailsLivestreamSection({
                   overflow: "hidden",
                   background: "#000",
                   "& [data-livestream-fullscreen-trigger]": { display: "none" },
+                  "& [data-livestream-inline-status]": { display: "none" },
                 },
                 "&:-webkit-full-screen": {
                   position: "fixed",
@@ -2519,13 +2531,15 @@ export default function ClientDetailsLivestreamSection({
                   overflow: "hidden",
                   background: "#000",
                   "& [data-livestream-fullscreen-trigger]": { display: "none" },
+                  "& [data-livestream-inline-status]": { display: "none" },
                 },
                 alignItems: "center",
                 justifyContent: "center",
               }}
             >
               <LivestreamFullscreenViewport containerRef={videoContainerRef} videoRef={videoRef}
-                mediaKey={String(clientId)+":"+effectiveRefreshKey} active={serverReady && pageVisible && mobileViewerActive}>
+                mediaKey={String(clientId)+":"+effectiveRefreshKey} active={serverReady && pageVisible && mobileViewerActive}
+                statusMeta={streamOverlayMeta}>
               <video
                 ref={videoRef}
                 id="livestream-video"
@@ -2564,7 +2578,7 @@ export default function ClientDetailsLivestreamSection({
               )}
 
               {streamOverlayMeta && (
-                <Box
+                <Box data-livestream-inline-status
                   sx={{
                     position: "absolute",
                     top: { xs: 8, sm: 12 },

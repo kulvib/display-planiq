@@ -71,3 +71,15 @@ test("rejected element fullscreen reports failure instead of silently changing m
   const video={webkitEnterFullscreen:()=>assert.fail("Unexpected native fallback")};
   await assert.rejects(toggleLivestreamFullscreen(container,video,{fullscreenEnabled:true}),/denied/);
 });
+
+test("shared element fullscreen status occupies layout space without covering the fitted video",()=>{
+  const viewport=readFileSync(new URL("../src/pages/clientdetailspage/LivestreamFullscreenViewport.jsx",import.meta.url),"utf8");
+  assert.match(viewport,/fullscreen && statusMeta && <Stack/);
+  assert.match(viewport,/data-testid="livestream-fullscreen-status"/);
+  assert.ok(viewport.indexOf('data-testid="livestream-fullscreen-status"')<viewport.indexOf('data-testid="livestream-zoom-viewport"'));
+  for(const name of ["clientdetailspage/ClientDetailsLivestreamSection.jsx","adminpages/LivestreamOverview.jsx"]){
+    const src=readFileSync(new URL("../src/pages/"+name,import.meta.url),"utf8");
+    assert.match(src,/statusMeta=\{/);
+    assert.match(src,/maxFrameAgeMs: LIVE_FRAME_MAX_AGE_MS/);
+  }
+});

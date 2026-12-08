@@ -9,7 +9,7 @@ import { calculateLivestreamViewport, fullscreenElement, toggleLivestreamFullscr
 
 // The video remains mounted across every display mode. Only CSS dimensions
 // change; no seek, HLS recreation, source resolution or client commands.
-export default function LivestreamFullscreenViewport({containerRef,videoRef,mediaKey,active=true,children}) {
+export default function LivestreamFullscreenViewport({containerRef,videoRef,mediaKey,active=true,statusMeta=null,children}) {
   const viewportRef=useRef(null);
   const dragRef=useRef(null);
   const [fullscreen,setFullscreen]=useState(false);
@@ -150,6 +150,19 @@ export default function LivestreamFullscreenViewport({containerRef,videoRef,medi
         </IconButton>
       </Tooltip>
       {fullscreenError && <Typography role="alert" variant="caption">{fullscreenError}</Typography>}
+    </Stack>}
+    {fullscreen && statusMeta && <Stack direction="row" alignItems="center" gap={1}
+      data-testid="livestream-fullscreen-status" role="status" aria-live="polite"
+      sx={{position:"relative",zIndex:50,flex:"0 0 auto",px:1.5,py:.75,
+        bgcolor:statusMeta.severity==="success"?"#064e3b":statusMeta.severity==="error"?"#7f1d1d":
+          ["warning","elevated"].includes(statusMeta.severity)?"#713f12":"#1e293b",color:"#fff",
+        borderBottom:"1px solid rgba(148,163,184,0.3)",minWidth:0}}>
+      <Typography variant="body2" sx={{fontWeight:800,flexShrink:0,maxWidth:"100%",overflowWrap:"anywhere"}}>
+        {statusMeta.title}
+      </Typography>
+      {statusMeta.detail && <Typography variant="caption" sx={{minWidth:0,overflowWrap:"anywhere"}}>
+        {statusMeta.detail}
+      </Typography>}
     </Stack>}
     <Box ref={viewportRef} data-testid="livestream-zoom-viewport" tabIndex={fullscreen?0:undefined}
       aria-label={fullscreen?"Livestream billedområde – rul for at panorere":undefined}

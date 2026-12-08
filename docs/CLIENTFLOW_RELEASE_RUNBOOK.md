@@ -1677,3 +1677,22 @@ correction, not an unlimited task budget. The Canvas probe does not decode
 HLS; actual Hls.js playback under the new installed service remains a
 required successor acceptance. No qualification PASS was created and no
 signed client files or existing service configuration were modified.
+
+### 69F-I67A — Livestream presentation and fullscreen status
+
+Both actual Livestream routes use the common fullscreen viewport. The
+status paper is now a reserved layout row in element fullscreen, independent
+of mouse movement, and not an overlay that obscures the fitted video or
+controls. Client details hide the duplicate inline status only in element
+fullscreen; native-only Safari continues to use the native player fallback.
+Connection contact and manifest availability do not produce green playback
+status. Both pages use the existing actual frame callback observer with a
+five-second advancing-frame freshness budget; duplicate callbacks cannot
+extend freshness, and pause, source reset, hidden page and disposal clear
+it. No network polling, media reload, resolution change, new user authority
+or machine qualification PASS is introduced by this presentation change.
+Unit and frontend contract tests distinguish actual frame freshness from
+metadata and verify the shared fullscreen integration. Physical browser
+acceptance remains required. Native RDP input is not yet automatically
+qualified; the isolated challenge surface still lacks compositor-level
+input routing isolation and verified browser session orchestration.
