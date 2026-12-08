@@ -39,11 +39,24 @@ CONTINUITY_PATHS = (
     "backend/service1/clientflow_release_security_policy.json",
     ".github/workflows/release-build.yml",
     "scripts/build_clientflow_release.py",
+    "scripts/verify_release_build_toolchain.py",
+    "scripts/fetch_clientflow_runtime_inputs.py",
+    "scripts/materialize_clientflow_runtime_inputs.py",
+    "scripts/verify_clientflow_ubuntu2604_host.py",
+    "scripts/verify_clientflow_release_candidate_runtime.py",
+    "scripts/clientflow_61b2g_release_source_gate.py",
+    "scripts/clientflow_63d11_prevent_duplicate_build.py",
     "scripts/clientflow_general_candidate_contract.py",
     "scripts/verify_clientflow_candidate_handoff.py",
     "scripts/verify_clientflow_reproducible_builds.py",
     "scripts/verify_clientflow_direct_candidate.py",
     "scripts/verify_clientflow_approval_matrix.py",
+    "scripts/verify_clientflow_managed_archive.py",
+    "scripts/approve_clientflow_release.py",
+    "scripts/verify_clientflow_approved_release_asset.py",
+    "backend/service1/clientflow_managed_release_registry.py",
+    "backend/service1/clientflow_rollback_archive_reference.py",
+    "backend/service1/clientflow_fleet_review_chain.py",
 )
 
 
@@ -222,6 +235,8 @@ def dispatch(workflow, sha, inputs):
     pages = json.loads(command("gh", "api", "--paginate", "--slurp", endpoint))
     if existing_attempt(pages, workflow, source):
         return "ALREADY_ATTEMPTED_NO_DISPATCH"
+    stage("remote_inventory")
+    verify_remote_inventory(REPO, ROOT)
     if main_head() != sha:
         return "STALE_MAIN_NO_DISPATCH"
     args = ["gh", "api", "--method", "POST",
@@ -328,8 +343,6 @@ def run():
     for sha in dict.fromkeys((head, source)):
         command(sys.executable, "scripts/verify_github_ci_run.py", "--repository", REPO,
                 "--sha", sha, "--workflow", "ci.yml", "--head-branch", "main")
-    stage("remote_inventory")
-    verify_remote_inventory(REPO, ROOT)
     if workflow == MATRIX:
         stage("matrix_proof")
         proof = matrix_proof(source, rid, version, run_id)
