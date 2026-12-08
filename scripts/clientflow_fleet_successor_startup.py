@@ -273,6 +273,18 @@ def execute(fd, *, mode):
                    "available_bytes": fs.f_bavail * fs.f_frsize}
         command = ["gosu", "display_app", sys.executable, "-u",
                    str(startup.ROOT / "scripts/clientflow_rotation_startup.py"), WORKER]
+        from scripts import clientflow_chain_retirement_startup as retirement
+        if not (restoring or completed or resuming):
+            # Earlier completed generations must be retired on their own
+            # closed binding, never by pre-pruning protected active releases.
+            import fcntl
+            from service1.clientflow_rotation_transaction import DIR_FLAGS
+            store = os.open("store", DIR_FLAGS, dir_fd=fd)
+            try:
+                fcntl.flock(store, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                retirement.before_rotation(fd, store, plan, artifact_owner=owner)
+            finally:
+                os.close(store)
         with ClosedCorrectionRotation(startup.MOUNT, old, review, inherited_mount_fd=fd,
                 artifact_owner=owner, authority_scope=lambda: legacy.peer_scope(command, request)) as rotation:
             peer = rotation.authority
@@ -292,4 +304,7 @@ def execute(fd, *, mode):
                 and peer()["control"] == review["proposed_control"],
                 "Fleet post-CAS proof differs")
             peer.finish({"commit": receipt["completion_receipt_sha256"]}, {"committed": True})
-            print("DISPLAY_FLEET_SUCCESSOR=COMPLETE:" + plan["proposed_registry_fingerprint"])
+        # Release the transaction/store lock before the independent retirement
+        # peer acquires its own locks. API has not started yet.
+        retirement.run(fd, plan=plan, newly_completed=resume == "new")
+        print("DISPLAY_FLEET_SUCCESSOR=COMPLETE:" + plan["proposed_registry_fingerprint"])
