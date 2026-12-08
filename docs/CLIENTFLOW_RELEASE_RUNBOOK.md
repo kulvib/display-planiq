@@ -1598,3 +1598,22 @@ existing denial, transaction rollback, active-job cleanup and explicit
 operator stop conditions. Never log exception strings, credentials, URLs,
 media or raw journal payloads. Unknown failures remain unclassified.
 These diagnostics are not new authority and do not certify rendered frames.
+
+### 69F-I65E — avoid clipped screenshot viewport changes on the visible kiosk
+
+Physical 1260 A/B/A observation: fullscreen blinks approximately every ten
+seconds, windowed does not blink, fullscreen again blinks. The installed
+runtime probes every ten seconds and requests a scaled Page.captureScreenshot
+clip only in fullscreen. Chromium PageHandler::CaptureScreenshot explicitly
+sets a temporary view size and emulation viewport when a clip is supplied.
+This supports a concrete correction, not yet a physical no-blink proof.
+Replace only the kiosk pixel sample with one bounded Page.startScreencast
+frame, scaled by the compositor capture path (max 128 x 128), acknowledge it
+and stop in finally. Retain the existing exact page, document loader,
+geometry, fullscreen and PNG checks; no clipped screenshot fallback. No
+navigation, input, image export, new authority, or changed protocol schema.
+The real Chromium CI fixture must still decode actual nonuniform pixels.
+A physical acceptance of the successor must verify uninterrupted fullscreen
+kiosk, current boot and document evidence, and regression of RD/LS. The
+current approved 1260 artifact is immutable; this source change alone does
+not change Viborg1 and does not authorize an update.

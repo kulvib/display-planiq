@@ -528,3 +528,68 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+
+
+@pytest.mark.parametrize("order", ["response_first", "frame_first"])
+@pytest.mark.parametrize("invalid", [False, True])
+def test_compositor_capture_never_changes_viewport_and_stops(monkeypatch, order, invalid):
+    import asyncio
+    frame = {"method": "Page.screencastFrame", "params": {
+        "sessionId": 7, "data": "test-only" if not invalid else ""}}
+    started = {"id": 6, "result": {}}
+    class Fake:
+        def __init__(self):
+            self.sent = []
+            self.responses = ([started, frame] if order == "response_first"
+                              else [frame, started])
+            if not invalid:
+                self.responses.append({"id": 8, "result": {}})
+            self.responses.append({"id": 9, "result": {}})
+        async def send(self, value):
+            self.sent.append(json.loads(value))
+        async def recv(self):
+            return json.dumps(self.responses.pop(0))
+    fake = Fake()
+    clip = {"width": 1920, "height": 1080}
+    monkeypatch.setattr(doc, "observe_png", lambda data, actual_clip:
+        {"nonuniform": True} if data == "test-only" and actual_clip == clip else
+        pytest.fail("unbound pixels"))
+    if invalid:
+        with pytest.raises(ValueError):
+            asyncio.run(doc._sample_compositor(fake, clip))
+    else:
+        assert asyncio.run(doc._sample_compositor(fake, clip)) == {"nonuniform": True}
+    assert fake.sent[0] == {"id": 6, "method": "Page.startScreencast", "params": {
+        "format": "png", "maxWidth": 128, "maxHeight": 128, "everyNthFrame": 1}}
+    assert [item["method"] for item in fake.sent] == (
+        ["Page.startScreencast", "Page.stopScreencast"] if invalid else
+        ["Page.startScreencast", "Page.screencastFrameAck", "Page.stopScreencast"])
+    if not invalid:
+        assert fake.sent[1]["params"] == {"sessionId": 7}
+
+
+@pytest.mark.parametrize("bad", ["start_denied", "decode_denied", "stop_denied"])
+def test_failed_capture_does_not_create_pixel_evidence(monkeypatch, bad):
+    import asyncio
+    class Fake:
+        def __init__(self):
+            self.sent = []
+            self.responses = [
+                {"id": 6, "error": {}} if bad == "start_denied" else {"id": 6, "result": {}},
+                {"method": "Page.screencastFrame", "params": {"sessionId": 7, "data": "test-only"}},
+                {"id": 8, "result": {}},
+                {"id": 9, "error": {}} if bad == "stop_denied" else {"id": 9, "result": {}},
+            ]
+        async def send(self, value):
+            self.sent.append(json.loads(value))
+        async def recv(self):
+            return json.dumps(self.responses.pop(0))
+    fake = Fake()
+    def decode(*_):
+        if bad == "decode_denied":
+            raise ValueError("invalid pixels")
+        return {"nonuniform": True}
+    monkeypatch.setattr(doc, "observe_png", decode)
+    with pytest.raises(ValueError):
+        asyncio.run(doc._sample_compositor(fake, {"width": 1920, "height": 1080}))
+    assert fake.sent[-1]["method"] == "Page.stopScreencast"
