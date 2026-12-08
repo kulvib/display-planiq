@@ -201,6 +201,26 @@ class ClosedCorrectionRotation(PersistentRotation):
         mount = self.fds["mount"]
         require(not present(mount) and completion_present(mount, self.plan),
                 "Durable forward completion required")
+        # A separate exact retirement journal changes only private names.
+        # Never reinterpret a missing name as successful rotation or rewrite
+        # the historical forward receipt. Retirement starts after the DB CAS.
+        from .clientflow_chain_retirement import (
+            compile_scope, journal_names, observe_scope, verify_active,
+        )
+        from .clientflow_rotation_journal import _entry_present
+        scope = compile_scope(self.plan, self.review["current_control"])
+        if any(_entry_present(mount, name) for name in journal_names(scope)):
+            require(control == self.review["proposed_control"],
+                    "Retirement requires committed closed control")
+            observe_scope(mount, self.fds["active"], scope,
+                          artifact_owner=self.artifact_owner)
+            verify_active(mount, self.fds["active"],
+                          {rid: self.snapshots[rid] for rid in self.plan["after"]},
+                          artifact_owner=self.artifact_owner)
+            receipt = scope["receipt"]
+            self._assert_authority(binding)
+            return {**receipt, "completion_receipt_sha256": fingerprint(receipt),
+                    "pending_intent_cleared": True}
         receipt = terminal_receipt(self.plan, self.snapshots, **self._observations(),
             registry_fingerprint=binding, control=self.review["current_control"],
             disposition="forward", schema=RECEIPT_SCHEMA)

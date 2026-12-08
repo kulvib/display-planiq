@@ -1783,3 +1783,50 @@ and never pre-prune or relax the reserve. Unsigned GitHub build does not use
 Render disk capacity. No repeat 1260 exercise, no manual archive deletion,
 no pilot, no ordinary distribution, fresh install, rotation or promotion
 authority is introduced by this source-only stage.
+
+## 69F-I71B – automatic completed chain retirement (fixed 2 GB Render disk)
+
+The ordinary store remains exactly three approved TARs. A completed rotation
+may leave its outgoing artifact parked and its incoming artifact linked under
+the private staging directory. Across several generations these are physical
+disk allocations, not additional ordinary release registrations.
+
+The 8 December 2026 read-only live audit observed eight distinct TAR inodes:
+three active (1255, 1259, 1260) and five historical (1251, 1254, 1256, 1257,
+1258). The five historical inodes accounted for 1,120,718,848 allocated bytes.
+This is evidence of the original backlog, not permission to remove any file.
+
+The closed fleet startup coordinator compiles the completed review prefix,
+including the historical prepared alias and correction, from source-pinned
+plans. The existing completed retirement of 1256's predecessor is left under
+its original protocol. It checks the immutable forward receipts, verifies the
+exact three ordinary TARs and complete hardlink graph, downloads and verifies
+the required independent GitHub archive bytes off the persistent mount, and
+uses a separate display_app peer with locked PostgreSQL authority and fresh
+authenticated complete fleet inventory. Only then can it publish a separate
+chain retirement intent and remove the named private aliases. No ordinary
+store name, database record, local client release or GitHub asset is deleted.
+The mount lifetime fence and 64 MiB staging reserve are unchanged. Backup is
+not an authority input for this artifact-only operation.
+
+A restart validates the original receipt plus the exact retirement prefix.
+If a retirement is interrupted, resumption requires the same closed registry,
+unchanged locked durable dependency digest, exact intent and freshly verified
+remote archive. A new scope always requires fresh authenticated survey
+admission. Unknown paths, unexpected hardlinks, stale/mismatched authority
+and altered receipts fail closed. A failure before writing an intent can
+defer maintenance; no new successor may begin while earlier completed
+retirement remains incomplete. A write-phase failure stops startup for exact
+recovery. No operator should manually remove a private TAR or journal.
+
+The root coordinator emits DISPLAY_CHAIN_RETIREMENT=COMPLETE (or
+DEFERRED_FRESH_EVIDENCE before mutation) on stderr. These markers are not a
+release approval, deployment or promotion authorization. After deployment,
+perform the read-only disk/registry/receipt audit and check the actual
+available capacity against the exact approved incoming bundle size plus
+64 MiB. Do not equate the candidate ZIP size to the approved TAR size.
+
+Once private bytes are retired, a Render image predating this journal-aware
+restart verifier is not a valid backend rollback image. Recover with a
+journal-aware source and the authoritative GitHub archives. ClientFlow
+release rollback continues to use the normal signed server/local protocols.

@@ -1214,6 +1214,10 @@ def main():
             return 0
         from scripts import clientflow_closed_correction_startup as correction
         from scripts import clientflow_fleet_successor_startup as fleet
+        from scripts import clientflow_chain_retirement_startup as retirement
+        if sys.argv[1:] == [retirement.WORKER]:
+            retirement.worker()
+            return 0
         if sys.argv[1:] == [fleet.WORKER]:
             fleet.worker()
             return 0
