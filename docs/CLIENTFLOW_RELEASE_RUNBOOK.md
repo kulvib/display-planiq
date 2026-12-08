@@ -1830,3 +1830,30 @@ Once private bytes are retired, a Render image predating this journal-aware
 restart verifier is not a valid backend rollback image. Recover with a
 journal-aware source and the authoritative GitHub archives. ClientFlow
 release rollback continues to use the normal signed server/local protocols.
+
+### 69F-I72B — immutable source across technical continuation
+
+A successful canonical build is never rebuilt merely because trusted main has
+advanced for server-only work. The candidate source SHA, matrix audit SHA and
+current green workflow SHA are independent bindings. Automatic technical
+continuation obtains the candidate source from the exact bounded artifact
+inventory of the successful evidence run, verifies the canonical build and
+matrix, requires ancestor relationships and unchanged candidate inputs and
+release-policy blobs, and independently verifies both source and current CI.
+
+The downstream automatic approval and archive workflows receive a separate
+expected workflow SHA, recheck current checkout/continuity, and retain every
+canonical byte, metadata, approval-reference and archive gate. Attempts are
+deduplicated across workflow commits by original candidate source; ambiguous
+or failed previous attempts do not cause automatic retries. Build admission
+also recognizes an existing attempt before new-build-only checks. Constant
+stage labels identify a blocked step without exposing credentials or remote
+responses. No new runtime or publication authority is created by a matrix.
+
+For engineering recovery only, run **ClientFlow automatic technical release
+continuation** on green main with the exact successful matrix or approval
+run ID as `evidence_run_id`. The same verifier and duplicate guards apply;
+no new candidate build, manual byte substitution, or client deployment is
+permitted. A changed client tree, release policy, or verifier contract blocks
+continuation and requires a separately reviewed resolution. The controller
+does not bypass standard promotion, physical qualification, or rotation.
