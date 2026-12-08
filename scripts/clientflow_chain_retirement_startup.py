@@ -95,8 +95,12 @@ def before_rotation(mount, store, plan, *, artifact_owner):
 
 
 def _archive_scope(registry, review, scopes):
+    # Retained aliases survive under their independently rehashed active
+    # name. Only non-retained bytes can lose their last local link here.
+    retained = set(registry["retained_release_ids"])
     required = {row["snapshot"]["target_release_id"]: row["snapshot"]
-                for scope in scopes for row in scope["rows"]}
+                for scope in scopes for row in scope["rows"]
+                if row["snapshot"]["target_release_id"] not in retained}
     rows = [row for row in review["archive_reference_draft"]
             if row["snapshot"]["target_release_id"] in required]
     require(len(rows) == len(required)
