@@ -73,6 +73,7 @@ def test_archive_requires_exact_build_matrix_and_approval():
 
 def test_duplicate_or_failed_attempt_never_redispatched(monkeypatch):
     calls = []
+    monkeypatch.setattr(gate, "verify_remote_inventory", lambda *args: pytest.fail("new authority on prior attempt"))
     row = successful(gate.APPROVAL, "workflow_dispatch")
     row["conclusion"] = "failure"
     monkeypatch.setattr(gate, "command", lambda *args: calls.append(args) or json.dumps(
@@ -85,6 +86,7 @@ def test_duplicate_or_failed_attempt_never_redispatched(monkeypatch):
 
 
 def test_dispatch_rechecks_main_and_only_canonical_destination(monkeypatch):
+    monkeypatch.setattr(gate, "verify_remote_inventory", lambda *args: None)
     calls = []
     monkeypatch.setattr(gate, "command", lambda *args: calls.append(args) or json.dumps(
         [{"total_count": 0, "workflow_runs": []}]))
@@ -144,6 +146,7 @@ def test_downstream_automatic_dispatch_fences_concurrent_main_and_reference():
 
 
 def test_prior_source_is_distinct_from_current_workflow_and_deduplicated(monkeypatch):
+    monkeypatch.setattr(gate, "verify_remote_inventory", lambda *args: None)
     head = "b" * 40
     row = successful(gate.APPROVAL, "workflow_dispatch")
     row["head_sha"] = head
