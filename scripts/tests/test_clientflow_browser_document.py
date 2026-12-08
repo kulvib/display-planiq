@@ -316,7 +316,14 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
       }
       paint('MARKER');
       d.getElementById('status').hidden=true;
-      w.PlanIQNativeRdpViewport.install({canvas:c,viewport:d.getElementById('viewport')});
+      const presentation=w.PlanIQNativeRdpViewport.install({canvas:c,viewport:d.getElementById('viewport')});
+      // CI-only synthetic canvas and shipped CSS sizing controller. No
+      // physical session, transport, password or input route is available.
+      window.fixturePresentation=(width,height,mode,zoom)=>{
+        c.width=width;c.height=height;
+        paint('MARKER');
+        presentation.setMode(mode,zoom);
+      };
       // This adapter exists only in the isolated CI fixture. Never put it in
       // the shipped viewer or let it accept arbitrary events or destinations.
       let pending=Promise.resolve();
@@ -426,11 +433,54 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
     base=f"http://127.0.0.1:{server.server_port}"
     url=base+"/fixture"
     process=None
-    async def observe(socket_url,code,source=(2560,1080)):
+    async def observe(socket_url,code,source=(2560,1080),**options):
         async with connect(socket_url,open_timeout=1,close_timeout=1,
                            max_size=MAX_BASE64_BYTES+65536) as ws:
             return await native.observe_native_surface(ws,page_url=url,
-                viewer_url=base+"/native-rdp/viewer.html",marker=code,source=source)
+                viewer_url=base+"/native-rdp/viewer.html",marker=code,source=source,**options)
+
+    async def exercise_presentation(socket_url):
+        async with connect(socket_url,open_timeout=1,close_timeout=1,
+                           max_size=MAX_BASE64_BYTES+65536) as ws:
+            async def evaluate(expression):
+                response=await doc._rpc(ws,500,"Runtime.evaluate",{
+                    "expression":expression,"returnByValue":True,"awaitPromise":True,
+                    "userGesture":True})
+                assert "exceptionDetails" not in response
+            async def seen(source,mode,zoom,dimensions,fullscreen):
+                deadline=time.monotonic()+5
+                while time.monotonic()<deadline:
+                    try:
+                        result=await asyncio.wait_for(native.observe_native_surface(ws,
+                            page_url=url,viewer_url=base+"/native-rdp/viewer.html",marker=marker,
+                            source=source,mode=mode,zoom=zoom,expected_fullscreen=fullscreen),timeout=2)
+                        break
+                    except (ValueError,KeyError,TimeoutError):
+                        await asyncio.sleep(.1)
+                else:
+                    pytest.fail("Actual browser presentation not observed: "+mode)
+                assert result=={"source_width":source[0],"source_height":source[1],
+                    "display_width":dimensions[0],"display_height":dimensions[1],
+                    "actual_compositor_challenge_match":True,"fullscreen":fullscreen,
+                    "display_mode":mode,"zoom_percent":zoom if mode=="zoom" else None}
+            # Actual CSS sizing, actual browser pixels, no synthetic geometry
+            # result or trusted status event. Mode selection exists only here.
+            for source,mode,zoom,dimensions in (
+                ((2560,1080),"zoom",25,(640,270)),
+                ((640,360),"native",100,(640,360)),
+                ((320,180),"zoom",200,(640,360)),
+                ((2560,1080),"fit",100,(700,295)),
+            ):
+                await evaluate("fixturePresentation("+",".join(map(json.dumps,
+                    (*source,mode,zoom)))+")")
+                await seen(source,mode,zoom,dimensions,False)
+            # Real browser fullscreen API on the isolated fixture, not a
+            # flag injected into the observer or the physical kiosk.
+            await evaluate("document.documentElement.requestFullscreen()")
+            await seen((2560,1080),"fit",100,(700,295),True)
+            await evaluate("document.exitFullscreen()")
+            await seen((2560,1080),"fit",100,(700,295),False)
+
     async def exercise_inputs(socket_url):
         async with connect(socket_url,open_timeout=1,close_timeout=1,
                            max_size=MAX_BASE64_BYTES+65536) as ws:
@@ -484,7 +534,9 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
             "--remote-debugging-address=127.0.0.1","--remote-debugging-port=0",
             f"--user-data-dir={profile}",url],
             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        deadline=time.monotonic()+15
+        # Cold CI Chromium startup was previously observed beyond ten seconds.
+        # Keep a generous startup budget distinct from bounded CDP observations.
+        deadline=time.monotonic()+90
         last=None
         while time.monotonic()<deadline and process.poll() is None:
             try:
@@ -509,11 +561,13 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
             pytest.fail(f"Actual native browser challenge not observed: {type(last).__name__}")
         assert result=={"source_width":2560,"source_height":1080,
             "display_width":700,"display_height":295,
-            "actual_compositor_challenge_match":True,"fullscreen":False}
+            "actual_compositor_challenge_match":True,"fullscreen":False,
+            "display_mode":"fit","zoom_percent":None}
         with pytest.raises(ValueError):
             asyncio.run(asyncio.wait_for(observe(ws_url,"1"*24),timeout=4))
         with pytest.raises(ValueError):
             asyncio.run(asyncio.wait_for(observe(ws_url,marker,(1920,1080)),timeout=4))
+        asyncio.run(asyncio.wait_for(exercise_presentation(ws_url),timeout=40))
         asyncio.run(asyncio.wait_for(exercise_inputs(ws_url),timeout=30))
         assert not failures
         assert challenge.phase=="complete"

@@ -1737,3 +1737,16 @@ successful RDP login; do not infer it from forwarded byte counters. Native
 GNOME desktop sharing routes input to the real desktop, and the isolated
 GTK challenge surface's focus polling alone cannot guarantee input routing
 on focus loss. No machine input admission has been opened.
+
+### 69F-I69A — actual browser presentation matrix
+
+CI run 48033204140 observed the native RDP synthetic challenge in actual
+Chromium, but the prior six-field expected result did not include the two
+new independently checked mode fields. Correct the exact result contract
+and extend the same isolated real Chromium fixture, not just the mock CDP
+path: fit, 25% zoom, 1:1, 200% zoom, actual fullscreen entry/exit, followed
+by the existing ordered synthetic input exercise. The fixture uses the
+shipped viewer and CSS presentation controller, actual browser screenshot
+pixels and fixed fixture-only mode selection. No GNOME desktop, live RDP
+connection, operator credential, or qualification PASS is created. Keep
+the separate cold-browser startup bound and per-observation deadlines.
