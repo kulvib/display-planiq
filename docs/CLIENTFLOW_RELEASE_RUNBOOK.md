@@ -1866,3 +1866,24 @@ then reconstructs bytes from the original candidate source. The successor
 review rechecks these bindings and the original metadata and matrix; its
 current audit checkout must remain on the same green main until review.
 No historical reviewed evidence or existing registry registration is rewritten.
+
+### 69F-I72F — exact matrix-selected build and preapproval recovery
+
+The canonical approval resolves the successful matrix first, then downloads
+its exact bounded metadata artifact and checks the original build run by
+ID. It never searches a limited list of successful builds or selects a
+different build. The downstream exact handoff, installer, candidate hash
+and full matrix verification remain mandatory.
+
+Engineering recovery is available only through explicit continuation
+dispatch with `evidence_run_id` and `recover_approval_run_id`. The latter
+must identify the single earlier, failed first approval attempt for the
+same immutable source, with the exact canonical job and an early failure
+at the build lookup, skipped approval/record/upload steps and zero
+artifacts. Both the dispatcher and canonical approval recheck this
+evidence. Automatic continuation without an explicit recovery ID never
+retries a prior attempt. Independent archive audit requires a unique
+successful approval and accepts at most one older, independently proven
+preapproval failure. Any executed approval, additional attempt, artifact,
+ambiguous job or rerun fails closed. No client, registry, release identity,
+Render store or promotion authority changes in this recovery.
