@@ -28,7 +28,7 @@ EXPRESSION = """(() => {
       v.clientLeft!==0||v.clientTop!==0||v.scrollLeft!==0||v.scrollTop!==0) return null;
   if (Math.abs(fr.width-w.innerWidth)>1 || Math.abs(fr.height-w.innerHeight)>1 ||
       f.clientLeft!==0 || f.clientTop!==0) return null;
-  const points = [[.125,.125],[.875,.125],[.125,.875],[.875,.875],[.5,.5]];
+  const points = [[.125,.125],[.875,.125],[.125,.875],[.875,.875],[.5,.5],[.25,.5],[.75,.5]];
   const unoccluded = points.every(([a,b]) => {
     const x=cr.left+cr.width*a, y=cr.top+cr.height*b;
     return d.elementFromPoint(x,y)===canvas && document.elementFromPoint(fr.left+x,fr.top+y)===f;
@@ -114,7 +114,7 @@ async def _observe_native_surface(socket, *, page_url, viewer_url, marker, sourc
     outer_url,inner_url=_url_identity(page_url),_url_identity(viewer_url)
     require(outer_url[:3]==inner_url[:3]
             and inner_url[3:]==("/native-rdp/viewer.html","",""))
-    before=_tree(await _rpc(socket,101,"Page.getFrameTree"),outer_url,inner_url)
+    before=_tree(await _rpc(socket,101,"Page.getFrameTree"),outer_url,viewer_url)
     require(expected_tree is None or before==expected_tree)
     world=await _rpc(socket,102,"Page.createIsolatedWorld",
                     {"frameId":before[0][0],"worldName":"clientflow-rdp-pixel-observation"})
@@ -136,7 +136,7 @@ async def _observe_native_surface(socket, *, page_url, viewer_url, marker, sourc
     proof=observe_png(screenshot.get("data"),clip,marker=marker)
     del screenshot
     after_value,after_clip=await geometry(106)
-    after=_tree(await _rpc(socket,108,"Page.getFrameTree"),outer_url,inner_url)
+    after=_tree(await _rpc(socket,108,"Page.getFrameTree"),outer_url,viewer_url)
     require(before==after and value==after_value and clip==after_clip)
     require(proof["marker_visible"] is True and proof["nonuniform"] is True)
     summary = {"source_width":source[0],"source_height":source[1],
