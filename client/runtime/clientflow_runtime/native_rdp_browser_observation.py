@@ -100,8 +100,9 @@ def _clip(value, metrics, source, *, mode="fit", zoom=100, expected_fullscreen=N
     return {"x":left,"y":top,"width":width,"height":height,"scale":sample_scale}
 
 
-async def observe_native_surface(socket, *, page_url, viewer_url, marker, source,
-                                 mode="fit", zoom=100, expected_fullscreen=None):
+async def _observe_native_surface(socket, *, page_url, viewer_url, marker, source,
+                                  mode="fit", zoom=100, expected_fullscreen=None,
+                                  expected_tree=None):
     """Read an exact fully visible RDP canvas twice around a real CDP pixel capture.
 
     The socket is an existing caller-owned dedicated Chrome page connection;
@@ -113,7 +114,8 @@ async def observe_native_surface(socket, *, page_url, viewer_url, marker, source
     outer_url,inner_url=_url_identity(page_url),_url_identity(viewer_url)
     require(outer_url[:3]==inner_url[:3]
             and inner_url[3:]==("/native-rdp/viewer.html","",""))
-    before=_tree(await _rpc(socket,101,"Page.getFrameTree"),outer_url,viewer_url)
+    before=_tree(await _rpc(socket,101,"Page.getFrameTree"),outer_url,inner_url)
+    require(expected_tree is None or before==expected_tree)
     world=await _rpc(socket,102,"Page.createIsolatedWorld",
                     {"frameId":before[0][0],"worldName":"clientflow-rdp-pixel-observation"})
     context=world.get("executionContextId")
@@ -134,10 +136,21 @@ async def observe_native_surface(socket, *, page_url, viewer_url, marker, source
     proof=observe_png(screenshot.get("data"),clip,marker=marker)
     del screenshot
     after_value,after_clip=await geometry(106)
-    after=_tree(await _rpc(socket,108,"Page.getFrameTree"),outer_url,viewer_url)
+    after=_tree(await _rpc(socket,108,"Page.getFrameTree"),outer_url,inner_url)
     require(before==after and value==after_value and clip==after_clip)
     require(proof["marker_visible"] is True and proof["nonuniform"] is True)
-    return {"source_width":source[0],"source_height":source[1],
+    summary = {"source_width":source[0],"source_height":source[1],
             "display_width":value["width"],"display_height":value["height"],
             "actual_compositor_challenge_match":True,"fullscreen":value["fullscreen"],
             "display_mode":mode,"zoom_percent":zoom if mode=="zoom" else None}
+    # Geometry and tree are local driver inputs, not exported qualification
+    # evidence. Only the public summary crosses the observation boundary.
+    return summary, value, before
+
+
+async def observe_native_surface(socket, *, page_url, viewer_url, marker, source,
+                                 mode="fit", zoom=100, expected_fullscreen=None):
+    summary, _, _ = await _observe_native_surface(socket, page_url=page_url,
+        viewer_url=viewer_url, marker=marker, source=source, mode=mode,
+        zoom=zoom, expected_fullscreen=expected_fullscreen)
+    return summary
