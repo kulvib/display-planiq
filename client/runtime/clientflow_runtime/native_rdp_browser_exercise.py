@@ -11,7 +11,7 @@ import time
 
 from .browser_document import _rpc, _url_identity
 from .browser_pixels import require
-from .native_rdp_browser_observation import _observe_native_surface, _tree
+from .native_rdp_browser_observation import _observe_native_surface, _tree, _clip, EXPRESSION
 from .native_rdp_input_challenge import markers, PHASES, LEFT, RIGHT
 
 STEP_SECONDS = 4
@@ -32,6 +32,7 @@ class Exercise:
                 and all(type(n) is int and 16 <= n <= 8192 for n in source)
                 and source[0]*source[1] <= 32*1024*1024)
         self.tree = None
+        self.geometry = None
         self.ident = 1000
 
     async def rpc(self, method, params=None):
@@ -40,7 +41,7 @@ class Exercise:
             _rpc(self.socket, self.ident, method, params), timeout=2)
 
     async def anchor(self):
-        tree = _tree(await self.rpc("Page.getFrameTree"), self.outer, self.inner)
+        tree = _tree(await self.rpc("Page.getFrameTree"), self.outer, self.viewer_url)
         require(self.tree is None or self.tree == tree)
         self.tree = tree
         return tree
@@ -65,8 +66,23 @@ class Exercise:
             return result, geometry
         raise ValueError("Expected distinct browser compositor observation missing")
 
-    async def dispatch(self, method, **params):
+    async def guard_input_surface(self):
+        tree = await self.anchor()
+        world = await self.rpc("Page.createIsolatedWorld", {
+            "frameId":tree[0][0], "worldName":"clientflow-rdp-input-guard"})
+        context = world.get("executionContextId")
+        require(type(context) is int and context > 0)
+        reply = await self.rpc("Runtime.evaluate", {"expression":EXPRESSION,
+            "contextId":context,"returnByValue":True,"silent":True,"awaitPromise":False})
+        require("exceptionDetails" not in reply)
+        current = reply.get("result",{}).get("value")
+        _clip(current, await self.rpc("Page.getLayoutMetrics"), self.source,
+              expected_fullscreen=False)
+        require(current == self.geometry)
         await self.anchor()
+
+    async def dispatch(self, method, **params):
+        await self.guard_input_surface()
         await self.rpc(method, params)
 
     async def mouse(self, kind, point, *, buttons=0, button="none", **extra):
@@ -86,6 +102,7 @@ class Exercise:
     async def input(self, seed):
         codes = markers(seed)
         _, geometry = await self.see(codes[0])
+        self.geometry = geometry
         left = self.point(geometry, LEFT)
         middle = self.point(geometry, (.5, .5))
         right = self.point(geometry, RIGHT)
