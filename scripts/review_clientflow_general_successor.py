@@ -58,11 +58,14 @@ PREFLIGHT_PRODUCERS = (
 )
 
 
-def deployed_has_endpoint(deployed):
-    import subprocess
-    result = subprocess.run(["git", "cat-file", "-e", deployed + ":" + PREFLIGHT_PRODUCERS[0]],
-                            cwd=ROOT, capture_output=True, timeout=15, check=False)
-    return result.returncode == 0
+def require_deployed_producers(deployed, head):
+    require(isinstance(deployed, str) and continuation.SHA.fullmatch(deployed)
+            and continuation.SHA.fullmatch(head), "Invalid deployed observation source")
+    archive.git("merge-base", "--is-ancestor", deployed, head)
+    for path in PREFLIGHT_PRODUCERS:
+        require(archive.git("rev-parse", deployed + ":" + path)
+                == archive.git("rev-parse", head + ":" + path),
+                "Deployed observation producer differs; deploy reviewed source")
 
 
 def audit_head(run_id, head):
@@ -126,15 +129,6 @@ def resolve_evidence(archive_audit_run_id, observation, *, now):
     deployed = observation["deployed_source"]
     archive.git("merge-base", "--is-ancestor", deployed, sha)
     archive.git("diff", "--quiet", deployed, sha, "--", general.REGISTRY, general.CATALOG, general.POLICY)
-    # Central OIDC observations may come from an unchanged deployed
-    # predecessor, not necessarily the latest client-only source commit.
-    # Compare every directly involved observation producer. The legacy
-    # offline CLI retains its historical observation compatibility.
-    if observation.get("deployed_source") != sha and deployed_has_endpoint(deployed):
-        for path in PREFLIGHT_PRODUCERS:
-            require(archive.git("rev-parse", deployed + ":" + path)
-                    == archive.git("rev-parse", sha + ":" + path),
-                    "Deployed observation producer differs; deploy reviewed source")
 
     audit = audit_head(archive_audit_run_id, sha)
     archive_job = successful_job(archive_audit_run_id, AUDIT_JOB)
