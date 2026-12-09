@@ -201,6 +201,7 @@ def test_release_approval_workflow_is_manual_exact_source_target_host_and_non_pu
     assert set(inputs) == {
         "expected_source_sha",
         "expected_workflow_sha",
+        "superseded_approval_run_id",
         "expected_candidate_sha256",
         "expected_installer_sha256",
         "approval_reference",
@@ -214,7 +215,9 @@ def test_release_approval_workflow_is_manual_exact_source_target_host_and_non_pu
     assert "runs-on: ubuntu-26.04" in source
     assert "ref: ${{ inputs.expected_source_sha }}" in source
     assert "clientflow-reproducible-unapproved-${{ inputs.expected_source_sha }}" in source
-    assert "actions/workflows/release-build.yml/runs" in source
+    assert "actions/workflows/release-build.yml/runs" not in source
+    assert inputs["superseded_approval_run_id"]["required"] is False
+    assert inputs["superseded_approval_run_id"]["type"] == "string"
     assert "run-id: ${{ steps.release_run.outputs.run_id }}" in source
     approval_job = workflow["jobs"]["approve"]
     steps_by_name = {step["name"]: step for step in approval_job["steps"]}
@@ -224,6 +227,13 @@ def test_release_approval_workflow_is_manual_exact_source_target_host_and_non_pu
     matrix_step = steps_by_name["Resolve successful canonical compatibility matrix"]
     assert "require_candidate_continuity" in matrix_step["run"]
     assert "verify_github_ci_run.py" in matrix_step["run"]
+    lookup = steps_by_name["Resolve successful exact-source release-build run"]
+    assert lookup["env"]["MATRIX_RUN_ID"] == "${{ steps.matrix.outputs.matrix_run_id }}"
+    assert lookup["env"]["MATRIX_ARTIFACT_ID"] == "${{ steps.matrix.outputs.matrix_artifact_id }}"
+    assert "resolve_build_from_matrix" in lookup["run"]
+    assert "require_current_approval_attempt" in lookup["run"]
+    names = list(steps_by_name)
+    assert names.index(matrix_step["name"]) < names.index(lookup["name"]) < names.index("Checkout exact candidate source commit")
     record_step = steps_by_name["Write immutable approval record"]
     assert record_step["env"]["RELEASE_BUILD_RUN_ID"] == "${{ steps.release_run.outputs.run_id }}"
     assert 'int(os.environ["RELEASE_BUILD_RUN_ID"])' in record_step["run"]
