@@ -3,10 +3,10 @@ import { validatePendingRollbackInventory, validateRollbackQueue, ROLLBACK_QUEUE
 export const DEPLOYMENT_STEPS = Object.freeze([
   { state: "authorized", label: "Bestilt" },
   { state: "downloading", label: "Downloader" },
-  { state: "verified", label: "Verificeret" },
-  { state: "staged", label: "Klargjort" },
-  { state: "activating", label: "Aktiverer" },
-  { state: "health_check", label: "Kontrollerer" },
+  { state: "verified", label: "Bundle verificeret" },
+  { state: "staged", label: "Klargøring bekræftet" },
+  { state: "activating", label: "Aktivering autoriseret" },
+  { state: "health_check", label: "Helbredskontrol startet" },
 ]);
 export const CANCELLABLE_STATES = new Set(["authorized", "downloading", "verified", "staged"]);
 export const TERMINAL_STATES = new Set(["succeeded", "failed", "cancelled", "rolled_back", "recovery_failed"]);
@@ -28,8 +28,10 @@ export function deploymentPresentation(state) {
   return { label: "Ukendt status", color: "warning", step: -1, terminal: false };
 }
 
-// Presentation only: a later canonical state implies an earlier phase was
-// passed, not that every individual subevent was independently observed.
+// The canonical graph is enforced in clientflow_deployments.report_updater_event
+// and authorize_activation. Every forward edge is mandatory. A later canonical
+// state confirms preceding mandatory transitions, not individual subevents,
+// physical activity, timestamps, downloaded bytes or percentage.
 const STEP_TEXT = Object.freeze({
   passed: "Passeret", current: "Aktuelt trin", pending: "Afventer",
   unknown: "Ikke bekræftet", complete: "Bekræftet", blocked: "Blokeret",
@@ -38,15 +40,19 @@ const phase = (label, state) => ({label, state, status: STEP_TEXT[state]});
 
 export function deploymentProgress(item) {
   const name = item?.state;
-  const labels = ["Bestilling", "Download", "Verificering", "Klargøring",
-    "Aktivering", "Helbredskontrol", "Afslutning"];
+  const labels = ["Bestilling", "Download", "Bundle verificeret", "Klargøring",
+    "Aktiveringstilladelse", "Helbredskontrol", "Afslutning"];
   const index = DEPLOYMENT_STEPS.findIndex(step => step.state === name);
   if (name === "succeeded") return labels.map((label, i) =>
     phase(label, i === 6 ? "complete" : "passed"));
   if (index < 0) return labels.map(label => phase(label, "unknown"));
+  // authorized, verified, staged and activating are confirmed milestones,
+  // not proof that local mutation is underway. Download and health_check
+  // report start only. Later steps have no observation yet.
+  const confirmed = new Set(["authorized", "verified", "staged", "activating"]);
   return labels.map((label, i) => phase(label,
-    i < index || (i === 0 && name === "authorized") ? "passed" :
-    i === index ? "current" : "pending"));
+    i < index ? "passed" :
+    i === index ? (confirmed.has(name) ? "complete" : "current") : "unknown"));
 }
 
 const ROLLBACK_PHASES = Object.freeze([
@@ -58,11 +64,11 @@ export function rollbackProgress(state) {
   // The pending queue does not expose activation, download, cleanup or result
   // subevents. Never label those as observed, or treat a fence as success.
   const phases = {
-    awaiting_client: ["complete", "current", "pending", "pending", "pending"],
-    awaiting_approval: ["complete", "passed", "current", "pending", "pending"],
-    approved_waiting: ["complete", "passed", "passed", "current", "pending"],
-    approval_expired: ["complete", "passed", "blocked", "unknown", "unknown"],
-    fenced: ["complete", "passed", "passed", "complete", "current"],
+    awaiting_client: ["complete", "current", "unknown", "unknown", "unknown"],
+    awaiting_approval: ["complete", "complete", "current", "unknown", "unknown"],
+    approved_waiting: ["complete", "complete", "complete", "current", "unknown"],
+    approval_expired: ["complete", "complete", "blocked", "unknown", "unknown"],
+    fenced: ["complete", "complete", "complete", "complete", "current"],
     cancellation_pending: ["complete", "unknown", "unknown", "unknown", "unknown"],
   };
   const states = Object.hasOwn(phases, state) ? phases[state] :
@@ -74,13 +80,14 @@ export function rollbackStatusPresentation(state) {
   const details = {
     awaiting_client: "Backend har registreret bestillingen. Afventer klientens klargøringsbevis.",
     awaiting_approval: "Klientbeviset er modtaget. Afventer backendens autorisation.",
-    approved_waiting: "Autorisation registreret. Afventer klient og ledig kapacitet.",
+    approved_waiting: "Autorisation registreret. Udførelsestilladelse endnu ikke journalført. Den konkrete årsag til ventetiden fremgår ikke af køstatus.",
     approval_expired: "Autorisationens gyldighed er udløbet. Ingen afslutning er bekræftet.",
     fenced: "Udførelsestilladelse journalført. Udførelse og afslutningsresultat er endnu ikke bekræftet i køstatus.",
     cancellation_pending: "Afventer autentificeret annulleringskvittering. Rollback er ikke afsluttet.",
   };
   return {
-    label: Object.hasOwn(ROLLBACK_QUEUE_LABELS, state) ? ROLLBACK_QUEUE_LABELS[state] : "Ukendt rollbackstatus",
+    label: state === "approved_waiting" ? "Autoriseret · afventer udførelsestilladelse" :
+      Object.hasOwn(ROLLBACK_QUEUE_LABELS, state) ? ROLLBACK_QUEUE_LABELS[state] : "Ukendt rollbackstatus",
     color: state === "approval_expired" ? "error" : "warning",
     detail: Object.hasOwn(details, state) ? details[state] : "Status kunne ikke verificeres.",
   };
