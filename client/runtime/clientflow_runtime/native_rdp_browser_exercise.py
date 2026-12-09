@@ -6,6 +6,7 @@ must own the disposable browser, session and client GTK challenge lifecycle.
 Browser observations alone do not authorize a release PASS.
 """
 import asyncio
+import json
 import math
 import time
 
@@ -13,9 +14,37 @@ from .browser_document import _rpc, _url_identity
 from .browser_pixels import require
 from .native_rdp_browser_observation import _observe_native_surface, _tree, _clip, EXPRESSION
 from .native_rdp_input_challenge import markers, PHASES, LEFT, RIGHT
+from .remote_desktop_visual_pattern import valid_marker
 
 STEP_SECONDS = 4
 TOTAL_SECONDS = 28
+
+# Fixed selectors within the uniquely identified production viewer panel.
+# No caller-controlled selector, JavaScript, destination or input.
+CONTROLS = {
+    "fit": 'button[title="Tilpas uden opskalering"]',
+    "native": 'button[title="Original pixelstørrelse (1:1)"]',
+    "zoom_out": 'button[aria-label="Zoom ud"]',
+    "fullscreen": 'button[aria-label="Fuldskærm"]',
+    "exit_fullscreen": 'button[aria-label="Afslut fuldskærm"]',
+}
+CONTROL_EXPRESSION = """(() => {
+  const panels=document.querySelectorAll('[data-clientflow-native-rdp-panel]');
+  const frames=document.querySelectorAll('iframe[title="ClientFlow Remote Desktop"]');
+  if(panels.length!==1||frames.length!==1||!panels[0].contains(frames[0])||
+     document.visibilityState!=='visible')return null;
+  const items=panels[0].querySelectorAll(SELECTOR);
+  if(items.length!==1)return null;
+  const e=items[0],r=e.getBoundingClientRect(),s=getComputedStyle(e);
+  if(r.width<=0||r.height<=0||s.visibility!=='visible'||s.display==='none'||
+     e.disabled||e.getAttribute('aria-disabled')==='true')return null;
+  const x=r.left+r.width/2,y=r.top+r.height/2;
+  const hit=document.elementFromPoint(x,y);
+  if(!hit||!e.contains(hit))return null;
+  return {x,y,pressed:e.getAttribute('aria-pressed'),label:e.getAttribute('aria-label'),
+    text:e.innerText?.trim()||'',value:e.value??null};
+})()"""
+
 
 
 class Exercise:
@@ -99,6 +128,75 @@ class Exercise:
                     for v in result))
         return result
 
+    async def control(self, kind):
+        selectors = {**CONTROLS, "resolution": '[aria-label^="Skærmopløsning "]',
+                     "zoom_value": 'select[aria-label="Zoomniveau"]'}
+        require(kind in selectors)
+        tree = await self.anchor()
+        world = await self.rpc("Page.createIsolatedWorld", {
+            "frameId":tree[0][0], "worldName":"clientflow-rdp-control-guard"})
+        context = world.get("executionContextId")
+        require(type(context) is int and context > 0)
+        expression = CONTROL_EXPRESSION.replace("SELECTOR", json.dumps(selectors[kind]))
+        reply = await self.rpc("Runtime.evaluate", {"expression":expression,
+            "contextId":context,"returnByValue":True,"silent":True,"awaitPromise":False})
+        require("exceptionDetails" not in reply)
+        result = reply.get("result",{}).get("value")
+        require(isinstance(result,dict)
+                and set(result)=={"x","y","pressed","label","text","value"}
+                and all(type(result[k]) in (int,float) and math.isfinite(result[k])
+                        and 0<=result[k]<=16384 for k in ("x","y")))
+        await self.anchor()
+        return result
+
+    async def click_control(self, kind):
+        require(kind in CONTROLS)
+        first = await self.control(kind)
+        point = {"x":first["x"], "y":first["y"]}
+        await self.rpc("Input.dispatchMouseEvent", {"type":"mouseMoved",**point})
+        # A hover or layout change must not redirect a click.
+        second = await self.control(kind)
+        require(first == second)
+        await self.rpc("Input.dispatchMouseEvent", {"type":"mousePressed",**point,
+            "button":"left","buttons":1,"clickCount":1})
+        await self.anchor()
+        await self.rpc("Input.dispatchMouseEvent", {"type":"mouseReleased",**point,
+            "button":"left","buttons":0,"clickCount":1})
+
+    async def presentation(self, marker, physical_display):
+        require(valid_marker(marker) and isinstance(physical_display,tuple)
+                and len(physical_display)==2
+                and all(type(n) is int and 16<=n<=8192 for n in physical_display))
+        width,height = physical_display
+
+        async def resolution():
+            value = await self.control("resolution")
+            require(value["label"] == f"Skærmopløsning {width} gange {height}"
+                    and value["text"] == f"{width} × {height}")
+
+        await self.see(marker)
+        await resolution()
+        await self.click_control("native")
+        await self.see(marker,mode="native")
+        require((await self.control("native"))["pressed"]=="true")
+        await self.click_control("zoom_out")
+        await self.see(marker,mode="zoom",zoom=75)
+        require((await self.control("zoom_value"))["value"]=="75")
+        await self.click_control("fit")
+        await self.see(marker)
+        require((await self.control("fit"))["pressed"]=="true")
+        await self.click_control("fullscreen")
+        await self.see(marker,fullscreen=True)
+        await resolution()
+        await self.click_control("exit_fullscreen")
+        await self.see(marker)
+        await resolution()
+        return {"source_width":self.source[0],"source_height":self.source[1],
+            "confirmed_display_width":width,"confirmed_display_height":height,
+            "actual_compositor_challenge_match":True,"native_1_to_1_observed":True,
+            "zoom_percent_observed":75,"fit_observed":True,
+            "fullscreen_enter_exit_observed":True}
+
     async def input(self, seed):
         codes = markers(seed)
         _, geometry = await self.see(codes[0])
@@ -145,3 +243,15 @@ async def exercise_native_input(socket, *, page_url, viewer_url, source, seed):
     """
     driver = Exercise(socket, page_url=page_url, viewer_url=viewer_url, source=source)
     return await asyncio.wait_for(driver.input(seed), timeout=TOTAL_SECONDS)
+
+
+async def exercise_native_presentation(socket, *, page_url, viewer_url, source,
+                                       marker, physical_display):
+    """Use actual fixed UI controls, same source and independently bound monitor.
+
+    The dedicated browser must be large enough for a completely visible 1:1
+    image. A partial/off-screen image cannot satisfy this observation.
+    """
+    driver = Exercise(socket,page_url=page_url,viewer_url=viewer_url,source=source)
+    return await asyncio.wait_for(driver.presentation(marker,physical_display),
+                                  timeout=TOTAL_SECONDS)
