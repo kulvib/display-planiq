@@ -188,7 +188,9 @@ def validate_proposal_tree(changes, plan, head):
                 "json.loads(Path('backend/service1/clientflow_release_catalog.json').read_bytes()))"
             )
             result = subprocess.run([sys.executable, "-B", "-c", check, plan["draft_registry_fingerprint"]],
-                                    cwd=tree, env={**os.environ, "PYTHONPATH": str(tree / "backend")},
+                                    cwd=tree, env={"PATH": os.environ.get("PATH", ""),
+                                                   "PYTHONPATH": str(tree / "backend"),
+                                                   "PYTHONDONTWRITEBYTECODE": "1"},
                                     capture_output=True, timeout=90, check=False)
             require(result.returncode == 0, "Generated registry chain replay failed")
         finally:
