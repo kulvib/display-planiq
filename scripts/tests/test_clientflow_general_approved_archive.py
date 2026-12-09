@@ -130,3 +130,24 @@ def test_archive_provenance_keeps_candidate_separate_from_workflow(monkeypatch):
     row["display_title"] = "ClientFlow archive invalid"
     with pytest.raises(ValueError, match="source identity"):
         gate.archive_provenance(20, head)
+
+
+def test_successful_approval_allows_only_verified_earlier_preapproval_failure(monkeypatch):
+    head = "b"*40
+    selected = {"id": 11, "path": ".github/workflows/release-approve.yml",
+                "head_branch": "main", "head_sha": head, "event": "workflow_dispatch",
+                "head_repository": {"full_name": gate.continuation.REPO},
+                "status": "completed", "conclusion": "success",
+                "display_title": "ClientFlow approval " + SHA}
+    prior = {**selected, "id": 10, "head_sha": SHA, "conclusion": "failure"}
+    monkeypatch.setattr(gate.continuation, "attempt_inventory", lambda workflow:
+                        [{"total_count": 2, "workflow_runs": [prior, selected]}])
+    monkeypatch.setattr(gate.continuation, "api", lambda path: selected)
+    proofs = []
+    monkeypatch.setattr(gate.continuation, "require_preapproval_failure",
+                        lambda *args: proofs.append(args))
+    assert gate.successful_approval(SHA) == 11
+    assert proofs == [(10, SHA, head)]
+    prior["conclusion"] = "success"
+    with pytest.raises(ValueError, match="Ambiguous"):
+        gate.successful_approval(SHA)
