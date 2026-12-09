@@ -1,4 +1,4 @@
-"""Read-only, exact-main GitHub OIDC observation; no rollout authority."""
+"""Read-only, canonical main GitHub OIDC observation; no rollout authority."""
 from __future__ import annotations
 
 import os
@@ -31,15 +31,15 @@ _key_retry_after = 0.0
 _observe_after = 0.0
 
 
-def _identity(claims, commit):
-    return (isinstance(commit, str) and SHA.fullmatch(commit)
+def _identity(claims):
+    sha = claims.get("sha")
+    return (isinstance(sha, str) and SHA.fullmatch(sha)
             and claims.get("iss") == ISSUER and claims.get("aud") == AUDIENCE
             and claims.get("repository") == REPOSITORY
             and claims.get("repository_id") == REPOSITORY_ID
             and claims.get("ref") == "refs/heads/main"
             and claims.get("workflow_ref") == WORKFLOW_REF
-            and claims.get("workflow_sha") == commit
-            and claims.get("sha") == commit
+            and claims.get("workflow_sha") == sha
             and claims.get("runner_environment") == "github-hosted"
             and claims.get("event_name") in {"workflow_dispatch", "workflow_run"}
             and isinstance(claims.get("sub"), str) and bool(claims["sub"])
@@ -65,7 +65,7 @@ def _key(kid):
         return matches[0].key
 
 
-def verify_identity(token, commit):
+def verify_identity(token):
     if not isinstance(token, str) or not 0 < len(token) <= MAX_TOKEN:
         raise ValueError("Invalid OIDC token")
     header = jwt.get_unverified_header(token)
@@ -74,12 +74,12 @@ def verify_identity(token, commit):
     # Cheap prefilter only. No observation or permission follows from
     # unsigned claims: the signature and all claims are verified below.
     unsigned = jwt.decode(token, options={"verify_signature": False})
-    if not _identity(unsigned, commit):
+    if not _identity(unsigned):
         raise ValueError("Unexpected OIDC identity")
     claims = jwt.decode(token, _key(header["kid"]), algorithms=["RS256"],
                         issuer=ISSUER, audience=AUDIENCE, leeway=5,
                         options={"require": ["iss", "aud", "sub", "exp", "iat", "nbf"]})
-    if not _identity(claims, commit):
+    if not _identity(claims):
         raise ValueError("Unexpected verified OIDC identity")
     return claims
 
@@ -94,10 +94,10 @@ def successor_evidence(request: Request):
     if len(headers) != 1 or not headers[0].startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Unauthorized")
     try:
-        verify_identity(headers[0][7:], commit)
+        verify_identity(headers[0][7:])
     except (jwt.PyJWTError, OSError, ValueError, TypeError, KeyError):
         raise HTTPException(status_code=401, detail="Unauthorized") from None
-    # Only an authenticated exact deployed workflow can acquire this
+    # Only an authenticated canonical main workflow can acquire this
     # process-local, nonblocking observation slot; no request parameters.
     if not _observe_lock.acquire(blocking=False):
         raise HTTPException(status_code=429, detail="Observation busy")
