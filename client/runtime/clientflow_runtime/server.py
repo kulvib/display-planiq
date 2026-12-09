@@ -3,10 +3,20 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import socket
+import struct
 from typing import Any
 
 from .logging_utils import configure_logging
 from .unix_rpc import RpcError, encode_message, read_message
+
+
+def require_action_peer(connection, request, root_actions):
+    action = request.get("action")
+    if isinstance(action, str) and action in root_actions:
+        uid = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET,
+                            socket.SO_PEERCRED, 12))[1]
+        if uid != 0:
+            raise RpcError("Root-owned qualification action required")
 
 
 def serve_forever(
@@ -15,6 +25,7 @@ def serve_forever(
     *,
     name: str,
     connection_timeout: float = 60.0,
+    root_actions: frozenset[str] = frozenset(),
 ) -> None:
     logger = configure_logging(name)
     while True:
@@ -23,6 +34,7 @@ def serve_forever(
             connection.settimeout(connection_timeout)
             try:
                 request = read_message(connection)
+                require_action_peer(connection, request, root_actions)
                 result = handler(request)
                 connection.sendall(encode_message({"ok": True, "result": result}))
             except (RpcError, ValueError, RuntimeError, OSError) as exc:
