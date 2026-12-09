@@ -113,6 +113,18 @@ def validate_renewal(message, request, previous):
     return message["sequence"]
 
 
+def validate_finish(message, request, previous):
+    if (type(message) is not dict
+            or set(message) != {"type", "session_id", "request_id", "sequence"}
+            or message["type"] != "finish"
+            or message["session_id"] != request["session_id"]
+            or message["request_id"] != request["request_id"]
+            or type(message["sequence"]) is not int
+            or message["sequence"] != previous + 1):
+        raise IpcDenied("INVALID_FINISH")
+    return message["sequence"]
+
+
 def serve_lifecycle(conn):
     if peer_uid(conn) != pwd.getpwnam(broker.AGENT_USER).pw_uid:
         raise IpcDenied("UNAUTHORIZED_AGENT")
@@ -158,6 +170,11 @@ def serve_lifecycle(conn):
             if not data:
                 return
             renewal = read_frame(conn, MAX_REQUEST, timeout=3)
+            if renewal.get("type") == "finish":
+                # A finish is accepted only from the same connected agent
+                # with the next sequence. It cannot renew or open a lease.
+                sequence = validate_finish(renewal, request, sequence)
+                return sequence
             sequence = validate_renewal(renewal, request, sequence)
             # A failed or busy physical validation never extends the lease.
             try:
@@ -166,7 +183,15 @@ def serve_lifecycle(conn):
                 if str(exc) not in {"WATCHDOG_BUSY", "PHYSICAL_STATUS_FAILED"}:
                     raise
 
-    lifecycle.run_owned_session(session, hold, operations=ops)
+    def cleaned(sequence):
+        # The root lifecycle calls this only under its exclusive lock after
+        # verified GNOME stop, TLS/credential removal and watchdog cleanup.
+        # Never acknowledge ordinary EOF, watchdog expiry or failed cleanup.
+        send_frame(conn, {"type": "finished", "session_id": session,
+            "request_id": request["request_id"], "sequence": sequence,
+            "cleanup": "verified"}, MAX_REPLY)
+
+    lifecycle.run_owned_session(session, hold, operations=ops, on_cleaned=cleaned)
 
 
 def serve_sealer(conn):
