@@ -51,6 +51,7 @@ def test_pinned_local_pair_is_not_ordinary_authority():
 @pytest.mark.parametrize("target_id, local_sequence", [
     ("clientflow-1.4.9-seq-1259", 1257),
     ("clientflow-1.4.10-seq-1260", 1258),
+    ("clientflow-1.4.11-seq-1261", 1259),
 ])
 def test_local_history_is_valid_without_creation_or_live_signing(cid, target_id, local_sequence):
     entry, edges = policies(target_id)
@@ -130,12 +131,16 @@ def test_closed_local_rollback_remains_reinstall_ready_with_new_creation_closed(
     assert cycle.observe(None, client_id=3, policy=policy) == "rollback_failed"
 
 
-def test_new_closed_successor_has_no_inherited_local_pair_review(monkeypatch):
+@pytest.mark.parametrize("target_id, prior_pins", [
+    ("clientflow-1.4.10-seq-1260", 1),
+    ("clientflow-1.4.11-seq-1261", 2),
+])
+def test_new_closed_successor_has_no_inherited_local_pair_review(monkeypatch, target_id, prior_pins):
     _, historical = policies()
-    _, current = policies("clientflow-1.4.10-seq-1260")
+    _, current = policies(target_id)
     assert current
     # Without the newly appended review, the historical pin remains insufficient.
-    monkeypatch.setattr(local, "PINS", local.PINS[:1])
+    monkeypatch.setattr(local, "PINS", local.PINS[:prior_pins])
     assert all(not local.reviewed_policies(policy) for policy in current)
     assert all(not local.is_reviewed(policy) for policy in current)
     prior = next(policy for policy in historical
@@ -147,6 +152,7 @@ def test_new_closed_successor_has_no_inherited_local_pair_review(monkeypatch):
 @pytest.mark.parametrize("target_id, local_seq, server_seq", [
     ("clientflow-1.4.9-seq-1259", 1257, 1258),
     ("clientflow-1.4.10-seq-1260", 1258, 1259),
+    ("clientflow-1.4.11-seq-1261", 1259, 1260),
 ])
 def test_exact_reviewed_previous_and_local_pair(target_id, local_seq, server_seq):
     entry, edges = policies(target_id)
@@ -175,6 +181,7 @@ def test_wrong_server_anchor_previous_is_denied_before_other_evidence(monkeypatc
 @pytest.mark.parametrize("target_id, local_seq, server_seq", [
     ("clientflow-1.4.9-seq-1259", 1257, 1258),
     ("clientflow-1.4.10-seq-1260", 1258, 1259),
+    ("clientflow-1.4.11-seq-1261", 1259, 1260),
 ])
 @pytest.mark.parametrize("cid", [3, 42, 100, 1000])
 @pytest.mark.parametrize("reviewed_previous", [True, False])
