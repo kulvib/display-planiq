@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
+import re
+import stat
 import pwd
 import socket
 import struct
@@ -14,6 +17,7 @@ from . import clientflow_63d53_rdp_lifecycle as lifecycle
 from . import clientflow_63d53_rdp_proof as proof
 
 SEAL_SOCKET = "/run/clientflow/rdp-sealer-v1.sock"
+CAPTURE_SOCKET = "/run/clientflow/remote-desktop-capture.sock"
 MAX_REQUEST = 1024
 MAX_REPLY = 2048
 
@@ -125,11 +129,58 @@ def validate_finish(message, request, previous):
     return message["sequence"]
 
 
+def validate_lifecycle_request(packet):
+    if type(packet) is not dict:
+        raise IpcDenied("REQUEST_INVALID")
+    if packet.get("schema") == 1:
+        validate_request(packet)
+        return packet,None
+    if (type(packet.get("schema")) is not int or packet["schema"] != 2
+            or set(packet) != {"schema","session_id","request_id","public_key","qualification_seed"}
+            or not isinstance(packet["qualification_seed"],str)
+            or not re.fullmatch(r"[a-f0-9]{64}",packet["qualification_seed"])):
+        raise IpcDenied("QUALIFICATION_REQUEST_INVALID")
+    request={key:packet[key] for key in ("session_id","request_id","public_key")}
+    request["schema"]=1
+    validate_request(request)
+    return request,packet["qualification_seed"]
+
+
+def qualification_identity(request,seed):
+    return {"session_id":request["session_id"],"request_id":request["request_id"],
+            "seed_sha256":hashlib.sha256(seed.encode("ascii")).hexdigest()}
+
+
+def capture_action(action,request,seed,*,states):
+    if action not in ("start","finish","abort"):
+        raise IpcDenied("QUALIFICATION_ACTION_INVALID")
+    parent=os.lstat(os.path.dirname(CAPTURE_SOCKET))
+    meta=os.lstat(CAPTURE_SOCKET)
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or parent.st_mode & 0o022
+            or not stat.S_ISSOCK(meta.st_mode) or meta.st_uid != 0
+            or stat.S_IMODE(meta.st_mode) != 0o660):
+        raise IpcDenied("QUALIFICATION_CAPTURE_SOCKET_UNTRUSTED")
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as local:
+        local.settimeout(4)
+        local.connect(CAPTURE_SOCKET)
+        send_frame(local,{"action":"qualification_native_input_"+action,
+            "session_id":request["session_id"],"request_id":request["request_id"],
+            "seed":seed},MAX_REQUEST)
+        reply=read_frame(local,MAX_REPLY,timeout=10 if action=="finish" else 6)
+    result=reply.get("result")
+    if (set(reply) != {"ok","result"} or reply["ok"] is not True
+            or type(result) is not dict
+            or set(result) != {"session_id","request_id","seed_sha256","state"}
+            or any(result[k] != v for k,v in qualification_identity(request,seed).items())
+            or result["state"] not in states):
+        raise IpcDenied("QUALIFICATION_CAPTURE_RECEIPT_INVALID")
+
+
 def serve_lifecycle(conn):
     if peer_uid(conn) != pwd.getpwnam(broker.AGENT_USER).pw_uid:
         raise IpcDenied("UNAUTHORIZED_AGENT")
-    request = read_frame(conn, MAX_REQUEST)
-    session = validate_request(request)
+    request,seed=validate_lifecycle_request(read_frame(conn,MAX_REQUEST))
+    session=request["session_id"]
     require_open(conn)
 
     class PeerBoundOperations(lifecycle.PhysicalOperations):
@@ -150,13 +201,25 @@ def serve_lifecycle(conn):
             super().publish(session_id, fingerprint)
 
     ops = PeerBoundOperations()
+    input_started=False
+    input_completed=False
 
     def hold():
         require_open(conn)
         packet = request_seal(request)
         require_open(conn)
-        send_frame(conn, {"envelope": packet, "lease_protocol": 2}, MAX_REPLY)
-        sequence = 0
+        send_frame(conn, {"envelope":packet,"lease_protocol":3 if seed is not None else 2},MAX_REPLY)
+        try:
+            return loop()
+        finally:
+            if input_started and not input_completed:
+                # A failed job aborts only its exact child; the independent
+                # GTK expiry and physical watchdog also remain in force.
+                capture_action("abort",request,seed,states={"aborted","not_observed"})
+
+    def loop():
+        nonlocal input_started,input_completed
+        sequence=0
         while True:
             grant = proof.root_json(proof.APPROVAL, 0o644)
             left = proof.remaining(grant.get("expires_wall"), grant.get("expires_mono"))
@@ -170,10 +233,29 @@ def serve_lifecycle(conn):
             if not data:
                 return
             renewal = read_frame(conn, MAX_REQUEST, timeout=3)
+            if seed is not None:
+                if not input_started:
+                    expected={"type":"qualification_begin","session_id":session,
+                        "request_id":request["request_id"],"sequence":1}
+                    if renewal != expected or type(renewal.get("sequence")) is not int:
+                        raise IpcDenied("QUALIFICATION_BEGIN_INVALID")
+                    proof.authorize(session)
+                    require_open(conn)
+                    input_started=True
+                    capture_action("start",request,seed,states={"mapped"})
+                    require_open(conn)
+                    sequence=1
+                    send_frame(conn,{"type":"qualification_mapped","sequence":1,
+                        **qualification_identity(request,seed)},MAX_REPLY)
+                    continue
+                # No machine renewal or second challenge is permitted.
+                sequence=validate_finish(renewal,request,sequence)
+                capture_action("finish",request,seed,states={"completed"})
+                require_open(conn)
+                input_completed=True
+                return sequence
             if renewal.get("type") == "finish":
-                # A finish is accepted only from the same connected agent
-                # with the next sequence. It cannot renew or open a lease.
-                sequence = validate_finish(renewal, request, sequence)
+                sequence=validate_finish(renewal,request,sequence)
                 return sequence
             sequence = validate_renewal(renewal, request, sequence)
             # A failed or busy physical validation never extends the lease.
@@ -187,9 +269,14 @@ def serve_lifecycle(conn):
         # The root lifecycle calls this only under its exclusive lock after
         # verified GNOME stop, TLS/credential removal and watchdog cleanup.
         # Never acknowledge ordinary EOF, watchdog expiry or failed cleanup.
-        send_frame(conn, {"type": "finished", "session_id": session,
-            "request_id": request["request_id"], "sequence": sequence,
-            "cleanup": "verified"}, MAX_REPLY)
+        receipt={"type":"finished","session_id":session,
+            "request_id":request["request_id"],"sequence":sequence,"cleanup":"verified"}
+        if seed is not None:
+            if not input_completed or sequence != 2:
+                raise IpcDenied("QUALIFICATION_COMPLETION_MISSING")
+            receipt.update(input_challenge="completed",
+                seed_sha256=qualification_identity(request,seed)["seed_sha256"])
+        send_frame(conn,receipt,MAX_REPLY)
 
     lifecycle.run_owned_session(session, hold, operations=ops, on_cleaned=cleaned)
 
