@@ -31,16 +31,36 @@ CONTEXT = "references.json"
 
 def successful_approval(sha):
     endpoint = (f"repos/{continuation.REPO}/actions/workflows/{continuation.APPROVAL}/runs"
-                f"?event=workflow_dispatch&branch=main&head_sha={sha}&per_page=100")
+                "?event=workflow_dispatch&branch=main&per_page=100")
     pages = json.loads(continuation.command("gh", "api", "--paginate", "--slurp", endpoint))
     require(continuation.existing_attempt(pages, continuation.APPROVAL, sha),
             "No canonical approval attempt")
-    rows = [row for page in pages for row in page["workflow_runs"]]
-    require(len(rows) == 1, "Ambiguous approval attempts; review required")
+    title = "ClientFlow approval " + sha
+    rows = [row for page in pages for row in page["workflow_runs"]
+            if row["head_sha"] == sha or row["display_title"] == title]
+    require(len(rows) == 1 and rows[0]["display_title"] == title,
+            "Ambiguous approval attempts; review required")
     run_id = rows[0]["id"]
-    continuation.require_run(continuation.api(f"actions/runs/{run_id}"), run_id=run_id,
-                             workflow=continuation.APPROVAL, sha=sha, events={"workflow_dispatch"})
+    run = continuation.api(f"actions/runs/{run_id}")
+    continuation.require_run(run, run_id=run_id, workflow=continuation.APPROVAL,
+                             sha=rows[0]["head_sha"], events={"workflow_dispatch"})
+    require(run.get("display_title") == title, "Approval run source differs")
     return run_id
+
+
+def approval_dispatch(approval_id, source, head):
+    run = continuation.api(f"actions/runs/{approval_id}")
+    dispatch = run.get("head_sha")
+    continuation.require_run(run, run_id=approval_id, workflow=continuation.APPROVAL,
+                             sha=dispatch, events={"workflow_dispatch"})
+    require(run.get("display_title") == "ClientFlow approval " + source,
+            "Approval source differs")
+    git("merge-base", "--is-ancestor", source, dispatch)
+    git("merge-base", "--is-ancestor", dispatch, head)
+    path = ".github/workflows/" + continuation.APPROVAL
+    require(git("rev-parse", dispatch + ":" + path) == git("rev-parse", head + ":" + path),
+            "Approval workflow changed; review required")
+    return dispatch
 
 
 def target_row(record, proof, *, sha, approval_id, version, sequence):
@@ -85,10 +105,22 @@ def archive_provenance(archive_id, sha):
                                  workflow=continuation.ARCHIVE, sha=sha, events={"workflow_dispatch"})
     else:
         require(event_name == "workflow_dispatch", "Unexpected audit trigger")
-    continuation.require_run(continuation.api(f"actions/runs/{archive_id}"), run_id=archive_id,
+    run = continuation.api(f"actions/runs/{archive_id}")
+    continuation.require_run(run, run_id=archive_id,
                              workflow=continuation.ARCHIVE, sha=sha, events={"workflow_dispatch"})
-    continuation.command(sys.executable, "scripts/verify_github_ci_run.py", "--repository", continuation.REPO,
-                         "--sha", sha, "--workflow", "ci.yml", "--head-branch", "main")
+    title = run.get("display_title")
+    prefix = "ClientFlow archive "
+    require(isinstance(title, str) and title.startswith(prefix)
+            and continuation.SHA.fullmatch(title[len(prefix):]),
+            "Invalid archive source identity")
+    source = title[len(prefix):]
+    if event_name == "workflow_run":
+        require(event["workflow_run"].get("display_title") == title, "Archive event source differs")
+    continuation.require_candidate_continuity(ROOT, source, sha)
+    for commit in dict.fromkeys((source, sha)):
+        continuation.command(sys.executable, "scripts/verify_github_ci_run.py", "--repository", continuation.REPO,
+                             "--sha", commit, "--workflow", "ci.yml", "--head-branch", "main")
+    return source
 
 
 def observe(row, directory, refs, *, target_id, sha):
@@ -115,13 +147,14 @@ def write_json(path, data):
 
 
 def download_inputs(directory, archive_id):
-    sha = os.environ["GITHUB_SHA"]
-    archive_provenance(archive_id, sha)
+    head = os.environ["GITHUB_SHA"]
+    sha = archive_provenance(archive_id, head)
     registry, _, refs = general.general_candidate(ROOT)
     version, inputs = general.identity(ROOT)
     seq = inputs["release_sequence"]
     rid = f"clientflow-{version}-seq-{seq}"
     approval_id = successful_approval(sha)
+    approval_sha = approval_dispatch(approval_id, sha, head)
     record, approval_digest, approval_artifact_id = continuation.metadata(
         approval_id, "clientflow-approved-metadata-" + sha, "APPROVAL.json")
     proof = continuation.matrix_proof(sha, rid, version, record["compatibility_matrix"]["run_id"])
@@ -130,13 +163,14 @@ def download_inputs(directory, archive_id):
     require(matrix_digest == proof["matrix"]["report_sha256"]
             and matrix_artifact_id == proof["matrix"]["artifact_id"], "Matrix changed during audit")
     matrix.verify(matrix_report, repo=ROOT, source=sha, candidate=proof["candidate"],
-                  build_run_id=proof["build_id"], audit=sha)
+                  build_run_id=proof["build_id"], audit=proof["matrix"]["audit_commit"])
     target = target_row(record, proof, sha=sha, approval_id=approval_id, version=version, sequence=seq)
     rows = scope(registry, target)
     directory.mkdir(mode=0o700, parents=False, exist_ok=False)
-    evidence = [observe(row, directory, refs, target_id=rid, sha=sha) for row in rows]
-    require(continuation.main_head() == sha, "Main advanced during archive audit")
+    evidence = [observe(row, directory, refs, target_id=rid, sha=approval_sha) for row in rows]
+    require(continuation.main_head() == head, "Main advanced during archive audit")
     write_json(directory / CONTEXT, {"schema_version": 1, "source": sha,
+        "audit_source": head, "approval_workflow_sha": approval_sha, "archive_workflow_sha": head,
         "registry_fingerprint": fingerprint(registry), "archive_run_id": archive_id,
         "approval_run_id": approval_id, "approval_metadata_sha256": approval_digest,
         "approval_artifact_id": approval_artifact_id, "approval_record": record,
@@ -147,7 +181,7 @@ def download_inputs(directory, archive_id):
 def compare(directory, output):
     require(os.geteuid() != 0 and not os.environ.get("GH_TOKEN")
             and not os.environ.get("GITHUB_TOKEN"), "Require unprivileged credential-free proof")
-    sha = git("rev-parse", "HEAD")
+    head = git("rev-parse", "HEAD")
     registry, _, prior = general.general_candidate(ROOT)
     version, inputs = general.identity(ROOT)
     seq = inputs["release_sequence"]
@@ -155,12 +189,19 @@ def compare(directory, output):
             and all(p.is_file() and not p.is_symlink() for p in directory.iterdir()),
             "Unsafe archive input inventory")
     context = general.document(directory, CONTEXT)
-    require(context["schema_version"] == 1 and context["source"] == sha == os.environ["GITHUB_SHA"]
+    sha = context["source"]
+    approval_sha = context["approval_workflow_sha"]
+    require(context["schema_version"] == 1
+            and context["audit_source"] == context["archive_workflow_sha"] == head == os.environ["GITHUB_SHA"]
+            and continuation.SHA.fullmatch(sha) and continuation.SHA.fullmatch(approval_sha)
             and context["registry_fingerprint"] == fingerprint(registry),
             "Archive context source or predecessor differs")
+    continuation.require_candidate_continuity(ROOT, sha, head)
+    git("merge-base", "--is-ancestor", sha, approval_sha)
+    git("merge-base", "--is-ancestor", approval_sha, head)
     proof, record = context["proof"], context["approval_record"]
     matrix.verify(context["matrix_report"], repo=ROOT, source=sha, candidate=proof["candidate"],
-                  build_run_id=proof["build_id"], audit=sha)
+                  build_run_id=proof["build_id"], audit=proof["matrix"]["audit_commit"])
     target = target_row(record, proof, sha=sha, approval_id=context["approval_run_id"],
                         version=version, sequence=seq)
     rows = scope(registry, target)
@@ -194,10 +235,10 @@ def compare(directory, output):
                     and result["pre_relocation_hashes_verified"] is True, "Runtime reconstruction failed")
             comparisons.append(result)
     report = {"schema_version": 1, "mode": "general_approved_independent_archive_and_reconstruction",
-              "reviewed_source": sha, "audit_source": sha, "build_run_id": proof["build_id"],
+              "reviewed_source": sha, "audit_source": head, "build_run_id": proof["build_id"],
               "matrix_run_id": proof["matrix"]["run_id"], "approval_run_id": context["approval_run_id"],
-              "approval_workflow_sha": sha, "archive_run_id": context["archive_run_id"],
-              "archive_workflow_sha": sha, "registry_fingerprint": fingerprint(registry),
+              "approval_workflow_sha": approval_sha, "archive_run_id": context["archive_run_id"],
+              "archive_workflow_sha": head, "registry_fingerprint": fingerprint(registry),
               "candidate_approval": target["approval"], "matrix_binding": proof["matrix"],
               "approval_metadata_sha256": context["approval_metadata_sha256"],
               "approval_artifact_id": context["approval_artifact_id"],

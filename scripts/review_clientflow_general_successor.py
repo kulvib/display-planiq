@@ -80,37 +80,44 @@ def resolve_evidence(archive_audit_run_id, observation, *, now):
     report, report_digest, report_artifact_id = continuation.metadata(
         archive_audit_run_id, "clientflow-general-approved-archive-" + sha,
         "GENERAL_APPROVED_ARCHIVE_EVIDENCE.json")
+    source = report.get("reviewed_source")
     require(report.get("mode") == "general_approved_independent_archive_and_reconstruction"
-            and report.get("reviewed_source") == report.get("audit_source") == sha
-            and report.get("approval_workflow_sha") == report.get("archive_workflow_sha") == sha
+            and isinstance(source, str) and continuation.SHA.fullmatch(source)
+            and report.get("audit_source") == report.get("archive_workflow_sha") == sha
             and report.get("registry_fingerprint") == fingerprint(registry)
             and report.get("independent_github_bytes_observed") is True
             and report.get("long_path_reconstruction_verified") is True
             and all(report.get(key) is False for key in archive.AUTHORITY), "Archive scope differs")
+    continuation.require_candidate_continuity(ROOT, source, sha)
     archive_id = report["archive_run_id"]
-    continuation.require_run(continuation.api(f"actions/runs/{archive_id}"),
+    archive_run = continuation.api(f"actions/runs/{archive_id}")
+    continuation.require_run(archive_run,
         run_id=archive_id, workflow=continuation.ARCHIVE, sha=sha, events={"workflow_dispatch"})
-    approval_id = archive.successful_approval(sha)
-    require(report["approval_run_id"] == approval_id, "Approval run differs")
+    require(archive_run.get("display_title") == "ClientFlow archive " + source,
+            "Archive source differs")
+    approval_id = archive.successful_approval(source)
+    approval_sha = archive.approval_dispatch(approval_id, source, sha)
+    require(report["approval_run_id"] == approval_id
+            and report["approval_workflow_sha"] == approval_sha, "Approval run differs")
     record, digest, artifact_id = continuation.metadata(
-        approval_id, "clientflow-approved-metadata-" + sha, "APPROVAL.json")
+        approval_id, "clientflow-approved-metadata-" + source, "APPROVAL.json")
     require(report["approval_metadata_sha256"] == digest
             and report["approval_artifact_id"] == artifact_id, "Approval metadata changed")
     version, inputs = general.identity(ROOT)
     seq = inputs["release_sequence"]
     rid = f"clientflow-{version}-seq-{seq}"
     matrix_id = report["matrix_run_id"]
-    proof = continuation.matrix_proof(sha, rid, version, matrix_id)
+    proof = continuation.matrix_proof(source, rid, version, matrix_id)
     matrix_job = successful_job(matrix_id, "verify")
     matrix_report, matrix_digest, matrix_artifact_id = continuation.metadata(
-        matrix_id, "clientflow-candidate-preparation-" + sha, "CANDIDATE_PREPARATION_MATRIX.json")
+        matrix_id, "clientflow-candidate-preparation-" + source, "CANDIDATE_PREPARATION_MATRIX.json")
     require(report["matrix_binding"] == proof["matrix"]
             and report["build_run_id"] == proof["build_id"]
             and matrix_digest == proof["matrix"]["report_sha256"]
             and matrix_artifact_id == proof["matrix"]["artifact_id"]
             and general.canonical(report["matrix_pairs"]) == general.canonical(matrix_report["pairs"]),
             "Original matrix differs")
-    target = archive.target_row(record, proof, sha=sha, approval_id=approval_id, version=version, sequence=seq)
+    target = archive.target_row(record, proof, sha=source, approval_id=approval_id, version=version, sequence=seq)
     incoming = [row for row in report["verified"] if row["snapshot"]["target_release_id"] == rid]
     require(len(incoming) == 1 and incoming[0]["snapshot"] == target["snapshot"]
             and report["candidate_approval"] == target["approval"], "Incoming archive differs")
@@ -120,7 +127,7 @@ def resolve_evidence(archive_audit_run_id, observation, *, now):
         "archive_run_id": archive_audit_run_id, "archive_job_id": archive_job,
         "archive_run_head": sha, "archive_artifact_id": report_artifact_id,
         "archive_report_sha256": report_digest, "matrix_run_id": matrix_id,
-        "matrix_job_id": matrix_job, "matrix_run_head": sha, "archive_report": report,
+        "matrix_job_id": matrix_job, "matrix_run_head": proof["matrix"]["audit_commit"], "archive_report": report,
         "matrix_pairs": matrix_report["pairs"], "candidate_approval": target["approval"],
         "preflight": obs, "live_execution_authorized": False}
     plan = compile_review(evidence=evidence, registry=registry,

@@ -126,3 +126,34 @@ def test_dispatch_is_blocked_on_stale_main_and_never_approves(tmp_path, monkeypa
     assert writes[0][4] == f"repos/{REPO}/actions/workflows/release-build.yml/dispatches"
     assert f"inputs[automatic_release_id]={RID}" in writes[0]
     assert f"inputs[expected_source_sha]={SHA}" in writes[0]
+
+
+def test_existing_candidate_attempt_skips_new_build_only_checks(tmp_path, monkeypatch, capsys):
+    payload = tmp_path / "event.json"
+    payload.write_text(json.dumps(event()))
+    for key, value in {"GITHUB_REPOSITORY": REPO, "GITHUB_SHA": SHA,
+                       "GITHUB_EVENT_NAME": "workflow_run",
+                       "GITHUB_EVENT_PATH": str(payload)}.items():
+        monkeypatch.setenv(key, value)
+    calls = []
+
+    def command(*args):
+        calls.append(args)
+        if args == ("git", "rev-parse", "HEAD"):
+            return SHA
+        if args[:4] == ("gh", "api", "--paginate", "--slurp"):
+            return json.dumps([{"total_count": 1, "workflow_runs": [
+                build_row(OTHER, f"ClientFlow build {RID}")]}])
+        return ""
+
+    monkeypatch.setattr(gate, "command", command)
+    monkeypatch.setattr(gate, "main_head", lambda repository: SHA)
+    monkeypatch.setattr(gate, "inspect", lambda root: {
+        "source_verified": True, "candidate_identity_advanced": True,
+        "version": "1.4.7", "release_sequence": 1257})
+    monkeypatch.setattr(gate, "source_preflight", lambda root: {"release_id": RID})
+    for name in ("verify", "transport", "verify_remote_inventory"):
+        monkeypatch.setattr(gate, name, lambda *args: pytest.fail("new build admission on existing attempt"))
+    assert gate.run() == "BUILD_ALREADY_ATTEMPTED_NO_DISPATCH"
+    assert not any("--method" in call for call in calls)
+    assert "CLIENTFLOW_BUILD_STAGE=attempt_inventory" in capsys.readouterr().out
