@@ -162,9 +162,10 @@ def test_workflow_separates_oidc_and_repository_write_authority():
 def test_canonical_evidence_origin_matches_backend_custom_domain():
     from urllib.parse import urlsplit
 
+    # Historical blueprint is a domain reference, not a live topology export.
     config = yaml.safe_load((ROOT / "render.yaml").read_text())
     domains = [domain for service in config["services"]
-               if service.get("name") == "display-backend"
+               if service.get("name") == "planiq-display-v2-backend"
                for domain in service.get("domains", [])]
     endpoint_url = urlsplit(central.ENDPOINT)
     assert endpoint_url.scheme == "https"
