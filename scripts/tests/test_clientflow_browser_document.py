@@ -300,7 +300,15 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
 
     html="""<!doctype html><meta charset="utf-8"><style>
     body{margin:0}iframe{display:block;width:700px;height:420px;border:0}</style>
+    <section data-clientflow-native-rdp-panel="true">
+    <button title="Tilpas uden opskalering" aria-pressed="true">Tilpas</button>
+    <button title="Original pixelstørrelse (1:1)" aria-pressed="false">1:1</button>
+    <button aria-label="Zoom ud">-</button>
+    <select aria-label="Zoomniveau"><option value="">100%</option><option value="75">75%</option></select>
+    <span aria-label="Skærmopløsning 2560 gange 1080">2560 × 1080</span>
+    <button aria-label="Fuldskærm">Fullscreen</button>
     <iframe title="ClientFlow Remote Desktop" src="/native-rdp/viewer.html"></iframe>
+    </section>
     <script>
     const f=document.querySelector('iframe');
     f.addEventListener('load',()=>{
@@ -319,10 +327,27 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
       const presentation=w.PlanIQNativeRdpViewport.install({canvas:c,viewport:d.getElementById('viewport')});
       // CI-only synthetic canvas and shipped CSS sizing controller. No
       // physical session, transport, password or input route is available.
-      window.fixturePresentation=(width,height,mode,zoom)=>{
+      const panel=document.querySelector('[data-clientflow-native-rdp-panel]');
+      const fit=panel.querySelector('[title="Tilpas uden opskalering"]');
+      const native=panel.querySelector('[title="Original pixelstørrelse (1:1)"]');
+      const zoom=panel.querySelector('[aria-label="Zoomniveau"]');
+      const fullscreen=panel.querySelector('[aria-label="Fuldskærm"]');
+      function choose(mode,percent=100){
+        fit.setAttribute('aria-pressed',String(mode==='fit'));
+        native.setAttribute('aria-pressed',String(mode==='native'));
+        zoom.value=mode==='zoom'?String(percent):'';
+        presentation.setMode(mode,percent);
+      }
+      fit.onclick=()=>choose('fit');
+      native.onclick=()=>choose('native');
+      panel.querySelector('[aria-label="Zoom ud"]').onclick=()=>choose('zoom',75);
+      fullscreen.onclick=()=>document.fullscreenElement?document.exitFullscreen():panel.requestFullscreen();
+      document.addEventListener('fullscreenchange',()=>fullscreen.setAttribute('aria-label',
+        document.fullscreenElement?'Afslut fuldskærm':'Fuldskærm'));
+      window.fixturePresentation=(width,height,mode,percent)=>{
         c.width=width;c.height=height;
         paint('MARKER');
-        presentation.setMode(mode,zoom);
+        choose(mode,percent);
       };
       // This adapter exists only in the isolated CI fixture. Never put it in
       // the shipped viewer or let it accept arbitrary events or destinations.
@@ -480,6 +505,22 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
             await seen((2560,1080),"fit",100,(700,295),True)
             await evaluate("document.exitFullscreen()")
             await seen((2560,1080),"fit",100,(700,295),False)
+            # Exercise the shared driver through actual browser controls.
+            # Only the test canvas and click adapter are synthetic; no RDP
+            # login or physical client is certified by this fixture.
+            from clientflow_runtime import native_rdp_browser_exercise as exercise
+            await evaluate("fixturePresentation(640,360,'fit',100)")
+            await seen((640,360),"fit",100,(640,360),False)
+            result=await exercise.exercise_native_presentation(ws,page_url=url,
+                viewer_url=base+"/native-rdp/viewer.html",source=(640,360),
+                marker=marker,physical_display=(2560,1080))
+            assert result=={"source_width":640,"source_height":360,
+                "confirmed_display_width":2560,"confirmed_display_height":1080,
+                "actual_compositor_challenge_match":True,"native_1_to_1_observed":True,
+                "zoom_percent_observed":75,"fit_observed":True,
+                "fullscreen_enter_exit_observed":True}
+            await evaluate("fixturePresentation(2560,1080,'fit',100)")
+            await seen((2560,1080),"fit",100,(700,295),False)
 
     async def exercise_inputs(socket_url):
         from clientflow_runtime import native_rdp_browser_exercise as exercise
@@ -531,7 +572,7 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
             asyncio.run(asyncio.wait_for(observe(ws_url,"1"*24),timeout=4))
         with pytest.raises(ValueError):
             asyncio.run(asyncio.wait_for(observe(ws_url,marker,(1920,1080)),timeout=4))
-        asyncio.run(asyncio.wait_for(exercise_presentation(ws_url),timeout=40))
+        asyncio.run(asyncio.wait_for(exercise_presentation(ws_url),timeout=75))
         asyncio.run(asyncio.wait_for(exercise_inputs(ws_url),timeout=30))
         assert not failures
         assert challenge.phase=="complete"
