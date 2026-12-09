@@ -60,9 +60,9 @@ test("I82 release phase presentation uses actual status, not elapsed time or gue
   for (const [index,state] of states.entries()) {
     const phases = deploymentProgress({...good,state});
     assert.equal(phases.length,7);
-    assert.equal(phases.at(-1).state,"pending");
-    assert.equal(phases[index].state,index === 0 ? "passed" : "current");
-    assert.ok(phases.slice(index+1).every(p=>p.state==="pending"));
+    assert.equal(phases.at(-1).state,"unknown");
+    assert.equal(phases[index].state,["authorized","verified","staged","activating"].includes(state) ? "complete" : "current");
+    assert.ok(phases.slice(index+1).every(p=>p.state==="unknown"));
   }
   assert.equal(deploymentProgress(good).at(-1).state,"complete");
   for (const state of ["failed","rolling_back","rolled_back","recovery_failed","cancelled","unknown"]) {
@@ -107,4 +107,23 @@ test("I82 rendered progress uses accessible phase text, status freshness and exi
   assert.match(history,/Seneste trinændring/);
   assert.match(history,/Rollbacktrin/);
   assert.doesNotMatch(history,/setInterval|setTimeout|client\.get/);
+});
+
+test("I82 activation authorization is not proof of local activation; waiting cause is not guessed",()=>{
+  assert.equal(deploymentPresentation("activating").label,"Aktivering autoriseret");
+  const activation=deploymentProgress({...good,state:"activating"});
+  assert.equal(activation[4].label,"Aktiveringstilladelse");
+  assert.equal(activation[4].state,"complete");
+  assert.equal(activation[5].state,"unknown");
+  assert.equal(rollbackStatusPresentation("approved_waiting").label,"Autoriseret · afventer udførelsestilladelse");
+  assert.match(rollbackStatusPresentation("approved_waiting").detail,/årsag til ventetiden fremgår ikke/);
+  assert.equal(rollbackProgress("approved_waiting")[3].state,"current");
+  assert.equal(rollbackProgress("approved_waiting")[4].state,"unknown");
+  const backend=fs.readFileSync(new URL("../../backend/service1/clientflow_deployments.py",import.meta.url),"utf8");
+  assert.match(backend,/"download_started": \{"authorized": "downloading"\}/);
+  assert.match(backend,/"bundle_verified": \{"downloading": "verified"\}/);
+  assert.match(backend,/"staged": \{"verified": "staged"\}/);
+  assert.match(backend,/deployment\.state = "activating"/);
+  assert.match(backend,/"health_check_started": \{"activating": "health_check"\}/);
+  assert.match(backend,/"succeeded": \{"health_check": "succeeded"\}/);
 });
