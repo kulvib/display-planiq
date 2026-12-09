@@ -204,18 +204,21 @@ class PhysicalOperations:
         if present(proof.APPROVAL):
             self.run(BROWSER, "disarm")
 
-    def stop(self) -> None:
+    def stop(self) -> bool:
+        verified = False
         if present(proof.STATE):
             output = self.run(RUNNER, "stop", staged=True).splitlines()
             if not {"RDP_STOPPED_AND_VERIFIED=True", "RDP_CREDENTIALS_AND_TLS_REMOVED=True",
                     "ROOT_WATCHDOG_AND_STAGED_CODE_REMOVED=True"}.issubset(output):
                 raise LifecycleDenied("GNOME_CLEANUP_NOT_ATTESTED")
+            verified = True
         elif present(STAGE):
             output = self.run(RUNNER, "unstage", staged=True).splitlines()
             if "ROOT_WATCHDOG_AND_STAGED_CODE_REMOVED=True" not in output:
                 raise LifecycleDenied("WATCHDOG_CLEANUP_NOT_ATTESTED")
         if any(present(p) for p in (STAGE, proof.STATE.parent, proof.APPROVAL, proof.PROOF)):
             raise LifecycleDenied("LOCAL_RDP_CLEANUP_INCOMPLETE")
+        return verified
 
 
 def replace_root_json(path: Path, data: dict, mode: int) -> None:
@@ -234,7 +237,7 @@ def replace_root_json(path: Path, data: dict, mode: int) -> None:
             temp.unlink()
 
 
-def run_owned_session(session_id: str, hold, *, operations=None) -> None:
+def run_owned_session(session_id: str, hold, *, operations=None, on_cleaned=None) -> None:
     """Hold the exclusive physical lease only while the authorized owner lives.
 
     The caller ties hold() to the authenticated agent socket. Only explicit
@@ -259,10 +262,17 @@ def run_owned_session(session_id: str, hold, *, operations=None) -> None:
             ops.start()
             fingerprint = ops.arm()
             ops.publish(session_id, fingerprint)
-            hold()
+            completion = hold()
         finally:
             # Even if revoking the grant fails, attempt GNOME-first cleanup.
             try:
                 ops.revoke()
             finally:
-                ops.stop()
+                verified = ops.stop()
+        # This callback is still inside the exclusive lifecycle lock. It is
+        # unreachable after any failed operation, even when cleanup succeeded.
+        # Ordinary disconnects/expiry remain cleanup-only, not receipts.
+        if on_cleaned is not None and completion is not None:
+            if verified is not True:
+                raise LifecycleDenied("GNOME_CLEANUP_NOT_ATTESTED")
+            on_cleaned(completion)
