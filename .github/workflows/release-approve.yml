@@ -4,6 +4,10 @@ run-name: ClientFlow approval ${{ inputs.expected_source_sha }}
 "on":
   workflow_dispatch:
     inputs:
+      superseded_approval_run_id:
+        description: Explicit failed preapproval run to recover (engineering only)
+        required: false
+        type: string
       expected_workflow_sha:
         description: Exact green main workflow commit for automatic continuation
         required: false
@@ -74,48 +78,6 @@ jobs:
           test -n "$APPROVAL_REFERENCE"
           test "${#APPROVAL_REFERENCE}" -le 200
 
-      - name: Resolve successful exact-source release-build run
-        id: release_run
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
-        run: |
-          set -euo pipefail
-          /usr/bin/python3 - <<'PY'
-          import json
-          import os
-          import urllib.request
-
-          repo = os.environ["GITHUB_REPOSITORY"]
-          expected = os.environ["EXPECTED_SOURCE_SHA"]
-          request = urllib.request.Request(
-              f"https://api.github.com/repos/{repo}/actions/workflows/release-build.yml/runs?event=workflow_dispatch&status=success&per_page=100",
-              headers={
-                  "Accept": "application/vnd.github+json",
-                  "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
-                  "X-GitHub-Api-Version": "2022-11-28",
-              },
-          )
-          with urllib.request.urlopen(request, timeout=30) as response:
-              payload = json.load(response)
-          matches = [
-              run for run in payload.get("workflow_runs", [])
-              if run.get("head_sha") == expected
-              and run.get("path") == ".github/workflows/release-build.yml"
-              and run.get("event") == "workflow_dispatch"
-              and run.get("status") == "completed"
-              and run.get("conclusion") == "success"
-          ]
-          if not matches:
-              raise SystemExit("no_successful_exact_source_release_build")
-          run = max(matches, key=lambda item: (int(item.get("run_number") or 0), int(item.get("id") or 0)))
-          run_id = int(run["id"])
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"run_id={run_id}\n")
-          print(f"RELEASE_BUILD_RUN_VERIFIED={run_id}")
-          PY
-
       - name: Checkout trusted approval gate source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -138,6 +100,50 @@ jobs:
           /usr/bin/python3 scripts/verify_github_ci_run.py --repository "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --workflow ci.yml --head-branch main
           cp scripts/verify_clientflow_approval_matrix.py "$RUNNER_TEMP/verify-approval-matrix.py"
           /usr/bin/python3 "$RUNNER_TEMP/verify-approval-matrix.py" resolve --repo "$GITHUB_WORKSPACE" --source "$EXPECTED_SOURCE_SHA"
+
+      - name: Resolve successful exact-source release-build run
+        id: release_run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
+          EXPECTED_CANDIDATE_SHA256: ${{ inputs.expected_candidate_sha256 }}
+          APPROVAL_REFERENCE: ${{ inputs.approval_reference }}
+          SUPERSEDED_APPROVAL_RUN_ID: ${{ inputs.superseded_approval_run_id }}
+          MATRIX_RUN_ID: ${{ steps.matrix.outputs.matrix_run_id }}
+          MATRIX_ARTIFACT_ID: ${{ steps.matrix.outputs.matrix_artifact_id }}
+          MATRIX_AUDIT_SHA: ${{ steps.matrix.outputs.matrix_audit_commit }}
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 - <<'PY'
+          import os
+          import re
+          import sys
+          sys.path.insert(0, "scripts")
+          from clientflow_automatic_release_continuation import (
+              resolve_build_from_matrix, require_current_approval_attempt,
+              main_head,
+          )
+
+          source = os.environ["EXPECTED_SOURCE_SHA"]
+          head = os.environ["GITHUB_SHA"]
+          if main_head() != head:
+              raise SystemExit("approval_main_advanced")
+          recovery = os.environ["SUPERSEDED_APPROVAL_RUN_ID"]
+          automatic = os.environ["APPROVAL_REFERENCE"].startswith("ClientFlow/clientflow-")
+          if recovery and (not automatic or not re.fullmatch(r"[1-9][0-9]{0,18}", recovery)):
+              raise SystemExit("invalid_explicit_approval_recovery")
+          if automatic:
+              require_current_approval_attempt(source, head, int(os.environ["GITHUB_RUN_ID"]),
+                                               int(recovery) if recovery else None)
+          run_id = resolve_build_from_matrix(
+              source, int(os.environ["MATRIX_RUN_ID"]), int(os.environ["MATRIX_ARTIFACT_ID"]),
+              os.environ["MATRIX_AUDIT_SHA"], os.environ["EXPECTED_CANDIDATE_SHA256"])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"run_id={run_id}\n")
+          print(f"RELEASE_BUILD_RUN_VERIFIED={run_id}")
+          PY
 
       - name: Checkout exact candidate source commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

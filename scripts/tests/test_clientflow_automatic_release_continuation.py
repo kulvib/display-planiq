@@ -242,3 +242,96 @@ def test_explicit_recovery_uses_successful_ancestor_evidence(monkeypatch):
     monkeypatch.setenv("GITHUB_REF", "refs/heads/feature")
     with pytest.raises(ValueError):
         gate.evidence_identity(head)
+
+
+def test_exact_build_resolution_uses_only_bound_matrix_and_direct_run(monkeypatch):
+    audit = "b" * 40
+    candidate = "c" * 64
+    row = successful(gate.MATRIX, "workflow_dispatch")
+    row["head_sha"] = audit
+    build = successful(gate.BUILD, "workflow_dispatch")
+    build["id"] = 7
+    calls = []
+
+    def api(path):
+        calls.append(path)
+        return {"actions/runs/8": row, "actions/runs/7": build}[path]
+
+    report = {"candidate_source_commit": SHA, "audit_source_commit": audit,
+              "candidate_sha256": candidate, "canonical_build_run_id": 7}
+    monkeypatch.setattr(gate, "api", api)
+    monkeypatch.setattr(gate, "metadata", lambda *args: (report, "d"*64, 12))
+    assert gate.resolve_build_from_matrix(SHA, 8, 12, audit, candidate) == 7
+    assert calls == ["actions/runs/8", "actions/runs/7"]
+    with pytest.raises(ValueError, match="Matrix build identity"):
+        gate.resolve_build_from_matrix(SHA, 8, 13, audit, candidate)
+    report["canonical_build_run_id"] = True
+    with pytest.raises(ValueError, match="exact build run"):
+        gate.resolve_build_from_matrix(SHA, 8, 12, audit, candidate)
+
+
+def early_failure_fixture():
+    run = successful(gate.APPROVAL, "workflow_dispatch")
+    run.update(conclusion="failure", run_attempt=1,
+               display_title="ClientFlow approval " + SHA)
+    steps = [{"name": "Require explicit immutable approval inputs",
+              "status": "completed", "conclusion": "success"},
+             {"name": "Resolve successful exact-source release-build run",
+              "status": "completed", "conclusion": "failure"}]
+    for name in ("Approve exact candidate with canonical source approval gate",
+                 "Write immutable approval record", "Upload approved immutable handoff",
+                 "Upload exact approval metadata for automatic continuation"):
+        steps.append({"name": name, "status": "completed", "conclusion": "skipped"})
+    steps.append({"name": "Complete job", "status": "completed", "conclusion": "success"})
+    job = {"name": "Approve exact reproducible candidate on Ubuntu 26.04", "run_id": 8,
+           "status": "completed", "conclusion": "failure", "steps": steps}
+    return run, {"total_count": 1, "jobs": [job]}, {"total_count": 0, "artifacts": []}
+
+
+def test_preapproval_failure_recovery_requires_no_authority_or_artifacts(monkeypatch):
+    run, jobs, artifacts = early_failure_fixture()
+    monkeypatch.setattr(gate, "api", lambda path: {
+        "actions/runs/8": run,
+        "actions/runs/8/jobs?filter=all&per_page=100": jobs,
+        "actions/runs/8/artifacts?per_page=100": artifacts}[path])
+    monkeypatch.setattr(gate.matrix, "git", lambda *args: "")
+    gate.require_preapproval_failure(8, SHA, "b"*40)
+    jobs["jobs"][0]["steps"][2]["conclusion"] = "success"
+    with pytest.raises(ValueError, match="acquired approval authority"):
+        gate.require_preapproval_failure(8, SHA, "b"*40)
+    jobs["jobs"][0]["steps"][2]["conclusion"] = "skipped"
+    artifacts.update(total_count=1, artifacts=[{"id": 9}])
+    with pytest.raises(ValueError, match="produced artifacts"):
+        gate.require_preapproval_failure(8, SHA, "b"*40)
+    artifacts.update(total_count=0, artifacts=[])
+    run["run_attempt"] = 2
+    with pytest.raises(ValueError, match="failed first attempt"):
+        gate.require_preapproval_failure(8, SHA, "b"*40)
+
+
+def test_only_explicit_reviewed_recovery_dispatches_once(monkeypatch):
+    head = "b"*40
+    run, _, _ = early_failure_fixture()
+    pages = [{"total_count": 1, "workflow_runs": [run]}]
+    monkeypatch.setattr(gate, "attempt_inventory", lambda workflow: pages)
+    monkeypatch.setattr(gate, "main_head", lambda: head)
+    monkeypatch.setattr(gate, "verify_remote_inventory", lambda *args: None)
+    writes, proofs = [], []
+    monkeypatch.setattr(gate, "command", lambda *args: writes.append(args) or "")
+    monkeypatch.setattr(gate, "require_preapproval_failure", lambda *args: proofs.append(args))
+    inputs = {"expected_source_sha": SHA}
+    assert gate.dispatch(gate.APPROVAL, head, inputs) == "ALREADY_ATTEMPTED_NO_DISPATCH"
+    assert not writes and not proofs
+    with pytest.raises(ValueError):
+        gate.dispatch(gate.APPROVAL, head, inputs, recovery_id=9)
+    assert gate.dispatch(gate.APPROVAL, head, inputs, recovery_id=8) == "CANONICAL_APPROVAL_DISPATCH_ACCEPTED"
+    assert proofs == [(8, SHA, head)]
+    assert "inputs[superseded_approval_run_id]=8" in writes[0]
+    current = {**run, "id": 9, "head_sha": head, "status": "in_progress", "conclusion": None}
+    pages[0].update(total_count=2, workflow_runs=[run, current])
+    gate.require_current_approval_attempt(SHA, head, 9, 8)
+    with pytest.raises(ValueError):
+        gate.require_current_approval_attempt(SHA, head, 9)
+    with pytest.raises(ValueError):
+        gate.dispatch(gate.APPROVAL, head, inputs, recovery_id=8)
+    assert len(writes) == 1

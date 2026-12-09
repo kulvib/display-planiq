@@ -30,20 +30,23 @@ CONTEXT = "references.json"
 
 
 def successful_approval(sha):
-    endpoint = (f"repos/{continuation.REPO}/actions/workflows/{continuation.APPROVAL}/runs"
-                "?event=workflow_dispatch&branch=main&per_page=100")
-    pages = json.loads(continuation.command("gh", "api", "--paginate", "--slurp", endpoint))
-    require(continuation.existing_attempt(pages, continuation.APPROVAL, sha),
-            "No canonical approval attempt")
+    rows = continuation.matching_attempts(continuation.attempt_inventory(continuation.APPROVAL),
+                                          continuation.APPROVAL, sha)
     title = "ClientFlow approval " + sha
-    rows = [row for page in pages for row in page["workflow_runs"]
-            if row["head_sha"] == sha or row["display_title"] == title]
-    require(len(rows) == 1 and rows[0]["display_title"] == title,
+    successful = [row for row in rows
+                  if row.get("status") == "completed" and row.get("conclusion") == "success"]
+    require(len(successful) == 1 and len(rows) in (1, 2)
+            and all(row["display_title"] == title for row in rows),
             "Ambiguous approval attempts; review required")
-    run_id = rows[0]["id"]
+    selected = successful[0]
+    run_id = selected["id"]
     run = continuation.api(f"actions/runs/{run_id}")
     continuation.require_run(run, run_id=run_id, workflow=continuation.APPROVAL,
-                             sha=rows[0]["head_sha"], events={"workflow_dispatch"})
+                             sha=selected["head_sha"], events={"workflow_dispatch"})
+    if len(rows) == 2:
+        prior = next(row for row in rows if row["id"] != run_id)
+        require(prior["id"] < run_id, "Later approval attempt is ambiguous")
+        continuation.require_preapproval_failure(prior["id"], sha, selected["head_sha"])
     require(run.get("display_title") == title, "Approval run source differs")
     return run_id
 
