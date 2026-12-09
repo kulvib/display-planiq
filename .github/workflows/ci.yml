@@ -83,6 +83,14 @@ jobs:
           python -m ruff check backend/clientflow_release_format --select F
           python -m compileall -q backend/clientflow_release_format backend/service1 backend/migrations client/runtime client/release/lib scripts
 
+      - name: Verify real GStreamer visual RGB and ordinary JPEG capture contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-gi gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+          /usr/bin/python3 -B scripts/prove_clientflow_visual_rgb_gstreamer.py
+
       - name: Audit production Python dependencies
         run: python -m pip_audit --disable-pip --no-deps --progress-spinner off -r backend/requirements.lock.txt
 
