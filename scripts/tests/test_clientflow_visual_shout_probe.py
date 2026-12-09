@@ -110,3 +110,22 @@ def test_failed_visual_surface_logs_only_fixed_phase_and_still_cleans_up(capsys)
             "local",rpc=rpc,clock=lambda:1_000_000_000,wall=lambda:1_000_000_000))
     assert calls == ["qualification_visual_frame","stop_capture"]
     assert capsys.readouterr().err.strip() == "CLIENTFLOW_VISUAL_SHOUT_DENIED=before_surface"
+
+
+def test_raw_rgb_layout_uses_actual_offset_stride_and_rejects_truncation():
+    raw = image(MARKER)
+    row_bytes = pattern.WIDTH * 3
+    stride = row_bytes + 16
+    offset = 32
+    padded = b"\x00" * offset + b"".join(
+        raw[y * row_bytes:(y + 1) * row_bytes] + b"\xff" * 16
+        for y in range(pattern.HEIGHT)
+    )
+    assert pattern.packed_rgb(padded, offset=offset, stride=stride) == raw
+    for data, start, step in (
+        (padded, -1, stride), (padded, offset, row_bytes - 1),
+        (padded, offset, -stride), (padded[:-17], offset, stride),
+        (padded, offset, 100000), (b"x" * (pattern.MAX_RAW_BYTES + 1), 0, stride),
+    ):
+        with pytest.raises(ValueError):
+            pattern.packed_rgb(data, offset=start, stride=step)
