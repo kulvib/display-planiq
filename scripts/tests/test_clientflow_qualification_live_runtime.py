@@ -216,7 +216,10 @@ def test_same_boot_gate_includes_all_isolated_domains_without_certifying_functio
     presence, desired = sample
     monkeypatch.setattr(live.managed, "require_physical_target", lambda *a: None)
     monkeypatch.setattr(live.managed, "latest_order", lambda *a: SimpleNamespace(completed_at=NOW - timedelta(minutes=10)))
-    monkeypatch.setattr(live, "load_client_presence", lambda *a, **k: presence)
+    def durable_presence(*args, **kwargs):
+        assert kwargs == {"now": NOW, "durable_only": True}
+        return presence
+    monkeypatch.setattr(live, "load_client_presence", durable_presence)
     session = SimpleNamespace(get=lambda model, key: (
         SimpleNamespace(status="approved", deleted_at=None) if model is live.Client else desired
     ))
