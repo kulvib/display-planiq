@@ -76,6 +76,10 @@ export function rollbackProgress(state) {
   return ROLLBACK_PHASES.map((label, i) => phase(label, states[i]));
 }
 
+export function rollbackSourcePresentation(source) {
+  return source === "server" ? "Server" : source === "local" ? "Lokal klient" : "Ikke bekræftet";
+}
+
 export function rollbackStatusPresentation(state) {
   const details = {
     awaiting_client: "Backend har registreret bestillingen. Afventer klientens klargøringsbevis.",
@@ -184,6 +188,7 @@ export function activeRollbackHistory(status) {
       return {id:row.operation_id,clientName:actual && actual.organization_id===row.organization_id ? actual.name : "Klient #"+row.client_id,
         sourceVersion:source[1],targetVersion:target[1],
         state:entry.state,label:ROLLBACK_QUEUE_LABELS[entry.state],
+        installationSource:row.installation_source ?? null,
         observedAt:queue.observed_at,approvalExpiresAt:entry.approval_expires_at};
     })};
   } catch {return {verified:false,rows:[]};}
