@@ -20,7 +20,7 @@ from scripts.clientflow_automated_qualification import (
 from scripts.clientflow_qualification_source_ci import collect_source_ci
 from service1.clientflow_rotation_planning import fingerprint
 from service1.clientflow_qualification_summary import (
-    RECOVERY_SCOPE_FIELDS, KIOSK_FAILURE_REASONS, aggregate_counts, recovery_gate_state,
+    RECOVERY_SCOPE_FIELDS, KIOSK_DIAGNOSTIC_STATES, aggregate_counts, recovery_gate_state,
 )
 
 
@@ -98,7 +98,7 @@ def summarize(report, *, runtime_commit, release):
     kiosk = next(row for row in rows if row["check"] == "live_kiosk_runtime_and_fullscreen")
     diagnostic = kiosk.get("diagnostic")
     if diagnostic is not None and (not isinstance(diagnostic, str)
-            or diagnostic not in KIOSK_FAILURE_REASONS or kiosk["state"] != "FAIL"):
+            or KIOSK_DIAGNOSTIC_STATES.get(diagnostic) != kiosk["state"]):
         raise ValueError("Invalid kiosk diagnostic")
     return {"release_id": release["target_release_id"], "source_commit": release["source_commit"],
             "checks": {row["check"]: row["state"] for row in rows},
@@ -208,7 +208,7 @@ def observe_runtime():
                 "rollback_observation": rollback,
                 "promotion_authorized": False, "deployment_authorized": False}
         report["kiosk_diagnostics"] = {reason: sum(r["kiosk_diagnostic"] == reason for r in reports)
-            for reason in sorted(KIOSK_FAILURE_REASONS) if any(r["kiosk_diagnostic"] == reason for r in reports)}
+            for reason in sorted(KIOSK_DIAGNOSTIC_STATES) if any(r["kiosk_diagnostic"] == reason for r in reports)}
         if scope is not None:
             report["qualification_scope"] = scope
         blockers = {b for r in reports for b in r["blockers"]}

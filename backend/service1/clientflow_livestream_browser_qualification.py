@@ -23,6 +23,7 @@ from . import clientflow_managed_rollout as managed
 from .clientflow_qualification_installation import resolve
 from .clientflow_machine_recovery_exercise import FIRST_SCOPED_SEQUENCE, qualification_clients
 from .clientflow_rd_qualification_binding import require, utc
+from .clientflow_qualification_summary import PLANNED_DISPLAY_SLEEP
 from .livestream_v2_models import (
     LivestreamV2AgentStatus, LivestreamV2Command, LivestreamV2Credential, LivestreamV2Viewer,
     LIVESTREAM_STATUS_BINDING, livestream_status_binding,
@@ -46,7 +47,7 @@ CAPABILITY = "browser_playback_probe"
 DENIED = (ValueError,RuntimeError,OSError,TypeError,KeyError,AttributeError)
 PENDING_PHASES = frozenset({
     "installation_identity", "exercise_scope", "live_same_boot",
-    "live_configuration", "livestream_credential", "quiescence",
+    "live_configuration", "display_sleep", "livestream_credential", "quiescence",
     "job_history", "locked_browser_assets", "generation_start",
 })
 
@@ -211,6 +212,13 @@ def context(session,client_id,*,runtime_commit,now,execution=False):
     with _phase("live_same_boot"):
         live = observe_live_runtime(session,client_id,policy,now)
         require(live[0]["state"]=="PASS", "Live installation identity differs")
+    # A verified sleep is not a failed browser or permission to wake it.
+    # Do not issue/claim/continue a graphical machine job while asleep.
+    # Read-only observation of previously earned evidence remains independent.
+    if execution:
+        with _phase("display_sleep"):
+            require(live[1].get("diagnostic") != PLANNED_DISPLAY_SLEEP,
+                    "Display sleep intentionally stopped kiosk")
     with _phase("live_configuration"):
         require(live[5]["state"]=="PASS", "Live configuration identity differs")
     with _phase("livestream_credential"):

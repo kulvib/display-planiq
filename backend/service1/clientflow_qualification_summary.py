@@ -55,10 +55,16 @@ KIOSK_FAILURE_REASONS = frozenset({
 })
 
 
-def kiosk_diagnostic_counts(value, *, count, kiosk_failures):
-    if (not isinstance(value, dict) or not set(value) <= KIOSK_FAILURE_REASONS
+PLANNED_DISPLAY_SLEEP = "planned_display_sleep"
+KIOSK_DIAGNOSTIC_STATES = {**dict.fromkeys(KIOSK_FAILURE_REASONS, "FAIL"),
+                           PLANNED_DISPLAY_SLEEP: "NOT_OBSERVED"}
+
+
+def kiosk_diagnostic_counts(value, *, count, kiosk_failures, kiosk_pending=0):
+    if (not isinstance(value, dict) or not set(value) <= set(KIOSK_DIAGNOSTIC_STATES)
             or any(type(n) is not int or not 0 < n <= count for n in value.values())
-            or sum(value.values()) > kiosk_failures):
+            or sum(value.get(reason, 0) for reason in KIOSK_FAILURE_REASONS) > kiosk_failures
+            or value.get(PLANNED_DISPLAY_SLEEP, 0) > kiosk_pending):
         raise ValueError("Invalid kiosk diagnostic counts")
     return value
 
@@ -129,8 +135,9 @@ def aggregate_counts(report):
         if count and state != "pass":
             blockers.append(name)
     if "kiosk_diagnostics" in report:
+        kiosk = checks["live_kiosk_runtime_and_fullscreen"]
         kiosk_diagnostic_counts(report["kiosk_diagnostics"], count=count,
-                                kiosk_failures=checks["live_kiosk_runtime_and_fullscreen"]["fail"])
+                                kiosk_failures=kiosk["fail"], kiosk_pending=kiosk["not_observed"])
     if (report["blockers"] != sorted(blockers)
             or report["all_required_checks_passed"] is not
                 (count > 0 and gates["pass"] == len(expected))):

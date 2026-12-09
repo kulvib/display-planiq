@@ -296,3 +296,23 @@ def test_isolated_browser_worker_keeps_measured_task_budget_and_security_boundar
         "AF_UNIX", "AF_INET", "AF_INET6", "AF_NETLINK"}
     assert service["ExecStart"] == (
         "/opt/clientflow/active/client-runtime/libexec/livestream-browser-qualification")
+
+
+
+def test_completed_display_sleep_blocks_graphical_job_but_not_read_only_observer(monkeypatch):
+    from scripts import clientflow_qualification_live_runtime as live_module
+    status=SimpleNamespace(status_payload={q.CAPABILITY:1})
+    session=SimpleNamespace(exec=lambda *_:SimpleNamespace(
+        one_or_none=lambda:status,limit=lambda *_:SimpleNamespace(all=lambda:[])))
+    policy=SimpleNamespace(target={"target_release_sequence":q.FIRST_SCOPED_SEQUENCE})
+    monkeypatch.setenv("RENDER_GIT_COMMIT","a"*40)
+    monkeypatch.setattr(q,"resolve",lambda *a,**k:(object(),policy))
+    monkeypatch.setattr(q,"qualification_clients",lambda *a:{27})
+    rows=[{"state":"PASS"} for _ in range(6)]
+    rows[1]={"state":"NOT_OBSERVED","diagnostic":"planned_display_sleep"}
+    monkeypatch.setattr(live_module,"observe_live_runtime",lambda *a:rows)
+    for execution,expected in ((True,"display_sleep"),(False,"livestream_credential")):
+        with pytest.raises(q.BrowserQualificationPending) as caught:
+            q.context(session,27,runtime_commit="a"*40,now=datetime.now(timezone.utc),
+                      execution=execution)
+        assert q.pending_phase(caught.value)==expected

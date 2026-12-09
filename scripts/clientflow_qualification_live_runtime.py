@@ -30,7 +30,7 @@ from service1.remote_desktop_v2_models import (
 )
 from service1.terminal_v2_models import TerminalAgentStatus, TerminalClient, TerminalCredential
 
-from service1.clientflow_qualification_summary import LIVE_REQUIRED as CHECKS
+from service1.clientflow_qualification_summary import LIVE_REQUIRED as CHECKS, PLANNED_DISPLAY_SLEEP
 # These are continuously running canonical units, not transient commands or
 # timers whose inactive state could be normal. Missing observations fail closed.
 CRITICAL_UNITS = (
@@ -106,6 +106,40 @@ def _domains(presence, policy, now, completed_at):
                         "Domain identity, version or durable timestamp differs")
         _mapping(domain.status_payload)
     return {"boot_id": boot, "domains": [domain.domain for domain in domains]}
+
+
+def planned_display_sleep(display, now, completed_at):
+    """Recognize only the completed, current authenticated Display sleep.
+
+    The caller has already checked fresh durable same-boot domain identity.
+    Both local files must agree: the power broker records OFF before the
+    runtime mirrors completion. Old sleep from a prior installation, a
+    crash, a countdown, or an incomplete power transition is not evidence.
+    A long sleep is allowed; its enclosing authenticated status must be fresh.
+    """
+    runtime = display.get("runtime")
+    power = display.get("display_power")
+    if not isinstance(runtime, dict) or not isinstance(power, dict):
+        return False
+    if (type(runtime.get("schema_version")) is not int or runtime["schema_version"] != 1
+            or type(power.get("schema_version")) is not int or power["schema_version"] != 1
+            or runtime.get("state") != "stopped"
+            or runtime.get("step") != "display_sleep_complete"
+            or runtime.get("display_power") != "off" or power.get("state") != "off"
+            or runtime.get("browser_requested") is not False
+            or "browser_pid" not in runtime or runtime["browser_pid"] is not None
+            or runtime.get("browser_fullscreen") != "unknown"
+            or "browser_fullscreen_updated_at" not in runtime
+            or runtime["browser_fullscreen_updated_at"] is not None
+            or "browser_document" not in runtime or runtime["browser_document"] is not None):
+        return False
+    stamps = (power.get("updated_at"), runtime.get("updated_at"))
+    if not all(type(v) in (int, float) and math.isfinite(v)
+               and 0 < v < 253402300799 for v in stamps):
+        return False
+    power_at, runtime_at = (datetime.fromtimestamp(v, timezone.utc) for v in stamps)
+    return (utc(completed_at) <= power_at <= runtime_at
+            and runtime_at.timestamp() <= utc(now).timestamp() + MAX_CLOCK_SKEW_SECONDS)
 
 
 def kiosk_failure_reason(display, now):
@@ -322,9 +356,14 @@ def evaluate_live_runtime(presence, policy, desired, now, completed_at):
     )
     checks = [identity] + [_check(name, verify) for name, verify in zip(CHECKS[1:], verifiers, strict=True)]
     if checks[1]["state"] == "FAIL":
-        reason = kiosk_failure_reason(display, now)
-        if reason is not None:
-            checks[1]["diagnostic"] = reason
+        if planned_display_sleep(display, now, completed_at):
+            checks[1] = {"check": CHECKS[1], "state": "NOT_OBSERVED",
+                         "source": "authenticated_live_runtime",
+                         "diagnostic": PLANNED_DISPLAY_SLEEP}
+        else:
+            reason = kiosk_failure_reason(display, now)
+            if reason is not None:
+                checks[1]["diagnostic"] = reason
     # Only use a document observed with the currently running fullscreen
     # browser and exact applied configuration. Legacy clients remain valid.
     if checks[1]["state"] == "PASS" and checks[5]["state"] == "PASS":

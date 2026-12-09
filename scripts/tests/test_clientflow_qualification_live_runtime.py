@@ -356,3 +356,64 @@ def test_kiosk_failure_reason_is_bounded_and_content_free(sample, changes, reaso
     row = run(sample)[1]
     assert row["state"] == "FAIL" and row["diagnostic"] == reason
     assert "private arbitrary error" not in json.dumps(row)
+
+
+
+def sleep_payload(sample):
+    display = sample[0].display.status_payload
+    stamp = (NOW - timedelta(minutes=5)).timestamp()
+    display["display_power"] = {"schema_version": 1, "state": "off", "updated_at": stamp}
+    display["runtime"].update(state="stopped", step="display_sleep_complete",
+        display_power="off", browser_requested=False, browser_pid=None,
+        browser_fullscreen="unknown", browser_fullscreen_updated_at=None,
+        browser_document=None, updated_at=stamp+0.5)
+    return display
+
+
+def test_completed_display_sleep_is_pending_not_pass_or_failure(sample):
+    sleep_payload(sample)
+    rows = run(sample)
+    assert rows[1] == {"check": live.CHECKS[1], "state": "NOT_OBSERVED",
+        "source": "authenticated_live_runtime", "diagnostic": "planned_display_sleep"}
+    assert all(row["state"] == "PASS" for i,row in enumerate(rows) if i != 1)
+
+
+@pytest.mark.parametrize("section,key,value", [
+    ("runtime","step","chrome_closed_manual"),
+    ("runtime","state","failed"),
+    ("runtime","display_power","on"),
+    ("runtime","browser_requested",0),
+    ("runtime","browser_pid",123),
+    ("runtime","browser_fullscreen","fullscreen"),
+    ("runtime","browser_fullscreen_updated_at",NOW.timestamp()),
+    ("runtime","browser_document",{}),
+    ("runtime","updated_at",NOW.timestamp()-400),
+    ("runtime","updated_at",NOW.timestamp()+61),
+    ("display_power","schema_version",True),
+    ("display_power","state","on"),
+    ("display_power","updated_at",NOW.timestamp()-601),
+    ("display_power","updated_at",float("nan")),
+])
+def test_unconfirmed_or_inconsistent_sleep_remains_failure(sample,section,key,value):
+    display = sleep_payload(sample)
+    display[section][key] = value
+    row = run(sample)[1]
+    assert row["state"] == "FAIL" and row["diagnostic"] == "runtime_not_running"
+
+
+def test_sleep_cannot_override_stale_identity_or_supply_wake_pass(sample):
+    display = sleep_payload(sample)
+    presence = sample[0]
+    presence.display.status_reported_at = NOW-timedelta(seconds=live.PRESENCE_TIMEOUT_SECONDS+1)
+    rows = run(sample)
+    assert rows[0]["state"]=="FAIL" and rows[1]["state"]=="NOT_OBSERVED"
+    assert "diagnostic" not in rows[1]
+    presence.display.status_reported_at = NOW
+    display["display_power"]["state"]="on"
+    display["runtime"].update(state="running",step="display_wake_complete",
+        display_power="on",browser_requested=True,browser_pid=456)
+    assert run(sample)[1]["state"]=="FAIL"
+    display["runtime"].update(browser_fullscreen="fullscreen",
+        browser_fullscreen_updated_at=NOW.timestamp())
+    assert run(sample)[1]["state"]=="PASS"
+    assert "browser_document" not in run(sample)[1]["evidence"]
