@@ -28,6 +28,64 @@ export function deploymentPresentation(state) {
   return { label: "Ukendt status", color: "warning", step: -1, terminal: false };
 }
 
+// Presentation only: a later canonical state implies an earlier phase was
+// passed, not that every individual subevent was independently observed.
+const STEP_TEXT = Object.freeze({
+  passed: "Passeret", current: "Aktuelt trin", pending: "Afventer",
+  unknown: "Ikke bekræftet", complete: "Bekræftet", blocked: "Blokeret",
+});
+const phase = (label, state) => ({label, state, status: STEP_TEXT[state]});
+
+export function deploymentProgress(item) {
+  const name = item?.state;
+  const labels = ["Bestilling", "Download", "Verificering", "Klargøring",
+    "Aktivering", "Helbredskontrol", "Afslutning"];
+  const index = DEPLOYMENT_STEPS.findIndex(step => step.state === name);
+  if (name === "succeeded") return labels.map((label, i) =>
+    phase(label, i === 6 ? "complete" : "passed"));
+  if (index < 0) return labels.map(label => phase(label, "unknown"));
+  return labels.map((label, i) => phase(label,
+    i < index || (i === 0 && name === "authorized") ? "passed" :
+    i === index ? "current" : "pending"));
+}
+
+const ROLLBACK_PHASES = Object.freeze([
+  "Bestilling", "Klientbevis", "Backendautorisation",
+  "Udførelsestilladelse", "Afslutningskvittering",
+]);
+
+export function rollbackProgress(state) {
+  // The pending queue does not expose activation, download, cleanup or result
+  // subevents. Never label those as observed, or treat a fence as success.
+  const phases = {
+    awaiting_client: ["complete", "current", "pending", "pending", "pending"],
+    awaiting_approval: ["complete", "passed", "current", "pending", "pending"],
+    approved_waiting: ["complete", "passed", "passed", "current", "pending"],
+    approval_expired: ["complete", "passed", "blocked", "unknown", "unknown"],
+    fenced: ["complete", "passed", "passed", "complete", "current"],
+    cancellation_pending: ["complete", "unknown", "unknown", "unknown", "unknown"],
+  };
+  const states = Object.hasOwn(phases, state) ? phases[state] :
+    ROLLBACK_PHASES.map(() => "unknown");
+  return ROLLBACK_PHASES.map((label, i) => phase(label, states[i]));
+}
+
+export function rollbackStatusPresentation(state) {
+  const details = {
+    awaiting_client: "Backend har registreret bestillingen. Afventer klientens klargøringsbevis.",
+    awaiting_approval: "Klientbeviset er modtaget. Afventer backendens autorisation.",
+    approved_waiting: "Autorisation registreret. Afventer klient og ledig kapacitet.",
+    approval_expired: "Autorisationens gyldighed er udløbet. Ingen afslutning er bekræftet.",
+    fenced: "Udførelsestilladelse journalført. Udførelse og afslutningsresultat er endnu ikke bekræftet i køstatus.",
+    cancellation_pending: "Afventer autentificeret annulleringskvittering. Rollback er ikke afsluttet.",
+  };
+  return {
+    label: Object.hasOwn(ROLLBACK_QUEUE_LABELS, state) ? ROLLBACK_QUEUE_LABELS[state] : "Ukendt rollbackstatus",
+    color: state === "approval_expired" ? "error" : "warning",
+    detail: Object.hasOwn(details, state) ? details[state] : "Status kunne ikke verificeres.",
+  };
+}
+
 export function validateDeploymentHistory(rows, { limit = 20, allowMissing = false } = {}) {
   if (rows == null && allowMissing) return [];
   if (!Array.isArray(rows) || rows.length > limit) throw new Error("Deploymenthistorik er ugyldig");
@@ -117,7 +175,9 @@ export function activeRollbackHistory(status) {
       const target=row.target_release_id.match(/^clientflow-(\d+\.\d+\.\d+)-seq-\d+$/);
       if(!source || !target || !entry) throw new Error("Rollbackstatus afviger");
       return {id:row.operation_id,clientName:actual && actual.organization_id===row.organization_id ? actual.name : "Klient #"+row.client_id,
-        sourceVersion:source[1],targetVersion:target[1],label:ROLLBACK_QUEUE_LABELS[entry.state]};
+        sourceVersion:source[1],targetVersion:target[1],
+        state:entry.state,label:ROLLBACK_QUEUE_LABELS[entry.state],
+        observedAt:queue.observed_at,approvalExpiresAt:entry.approval_expires_at};
     })};
   } catch {return {verified:false,rows:[]};}
 }
