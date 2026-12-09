@@ -1940,3 +1940,32 @@ rebuild or reapprove an unchanged candidate. Later client-only main changes
 can use an unchanged deployed observation producer without redeploying it.
 Review, merge and deploy the generated registry PR only through the usual
 verified gates. No Mac or local checkout is required.
+
+### 69F-I75D — closed 1261 recovery admission after actual rotation
+
+The deployed revision 11 registry fingerprint is
+`27d7208bf1abf3349b973bfecf0fb47fc1e62852cffbf85ebcd4c57f78efdf71`.
+69F-I75B observed exactly 1255, 1260 and 1261 in the ordinary store, complete
+closed database dependencies, authenticated online 1260 installation and
+high-water 1260, and 1,078,808,576 available bytes. Five earlier chain
+retirements were completed; the newest had two private names and no pending
+intent. Do not remove these manually. The next reviewed backend deployment
+rechecks that closed binding and attempts existing journaled retirement.
+A deferred retirement is not a successful retirement.
+
+69F-I75C independently verified the actual 1260 and 1261 approved bundle
+hashes and both exact recovery component hashes inside the immutable payload
+at `client-runtime/libexec/qualification-health-guard.py` and
+`client-runtime/systemd/clientflow-stable-rollback-promote.service`.
+The corresponding original source manifests match, and the 1260 controller
+has the authenticated automatic arm discovery producer.
+
+Append only the exact 1260-to-1261 recovery review pin. Keep 1260 historical
+review, all registry and catalog bytes, client binaries, security policy,
+closed ordinary distribution and three-release retention unchanged.
+After green PR and main CI, coordinate the backend deployment with the
+available physical test environment. The existing machine admission,
+authenticated root arm, bounded fault/recovery, one exact retry, and
+qualification observers remain responsible for actual execution. The review
+pin is not evidence that any of those actions succeeded. Do not manually
+create a second order or assume a release is qualified from server rotation.
