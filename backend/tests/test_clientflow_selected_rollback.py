@@ -310,3 +310,37 @@ def test_machine_history_refuses_unacknowledged_retry_or_reused_survey(monkeypat
     second["survey_id"]=str(uuid4())
     second[machine.FIELD]["survey_id"]=second["survey_id"]
     assert machine.operation_history(session,first)==[(older,bodies[older.id]),(newer,bodies[newer.id])]
+
+
+@pytest.mark.parametrize("schema,source,verified", [
+    (2, "server", True), (2, "local", True), (1, None, True),
+    (2, None, False), (2, "unknown", False), (1, "server", False),
+    (None, None, False),
+])
+def test_pending_rollback_source_is_exact_request_field(monkeypatch, schema, source, verified):
+    op, deployment, credential = (str(uuid4()) for _ in range(3))
+    doc = {"schema_version": schema, "operation_id": op, "deployment_id": deployment,
+           "credential_id": credential, "actor_user_id": 7, "client_id": 3,
+           "organization_id": None, "rollback_authorized": False,
+           "cancellation_event_id": prep.event_id(prep.CANCELLED, op),
+           "cancellation_ack_event_id": prep.event_id(prep.CANCEL_ACK, op),
+           "closure_event_id": prep.event_id(prep.CLOSED, op),
+           "preparation_event_id": prep.event_id(prep.PREPARED, op),
+           "coordination_id": prep.coordination_id(op),
+           "source": {"target_release_id": "clientflow-1.4.11-seq-1261", "target_release_sequence":1261},
+           "target": {"target_release_id": "clientflow-1.4.9-seq-1259", "target_release_sequence":1259}}
+    if source is not None:
+        doc["installation_source"] = source
+    row = SimpleNamespace(id=op, deployment_id=deployment, credential_id=credential,
+        event_type=prep.REQUESTED, payload={"request":doc,"request_sha256":prep.digest(doc)})
+    monkeypatch.setattr(prep, "_pending_query", lambda **kw: SimpleNamespace(limit=lambda n: object()))
+    session = SimpleNamespace(exec=lambda q: SimpleNamespace(all=lambda: [(row,3)]))
+    result = prep.pending_rollback_inventory(session)
+    assert result["pending_rollbacks_complete"] is verified
+    if verified:
+        assert result["pending_rollbacks"][0]["installation_source"] == source
+    else:
+        assert result["pending_rollbacks"] == []
+    row.payload["request_sha256"] = "0"*64
+    assert prep.pending_rollback_inventory(session) == {
+        "pending_rollbacks_complete":False,"pending_rollbacks":[]}
