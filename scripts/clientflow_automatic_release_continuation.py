@@ -200,7 +200,7 @@ def reference(rid, build_id, matrix_id):
     return f"ClientFlow/{rid}/build-{build_id}/matrix-{matrix_id}"
 
 
-def existing_attempt(pages, workflow, sha):
+def matching_attempts(pages, workflow, sha):
     require(isinstance(pages, list) and bool(pages), "Missing dispatch inventory")
     count = pages[0]["total_count"]
     require(type(count) is int and count >= 0, "Invalid dispatch count")
@@ -223,18 +223,120 @@ def existing_attempt(pages, workflow, sha):
                 "Unexpected dispatch inventory row")
     # Include attempts from later workflow commits for this immutable source.
     # An ambiguous failed attempt must never cause an automatic retry.
-    return any(row["head_sha"] == sha or row["display_title"] == title for row in rows)
+    return [row for row in rows if row["head_sha"] == sha or row["display_title"] == title]
 
 
-def dispatch(workflow, sha, inputs):
+def existing_attempt(pages, workflow, sha):
+    return bool(matching_attempts(pages, workflow, sha))
+
+
+def attempt_inventory(workflow):
+    endpoint = (f"repos/{REPO}/actions/workflows/{workflow}/runs"
+                "?event=workflow_dispatch&branch=main&per_page=100")
+    return json.loads(command("gh", "api", "--paginate", "--slurp", endpoint))
+
+
+def require_preapproval_failure(run_id, source, head):
+    # Engineering recovery only: exact first attempt, known early lookup
+    # failure, no approval execution and no published workflow artifacts.
+    run = api(f"actions/runs/{run_id}")
+    commit = run.get("head_sha")
+    require(type(run_id) is int and run_id > 0 and run.get("id") == run_id
+            and isinstance(commit, str) and SHA.fullmatch(commit)
+            and run.get("path") == ".github/workflows/" + APPROVAL
+            and run.get("head_branch") == "main" and run.get("event") == "workflow_dispatch"
+            and (run.get("head_repository") or {}).get("full_name") == REPO
+            and run.get("display_title") == "ClientFlow approval " + source
+            and run.get("status") == "completed" and run.get("conclusion") == "failure"
+            and type(run.get("run_attempt")) is int and run["run_attempt"] == 1,
+            "Previous approval is not an exact failed first attempt")
+    matrix.git(ROOT, "merge-base", "--is-ancestor", source, commit)
+    matrix.git(ROOT, "merge-base", "--is-ancestor", commit, head)
+    jobs = api(f"actions/runs/{run_id}/jobs?filter=all&per_page=100")
+    require(type(jobs["total_count"]) is int and jobs["total_count"] == len(jobs["jobs"]) == 1,
+            "Ambiguous previous approval job inventory")
+    job = jobs["jobs"][0]
+    require(job.get("name") == "Approve exact reproducible candidate on Ubuntu 26.04"
+            and job.get("run_id") == run_id and job.get("status") == "completed"
+            and job.get("conclusion") == "failure",
+            "Previous approval job differs")
+    steps = job["steps"]
+    names = [step["name"] for step in steps]
+    boundary = "Resolve successful exact-source release-build run"
+    skipped = ("Approve exact candidate with canonical source approval gate",
+               "Write immutable approval record",
+               "Upload approved immutable handoff",
+               "Upload exact approval metadata for automatic continuation")
+    require(len(names) == len(set(names)) and boundary in names
+            and "Require explicit immutable approval inputs" in names
+            and all(name in names and names.index(name) > names.index(boundary)
+                    for name in skipped), "Previous approval steps differ")
+    by_name = {step["name"]: step for step in steps}
+    require(by_name["Require explicit immutable approval inputs"]["conclusion"] == "success"
+            and by_name[boundary]["conclusion"] == "failure"
+            and all(by_name[name].get("status") == "completed"
+                    and by_name[name].get("conclusion") == "skipped" for name in skipped)
+            and all(step.get("conclusion") == "skipped"
+                    or step["name"] == "Complete job"
+                    or step["name"].startswith("Post ")
+                    for step in steps[names.index(boundary)+1:]),
+            "Previous attempt may have acquired approval authority")
+    artifacts = api(f"actions/runs/{run_id}/artifacts?per_page=100")
+    require(type(artifacts["total_count"]) is int and artifacts["total_count"] == 0
+            and artifacts["artifacts"] == [], "Previous approval produced artifacts")
+
+
+def require_current_approval_attempt(source, head, current_id, recovery_id=None):
+    rows = matching_attempts(attempt_inventory(APPROVAL), APPROVAL, source)
+    current = [row for row in rows if row["id"] == current_id]
+    require(len(current) == 1 and current[0]["head_sha"] == head
+            and current[0]["display_title"] == "ClientFlow approval " + source,
+            "Current approval inventory differs")
+    prior = [row for row in rows if row["id"] != current_id]
+    if recovery_id is None:
+        require(not prior, "Previous approval requires explicit reviewed recovery")
+    else:
+        require(len(prior) == 1 and prior[0]["id"] == recovery_id
+                and recovery_id < current_id, "Recovery attempt inventory differs")
+        require_preapproval_failure(recovery_id, source, head)
+
+
+def resolve_build_from_matrix(source, matrix_id, artifact_id, audit, candidate):
+    require(isinstance(source, str) and SHA.fullmatch(source)
+            and isinstance(candidate, str) and DIGEST.fullmatch(candidate)
+            and type(matrix_id) is int and matrix_id > 0
+            and type(artifact_id) is int and artifact_id > 0,
+            "Invalid matrix build binding")
+    require_run(api(f"actions/runs/{matrix_id}"), run_id=matrix_id,
+                workflow=MATRIX, sha=audit, events={"workflow_run", "workflow_dispatch"})
+    report, _, observed = metadata(matrix_id, "clientflow-candidate-preparation-" + source,
+                                   "CANDIDATE_PREPARATION_MATRIX.json")
+    require(observed == artifact_id
+            and report.get("candidate_source_commit") == source
+            and report.get("audit_source_commit") == audit
+            and report.get("candidate_sha256") == candidate,
+            "Matrix build identity differs")
+    build_id = report["canonical_build_run_id"]
+    require(type(build_id) is int and build_id > 0, "Invalid exact build run ID")
+    require_run(api(f"actions/runs/{build_id}"), run_id=build_id,
+                workflow=BUILD, sha=source, events={"workflow_dispatch"})
+    return build_id
+
+
+def dispatch(workflow, sha, inputs, *, recovery_id=None):
     require(workflow in {APPROVAL, ARCHIVE}, "Unexpected continuation destination")
     source = inputs.get("expected_source_sha", sha)
     require(SHA.fullmatch(source) and SHA.fullmatch(sha), "Invalid dispatch SHA")
-    endpoint = (f"repos/{REPO}/actions/workflows/{workflow}/runs"
-                "?event=workflow_dispatch&branch=main&per_page=100")
-    pages = json.loads(command("gh", "api", "--paginate", "--slurp", endpoint))
-    if existing_attempt(pages, workflow, source):
-        return "ALREADY_ATTEMPTED_NO_DISPATCH"
+    rows = matching_attempts(attempt_inventory(workflow), workflow, source)
+    if recovery_id is None:
+        if rows:
+            return "ALREADY_ATTEMPTED_NO_DISPATCH"
+    else:
+        require(workflow == APPROVAL and len(rows) == 1
+                and rows[0]["id"] == recovery_id, "Recovery attempt inventory differs")
+        stage("preapproval_failure_proof")
+        require_preapproval_failure(recovery_id, source, sha)
+        inputs = {**inputs, "superseded_approval_run_id": recovery_id}
     stage("remote_inventory")
     verify_remote_inventory(REPO, ROOT)
     if main_head() != sha:
@@ -343,13 +445,20 @@ def run():
     for sha in dict.fromkeys((head, source)):
         command(sys.executable, "scripts/verify_github_ci_run.py", "--repository", REPO,
                 "--sha", sha, "--workflow", "ci.yml", "--head-branch", "main")
+    recovery = os.environ.get("RECOVER_APPROVAL_RUN_ID", "")
+    if recovery:
+        require(workflow == MATRIX and os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+                and re.fullmatch(r"[1-9][0-9]{0,18}", recovery),
+                "Explicit approval recovery requires a matrix and manual dispatch")
+    recovery_id = int(recovery) if recovery else None
     if workflow == MATRIX:
         stage("matrix_proof")
         proof = matrix_proof(source, rid, version, run_id)
         stage("approval_dispatch")
         return dispatch(APPROVAL, head, {"expected_source_sha": source,
             "expected_candidate_sha256": proof["candidate"], "expected_installer_sha256": proof["installer"],
-            "approval_reference": proof["reference"], "approve_release": "true"})
+            "approval_reference": proof["reference"], "approve_release": "true"},
+            recovery_id=recovery_id)
     stage("approval_proof")
     # A new producer definition requires a separately reviewed approval.
     approval_path = ".github/workflows/" + APPROVAL
