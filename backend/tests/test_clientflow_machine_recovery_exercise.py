@@ -214,15 +214,16 @@ def test_new_release_scope_uses_only_actual_reviewed_exercise_not_all_100_client
     assert exercise.qualification_clients(session, policy, approved) == approved
 
 
-def test_registered_1260_review_is_exact_and_never_ordinary_authority():
+@pytest.mark.parametrize("sequence,revision,predecessor", [(1260, 10, 1259), (1261, 11, 1260)])
+def test_registered_recovery_reviews_are_exact_and_never_ordinary_authority(sequence, revision, predecessor):
     from service1.clientflow_fleet_review_chain import reviewed_chain
     from service1.clientflow_managed_release_registry import transition_record
     entry = next(item for item in reviewed_chain()
-                 if item["review"]["incoming"]["target_release_sequence"] == 1260)
+                 if item["review"]["incoming"]["target_release_sequence"] == sequence)
     registry = entry["review"]["registry_draft"]
     active = registry["active"]
     assert active["enabled"] is False
-    assert active["revision"] == 10
+    assert active["revision"] == revision
     reviewed = []
     for edge in registry["transitions"]:
         if edge["target_release_id"] != active["target_release_id"] or edge["revision"] != active["revision"]:
@@ -232,7 +233,7 @@ def test_registered_1260_review_is_exact_and_never_ordinary_authority():
         policy = managed.ReleasePolicy(source["snapshot"], target["snapshot"],
             target["release"], active["revision"], False)
         result = exercise.reviewed_for(policy, 3)
-        if source["snapshot"]["target_release_sequence"] == 1259:
+        if source["snapshot"]["target_release_sequence"] == predecessor:
             assert result is not None
             assert exercise.reviewed_for(policy, 100) == result
             reviewed.append(result)

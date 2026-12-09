@@ -42,6 +42,20 @@ REVIEW_PINS = (
         "guard_sha256": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
         "unit_sha256": "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
     },
+    # 69F-I75B/C: exact completed rotation, closed revision 11, fresh
+    # authenticated source inventory and both approved component bytes.
+    # The 1260 source controller supports the existing authenticated
+    # automatic arm. Admission remains subject to all live machine gates.
+    {
+        "registry_sha256": "27d7208bf1abf3349b973bfecf0fb47fc1e62852cffbf85ebcd4c57f78efdf71",
+        "source_release_id": "clientflow-1.4.10-seq-1260",
+        "target_release_id": "clientflow-1.4.11-seq-1261",
+        "source_bundle_sha256": "c072b8188ba9dc48820a086e180e194588bf284665566c752e3f886edef469d0",
+        "target_bundle_sha256": "155f374fdbb575dc8bd09d6dc9316b18fdfa921612310b1f2059ee3cecff7edd",
+        "target_source_commit": "c2ef3a2f9fbdb9ba404b9df4886b2a9866ca680a",
+        "guard_sha256": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
+        "unit_sha256": "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
+    },
 )
 KEYS = {"registry_sha256", "source_release_id", "target_release_id",
         "source_bundle_sha256", "target_bundle_sha256", "target_source_commit",
