@@ -24,6 +24,35 @@ from service1.clientflow_rotation_transaction import RESERVE
 
 AUDIT_WORKFLOW = "release-general-archive-audit.yml"
 AUDIT_JOB = "Independently verify exact approved archive and retained predecessors"
+# An older successful audit may be consumed only with identical reviewed
+# producer and archive verification inputs. Never substitute the main SHA
+# for its actual execution identity.
+AUDIT_PRODUCERS = (
+    ".github/workflows/release-general-archive-audit.yml",
+    ".github/workflows/release-archive-approved.yml",
+    "scripts/verify_clientflow_general_approved_archive.py",
+    "scripts/clientflow_automatic_release_continuation.py",
+    "scripts/verify_clientflow_1257_archive.py",
+    "scripts/verify_clientflow_1259_archive.py",
+    "scripts/verify_clientflow_github_archive_metadata.py",
+    "scripts/verify_clientflow_managed_archive.py",
+    "scripts/verify_clientflow_approved_release_asset.py",
+)
+
+
+def audit_head(run_id, head):
+    run = continuation.api(f"actions/runs/{run_id}")
+    audit = run.get("head_sha")
+    require(isinstance(audit, str) and continuation.SHA.fullmatch(audit),
+            "Invalid audit source")
+    continuation.require_run(run, run_id=run_id, workflow=AUDIT_WORKFLOW, sha=audit,
+        events={"workflow_run", "workflow_dispatch"})
+    archive.git("merge-base", "--is-ancestor", audit, head)
+    for path in AUDIT_PRODUCERS:
+        require(archive.git("rev-parse", audit + ":" + path)
+                == archive.git("rev-parse", head + ":" + path),
+                "Archive audit producer changed; repeat reviewed audit")
+    return audit
 
 
 def require(ok, message):
@@ -73,26 +102,25 @@ def resolve_evidence(archive_audit_run_id, observation, *, now):
     archive.git("merge-base", "--is-ancestor", deployed, sha)
     archive.git("diff", "--quiet", deployed, sha, "--", general.REGISTRY, general.CATALOG, general.POLICY)
 
-    continuation.require_run(continuation.api(f"actions/runs/{archive_audit_run_id}"),
-        run_id=archive_audit_run_id, workflow=AUDIT_WORKFLOW, sha=sha,
-        events={"workflow_run", "workflow_dispatch"})
+    audit = audit_head(archive_audit_run_id, sha)
     archive_job = successful_job(archive_audit_run_id, AUDIT_JOB)
     report, report_digest, report_artifact_id = continuation.metadata(
-        archive_audit_run_id, "clientflow-general-approved-archive-" + sha,
+        archive_audit_run_id, "clientflow-general-approved-archive-" + audit,
         "GENERAL_APPROVED_ARCHIVE_EVIDENCE.json")
     source = report.get("reviewed_source")
     require(report.get("mode") == "general_approved_independent_archive_and_reconstruction"
             and isinstance(source, str) and continuation.SHA.fullmatch(source)
-            and report.get("audit_source") == report.get("archive_workflow_sha") == sha
+            and report.get("audit_source") == report.get("archive_workflow_sha") == audit
             and report.get("registry_fingerprint") == fingerprint(registry)
             and report.get("independent_github_bytes_observed") is True
             and report.get("long_path_reconstruction_verified") is True
             and all(report.get(key) is False for key in archive.AUTHORITY), "Archive scope differs")
     continuation.require_candidate_continuity(ROOT, source, sha)
+    archive.git("merge-base", "--is-ancestor", source, audit)
     archive_id = report["archive_run_id"]
     archive_run = continuation.api(f"actions/runs/{archive_id}")
     continuation.require_run(archive_run,
-        run_id=archive_id, workflow=continuation.ARCHIVE, sha=sha, events={"workflow_dispatch"})
+        run_id=archive_id, workflow=continuation.ARCHIVE, sha=audit, events={"workflow_dispatch"})
     require(archive_run.get("display_title") == "ClientFlow archive " + source,
             "Archive source differs")
     approval_id = archive.successful_approval(source)
@@ -125,7 +153,7 @@ def resolve_evidence(archive_audit_run_id, observation, *, now):
            "reserve_bytes": RESERVE}
     evidence = {"schema_version": 1, "repository": continuation.REPO,
         "archive_run_id": archive_audit_run_id, "archive_job_id": archive_job,
-        "archive_run_head": sha, "archive_artifact_id": report_artifact_id,
+        "archive_run_head": audit, "archive_artifact_id": report_artifact_id,
         "archive_report_sha256": report_digest, "matrix_run_id": matrix_id,
         "matrix_job_id": matrix_job, "matrix_run_head": proof["matrix"]["audit_commit"], "archive_report": report,
         "matrix_pairs": matrix_report["pairs"], "candidate_approval": target["approval"],
