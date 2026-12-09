@@ -2,7 +2,7 @@ name: ClientFlow technical release reconciliation
 
 "on":
   schedule:
-    - cron: "7,22,37,52 * * * *"
+    - cron: "17,47 * * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -28,9 +28,27 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Reconcile without automatic retry of failed release stages
+      - name: Prepare exactly one missing stage dispatch intent
+        id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python3 scripts/clientflow_release_reconcile.py
+        run: python3 scripts/clientflow_release_reconcile.py prepare --intent "$RUNNER_TEMP/clientflow-reconcile-intent.json"
+
+      - name: Preserve durable intent before any dispatch
+        if: steps.plan.outputs.intent_name != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ${{ steps.plan.outputs.intent_name }}
+          path: ${{ runner.temp }}/clientflow-reconcile-intent.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Recheck exact state and dispatch without automatic retry
+        if: steps.plan.outputs.intent_name != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 scripts/clientflow_release_reconcile.py execute --intent "$RUNNER_TEMP/clientflow-reconcile-intent.json"
