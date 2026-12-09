@@ -157,3 +157,46 @@ def test_workflow_separates_oidc_and_repository_write_authority():
     assert 'api_write("pulls"' in source
     assert 'api_write("git/refs"' in source
     assert "merge" not in [step.get("name") for step in jobs["proposal"]["steps"]]
+
+
+def test_canonical_evidence_origin_matches_backend_custom_domain():
+    from urllib.parse import urlsplit
+
+    # Historical blueprint is a domain reference, not a live topology export.
+    config = yaml.safe_load((ROOT / "render.yaml").read_text())
+    domains = [domain for service in config["services"]
+               if service.get("name") == "planiq-display-v2-backend"
+               for domain in service.get("domains", [])]
+    endpoint_url = urlsplit(central.ENDPOINT)
+    assert endpoint_url.scheme == "https"
+    assert endpoint_url.netloc == "api.display.planiq.dk"
+    assert endpoint_url.hostname in domains
+    assert endpoint_url.path == "/api/clientflow/internal/successor-evidence"
+    assert not endpoint_url.query and not endpoint_url.fragment
+
+
+def test_observation_uses_canonical_origin_and_separates_http_failures(monkeypatch, capsys):
+    from urllib.error import HTTPError
+
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://issuer.example/token?api-version=2.0")
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "test-runner-secret")
+    calls = []
+
+    def read(request, *, timeout):
+        calls.append(request)
+        if len(calls) == 1:
+            return {"value": "test-oidc-secret"}
+        raise HTTPError(request.full_url, 401, "unauthorized", {}, None)
+
+    monkeypatch.setattr(central, "read_json", read)
+    with pytest.raises(HTTPError):
+        central.fetch_observation()
+    assert len(calls) == 2
+    assert calls[1].full_url == central.ENDPOINT
+    assert calls[1].get_method() == "POST"
+    assert calls[1].get_header("Authorization") == "Bearer test-oidc-secret"
+    output = capsys.readouterr().out
+    assert "CENTRAL_REVIEW_OIDC_TOKEN=PASS" in output
+    assert "CENTRAL_REVIEW_RENDER_HTTP_STATUS=401" in output
+    assert "secret" not in output
+    assert "CENTRAL_REVIEW_RENDER_OBSERVATION=PASS" not in output

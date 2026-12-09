@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,7 +24,7 @@ from service1.clientflow_fleet_review_chain import REVIEW_PINS
 from service1.clientflow_managed_release_registry import REGISTRY_SHA256
 
 AUDIENCE = "planiq-display-successor-review"
-ENDPOINT = "https://planiq-display-v2-backend.onrender.com/api/clientflow/internal/successor-evidence"
+ENDPOINT = "https://api.display.planiq.dk/api/clientflow/internal/successor-evidence"
 EVIDENCE = "successor-evidence.json"
 REGISTRY = gate.general.REGISTRY
 REGISTRY_MODULE = "backend/service1/clientflow_managed_release_registry.py"
@@ -64,12 +65,23 @@ def fetch_observation():
     request_url = urlunsplit(url._replace(query=urlencode(query + [("audience", AUDIENCE)])))
     runner_token = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
     require(bool(runner_token), "Missing runner credential")
-    token = read_json(Request(request_url, headers={"Authorization": "Bearer " + runner_token,
-                                                    "Accept": "application/json"}), timeout=15)["value"]
+    try:
+        token = read_json(Request(request_url, headers={"Authorization": "Bearer " + runner_token,
+                                                        "Accept": "application/json"}), timeout=15)["value"]
+    except HTTPError as exc:
+        print("CENTRAL_REVIEW_OIDC_HTTP_STATUS=" + str(exc.code), flush=True)
+        raise
     require(isinstance(token, str) and 0 < len(token) <= 16384, "Invalid OIDC response")
-    return read_json(Request(ENDPOINT, data=b"", method="POST",
-                             headers={"Authorization": "Bearer " + token,
-                                      "Accept": "application/json"}), timeout=120)
+    print("CENTRAL_REVIEW_OIDC_TOKEN=PASS", flush=True)
+    try:
+        result = read_json(Request(ENDPOINT, data=b"", method="POST",
+                                   headers={"Authorization": "Bearer " + token,
+                                            "Accept": "application/json"}), timeout=120)
+    except HTTPError as exc:
+        print("CENTRAL_REVIEW_RENDER_HTTP_STATUS=" + str(exc.code), flush=True)
+        raise
+    print("CENTRAL_REVIEW_RENDER_OBSERVATION=PASS", flush=True)
+    return result
 
 
 def exact_main():
