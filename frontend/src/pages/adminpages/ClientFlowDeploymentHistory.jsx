@@ -3,7 +3,7 @@ import { Alert, Box, Button, Chip, Divider, Stack, Typography } from "@mui/mater
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
 import ErrorIcon from "@mui/icons-material/Error";
 import PendingActionsIcon from "@mui/icons-material/PendingActions";
-import { CANCELLABLE_STATES, DEPLOYMENT_STEPS, deploymentPresentation, deploymentProgress, rollbackProgress, rollbackStatusPresentation } from "./clientflowDeploymentHistory.mjs";
+import { CANCELLABLE_STATES, DEPLOYMENT_STEPS, deploymentPresentation, deploymentProgress, rollbackProgress, rollbackStatusPresentation, rollbackSourcePresentation } from "./clientflowDeploymentHistory.mjs";
 
 function dateLabel(value) {
   if (!value) return "–";
@@ -47,6 +47,9 @@ export function ClientFlowActiveRollback({row}) {
       <Chip size="small" color={state.color} label={state.label}
         sx={{maxWidth:"100%",height:"auto","& .MuiChip-label":{whiteSpace:"normal",py:0.5}}}/>
     </Stack>
+    <Typography variant="body2" sx={{mt:1}}>
+      Installationskilde (bestilling): <strong>{rollbackSourcePresentation(row.installationSource)}</strong>
+    </Typography>
     <Typography variant="body2" sx={{my:1}}>{state.detail}</Typography>
     <ReleasePhaseList steps={rollbackProgress(row.state)} label="Rollbacktrin"/>
     <Typography variant="caption" color="text.secondary" display="block" sx={{mt:1.5}}>
@@ -168,7 +171,7 @@ export function ClientFlowOperationHistory({rows}) {
           label={row.item.state==="succeeded"?"Gennemført":row.item.state==="failed"?"Rollback fejlede":"Annulleret"}/>
         <Typography variant="caption" color="text.secondary" sx={{ml:"auto"}}>{dateLabel(row.item.completed_at)}</Typography>
       </Stack>
-      {row.item.installation_source && <Typography variant="caption" display="block" color="text.secondary">Kilde: {row.item.installation_source==="server"?"Server":"Lokal"}</Typography>}
+      <Typography variant="caption" display="block" color="text.secondary">Kilde: {rollbackSourcePresentation(row.item.installation_source)}</Typography>
       {row.item.observed_release_id && <Typography variant="caption" display="block">Verificeret version: {row.item.state==="succeeded"?row.targetVersion:row.sourceVersion}</Typography>}
       <Box component="details" sx={{mt:0.5,color:"text.secondary",fontSize:"0.8rem"}}>
         <Box component="summary" sx={{cursor:"pointer",width:"fit-content"}}>Detaljer</Box>
