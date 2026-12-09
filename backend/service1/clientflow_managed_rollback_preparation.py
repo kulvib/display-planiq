@@ -174,7 +174,7 @@ def pending_rollback_inventory(session, *, include_queue=False):
             # field. Never infer it from retention, version or availability.
             installation_source = doc.get("installation_source")
             require((doc.get("schema_version") == 2 and installation_source in ("server", "local"))
-                    or (doc.get("schema_version") == 1 and installation_source is None),
+                    or (doc.get("schema_version") in (None, 1) and installation_source is None),
                     "Invalid pending rollback installation source")
             clients.add(client_id)
             result.append({"client_id": client_id, "operation_id": row.id,
