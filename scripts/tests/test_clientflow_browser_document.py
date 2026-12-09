@@ -482,51 +482,15 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
             await seen((2560,1080),"fit",100,(700,295),False)
 
     async def exercise_inputs(socket_url):
+        from clientflow_runtime import native_rdp_browser_exercise as exercise
         async with connect(socket_url,open_timeout=1,close_timeout=1,
                            max_size=MAX_BASE64_BYTES+65536) as ws:
-            async def seen(code):
-                deadline=time.monotonic()+4
-                while time.monotonic()<deadline:
-                    try:
-                        return await asyncio.wait_for(native.observe_native_surface(ws,
-                            page_url=url,viewer_url=base+"/native-rdp/viewer.html",
-                            marker=code,source=(2560,1080)),timeout=2)
-                    except (ValueError,KeyError,TimeoutError):
-                        await asyncio.sleep(.1)
-                raise AssertionError("Expected distinct input response not presented")
-
-            ident=1000
-            async def dispatch(method,**params):
-                nonlocal ident
-                ident+=1
-                await doc._rpc(ws,ident,method,params)
-
-            async def mouse(kind,x,*,buttons=0,button="none",**extra):
-                await dispatch("Input.dispatchMouseEvent",type=kind,x=x,y=210,
-                               buttons=buttons,button=button,**extra)
-
-            # Coordinates are from this fixed, independently checked 700x420
-            # synthetic iframe. No physical-client input is reachable.
-            await seen(markers[0])
-            await mouse("mouseMoved",175)
-            await seen(markers[1])
-            await mouse("mousePressed",175,buttons=1,button="left",clickCount=1)
-            await mouse("mouseReleased",175,button="left",clickCount=1)
-            await seen(markers[2])
-            await mouse("mousePressed",175,buttons=1,button="left",clickCount=1)
-            await mouse("mouseMoved",350,buttons=1,button="left")
-            # Allow the intermediate real move to reach the renderer.
-            await asyncio.sleep(.15)
-            await mouse("mouseMoved",525,buttons=1,button="left")
-            await mouse("mouseReleased",525,button="left",clickCount=1)
-            await seen(markers[3])
-            await mouse("mouseWheel",525,deltaX=0,deltaY=120)
-            await seen(markers[4])
-            await dispatch("Input.dispatchKeyEvent",type="keyDown",key=" ",code="Space",
-                           windowsVirtualKeyCode=32,nativeVirtualKeyCode=32)
-            await dispatch("Input.dispatchKeyEvent",type="keyUp",key=" ",code="Space",
-                           windowsVirtualKeyCode=32,nativeVirtualKeyCode=32)
-            await seen(markers[5])
+            result = await exercise.exercise_native_input(ws,page_url=url,
+                viewer_url=base+"/native-rdp/viewer.html",source=(2560,1080),seed=seed)
+            assert result == {"source_width":2560,"source_height":1080,
+                "actual_compositor_challenge_match":True,
+                "input_phases_observed":list(input_challenge.PHASES[:-1]),
+                "challenge_markers_observed":len(markers)}
 
     try:
         process=subprocess.Popen([browser,"--headless","--no-sandbox","--disable-dev-shm-usage",
