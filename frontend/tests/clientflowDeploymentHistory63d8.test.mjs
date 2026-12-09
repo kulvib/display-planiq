@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { deploymentPresentation, validateDeploymentHistory, deploymentProgress, rollbackProgress, rollbackStatusPresentation, activeRollbackHistory } from "../src/pages/adminpages/clientflowDeploymentHistory.mjs";
+import { deploymentPresentation, validateDeploymentHistory, deploymentProgress, rollbackProgress, rollbackStatusPresentation, activeRollbackHistory, rollbackSourcePresentation } from "../src/pages/adminpages/clientflowDeploymentHistory.mjs";
 import { validateReleasePlanningResponse } from "../src/pages/adminpages/clientflowReleasePlan.mjs";
 
 const good = {
@@ -126,4 +126,25 @@ test("I82 activation authorization is not proof of local activation; waiting cau
   assert.match(backend,/deployment\.state = "activating"/);
   assert.match(backend,/"health_check_started": \{"activating": "health_check"\}/);
   assert.match(backend,/"succeeded": \{"health_check": "succeeded"\}/);
+});
+
+
+test("I82 active rollback source comes only from the verified reservation",()=>{
+  const operation_id=good.id;
+  const reservation={operation_id,client_id:3,organization_id:null,
+    source_release_id:"clientflow-1.4.11-seq-1261",target_release_id:"clientflow-1.4.9-seq-1259"};
+  const status={pending_rollbacks_complete:true,pending_rollbacks:[reservation],
+    rollback_queue:{complete:true,rollback_authorized:false,delivery_enabled:true,observed_at:1000,
+      entries:[{operation_id,client_id:3,state:"awaiting_client",approval_expires_at:null}]}};
+  for (const [source,label] of [["server","Server"],["local","Lokal klient"],[null,"Ikke bekræftet"],[undefined,"Ikke bekræftet"]]) {
+    const row={...reservation};
+    if(source!==undefined)row.installation_source=source;
+    const result=activeRollbackHistory({...status,pending_rollbacks:[row]});
+    assert.equal(result.verified,true);
+    assert.equal(result.rows[0].installationSource,source??null);
+    assert.equal(rollbackSourcePresentation(result.rows[0].installationSource),label);
+  }
+  for(const source of ["both","Server",true,123]) {
+    assert.equal(activeRollbackHistory({...status,pending_rollbacks:[{...reservation,installation_source:source}]}).verified,false);
+  }
 });
