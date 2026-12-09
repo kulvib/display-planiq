@@ -110,13 +110,16 @@ export default function ClientFlowDeploymentHistory({ rows = [], showClient = tr
             <Box sx={{my:2}}>
               <ReleasePhaseList steps={deploymentProgress(item)} label="Faktiske deploymenttrin"/>
               <Typography variant="caption" display="block" color="text.secondary" sx={{mt:0.75}}>
-                {DEPLOYMENT_STEPS.length} procestrin og afslutning · viser backendstatus, ikke downloadprocent.
+                {DEPLOYMENT_STEPS.length} procestrin og afslutning · kun backendens registrerede tilstand. Passerede trin følger den obligatoriske tilstandsmaskine; ingen beregnet downloadprocent.
               </Typography>
             </Box>
             {state.color === "error" && <Alert severity="error" sx={{ mt: 1 }}>
               {item.failure_message || item.failure_code || "Deploymenten fejlede. Se klientens recoveryhistorik."}
             </Alert>}
             {item.state === "rolling_back" && <Alert severity="warning">Recovery pågår – start ikke en ny deployment.</Alert>}
+            {item.state === "activating" && <Typography variant="body2" color="text.secondary">
+              Backend har givet tilladelse til aktivering. Lokal aktivering er endnu ikke særskilt bekræftet.
+            </Typography>}
             {item.state === "authorized" && <Typography variant="body2" color="text.secondary">
               {item.queue_status === "queued" ? "Bestilling registreret. Afventer udrulningskø." :
                 item.queue_status === "admitted" ? "Bestilling optaget i køen. Download er endnu ikke rapporteret." :
