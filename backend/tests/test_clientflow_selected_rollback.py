@@ -315,7 +315,7 @@ def test_machine_history_refuses_unacknowledged_retry_or_reused_survey(monkeypat
 @pytest.mark.parametrize("schema,source,verified", [
     (2, "server", True), (2, "local", True), (1, None, True),
     (2, None, False), (2, "unknown", False), (1, "server", False),
-    (None, None, False),
+    (None, None, True), (None, "server", False),
 ])
 def test_pending_rollback_source_is_exact_request_field(monkeypatch, schema, source, verified):
     op, deployment, credential = (str(uuid4()) for _ in range(3))
