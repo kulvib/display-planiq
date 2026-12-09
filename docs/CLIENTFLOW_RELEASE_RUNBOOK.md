@@ -1969,3 +1969,25 @@ authenticated root arm, bounded fault/recovery, one exact retry, and
 qualification observers remain responsible for actual execution. The review
 pin is not evidence that any of those actions succeeded. Do not manually
 create a second order or assume a release is qualified from server rotation.
+
+### 69F-I77 — exact reviewed 1261/1259 local qualification cycle
+
+The existing PR #591 archive audit (run `48351818832`, job
+`148474158421`, artifact `16309060008`) completed successfully on the exact
+merge-test commit `143747030fb08ba38d28f458554a8f70f5eea11a`.
+The independently downloaded artifact ZIP SHA-256 is
+`dcd228904034fe92a74f597b91f8216629c1d16b6191862d283ec8afb19b4569`;
+the original report SHA-256 is
+`426751acbc63ca0c019fac8a44d1fdfb9235202d8eb10b39b931aceece6b3e56`.
+The report and workflow identities are appended as an immutable pin
+`79ecf8e28e6aabc2fc85a79c0cb8acad41047c01bdd4594821b2618061818710`; existing historical pins remain unchanged.
+
+For closed registry revision 11, the reviewed Server predecessor is 1260,
+local-only rollback target is 1259, and the forward reinstall returns to
+1261. The existing coordinator must first verify the authenticated completed
+Server cycle and exact local inventory, seals, signer and return authority.
+The high-water remains 1261. This isolated archive proof is non-authorizing;
+no physical PASS, ordinary distribution, fresh install or promotion is
+inferred. No client bundle or new release build is required. Do not deploy
+while the authenticated incoming recovery retry or another machine operation
+is in flight; verify actual runtime state and green main CI first.
