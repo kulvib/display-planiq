@@ -308,7 +308,7 @@ class FramePipeline:
     def __init__(self) -> None:
         self.pipeline: Gst.Pipeline | None = None
         self.sink: GstApp.AppSink | None = None
-        self.spec: tuple[int, int, int, int, bool, str] | None = None
+        self.spec: tuple[int, int, int, int, bool, str, bool] | None = None
         self.last_frame: bytes | None = None
         self.last_geometry: tuple[int, int] | None = None
         self.last_observation: tuple[int, float] | None = None
@@ -323,16 +323,16 @@ class FramePipeline:
         self.last_geometry = None
         self.last_observation = None
 
-    def ensure(
-        self, node_id: int, width: int, height: int, quality: int,
-        native: bool = False, source_mode: str = "normal",
-    ) -> None:
+    @staticmethod
+    def description(node_id: int, width: int, height: int, quality: int,
+                    native: bool = False, source_mode: str = "normal",
+                    visual: bool = False) -> str:
         if source_mode not in {"normal", "bounded"}:
             raise ValueError("Ukendt PipeWire source mode")
-        spec = (node_id, width, height, quality, bool(native), source_mode)
-        if self.pipeline is not None and self.spec == spec:
-            return
-        self.close()
+        if visual:
+            from remote_desktop_visual_pattern import WIDTH, HEIGHT
+            if native or (width, height) != (WIDTH, HEIGHT):
+                raise ValueError("Invalid visual capture dimensions")
         # Bound negotiated capture buffers only when the initial zero-frame
         # capture failed. Default preserves the native/fast capture path.
         source_options = (
@@ -348,14 +348,29 @@ class FramePipeline:
                 "! appsink name=frame_sink max-buffers=1 drop=true sync=false"
             )
         else:
+            # The content-free visual probe consumes actual raw RGB, not an
+            # encoded image that needs an external sandboxed JPEG loader.
+            raw_format = ",format=RGB" if visual else ""
+            encoder = "" if visual else f"! jpegenc quality={quality} "
             description = (
                 f"pipewiresrc path={node_id} do-timestamp=true on-disconnect=error keepalive-time=100{source_options} "
                 "! queue max-size-buffers=2 leaky=downstream "
                 "! videoconvert ! videoscale "
-                f"! video/x-raw,width={width},height={height},pixel-aspect-ratio=1/1 "
-                f"! jpegenc quality={quality} "
+                f"! video/x-raw,width={width},height={height},pixel-aspect-ratio=1/1{raw_format} "
+                + encoder +
                 "! appsink name=frame_sink max-buffers=1 drop=true sync=false"
             )
+        return description
+
+    def ensure(
+        self, node_id: int, width: int, height: int, quality: int,
+        native: bool = False, source_mode: str = "normal", visual: bool = False,
+    ) -> None:
+        description = self.description(node_id, width, height, quality, native, source_mode, visual)
+        spec = (node_id, width, height, quality, bool(native), source_mode, bool(visual))
+        if self.pipeline is not None and self.spec == spec:
+            return
+        self.close()
         pipeline = Gst.parse_launch(description)
         if not isinstance(pipeline, Gst.Pipeline):
             raise RuntimeError("GStreamer pipeline kunne ikke oprettes")
@@ -371,7 +386,29 @@ class FramePipeline:
         self.sink = sink
         self.spec = spec
 
-    def capture(self) -> tuple[bytes, int, int, str, int, float]:
+    @staticmethod
+    def visual_layout(caps, buffer, width: int, height: int) -> tuple[int, int]:
+        from remote_desktop_visual_pattern import WIDTH, HEIGHT, MAX_RAW_BYTES
+        gi.require_version("GstVideo", "1.0")
+        from gi.repository import GstVideo
+        if ((width, height) != (WIDTH, HEIGHT) or not caps.is_fixed()
+                or caps.get_size() != 1
+                or caps.get_structure(0).get_name() != "video/x-raw"
+                or caps.get_structure(0).get_string("format") != "RGB"
+                or not 0 < buffer.get_size() <= MAX_RAW_BYTES):
+            raise ValueError("Invalid visual RGB caps or buffer size")
+        layout = GstVideo.VideoInfo.new_from_caps(caps)
+        if layout is None or layout.finfo.format != GstVideo.VideoFormat.RGB:
+            raise ValueError("Invalid visual RGB layout")
+        meta = GstVideo.buffer_get_video_meta(buffer)
+        if meta is not None:
+            if (meta.format != GstVideo.VideoFormat.RGB or meta.n_planes != 1
+                    or (meta.width, meta.height) != (width, height)):
+                raise ValueError("Invalid visual RGB video metadata")
+            return int(meta.offset[0]), int(meta.stride[0])
+        return int(layout.offset[0]), int(layout.stride[0])
+
+    def capture(self, *, visual: bool = False) -> tuple[bytes, int, int, str, int, float]:
         if self.pipeline is None or self.sink is None:
             raise RuntimeError("GStreamer pipeline er ikke startet")
         bus = self.pipeline.get_bus()
@@ -384,7 +421,7 @@ class FramePipeline:
 
         sample = self.sink.try_pull_sample(2 * Gst.SECOND)
         if sample is None:
-            if (self.last_frame is not None and self.last_geometry is not None
+            if (not visual and self.last_frame is not None and self.last_geometry is not None
                     and self.last_observation is not None):
                 return self.last_frame, *self.last_geometry, "cached", *self.last_observation
             raise RuntimeError("GStreamer returnerede ingen frame")
@@ -399,6 +436,8 @@ class FramePipeline:
         buffer = sample.get_buffer()
         if buffer is None:
             raise RuntimeError("GStreamer returnerede ingen buffer")
+        if visual:
+            offset, stride = self.visual_layout(caps, buffer, actual_width, actual_height)
         ok, info = buffer.map(Gst.MapFlags.READ)
         if not ok:
             raise RuntimeError("GStreamer-frame kunne ikke læses")
@@ -408,12 +447,18 @@ class FramePipeline:
             buffer.unmap(info)
         if not frame or len(frame) > MAX_FRAME_BYTES:
             raise RuntimeError("Mutter/PipeWire returnerede en tom eller for stor frame")
-        self.last_frame = frame
-        self.last_geometry = (int(actual_width), int(actual_height))
         # Timestamp the actual buffer read, not a later cache replay. This
         # is a worker observation, not a hardware presentation timestamp.
-        self.last_observation = (time.monotonic_ns(), time.time())
-        return frame, *self.last_geometry, "new", *self.last_observation
+        observed = (time.monotonic_ns(), time.time())
+        geometry = (int(actual_width), int(actual_height))
+        if visual:
+            from remote_desktop_visual_pattern import packed_rgb
+            frame = packed_rgb(frame, offset=offset, stride=stride)
+        else:
+            self.last_frame = frame
+            self.last_geometry = geometry
+            self.last_observation = observed
+        return frame, *geometry, "new", *observed
 
 
 class Worker:
@@ -459,6 +504,13 @@ class Worker:
         monitor_raw = request.get("monitor")
         requested_monitor = str(monitor_raw).strip() if monitor_raw else None
 
+        visual = "visual_marker" in request
+        if visual:
+            from remote_desktop_visual_pattern import measure_pixels, valid_marker, WIDTH, HEIGHT
+            marker = request["visual_marker"]
+            if not valid_marker(marker) or native or (width, height) != (WIDTH, HEIGHT):
+                raise ValueError("Invalid visual capture request")
+
         last_error: Exception | None = None
         for attempt in range(2):
             try:
@@ -467,19 +519,17 @@ class Worker:
                 assert self.node_id is not None
                 self.pipeline.ensure(
                     self.node_id, width, height, quality,
-                    native=native, source_mode=self.source_mode,
+                    native=native, source_mode=self.source_mode, visual=visual,
                 )
-                frame, actual_width, actual_height, sample_kind, observed_ns, observed_at = self.pipeline.capture()
-                if "visual_marker" in request:
-                    # No base64 screenshot crosses the worker IPC for a machine
-                    # visual probe. It uses the same real Mutter capture path.
-                    from remote_desktop_visual_pattern import measure_jpeg, valid_marker, WIDTH, HEIGHT
-                    marker = request["visual_marker"]
-                    if (not valid_marker(marker) or native or (width,height) != (WIDTH,HEIGHT)
-                            or (actual_width,actual_height) != (WIDTH,HEIGHT)
-                            or sample_kind != "new"):
+                observation = self.pipeline.capture(visual=True) if visual else self.pipeline.capture()
+                frame, actual_width, actual_height, sample_kind, observed_ns, observed_at = observation
+                if visual:
+                    # Raw pixels never leave this unprivileged worker.
+                    if (actual_width, actual_height) != (WIDTH, HEIGHT) or sample_kind != "new":
                         raise ValueError("Missing new exact visual capture")
-                    return {"ok": True, **measure_jpeg(frame, marker), "monitor": self.monitor,
+                    result = measure_pixels(frame, width=WIDTH, height=HEIGHT,
+                                            stride=WIDTH * 3, channels=3, marker=marker)
+                    return {"ok": True, **result, "monitor": self.monitor,
                             "sample_observed_ns": observed_ns}
                 return {
                     "ok": True,
