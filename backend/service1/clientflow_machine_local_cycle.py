@@ -15,6 +15,7 @@ LOCAL_CREATION_ENABLED = True
 PINS = (
     ("clientflow_local_pair_1259_review.stage.json", "76c3d4cf0041fafda04bd18262d39ab46e7e8f3f1539665605f1a5a202ab99b6"),
     ("clientflow_local_pair_1260_review.stage.json", "ec374f8d25aa0423999dd80d2f65b63725e813277c0d0dd44d74f93162f0f133"),
+    ("clientflow_local_pair_1261_review.stage.json", "79ecf8e28e6aabc2fc85a79c0cb8acad41047c01bdd4594821b2618061818710"),
 )
 FLAGS = ("actual_activation_verified", "actual_client_rollback_verified",
     "direct_forward_certified", "rollback_authorized", "reinstall_authorized",
