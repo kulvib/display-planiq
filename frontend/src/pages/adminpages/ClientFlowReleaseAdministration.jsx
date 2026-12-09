@@ -129,6 +129,7 @@ export default function ClientFlowReleaseAdministration({engineering = false} = 
             const next = Number(result?.generation);
             if (!Number.isSafeInteger(next) || next < 0) throw new Error("Ugyldig release-realtime-status");
             if (next < generation) {
+              setLiveStatus("connecting");
               capability = null; // process restart; re-subscribe and resync
               continue;
             }
