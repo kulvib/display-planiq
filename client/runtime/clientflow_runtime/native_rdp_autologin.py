@@ -157,3 +157,37 @@ async def open_managed_native_rdp_login(*, client_id, session_id, request_id, pu
                 await asyncio.wait_for(writer.wait_closed(), timeout=2)
             except (OSError, asyncio.TimeoutError):
                 pass
+
+
+async def finish_managed_native_rdp_login(reader, writer, *, session_id, request_id, sequence):
+    """Explicitly close an owned local lease and require its root receipt.
+
+    Use only inside the managed-login context after the binary tunnel has been
+    closed and its independent reader/renewal tasks have been stopped. EOF,
+    timeout or the absence of local state is never a successful receipt.
+    Existing operator disconnects keep their established cleanup-on-EOF path.
+    """
+    _validate_binding(session_id)
+    _validate_binding(request_id)
+    if type(sequence) is not int or not 1 <= sequence <= 1000000:
+        raise AutologinUnavailable("INVALID_FINISH_SEQUENCE")
+    peer = writer.get_extra_info("socket")
+    if peer is None or struct.unpack("3i", peer.getsockopt(
+            socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1] != 0:
+        raise AutologinUnavailable("RDP_LIFECYCLE_UNTRUSTED")
+    message = {"type":"finish","session_id":session_id,
+               "request_id":request_id,"sequence":sequence}
+    try:
+        writer.write(json.dumps(message,separators=(",",":")).encode("ascii")+b"\n")
+        await asyncio.wait_for(writer.drain(),timeout=3)
+        # The existing pinned root stop command has a 110-second ceiling.
+        frame = await asyncio.wait_for(reader.readline(),timeout=115)
+        if not frame or len(frame)>MAX_REPLY or not frame.endswith(b"\n"):
+            raise AutologinUnavailable("RDP_CLEANUP_UNVERIFIED")
+        receipt = json.loads(frame.decode("ascii"))
+        expected = {**message,"type":"finished","cleanup":"verified"}
+        if type(receipt) is not dict or receipt != expected or type(receipt["sequence"]) is not int:
+            raise AutologinUnavailable("RDP_CLEANUP_RECEIPT_INVALID")
+        return receipt
+    except (OSError,ValueError,UnicodeError,asyncio.TimeoutError) as exc:
+        raise AutologinUnavailable("RDP_CLEANUP_UNVERIFIED") from exc
