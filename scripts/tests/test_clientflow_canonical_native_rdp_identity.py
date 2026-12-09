@@ -226,9 +226,12 @@ def test_canonical_machine_request_does_not_change_sealer_contract():
     with pytest.raises(ipc.IpcDenied):
         ipc.validate_request(machine)
     for mutation in ({"schema":True},{"schema":1},{"qualification_seed":"bad"},
-                     {"public_key":"bad"},{"extra":True}):
+                     {"extra":True}):
         with pytest.raises((ipc.IpcDenied,ValueError)):
             ipc.validate_lifecycle_request({**machine,**mutation})
+    # The unchanged sealer decoder owns malformed-key rejection.
+    with pytest.raises(broker.BrokerDenied, match="INVALID_PUBLIC_KEY_LENGTH"):
+        ipc.validate_lifecycle_request({**machine,"public_key":"bad"})
 
 
 @pytest.mark.parametrize("case",["success","ordinary","bad_sequence","wrong_session",
