@@ -155,3 +155,57 @@ def test_cleanup_revokes_owned_attestation_only(tmp_path, monkeypatch):
     assert marker.exists()
     runner._remove_owned_attestation(marker, data, 0o644, hostname=True)
     assert not marker.exists()
+
+
+@pytest.mark.parametrize("failure", [None, "stop", "revoke", "hold", "unverified"])
+def test_canonical_cleanup_receipt_requires_verified_stop_inside_lock(monkeypatch, tmp_path, failure):
+    import fcntl
+    import os
+    from scripts.tests.test_clientflow_63d53_rdp_lifecycle import Operations, SESSION, FINGERPRINT
+    lock_path = tmp_path / "owned.lock"
+    monkeypatch.setattr(life,"LOCK",lock_path)
+    monkeypatch.setattr(life,"safe_directory",lambda _:None)
+    original=os.fstat
+    def owned(fd):
+        return types.SimpleNamespace(st_mode=original(fd).st_mode,st_uid=0)
+    monkeypatch.setattr(life.os,"fstat",owned)
+    calls=[]
+    class Ops(Operations):
+        def publish(self,session,fingerprint):
+            assert session==SESSION and fingerprint==FINGERPRINT
+            self.step("publish")
+        def stop(self):
+            self.step("stop")
+            return failure!="unverified"
+    ops=Ops(failure)
+    def hold():
+        ops.step("hold")
+        return 2
+    def receipt(sequence):
+        assert ops.calls[-2:]==["revoke","stop"]
+        assert sequence==2
+        with lock_path.open("rb") as second:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(second,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        calls.append(sequence)
+    if failure:
+        with pytest.raises(RuntimeError):
+            life.run_owned_session(SESSION,hold,operations=ops,on_cleaned=receipt)
+        assert not calls
+    else:
+        life.run_owned_session(SESSION,hold,operations=ops,on_cleaned=receipt)
+        assert calls==[2]
+    assert ops.calls[-2:]==["revoke","stop"]
+
+
+def test_canonical_lease_finish_is_exact_and_never_renewal():
+    ipc = importlib.import_module(PACKAGE+".clientflow_63d53_rdp_ipc")
+    request={"session_id":str(uuid.uuid4()),"request_id":str(uuid.uuid4())}
+    message={**request,"type":"finish","sequence":2}
+    assert ipc.validate_finish(message,request,1)==2
+    for changes in ({"session_id":str(uuid.uuid4())},{"request_id":str(uuid.uuid4())},
+                    {"sequence":1},{"sequence":True},{"type":"renew"},{"other":True}):
+        with pytest.raises(ipc.IpcDenied):
+            ipc.validate_finish({**message,**changes},request,1)
+    with pytest.raises(ipc.IpcDenied):
+        ipc.validate_renewal(message,request,1)
