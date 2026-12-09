@@ -1,0 +1,98 @@
+name: ClientFlow central successor review
+run-name: ClientFlow successor review ${{ github.event.workflow_run.id || inputs.archive_audit_run_id }}
+
+"on":
+  workflow_run:
+    workflows: [ClientFlow general approved archive audit]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      archive_audit_run_id:
+        description: Exact successful canonical independent archive audit
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: clientflow-central-successor-review
+  cancel-in-progress: false
+
+jobs:
+  review:
+    name: Obtain fresh authenticated Render observation and compile closed successor
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - name: Checkout trusted current main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Compile fresh non-authorizing review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          AUDIT_RUN_ID: ${{ github.event.workflow_run.id || inputs.archive_audit_run_id }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -euo pipefail
+          [[ "$AUDIT_RUN_ID" =~ ^[1-9][0-9]{0,18}$ ]]
+          python3 scripts/clientflow_central_successor_review.py review \
+            --archive-audit-run-id "$AUDIT_RUN_ID" --directory "$RUNNER_TEMP/successor-review"
+
+      - name: Preserve exact reviewed evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clientflow-central-successor-review-${{ github.sha }}
+          path: ${{ runner.temp }}/successor-review/successor-evidence.json
+          if-no-files-found: error
+          retention-days: 30
+
+  proposal:
+    name: Reverify fresh evidence and create review-only registry PR
+    needs: review
+    if: needs.review.result == 'success' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: write
+    steps:
+      - name: Checkout exact same trusted main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download exact evidence from this run only
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: clientflow-central-successor-review-${{ github.sha }}
+          path: ${{ runner.temp }}/successor-review
+
+      - name: Create append-only closed registry proposal
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          AUDIT_RUN_ID: ${{ github.event.workflow_run.id || inputs.archive_audit_run_id }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -euo pipefail
+          [[ "$AUDIT_RUN_ID" =~ ^[1-9][0-9]{0,18}$ ]]
+          python3 scripts/clientflow_central_successor_review.py publish \
+            --archive-audit-run-id "$AUDIT_RUN_ID" --directory "$RUNNER_TEMP/successor-review"

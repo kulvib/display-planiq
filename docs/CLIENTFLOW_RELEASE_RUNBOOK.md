@@ -1887,3 +1887,56 @@ successful approval and accepts at most one older, independently proven
 preapproval failure. Any executed approval, additional attempt, artifact,
 ambiguous job or rerun fails closed. No client, registry, release identity,
 Render store or promotion authority changes in this recovery.
+
+### 69F-I74 — central successor review (no operator workstation)
+
+The existing canonical build, preparation, approval and archive producers
+remain unchanged. The central reviewer may consume an earlier successful
+archive audit only if its actual commit is an ancestor, its producer blobs
+and candidate continuity match, and all original evidence is independently
+resolved by immutable run and artifact IDs.
+
+The Render internal successor-evidence POST route accepts only signed
+short-lived GitHub Actions OIDC tokens for the exact repository ID,
+canonical main review workflow, runner environment, audience and issuer.
+No operator password, PAT, new environment secret, browser action, or
+database mutation is required. The route runs the existing bounded
+repeatable-read authenticated inventory and store observation, with no
+rollout or deletion authority. The compiler independently checks deployed
+source ancestry, observation-producer equality, registry, catalog, policy,
+ten-minute freshness, canonical evidence and green main CI.
+
+The central review workflow has separate read/OIDC and PR-write jobs.
+The second job re-resolves the evidence, generates exactly the new review
+document, registry JSON, registry digest pin, append-only chain pin and
+source checksum manifest, then replays the generated registry in an isolated
+credential-free local worktree. Only one new immutable branch per successor
+can be created; it is never overwritten, force-pushed, merged or deployed.
+The stable catalog remains closed and unchanged. No release is installed or
+promoted by either job.
+
+GitHub may require an administrator to enable creation of pull requests
+by Actions, and an authorized human to approve workflow-created PR CI runs.
+Do not weaken the required green CI or human merge boundary. A failed
+publisher leaves its evidence artifact available for explicit engineering
+review; no automatic overwrite or ambiguous retry.
+
+The separate technical reconciliation workflow uses a half-hourly fallback
+and an optional explicit engineering dispatch. It discovers exact canonical
+build, matrix, approval, archive and audit attempts, waits for incomplete
+work and refuses ambiguous or failed attempts. It prepares and uploads a
+durable per-stage intent before any explicit workflow dispatch, re-reads
+current state, verifies the uploaded intent bytes, and never redispatches
+a prior unresolved intent. Existing canonical workflow concurrency and
+validation remain mandatory. No new build, rotation, install or promotion
+is authorized by the reconciliation workflow. If a native event races the
+fallback, observed ambiguity blocks further automatic advancement.
+
+Initial integration: after green main CI, deploy the reviewed backend once
+to introduce the new route. For an existing successful audit, run the
+central review on main with the exact audit run ID, or use the reconciler
+after the route is available. Preserve existing audit artifacts; do not
+rebuild or reapprove an unchanged candidate. Later client-only main changes
+can use an unchanged deployed observation producer without redeploying it.
+Review, merge and deploy the generated registry PR only through the usual
+verified gates. No Mac or local checkout is required.
