@@ -39,6 +39,31 @@ AUDIT_PRODUCERS = (
     "scripts/verify_clientflow_approved_release_asset.py",
 )
 
+PREFLIGHT_PRODUCERS = (
+    "backend/service1/routers/clientflow_successor_evidence.py",
+    "scripts/clientflow_general_successor_preflight.py",
+    "backend/service1/clientflow_rotation_inventory.py",
+    "backend/service1/clientflow_managed_rollout.py",
+    "backend/service1/clientflow_machine_install.py",
+    "scripts/audit_clientflow_managed_retention.py",
+    "scripts/audit_clientflow_release_retention.py",
+    "scripts/publish_clientflow_release.py",
+    "backend/service1/clientflow_release_security_policy.py",
+    "backend/service1/clientflow_release_artifacts.py",
+    "backend/service1/clientflow_fleet_review_chain.py",
+    "backend/service1/clientflow_fleet_successor_planning.py",
+    "backend/service1/clientflow_managed_release_registry.py",
+    "scripts/clientflow_general_candidate_contract.py",
+    "scripts/review_clientflow_successor.py",
+)
+
+
+def deployed_has_endpoint(deployed):
+    import subprocess
+    result = subprocess.run(["git", "cat-file", "-e", deployed + ":" + PREFLIGHT_PRODUCERS[0]],
+                            cwd=ROOT, capture_output=True, timeout=15, check=False)
+    return result.returncode == 0
+
 
 def audit_head(run_id, head):
     run = continuation.api(f"actions/runs/{run_id}")
@@ -101,6 +126,15 @@ def resolve_evidence(archive_audit_run_id, observation, *, now):
     deployed = observation["deployed_source"]
     archive.git("merge-base", "--is-ancestor", deployed, sha)
     archive.git("diff", "--quiet", deployed, sha, "--", general.REGISTRY, general.CATALOG, general.POLICY)
+    # Central OIDC observations may come from an unchanged deployed
+    # predecessor, not necessarily the latest client-only source commit.
+    # Compare every directly involved observation producer. The legacy
+    # offline CLI retains its historical observation compatibility.
+    if observation.get("deployed_source") != sha and deployed_has_endpoint(deployed):
+        for path in PREFLIGHT_PRODUCERS:
+            require(archive.git("rev-parse", deployed + ":" + path)
+                    == archive.git("rev-parse", sha + ":" + path),
+                    "Deployed observation producer differs; deploy reviewed source")
 
     audit = audit_head(archive_audit_run_id, sha)
     archive_job = successful_job(archive_audit_run_id, AUDIT_JOB)
