@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -161,8 +162,42 @@ def api_write(path, data):
     return json.loads(result.stdout)
 
 
+def validate_proposal_tree(changes, plan, head):
+    # Replay the new pin and registry using a separate clean process and
+    # disposable local worktree. No live database, client or remote write.
+    with tempfile.TemporaryDirectory(prefix="cf-successor-") as directory:
+        tree = Path(directory) / "tree"
+        continuation.command("git", "worktree", "add", "--detach", str(tree), head)
+        try:
+            for path, raw in changes.items():
+                target = tree / path
+                require(not target.is_symlink() and target.parent.is_dir(), "Unsafe proposal path")
+                target.write_bytes(raw)
+            check = (
+                "from service1.clientflow_managed_release_registry import load_registry, "
+                "validate_closed_managed_catalog; "
+                "from service1.clientflow_fleet_review_chain import reviewed_chain; "
+                "from service1.clientflow_rotation_planning import fingerprint; "
+                "from pathlib import Path; import json, sys; "
+                "registry=load_registry(); "
+                "assert registry == reviewed_chain()[-1]['review']['registry_draft']; "
+                "assert fingerprint(registry) == sys.argv[1]; "
+                "assert registry['active']['enabled'] is False; "
+                "assert len(registry['retained_release_ids']) == 3; "
+                "validate_closed_managed_catalog(registry, "
+                "json.loads(Path('backend/service1/clientflow_release_catalog.json').read_bytes()))"
+            )
+            result = subprocess.run([sys.executable, "-B", "-c", check, plan["draft_registry_fingerprint"]],
+                                    cwd=tree, env={**os.environ, "PYTHONPATH": str(tree / "backend")},
+                                    capture_output=True, timeout=90, check=False)
+            require(result.returncode == 0, "Generated registry chain replay failed")
+        finally:
+            continuation.command("git", "worktree", "remove", "--force", str(tree))
+
+
 def publish(evidence, plan, head):
     changes = proposal_files(evidence, plan)
+    validate_proposal_tree(changes, plan, head)
     sequence = plan["incoming"]["target_release_sequence"]
     branch = f"clientflow/reviewed-successor-{sequence}"
     # A single immutable proposal branch per successor. Never overwrite,
