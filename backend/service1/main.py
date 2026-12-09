@@ -33,6 +33,7 @@ from .routers.terminal_auth import router as terminal_auth_router
 from .routers import enrollment
 from .routers import clientflow_releases
 from .routers import clientflow_release_administration
+from .routers import clientflow_successor_evidence
 from .routers import clientflow_standard_deployments
 from .routers import clientflow_rollbacks
 from .routers import clientflow_deployments
@@ -997,6 +998,7 @@ app.include_router(users.router,      prefix="/api")
 app.include_router(enrollment.router, prefix="/api")
 app.include_router(clientflow_releases.router, prefix="/api")
 app.include_router(clientflow_release_administration.managed_router, prefix="/api")
+app.include_router(clientflow_successor_evidence.router, prefix="/api")
 app.include_router(clientflow_standard_deployments.managed_router, prefix="/api")
 app.include_router(clientflow_deployments.managed_router, prefix="/api")
 app.include_router(clientflow_rollbacks.managed_router, prefix="/api")
