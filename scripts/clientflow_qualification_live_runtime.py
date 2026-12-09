@@ -441,7 +441,10 @@ def observe_live_runtime(session, client_id, policy, now):
         latest = managed.latest_order(session, client_id)
         managed.require(latest is not None and latest.completed_at is not None,
                         "Completed deployment missing")
-        presence = load_client_presence(session, client, now=now)
+        # The API process has ephemeral heartbeats unavailable to the independent
+        # qualification subprocess. Both must evaluate the same credential-bound
+        # durable samples at the same observation instant.
+        presence = load_client_presence(session, client, now=now, durable_only=True)
         desired = session.get(DisplayDesiredConfiguration, client_id)
         checks = evaluate_live_runtime(presence, policy, desired, now, latest.completed_at)
         # Keep the canonical 32-check inventory. Expand the existing same-boot
