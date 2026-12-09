@@ -8,7 +8,7 @@ import client from "../../api/client";
 import { assertActiveAuthSession, getAuthSessionSignal, createReleaseAdministrationRealtimeCapability, waitForControlRoomRealtime, cancelClientflowDeployment } from "../../api";
 import { createRealtimeRequestScope, realtimeRetryDelayMs, waitForRealtimeRetry } from "../../utils/controlRoomRealtimeLifecycle.mjs";
 import AdminRefreshButton from "../../components/AdminRefreshButton";
-import ClientFlowDeploymentHistory, { ClientFlowOperationHistory } from "./ClientFlowDeploymentHistory";
+import ClientFlowDeploymentHistory, { ClientFlowOperationHistory, ClientFlowActiveRollback } from "./ClientFlowDeploymentHistory";
 import ClientFlowFleetOverview from "./ClientFlowFleetOverview";
 import ClientFlowStandardOrderPanel from "./ClientFlowStandardOrderPanel";
 import ClientFlowManagedAcceptancePanel from "./ClientFlowManagedAcceptancePanel";
@@ -43,6 +43,7 @@ export default function ClientFlowReleaseAdministration({engineering = false} = 
   const controllerRef = React.useRef(null);
   const rollbackExpiryDeadline = React.useRef(Infinity);
   const [liveStatus, setLiveStatus] = React.useState("connecting");
+  const [lastVerifiedAt, setLastVerifiedAt] = React.useState(null);
 
   const refresh = React.useCallback(async () => {
     controllerRef.current?.abort();
@@ -63,6 +64,7 @@ export default function ClientFlowReleaseAdministration({engineering = false} = 
       // Refresh only on the already-existing realtime wait boundary.
       rollbackExpiryDeadline.current = performance.now() + rollbackQueueRefreshDelay(checked);
       setStatus(checked);
+      setLastVerifiedAt(new Date().toISOString());
       setError("");
       return true;
     } catch (err) {
@@ -212,6 +214,16 @@ export default function ClientFlowReleaseAdministration({engineering = false} = 
             <Typography variant="body2" color="text.secondary" aria-live="polite" sx={{ mt: 0.5 }}>
               {liveStatus === "active" ? (loading ? "Opdaterer verificeret status …" : "Automatisk status aktiv") : liveStatus === "paused" ? "Automatisk status på pause" : liveStatus === "connecting" ? "Opretter live status …" : "Automatisk status afbrudt – Opdater kan bruges manuelt"}
             </Typography>
+            <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap" sx={{mt:1}}>
+              <Chip size="small" variant="outlined"
+                color={liveStatus === "active" && !loading && status ? "success" :
+                  liveStatus === "unavailable" ? "error" : "warning"}
+                label={liveStatus === "active" && !loading && status ? "Live-status aktiv" :
+                  liveStatus === "unavailable" ? "Live-status afbrudt" : "Status afventer synkronisering"}/>
+              {status && lastVerifiedAt && <Typography variant="caption" color="text.secondary">
+                Senest hentet: {new Date(lastVerifiedAt).toLocaleString("da-DK",{timeZone:"Europe/Copenhagen"})}
+              </Typography>}
+            </Stack>
           </Box>
           <Box sx={{ ml: "auto", flexShrink: 0 }}>
             <AdminRefreshButton onClick={() => void refresh()} loading={loading} disabled={submitting} ariaLabel="Opdater ClientFlow releaseadministration" />
@@ -239,6 +251,9 @@ export default function ClientFlowReleaseAdministration({engineering = false} = 
           </Box>
           <Paper elevation={0} sx={panelSx}>
             <Typography variant="h6" fontWeight={850} sx={{mb:2}}>Handlingsstatus</Typography>
+            {(liveStatus !== "active" || loading) && <Alert severity="warning" sx={{mb:2}}>
+              Viser senest verificerede snapshot. Aktuel handlingsstatus kan have ændret sig.
+            </Alert>}
             <Typography variant="subtitle1" fontWeight={750} sx={{ mb: 1 }}>Aktive opdateringer {activeComplete ? `(${activeRows.length})` : ""}</Typography>
             {!activeComplete && <Alert severity="warning" sx={{ mb: 1 }}>Den fulde aktive status er ikke tilgængelig. Ingen annullering kan bestilles her.</Alert>}
             {activeComplete && activeRows.length === 0 ? <Typography color="text.secondary">Ingen aktive opdateringer.</Typography> :
@@ -247,10 +262,8 @@ export default function ClientFlowReleaseAdministration({engineering = false} = 
             <Divider sx={{my:2,borderColor:"rgba(148,163,184,0.45)"}} />
             <Typography variant="subtitle1" fontWeight={750} sx={{mb:1}}>Aktive rollbacks {rollbackStatus.verified ? `(${rollbackStatus.rows.length})` : ""}</Typography>
             {!rollbackStatus.verified ? <Alert severity="warning">Aktiv rollbackstatus kunne ikke verificeres.</Alert> : rollbackStatus.rows.length === 0 ? <Typography color="text.secondary">Ingen aktive rollbacks.</Typography> :
-              <Stack spacing={1}>{rollbackStatus.rows.slice(0,rollbackVisibleCount).map(row=><Box key={row.id} sx={{p:1,border:1,borderColor:"divider",borderRadius:1}}>
-                <Typography fontWeight={750}>{row.clientName} · {row.sourceVersion} → {row.targetVersion}</Typography>
-                <Typography variant="body2" color="text.secondary">{row.label}</Typography>
-              </Box>)}</Stack>}
+              <Stack spacing={1}>{rollbackStatus.rows.slice(0,rollbackVisibleCount).map(row=>
+                <ClientFlowActiveRollback key={row.id} row={row}/>)}</Stack>}
             {rollbackStatus.rows.length > rollbackVisibleCount && <Button onClick={()=>setRollbackVisibleCount(count=>count+20)}>Vis flere aktive rollbacks</Button>}
             <Divider sx={{my:2,borderColor:"rgba(148,163,184,0.45)"}} />
             <Typography variant="subtitle1" fontWeight={750} sx={{mb:1}}>{operationHistory.rollbackVerified ? "Seneste afsluttede handling" : "Seneste kendte afsluttede handling"}</Typography>
