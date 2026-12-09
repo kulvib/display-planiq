@@ -4,7 +4,9 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import tarfile
 
 import pytest
@@ -198,11 +200,17 @@ def test_release_approval_workflow_is_manual_exact_source_target_host_and_non_pu
     inputs = workflow["on"]["workflow_dispatch"]["inputs"]
     assert set(inputs) == {
         "expected_source_sha",
+        "expected_workflow_sha",
         "expected_candidate_sha256",
         "expected_installer_sha256",
         "approval_reference",
         "approve_release",
     }
+    assert inputs["expected_workflow_sha"]["type"] == "string"
+    assert inputs["expected_workflow_sha"]["required"] is False
+    assert inputs["expected_source_sha"]["required"] is True
+    assert inputs["approve_release"]["required"] is True
+    assert inputs["approve_release"]["default"] is False
     assert "runs-on: ubuntu-26.04" in source
     assert "ref: ${{ inputs.expected_source_sha }}" in source
     assert "clientflow-reproducible-unapproved-${{ inputs.expected_source_sha }}" in source
@@ -210,6 +218,12 @@ def test_release_approval_workflow_is_manual_exact_source_target_host_and_non_pu
     assert "run-id: ${{ steps.release_run.outputs.run_id }}" in source
     approval_job = workflow["jobs"]["approve"]
     steps_by_name = {step["name"]: step for step in approval_job["steps"]}
+    guard = steps_by_name["Require explicit immutable approval inputs"]
+    assert guard["env"]["EXPECTED_WORKFLOW_SHA"] == "${{ inputs.expected_workflow_sha }}"
+    assert guard["env"]["EXPECTED_SOURCE_SHA"] == "${{ inputs.expected_source_sha }}"
+    matrix_step = steps_by_name["Resolve successful canonical compatibility matrix"]
+    assert "require_candidate_continuity" in matrix_step["run"]
+    assert "verify_github_ci_run.py" in matrix_step["run"]
     record_step = steps_by_name["Write immutable approval record"]
     assert record_step["env"]["RELEASE_BUILD_RUN_ID"] == "${{ steps.release_run.outputs.run_id }}"
     assert 'int(os.environ["RELEASE_BUILD_RUN_ID"])' in record_step["run"]
@@ -222,6 +236,30 @@ def test_release_approval_workflow_is_manual_exact_source_target_host_and_non_pu
     assert "publish_clientflow_release.py" not in source
     assert "--publish-release" not in source
     assert "secrets." not in source
+
+
+@pytest.mark.parametrize("workflow_sha,head,consent,branch,accepted", [
+    ("", "a" * 40, "true", "main", True),
+    ("", "b" * 40, "true", "main", False),
+    ("b" * 40, "b" * 40, "true", "main", True),
+    ("b" * 40, "c" * 40, "true", "main", False),
+    ("invalid", "invalid", "true", "main", False),
+    ("b" * 40, "b" * 40, "false", "main", False),
+    ("b" * 40, "b" * 40, "true", "feature", False),
+])
+def test_approval_workflow_executes_exact_dispatch_fence(
+        workflow_sha, head, consent, branch, accepted):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/release-approve.yml").read_text())
+    steps = workflow["jobs"]["approve"]["steps"]
+    guard = next(step for step in steps if step["name"] == "Require explicit immutable approval inputs")
+    env = {**os.environ, "EXPECTED_SOURCE_SHA": "a" * 40,
+           "EXPECTED_WORKFLOW_SHA": workflow_sha, "GITHUB_SHA": head,
+           "GITHUB_REF_NAME": branch, "APPROVE_RELEASE": consent,
+           "EXPECTED_CANDIDATE_SHA256": "d" * 64, "EXPECTED_INSTALLER_SHA256": "e" * 64,
+           "APPROVAL_REFERENCE": "ClientFlow/clientflow-2.0.0-seq-1260/build-7/matrix-8"}
+    result = subprocess.run(["bash", "-c", guard["run"]], env=env,
+                            capture_output=True, timeout=10, check=False)
+    assert (result.returncode == 0) is accepted
 
 
 def test_runtime_input_transport_roundtrips_locked_platform_artifact(tmp_path: Path):
