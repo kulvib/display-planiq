@@ -9,6 +9,19 @@ import re
 WIDTH = 480
 HEIGHT = 270
 BITS = 24
+MAX_RAW_BYTES = 1024 * 1024
+
+
+def packed_rgb(data, *, offset, stride):
+    """Normalize one bounded 480x270 RGB plane using negotiated layout."""
+    row_bytes = WIDTH * 3
+    if (not isinstance(data, bytes) or not 0 < len(data) <= MAX_RAW_BYTES
+            or type(offset) is not int or type(stride) is not int
+            or not 0 <= offset <= 65536 or not row_bytes <= stride <= row_bytes + 256
+            or offset + (HEIGHT - 1) * stride + row_bytes > len(data)):
+        raise ValueError("Invalid visual RGB plane layout")
+    return b"".join(data[offset + y * stride:offset + y * stride + row_bytes]
+                    for y in range(HEIGHT))
 
 
 def valid_marker(marker):
