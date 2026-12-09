@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -20,6 +22,7 @@ from scripts import review_clientflow_general_successor as review
 CONTINUATION = "release-continuation-automatic.yml"
 SUCCESSOR = "release-successor-review.yml"
 GRACE = timedelta(minutes=5)
+INTENT_FILE = "clientflow-reconcile-intent.json"
 
 
 def require(ok, message):
@@ -93,14 +96,13 @@ def dispatch(workflow, inputs, head, upstream, now):
     if not old_enough(upstream, now):
         return "WAIT_TRIGGER_GRACE"
     require(gate.main_head() == head, "Main advanced before reconciliation dispatch")
-    args = ["gh", "api", "--method", "POST",
-            f"repos/{gate.REPO}/actions/workflows/{workflow}/dispatches", "-f", "ref=main"]
     for key, value in inputs.items():
         require(key in {"build_run_id", "evidence_run_id", "archive_run_id", "archive_audit_run_id"}
                 and type(value) is int and value > 0, "Unexpected dispatch input")
-        args += ["-f", f"inputs[{key}]={value}"]
-    gate.command(*args)
-    return "DISPATCHED:" + workflow
+    return {"schema_version": 1, "head": head, "workflow": workflow, "inputs": inputs,
+            "upstream_run_id": upstream["id"],
+            "intent_name": "clientflow-reconcile-intent-" + workflow.removesuffix(".yml") + "-" + str(upstream["id"])}
+
 
 
 def continuation_safe(source, head):
@@ -189,7 +191,7 @@ def advance(head, rid, now):
     return dispatch(SUCCESSOR, {"archive_audit_run_id": audit["id"]}, head, audit, now)
 
 
-def main():
+def decision():
     head = central.exact_main()
     report = gate.inspect(ROOT)
     require(report["source_verified"], "Source integrity failed")
@@ -200,6 +202,62 @@ def main():
     rid = f"clientflow-{report['version']}-seq-{report['release_sequence']}"
     require(gate.source_preflight(ROOT)["release_id"] == rid, "Candidate identity differs")
     return advance(head, rid, datetime.now(timezone.utc))
+
+
+def prior_intents(name):
+    data = gate.api(f"actions/artifacts?name={name}&per_page=100")
+    items = data["artifacts"]
+    require(type(data["total_count"]) is int and data["total_count"] == len(items) <= 100
+            and all(row.get("name") == name for row in items),
+            "Incomplete intent inventory")
+    return items
+
+
+def prepare(path):
+    plan = decision()
+    if isinstance(plan, str):
+        return plan
+    if prior_intents(plan["intent_name"]):
+        return "PRIOR_DURABLE_INTENT_NO_REDISPATCH"
+    record = {**plan, "reconciliation_run_id": int(os.environ["GITHUB_RUN_ID"])}
+    with path.open("xb") as handle:
+        handle.write(central.canonical_bytes(record))
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+        handle.write("intent_name=" + plan["intent_name"] + "\n")
+    return "INTENT_PREPARED"
+
+
+def execute(path):
+    record = json.loads(path.read_bytes())
+    run_id = int(os.environ["GITHUB_RUN_ID"])
+    require(type(record.get("reconciliation_run_id")) is int
+            and record["reconciliation_run_id"] == run_id, "Intent run differs")
+    plan = decision()
+    if not isinstance(plan, dict):
+        return "STATE_ADVANCED_NO_DISPATCH"
+    require(record == {**plan, "reconciliation_run_id": run_id}, "Intent changed before execution")
+    items = prior_intents(plan["intent_name"])
+    require(len(items) == 1 and not items[0]["expired"]
+            and (items[0].get("workflow_run") or {}).get("id") == run_id,
+            "Durable intent binding differs")
+    uploaded, _, artifact_id = gate.metadata(run_id, plan["intent_name"], INTENT_FILE)
+    require(uploaded == record and artifact_id == items[0]["id"], "Durable intent bytes differ")
+    require(gate.main_head() == plan["head"], "Main advanced after intent")
+    args = ["gh", "api", "--method", "POST",
+            f"repos/{gate.REPO}/actions/workflows/{plan['workflow']}/dispatches", "-f", "ref=main"]
+    for key, value in plan["inputs"].items():
+        args += ["-f", f"inputs[{key}]={value}"]
+    gate.command(*args)
+    return "DISPATCHED:" + plan["workflow"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=["prepare", "execute"])
+    parser.add_argument("--intent", type=Path, required=True)
+    args = parser.parse_args()
+    require(args.intent.name == INTENT_FILE, "Unexpected intent path")
+    return prepare(args.intent) if args.mode == "prepare" else execute(args.intent)
 
 
 if __name__ == "__main__":
