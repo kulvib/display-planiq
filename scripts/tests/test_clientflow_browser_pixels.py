@@ -140,3 +140,45 @@ def test_native_rdp_observation_requires_matching_pixels_and_stable_frame_tree(m
             run()
     assert not any(method.startswith(("Input.","Emulation.")) for method in calls)
 
+
+
+@pytest.mark.parametrize("failure", ["initial_navigation", "wrong_marker", "moved_canvas", "navigation_after_pointer"])
+def test_fixed_native_browser_input_driver_fails_closed(monkeypatch, failure):
+    import asyncio
+    from clientflow_runtime import native_rdp_browser_exercise as driver
+    outer="http://127.0.0.1:8123/clients/3"
+    inner="http://127.0.0.1:8123/native-rdp/viewer.html"
+    geometry={"left":100,"top":50,"width":640,"height":360}
+    calls=[]
+    observed=[]
+    expected=driver.markers("a"*64)
+    async def rpc(socket,ident,method,params=None):
+        if method=="Page.getFrameTree":
+            changed=failure=="initial_navigation" or (
+                failure=="navigation_after_pointer" and bool(calls))
+            return {"frameTree":{"frame":{"id":"outer","loaderId":"loader",
+                "url":outer+"/changed" if changed else outer},
+                "childFrames":[{"frame":{"id":"inner","loaderId":"inner-loader",
+                  "parentId":"outer","url":inner}}]}}
+        calls.append((method,params))
+        return {}
+    async def see(socket, **kwargs):
+        if failure=="wrong_marker":
+            raise ValueError("wrong marker")
+        index=len(observed)
+        assert kwargs["marker"]==expected[index]
+        observed.append(index)
+        current={**geometry,"left":101 if index and failure=="moved_canvas" else 100}
+        return {},current,kwargs["expected_tree"]
+    monkeypatch.setattr(driver,"_rpc",rpc)
+    monkeypatch.setattr(driver,"_observe_native_surface",see)
+    monkeypatch.setattr(driver,"STEP_SECONDS",.25)
+    with pytest.raises(ValueError):
+        asyncio.run(driver.exercise_native_input(None,page_url=outer,viewer_url=inner,
+                    source=(640,360),seed="a"*64))
+    if failure in ("initial_navigation","wrong_marker"):
+        assert not calls
+    else:
+        assert len(calls)==1
+        assert calls[0][0]=="Input.dispatchMouseEvent"
+        assert calls[0][1]["x"]==260 and calls[0][1]["y"]==230
