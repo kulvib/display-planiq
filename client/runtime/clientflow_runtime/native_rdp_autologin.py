@@ -235,3 +235,40 @@ async def finish_managed_native_rdp_login(reader, writer, *, session_id, request
         return receipt
     except (OSError,ValueError,UnicodeError,asyncio.TimeoutError) as exc:
         raise AutologinUnavailable("RDP_CLEANUP_UNVERIFIED") from exc
+
+
+
+async def exercise_owned_machine_native_rdp(reader, writer, *, session_id,
+                                            request_id, seed, browser_socket,
+                                            page_url, viewer_url, source,
+                                            physical_display, close_transport):
+    """Join the root protocol and actual browser driver for an owned lease.
+
+    The caller must already own the authenticated machine job, protocol-3
+    root lease and disposable connected RDP browser. It owns the enclosing
+    lease context and must exit it on every failure. No operator credentials,
+    arbitrary input or new admission are provided by this function.
+    The transport closer must stop the exact binary tunnel and reader tasks.
+    Only a complete root receipt after transport teardown is returned.
+    """
+    from .native_rdp_browser_exercise import exercise_native_functional
+    from .native_rdp_input_challenge import FUNCTIONAL_SECONDS, FINAL_SECONDS
+
+    deadline = time.monotonic() + FUNCTIONAL_SECONDS
+    try:
+        mapped = await begin_machine_native_rdp_input(
+            reader, writer, session_id=session_id, request_id=request_id, seed=seed)
+        evidence = await exercise_native_functional(
+            browser_socket, page_url=page_url, viewer_url=viewer_url,
+            source=source, seed=seed, physical_display=physical_display,
+            deadline=deadline)
+        # Keep the physical input surface and RDP session alive through the
+        # exact GTK final-marker hold. Elapsed time is NOT completion proof:
+        # only the root-owned child's verified receipt below can establish it.
+        await asyncio.sleep(FINAL_SECONDS)
+    finally:
+        await asyncio.wait_for(close_transport(), timeout=12)
+    cleaned = await finish_managed_native_rdp_login(
+        reader, writer, session_id=session_id, request_id=request_id,
+        sequence=2, qualification_seed=seed)
+    return {"mapped": mapped, "browser": evidence, "cleaned": cleaned}

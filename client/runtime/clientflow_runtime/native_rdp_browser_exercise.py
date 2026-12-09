@@ -13,7 +13,7 @@ import time
 from .browser_document import _rpc, _url_identity
 from .browser_pixels import require
 from .native_rdp_browser_observation import _observe_native_surface, _tree, _clip, EXPRESSION
-from .native_rdp_input_challenge import markers, PHASES, LEFT, RIGHT
+from .native_rdp_input_challenge import markers, PHASES, LEFT, RIGHT, FUNCTIONAL_SECONDS
 from .remote_desktop_visual_pattern import valid_marker
 
 STEP_SECONDS = 4
@@ -255,3 +255,29 @@ async def exercise_native_presentation(socket, *, page_url, viewer_url, source,
     driver = Exercise(socket,page_url=page_url,viewer_url=viewer_url,source=source)
     return await asyncio.wait_for(driver.presentation(marker,physical_display),
                                   timeout=TOTAL_SECONDS)
+
+
+
+async def exercise_native_functional(socket, *, page_url, viewer_url, source, seed,
+                                     physical_display, deadline):
+    """Observe presentation and input on one anchored, disposable document.
+
+    The caller sets its monotonic deadline *before* requesting the physical
+    GTK surface. The first challenge marker is stable until the first input;
+    the terminal marker is deliberately short-lived. Presentation must
+    therefore precede input, restore fit/fullscreen state, and never acquire
+    a second document anchor. This is browser evidence, not release authority.
+    """
+    require(type(deadline) in (float, int) and math.isfinite(deadline))
+    remaining = min(FUNCTIONAL_SECONDS, deadline - time.monotonic())
+    require(remaining > 0)
+    codes = markers(seed)
+    driver = Exercise(socket, page_url=page_url, viewer_url=viewer_url, source=source)
+
+    async def run():
+        presentation = await driver.presentation(codes[0], physical_display)
+        inputs = await driver.input(seed)
+        await driver.anchor()
+        return {"presentation": presentation, "input": inputs}
+
+    return await asyncio.wait_for(run(), timeout=remaining)

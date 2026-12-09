@@ -533,6 +533,29 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
                 "input_phases_observed":list(input_challenge.PHASES[:-1]),
                 "challenge_markers_observed":len(markers)}
 
+    async def exercise_combined(socket_url):
+        from clientflow_runtime import native_rdp_browser_exercise as exercise
+        from clientflow_runtime.native_rdp_input_challenge import FUNCTIONAL_SECONDS
+        async with connect(socket_url,open_timeout=1,close_timeout=1,
+                           max_size=MAX_BASE64_BYTES+65536) as ws:
+            reply=await doc._rpc(ws,500,"Runtime.evaluate",{
+                "expression":"fixturePresentation(640,360,'fit',100)",
+                "returnByValue":True,"awaitPromise":True})
+            assert "exceptionDetails" not in reply
+            result=await exercise.exercise_native_functional(ws,page_url=url,
+                viewer_url=base+"/native-rdp/viewer.html",source=(640,360),
+                seed=seed,physical_display=(2560,1080),
+                deadline=time.monotonic()+FUNCTIONAL_SECONDS)
+            assert result=={"presentation":{"source_width":640,"source_height":360,
+                "confirmed_display_width":2560,"confirmed_display_height":1080,
+                "actual_compositor_challenge_match":True,"native_1_to_1_observed":True,
+                "zoom_percent_observed":75,"fit_observed":True,
+                "fullscreen_enter_exit_observed":True},
+                "input":{"source_width":640,"source_height":360,
+                "actual_compositor_challenge_match":True,
+                "input_phases_observed":list(input_challenge.PHASES[:-1]),
+                "challenge_markers_observed":len(markers)}}
+
     try:
         process=subprocess.Popen([browser,"--headless","--no-sandbox","--disable-dev-shm-usage",
             "--no-first-run","--no-default-browser-check","--window-size=1000,800",
@@ -574,6 +597,14 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
             asyncio.run(asyncio.wait_for(observe(ws_url,marker,(1920,1080)),timeout=4))
         asyncio.run(asyncio.wait_for(exercise_presentation(ws_url),timeout=75))
         asyncio.run(asyncio.wait_for(exercise_inputs(ws_url),timeout=30))
+        assert not failures
+        assert challenge.phase=="complete"
+        # The second run is a new fixture challenge, not reuse of a completed
+        # state. Exercise presentation and input in one real Chromium document.
+        with event_lock:
+            challenge=input_challenge.InputChallenge(seed)
+            origin=None
+        asyncio.run(exercise_combined(ws_url))
         assert not failures
         assert challenge.phase=="complete"
     finally:
@@ -652,3 +683,76 @@ def test_failed_capture_does_not_create_pixel_evidence(monkeypatch, bad):
     with pytest.raises(ValueError):
         asyncio.run(doc._sample_compositor(fake, {"width": 1920, "height": 1080}))
     assert fake.sent[-1]["method"] == "Page.stopScreencast"
+
+
+
+@pytest.mark.parametrize("failure", [None, "mapping", "browser", "transport", "cleanup"])
+def test_owned_native_rdp_sequence_never_returns_partial_proof(monkeypatch, failure):
+    import asyncio
+    import uuid
+    from clientflow_runtime import native_rdp_autologin as login
+    from clientflow_runtime import native_rdp_browser_exercise as browser
+    from clientflow_runtime.native_rdp_input_challenge import FUNCTIONAL_SECONDS, FINAL_SECONDS
+    calls=[]
+    session, request=str(uuid.uuid4()), str(uuid.uuid4())
+    seed="a"*64
+    reader, writer, socket=object(), object(), object()
+
+    async def begin(r,w,**kwargs):
+        assert (r,w)==(reader,writer)
+        assert kwargs=={"session_id":session,"request_id":request,"seed":seed}
+        calls.append("mapping")
+        if failure=="mapping":
+            raise ValueError("mapped receipt absent")
+        return {"type":"qualification_mapped"}
+
+    async def exercise(ws,**kwargs):
+        assert ws is socket and kwargs["seed"]==seed
+        assert 0<kwargs["deadline"]-time.monotonic()<=FUNCTIONAL_SECONDS
+        calls.append("browser")
+        if failure=="browser":
+            raise ValueError("actual browser proof absent")
+        return {"presentation":{}, "input":{}}
+
+    async def hold(seconds):
+        assert seconds==FINAL_SECONDS
+        calls.append("hold")
+
+    async def close():
+        calls.append("transport")
+        if failure=="transport":
+            raise ValueError("transport teardown absent")
+
+    async def finish(r,w,**kwargs):
+        assert (r,w)==(reader,writer)
+        assert kwargs=={"session_id":session,"request_id":request,
+                        "sequence":2,"qualification_seed":seed}
+        calls.append("cleanup")
+        if failure=="cleanup":
+            raise ValueError("root receipt absent")
+        return {"type":"finished","cleanup":"verified"}
+
+    monkeypatch.setattr(login,"begin_machine_native_rdp_input",begin)
+    monkeypatch.setattr(browser,"exercise_native_functional",exercise)
+    monkeypatch.setattr(login.asyncio,"sleep",hold)
+    monkeypatch.setattr(login,"finish_managed_native_rdp_login",finish)
+    async def run():
+        return await login.exercise_owned_machine_native_rdp(reader,writer,
+            session_id=session,request_id=request,seed=seed,browser_socket=socket,
+            page_url="http://127.0.0.1:1234/fixture",
+            viewer_url="http://127.0.0.1:1234/native-rdp/viewer.html",
+            source=(640,360),physical_display=(640,360),close_transport=close)
+    if failure:
+        with pytest.raises(ValueError):
+            asyncio.run(run())
+    else:
+        result=asyncio.run(run())
+        assert result["cleaned"]["cleanup"]=="verified"
+    expected=["mapping","browser","hold","transport","cleanup"]
+    if failure=="mapping":
+        expected=["mapping","transport"]
+    elif failure=="browser":
+        expected=["mapping","browser","transport"]
+    elif failure=="transport":
+        expected=expected[:-1]
+    assert calls==expected
