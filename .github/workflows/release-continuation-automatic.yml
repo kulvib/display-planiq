@@ -11,6 +11,10 @@ name: ClientFlow automatic technical release continuation
         description: Exact successful canonical matrix or approval run (engineering recovery only)
         required: true
         type: string
+      recover_approval_run_id:
+        description: Exact failed preapproval run to recover (leave blank for normal continuation)
+        required: false
+        type: string
 
 permissions: {}
 
@@ -45,4 +49,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
           EVIDENCE_RUN_ID: ${{ inputs.evidence_run_id }}
+          RECOVER_APPROVAL_RUN_ID: ${{ inputs.recover_approval_run_id }}
         run: python3 scripts/clientflow_automatic_release_continuation.py
