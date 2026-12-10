@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import logging
+import math
 import time
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from .status import report_status
 from .unix_rpc import RpcError, call
 
 STATUS_PATH = Path(os.getenv("CLIENTFLOW_DISPLAY_STATUS_FILE", "/var/lib/clientflow/display-runtime/runtime-status.json"))
+RESOLUTION_STATUS_PATH = STATUS_PATH.with_name("display-resolution.json")
 CALENDAR_STATUS_PATH = Path(os.getenv("CLIENTFLOW_CALENDAR_STATUS_FILE", "/var/lib/clientflow/calendar/status.json"))
 KIOSK_LOCKDOWN_SOCKET = os.getenv("CLIENTFLOW_KIOSK_LOCKDOWN_SOCKET", "/run/clientflow/kiosk-lockdown.sock")
 
@@ -76,9 +78,34 @@ def _lockdown_status() -> dict[str, Any]:
         return {"schema_version": 1, "status": "unknown", "message": str(exc)[:300], "desired": None}
 
 
+def _physical_geometry():
+    """Only numeric current Mutter mode; never preferred modes or EDID data."""
+    row = _read_object(RESOLUTION_STATUS_PATH)
+    if (not isinstance(row, dict) or type(row.get("schema_version")) is not int
+            or row["schema_version"] != 1 or row.get("action") != "detect"
+            or row.get("ok") is not True or row.get("error") is not None
+            or type(row.get("connected_count")) is not int or row["connected_count"] != 1):
+        return None
+    outputs = row.get("outputs")
+    if not isinstance(outputs, list) or len(outputs) != 1 or not isinstance(outputs[0], dict):
+        return None
+    output = outputs[0]
+    width, height = output.get("current_width"), output.get("current_height")
+    stamp = row.get("updated_at")
+    if (output.get("connected") is not True or not output.get("output")
+            or output["output"] != row.get("output")
+            or not all(type(v) is int and 16 <= v <= 8192 for v in (width, height))
+            or width * height > 32*1024*1024
+            or type(stamp) not in (int, float) or not math.isfinite(stamp)
+            or not 0 < stamp < 253402300799):
+        return None
+    return {"schema_version": 1, "width": width, "height": height, "observed_at": stamp}
+
+
 def _status() -> dict[str, Any]:
     return {
         "runtime": _read_object(STATUS_PATH),
+        "physical_display_geometry": _physical_geometry(),
         "display_power": _read_object(POWER_STATE_PATH),
         "calendar": _read_object(CALENDAR_STATUS_PATH),
         "kiosk_lockdown": _lockdown_status(),

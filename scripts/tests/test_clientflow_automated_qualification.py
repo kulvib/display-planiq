@@ -33,6 +33,8 @@ def observed(monkeypatch):
     monkeypatch.setattr(qualification, "observe_live_runtime", lambda *a: [
         {"check": name, "state": "PASS", "source": "synthetic_test_only"}
         for name in qualification.LIVE_REQUIRED])
+    from service1 import clientflow_native_rdp_qualification as native
+    monkeypatch.setattr(native,"observe_functional",lambda *a,**k:None)
     return policy, database
 
 
@@ -365,3 +367,36 @@ def test_recovery_edge_without_local_return_is_unchanged(monkeypatch):
     monkeypatch.setattr(qualification.managed, "latest_order",
         lambda *a: pytest.fail("unrelated edge must not inspect local history"))
     assert qualification._recovery_policy(None, 3, policy) == policy
+
+
+def test_three_native_functional_gates_share_one_verified_journal_not_human_transport(monkeypatch,observed):
+    from service1 import clientflow_native_rdp_qualification as native
+    from service1 import clientflow_file_qualification as files
+    from service1 import clientflow_terminal_qualification as terminal
+    from service1 import clientflow_visual_shout_qualification as visual
+    from service1 import clientflow_shout_qualification as shout
+    from service1 import clientflow_livestream_browser_qualification as ls
+    for module in (native,files,terminal,visual,shout,ls):
+        monkeypatch.setattr(module,"observe",lambda *a,**k:None)
+    live=[{"check":name,"state":"PASS","source":"synthetic"} for name in qualification.LIVE_REQUIRED]
+    live[0]["evidence"]={"boot_id":"test-only"}
+    monkeypatch.setattr(qualification,"observe_live_runtime",lambda *a:live)
+    calls=[]
+    proof={"rdp_login_verified":True,"input_verified":True,"browser_pixels_verified":True,
+           "physical_cleanup_verified":True}
+    def observe(*a,**k):
+        calls.append(1)
+        return proof
+    monkeypatch.setattr(native,"observe_functional",observe)
+    report=run()
+    assert len(calls)==1
+    rows={r["check"]:r for r in report["checks"]}
+    assert all(rows[name]["state"]=="PASS" and rows[name]["evidence"]==proof
+               for name in native.FUNCTIONAL_GATES)
+    assert rows["livestream_tab_visibility_and_concurrent_remote_desktop"]["state"]=="NOT_OBSERVED"
+    assert not report["promotion_authorized"]
+    def denied(*a,**k):
+        raise ValueError("invalid journal")
+    monkeypatch.setattr(native,"observe_functional",denied)
+    rows={r["check"]:r for r in run()["checks"]}
+    assert all(rows[name]["state"]=="FAIL" for name in native.FUNCTIONAL_GATES)

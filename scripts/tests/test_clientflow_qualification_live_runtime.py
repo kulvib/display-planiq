@@ -417,3 +417,36 @@ def test_sleep_cannot_override_stale_identity_or_supply_wake_pass(sample):
         browser_fullscreen_updated_at=NOW.timestamp())
     assert run(sample)[1]["state"]=="PASS"
     assert "browser_document" not in run(sample)[1]["evidence"]
+
+
+@pytest.mark.parametrize("change",["valid","missing","stale","future","before_install","bool","invalid_geometry","extra"])
+def test_functional_geometry_is_independent_and_fresh_without_changing_legacy_gate(sample,change):
+    display=sample[0].display.status_payload
+    value={"schema_version":1,"width":2560,"height":1080,"observed_at":NOW.timestamp()}
+    if change!="missing":
+        display["physical_display_geometry"]=value
+    if change=="stale": value["observed_at"]-=121
+    elif change=="future": value["observed_at"]+=61
+    elif change=="before_install": value["observed_at"]-=601
+    elif change=="bool": value["width"]=True
+    elif change=="invalid_geometry": value.update(width=8192,height=8192)
+    elif change=="extra": value["monitor_serial"]="not allowed"
+    row=run(sample)[1]
+    assert row["state"]=="PASS"
+    assert row["evidence"].get("physical_display_geometry")==(
+        {"width":2560,"height":1080} if change=="valid" else None)
+
+
+def test_display_agent_exports_only_actual_single_monitor_current_mode(monkeypatch):
+    from clientflow_runtime import display_agent
+    row={"schema_version":1,"action":"detect","ok":True,"error":None,"connected_count":1,
+         "output":"HDMI","updated_at":NOW.timestamp(),"outputs":[{"output":"HDMI","connected":True,
+             "current_width":2560,"current_height":1080,"serial":"private","width":3840,"height":2160}]}
+    monkeypatch.setattr(display_agent,"_read_object",lambda *a:row)
+    assert display_agent._physical_geometry()=={"schema_version":1,"width":2560,"height":1080,
+                                                "observed_at":NOW.timestamp()}
+    row["outputs"][0]["current_width"]=None
+    assert display_agent._physical_geometry() is None
+    row["outputs"][0]["current_width"]=2560
+    row["connected_count"]=2
+    assert display_agent._physical_geometry() is None

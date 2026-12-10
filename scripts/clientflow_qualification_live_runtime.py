@@ -180,6 +180,24 @@ def _kiosk(display, now):
             "actual_screen_content_verified": False}
 
 
+def physical_display_geometry(display, now, completed_at):
+    """Independent authenticated Display measurement, not an RDP assertion."""
+    value = display.get("physical_display_geometry")
+    if (not isinstance(value, dict)
+            or set(value) != {"schema_version", "width", "height", "observed_at"}
+            or type(value["schema_version"]) is not int or value["schema_version"] != 1
+            or not all(type(value[k]) is int and 16 <= value[k] <= 8192 for k in ("width", "height"))
+            or value["width"] * value["height"] > 32*1024*1024):
+        return None
+    stamp = value["observed_at"]
+    if (type(stamp) not in (int,float) or not math.isfinite(stamp)
+            or not 0 < stamp < 253402300799
+            or not fresh(datetime.fromtimestamp(stamp, timezone.utc), now, 120,
+                         skew=MAX_CLOCK_SKEW_SECONDS, not_before=completed_at)):
+        return None
+    return {"width": value["width"], "height": value["height"]}
+
+
 def _browser_surface(surface):
     """Validate only content-free metrics from the bounded local decoder."""
     expected = {"sample_width", "sample_height", "viewport_width", "viewport_height", "nonuniform"}
@@ -367,6 +385,9 @@ def evaluate_live_runtime(presence, policy, desired, now, completed_at):
     # Only use a document observed with the currently running fullscreen
     # browser and exact applied configuration. Legacy clients remain valid.
     if checks[1]["state"] == "PASS" and checks[5]["state"] == "PASS":
+        geometry = physical_display_geometry(display, now, completed_at)
+        if geometry is not None:
+            checks[1]["evidence"]["physical_display_geometry"] = geometry
         try:
             document = _kiosk_document(display, desired, now, completed_at)
             if document is not None:
