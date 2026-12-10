@@ -161,3 +161,41 @@ def test_owned_browser_startup_diagnostics_keep_exact_identity(tmp_path,monkeypa
 def test_cdp_start_budget_is_bounded(invalid):
     with pytest.raises(ValueError):
         asyncio.run(worker.wait_cdp(None,None,None,startup_timeout=invalid))
+
+
+
+@pytest.mark.parametrize("change",["valid","wrong_blank","child","foreign_url",
+    "error_navigation","other_frame","wrong_loader","changed_document"])
+def test_navigate_owned_browser_never_escapes_exact_document(monkeypatch,change):
+    page="http://localhost:12345/qualification.html"
+    blank={"id":"frame","url":"about:blank"}
+    tree={"frame":blank}
+    reply={"frameId":"frame","loaderId":"loader"}
+    after={"frameTree":{"frame":{"id":"frame","url":page,"loaderId":"loader"}}}
+    if change=="wrong_blank":blank["url"]="http://localhost:12345/other"
+    if change=="child":tree["childFrames"]=[{}]
+    if change=="foreign_url":page="https://example.invalid/qualification.html"
+    if change=="error_navigation":reply["errorText"]="ERR_FAILED"
+    if change=="other_frame":reply["frameId"]="other"
+    if change=="wrong_loader":after["frameTree"]["frame"]["loaderId"]="other"
+    if change=="changed_document":after["frameTree"]["frame"]["url"]="http://localhost:12345/other"
+    calls=[]
+    async def rpc(_socket,ident,method,params=None):
+        calls.append((ident,method,params))
+        if ident==1:return {"frameTree":tree}
+        if ident==2:return reply
+        if ident==3:return after
+        raise AssertionError("Unexpected CDP method")
+    monkeypatch.setattr(worker,"_rpc",rpc)
+    async def run():
+        identity=await worker.navigate_owned_page(None,page)
+        await worker.confirm_owned_page(None,page,identity)
+    if change=="valid":
+        asyncio.run(run())
+        assert calls==[(1,"Page.getFrameTree",None),(2,"Page.navigate",{"url":page}),
+            (3,"Page.getFrameTree",None)]
+    else:
+        with pytest.raises(ValueError):
+            asyncio.run(run())
+        if change in {"wrong_blank","child","foreign_url"}:
+            assert not any(c[1]=="Page.navigate" for c in calls)

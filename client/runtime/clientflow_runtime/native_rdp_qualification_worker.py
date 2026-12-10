@@ -16,6 +16,7 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -25,7 +26,7 @@ from urllib.request import ProxyHandler,build_opener
 from websockets.legacy.client import connect
 from websockets.legacy.server import serve
 
-from .browser_document import _rpc,_url_identity
+from .browser_document import _rpc,_url_identity,_frame
 from .browser_pixels import MAX_BASE64_BYTES
 from .livestream_browser_worker import CHROME,resource_ready,trusted_chrome
 from .native_rdp_browser_exercise import exercise_native_functional
@@ -86,6 +87,18 @@ def local_ticket(ws,ticket):
             {"planiq-ws-ticket",ticket},{"binary","planiq-ws-ticket",ticket})
             and ws.subprotocol=="planiq-ws-ticket")
 
+ 
+STARTUP_PHASES=frozenset({"chrome_launch","debugger_ready","page_navigated","control_open",
+    "browser_key","envelope_delivered","rdp_open","relay_ready","first_rdp_bytes",
+    "source_geometry","root_mapped","exercise_complete","browser_retired",
+    "control_closed","rdp_closed","control_failed","rdp_failed","worker_failed"})
+
+
+def startup_phase(phase):
+    # These are fixed stage names only, never raw browser errors or traffic.
+    require(phase in STARTUP_PHASES)
+    print("CLIENTFLOW_NATIVE_RDP_BROWSER_PHASE="+phase,file=sys.stderr,flush=True)
+
 
 class LocalBrowser:
     def __init__(self,wire,header,assets):
@@ -101,6 +114,7 @@ class LocalBrowser:
         self.stopped=asyncio.Event()
         self.mapped=asyncio.get_running_loop().create_future()
         self.completed=False
+        self.first_packet=False
 
     @property
     def control_path(self):
@@ -117,6 +131,7 @@ class LocalBrowser:
         try:
             if path==self.control_path and not self.control_used:
                 self.control_used=True
+                startup_phase("control_open")
                 raw=await asyncio.wait_for(ws.recv(),timeout=10)
                 require(isinstance(raw,str) and len(raw)<=8192)
                 key=json.loads(raw)
@@ -124,24 +139,32 @@ class LocalBrowser:
                         and key["type"]=="native_rdp_autologin_request" and key["managed"] is True
                         and key["request_id"]==self.header["request_id"]
                         and isinstance(key["public_key"],str) and re.fullmatch(r"[A-Za-z0-9_-]{87}",key["public_key"]))
+                startup_phase("browser_key")
                 await self.wire.send({"type":"public_key","public_key":key["public_key"]})
                 envelope=await self.wire.expect("envelope",("envelope",),timeout=170)
                 self.sealed.set()
                 await ws.send(json.dumps({"type":"native_rdp_autologin_envelope",
                     "request_id":self.header["request_id"],"envelope":envelope["envelope"]},separators=(",",":")))
+                startup_phase("envelope_delivered")
                 await ws.wait_closed()
                 if not self.completed:
+                    startup_phase("control_closed")
                     self.failed.set()
             elif path==self.rdp_path and self.sealed.is_set() and not self.rdp_used:
                 self.rdp_used=True
+                startup_phase("rdp_open")
                 await self.wire.send({"type":"open"})
                 await self.wire.expect("ready",timeout=25)
                 self.connected.set()
+                startup_phase("relay_ready")
 
                 async def up():
                     async for frame in ws:
                         require(type(frame) is bytes)
                         await self.wire.send(frame)
+                        if not self.first_packet:
+                            self.first_packet=True
+                            startup_phase("first_rdp_bytes")
 
                 async def down():
                     while True:
@@ -161,6 +184,8 @@ class LocalBrowser:
                     done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
                     for task in done:
                         task.result()
+                    if not self.stopped.is_set():
+                        startup_phase("rdp_closed")
                     require(self.stopped.is_set())
                 finally:
                     for task in tasks:
@@ -172,6 +197,7 @@ class LocalBrowser:
         except asyncio.CancelledError:
             raise
         except Exception:
+            startup_phase("control_failed" if path==self.control_path else "rdp_failed")
             self.failed.set()
             await ws.close(code=1011)
 
@@ -246,6 +272,31 @@ async def wait_cdp(process,profile,page_url,*,startup_timeout=35):
     if process.poll() is not None:
         phase="browser_exited"
     raise RuntimeError("Owned browser page unavailable: "+phase)
+
+
+async def navigate_owned_page(ws,page_url):
+    # Only the single fresh about:blank page of our disposable browser.
+    # No navigation authority is accepted from a remote message.
+    parsed=urlsplit(page_url)
+    require(parsed.scheme=="http" and parsed.hostname=="localhost"
+            and parsed.port is not None and not parsed.username and not parsed.password
+            and parsed.path=="/qualification.html" and not parsed.query and not parsed.fragment)
+    before=(await _rpc(ws,1,"Page.getFrameTree"))["frameTree"]
+    blank=before["frame"]
+    require(blank.get("url")=="about:blank" and not blank.get("parentId")
+            and not blank.get("unreachableUrl") and not before.get("childFrames")
+            and isinstance(blank.get("id"),str) and bool(blank["id"]))
+    result=await _rpc(ws,2,"Page.navigate",{"url":page_url})
+    require(not result.get("errorText") and not result.get("isDownload")
+            and result.get("frameId")==blank["id"]
+            and isinstance(result.get("loaderId"),str) and bool(result["loaderId"]))
+    # The caller independently enumerates the exact committed target again.
+    return blank["id"],result["loaderId"]
+
+
+async def confirm_owned_page(ws,page_url,identity):
+    frame=await _rpc(ws,3,"Page.getFrameTree")
+    require(_frame(frame)==(*identity,_url_identity(page_url)))
 
 
 async def source_geometry(ws,page_url,viewer_url):
@@ -335,31 +386,45 @@ async def run_browser(wire,header,assets,*,startup_timeout=35):
                     "XDG_DATA_HOME":str(root/"data")}
                 page_url=origin+"/qualification.html"
                 viewer_url=origin+"/native-rdp/viewer.html"
+                startup_phase("chrome_launch")
                 process=subprocess.Popen([str(chrome),"--headless=new","--disable-gpu",
                     "--disable-dev-shm-usage","--disable-background-networking","--disable-component-update",
                     "--disable-sync","--disable-breakpad","--no-first-run","--no-default-browser-check",
                     f"--window-size={width},{height}","--remote-debugging-address=127.0.0.1",
-                    "--remote-debugging-port=0",f"--user-data-dir={profile}",page_url],
+                    "--remote-debugging-port=0",f"--user-data-dir={profile}","about:blank"],
                     stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                     env=environment,start_new_session=True,close_fds=True)
                 try:
-                    socket_url=await local.wait(wait_cdp(process,profile,page_url,
+                    started=time.monotonic()
+                    socket_url=await local.wait(wait_cdp(process,profile,"about:blank",
                         startup_timeout=startup_timeout),startup_timeout+2)
-                    await local.wait(local.connected.wait(),190)
+                    startup_phase("debugger_ready")
                     async with connect(socket_url,open_timeout=2,close_timeout=1,
                                        max_size=MAX_BASE64_BYTES+65536) as ws:
+                        identity=await local.wait(navigate_owned_page(ws,page_url),10)
+                        remaining=max(1,min(90,int(startup_timeout-(time.monotonic()-started))))
+                        committed=await local.wait(wait_cdp(process,profile,page_url,
+                            startup_timeout=remaining),remaining+2)
+                        require(committed==socket_url)
+                        await local.wait(confirm_owned_page(ws,page_url,identity),5)
+                        startup_phase("page_navigated")
+                        await local.wait(local.connected.wait(),190)
                         source=await local.wait(source_geometry(ws,page_url,viewer_url),22)
+                        startup_phase("source_geometry")
                         await wire.send({"type":"begin"})
                         deadline=await local.wait(local.mapped,12)
+                        startup_phase("root_mapped")
                         result=await local.wait(exercise_native_functional(ws,page_url=page_url,
                             viewer_url=viewer_url,source=source,seed=header["seed"],
                             physical_display=physical,deadline=deadline),max(0,deadline-time.monotonic()))
+                        startup_phase("exercise_complete")
                         await asyncio.sleep(FINAL_SECONDS)
                         local.completed=True
                         await wire.send({"type":"result","browser":result})
                         await local.wait(local.stopped.wait(),12)
                 finally:
                     await asyncio.to_thread(retire,process)
+                    startup_phase("browser_retired")
     finally:
         if thread is not None:
             await asyncio.to_thread(server.shutdown)
@@ -398,6 +463,7 @@ def main():
             asyncio.run(accept_job(server))
         except Exception:
             # Intentionally do not log URL, challenge, sealed envelope or pixels.
+            startup_phase("worker_failed")
             return 1
     return 0
 

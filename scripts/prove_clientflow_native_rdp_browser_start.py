@@ -121,7 +121,7 @@ async def prove(raw):
     def spawn(args,**kwargs):
         # This one CI proof is intentionally separate from production sandbox
         # qualification. Hosted CI may not permit Chrome user namespaces.
-        assert "--no-sandbox" not in args and args[-1].startswith("http://localhost:")
+        assert "--no-sandbox" not in args and args[-1]=="about:blank"
         process=real_spawn([args[0],"--no-sandbox","--no-proxy-server",
             "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
             *args[1:]],**kwargs)
@@ -137,7 +137,9 @@ async def prove(raw):
             if task in done:
                 task.result()
                 raise AssertionError("Worker finished without actual RDP negotiation")
-            assert wire.first in done and wire.first.result()>0, "No actual WASM RDP startup"
+            assert wire.first in done and wire.first.result()>0, (
+                "No actual WASM RDP startup; sealed="+str(wire.envelope is not None)
+                +" relay_open="+str(wire.opened))
             assert wire.opened and len(processes)==1
         finally:
             # Do not mask an original startup exception with a cancellation
