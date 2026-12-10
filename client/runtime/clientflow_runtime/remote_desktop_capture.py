@@ -17,6 +17,7 @@ import pwd
 import select
 import stat
 import subprocess
+import sys
 import threading
 import time
 from typing import Any
@@ -236,11 +237,18 @@ class _MutterWorkerClient:
                     process.stdin.flush()
                     response = self._read_response(process, timeout=12)
                 except (BrokenPipeError, OSError, TimeoutError, RuntimeError):
+                    if visual_marker is not None:
+                        print("CLIENTFLOW_VISUAL_CAPTURE_BROKER_DENIED=worker_ipc",
+                              file=sys.stderr, flush=True)
                     self._stop_locked()
                     if attempt == 0:
                         continue
                     raise
                 if response.get("ok") is not True:
+                    if visual_marker is not None:
+                        print("CLIENTFLOW_VISUAL_CAPTURE_BROKER_DENIED=worker_response",
+                              file=sys.stderr, flush=True)
+                        raise RuntimeError("Visual qualification capture denied")
                     raise RuntimeError(str(response.get("error") or "Mutter/PipeWire capture fejlede"))
                 if visual_marker is not None:
                     if (set(response) != {"ok","marker_visible","nonuniform","monitor","sample_observed_ns"}
@@ -248,6 +256,8 @@ class _MutterWorkerClient:
                             or type(response["nonuniform"]) is not bool
                             or not isinstance(response["monitor"],str) or not response["monitor"]
                             or type(response["sample_observed_ns"]) is not int):
+                        print("CLIENTFLOW_VISUAL_CAPTURE_BROKER_DENIED=response_shape",
+                              file=sys.stderr, flush=True)
                         raise RuntimeError("Invalid content-free visual capture response")
                     return {key:value for key,value in response.items() if key != "ok"}
                 data = str(response.get("data") or "")
