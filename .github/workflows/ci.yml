@@ -384,6 +384,14 @@ jobs:
         working-directory: frontend
         run: npm run build
 
+      - name: Build exact isolated native RDP qualification browser
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/buildNativeRdpQualification.mjs "$RUNNER_TEMP/native-rdp-browser"
+          python3 ../scripts/build_native_rdp_qualification_archive.py --root "$RUNNER_TEMP/native-rdp-browser" --output "$RUNNER_TEMP/native-rdp-qualification.tar"
+
       - name: Execute isolated rendered ClientFlow browser qualification
         working-directory: frontend
         run: node scripts/runReleaseBrowserQualification.mjs

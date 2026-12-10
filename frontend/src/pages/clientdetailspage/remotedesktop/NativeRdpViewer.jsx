@@ -16,7 +16,7 @@ import { createNativeHttpsBridge } from "./nativeRdpHttpsBridge.mjs";
  * Removing the iframe destroys its WASM heap, sockets and threads.
  * RDP credentials never go through a PlanIQ HTTP endpoint or storage.
  */
-export default function NativeRdpViewer({ clientId, sessionId, requestAutologin, autologinMessage, desired = true, onDesiredChange, idleStopped = false, idleWarningOpen = false, confirmedDisplay = null }) {
+export default function NativeRdpViewer({ clientId, sessionId, requestAutologin, autologinMessage, desired = true, onDesiredChange, idleStopped = false, idleWarningOpen = false, confirmedDisplay = null, isolatedTransport = null }) {
   const iframeRef = useRef(null);
   const httpsBridgeRef = useRef(null);
   const panelRef = useRef(null);
@@ -154,13 +154,16 @@ export default function NativeRdpViewer({ clientId, sessionId, requestAutologin,
       if (!credentials?.username || !credentials?.password || !verifiedFingerprint || !sessionId) {
         throw new Error("GNOME RDP-login er ikke gyldigt.");
       }
-      const issued = await createBrowserWsTicket(clientId, "remote_desktop");
+      const issued = isolatedTransport
+        ? { ticket: isolatedTransport.ticket, subprotocol: "planiq-ws-ticket" }
+        : await createBrowserWsTicket(clientId, "remote_desktop");
       if (operationRef.current !== operation) return;
-      const browserUrl = getRemoteDesktopBrowserWsUrl(clientId);
+      const browserUrl = isolatedTransport ? isolatedTransport.tunnelUrl : getRemoteDesktopBrowserWsUrl(clientId);
       if (!browserUrl.endsWith("/ws") || !issued?.ticket) {
         throw new Error("RDP-browsergodkendelsen blev ikke oprettet.");
       }
-      const tunnelUrl = browserUrl.replace(/\/ws$/, "/native-rdp/" + encodeURIComponent(sessionId) + "/ws");
+      const tunnelUrl = isolatedTransport ? browserUrl
+        : browserUrl.replace(/\/ws$/, "/native-rdp/" + encodeURIComponent(sessionId) + "/ws");
       setBoot({
         tunnelUrl, ticket: issued.ticket, subprotocol: issued.subprotocol,
         username: credentials.username, password: credentials.password, fingerprint: verifiedFingerprint,
@@ -176,7 +179,7 @@ export default function NativeRdpViewer({ clientId, sessionId, requestAutologin,
       setStatus("Forbindelsen kunne ikke oprettes. Prøv igen.");
       setWorking(false);
     }
-  }, [clientId, sessionId, verifyWasm, cancelManaged]);
+  }, [clientId, sessionId, verifyWasm, cancelManaged, isolatedTransport]);
 
   const startAutomatic = useCallback(async () => {
     if (!automatic || !sessionId || working || launchInProgressRef.current || !requestAutologin) return;
@@ -194,7 +197,9 @@ export default function NativeRdpViewer({ clientId, sessionId, requestAutologin,
     try {
       await verifyWasm();
       if (operationRef.current !== operation) return;
-      const handle = await createNativeRdpAutologin(sessionId, Number(clientId));
+      const handle = isolatedTransport
+        ? await createNativeRdpAutologin(sessionId, Number(clientId), undefined, () => isolatedTransport.requestId)
+        : await createNativeRdpAutologin(sessionId, Number(clientId));
       if (operationRef.current !== operation) return;
       autoLoginRef.current = handle;
       setAutoPendingRequestId(handle.request.request_id);
@@ -213,7 +218,7 @@ export default function NativeRdpViewer({ clientId, sessionId, requestAutologin,
       setWorking(false);
       setStatus("Forbindelsen kunne ikke oprettes. Prøv igen.");
     }
-  }, [automatic, clientId, sessionId, working, requestAutologin, verifyWasm, cancelManaged, onDesiredChange]);
+  }, [automatic, clientId, sessionId, working, requestAutologin, verifyWasm, cancelManaged, onDesiredChange, isolatedTransport]);
 
   useEffect(() => {
     if (!automatic || !desired || !sessionId || working || autoAttemptedRef.current) return undefined;
@@ -226,7 +231,7 @@ export default function NativeRdpViewer({ clientId, sessionId, requestAutologin,
   // Retry an unexpectedly lost, previously active transport. A denied setup
   // requires explicit user action; no credentials or tickets are replayed.
   useEffect(() => {
-    if (!recovering || !desired || !sessionId || working) return undefined;
+    if (isolatedTransport || !recovering || !desired || !sessionId || working) return undefined;
     const delays = [3000, 6000, 12000];
     const delay = delays[retryCountRef.current];
     if (delay === undefined) {
@@ -240,7 +245,7 @@ export default function NativeRdpViewer({ clientId, sessionId, requestAutologin,
       void startAutomatic();
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [recovering, desired, sessionId, working, startAutomatic]);
+  }, [recovering, desired, sessionId, working, startAutomatic, isolatedTransport]);
 
   useEffect(() => {
     if (!automatic || !working || !autologinMessage || !autoLoginRef.current) return;
@@ -297,7 +302,7 @@ export default function NativeRdpViewer({ clientId, sessionId, requestAutologin,
 
   const onLoad = useCallback(() => {
     if (!boot || !iframeRef.current?.contentWindow) return;
-    const https = import.meta.env.VITE_NATIVE_RDP_TRANSPORT === "https";
+    const https = !isolatedTransport && import.meta.env.VITE_NATIVE_RDP_TRANSPORT === "https";
     const transfers = [];
     if (https) {
       if (import.meta.env.VITE_NATIVE_BINARY_HTTPS_ENABLED !== "true") {
@@ -328,7 +333,7 @@ export default function NativeRdpViewer({ clientId, sessionId, requestAutologin,
         : null,
     }, window.location.origin, transfers);
     setBoot(null);
-  }, [boot, sessionId, displayMode, zoom, clientId, cancelManaged, confirmedDisplay]);
+  }, [boot, sessionId, displayMode, zoom, clientId, cancelManaged, confirmedDisplay, isolatedTransport]);
 
   const chooseDisplayMode = useCallback((mode, percent = 100) => {
     if (mode !== "fit" && mode !== "native" &&

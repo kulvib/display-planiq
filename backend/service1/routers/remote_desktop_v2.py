@@ -1339,6 +1339,7 @@ class FunctionalRdpJob:
     reply_received: bool = False
     checked_at: float = -1.0
     check_result: bool = False
+    assets: dict | None = None
 
     @property
     def client_id(self):
@@ -1447,6 +1448,8 @@ async def _run_functional_qualification(channel, runtime_commit):
         if (CONTROL_AGENTS.get(channel.client_id) is not channel
                 or not await asyncio.to_thread(_remote_desktop_agent_channel_valid, channel)):
             return
+        from ..clientflow_native_rdp_assets import read_archive
+        _, asset_metadata = await asyncio.to_thread(read_archive)
         reserved = await asyncio.to_thread(_reserve_functional_qualification, channel, runtime_commit)
         if reserved is None:
             return
@@ -1456,12 +1459,13 @@ async def _run_functional_qualification(channel, runtime_commit):
             return
         grant = secrets.token_urlsafe(32)
         job = FunctionalRdpJob(channel, payload["session_id"], payload["request_id"], bound,
-            hashlib.sha256(grant.encode("ascii")).hexdigest(), time.monotonic()+remaining)
+            hashlib.sha256(grant.encode("ascii")).hexdigest(), time.monotonic()+remaining,
+            assets=asset_metadata)
         if CONTROL_AGENTS.get(channel.client_id) is not channel or FUNCTIONAL_QUALIFICATION_JOBS:
             return
         FUNCTIONAL_QUALIFICATION_JOBS[job.session_id] = job
         await asyncio.wait_for(_send_agent(channel, {"type": "native_rdp_functional_start",
-            **payload, "browser_grant": grant}), timeout=5)
+            **payload, **asset_metadata, "browser_grant": grant}), timeout=5)
         del grant
         reply = await asyncio.wait_for(job.reply.get(), timeout=max(0,job.deadline-time.monotonic()))
         if reply.get("type") != "native_rdp_functional_result" or not job.owned():
@@ -1514,6 +1518,28 @@ async def functional_qualification_tick():
     # machine RDP sessions or fleet-wide graphical workload.
     for channel in channels:
         await _run_functional_qualification(channel,runtime)
+
+
+@router.get("/remote-desktop-agent/clients/{client_id}/native-qualification/{session_id}/assets")
+async def functional_browser_assets(client_id:int,session_id:str,request:Request):
+    from ..clientflow_native_rdp_assets import read_archive
+    if request.headers.get("origin") is not None:
+        raise HTTPException(403,"Machine qualification assets denied")
+    try:
+        with Session(engine) as session:
+            credential=verify_remote_desktop_agent_token(session,_extract_agent_bearer(request),client_id=client_id)
+        job=FUNCTIONAL_QUALIFICATION_JOBS.get(session_id)
+        grant=request.headers.get("x-clientflow-qualification","")
+        if (job is None or job.client_id!=client_id
+                or not job.matches_credential(credential.id,int(credential.token_version))
+                or not job.matches_grant(grant) or not job.valid()):
+            raise ValueError("Machine job differs")
+        raw,metadata=await asyncio.to_thread(read_archive)
+        if metadata!=job.assets or not job.matches_grant(grant) or not job.owned():
+            raise ValueError("Machine browser build differs")
+        return Response(content=raw,media_type="application/octet-stream",headers={"Cache-Control":"no-store"})
+    except Exception:
+        raise HTTPException(403,"Machine qualification assets denied") from None
 
 
 async def _handle_file_agent_message(client_id: int, message: dict[str, Any]) -> None:

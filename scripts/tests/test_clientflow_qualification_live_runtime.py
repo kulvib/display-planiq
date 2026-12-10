@@ -450,3 +450,33 @@ def test_display_agent_exports_only_actual_single_monitor_current_mode(monkeypat
     row["outputs"][0]["current_width"]=2560
     row["connected_count"]=2
     assert display_agent._physical_geometry() is None
+
+
+def test_geometry_checkpoint_does_not_change_display_or_wake_sleep(monkeypatch):
+    from contextlib import contextmanager
+    from clientflow_runtime import display_agent as agent
+    clock=[100.]
+    runtime={"state":"running","browser_requested":True,"display_power":"on"}
+    calls=[]
+    @contextmanager
+    def lock(*,blocking):
+        assert blocking is False
+        yield
+    monkeypatch.setattr(agent,"display_control_lock",lock)
+    monkeypatch.setattr(agent.time,"monotonic",lambda:clock[0])
+    monkeypatch.setattr(agent,"_read_object",lambda _:runtime)
+    monkeypatch.setattr(agent,"_physical_geometry",lambda:None)
+    monkeypatch.setattr(agent,"call",lambda *a,**k:calls.append((a,k)))
+    checkpoint=agent.GeometryCheckpoint()
+    checkpoint.refresh()
+    assert calls==[((agent.RUNTIME_SOCKET,{"action":"detect_resolution"}),{"timeout":8})]
+    clock[0]+=29
+    checkpoint.refresh()
+    assert len(calls)==1
+    clock[0]+=31
+    runtime.update(state="stopped",display_power="off",browser_requested=False)
+    checkpoint.refresh()
+    assert len(calls)==1
+    runtime.update(state="running",display_power="on",browser_requested=True)
+    checkpoint.refresh()
+    assert len(calls)==2

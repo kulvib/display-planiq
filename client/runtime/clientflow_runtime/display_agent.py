@@ -15,6 +15,7 @@ from .config import DomainCredential
 from .constants import Domain
 from .display_local_control import (
     POWER_STATE_PATH,
+    RUNTIME_SOCKET,
     display_control_lock,
     record_calendar_manual_override,
     runtime_action,
@@ -112,6 +113,38 @@ def _status() -> dict[str, Any]:
     }
 
 
+class GeometryCheckpoint:
+    """Refresh the read-only Mutter measurement, never change the display mode."""
+    def __init__(self):
+        self.last_attempt=None
+
+    def refresh(self):
+        now=time.monotonic()
+        if self.last_attempt is not None and now-self.last_attempt<30:
+            return
+        runtime=_read_object(STATUS_PATH)
+        if (not isinstance(runtime,dict) or runtime.get("state")!="running"
+                or runtime.get("browser_requested") is not True or runtime.get("display_power")=="off"):
+            return
+        geometry=_physical_geometry()
+        if geometry is not None and 0<=time.time()-geometry["observed_at"]<40:
+            return
+        self.last_attempt=now
+        try:
+            with display_control_lock(blocking=False):
+                runtime=_read_object(STATUS_PATH)
+                if (isinstance(runtime,dict) and runtime.get("state")=="running"
+                        and runtime.get("browser_requested") is True
+                        and runtime.get("display_power")!="off"):
+                    call(RUNTIME_SOCKET,{"action":"detect_resolution"},timeout=8)
+        except (OSError,RpcError):
+            return
+
+    def status(self):
+        self.refresh()
+        return _status()
+
+
 def _send_countdown_transition(transport: DomainTransport, phase: str, token: str) -> None:
     """Send the current state only, never an obsolete countdown snapshot."""
     payload = _status()
@@ -143,7 +176,7 @@ def main() -> int:
         QueueAgent(
             transport,
             _handle,
-            status_payload=_status,
+            status_payload=GeometryCheckpoint().status,
             report_status_after_command=True,
             piggyback_status_on_claim=True,
         ).run_forever()
