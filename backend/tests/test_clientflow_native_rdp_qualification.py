@@ -173,3 +173,77 @@ def test_functional_observer_never_passes_relay_only(monkeypatch):
     journal[q.FUNCTIONAL_TRANSPORT]=[]
     with pytest.raises(ValueError):
         q.observe_functional(None,row.client_id,runtime_commit=bound["runtime_commit"],now=now)
+
+
+@pytest.mark.parametrize("kind", ["rdp", "shout"])
+@pytest.mark.parametrize("case", ["failed", "expired", "completed", "human",
+    "wrong_client", "wrong_reason", "missing_start", "forged_start", "proof", "not_expired"])
+def test_graphical_probe_closure_never_mints_or_overwrites_proof(monkeypatch, kind, case):
+    from service1 import clientflow_rd_qualification_binding as lifecycle
+    from service1 import clientflow_file_qualification as files
+    from service1 import clientflow_managed_rollout as managed
+    from service1 import clientflow_visual_shout_qualification as visual
+    now,bound,row,start,transport,proof = functional_fixture()
+    reason, start_kind, proof_kind = ((q.FUNCTIONAL_REASON,q.FUNCTIONAL_START,q.FUNCTIONAL_PROOF)
+        if kind == "rdp" else (visual.REASON,visual.START,visual.PROOF))
+    row.user_agent = reason
+    row.status = "connected" if kind == "rdp" else "authorized"
+    row.disconnected_at = None
+    row.close_reason = None
+    start.event_type = start_kind
+    added, locks = [], []
+    journal = {start_kind:[start],proof_kind:[]}
+    if case == "expired": now = row.expires_at + timedelta(seconds=1)
+    if case == "completed":
+        row.status = "disconnected"
+        row.close_reason = reason
+        journal[proof_kind] = [proof]
+    if case == "human": row.requested_by_user_id = 7
+    if case == "wrong_client": row.client_id = 43
+    if case == "wrong_reason": row.user_agent = "other"
+    if case == "missing_start": journal[start_kind] = []
+    if case == "forged_start": start.actor_user_id = 7
+    if case == "proof": journal[proof_kind] = [proof]
+    monkeypatch.setattr(managed,"lock_system_client",lambda session,cid:locks.append(cid))
+    monkeypatch.setattr(files,"events",lambda session,sid,event:journal[event])
+    session = SimpleNamespace(get=lambda *args:row,add=added.append)
+    def close():
+        return lifecycle.close_unsuccessful_probe(session,row.id,bound["client_id"],
+            probe_reason=reason,now=now,expired_only=case in {"expired","not_expired"})
+    if case in {"human","wrong_client","wrong_reason","missing_start","forged_start","proof"}:
+        with pytest.raises(ValueError):
+            close()
+        assert not added
+    elif case in {"completed","not_expired"}:
+        assert close() is False and not added
+        if case == "completed": assert row.close_reason == reason
+    else:
+        original_expiry = row.expires_at
+        assert close() is True
+        assert row.status == case and row.expires_at == original_expiry
+        assert len(added) == 2 and added[0] is row
+        assert added[1].event_type == case and added[1].event_type != proof_kind
+        assert added[1].details == {"reason":row.close_reason,"final_status":case}
+        assert close() is False and len(added) == 2
+    assert locks and set(locks) == {bound["client_id"]}
+
+
+def test_graphical_expiry_sweep_is_bounded_and_deterministic(monkeypatch):
+    from service1 import clientflow_rd_qualification_binding as lifecycle
+    from service1 import clientflow_visual_shout_qualification as visual
+    now = datetime.now(timezone.utc)
+    rows = [("z",5,q.FUNCTIONAL_REASON),("b",3,visual.REASON),("a",3,q.FUNCTIONAL_REASON)]
+    calls = []
+    def execute(query):
+        sql = str(query.compile(compile_kwargs={"literal_binds":True}))
+        assert "LIMIT 32" in sql and "requested_by_user_id IS NULL" in sql
+        assert q.FUNCTIONAL_REASON in sql and visual.REASON in sql
+        assert "expires_at <=" in sql
+        return SimpleNamespace(all=lambda:rows)
+    def close(session,sid,cid,**kw):
+        assert kw["expired_only"] is True and kw["now"] == now
+        calls.append((sid,cid,kw["probe_reason"]))
+        return True
+    monkeypatch.setattr(lifecycle,"close_unsuccessful_probe",close)
+    assert lifecycle.expire_graphical_probes(SimpleNamespace(exec=execute),now=now) == 3
+    assert calls == [rows[2],rows[1],rows[0]]
