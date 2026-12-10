@@ -2177,3 +2177,38 @@ calendar cycle. Outstanding: actual RD assertion/root cause, Shout
 proof, concurrent Livestream/RD, real Control Room and release UI
 browser producers, calendar evidence and final qualification. No new
 PASS may be claimed from this implementation or CI.
+
+
+### 69F-I144-B — independent graphical failure boundaries
+
+I144-A confirmed deployment d8263359-3833-4579-a845-ce63f9b0c51a
+(1262, completed 2026-12-10 20:33:48.640392Z), three persistent RD
+orders (two connected with transport receipts, third authorized with
+only start), two authorized Shout orders without proof, and six of
+seven live checks PASS. The kiosk check was NOT_OBSERVED with the
+explicit planned_display_sleep diagnostic: schedule off, no manual
+override, calendar running. Render reported 23/33 after the natural
+22:00 local sleep. No database or client changes were made by either
+diagnostic. Do not treat this scheduled sleep as a new failure.
+
+I144-B reproduced visual Shout denial before_surface at 20:44:48Z
+and 20:56:42Z. The overlay had not been admitted. The third RD
+attempt reached root_mapped at 21:00:02Z and worker_failed at
+21:00:06Z. It overlapped scheduled sleep but repeated the earlier
+4–5 second post-map pattern. Neither observation establishes the
+exact failed assertion. The initial CI on #601 passed (48647450157,
+PostgreSQL smoke 48647450049); subsequent edits need new CI.
+
+Separate Shout RPC, response shape, marker, nonuniformity, monitor
+identity and fresh-sample denial stages. Distinguish the existing
+Mutter stream start, GStreamer pipeline, fresh sample, RGB layout
+and buffer path, and pixel measurement; log only fixed codes and
+bounded attempt ordinal, not exception strings, raw pixels or
+monitor identities. Preserve every existing positive acceptance
+guard and the capture cleanup. Serialize admission of the two
+graphical coordinator ticks before reservation and registration;
+do not allow independent async ticks to start competing graphical
+jobs. This lock does not prevent the future dedicated, explicitly
+coordinated Livestream/RD integration exercise. No deadline or
+retry bound is extended. These changes do not assert physical PASS
+or establish the root cause of a previously failed capture.
