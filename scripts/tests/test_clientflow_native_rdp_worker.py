@@ -199,3 +199,35 @@ def test_navigate_owned_browser_never_escapes_exact_document(monkeypatch,change)
             asyncio.run(run())
         if change in {"wrong_blank","child","foreign_url"}:
             assert not any(c[1]=="Page.navigate" for c in calls)
+
+
+def test_exercise_failure_logging_is_allowlisted_and_content_free(capsys):
+    worker.report_exercise_failure("presentation_initial_fit","geometry_before_surface")
+    assert capsys.readouterr().err == (
+        "CLIENTFLOW_NATIVE_RDP_BROWSER_PHASE=exercise_failed "
+        "step=presentation_initial_fit observation=geometry_before_surface\n")
+    for step,observation in [("secret","geometry_before_surface"),
+                             ("presentation_initial_fit","https://private.invalid/")]:
+        with pytest.raises(ValueError):
+            worker.report_exercise_failure(step,observation)
+    assert capsys.readouterr().err == ""
+
+
+def test_functional_exercise_reports_exact_stage_without_swallowing_failure(monkeypatch):
+    import time
+    from clientflow_runtime import native_rdp_browser_exercise as exercise
+    reports = []
+    async def presentation(self, marker, physical):
+        self.step("presentation_initial_fit")
+        self.observe_phase("geometry_before_scale")
+        raise ValueError("private diagnostic detail")
+    monkeypatch.setattr(exercise.Exercise,"presentation",presentation)
+    async def run():
+        with pytest.raises(ValueError,match="private diagnostic detail"):
+            await exercise.exercise_native_functional(None,
+                page_url="http://localhost:12345/qualification.html",
+                viewer_url="http://localhost:12345/native-rdp/viewer.html",
+                source=(1920,1080),seed="a"*64,physical_display=(1920,1080),
+                deadline=time.monotonic()+10,diagnostic=lambda *args:reports.append(args))
+    asyncio.run(run())
+    assert reports == [("presentation_initial_fit","geometry_before_scale")]
