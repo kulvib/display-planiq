@@ -114,28 +114,32 @@ async def prove(raw):
     header=protocol.validate_header({"type":"job","client_id":37,
         "session_id":str(uuid.uuid4()),"request_id":str(uuid.uuid4()),"seed":"a"*64,
         "physical_display":{"width":1280,"height":720},"asset_size":len(raw),
-        "asset_sha256":digest,"deadline":time.monotonic()+120})
+        "asset_sha256":digest,"deadline":time.monotonic()+180})
     wire=StartupWire(header,root_sealer())
     processes=[]
     real_spawn=subprocess.Popen
     def spawn(args,**kwargs):
         # This one CI proof is intentionally separate from production sandbox
         # qualification. Hosted CI may not permit Chrome user namespaces.
-        assert "--no-sandbox" not in args and args[-1].startswith("http://localhost:")
+        assert "--no-sandbox" not in args and args[-1]=="about:blank"
         process=real_spawn([args[0],"--no-sandbox","--no-proxy-server",
             "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
             *args[1:]],**kwargs)
         processes.append(process)
         return process
     with patch.object(worker,"trusted_chrome",ci_browser), patch.object(worker.subprocess,"Popen",spawn):
-        task=asyncio.create_task(worker.run_browser(wire,header,bodies))
+        # Match the existing real Chromium document proof's cold-start budget.
+        # This is a CI-only argument; installed worker defaults to 35 seconds.
+        task=asyncio.create_task(worker.run_browser(wire,header,bodies,startup_timeout=90))
         try:
-            done,_=await asyncio.wait((task,wire.first),timeout=75,
+            done,_=await asyncio.wait((task,wire.first),timeout=135,
                                       return_when=asyncio.FIRST_COMPLETED)
             if task in done:
                 task.result()
                 raise AssertionError("Worker finished without actual RDP negotiation")
-            assert wire.first in done and wire.first.result()>0, "No actual WASM RDP startup"
+            assert wire.first in done and wire.first.result()>0, (
+                "No actual WASM RDP startup; sealed="+str(wire.envelope is not None)
+                +" relay_open="+str(wire.opened))
             assert wire.opened and len(processes)==1
         finally:
             # Do not mask an original startup exception with a cancellation
@@ -160,4 +164,4 @@ if __name__=="__main__":
         raw=stream.read(assets.MAX_ARCHIVE+1)
     if not 0<len(raw)<=assets.MAX_ARCHIVE:
         raise SystemExit("Qualification archive size differs")
-    asyncio.run(asyncio.wait_for(prove(raw),timeout=100))
+    asyncio.run(asyncio.wait_for(prove(raw),timeout=160))
