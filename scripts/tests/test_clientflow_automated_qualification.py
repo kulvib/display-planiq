@@ -400,3 +400,21 @@ def test_three_native_functional_gates_share_one_verified_journal_not_human_tran
     monkeypatch.setattr(native,"observe_functional",denied)
     rows={r["check"]:r for r in run()["checks"]}
     assert all(rows[name]["state"]=="FAIL" for name in native.FUNCTIONAL_GATES)
+
+
+
+@pytest.mark.parametrize("state,expected", [("PASS","PASS"),("FAIL","FAIL"),
+    ("NOT_OBSERVED","NOT_OBSERVED"),("invalid","NOT_OBSERVED")])
+def test_calendar_is_independent_required_gate_from_authenticated_live_observer(monkeypatch, observed, state, expected):
+    live = [{"check": name, "state": "PASS", "source": "synthetic_test_only"}
+            for name in qualification.LIVE_REQUIRED]
+    live[0]["evidence"] = {"calendar_qualification": {"state": state,
+        "evidence": {"scheduled_sleep_verified": True, "calendar_reboot_verified": True,
+                     "kiosk_restored_verified": True}}}
+    monkeypatch.setattr(qualification, "observe_live_runtime", lambda *a: live)
+    report = run()
+    rows = {row["check"]: row for row in report["checks"]}
+    assert len(rows) == 33
+    assert rows["calendar_scheduled_sleep_wake_reboot"]["state"] == expected
+    assert report["promotion_authorized"] is False
+    assert report["all_required_checks_passed"] is False

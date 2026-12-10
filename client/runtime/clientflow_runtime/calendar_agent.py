@@ -468,7 +468,11 @@ def _apply_calendar_state(
         with display_control_lock():
             set_display_power("off")
             if qualification_context is not None:
-                state["qualification_sleep"] = _capture_qualification_sleep(qualification_context, now_epoch)
+                try:
+                    state["qualification_sleep"] = _capture_qualification_sleep(qualification_context, now_epoch)
+                except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                    # An unavailable proof must not change the completed power action.
+                    state["qualification_sleep"] = None
         return
     if desired != "on":
         raise CalendarPlanError("Ukendt calendar desired state")
@@ -492,16 +496,15 @@ def _apply_calendar_state(
     state["last_wake_reboot_day"] = _local_day(now_epoch)
     state["last_wake_reboot_boot_id"] = boot_id
     state["last_wake_reboot_error"] = ""
-    wake = _prepare_qualification_wake(qualification_context, state, now_epoch, boot_id)
+    try:
+        wake = _prepare_qualification_wake(qualification_context, state, now_epoch, boot_id)
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        wake = None
     if qualification_context is not None:
         state["qualification_cycle"] = None
     _save_scheduler_state(state)
     try:
         receipt = _request_calendar_reboot()
-        if wake is not None and receipt == {"reboot_requested": True}:
-            state["qualification_cycle"] = _qualification_cycle_record({**wake, "accepted_at": time.time()})
-            if state["qualification_cycle"] is not None:
-                _save_scheduler_state(state)
     except (RpcError, OSError, RuntimeError, ValueError):
         state["last_wake_reboot_error"] = "reboot_request_failed"
         _save_scheduler_state(state)
@@ -510,6 +513,16 @@ def _apply_calendar_state(
             set_display_power("on")
             runtime_action("start_browser", payload={"source": "calendar"})
         raise
+    if wake is not None and receipt == {"reboot_requested": True}:
+        state["qualification_cycle"] = _qualification_cycle_record({**wake, "accepted_at": time.time()})
+        if state["qualification_cycle"] is not None:
+            try:
+                _save_scheduler_state(state)
+            except OSError:
+                # The canonical reboot was already accepted. Never turn a
+                # failed optional qualification receipt write into a retry or
+                # physical wake on the outgoing boot.
+                state["qualification_cycle"] = None
 
 
 
