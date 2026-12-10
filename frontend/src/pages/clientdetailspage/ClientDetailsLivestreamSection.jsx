@@ -11,7 +11,7 @@ import { useAuth } from "../../auth/AuthProvider";
 import { apiUrl, authenticatedFetch, authHeaders, getAuthSessionSignal, updateClient } from "../../api";
 import { MOBILE_LIVESTREAM_DURATIONS } from "../../utils/mobileLivestreamTiming.mjs";
 import { isPlayableHlsHealth } from "../../utils/livestreamHealth.mjs";
-import { createLivestreamBrowserTiming, createHlsReserveController, latestManifestSegment, hlsHttpTransportLabel, livestreamLatencyStatus } from "./livestreamBrowserTiming.mjs";
+import { createLivestreamViewerLease, createLivestreamBrowserTiming, createHlsReserveController, latestManifestSegment, hlsHttpTransportLabel, livestreamLatencyStatus } from "./livestreamBrowserTiming.mjs";
 import { useMobileLivestreamSession } from "../../utils/useMobileLivestreamSession";
 import { bindLivestreamFrameObservation, LIVE_FRAME_MAX_AGE_MS } from "./livestreamFrameObservation.mjs";
 import LivestreamFullscreenViewport from "./LivestreamFullscreenViewport.jsx";
@@ -689,8 +689,7 @@ export default function ClientDetailsLivestreamSection({
   const [bufferStats, setBufferStats] = useState(null);
   const [mediaTransport, setMediaTransport] = useState(null);
   const [frameObservation, setFrameObservation] = useState(null);
-  const viewerIdRef = useRef(`viewer-${Date.now()}-${Math.random().toString(16).slice(2)}`);
-  const viewerLeaveSentRef = useRef(false);
+  const viewerIdRef = useRef(null);
   const hiddenInactivityTimerRef = useRef(null);
   const hiddenMediaGraceTimerRef = useRef(null);
   const mediaCapabilityRef = useRef("");
@@ -908,7 +907,6 @@ export default function ClientDetailsLivestreamSection({
     autoStartRequestedRef.current = false;
     autoStartInFlightRef.current = false;
     streamStartedByThisViewRef.current = false;
-    viewerLeaveSentRef.current = false;
     if (hiddenInactivityTimerRef.current) {
       window.clearTimeout(hiddenInactivityTimerRef.current);
       hiddenInactivityTimerRef.current = null;
@@ -1064,15 +1062,14 @@ export default function ClientDetailsLivestreamSection({
 
     let stopped = false;
     let hiddenLeaveTimer = null;
-    viewerLeaveSentRef.current = false;
-    if (isTouchHandset) {
-      viewerIdRef.current = `viewer-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    }
-    const sessionViewerId = viewerIdRef.current;
+    const lease = createLivestreamViewerLease({
+      leave: (id, source) => sendViewerLeave(clientId, id, {keepalive: true, source}),
+      lateSource: "client_details_livestream_late_heartbeat",
+    });
 
     const sendHeartbeat = async () => {
-      if (stopped || viewerLeaveSentRef.current || document.visibilityState === "hidden") return;
-      try {
+      if (stopped || document.visibilityState === "hidden") return;
+      return lease.heartbeat(async sessionViewerId => {
         const resp = await authenticatedFetch(`${apiUrl}/api/livestream-v2/hls/${encodeURIComponent(clientId)}/viewer-heartbeat`, {
           method: "POST",
           credentials: "include",
@@ -1095,11 +1092,8 @@ export default function ClientDetailsLivestreamSection({
           } catch {}
           throw new Error(detail || `Viewer-heartbeat fejlede (${resp.status})`);
         }
-        const payload = await resp.json().catch(() => null);
-        if (stopped) {
-          void sendViewerLeave(clientId, sessionViewerId, { source: "client_details_livestream_late_heartbeat" });
-          return;
-        }
+        return resp.json();
+      }, payload => {
         if (payload?.media_capability) {
           mediaCapabilityRef.current = String(payload.media_capability);
           setMediaCapabilityClientId(clientId);
@@ -1119,8 +1113,7 @@ export default function ClientDetailsLivestreamSection({
         if (payload?.start_enqueued) {
           setAutoStartStatus("Livestream starter automatisk — venter på segmenter …");
         }
-      } catch (err) {
-        if (stopped) return;
+      }, err => {
         if (isRequestTimeout(err)) {
           // En enkelt transport-timeout må ikke nulstille en gyldig viewer-lease
           // eller vise browserens rå "signal timed out" som producerfejl.
@@ -1132,22 +1125,27 @@ export default function ClientDetailsLivestreamSection({
         // Browseren må ikke overtage lifecycle-authority, men autoritative
         // heartbeat-fejl skal være synlige; 401/403/500 må ikke ligne producerfejl.
         setAutoStartError(err?.message || "Viewer-heartbeat kunne ikke registreres.");
-      }
+      });
     };
 
     const sendLeaveOnce = (source = "client_details_livestream_leave") => {
-      if (viewerLeaveSentRef.current) return;
-      viewerLeaveSentRef.current = true;
-      sendViewerLeave(clientId, sessionViewerId, {
-        keepalive: true,
-        source,
-      });
+      lease.retire(source);
     };
 
     const reactivateViewer = () => {
       if (stopped || document.visibilityState === "hidden") return;
-      viewerLeaveSentRef.current = false;
-      sendHeartbeat();
+      const identity = lease.activate();
+      if (viewerIdRef.current !== identity) {
+        viewerIdRef.current = identity;
+        // A new lease must establish its own media readiness. In particular
+        // the WSS fallback/controller must not inherit the retired viewer ID.
+        mediaCapabilityRef.current = "";
+        setMediaCapabilityClientId(null);
+        setPilotGeneration(null);
+        setViewerContactEstablished(false);
+        setViewerContactActiveViewers(null);
+      }
+      void sendHeartbeat();
     };
 
     const clearHiddenLeaveTimer = () => {
@@ -1178,7 +1176,7 @@ export default function ClientDetailsLivestreamSection({
     if (document.visibilityState === "hidden") {
       scheduleHiddenLeave("client_details_livestream_hidden_mount_grace_expired");
     } else {
-      sendHeartbeat();
+      reactivateViewer();
     }
 
     const interval = window.setInterval(() => {
@@ -1192,6 +1190,7 @@ export default function ClientDetailsLivestreamSection({
     const onBeforeUnload = () => sendLeaveOnce("client_details_livestream_beforeunload");
 
     window.addEventListener("focus", onFocus);
+    window.addEventListener("pageshow", onFocus);
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("beforeunload", onBeforeUnload);
     document.addEventListener("visibilitychange", handleVisibilityChange);
@@ -1203,6 +1202,7 @@ export default function ClientDetailsLivestreamSection({
       clearHiddenLeaveTimer();
       window.clearInterval(interval);
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("pageshow", onFocus);
       window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("beforeunload", onBeforeUnload);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
@@ -1716,7 +1716,6 @@ export default function ClientDetailsLivestreamSection({
 
     autoStartRequestedRef.current = false;
     autoStartInFlightRef.current = false;
-    viewerLeaveSentRef.current = false;
     setInactivityStopped(false);
     setInactivityStopMessage("");
     setRefreshing(true);
