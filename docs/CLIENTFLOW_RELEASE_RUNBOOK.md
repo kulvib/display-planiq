@@ -1991,3 +1991,32 @@ no physical PASS, ordinary distribution, fresh install or promotion is
 inferred. No client bundle or new release build is required. Do not deploy
 while the authenticated incoming recovery retry or another machine operation
 is in flight; verify actual runtime state and green main CI first.
+
+
+### 69F-I94 — ordinary 1.4.12 / 1262 functional qualification source
+
+The reviewed closed revision-11 registry retains exactly 1255, 1260 and 1261.
+The current source incorporates #594 and #595; main push CI 48593046452
+for 698b0986b0236468474e588d08cde8d4044dafb3 passed. Automatic admission
+48593958631 correctly reported NO_NEW_BUILD_ELIGIBLE_SOURCE while the
+registered 1261 identity remained in source. Advance the source identity
+only to 1.4.12 / 1262; preserve historical approved bytes, registry, stable
+catalog, trust policy, runtime lock and three-release retention unchanged.
+The existing general candidate contract and automatic technical pipeline
+must independently prove this exact new source, build, matrix, approval,
+archive, audit and successor review. No installation or release promotion
+is authorized by this source-only stage. Confirm actual backend deployment,
+quiescent authority, exact approved archive size and fresh staging capacity
+before any registry or rotation step. Never rebuild or replace approved 1261.
+
+The intended functional observations are Shout out, actual Livestream frames
+and proportions, and native RDP login, input and presentation. Each requires
+fresh authenticated physical evidence for the installed release. The other
+three functional gates remain open; the 32-gate contract is unchanged.
+Calendar already has dedicated schedule, conditional delivery, override,
+reboot and UI regression tests, but no independent physical calendar gate
+in the existing 32-gate contract. Do not equate service health, observed
+planned sleep or a mocked test with a full scheduled OFF-to-ON/reboot proof.
+Review the physical calendar acceptance scope separately before declaring
+whole-product completion; never manufacture a PASS or force an unscheduled
+reboot just to obtain evidence.
