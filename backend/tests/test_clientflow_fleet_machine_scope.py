@@ -219,3 +219,71 @@ def test_expired_machine_cycle_distinguishes_unissued_from_fenced(monkeypatch,st
     monkeypatch.setattr(authority,"_now",lambda:99)
     assert pending_phase(session,row,body) == {
         None:"rollback_prepared","approved":"rollback_approved","fenced":"rollback_fenced"}[state]
+
+def test_immutable_scope_plan_compiles_once_and_revalidates_every_caller(monkeypatch):
+    from service1 import clientflow_fleet_machine_scope as scope
+    from service1.clientflow_rotation_planning import fingerprint
+    entry, edges = policies(-1)
+    original_compile = scope.filesystem_plan
+    original_chain = scope.reviewed_chain
+    expected = fingerprint(original_compile(entry["predecessor"], entry["review"]))
+    calls = {"compile": 0, "chain": 0}
+
+    def compile_plan(*args):
+        calls["compile"] += 1
+        return original_compile(*args)
+
+    def read_chain():
+        calls["chain"] += 1
+        return original_chain()
+
+    scope._reviewed_plan_digest.cache_clear()
+    scope._reviewed_targets.cache_clear()
+    monkeypatch.setattr(scope, "filesystem_plan", compile_plan)
+    monkeypatch.setattr(scope, "reviewed_chain", read_chain)
+    try:
+        for index in range(100):
+            policy = edges[index % len(edges)]
+            actual = scope.scope_for(policy, index + 1)
+            assert actual == {"source": policy.source["target_release_id"],
+                "target": policy.target["target_release_id"],
+                "stable": entry["review"]["current_control"]["stable_release_id"],
+                "revision": policy.revision,
+                "registry": entry["review"]["draft_registry_fingerprint"],
+                "plan": expected, "correction": True, "fleet": True}
+            actual["plan"] = "0" * 64
+            assert scope.scope_for(policy, index + 1)["plan"] == expected
+        policy = edges[0]
+        for changed in (
+            replace(policy, source={**policy.source, "bundle_sha256": "0"*64}),
+            replace(policy, target={**policy.target, "bundle_sha256": "0"*64}),
+            replace(policy, release={**policy.release, "update_allowed": False}),
+            replace(policy, revision=policy.revision + 1),
+            replace(policy, revision=True),
+            replace(policy, enabled=True),
+        ):
+            with pytest.raises(ValueError):
+                scope.scope_for(changed, 1)
+        for invalid in (False, 0, -1, "1"):
+            with pytest.raises(ValueError):
+                scope.scope_for(policy, invalid)
+        unknown = replace(policy, target={**policy.target,
+            "target_release_id": "unregistered"})
+        assert scope.scope_for(unknown, 1) is None
+        assert calls == {"compile": 1, "chain": 1}
+        assert scope._reviewed_plan_digest.cache_info().currsize == 1
+    finally:
+        scope._reviewed_plan_digest.cache_clear()
+        scope._reviewed_targets.cache_clear()
+
+
+def test_cached_scope_preserves_all_historical_plan_fingerprints():
+    from service1 import clientflow_fleet_machine_scope as scope
+    from service1.clientflow_rotation_planning import fingerprint
+    for index, entry in enumerate(reviewed_chain()):
+        _, edges = policies(index)
+        expected = fingerprint(scope.filesystem_plan(entry["predecessor"], entry["review"]))
+        for policy in edges:
+            assert scope.scope_for(policy, 1)["plan"] == expected
+            assert scope.scope_for(policy, 100)["plan"] == expected
+

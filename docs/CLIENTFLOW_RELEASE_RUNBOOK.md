@@ -2072,3 +2072,36 @@ inventory, store and authenticated root arm; the bounded recovery and exact
 retry must supply actual evidence. After green PR and main CI, coordinate
 backend deployment with the attended test environment. Physical qualification
 and promotion remain separate; no new PASS is claimed by this review.
+
+### 69F-I123 — immutable scope performance and recovery observation
+
+I121 on deployed main `63e74c7eaef2ddb9dd8ac5cdc45fa36e7837b7d7` recorded
+original 1262 recovery `225af43d-71b9-4467-99a7-390678f571a3` rolled back
+and exact retry `628e7bca-d7a9-44f5-9b75-4a2b81c259c4` succeeded
+at 2026-12-10T19:31:57Z. Seven live-runtime checks passed in the bounded
+read-only diagnostic, including isolated livestream, remote desktop and
+terminal domains within the same-boot gate. No DB changes.
+
+The full I122 observer took 45.81 seconds (source CI 1.43, store 2.693,
+fleet qualification 15.915, rollback observation 23.08). Its periodic
+stack dumps identified repeated immutable scope resolution, filesystem
+plan compilation, registry validation and archive reference verification
+inside authenticated recovery and success-history validation. I122 ended
+11/33 PASS, 1 FAIL (same boot), 21 NOT_OBSERVED, rollback waiting_inventory.
+Render's separate 19:43:35Z aggregate then observed 19/33 PASS, 3 FAIL,
+11 NOT_OBSERVED; later browser jobs still reported same-boot pending and
+one OperationalError. These observations are not interchangeable, and
+the database error cause has not been established.
+
+Cache only the already verified source-controlled historical target index
+and exact filesystem plan digest, bounded by the existing review-chain
+limit, with no mutable caller inputs or live authority cached. Every
+request still verifies the complete supplied source/target snapshots,
+release metadata, revision, closed policy and valid client identity.
+All live startup proofs, current registry checks, credentials, store
+hashes, inventory freshness, security checks, transactions, locks and
+journal evidence remain mandatory. Regression tests exercise 100 clients,
+every current edge, mutated policies on cache hits, independent returned
+scopes, and historical plan digest equivalence. Do not count CI as a new
+physical gate. Re-measure runtime after green CI and an attended, quiescent
+backend-only deployment; no client release rebuild or archive rotation.
