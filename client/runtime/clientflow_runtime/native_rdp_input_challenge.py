@@ -12,6 +12,12 @@ PHASES = ("pointer", "click", "drag", "scroll", "keyboard", "complete")
 LEFT = (.25, .5)
 RIGHT = (.75, .5)
 
+# One shared physical surface clock for GTK and the browser exercise.
+HARD_SECONDS = 45
+FINAL_SECONDS = 4
+READY_SECONDS = 3
+FUNCTIONAL_SECONDS = HARD_SECONDS - FINAL_SECONDS - READY_SECONDS
+
 
 def markers(seed):
     if not isinstance(seed,str) or not re.fullmatch(r"[a-f0-9]{64}",seed):

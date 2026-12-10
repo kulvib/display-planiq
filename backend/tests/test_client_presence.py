@@ -157,3 +157,32 @@ def test_ephemeral_presence_does_not_replace_durable_status_sample_timestamp(mon
     assert presence.is_online is True
     assert presence.reported_at == ephemeral
     assert presence.status_reported_at == durable
+
+
+def test_qualification_snapshot_ignores_process_local_heartbeat_after_observation(monkeypatch):
+    from types import SimpleNamespace
+    now = datetime(2026, 8, 22, 12, 1, 0)
+    stamp = now - timedelta(seconds=30)
+    client = _client()
+    rows = [(_status(domain, reported_at=stamp), _credential(domain))
+            for domain in ("status", "display", "system")]
+    session = SimpleNamespace(exec=lambda _: SimpleNamespace(all=lambda: rows))
+    monkeypatch.setattr(client_presence, "ephemeral_last_seen",
+                        lambda *_: now + timedelta(milliseconds=1))
+    ordinary = client_presence.load_client_presence(session, client, now=now)
+    assert ordinary.status.reason == "future_reported_at"
+    qualified = client_presence.load_client_presence(session, client, now=now, durable_only=True)
+    for domain in ("status", "display", "system"):
+        value = getattr(qualified, domain)
+        assert value.is_online is True
+        assert value.reported_at == value.status_reported_at == stamp
+    # A heartbeat after the chosen observation may not renew an old durable
+    # payload, nor may a future durable sample become admissible.
+    for delta, reason in ((-PRESENCE_TIMEOUT_SECONDS, "status_stale"), (1, "future_reported_at")):
+        rows[0][0].reported_at = now + timedelta(seconds=delta)
+        assert client_presence.load_client_presence(
+            session, client, now=now, durable_only=True).status.reason == reason
+    rows[0][0].reported_at = stamp
+    rows[0][1].revoked_at = now
+    assert client_presence.load_client_presence(
+        session, client, now=now, durable_only=True).status.reason == "credential_inactive"

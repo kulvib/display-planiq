@@ -216,7 +216,10 @@ def test_same_boot_gate_includes_all_isolated_domains_without_certifying_functio
     presence, desired = sample
     monkeypatch.setattr(live.managed, "require_physical_target", lambda *a: None)
     monkeypatch.setattr(live.managed, "latest_order", lambda *a: SimpleNamespace(completed_at=NOW - timedelta(minutes=10)))
-    monkeypatch.setattr(live, "load_client_presence", lambda *a, **k: presence)
+    def durable_presence(*args, **kwargs):
+        assert kwargs == {"now": NOW, "durable_only": True}
+        return presence
+    monkeypatch.setattr(live, "load_client_presence", durable_presence)
     session = SimpleNamespace(get=lambda model, key: (
         SimpleNamespace(status="approved", deleted_at=None) if model is live.Client else desired
     ))
@@ -353,3 +356,127 @@ def test_kiosk_failure_reason_is_bounded_and_content_free(sample, changes, reaso
     row = run(sample)[1]
     assert row["state"] == "FAIL" and row["diagnostic"] == reason
     assert "private arbitrary error" not in json.dumps(row)
+
+
+
+def sleep_payload(sample):
+    display = sample[0].display.status_payload
+    stamp = (NOW - timedelta(minutes=5)).timestamp()
+    display["display_power"] = {"schema_version": 1, "state": "off", "updated_at": stamp}
+    display["runtime"].update(state="stopped", step="display_sleep_complete",
+        display_power="off", browser_requested=False, browser_pid=None,
+        browser_fullscreen="unknown", browser_fullscreen_updated_at=None,
+        browser_document=None, updated_at=stamp+0.5)
+    return display
+
+
+def test_completed_display_sleep_is_pending_not_pass_or_failure(sample):
+    sleep_payload(sample)
+    rows = run(sample)
+    assert rows[1] == {"check": live.CHECKS[1], "state": "NOT_OBSERVED",
+        "source": "authenticated_live_runtime", "diagnostic": "planned_display_sleep"}
+    assert all(row["state"] == "PASS" for i,row in enumerate(rows) if i != 1)
+
+
+@pytest.mark.parametrize("section,key,value", [
+    ("runtime","step","chrome_closed_manual"),
+    ("runtime","state","failed"),
+    ("runtime","display_power","on"),
+    ("runtime","browser_requested",0),
+    ("runtime","browser_pid",123),
+    ("runtime","browser_fullscreen","fullscreen"),
+    ("runtime","browser_fullscreen_updated_at",NOW.timestamp()),
+    ("runtime","browser_document",{}),
+    ("runtime","updated_at",NOW.timestamp()-400),
+    ("runtime","updated_at",NOW.timestamp()+61),
+    ("display_power","schema_version",True),
+    ("display_power","state","on"),
+    ("display_power","updated_at",NOW.timestamp()-601),
+    ("display_power","updated_at",float("nan")),
+])
+def test_unconfirmed_or_inconsistent_sleep_remains_failure(sample,section,key,value):
+    display = sleep_payload(sample)
+    display[section][key] = value
+    row = run(sample)[1]
+    assert row["state"] == "FAIL" and row["diagnostic"] == "runtime_not_running"
+
+
+def test_sleep_cannot_override_stale_identity_or_supply_wake_pass(sample):
+    display = sleep_payload(sample)
+    presence = sample[0]
+    presence.display.status_reported_at = NOW-timedelta(seconds=live.PRESENCE_TIMEOUT_SECONDS+1)
+    rows = run(sample)
+    assert rows[0]["state"]=="FAIL" and rows[1]["state"]=="NOT_OBSERVED"
+    assert "diagnostic" not in rows[1]
+    presence.display.status_reported_at = NOW
+    display["display_power"]["state"]="on"
+    display["runtime"].update(state="running",step="display_wake_complete",
+        display_power="on",browser_requested=True,browser_pid=456)
+    assert run(sample)[1]["state"]=="FAIL"
+    display["runtime"].update(browser_fullscreen="fullscreen",
+        browser_fullscreen_updated_at=NOW.timestamp())
+    assert run(sample)[1]["state"]=="PASS"
+    assert "browser_document" not in run(sample)[1]["evidence"]
+
+
+@pytest.mark.parametrize("change",["valid","missing","stale","future","before_install","bool","invalid_geometry","extra"])
+def test_functional_geometry_is_independent_and_fresh_without_changing_legacy_gate(sample,change):
+    display=sample[0].display.status_payload
+    value={"schema_version":1,"width":2560,"height":1080,"observed_at":NOW.timestamp()}
+    if change!="missing":
+        display["physical_display_geometry"]=value
+    if change=="stale": value["observed_at"]-=121
+    elif change=="future": value["observed_at"]+=61
+    elif change=="before_install": value["observed_at"]-=601
+    elif change=="bool": value["width"]=True
+    elif change=="invalid_geometry": value.update(width=8192,height=8192)
+    elif change=="extra": value["monitor_serial"]="not allowed"
+    row=run(sample)[1]
+    assert row["state"]=="PASS"
+    assert row["evidence"].get("physical_display_geometry")==(
+        {"width":2560,"height":1080} if change=="valid" else None)
+
+
+def test_display_agent_exports_only_actual_single_monitor_current_mode(monkeypatch):
+    from clientflow_runtime import display_agent
+    row={"schema_version":1,"action":"detect","ok":True,"error":None,"connected_count":1,
+         "output":"HDMI","updated_at":NOW.timestamp(),"outputs":[{"output":"HDMI","connected":True,
+             "current_width":2560,"current_height":1080,"serial":"private","width":3840,"height":2160}]}
+    monkeypatch.setattr(display_agent,"_read_object",lambda *a:row)
+    assert display_agent._physical_geometry()=={"schema_version":1,"width":2560,"height":1080,
+                                                "observed_at":NOW.timestamp()}
+    row["outputs"][0]["current_width"]=None
+    assert display_agent._physical_geometry() is None
+    row["outputs"][0]["current_width"]=2560
+    row["connected_count"]=2
+    assert display_agent._physical_geometry() is None
+
+
+def test_geometry_checkpoint_does_not_change_display_or_wake_sleep(monkeypatch):
+    from contextlib import contextmanager
+    from clientflow_runtime import display_agent as agent
+    clock=[100.]
+    runtime={"state":"running","browser_requested":True,"display_power":"on"}
+    calls=[]
+    @contextmanager
+    def lock(*,blocking):
+        assert blocking is False
+        yield
+    monkeypatch.setattr(agent,"display_control_lock",lock)
+    monkeypatch.setattr(agent.time,"monotonic",lambda:clock[0])
+    monkeypatch.setattr(agent,"_read_object",lambda _:runtime)
+    monkeypatch.setattr(agent,"_physical_geometry",lambda:None)
+    monkeypatch.setattr(agent,"call",lambda *a,**k:calls.append((a,k)))
+    checkpoint=agent.GeometryCheckpoint()
+    checkpoint.refresh()
+    assert calls==[((agent.RUNTIME_SOCKET,{"action":"detect_resolution"}),{"timeout":8})]
+    clock[0]+=29
+    checkpoint.refresh()
+    assert len(calls)==1
+    clock[0]+=31
+    runtime.update(state="stopped",display_power="off",browser_requested=False)
+    checkpoint.refresh()
+    assert len(calls)==1
+    runtime.update(state="running",display_power="on",browser_requested=True)
+    checkpoint.refresh()
+    assert len(calls)==2

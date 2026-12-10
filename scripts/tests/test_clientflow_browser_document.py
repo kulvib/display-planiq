@@ -300,7 +300,15 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
 
     html="""<!doctype html><meta charset="utf-8"><style>
     body{margin:0}iframe{display:block;width:700px;height:420px;border:0}</style>
+    <section data-clientflow-native-rdp-panel="true">
+    <button title="Tilpas uden opskalering" aria-pressed="true">Tilpas</button>
+    <button title="Original pixelstørrelse (1:1)" aria-pressed="false">1:1</button>
+    <button aria-label="Zoom ud">-</button>
+    <select aria-label="Zoomniveau"><option value="">100%</option><option value="75">75%</option></select>
+    <span aria-label="Skærmopløsning 2560 gange 1080">2560 × 1080</span>
+    <button aria-label="Fuldskærm">Fullscreen</button>
     <iframe title="ClientFlow Remote Desktop" src="/native-rdp/viewer.html"></iframe>
+    </section>
     <script>
     const f=document.querySelector('iframe');
     f.addEventListener('load',()=>{
@@ -319,10 +327,27 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
       const presentation=w.PlanIQNativeRdpViewport.install({canvas:c,viewport:d.getElementById('viewport')});
       // CI-only synthetic canvas and shipped CSS sizing controller. No
       // physical session, transport, password or input route is available.
-      window.fixturePresentation=(width,height,mode,zoom)=>{
+      const panel=document.querySelector('[data-clientflow-native-rdp-panel]');
+      const fit=panel.querySelector('[title="Tilpas uden opskalering"]');
+      const native=panel.querySelector('[title="Original pixelstørrelse (1:1)"]');
+      const zoom=panel.querySelector('[aria-label="Zoomniveau"]');
+      const fullscreen=panel.querySelector('[aria-label="Fuldskærm"]');
+      function choose(mode,percent=100){
+        fit.setAttribute('aria-pressed',String(mode==='fit'));
+        native.setAttribute('aria-pressed',String(mode==='native'));
+        zoom.value=mode==='zoom'?String(percent):'';
+        presentation.setMode(mode,percent);
+      }
+      fit.onclick=()=>choose('fit');
+      native.onclick=()=>choose('native');
+      panel.querySelector('[aria-label="Zoom ud"]').onclick=()=>choose('zoom',75);
+      fullscreen.onclick=()=>document.fullscreenElement?document.exitFullscreen():panel.requestFullscreen();
+      document.addEventListener('fullscreenchange',()=>fullscreen.setAttribute('aria-label',
+        document.fullscreenElement?'Afslut fuldskærm':'Fuldskærm'));
+      window.fixturePresentation=(width,height,mode,percent)=>{
         c.width=width;c.height=height;
         paint('MARKER');
-        presentation.setMode(mode,zoom);
+        choose(mode,percent);
       };
       // This adapter exists only in the isolated CI fixture. Never put it in
       // the shipped viewer or let it accept arbitrary events or destinations.
@@ -480,53 +505,56 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
             await seen((2560,1080),"fit",100,(700,295),True)
             await evaluate("document.exitFullscreen()")
             await seen((2560,1080),"fit",100,(700,295),False)
+            # Exercise the shared driver through actual browser controls.
+            # Only the test canvas and click adapter are synthetic; no RDP
+            # login or physical client is certified by this fixture.
+            from clientflow_runtime import native_rdp_browser_exercise as exercise
+            await evaluate("fixturePresentation(640,360,'fit',100)")
+            await seen((640,360),"fit",100,(640,360),False)
+            result=await exercise.exercise_native_presentation(ws,page_url=url,
+                viewer_url=base+"/native-rdp/viewer.html",source=(640,360),
+                marker=marker,physical_display=(2560,1080))
+            assert result=={"source_width":640,"source_height":360,
+                "confirmed_display_width":2560,"confirmed_display_height":1080,
+                "actual_compositor_challenge_match":True,"native_1_to_1_observed":True,
+                "zoom_percent_observed":75,"fit_observed":True,
+                "fullscreen_enter_exit_observed":True}
+            await evaluate("fixturePresentation(2560,1080,'fit',100)")
+            await seen((2560,1080),"fit",100,(700,295),False)
 
     async def exercise_inputs(socket_url):
+        from clientflow_runtime import native_rdp_browser_exercise as exercise
         async with connect(socket_url,open_timeout=1,close_timeout=1,
                            max_size=MAX_BASE64_BYTES+65536) as ws:
-            async def seen(code):
-                deadline=time.monotonic()+4
-                while time.monotonic()<deadline:
-                    try:
-                        return await asyncio.wait_for(native.observe_native_surface(ws,
-                            page_url=url,viewer_url=base+"/native-rdp/viewer.html",
-                            marker=code,source=(2560,1080)),timeout=2)
-                    except (ValueError,KeyError,TimeoutError):
-                        await asyncio.sleep(.1)
-                raise AssertionError("Expected distinct input response not presented")
+            result = await exercise.exercise_native_input(ws,page_url=url,
+                viewer_url=base+"/native-rdp/viewer.html",source=(2560,1080),seed=seed)
+            assert result == {"source_width":2560,"source_height":1080,
+                "actual_compositor_challenge_match":True,
+                "input_phases_observed":list(input_challenge.PHASES[:-1]),
+                "challenge_markers_observed":len(markers)}
 
-            ident=1000
-            async def dispatch(method,**params):
-                nonlocal ident
-                ident+=1
-                await doc._rpc(ws,ident,method,params)
-
-            async def mouse(kind,x,*,buttons=0,button="none",**extra):
-                await dispatch("Input.dispatchMouseEvent",type=kind,x=x,y=210,
-                               buttons=buttons,button=button,**extra)
-
-            # Coordinates are from this fixed, independently checked 700x420
-            # synthetic iframe. No physical-client input is reachable.
-            await seen(markers[0])
-            await mouse("mouseMoved",175)
-            await seen(markers[1])
-            await mouse("mousePressed",175,buttons=1,button="left",clickCount=1)
-            await mouse("mouseReleased",175,button="left",clickCount=1)
-            await seen(markers[2])
-            await mouse("mousePressed",175,buttons=1,button="left",clickCount=1)
-            await mouse("mouseMoved",350,buttons=1,button="left")
-            # Allow the intermediate real move to reach the renderer.
-            await asyncio.sleep(.15)
-            await mouse("mouseMoved",525,buttons=1,button="left")
-            await mouse("mouseReleased",525,button="left",clickCount=1)
-            await seen(markers[3])
-            await mouse("mouseWheel",525,deltaX=0,deltaY=120)
-            await seen(markers[4])
-            await dispatch("Input.dispatchKeyEvent",type="keyDown",key=" ",code="Space",
-                           windowsVirtualKeyCode=32,nativeVirtualKeyCode=32)
-            await dispatch("Input.dispatchKeyEvent",type="keyUp",key=" ",code="Space",
-                           windowsVirtualKeyCode=32,nativeVirtualKeyCode=32)
-            await seen(markers[5])
+    async def exercise_combined(socket_url):
+        from clientflow_runtime import native_rdp_browser_exercise as exercise
+        from clientflow_runtime.native_rdp_input_challenge import FUNCTIONAL_SECONDS
+        async with connect(socket_url,open_timeout=1,close_timeout=1,
+                           max_size=MAX_BASE64_BYTES+65536) as ws:
+            reply=await doc._rpc(ws,500,"Runtime.evaluate",{
+                "expression":"fixturePresentation(640,360,'fit',100)",
+                "returnByValue":True,"awaitPromise":True})
+            assert "exceptionDetails" not in reply
+            result=await exercise.exercise_native_functional(ws,page_url=url,
+                viewer_url=base+"/native-rdp/viewer.html",source=(640,360),
+                seed=seed,physical_display=(2560,1080),
+                deadline=time.monotonic()+FUNCTIONAL_SECONDS)
+            assert result=={"presentation":{"source_width":640,"source_height":360,
+                "confirmed_display_width":2560,"confirmed_display_height":1080,
+                "actual_compositor_challenge_match":True,"native_1_to_1_observed":True,
+                "zoom_percent_observed":75,"fit_observed":True,
+                "fullscreen_enter_exit_observed":True},
+                "input":{"source_width":640,"source_height":360,
+                "actual_compositor_challenge_match":True,
+                "input_phases_observed":list(input_challenge.PHASES[:-1]),
+                "challenge_markers_observed":len(markers)}}
 
     try:
         process=subprocess.Popen([browser,"--headless","--no-sandbox","--disable-dev-shm-usage",
@@ -567,8 +595,16 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
             asyncio.run(asyncio.wait_for(observe(ws_url,"1"*24),timeout=4))
         with pytest.raises(ValueError):
             asyncio.run(asyncio.wait_for(observe(ws_url,marker,(1920,1080)),timeout=4))
-        asyncio.run(asyncio.wait_for(exercise_presentation(ws_url),timeout=40))
+        asyncio.run(asyncio.wait_for(exercise_presentation(ws_url),timeout=75))
         asyncio.run(asyncio.wait_for(exercise_inputs(ws_url),timeout=30))
+        assert not failures
+        assert challenge.phase=="complete"
+        # The second run is a new fixture challenge, not reuse of a completed
+        # state. Exercise presentation and input in one real Chromium document.
+        with event_lock:
+            challenge=input_challenge.InputChallenge(seed)
+            origin=None
+        asyncio.run(exercise_combined(ws_url))
         assert not failures
         assert challenge.phase=="complete"
     finally:
@@ -647,3 +683,76 @@ def test_failed_capture_does_not_create_pixel_evidence(monkeypatch, bad):
     with pytest.raises(ValueError):
         asyncio.run(doc._sample_compositor(fake, {"width": 1920, "height": 1080}))
     assert fake.sent[-1]["method"] == "Page.stopScreencast"
+
+
+
+@pytest.mark.parametrize("failure", [None, "mapping", "browser", "transport", "cleanup"])
+def test_owned_native_rdp_sequence_never_returns_partial_proof(monkeypatch, failure):
+    import asyncio
+    import uuid
+    from clientflow_runtime import native_rdp_autologin as login
+    from clientflow_runtime import native_rdp_browser_exercise as browser
+    from clientflow_runtime.native_rdp_input_challenge import FUNCTIONAL_SECONDS, FINAL_SECONDS
+    calls=[]
+    session, request=str(uuid.uuid4()), str(uuid.uuid4())
+    seed="a"*64
+    reader, writer, socket=object(), object(), object()
+
+    async def begin(r,w,**kwargs):
+        assert (r,w)==(reader,writer)
+        assert kwargs=={"session_id":session,"request_id":request,"seed":seed}
+        calls.append("mapping")
+        if failure=="mapping":
+            raise ValueError("mapped receipt absent")
+        return {"type":"qualification_mapped"}
+
+    async def exercise(ws,**kwargs):
+        assert ws is socket and kwargs["seed"]==seed
+        assert 0<kwargs["deadline"]-time.monotonic()<=FUNCTIONAL_SECONDS
+        calls.append("browser")
+        if failure=="browser":
+            raise ValueError("actual browser proof absent")
+        return {"presentation":{}, "input":{}}
+
+    async def hold(seconds):
+        assert seconds==FINAL_SECONDS
+        calls.append("hold")
+
+    async def close():
+        calls.append("transport")
+        if failure=="transport":
+            raise ValueError("transport teardown absent")
+
+    async def finish(r,w,**kwargs):
+        assert (r,w)==(reader,writer)
+        assert kwargs=={"session_id":session,"request_id":request,
+                        "sequence":2,"qualification_seed":seed}
+        calls.append("cleanup")
+        if failure=="cleanup":
+            raise ValueError("root receipt absent")
+        return {"type":"finished","cleanup":"verified"}
+
+    monkeypatch.setattr(login,"begin_machine_native_rdp_input",begin)
+    monkeypatch.setattr(browser,"exercise_native_functional",exercise)
+    monkeypatch.setattr(login.asyncio,"sleep",hold)
+    monkeypatch.setattr(login,"finish_managed_native_rdp_login",finish)
+    async def run():
+        return await login.exercise_owned_machine_native_rdp(reader,writer,
+            session_id=session,request_id=request,seed=seed,browser_socket=socket,
+            page_url="http://127.0.0.1:1234/fixture",
+            viewer_url="http://127.0.0.1:1234/native-rdp/viewer.html",
+            source=(640,360),physical_display=(640,360),close_transport=close)
+    if failure:
+        with pytest.raises(ValueError):
+            asyncio.run(run())
+    else:
+        result=asyncio.run(run())
+        assert result["cleaned"]["cleanup"]=="verified"
+    expected=["mapping","browser","hold","transport","cleanup"]
+    if failure=="mapping":
+        expected=["mapping","transport"]
+    elif failure=="browser":
+        expected=["mapping","browser","transport"]
+    elif failure=="transport":
+        expected=expected[:-1]
+    assert calls==expected

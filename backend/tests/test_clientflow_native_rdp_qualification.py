@@ -89,3 +89,87 @@ def test_observation_is_once_after_both_real_relay_counters(monkeypatch):
     assert data["browser_bytes"]==42 and data["agent_bytes"]==120
     assert data["agent_transport"]=="https"
     assert set(data)==set(event.details)
+
+
+def functional_fixture():
+    now,bound,row,transport=fixture()
+    bound["physical_display"]={"width":2560,"height":1080}
+    row.requested_by_user_id=None
+    row.user_agent=q.FUNCTIONAL_REASON
+    row.status="disconnected"
+    row.close_reason=q.FUNCTIONAL_REASON
+    row.created_at=now-timedelta(seconds=60)
+    row.expires_at=row.created_at+timedelta(seconds=q.FUNCTIONAL_SECONDS)
+    row.disconnected_at=now
+    request=transport.details["request_id"]
+    digest="b"*64
+    start=SimpleNamespace(id=str(uuid.uuid4()),remote_desktop_session_id=row.id,
+        event_type=q.FUNCTIONAL_START,actor_user_id=None,credential_id=None,created_at=row.created_at,
+        details={"binding":bound,"request_id":request,"seed_sha256":digest})
+    transport.event_type=q.FUNCTIONAL_TRANSPORT
+    transport.created_at=now-timedelta(seconds=5)
+    common={"session_id":row.id,"request_id":request,"seed_sha256":digest}
+    result={"mapped":{**common,"type":"qualification_mapped","sequence":1},
+        "cleaned":{**common,"type":"finished","sequence":2,"cleanup":"verified","input_challenge":"completed"},
+        "browser":{"presentation":{"source_width":1920,"source_height":1080,
+            "confirmed_display_width":2560,"confirmed_display_height":1080,
+            "actual_compositor_challenge_match":True,"native_1_to_1_observed":True,
+            "zoom_percent_observed":75,"fit_observed":True,"fullscreen_enter_exit_observed":True},
+            "input":{"source_width":1920,"source_height":1080,"actual_compositor_challenge_match":True,
+                     "input_phases_observed":["pointer","click","drag","scroll","keyboard"],
+                     "challenge_markers_observed":6}}}
+    proof=SimpleNamespace(id=str(uuid.uuid4()),remote_desktop_session_id=row.id,event_type=q.FUNCTIONAL_PROOF,
+        actor_user_id=None,credential_id=None,created_at=now,
+        details={"binding":bound,"tunnel_id":transport.id,"result":result})
+    return now,bound,row,start,transport,proof
+
+
+@pytest.mark.parametrize("case",["valid","human","bad_binding","wrong_seed","root_missing","boolean",
+    "missing_input","foreign_tunnel","zero_bytes","wrong_resolution","late","forged_actor","extra","missing_cleanup"])
+def test_functional_journal_requires_exact_independent_transport_browser_and_root_receipts(case):
+    now,bound,row,start,transport,proof=functional_fixture()
+    result=proof.details["result"]
+    if case=="human": row.requested_by_user_id=7
+    elif case=="bad_binding": bound={**bound,"boot_id":"other"}
+    elif case=="wrong_seed": result["cleaned"]["seed_sha256"]="c"*64
+    elif case=="root_missing": result.pop("mapped")
+    elif case=="boolean": result["mapped"]["sequence"]=True
+    elif case=="missing_input": result["browser"]["input"]["input_phases_observed"].pop()
+    elif case=="foreign_tunnel": proof.details["tunnel_id"]=str(uuid.uuid4())
+    elif case=="zero_bytes": transport.details["browser_bytes"]=0
+    elif case=="wrong_resolution": result["browser"]["presentation"]["confirmed_display_width"]=640
+    elif case=="late": transport.created_at=now+timedelta(seconds=1)
+    elif case=="forged_actor": proof.credential_id="cred"
+    elif case=="extra": result["credential"]="not allowed"
+    elif case=="missing_cleanup": result["cleaned"]["cleanup"]="unknown"
+    if case=="valid":
+        value=q.verify_functional(row,start,transport,proof,bound,now=now)
+        assert all(value[k] is True for k in ("rdp_login_verified","input_verified",
+                    "browser_pixels_verified","physical_cleanup_verified"))
+    else:
+        with pytest.raises(ValueError):
+            q.verify_functional(row,start,transport,proof,bound,now=now)
+
+
+@pytest.mark.parametrize("event",sorted(q.FUNCTIONAL_EVENTS)+["agent_ready"])
+def test_public_agent_event_cannot_write_functional_journal(event):
+    _,_,row,_,_,_=functional_fixture()
+    session=SimpleNamespace(get=lambda *a:row)
+    with pytest.raises(HTTPException) as exc:
+        record_remote_desktop_event(session,client_id=row.client_id,session_id=row.id,event_type=event,details={})
+    assert exc.value.status_code==403
+
+
+def test_functional_observer_never_passes_relay_only(monkeypatch):
+    from service1 import clientflow_file_qualification as files
+    now,bound,row,start,transport,proof=functional_fixture()
+    monkeypatch.setattr(q,"functional_context",lambda *a,**k:bound)
+    monkeypatch.setattr(q,"_functional_attempts",lambda *a,**k:[(row,start)])
+    journal={q.FUNCTIONAL_TRANSPORT:[transport],q.FUNCTIONAL_PROOF:[]}
+    monkeypatch.setattr(files,"events",lambda session,sid,kind:journal[kind])
+    assert q.observe_functional(None,row.client_id,runtime_commit=bound["runtime_commit"],now=now) is None
+    journal[q.FUNCTIONAL_PROOF]=[proof]
+    assert q.observe_functional(None,row.client_id,runtime_commit=bound["runtime_commit"],now=now)["input_verified"]
+    journal[q.FUNCTIONAL_TRANSPORT]=[]
+    with pytest.raises(ValueError):
+        q.observe_functional(None,row.client_id,runtime_commit=bound["runtime_commit"],now=now)

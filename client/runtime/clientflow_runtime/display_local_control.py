@@ -23,12 +23,12 @@ BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
 
 
 @contextmanager
-def display_control_lock() -> Iterator[None]:
+def display_control_lock(*, blocking=True) -> Iterator[None]:
     AGENT_STATE_DIR.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(CONTROL_LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o600)
     try:
         with os.fdopen(descriptor, "r+") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
             try:
                 yield
             finally:

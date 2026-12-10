@@ -10,6 +10,7 @@ from __future__ import annotations
 import atexit
 import base64
 import json
+import hashlib
 import os
 from pathlib import Path
 import pwd
@@ -20,6 +21,7 @@ import threading
 import time
 from typing import Any
 import re
+import uuid
 
 from .server import serve_forever
 from .socket_activation import activated_socket
@@ -29,6 +31,9 @@ MAX_FRAME_BYTES = 8 * 1024 * 1024
 SYSTEM_PYTHON = Path("/usr/bin/python3")
 MUTTER_WORKER = Path(__file__).with_name("remote_desktop_mutter_worker.py")
 SHOUT_HELPER = Path(__file__).with_name("remote_desktop_shout.py")
+NATIVE_INPUT_HELPER = Path(__file__).with_name("native_rdp_input_surface.py")
+NATIVE_INPUT_ACTIONS = frozenset({"qualification_native_input_start",
+    "qualification_native_input_finish", "qualification_native_input_abort"})
 CAPTURE_BINARIES = {
     "grim": Path("/usr/bin/grim"),
     "ffmpeg-x11": Path("/usr/bin/ffmpeg"),
@@ -318,23 +323,24 @@ atexit.register(_MUTTER.close)
 _SHOUT_READY = b"CLIENTFLOW_SHOUT_MAPPED_V1\n"
 
 
-def _await_shout_ready(process: subprocess.Popen[bytes], *, timeout: float) -> None:
+def _await_shout_ready(process: subprocess.Popen[bytes], *, timeout: float,
+                       expected: bytes = _SHOUT_READY) -> None:
     """Accept only a bounded readiness receipt from this exact child pipe."""
     if process.stdout is None:
         raise RuntimeError("Remote Desktop shout mangler readiness-kanal")
     deadline = time.monotonic() + timeout
     received = bytearray()
-    while len(received) < len(_SHOUT_READY):
+    while len(received) < len(expected):
         remaining = deadline - time.monotonic()
         if remaining <= 0 or not select.select([process.stdout], [], [], remaining)[0]:
             raise RuntimeError("Remote Desktop shout blev ikke bekræftet i fuldskærm")
-        chunk = os.read(process.stdout.fileno(), len(_SHOUT_READY) + 1 - len(received))
+        chunk = os.read(process.stdout.fileno(), len(expected) + 1 - len(received))
         if not chunk:
             raise RuntimeError("Remote Desktop shout stoppede før readiness")
         received.extend(chunk)
-        if not _SHOUT_READY.startswith(received):
+        if not expected.startswith(received):
             raise RuntimeError("Remote Desktop shout returnerede ugyldig readiness")
-    if received != _SHOUT_READY or process.poll() is not None:
+    if received != expected or process.poll() is not None:
         raise RuntimeError("Remote Desktop shout stoppede eller returnerede ugyldig readiness")
 
 
@@ -424,6 +430,96 @@ _SHOUT = _ShoutClient()
 atexit.register(_SHOUT.close)
 
 
+class _NativeInputSurface:
+    """Root-peer-only bounded unprivileged child; no caller-controlled input."""
+    def __init__(self):
+        self.process = None
+        self.identity = None
+        self.deadline = 0.0
+
+    @staticmethod
+    def binding(request):
+        if set(request) != {"action","session_id","request_id","seed"}:
+            raise ValueError("Invalid native qualification surface fields")
+        for key in ("session_id","request_id"):
+            value = request[key]
+            if not isinstance(value,str) or str(uuid.UUID(value)) != value or uuid.UUID(value).version != 4:
+                raise ValueError("Invalid native qualification binding")
+        seed = request["seed"]
+        if not isinstance(seed,str) or not re.fullmatch(r"[a-f0-9]{64}",seed):
+            raise ValueError("Invalid native qualification seed")
+        return {"session_id":request["session_id"],"request_id":request["request_id"],
+                "seed_sha256":hashlib.sha256(seed.encode("ascii")).hexdigest()}
+
+    def active(self):
+        return self.process is not None and self.process.poll() is None
+
+    def close(self):
+        process = self.process
+        self.process = self.identity = None
+        self.deadline = 0.0
+        if process is not None:
+            try:
+                _stop_shout(process)
+            finally:
+                if process.stdout is not None:
+                    process.stdout.close()
+
+    def handle(self, request, environment):
+        identity = self.binding(request)
+        action = request["action"]
+        if action == "qualification_native_input_start":
+            if self.process is not None:
+                # A dead, expired prior child may be reaped, never adopted.
+                if self.active() or time.monotonic() <= self.deadline:
+                    raise RuntimeError("Native qualification surface already owned")
+                self.close()
+            if _SHOUT.process is not None and _SHOUT.process.poll() is None:
+                raise RuntimeError("Ordinary Shout already active")
+            python = _trusted_executable(SYSTEM_PYTHON,name="system-python3")
+            helper = _trusted_worker(NATIVE_INPUT_HELPER)
+            self.identity = identity
+            self.deadline = time.monotonic()+55
+            try:
+                self.process = subprocess.Popen([python,"-B",helper,
+                    json.dumps({"seed":request["seed"]},separators=(",",":"))],
+                    stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=None,env=environment)
+                _await_shout_ready(self.process,timeout=3.5,
+                    expected=b"CLIENTFLOW_RDP_INPUT_MAPPED_V1\n")
+                return {**identity,"state":"mapped"}
+            except (RuntimeError,OSError,ValueError):
+                self.close()
+                raise
+        if action == "qualification_native_input_abort":
+            if self.process is None:
+                return {**identity,"state":"not_observed"}
+            if identity != self.identity:
+                raise RuntimeError("Foreign native qualification surface")
+            self.close()
+            return {**identity,"state":"aborted"}
+        if (action != "qualification_native_input_finish" or self.process is None
+                or identity != self.identity or time.monotonic() > self.deadline):
+            raise RuntimeError("Native qualification surface missing, foreign or expired")
+        process = self.process
+        try:
+            if process.wait(timeout=6) != 0 or process.stdout is None:
+                raise RuntimeError("Native input challenge did not complete")
+            # Exact final marker from the same exited GTK child. A successful
+            # exit, missing marker, or the initial mapped marker is not enough.
+            observed,_ = process.communicate(timeout=1)
+            if observed != b"CLIENTFLOW_RDP_INPUT_COMPLETED_V1\n":
+                raise RuntimeError("Native input completion receipt missing")
+            return {**identity,"state":"completed"}
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("Native input completion deadline exceeded") from exc
+        finally:
+            self.close()
+
+
+_NATIVE_INPUT = _NativeInputSurface()
+atexit.register(_NATIVE_INPUT.close)
+
+
 def _handle(request: dict[str, Any]) -> dict[str, Any]:
     action = str(request.get("action") or "")
     if action == "shout_status":
@@ -432,6 +528,11 @@ def _handle(request: dict[str, Any]) -> dict[str, Any]:
     account = _kiosk_account(configuration)
     environment = _session_environment(configuration, account)
     backend = str(configuration.get("capture_backend") or "mutter-pipewire").strip().lower()
+
+    if action in NATIVE_INPUT_ACTIONS:
+        return _NATIVE_INPUT.handle(request,environment)
+    if _NATIVE_INPUT.active():
+        raise RuntimeError("Root-owned native qualification surface active")
 
     if action in {"qualification_visual_frame", "qualification_visual_shout"}:
         from .remote_desktop_visual_pattern import valid_marker, WIDTH, HEIGHT
@@ -555,5 +656,6 @@ def main() -> int:
         _handle,
         name="clientflow.remote-desktop.capture",
         connection_timeout=15,
+        root_actions=NATIVE_INPUT_ACTIONS,
     )
     return 0

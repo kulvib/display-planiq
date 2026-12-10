@@ -11,16 +11,14 @@ import time
 
 # The installed helper may be launched as a script by the trusted local broker.
 if __package__:
-    from .native_rdp_input_challenge import InputChallenge, LEFT, RIGHT
+    from .native_rdp_input_challenge import InputChallenge, LEFT, RIGHT, HARD_SECONDS, FINAL_SECONDS, READY_SECONDS
     from .remote_desktop_shout import _wayland_display
 else:
-    from native_rdp_input_challenge import InputChallenge, LEFT, RIGHT
+    from native_rdp_input_challenge import InputChallenge, LEFT, RIGHT, HARD_SECONDS, FINAL_SECONDS, READY_SECONDS
     from remote_desktop_shout import _wayland_display
 
 READY = "CLIENTFLOW_RDP_INPUT_MAPPED_V1"
 COMPLETE = "CLIENTFLOW_RDP_INPUT_COMPLETED_V1"
-HARD_SECONDS = 45
-FINAL_SECONDS = 4
 
 
 def main():
@@ -139,7 +137,7 @@ def main():
                 if focused_surface():
                     ready=True
                     print(READY,flush=True)
-                elif now-started>=3:
+                elif now-started>=READY_SECONDS:
                     close()
                     return GLib.SOURCE_REMOVE
             elif not focused_surface():

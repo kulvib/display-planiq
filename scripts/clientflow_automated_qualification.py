@@ -235,6 +235,16 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
     except DENIED:
         cycles = []
         cycle_state = "FAIL"
+    # One independent journal read for the three exact functional gates.
+    from service1 import clientflow_native_rdp_qualification as native_rdp
+    rd_functional = None
+    rd_failed = False
+    if live[0].get("evidence", {}).get("boot_id"):
+        try:
+            rd_functional = native_rdp.observe_functional(session,client_id,
+                runtime_commit=expected_runtime_commit,now=now)
+        except native_rdp.DENIED:
+            rd_failed = True
     for name in FUNCTIONAL_REQUIRED[1:]:
         if name in {"selected_server_rollback", "selected_local_rollback", "forward_reinstall_after_selected_rollback"}:
             kind = {"selected_server_rollback": "server", "selected_local_rollback": "local"}.get(name)
@@ -271,6 +281,10 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                         **({"supporting_evidence": proof} if proof else {})))
             except (*VISUAL_DENIED,*SHOUT_DENIED):
                 checks.append(_entry(name, "FAIL", "authenticated_visual_shout_qualification"))
+        elif name in native_rdp.FUNCTIONAL_GATES and (rd_functional is not None or rd_failed):
+            checks.append(_entry(name,"FAIL" if rd_failed else "PASS",
+                "authenticated_native_rdp_browser_root_and_relay_journal",
+                **({"evidence":rd_functional} if rd_functional is not None else {})))
         elif name == "remote_desktop_connect_and_login" and live[0].get("evidence", {}).get("boot_id"):
             from service1.clientflow_native_rdp_qualification import DENIED as RD_DENIED, observe
             try:

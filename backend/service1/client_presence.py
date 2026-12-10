@@ -98,6 +98,7 @@ def evaluate_domain_presence(
     status: ClientDomainStatus | None,
     credential: ClientDomainCredential | None,
     now: datetime | None = None,
+    durable_only: bool = False,
 ) -> DomainPresence:
     """Evaluate one shared-domain presence row fail-closed.
 
@@ -132,7 +133,10 @@ def evaluate_domain_presence(
     observed_state = str(getattr(status, "observed_state", "") or "").strip().lower()
     status_reported_at = _as_naive_utc(getattr(status, "reported_at", None))
     reported_at = status_reported_at
-    ephemeral_at = _as_naive_utc(ephemeral_last_seen(domain, int(client.id)))
+    # Qualification observes an exact durable snapshot. A process-local
+    # heartbeat may postdate that snapshot, and has no status payload.
+    # Do not let it either extend or invalidate durable qualification evidence.
+    ephemeral_at = None if durable_only else _as_naive_utc(ephemeral_last_seen(domain, int(client.id)))
     if ephemeral_at is not None and (reported_at is None or ephemeral_at > reported_at):
         reported_at = ephemeral_at
     if reported_at is None:
@@ -184,6 +188,7 @@ def _evaluate_client_presence_from_loaded_rows(
     row_by_key: dict[tuple[int, str], ClientDomainStatus],
     credential_by_key: dict[tuple[int, str], ClientDomainCredential | None],
     now: datetime | None = None,
+    durable_only: bool = False,
 ) -> ClientPresence:
     """Evaluate one client's canonical presence from rows already loaded."""
     if client.id is None:
@@ -203,6 +208,7 @@ def _evaluate_client_presence_from_loaded_rows(
             status=row_by_key.get(key),
             credential=credential_by_key.get(key),
             now=current,
+            durable_only=durable_only,
         )
     return ClientPresence(
         status=evaluated["status"],
@@ -274,6 +280,7 @@ def _load_client_presence_batch(
     clients: Iterable[Client],
     *,
     now: datetime | None = None,
+    durable_only: bool = False,
 ) -> tuple[dict[int, ClientPresence], dict[tuple[int, str], ClientDomainStatus]]:
     """Load presence plus the exact status rows in a bounded query batch.
 
@@ -321,6 +328,7 @@ def _load_client_presence_batch(
             row_by_key=row_by_key,
             credential_by_key=credential_by_key,
             now=now,
+            durable_only=durable_only,
         )
     return result, row_by_key
 
@@ -330,9 +338,10 @@ def load_client_presences(
     clients: Iterable[Client],
     *,
     now: datetime | None = None,
+    durable_only: bool = False,
 ) -> dict[int, ClientPresence]:
     """Load all shared-domain evidence for a client batch without N+1 queries."""
-    presences, _ = _load_client_presence_batch(session, clients, now=now)
+    presences, _ = _load_client_presence_batch(session, clients, now=now, durable_only=durable_only)
     return presences
 
 
@@ -345,11 +354,12 @@ def load_client_presences_with_status_rows(
     """Return evaluated presence and already-loaded canonical status rows."""
     return _load_client_presence_batch(session, clients, now=now)
 
-def load_client_presence(session: Session, client: Client, *, now: datetime | None = None) -> ClientPresence:
+def load_client_presence(session: Session, client: Client, *, now: datetime | None = None,
+                         durable_only: bool = False) -> ClientPresence:
     if client.id is None:
         return ClientPresence(
             status=_offline("status", "client_has_no_id"),
             display=_offline("display", "client_has_no_id"),
             system=_offline("system", "client_has_no_id"),
         )
-    return load_client_presences(session, [client], now=now)[int(client.id)]
+    return load_client_presences(session, [client], now=now, durable_only=durable_only)[int(client.id)]

@@ -447,7 +447,8 @@ def test_pending_rollback_inventory_uses_durable_request_and_fails_closed(creati
         "pending_rollbacks_complete": True, "pending_rollbacks": [{
             "client_id": 7, "operation_id": operation_id, "organization_id": None,
             "source_release_id": policy.target["target_release_id"],
-            "target_release_id": policy.source["target_release_id"]}]}
+            "target_release_id": policy.source["target_release_id"],
+            "installation_source": None}]}
     row.payload = {"request": doc, "request_sha256": "0"*64}
     creation_session.add(row)
     creation_session.commit()

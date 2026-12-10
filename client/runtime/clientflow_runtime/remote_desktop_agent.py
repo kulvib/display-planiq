@@ -28,6 +28,7 @@ from .native_rdp_autologin import (
 from .remote_desktop_files import FileArea
 from . import remote_desktop_file_probe as file_probe
 from . import remote_desktop_visual_probe as visual_probe
+from . import native_rdp_qualification_agent as functional_probe
 from .remote_desktop_input_queue import InputLaneQueue
 from .status import report_status_periodically
 from .unix_rpc import RpcError, call
@@ -116,6 +117,7 @@ class RemoteDesktopAgent:
         # session -> request id, task, envelope sent, tunnel attached
         self.managed_rdp_logins: dict[str, tuple[str, asyncio.Task, asyncio.Event, asyncio.Event]] = {}
         self.managed_rdp_renewals: dict[str, dict] = {}
+        self.functional_rdp_job = None
         self.stream_options: dict[str, dict[str, Any]] = {}
         self.last_frame_digest: dict[str, str] = {}
         self.last_frame_sent_at: dict[str, float] = {}
@@ -449,6 +451,63 @@ class RemoteDesktopAgent:
         for session_id in tuple(self.managed_rdp_logins):
             await self._stop_managed_rdp(session_id)
 
+    async def _stop_functional_rdp(self):
+        job=getattr(self,"functional_rdp_job",None)
+        if job is not None:
+            self.functional_rdp_job=None
+            if job.task is not asyncio.current_task():
+                job.task.cancel()
+                await asyncio.gather(job.task,return_exceptions=True)
+
+    async def _functional_control(self,message):
+        channel=self.control_ws
+        job=getattr(self,"functional_rdp_job",None)
+        kind=message["type"]
+        if kind=="native_rdp_functional_start":
+            if (channel is None or job is not None or self.control_sessions or self.stream_tasks
+                    or self.managed_rdp_logins or self.native_rdp_tasks or not functional_probe.capability()):
+                await self._send_control({"type":"native_rdp_functional_error",
+                    "session_id":message["session_id"],"request_id":message.get("request_id"),
+                    "phase":"admission"})
+                return
+            order=functional_probe.validate_order(message)
+            job=functional_probe.AgentJob(order,channel,asyncio.get_running_loop().create_future())
+            self.functional_rdp_job=job
+
+            async def own():
+                try:
+                    result=await functional_probe.run_job(self.transport,self.ssl_context(),job)
+                    reply={"type":"native_rdp_functional_result","result":result}
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.logger.info("machine_native_rdp_pending phase=%s",job.phase,
+                                     extra={"event":type(exc).__name__})
+                    reply={"type":"native_rdp_functional_error","phase":job.phase}
+                try:
+                    async with self.control_send_lock:
+                        if self.control_ws is channel and self.functional_rdp_job is job:
+                            await channel.send(json.dumps({**reply,"session_id":order["session_id"],
+                                "request_id":order["request_id"]},separators=(",",":")))
+                finally:
+                    if self.functional_rdp_job is job:
+                        self.functional_rdp_job=None
+
+            job.task=asyncio.create_task(own())
+            return
+        if (job is None or job.channel is not channel
+                or message.get("session_id")!=job.order["session_id"]
+                or message.get("request_id")!=job.order["request_id"]):
+            return
+        if kind=="native_rdp_functional_cancel":
+            await self._stop_functional_rdp()
+        elif kind=="native_rdp_functional_open":
+            if (set(message)!={"type","session_id","request_id","tunnel_id"}
+                    or not functional_probe.canonical_uuid(message["tunnel_id"]) or job.tunnel.done()):
+                await self._stop_functional_rdp()
+                return
+            job.tunnel.set_result(message["tunnel_id"])
+
     async def _start_managed_rdp(self, session_id, request_id, public_key):
         channel = self.control_ws
         if channel is None or self.managed_rdp_logins or self.native_rdp_tasks:
@@ -582,10 +641,14 @@ class RemoteDesktopAgent:
     async def _handle_control(self, message: dict[str, Any]) -> None:
         message_type = str(message.get("type") or "")
         session_id = self._session_id(message)
+        if message_type in {"native_rdp_functional_start","native_rdp_functional_open","native_rdp_functional_cancel"}:
+            await self._functional_control(message)
+            return
         if message_type == visual_probe.REQUEST:
             channel = self.control_ws
             if (channel is None or self.control_sessions or self.stream_tasks
-                    or self.managed_rdp_logins or self.native_rdp_tasks):
+                    or self.managed_rdp_logins or self.native_rdp_tasks
+                    or getattr(self,"functional_rdp_job",None) is not None):
                 await self._send_control({"type":visual_probe.ERROR,"session_id":session_id})
                 return
             try:
@@ -597,6 +660,8 @@ class RemoteDesktopAgent:
                     await channel.send(json.dumps(result, separators=(",",":")))
             return
         if message_type == "session_open":
+            if getattr(self,"functional_rdp_job",None) is not None:
+                await self._stop_functional_rdp()
             self.control_sessions.add(session_id)
             self.input_demand.set()
             await self._send_control({"type": "agent_ready", "session_id": session_id,
@@ -1072,6 +1137,7 @@ class RemoteDesktopAgent:
                 self.logger.warning("remote_desktop_websocket_unavailable_using_https_fallback", extra={"event": channel}, exc_info=True)
                 if channel == "control":
                     self.control_ws = None
+                    await self._stop_functional_rdp()
                     await self._stop_all_managed_rdp()
                 try:
                     await self._http_channel_once(channel)
@@ -1082,6 +1148,7 @@ class RemoteDesktopAgent:
             finally:
                 if channel == "control":
                     self.control_ws = None
+                    await self._stop_functional_rdp()
                     await self._stop_all_managed_rdp()
                     native_tasks = list(self.native_rdp_tasks.values())
                     for task in native_tasks:
@@ -1124,6 +1191,7 @@ class RemoteDesktopAgent:
             "file_root": str(FILE_ROOT),
             file_probe.CAPABILITY: 1,
             visual_probe.CAPABILITY: 1,
+            functional_probe.CAPABILITY: functional_probe.capability(),
         }
 
     async def run(self) -> None:

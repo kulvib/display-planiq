@@ -18,6 +18,7 @@ import logging
 import os
 from pathlib import Path, PurePosixPath
 import re
+import secrets
 import time
 from typing import Any, Optional
 import uuid
@@ -34,6 +35,7 @@ from ..db import engine
 from .. import clientflow_file_qualification as file_qualification
 from .. import clientflow_shout_qualification as shout_qualification
 from .. import clientflow_visual_shout_qualification as visual_qualification
+from .. import clientflow_native_rdp_qualification as functional_qualification
 from ..db_hotpath_telemetry import instrument_websocket_recheck
 from ..models import Client, User
 from ..http_ws_relay import close_relay, create_relay, get_relay, require_relay_scope
@@ -1314,6 +1316,248 @@ async def visual_qualification_tick():
         await _run_visual_qualification(channel,runtime)
 
 
+# The machine browser is a separate, server-reserved principal. It is not
+# inserted in BROWSERS and cannot acquire a human ticket, session or MFA grant.
+FUNCTIONAL_QUALIFICATION_JOBS = {}
+FUNCTIONAL_QUALIFICATION_CURSOR = 0
+FUNCTIONAL_FAILURE_PHASES = frozenset({"admission","order","assets","worker_socket",
+    "browser_key","root_lease","browser_open","relay_open","functional_exercise",
+    "browser_cleanup","root_cleanup"})
+
+
+@dataclass
+class FunctionalRdpJob:
+    channel: AgentChannel
+    session_id: str
+    request_id: str
+    bound: dict
+    grant_sha256: str
+    deadline: float
+    grant_used: bool = False
+    tunnel_id: str | None = None
+    failed: bool = False
+    transport_verified: bool = False
+    transport_closed: asyncio.Event = field(default_factory=asyncio.Event)
+    reply: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=1))
+    reply_received: bool = False
+    checked_at: float = -1.0
+    check_result: bool = False
+    assets: dict | None = None
+    asset_delivered: bool = False
+
+    @property
+    def client_id(self):
+        return self.channel.client_id
+
+    def owned(self):
+        return (not self.failed and time.monotonic() < self.deadline
+                and FUNCTIONAL_QUALIFICATION_JOBS.get(self.session_id) is self
+                and CONTROL_AGENTS.get(self.client_id) is self.channel
+                and self.bound["client_id"] == self.client_id
+                and self.bound["credential_id"] == self.channel.credential_id
+                and self.bound["token_version"] == self.channel.token_version)
+
+    def valid(self):
+        if not self.owned():
+            return False
+        now = time.monotonic()
+        # A bounded, short authorization cache; channel replacement always
+        # invalidates immediately, and durable completion rechecks without it.
+        if self.checked_at < 0 or now - self.checked_at >= 10:
+            self.check_result = _functional_binding_valid(self)
+            self.checked_at = time.monotonic()
+            if not self.check_result:
+                self.failed = True
+        return self.check_result and self.owned()
+
+    def matches_credential(self, credential_id, token_version):
+        return (self.owned() and str(self.channel.credential_id) == str(credential_id)
+                and type(token_version) is int and self.channel.token_version == token_version)
+
+    def matches_grant(self, grant):
+        return (self.owned() and not self.grant_used and isinstance(grant, str)
+                and re.fullmatch(r"[A-Za-z0-9_-]{43}", grant) is not None
+                and secrets.compare_digest(hashlib.sha256(grant.encode("ascii")).hexdigest(),
+                                           self.grant_sha256))
+
+
+def _functional_binding_valid(job):
+    try:
+        if not _remote_desktop_agent_channel_valid(job.channel):
+            return False
+        with Session(engine) as session:
+            now = datetime.now(timezone.utc)
+            row = session.get(RemoteDesktopSession, job.session_id)
+            if (not functional_qualification.is_functional_probe(row)
+                    or row.client_id != job.client_id
+                    or row.status not in {"authorized", "connected"}
+                    or functional_qualification.utc(row.expires_at) <= now):
+                return False
+            return functional_qualification.functional_context(session, job.client_id,
+                runtime_commit=job.bound["runtime_commit"], now=now, execution=True) == job.bound
+    except Exception:
+        return False
+
+
+def _receive_functional_qualification(channel, message):
+    if message.get("type") not in {"native_rdp_functional_result", "native_rdp_functional_error"}:
+        return False
+    sid = message.get("session_id")
+    job = FUNCTIONAL_QUALIFICATION_JOBS.get(sid) if isinstance(sid, str) else None
+    if job is None or job.channel is not channel or not job.owned():
+        return True
+    if job.reply_received:
+        job.failed = True
+        return True
+    job.reply_received = True
+    expected = {"type", "session_id", "request_id"}
+    if message.get("type") == "native_rdp_functional_result":
+        expected.add("result")
+        valid_phase = True
+    else:
+        expected.add("phase")
+        valid_phase = (isinstance(message.get("phase"),str)
+                       and message["phase"] in FUNCTIONAL_FAILURE_PHASES)
+    if (not valid_phase or set(message) != expected or message.get("request_id") != job.request_id
+            or len(json.dumps(message, ensure_ascii=True)) > 8192):
+        job.failed = True
+        job.reply.put_nowait({"type": "native_rdp_functional_error"})
+    else:
+        job.reply.put_nowait(message)
+    return True
+
+
+def _reserve_functional_qualification(channel, runtime_commit):
+    with Session(engine) as session:
+        now = datetime.now(timezone.utc)
+        reserved = functional_qualification.reserve_functional(session, channel.client_id,
+            credential_id=channel.credential_id, token_version=channel.token_version,
+            runtime_commit=runtime_commit, now=now)
+        if reserved is None:
+            return None
+        if not authorize_native_rdp_client(channel.client_id, force=True):
+            session.rollback()
+            return None
+        from ..clientflow_native_rdp_assets import read_archive
+        _,metadata=read_archive()
+        session.commit()
+        return *reserved,metadata
+
+
+def _persist_functional_qualification(job, result):
+    with Session(engine) as session:
+        functional_qualification.record_functional_success(session, job.session_id, job.bound, result,
+            credential_id=job.channel.credential_id, token_version=job.channel.token_version,
+            now=datetime.now(timezone.utc))
+        session.commit()
+
+
+async def _run_functional_qualification(channel, runtime_commit):
+    from .native_rdp_tunnel import close_native_rdp_session
+    job = None
+    try:
+        if (CONTROL_AGENTS.get(channel.client_id) is not channel
+                or not await asyncio.to_thread(_remote_desktop_agent_channel_valid, channel)):
+            return
+        reserved = await asyncio.to_thread(_reserve_functional_qualification, channel, runtime_commit)
+        if reserved is None:
+            return
+        payload, bound, asset_metadata = reserved
+        remaining = (datetime.fromisoformat(payload["expires_at"]) - datetime.now(timezone.utc)).total_seconds()
+        if not 0 < remaining <= functional_qualification.FUNCTIONAL_SECONDS:
+            return
+        grant = secrets.token_urlsafe(32)
+        job = FunctionalRdpJob(channel, payload["session_id"], payload["request_id"], bound,
+            hashlib.sha256(grant.encode("ascii")).hexdigest(), time.monotonic()+remaining,
+            assets=asset_metadata)
+        if CONTROL_AGENTS.get(channel.client_id) is not channel or FUNCTIONAL_QUALIFICATION_JOBS:
+            return
+        FUNCTIONAL_QUALIFICATION_JOBS[job.session_id] = job
+        await asyncio.wait_for(_send_agent(channel, {"type": "native_rdp_functional_start",
+            **payload, **asset_metadata, "browser_grant": grant}), timeout=5)
+        del grant
+        reply = await asyncio.wait_for(job.reply.get(), timeout=max(0,job.deadline-time.monotonic()))
+        if reply.get("type") != "native_rdp_functional_result" or not job.owned():
+            phase=reply.get("phase")
+            if isinstance(phase,str) and phase in FUNCTIONAL_FAILURE_PHASES:
+                logger.info("machine_native_rdp_functional_pending client_id=%s phase=%s",
+                            channel.client_id,phase)
+            return
+        await asyncio.wait_for(job.transport_closed.wait(), timeout=min(12,max(0,job.deadline-time.monotonic())))
+        if (not job.transport_verified or not job.owned()
+                or not await asyncio.to_thread(_functional_binding_valid,job) or not job.owned()):
+            return
+        await asyncio.to_thread(_persist_functional_qualification, job, reply["result"])
+        logger.info("machine_native_rdp_functional_verified client_id=%s",channel.client_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.info("machine_native_rdp_functional_pending client_id=%s reason=%s",
+                    channel.client_id,type(exc).__name__)
+    finally:
+        if job is not None and FUNCTIONAL_QUALIFICATION_JOBS.get(job.session_id) is job:
+            job.failed = True
+            try:
+                await close_native_rdp_session(channel.client_id,job.session_id)
+                if CONTROL_AGENTS.get(channel.client_id) is channel:
+                    await asyncio.wait_for(_send_agent(channel,{"type":"native_rdp_functional_cancel",
+                        "session_id":job.session_id,"request_id":job.request_id}),timeout=3)
+            except Exception:
+                pass
+            finally:
+                FUNCTIONAL_QUALIFICATION_JOBS.pop(job.session_id,None)
+
+
+async def functional_qualification_tick():
+    global FUNCTIONAL_QUALIFICATION_CURSOR
+    from .. import clientflow_machine_install as machine
+    from ..clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
+    runtime = os.environ.get("RENDER_GIT_COMMIT","")
+    if (not IS_PRODUCTION or os.environ.get("DATABASE_URL") != machine.DB_URL
+            or not re.fullmatch(r"[a-f0-9]{40}",runtime)):
+        return
+    async with LOCK:
+        if (len(CONTROL_AGENTS)>MAX_REVIEW_CLIENTS or FUNCTIONAL_QUALIFICATION_JOBS
+                or VISUAL_QUALIFICATION_PROBES):
+            return
+        ordered = sorted(CONTROL_AGENTS)
+        selected = ([cid for cid in ordered if cid>FUNCTIONAL_QUALIFICATION_CURSOR]
+            + [cid for cid in ordered if cid<=FUNCTIONAL_QUALIFICATION_CURSOR])[:4]
+        if not selected:
+            return
+        FUNCTIONAL_QUALIFICATION_CURSOR = selected[-1]
+        channels = [CONTROL_AGENTS[cid] for cid in selected]
+    # At most the exact reviewed exercise is eligible; no simultaneous
+    # machine RDP sessions or fleet-wide graphical workload.
+    for channel in channels:
+        await _run_functional_qualification(channel,runtime)
+
+
+@router.get("/remote-desktop-agent/clients/{client_id}/native-qualification/{session_id}/assets")
+async def functional_browser_assets(client_id:int,session_id:str,request:Request):
+    from ..clientflow_native_rdp_assets import read_archive
+    if request.headers.get("origin") is not None:
+        raise HTTPException(403,"Machine qualification assets denied")
+    try:
+        with Session(engine) as session:
+            credential=verify_remote_desktop_agent_token(session,_extract_agent_bearer(request),client_id=client_id)
+        job=FUNCTIONAL_QUALIFICATION_JOBS.get(session_id)
+        grant=request.headers.get("x-clientflow-qualification","")
+        if (job is None or job.client_id!=client_id
+                or not job.matches_credential(credential.id,int(credential.token_version))
+                or not job.matches_grant(grant) or not job.valid() or job.asset_delivered):
+            raise ValueError("Machine job differs")
+        # No await before claiming the one finite archive delivery.
+        job.asset_delivered=True
+        raw,metadata=await asyncio.to_thread(read_archive)
+        if metadata!=job.assets or not job.matches_grant(grant) or not job.owned():
+            job.failed=True
+            raise ValueError("Machine browser build differs")
+        return Response(content=raw,media_type="application/octet-stream",headers={"Cache-Control":"no-store"})
+    except Exception:
+        raise HTTPException(403,"Machine qualification assets denied") from None
+
+
 async def _handle_file_agent_message(client_id: int, message: dict[str, Any]) -> None:
     message_type = str(message.get("type") or "")
     session_id = str(message.get("session_id") or "")
@@ -1512,7 +1756,8 @@ async def remote_desktop_agent_control_ws(websocket: WebSocket, client_id: int):
                     await _close_with_reason(websocket, exc.close_code, exc.message)
                     return
                 continue
-            if not _receive_visual_qualification(channel,decoded.payload):
+            if (not _receive_functional_qualification(channel,decoded.payload)
+                    and not _receive_visual_qualification(channel,decoded.payload)):
                 await _handle_control_agent_message(client_id, credential.id, decoded.payload,
                                                     control_websocket=websocket)
     except WebSocketDisconnect:

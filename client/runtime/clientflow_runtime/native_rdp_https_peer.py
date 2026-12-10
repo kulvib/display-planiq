@@ -96,12 +96,15 @@ class _Lane:
         self.retired = threading.Event()
 
 
-def make_agent_https_request(transport, ssl_context) -> Request:
+def make_agent_https_request(transport, ssl_context, *, qualification_grant=None) -> Request:
     """Separate persistent TLS upload/poll lanes, no retries or redirects.
 
     Preserve urllib's configured proxy policy rather than silently bypassing
     a proxy. The proxied path intentionally retains one-shot requests.
     """
+    if qualification_grant is not None and (not isinstance(qualification_grant,str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{43}",qualification_grant)):
+        raise PeerError("Invalid machine browser grant")
     origin = transport.credential.backend_url.rstrip("/")
     parsed = urlsplit(origin)
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username
@@ -115,6 +118,7 @@ def make_agent_https_request(transport, ssl_context) -> Request:
     logger = logging.getLogger(__name__)
 
     def perform(lane, method, path, body, cap, seconds):
+        nonlocal qualification_grant
         started = time.monotonic()
         counts["requests"] += 1
         try:
@@ -123,6 +127,10 @@ def make_agent_https_request(transport, ssl_context) -> Request:
             headers = {"Authorization": "Bearer " + transport.access_token(),
                        "Accept": "application/octet-stream, application/json",
                        "Cache-Control": "no-store"}
+            if qualification_grant is not None and method=="POST" and re.fullmatch(
+                    r"/api/remote-desktop-agent/clients/[0-9]+/native-qualification/[0-9a-f-]{36}/https/open",path):
+                headers["X-ClientFlow-Qualification"]=qualification_grant
+                qualification_grant=None
             if lane.retired.is_set():
                 raise PeerError("HTTPS lane retired")
             if body is not None:
@@ -275,15 +283,24 @@ async def upload_stream(reader, peer, guard, sent):
 
 class NativeHttpsAgentPeer:
     def __init__(self, request: Request, *, client_id: int, session_id: str,
-                 tunnel_id: str, approved: bool = False):
-        if approved is not True or type(client_id) is not int or client_id != 3:
+                 tunnel_id: str | None, approved: bool = False, qualification_role=None):
+        if (approved is not True or type(client_id) is not int or client_id<=0
+                or qualification_role not in {None,"agent","qualification_browser"}
+                or (qualification_role is None and client_id!=3)):
             raise PeerError("ClientFlow HTTPS is not approved")
         self._request = request
-        self._open_path = (
-            f"/api/remote-desktop-agent/clients/{client_id}/native-https/"
-            f"{_uuid(session_id)}/{_uuid(tunnel_id)}/open"
-        )
-        self._base = f"/api/remote-desktop/native-https/agent/{client_id}/"
+        if qualification_role=="qualification_browser":
+            if tunnel_id is not None:
+                raise PeerError("Machine browser cannot choose relay generation")
+            self._open_path=(f"/api/remote-desktop-agent/clients/{client_id}/native-qualification/"
+                             f"{_uuid(session_id)}/https/open")
+        else:
+            self._open_path = (
+                f"/api/remote-desktop-agent/clients/{client_id}/native-https/"
+                f"{_uuid(session_id)}/{_uuid(tunnel_id)}/open"
+            )
+        role=qualification_role or "agent"
+        self._base = f"/api/remote-desktop/native-https/{role}/{client_id}/"
         self._peer: str | None = None
         self._closed = False
         self._opening = False

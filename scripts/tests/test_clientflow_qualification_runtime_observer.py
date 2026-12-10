@@ -282,3 +282,31 @@ def test_kiosk_diagnostics_are_validated_without_raw_payloads():
     for bad in ({"fullscreen_unknown":4},{"private":1},{"fullscreen_windowed":True}):
         with pytest.raises(ValueError):
             observer.aggregate_counts({**fleet,"kiosk_diagnostics":bad})
+
+
+
+def test_planned_sleep_diagnostic_is_counted_only_as_pending():
+    report=sample()
+    row=next(r for r in report["checks"] if r["check"]=="live_kiosk_runtime_and_fullscreen")
+    row["diagnostic"]="planned_display_sleep"
+    assert observer.summarize(report,runtime_commit="b"*40,
+        release=report["release"])["kiosk_diagnostic"]=="planned_display_sleep"
+    row["state"]="FAIL"
+    with pytest.raises(ValueError):
+        observer.summarize(report,runtime_commit="b"*40,release=report["release"])
+    fleet=fleet_report(100)
+    name="live_kiosk_runtime_and_fullscreen"
+    fleet["checks"][name]={"pass":97,"fail":1,"not_observed":2}
+    fleet["blockers"]=[name]
+    fleet["all_required_checks_passed"]=False
+    fleet["kiosk_diagnostics"]={"planned_display_sleep":2,"fullscreen_unknown":1}
+    counts=observer.aggregate_counts(fleet)
+    assert counts["gate_counts"]["fail"]==1
+    for bad in ({"planned_display_sleep":3},{"fullscreen_unknown":2}):
+        with pytest.raises(ValueError):
+            observer.aggregate_counts({**fleet,"kiosk_diagnostics":bad})
+    fleet["checks"][name]={"pass":98,"fail":0,"not_observed":2}
+    fleet["kiosk_diagnostics"]={"planned_display_sleep":2}
+    counts=observer.aggregate_counts(fleet)
+    assert counts["gate_counts"]["not_observed"]==1
+    assert counts["gate_counts"]["fail"]==0

@@ -132,6 +132,14 @@ NATIVE_RDP_RUNTIME_MODULES = (
     "native_rdp_forwarder.py",
     "native_rdp_autologin.py",
     "native_rdp_https_peer.py",
+    "native_rdp_qualification_agent.py",
+    "native_rdp_qualification_assets.py",
+    "native_rdp_qualification_wire.py",
+    "native_rdp_qualification_worker.py",
+    "native_rdp_browser_exercise.py",
+    "native_rdp_browser_observation.py",
+    "native_rdp_input_challenge.py",
+    "native_rdp_input_surface.py",
 )
 
 

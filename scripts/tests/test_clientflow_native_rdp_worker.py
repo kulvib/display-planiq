@@ -1,0 +1,125 @@
+import asyncio
+from datetime import datetime,timedelta,timezone
+from types import SimpleNamespace
+
+import pytest
+
+from clientflow_runtime import native_rdp_qualification_wire as wire
+from clientflow_runtime import native_rdp_qualification_agent as agent
+from clientflow_runtime import native_rdp_qualification_worker as worker
+
+SID="12345678-1234-4234-8234-123456789abc"
+RID="22345678-1234-4234-8234-123456789abc"
+
+
+def order():
+    return {"type":"native_rdp_functional_start","session_id":SID,"request_id":RID,
+        "seed":"a"*64,"physical_display":{"width":2560,"height":1080},"asset_size":1234,
+        "asset_sha256":"b"*64,"browser_grant":"C"*43,
+        "expires_at":(datetime.now(timezone.utc)+timedelta(seconds=300)).isoformat()}
+
+
+@pytest.mark.parametrize("change",["valid","expired","future","wrong_seed","wrong_uuid","bool","extra","invalid_geometry"])
+def test_order_requires_exact_bounded_contract(change):
+    row=order()
+    if change=="expired":row["expires_at"]=(datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat()
+    elif change=="future":row["expires_at"]=(datetime.now(timezone.utc)+timedelta(seconds=361)).isoformat()
+    elif change=="wrong_seed":row["seed"]="bad"
+    elif change=="wrong_uuid":row["request_id"]="bad"
+    elif change=="bool":row["asset_size"]=True
+    elif change=="extra":row["url"]="https://example.invalid"
+    elif change=="invalid_geometry":row["physical_display"]["width"]=8193
+    if change=="valid":assert agent.validate_order(row)==row
+    else:
+        with pytest.raises(ValueError):
+            agent.validate_order(row)
+
+
+def test_local_wire_preserves_order_and_binary_frames():
+    async def run():
+        complete=asyncio.Event()
+        async def handler(reader,writer):
+            w=wire.Wire(reader,writer)
+            assert await w.expect("start",("value",))=={"type":"start","value":7}
+            assert await w.recv()==bytes(range(256))*256
+            await w.send({"type":"ready"})
+            await w.send(b"opaque")
+            await w.close()
+            complete.set()
+        async with await asyncio.start_server(handler,"127.0.0.1",0) as server:
+            reader,writer=await asyncio.open_connection("127.0.0.1",server.sockets[0].getsockname()[1])
+            w=wire.Wire(reader,writer)
+            await w.send({"type":"start","value":7})
+            await w.send(bytes(range(256))*256)
+            assert await w.expect("ready")=={"type":"ready"}
+            assert await w.recv()==b"opaque"
+            await w.close()
+            await complete.wait()
+    asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+def test_bridge_never_accepts_result_before_root_mapping(monkeypatch):
+    async def run():
+        class Local:
+            async def recv(self):
+                return {"type":"result","browser":{}}
+            async def send(self,value):
+                raise AssertionError("unexpected outbound")
+        class Peer:
+            def __aiter__(self):return self
+            async def __anext__(self):
+                await asyncio.Future()
+        forward=asyncio.create_task(asyncio.sleep(100))
+        try:
+            with pytest.raises(ValueError):
+                await agent.bridge(Local(),Peer(),forward,None,None,order())
+        finally:
+            forward.cancel()
+            await asyncio.gather(forward,return_exceptions=True)
+    asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+def test_bridge_correlates_root_mapping_and_actual_browser_result(monkeypatch):
+    async def run():
+        incoming=asyncio.Queue()
+        sent=[]
+        peer_sent=[]
+        class Local:
+            async def recv(self):return await incoming.get()
+            async def send(self,value):
+                sent.append(value)
+                if isinstance(value,dict) and value["type"]=="mapped":
+                    await incoming.put(b"up")
+                    await incoming.put({"type":"result","browser":{"actual":True}})
+        class Peer:
+            def __aiter__(self):return self
+            async def __anext__(self):
+                await asyncio.Future()
+            async def send(self,value):peer_sent.append(value)
+        async def begin(*a,**k):
+            assert k["session_id"]==SID and k["request_id"]==RID
+            return {"root":True}
+        monkeypatch.setattr(agent,"begin_machine_native_rdp_input",begin)
+        await incoming.put({"type":"begin"})
+        forward=asyncio.create_task(asyncio.sleep(100))
+        try:
+            mapped,browser=await agent.bridge(Local(),Peer(),forward,None,None,order())
+            assert mapped=={"root":True} and browser=={"actual":True}
+            assert peer_sent==[b"up"] and sent[0]["type"]=="mapped"
+        finally:
+            forward.cancel()
+            await asyncio.gather(forward,return_exceptions=True)
+    asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+def test_local_browser_ticket_never_accepts_foreign_or_repeated_protocol():
+    class Headers:
+        def __init__(self,value):self.value=value
+        def get_all(self,_):return [self.value]
+    token="A"*43
+    ws=SimpleNamespace(subprotocol="planiq-ws-ticket",request_headers=Headers("binary,planiq-ws-ticket,"+token))
+    assert worker.local_ticket(ws,token)
+    ws.request_headers=Headers("planiq-ws-ticket,"+"B"*43)
+    assert not worker.local_ticket(ws,token)
+    ws.request_headers=Headers("planiq-ws-ticket,"+token+","+token)
+    assert not worker.local_ticket(ws,token)

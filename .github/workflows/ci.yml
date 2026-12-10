@@ -83,6 +83,14 @@ jobs:
           python -m ruff check backend/clientflow_release_format --select F
           python -m compileall -q backend/clientflow_release_format backend/service1 backend/migrations client/runtime client/release/lib scripts
 
+      - name: Verify real GStreamer visual RGB and ordinary JPEG capture contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-gi gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+          /usr/bin/python3 -B scripts/prove_clientflow_visual_rgb_gstreamer.py
+
       - name: Audit production Python dependencies
         run: python -m pip_audit --disable-pip --no-deps --progress-spinner off -r backend/requirements.lock.txt
 
@@ -375,6 +383,30 @@ jobs:
       - name: Build production frontend
         working-directory: frontend
         run: npm run build
+
+      - name: Build exact isolated native RDP qualification browser
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/buildNativeRdpQualification.mjs "$RUNNER_TEMP/native-rdp-browser"
+          python3 ../scripts/build_native_rdp_qualification_archive.py --root "$RUNNER_TEMP/native-rdp-browser" --output "$RUNNER_TEMP/native-rdp-qualification.tar"
+
+      - name: Set up Python for the real native RDP browser-worker integration
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13.16"
+          pip-version: "26.1.2"
+          cache: "pip"
+          cache-dependency-path: requirements-ci.lock.txt
+
+      - name: Execute exact built native RDP browser-worker startup proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --require-hashes -r requirements-ci.lock.txt
+          python -m pip check
+          python scripts/prove_clientflow_native_rdp_browser_start.py --archive "$RUNNER_TEMP/native-rdp-qualification.tar"
 
       - name: Execute isolated rendered ClientFlow browser qualification
         working-directory: frontend

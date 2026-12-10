@@ -6,12 +6,21 @@ COPY backend/requirements.lock.txt /build/requirements.lock.txt
 RUN python -m pip install --upgrade pip==26.1.2 \
  && python -m pip install --require-hashes --no-cache-dir -r /build/requirements.lock.txt
 
+FROM node:24.21.0-bookworm-slim AS native-rdp-browser
+WORKDIR /frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN test "$(node --version)" = "v24.21.0" && test "$(npm --version)" = "11.19.0" && npm ci
+COPY frontend/ ./
+RUN node scripts/buildNativeRdpQualification.mjs /native-rdp-browser
+
 FROM python:3.13.16-slim-bookworm AS backup-source
 ARG RENDER_GIT_COMMIT=""
 WORKDIR /source
 COPY . .
 RUN python scripts/build_display_backup_source.py --commit "$RENDER_GIT_COMMIT" --output /backup-source
 RUN python scripts/build_clientflow_browser_qualification_assets.py --output /browser-qualification
+COPY --from=native-rdp-browser /native-rdp-browser /native-rdp-browser
+RUN python scripts/build_native_rdp_qualification_archive.py --root /native-rdp-browser --output /native-rdp-qualification.tar
 
 FROM postgres:18.4-bookworm
 # Python 3.13 slim's shared-library dependencies; libpq already in postgres base.
@@ -31,6 +40,7 @@ COPY scripts/ ./scripts/
 COPY SHA256SUMS.txt ./SHA256SUMS.txt
 COPY --from=backup-source /backup-source /opt/display-backup-source
 COPY --from=backup-source /browser-qualification /opt/display/browser-qualification
+COPY --from=backup-source /native-rdp-qualification.tar /opt/display/native-rdp-qualification.tar
 RUN chmod 0755 /opt/display/backend/scripts/start_single_node.sh
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     PYTHONPATH=/opt/display:/opt/display/backend \

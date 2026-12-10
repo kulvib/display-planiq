@@ -20,7 +20,7 @@ def utc(value):
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
-def binding(session, client_id, *, runtime_commit, now, execution=False, capability):
+def binding(session, client_id, *, runtime_commit, now, execution=False, capability, functional=False):
     from scripts.clientflow_qualification_live_runtime import observe_live_runtime
 
     require(isinstance(runtime_commit, str) and re.fullmatch(r"[a-f0-9]{40}", runtime_commit),
@@ -36,6 +36,13 @@ def binding(session, client_id, *, runtime_commit, now, execution=False, capabil
     latest, policy = resolve(session, client_id, execution=execution)
     live = observe_live_runtime(session, client_id, policy, now)
     require(live and live[0]["state"] == "PASS", "Current authenticated same-boot evidence missing")
+    geometry = None
+    if functional:
+        if not all(live[i]["state"] == "PASS" for i in (0,1,2,5)):
+            return None
+        geometry = live[1].get("evidence", {}).get("physical_display_geometry")
+        if geometry is None:
+            return None
     boot = live[0]["evidence"]["boot_id"]
     client = session.get(RemoteDesktopClient, client_id)
     creds = session.exec(select(RemoteDesktopCredential).where(
@@ -47,7 +54,8 @@ def binding(session, client_id, *, runtime_commit, now, execution=False, capabil
     require(status.credential_id == cred.id and status.boot_id == boot
             and status.agent_version == policy.target["target_version"]
             and type(cred.token_version) is int, "Remote Desktop identity differs")
-    return {"schema_version": 1, "client_id": client_id, "deployment_id": latest.id,
+    return {**({"physical_display": geometry} if functional else {}),
+            "schema_version": 1, "client_id": client_id, "deployment_id": latest.id,
             "release_id": policy.target["target_release_id"], "bundle_sha256": policy.target["bundle_sha256"],
             "runtime_commit": runtime_commit, "boot_id": boot, "credential_id": cred.id,
             "token_version": cred.token_version,

@@ -183,6 +183,7 @@ export function validatePendingRollbackInventory(rows, complete) {
         operations.has(row.operation_id) || !source || !target ||
         !Number.isSafeInteger(Number(source[4])) || !Number.isSafeInteger(Number(target[4])) ||
         Number(source[4]) <= Number(target[4]) ||
+        (Object.hasOwn(row,"installation_source") && ![null,"server","local"].includes(row.installation_source)) ||
         (row.organization_id !== null && (!Number.isSafeInteger(row.organization_id) || row.organization_id <= 0)))
       throw new Error("Rollbackreservationen kunne ikke verificeres");
     clients.add(row.client_id);

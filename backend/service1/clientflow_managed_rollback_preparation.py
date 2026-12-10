@@ -170,11 +170,18 @@ def pending_rollback_inventory(session, *, include_queue=False):
                     and type(target["target_release_sequence"]) is int
                     and source["target_release_sequence"] > target["target_release_sequence"],
                     "Invalid pending rollback transition")
+            # The digest-bound request is the only source of this display
+            # field. Never infer it from retention, version or availability.
+            installation_source = doc.get("installation_source")
+            require((doc.get("schema_version") == 2 and installation_source in ("server", "local"))
+                    or (doc.get("schema_version") in (None, 1) and installation_source is None),
+                    "Invalid pending rollback installation source")
             clients.add(client_id)
             result.append({"client_id": client_id, "operation_id": row.id,
                 "organization_id": doc["organization_id"],
                 "source_release_id": source["target_release_id"],
-                "target_release_id": target["target_release_id"]})
+                "target_release_id": target["target_release_id"],
+                "installation_source": installation_source})
     except (ValueError, KeyError, TypeError, AttributeError):
         result = []
         complete = False
