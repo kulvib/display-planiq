@@ -77,7 +77,7 @@ KEYS = {"registry_sha256", "source_release_id", "target_release_id",
 
 def reviewed_for(policy, client_id):
     from . import clientflow_machine_install as machine
-    from .clientflow_fleet_review_chain import reviewed_chain
+    from .clientflow_fleet_review_chain import reviewed_retained_release_ids
 
     managed.require(all(isinstance(pin, dict) and set(pin) == KEYS
                         for pin in REVIEW_PINS)
@@ -100,10 +100,8 @@ def reviewed_for(policy, client_id):
         and all(isinstance(pin[k], str) and re.fullmatch(r"[a-f0-9]{64}", pin[k])
                 for k in ("guard_sha256", "unit_sha256")),
         "Exact reviewed recovery exercise identity differs")
-    review = next(entry["review"] for entry in reviewed_chain()
-                  if entry["review"]["draft_registry_fingerprint"] == scope["registry"])
     managed.require({scope["source"], scope["target"]} <=
-                    set(review["registry_draft"]["retained_release_ids"]),
+                    reviewed_retained_release_ids(scope["registry"]),
                     "Recovery exercise requires both retained releases")
     return {"schema_version": 1, "review_sha256": fingerprint(pin)}
 

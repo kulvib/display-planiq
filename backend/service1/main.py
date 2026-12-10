@@ -524,7 +524,7 @@ def attempt_machine_rollback_cycle_once() -> None:
                 return
         marker = result.stderr.strip()
         reason = marker.removeprefix("MACHINE_ROLLBACK_CYCLE=WAIT:") if re.fullmatch(
-            r"MACHINE_ROLLBACK_CYCLE=WAIT:(runtime|history|source_ci|store|authority_lock|rollback_admission|reinstall_admission|commit|durable_receipt):[A-Za-z_][A-Za-z0-9_]{0,80}",
+            r"MACHINE_ROLLBACK_CYCLE=WAIT:(runtime|history|source_ci|store|authority_lock|rollback_admission|reinstall_admission|commit|durable_receipt):[A-Za-z_][A-Za-z0-9_]{0,80}(?::sqlstate=[0-9A-Z]{5})?",
             marker) else "unverified"
         release_logger.info("machine_rollback_cycle_pending runtime=%s reason=%s", deployed, reason)
     except (ValueError, KeyError, OSError, subprocess.SubprocessError):

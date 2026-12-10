@@ -213,6 +213,13 @@ class CyclePending(RuntimeError):
         super().__init__("Machine rollback cycle pending")
         self.phase = phase
         self.cause = type(cause).__name__
+        # Report only the bounded PostgreSQL code, not SQL, bind values,
+        # driver messages, connection strings or credential data.
+        from sqlalchemy.exc import DBAPIError
+        if isinstance(cause, DBAPIError):
+            code = getattr(cause.orig, "sqlstate", None) or getattr(cause.orig, "pgcode", None)
+            if isinstance(code, str) and re.fullmatch(r"[0-9A-Z]{5}", code):
+                self.cause += ":sqlstate=" + code
 
 
 def attempt():

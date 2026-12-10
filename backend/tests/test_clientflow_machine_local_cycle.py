@@ -52,6 +52,7 @@ def test_pinned_local_pair_is_not_ordinary_authority():
     ("clientflow-1.4.9-seq-1259", 1257),
     ("clientflow-1.4.10-seq-1260", 1258),
     ("clientflow-1.4.11-seq-1261", 1259),
+    ("clientflow-1.4.12-seq-1262", 1260),
 ])
 def test_local_history_is_valid_without_creation_or_live_signing(cid, target_id, local_sequence):
     entry, edges = policies(target_id)
@@ -134,6 +135,7 @@ def test_closed_local_rollback_remains_reinstall_ready_with_new_creation_closed(
 @pytest.mark.parametrize("target_id, prior_pins", [
     ("clientflow-1.4.10-seq-1260", 1),
     ("clientflow-1.4.11-seq-1261", 2),
+    ("clientflow-1.4.12-seq-1262", 3),
 ])
 def test_new_closed_successor_has_no_inherited_local_pair_review(monkeypatch, target_id, prior_pins):
     _, historical = policies()
@@ -153,6 +155,7 @@ def test_new_closed_successor_has_no_inherited_local_pair_review(monkeypatch, ta
     ("clientflow-1.4.9-seq-1259", 1257, 1258),
     ("clientflow-1.4.10-seq-1260", 1258, 1259),
     ("clientflow-1.4.11-seq-1261", 1259, 1260),
+    ("clientflow-1.4.12-seq-1262", 1260, 1261),
 ])
 def test_exact_reviewed_previous_and_local_pair(target_id, local_seq, server_seq):
     entry, edges = policies(target_id)
@@ -182,6 +185,7 @@ def test_wrong_server_anchor_previous_is_denied_before_other_evidence(monkeypatc
     ("clientflow-1.4.9-seq-1259", 1257, 1258),
     ("clientflow-1.4.10-seq-1260", 1258, 1259),
     ("clientflow-1.4.11-seq-1261", 1259, 1260),
+    ("clientflow-1.4.12-seq-1262", 1260, 1261),
 ])
 @pytest.mark.parametrize("cid", [3, 42, 100, 1000])
 @pytest.mark.parametrize("reviewed_previous", [True, False])
@@ -213,3 +217,18 @@ def test_fleet_cycle_selection_never_substitutes_another_server_predecessor(
     assert selected == ((cid, lower, "rollback_ready") if reviewed_previous
                         else (cid, server, "cycle_complete"))
     assert seen == ([server, lower] if reviewed_previous else [server])
+
+def test_rollback_pending_exposes_only_bounded_sqlstate():
+    from sqlalchemy.exc import OperationalError
+    from scripts.clientflow_machine_rollback_cycle import CyclePending
+
+    class DriverError(Exception):
+        sqlstate = "57014"
+
+    cause = OperationalError("private query", {"private": "value"}, DriverError("private"))
+    pending = CyclePending("rollback_admission", cause)
+    assert pending.cause == "OperationalError:sqlstate=57014"
+    assert "private" not in str(pending)
+    DriverError.sqlstate = "invalid private information"
+    assert CyclePending("rollback_admission", cause).cause == "OperationalError"
+    assert CyclePending("history", ValueError("private")).cause == "ValueError"
