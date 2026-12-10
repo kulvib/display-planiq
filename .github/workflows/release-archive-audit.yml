@@ -7,6 +7,9 @@ name: ClientFlow managed archive byte audit
     paths:
       - '.github/workflows/release-archive-audit.yml'
       - 'scripts/verify_clientflow_managed_archive.py'
+      - 'scripts/verify_clientflow_historical_archive_receipts.py'
+      - 'scripts/tests/test_clientflow_historical_archive_receipts.py'
+      - 'scripts/evidence/clientflow_historical_archive_receipts_20261209.json'
       - 'scripts/verify_clientflow_1257_archive.py'
       - 'scripts/verify_clientflow_1258_archive.py'
       - 'scripts/verify_clientflow_1259_archive.py'
@@ -87,7 +90,7 @@ jobs:
       - name: Verify the four historical local release manifests against approved archives
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/verify_clientflow_managed_archive.py --review-historical-inventory
+        run: python3 scripts/verify_clientflow_historical_archive_receipts.py
       - name: Download exact approved runtime reconstruction inputs
         env:
           GH_TOKEN: ${{ github.token }}
