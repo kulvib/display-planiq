@@ -105,3 +105,18 @@ def test_agent_read_ahead_batches_in_order_without_replaying():
         assert [frame for batch in batches for frame in batch] == expected
         assert len(batches) < len(expected)
     asyncio.run(exercise())
+
+
+def test_qualification_https_uses_exact_machine_roles_without_historical_client_limit():
+    async def request(*_args):
+        raise AssertionError("constructor must not use network")
+    browser=NativeHttpsAgentPeer(request,client_id=27,session_id=SESSION,tunnel_id=None,
+        approved=True,qualification_role="qualification_browser")
+    assert browser._open_path==f"/api/remote-desktop-agent/clients/27/native-qualification/{SESSION}/https/open"
+    assert browser._base=="/api/remote-desktop/native-https/qualification_browser/27/"
+    agent=NativeHttpsAgentPeer(request,client_id=27,session_id=SESSION,tunnel_id=TUNNEL,
+        approved=True,qualification_role="agent")
+    assert agent._open_path==f"/api/remote-desktop-agent/clients/27/native-https/{SESSION}/{TUNNEL}/open"
+    with pytest.raises(PeerError):
+        NativeHttpsAgentPeer(request,client_id=27,session_id=SESSION,tunnel_id=TUNNEL,
+            approved=True,qualification_role="qualification_browser")

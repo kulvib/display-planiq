@@ -84,7 +84,7 @@ def ensure_native_rdp_guard(*, client_id: int) -> None:
 
 async def forward_native_rdp(
     *, transport: DomainTransport, client_id: int, session_id: str,
-    tunnel_id: str, ssl_context,
+    tunnel_id: str, ssl_context, functional=False,
 ) -> None:
     # Exact generation and client binding. No arbitrary host/port parameter.
     uuid.UUID(session_id)
@@ -124,6 +124,7 @@ async def forward_native_rdp(
             connection = NativeHttpsAgentPeer(
                 make_agent_https_request(transport, ssl_context),
                 client_id=client_id, session_id=session_id, tunnel_id=tunnel_id, approved=True,
+                **({"qualification_role":"agent"} if functional else {}),
             )
         elif mode == "wss":
             connection = websockets.connect(

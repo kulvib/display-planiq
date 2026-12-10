@@ -598,7 +598,8 @@ async def native_rdp_functional_browser_ws(ws: WebSocket, client_id: int, sessio
         job = FUNCTIONAL_QUALIFICATION_JOBS.get(session_id)
         if (job is None or job.client_id!=client_id
                 or not job.matches_credential(credential.id,int(credential.token_version))
-                or not job.matches_grant(grant) or not job.valid()):
+                or not job.matches_grant(grant) or not job.valid()
+                or (job.assets is not None and not job.asset_delivered)):
             await _reject(ws,"Machine qualification denied")
             return
     except Exception:

@@ -1,0 +1,13 @@
+[Unit]
+Description=ClientFlow isolated native RDP browser qualification socket
+
+[Socket]
+ListenStream=/run/clientflow/native-rdp-qualification.sock
+SocketUser=root
+SocketGroup=clientflow-remote-desktop-agent
+SocketMode=0660
+RemoveOnStop=yes
+Service=clientflow-native-rdp-qualification.service
+
+[Install]
+WantedBy=clientflow.target

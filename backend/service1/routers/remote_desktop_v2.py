@@ -1340,6 +1340,7 @@ class FunctionalRdpJob:
     checked_at: float = -1.0
     check_result: bool = False
     assets: dict | None = None
+    asset_delivered: bool = False
 
     @property
     def client_id(self):
@@ -1429,8 +1430,10 @@ def _reserve_functional_qualification(channel, runtime_commit):
         if not authorize_native_rdp_client(channel.client_id, force=True):
             session.rollback()
             return None
+        from ..clientflow_native_rdp_assets import read_archive
+        _,metadata=read_archive()
         session.commit()
-        return reserved
+        return *reserved,metadata
 
 
 def _persist_functional_qualification(job, result):
@@ -1448,12 +1451,10 @@ async def _run_functional_qualification(channel, runtime_commit):
         if (CONTROL_AGENTS.get(channel.client_id) is not channel
                 or not await asyncio.to_thread(_remote_desktop_agent_channel_valid, channel)):
             return
-        from ..clientflow_native_rdp_assets import read_archive
-        _, asset_metadata = await asyncio.to_thread(read_archive)
         reserved = await asyncio.to_thread(_reserve_functional_qualification, channel, runtime_commit)
         if reserved is None:
             return
-        payload, bound = reserved
+        payload, bound, asset_metadata = reserved
         remaining = (datetime.fromisoformat(payload["expires_at"]) - datetime.now(timezone.utc)).total_seconds()
         if not 0 < remaining <= functional_qualification.FUNCTIONAL_SECONDS:
             return
@@ -1532,10 +1533,13 @@ async def functional_browser_assets(client_id:int,session_id:str,request:Request
         grant=request.headers.get("x-clientflow-qualification","")
         if (job is None or job.client_id!=client_id
                 or not job.matches_credential(credential.id,int(credential.token_version))
-                or not job.matches_grant(grant) or not job.valid()):
+                or not job.matches_grant(grant) or not job.valid() or job.asset_delivered):
             raise ValueError("Machine job differs")
+        # No await before claiming the one finite archive delivery.
+        job.asset_delivered=True
         raw,metadata=await asyncio.to_thread(read_archive)
         if metadata!=job.assets or not job.matches_grant(grant) or not job.owned():
+            job.failed=True
             raise ValueError("Machine browser build differs")
         return Response(content=raw,media_type="application/octet-stream",headers={"Cache-Control":"no-store"})
     except Exception:

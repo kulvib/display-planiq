@@ -1,0 +1,375 @@
+"""Disposable Chrome in its own systemd network namespace and service user.
+
+Serve only exact in-memory production assets, a fixed loopback control socket
+and one binary socket. No client credential, kiosk profile, external network,
+shell, arbitrary URL, screenshot persistence or user impersonation.
+"""
+import asyncio
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import signal
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+from urllib.parse import urlsplit
+from urllib.request import ProxyHandler,build_opener
+
+from websockets.legacy.client import connect
+from websockets.legacy.server import serve
+
+from .browser_document import _rpc,_url_identity
+from .browser_pixels import MAX_BASE64_BYTES
+from .livestream_browser_worker import CHROME,resource_ready,trusted_chrome
+from .native_rdp_browser_exercise import exercise_native_functional
+from .native_rdp_browser_observation import _tree,EXPRESSION
+from .native_rdp_input_challenge import FINAL_SECONDS,FUNCTIONAL_SECONDS
+from .native_rdp_qualification_assets import validate_archive
+from .native_rdp_qualification_wire import Wire,require,validate_header
+from .socket_activation import activated_socket
+
+
+def page_server(bodies):
+    class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(4)
+        def log_message(self,*_args):
+            pass
+        def do_GET(self):
+            self.serve_body(True)
+        def do_HEAD(self):
+            self.serve_body(False)
+        def serve_body(self,body):
+            if (self.headers.get("Host")!=f"localhost:{self.server.server_port}"
+                    or self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length","0")!="0"
+                    or self.path not in bodies):
+                self.send_error(404)
+                return
+            value=bodies[self.path]
+            mime=("text/html; charset=utf-8" if self.path.endswith(".html") else
+                  "application/javascript" if self.path.endswith(".js") else
+                  "text/css" if self.path.endswith(".css") else
+                  "application/wasm" if self.path.endswith(".wasm") else "application/json")
+            self.send_response(200)
+            self.send_header("Content-Type",mime)
+            self.send_header("Content-Length",str(len(value)))
+            self.send_header("Cache-Control","no-store")
+            self.send_header("Cross-Origin-Opener-Policy","same-origin")
+            self.send_header("Cross-Origin-Embedder-Policy","require-corp")
+            self.send_header("Cross-Origin-Resource-Policy","same-origin")
+            self.send_header("X-Content-Type-Options","nosniff")
+            self.send_header("Referrer-Policy","no-referrer")
+            self.send_header("Content-Security-Policy",
+                "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline' 'self'; "
+                "img-src 'self' data:; frame-src 'self'; frame-ancestors 'self'; "
+                "worker-src 'self' blob:; base-uri 'none'; connect-src 'self' "+self.server.ws_origin)
+            self.end_headers()
+            if body:
+                self.wfile.write(value)
+    server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    server.daemon_threads=True
+    return server
+
+
+def local_ticket(ws,ticket):
+    values=ws.request_headers.get_all("Sec-WebSocket-Protocol")
+    tokens=[token.strip() for value in values for token in value.split(",")]
+    return (len(tokens)==len(set(tokens)) and set(tokens) in (
+            {"planiq-ws-ticket",ticket},{"binary","planiq-ws-ticket",ticket})
+            and ws.subprotocol=="planiq-ws-ticket")
+
+
+class LocalBrowser:
+    def __init__(self,wire,header,assets):
+        self.wire=wire
+        self.header=header
+        self.assets=assets
+        self.ticket=secrets.token_urlsafe(32)
+        self.control_used=False
+        self.rdp_used=False
+        self.sealed=asyncio.Event()
+        self.connected=asyncio.Event()
+        self.failed=asyncio.Event()
+        self.stopped=asyncio.Event()
+        self.mapped=asyncio.get_running_loop().create_future()
+        self.completed=False
+
+    @property
+    def control_path(self):
+        return "/control/"+self.header["session_id"]
+
+    @property
+    def rdp_path(self):
+        return f"/api/remote-desktop/browser/{self.header['client_id']}/native-rdp/{self.header['session_id']}/ws"
+
+    async def handle(self,ws,path):
+        if not local_ticket(ws,self.ticket):
+            await ws.close(code=1008)
+            return
+        try:
+            if path==self.control_path and not self.control_used:
+                self.control_used=True
+                raw=await asyncio.wait_for(ws.recv(),timeout=10)
+                require(isinstance(raw,str) and len(raw)<=8192)
+                key=json.loads(raw)
+                require(isinstance(key,dict) and set(key)=={"type","request_id","public_key","managed"}
+                        and key["type"]=="native_rdp_autologin_request" and key["managed"] is True
+                        and key["request_id"]==self.header["request_id"]
+                        and isinstance(key["public_key"],str) and re.fullmatch(r"[A-Za-z0-9_-]{87}",key["public_key"]))
+                await self.wire.send({"type":"public_key","public_key":key["public_key"]})
+                envelope=await self.wire.expect("envelope",("envelope",),timeout=170)
+                self.sealed.set()
+                await ws.send(json.dumps({"type":"native_rdp_autologin_envelope",
+                    "request_id":self.header["request_id"],"envelope":envelope["envelope"]},separators=(",",":")))
+                await ws.wait_closed()
+                if not self.completed:
+                    self.failed.set()
+            elif path==self.rdp_path and self.sealed.is_set() and not self.rdp_used:
+                self.rdp_used=True
+                await self.wire.send({"type":"open"})
+                await self.wire.expect("ready",timeout=25)
+                self.connected.set()
+
+                async def up():
+                    async for frame in ws:
+                        require(type(frame) is bytes)
+                        await self.wire.send(frame)
+
+                async def down():
+                    while True:
+                        frame=await self.wire.recv()
+                        if type(frame) is bytes:
+                            await ws.send(frame)
+                        elif isinstance(frame,dict) and set(frame)=={"type","deadline"} and frame["type"]=="mapped":
+                            require(not self.mapped.done() and type(frame["deadline"]) in (int,float)
+                                    and 0<frame["deadline"]-time.monotonic()<=FUNCTIONAL_SECONDS)
+                            self.mapped.set_result(frame["deadline"])
+                        else:
+                            require(frame=={"type":"stop"} and self.completed)
+                            self.stopped.set()
+                            return
+                tasks=[asyncio.create_task(up()),asyncio.create_task(down())]
+                try:
+                    done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+                    for task in done:
+                        task.result()
+                    require(self.stopped.is_set())
+                finally:
+                    for task in tasks:
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(*tasks,return_exceptions=True)
+            else:
+                await ws.close(code=1008)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.failed.set()
+            await ws.close(code=1011)
+
+    async def wait(self,awaitable,timeout):
+        task=asyncio.ensure_future(awaitable)
+        fail=asyncio.create_task(self.failed.wait())
+        try:
+            done,_=await asyncio.wait((task,fail),timeout=timeout,return_when=asyncio.FIRST_COMPLETED)
+            require(done=={task} and not self.failed.is_set())
+            return task.result()
+        finally:
+            for item in (task,fail):
+                if not item.done():
+                    item.cancel()
+            await asyncio.gather(task,fail,return_exceptions=True)
+
+
+def cdp_target(profile,page_url):
+    data=(profile/"DevToolsActivePort").read_text(encoding="ascii").splitlines()
+    port=int(data[0])
+    require(0<port<=65535)
+    opener=build_opener(ProxyHandler({}))
+    with opener.open(f"http://127.0.0.1:{port}/json/list",timeout=1) as response:
+        raw=response.read(65537)
+    require(len(raw)<=65536)
+    targets=json.loads(raw)
+    pages=[target for target in targets if target.get("type")=="page"]
+    require(len(pages)==1 and pages[0].get("url")==page_url)
+    page=pages[0]
+    value=page["webSocketDebuggerUrl"]
+    url=urlsplit(value)
+    require(url.scheme=="ws" and url.hostname=="127.0.0.1" and url.port==port
+            and not url.username and not url.password and not url.query and not url.fragment
+            and url.path=="/devtools/page/"+page["id"] and 0<len(page["id"])<=128)
+    return value
+
+
+async def wait_cdp(process,profile,page_url):
+    deadline=time.monotonic()+35
+    while process.poll() is None and time.monotonic()<deadline:
+        try:
+            return await asyncio.to_thread(cdp_target,profile,page_url)
+        except (OSError,ValueError,TypeError,KeyError,IndexError):
+            await asyncio.sleep(.2)
+    raise RuntimeError("Owned browser page unavailable")
+
+
+async def source_geometry(ws,page_url,viewer_url):
+    deadline=time.monotonic()+20
+    ident=10
+    async def rpc(method,params=None):
+        nonlocal ident
+        ident+=1
+        return await asyncio.wait_for(_rpc(ws,ident,method,params),timeout=2)
+    while time.monotonic()<deadline:
+        try:
+            tree=_tree(await rpc("Page.getFrameTree"),_url_identity(page_url),viewer_url)
+            world=await rpc("Page.createIsolatedWorld",{"frameId":tree[0][0],
+                                                       "worldName":"clientflow-rdp-ready"})
+            context=world["executionContextId"]
+            require(type(context) is int and context>0)
+            reply=await rpc("Runtime.evaluate",{"expression":EXPRESSION,"contextId":context,
+                "returnByValue":True,"silent":True,"awaitPromise":False})
+            value=reply.get("result",{}).get("value")
+            require("exceptionDetails" not in reply and isinstance(value,dict)
+                    and value.get("unoccluded") is True and value.get("fullscreen") is False)
+            source=(value.get("source_width"),value.get("source_height"))
+            require(all(type(n) is int and 16<=n<=8192 for n in source)
+                    and source[0]*source[1]<=32*1024*1024)
+            require(_tree(await rpc("Page.getFrameTree"),_url_identity(page_url),viewer_url)==tree)
+            return source
+        except (ValueError,TypeError,KeyError):
+            await asyncio.sleep(.15)
+    raise RuntimeError("Actual RDP canvas not available")
+
+
+def retire(process):
+    try:
+        os.killpg(process.pid,signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        process.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid,signal.SIGKILL)
+        process.wait(timeout=2)
+    deadline=time.monotonic()+2
+    while time.monotonic()<deadline:
+        try:
+            os.killpg(process.pid,0)
+        except ProcessLookupError:
+            return
+        try:
+            os.killpg(process.pid,signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        time.sleep(.05)
+    raise RuntimeError("Browser process group retirement unverified")
+
+
+async def run_browser(wire,header,assets):
+    require(resource_ready())
+    chrome=trusted_chrome(CHROME)
+    physical=(header["physical_display"]["width"],header["physical_display"]["height"])
+    width,height=physical[0]+320,physical[1]+360
+    require(width*height<=32*1024*1024)
+    local=LocalBrowser(wire,header,assets)
+    bodies={"/"+key:value for key,value in assets.items()}
+    server=page_server(bodies)
+    origin=f"http://localhost:{server.server_port}"
+    thread=None
+    try:
+        async with serve(local.handle,"127.0.0.1",0,origins=[origin],
+                subprotocols=["planiq-ws-ticket"],max_size=65536,max_queue=4,
+                compression=None,close_timeout=1) as relay:
+            ws_origin=f"ws://localhost:{relay.sockets[0].getsockname()[1]}"
+            server.ws_origin=ws_origin
+            bodies["/job.json"]=json.dumps({"client_id":header["client_id"],"session_id":header["session_id"],
+                "request_id":header["request_id"],"physical_display":header["physical_display"],
+                "ticket":local.ticket,"control_url":ws_origin+local.control_path,
+                "tunnel_url":ws_origin+local.rdp_path},separators=(",",":")).encode("ascii")
+            thread=threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            with tempfile.TemporaryDirectory(prefix="clientflow-native-rdp-") as directory:
+                root=Path(directory)
+                for name in ("config","cache","data","home"):
+                    (root/name).mkdir(mode=0o700)
+                profile=root/"profile"
+                environment={"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","HOME":str(root/"home"),
+                    "XDG_CONFIG_HOME":str(root/"config"),"XDG_CACHE_HOME":str(root/"cache"),
+                    "XDG_DATA_HOME":str(root/"data")}
+                page_url=origin+"/qualification.html"
+                viewer_url=origin+"/native-rdp/viewer.html"
+                process=subprocess.Popen([str(chrome),"--headless=new","--disable-gpu",
+                    "--disable-dev-shm-usage","--disable-background-networking","--disable-component-update",
+                    "--disable-sync","--disable-breakpad","--no-first-run","--no-default-browser-check",
+                    f"--window-size={width},{height}","--remote-debugging-address=127.0.0.1",
+                    "--remote-debugging-port=0",f"--user-data-dir={profile}",page_url],
+                    stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                    env=environment,start_new_session=True,close_fds=True)
+                try:
+                    socket_url=await local.wait(wait_cdp(process,profile,page_url),36)
+                    await local.wait(local.connected.wait(),190)
+                    async with connect(socket_url,open_timeout=2,close_timeout=1,
+                                       max_size=MAX_BASE64_BYTES+65536) as ws:
+                        source=await local.wait(source_geometry(ws,page_url,viewer_url),22)
+                        await wire.send({"type":"begin"})
+                        deadline=await local.wait(local.mapped,12)
+                        result=await local.wait(exercise_native_functional(ws,page_url=page_url,
+                            viewer_url=viewer_url,source=source,seed=header["seed"],
+                            physical_display=physical,deadline=deadline),max(0,deadline-time.monotonic()))
+                        await asyncio.sleep(FINAL_SECONDS)
+                        local.completed=True
+                        await wire.send({"type":"result","browser":result})
+                        await local.wait(local.stopped.wait(),12)
+                finally:
+                    await asyncio.to_thread(retire,process)
+    finally:
+        if thread is not None:
+            await asyncio.to_thread(server.shutdown)
+            thread.join(timeout=2)
+            require(not thread.is_alive())
+        server.server_close()
+    await wire.send({"type":"browser_closed"})
+
+
+async def accept_job(server):
+    server.setblocking(False)
+    connection,_=await asyncio.wait_for(asyncio.get_running_loop().sock_accept(server),timeout=10)
+    try:
+        uid=struct.unpack("3i",connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]
+        require(uid==pwd.getpwnam("clientflow-remote-desktop-agent").pw_uid)
+        reader,writer=await asyncio.open_connection(sock=connection)
+    except BaseException:
+        connection.close()
+        raise
+    wire=Wire(reader,writer)
+    try:
+        header=validate_header(await wire.expect("job",("client_id","session_id","request_id","seed",
+            "physical_display","asset_size","asset_sha256","deadline"),timeout=5))
+        async with asyncio.timeout_at(header["deadline"]):
+            raw=await asyncio.wait_for(reader.readexactly(header["asset_size"]),timeout=25)
+            assets=validate_archive(raw,size=header["asset_size"],sha256=header["asset_sha256"])
+            del raw
+            await run_browser(wire,header,assets)
+    finally:
+        await wire.close()
+
+
+def main():
+    with activated_socket() as server:
+        try:
+            asyncio.run(accept_job(server))
+        except Exception:
+            # Intentionally do not log URL, challenge, sealed envelope or pixels.
+            return 1
+    return 0
+
+
+if __name__=="__main__":
+    raise SystemExit(main())
