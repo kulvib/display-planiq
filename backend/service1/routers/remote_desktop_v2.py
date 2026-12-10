@@ -1224,6 +1224,8 @@ async def file_qualification_tick():
 
 VISUAL_QUALIFICATION_PROBES: dict[str, tuple[AgentChannel, asyncio.Queue]] = {}
 VISUAL_QUALIFICATION_CURSOR = 0
+# Serialize async admission before either coordinator registers its job.
+GRAPHICAL_QUALIFICATION_LOCK = asyncio.Lock()
 
 
 def _receive_visual_qualification(channel, message):
@@ -1321,6 +1323,13 @@ async def _run_visual_qualification(channel,runtime_commit):
 
 
 async def visual_qualification_tick():
+    if GRAPHICAL_QUALIFICATION_LOCK.locked():
+        return
+    async with GRAPHICAL_QUALIFICATION_LOCK:
+        await _visual_qualification_tick()
+
+
+async def _visual_qualification_tick():
     global VISUAL_QUALIFICATION_CURSOR
     from .. import clientflow_machine_install as machine
     from ..clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
@@ -1547,6 +1556,13 @@ async def _run_functional_qualification(channel, runtime_commit):
 
 
 async def functional_qualification_tick():
+    if GRAPHICAL_QUALIFICATION_LOCK.locked():
+        return
+    async with GRAPHICAL_QUALIFICATION_LOCK:
+        await _functional_qualification_tick()
+
+
+async def _functional_qualification_tick():
     global FUNCTIONAL_QUALIFICATION_CURSOR
     from .. import clientflow_machine_install as machine
     from ..clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
