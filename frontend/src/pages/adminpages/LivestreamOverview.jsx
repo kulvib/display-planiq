@@ -25,7 +25,7 @@ import { clientMatchesSearch, clientPresenceState, organizationNamesById, sortLi
 import { MOBILE_LIVESTREAM_DURATIONS } from "../../utils/mobileLivestreamTiming.mjs";
 import { isPlayableHlsHealth } from "../../utils/livestreamHealth.mjs";
 import { useMobileLivestreamSession } from "../../utils/useMobileLivestreamSession";
-import { createHlsReserveController, hlsHttpTransportLabel, livestreamLatencyStatus } from "../clientdetailspage/livestreamBrowserTiming.mjs";
+import { createLivestreamViewerLease, createHlsReserveController, hlsHttpTransportLabel, livestreamLatencyStatus } from "../clientdetailspage/livestreamBrowserTiming.mjs";
 import LivestreamFullscreenViewport from "../clientdetailspage/LivestreamFullscreenViewport.jsx";
 import { bindLivestreamFrameObservation, LIVE_FRAME_MAX_AGE_MS } from "../clientdetailspage/livestreamFrameObservation.mjs";
 import { toggleLivestreamFullscreen } from "../clientdetailspage/livestreamViewport.mjs";
@@ -38,13 +38,6 @@ const HEALTH_STARTUP_WARNING_MS = 15_000;
 
 function isRequestTimeout(error) {
   return error?.name === "TimeoutError" || /signal.*timed out|timeout/i.test(String(error?.message || ""));
-}
-
-function makeViewerId(clientId) {
-  const suffix = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  return `livestream-wall-${clientId}-${suffix}`.slice(0, 120);
 }
 
 async function sendViewerLeave(clientId, viewerId, source = "livestream_wall_leave") {
@@ -76,9 +69,8 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
   const hlsReserveRef = useRef(null);
   const heartbeatTimerRef = useRef(null);
   const healthTimerRef = useRef(null);
-  const viewerIdRef = useRef(makeViewerId(client.id));
+  const leaseRef = useRef(null);
   const mediaCapabilityRef = useRef("");
-  const activeRef = useRef(false);
   const isTouchHandset = useMediaQuery("(hover: none) and (pointer: coarse) and (max-width: 1023.95px)");
   const mobileSession = useMobileLivestreamSession(isTouchHandset);
   const mobileViewerActive = !isTouchHandset || mobileSession.isActive;
@@ -182,9 +174,10 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
     destroyPlayer();
     mediaCapabilityRef.current = "";
     setActiveViewers(null);
-    if (leave && activeRef.current) {
-      activeRef.current = false;
-      void sendViewerLeave(client.id, viewerIdRef.current, "livestream_wall_inactive");
+    if (leave && leaseRef.current) {
+      const owned = leaseRef.current;
+      leaseRef.current = null;
+      owned.retire("livestream_wall_inactive");
     }
   }, [client.id, destroyPlayer]);
 
@@ -224,9 +217,12 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
         setMessage("Ingen livestream-video efter 15 sekunder – undersøger fortsat streamen automatisk …");
       }
     }, HEALTH_STARTUP_WARNING_MS);
-    if (isTouchHandset) viewerIdRef.current = makeViewerId(client.id);
-    const sessionViewerId = viewerIdRef.current;
-    activeRef.current = true;
+    const lease = createLivestreamViewerLease({
+      leave: (id, source) => sendViewerLeave(client.id, id, source),
+      lateSource: "livestream_wall_late_heartbeat",
+    });
+    leaseRef.current = lease;
+    const sessionViewerId = lease.activate();
     setState("starting");
     setMessage("Starter preview …");
 
@@ -438,7 +434,7 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
 
     const heartbeat = async () => {
       if (cancelled) return;
-      try {
+      return lease.heartbeat(async viewerId => {
         const resp = await authenticatedFetch(`${apiUrl}/api/livestream-v2/hls/${encodeURIComponent(client.id)}/viewer-heartbeat`, {
           method: "POST",
           credentials: "include",
@@ -448,18 +444,14 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
             accept: "application/json",
           },
           body: JSON.stringify({
-            viewer_id: sessionViewerId,
+            viewer_id: viewerId,
             source: "superadmin_livestream_wall",
           }),
           signal: AbortSignal.timeout(8000),
         });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const payload = await resp.json();
-        if (cancelled) {
-          // An in-flight heartbeat might have arrived after Stop/timeout.
-          void sendViewerLeave(client.id, sessionViewerId, "livestream_wall_late_heartbeat");
-          return;
-        }
+        return resp.json();
+      }, payload => {
         if (payload?.media_capability) {
           mediaCapabilityRef.current = String(payload.media_capability);
         }
@@ -479,17 +471,15 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
         if (!transportControllerRef.current && !healthTimerRef.current && !healthInFlight) {
           void checkHealthUntilReady();
         }
-      } catch (error) {
-        if (!cancelled) {
-          if (isRequestTimeout(error)) {
-            setState((current) => (current === "live" ? current : "starting"));
-            setMessage("Livestream-kontakt er forsinket — prøver igen automatisk …");
-          } else {
-            setState("error");
-            setMessage(error?.message || "Kunne ikke registrere livestream-viewer.");
-          }
+      }, error => {
+        if (isRequestTimeout(error)) {
+          setState((current) => (current === "live" ? current : "starting"));
+          setMessage("Livestream-kontakt er forsinket — prøver igen automatisk …");
+        } else {
+          setState("error");
+          setMessage(error?.message || "Kunne ikke registrere livestream-viewer.");
         }
-      }
+      });
     };
 
     void heartbeat();
@@ -498,7 +488,12 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
     return () => {
       cancelled = true;
       window.clearTimeout(startupWarning);
-      stopLocalWork(true);
+      // The retiring effect may not close a replacement effect's viewer.
+      lease.retire("livestream_wall_inactive");
+      if (leaseRef.current === lease) {
+        leaseRef.current = null;
+        stopLocalWork(false);
+      }
     };
   }, [client.id, clientOnline, presence, shouldRun, mobileViewerActive, isTouchHandset, stopLocalWork, updateLatency, destroyPlayer]);
 
