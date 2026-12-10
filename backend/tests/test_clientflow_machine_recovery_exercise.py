@@ -214,7 +214,7 @@ def test_new_release_scope_uses_only_actual_reviewed_exercise_not_all_100_client
     assert exercise.qualification_clients(session, policy, approved) == approved
 
 
-@pytest.mark.parametrize("sequence,revision,predecessor", [(1260, 10, 1259), (1261, 11, 1260)])
+@pytest.mark.parametrize("sequence,revision,predecessor", [(1260, 10, 1259), (1261, 11, 1260), (1262, 12, 1261)])
 def test_registered_recovery_reviews_are_exact_and_never_ordinary_authority(sequence, revision, predecessor):
     from service1.clientflow_fleet_review_chain import reviewed_chain
     from service1.clientflow_managed_release_registry import transition_record

@@ -2038,3 +2038,37 @@ proof cannot pass. A same-day manual boot cannot substitute for the scheduled
 reboot. Do not force a calendar change or extra reboot to obtain this gate.
 The 33-gate aggregate must reject a report lacking Calendar. No extra polling,
 DB migration, service privilege, command endpoint or release authority.
+
+### 69F-I106 — exact closed 1262 recovery admission
+
+On 10 December 2026, deployed main `dabce8da37eaaf1a6aa09e89437bbdc8eda6b121`
+reported completed successor startup with registry fingerprint
+`8c33078efa3354691ae3d502f5267f26738d622f21ad5bb8fe5e0428fca58280`.
+Operator read-only I104 confirmed revision 12, all ordinary control flags
+closed, stable 1255, exactly 1255/1261/1262 in the verified store,
+1,301,282,816 available bytes, no DB blockers, and authenticated online
+client 3 on 1261 with high-water 1261. This is a point-in-time observation,
+not installation authority.
+
+I104's subsequent component lookup failed with a TAR KeyError because the
+diagnostic omitted the version-specific payload root. This was a script
+error, not an archive corruption finding. For future diagnostics derive the
+member name from the verified manifest payload root (verify it equals
+`clientflow-<version>`) plus the canonical relative component path. Do not
+guess a member path or search by basename. I105 independently verified
+both complete approved bundle identities, the exact versioned member paths,
+and matching original source manifest hashes:
+`9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156`
+(qualification health guard) and
+`76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8`
+(stable rollback promotion unit). I105 ended PASS_NOT_AUTHORIZED without
+database changes. Both original archive bytes remain unchanged.
+
+Append the exact 1261-to-1262 recovery review pin and extend the historical
+review regression matrix. Do not open ordinary distribution, create a
+second order, change the stable catalog or rebuild the approved client.
+The existing runtime coordinator must recheck live authority, source CI,
+inventory, store and authenticated root arm; the bounded recovery and exact
+retry must supply actual evidence. After green PR and main CI, coordinate
+backend deployment with the attended test environment. Physical qualification
+and promotion remain separate; no new PASS is claimed by this review.
