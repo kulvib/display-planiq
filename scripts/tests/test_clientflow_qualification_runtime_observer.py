@@ -170,8 +170,8 @@ def test_release_recovery_scope_preserves_individual_observations_for_100_client
     report["checks"]["authenticated_recovery"] = {"pass": 1, "fail": 99, "not_observed": 0}
     report["release_recovery"] = {"verified": 1, "absent": 99, "unavailable": 0, "not_observed": 0}
     result = observer.aggregate_counts(report)
-    assert result["gate_counts"] == {"pass": 32, "fail": 0, "not_observed": 0}
-    assert result["client_check_counts"] == {"pass": 3101, "fail": 99, "not_observed": 0}
+    assert result["gate_counts"] == {"pass": 33, "fail": 0, "not_observed": 0}
+    assert result["client_check_counts"] == {"pass": 3201, "fail": 99, "not_observed": 0}
     assert report["promotion_authorized"] is False
     # Without the explicit release scope, the legacy stricter gate remains.
     legacy = {key: value for key, value in report.items() if key != "release_recovery"}
@@ -310,3 +310,13 @@ def test_planned_sleep_diagnostic_is_counted_only_as_pending():
     counts=observer.aggregate_counts(fleet)
     assert counts["gate_counts"]["not_observed"]==1
     assert counts["gate_counts"]["fail"]==0
+
+
+
+def test_calendar_is_the_33rd_mandatory_gate_not_an_optional_legacy_field():
+    report = fleet_report(1)
+    assert len(report["checks"]) == 33
+    assert observer.aggregate_counts(report)["gate_counts"]["pass"] == 33
+    report["checks"].pop("calendar_scheduled_sleep_wake_reboot")
+    with pytest.raises(ValueError):
+        observer.aggregate_counts(report)

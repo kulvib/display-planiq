@@ -2020,3 +2020,21 @@ planned sleep or a mocked test with a full scheduled OFF-to-ON/reboot proof.
 Review the physical calendar acceptance scope separately before declaring
 whole-product completion; never manufacture a PASS or force an unscheduled
 reboot just to obtain evidence.
+
+
+### 69F-I95 — mandatory Calendar qualification (33 gates)
+
+Calendar is an additional mandatory functional gate, not a CI-only assertion.
+Observe a natural scheduled ON-to-OFF transition with actual completed local
+power and stopped-kiosk evidence, then the next scheduled OFF-to-ON request
+with an accepted canonical reboot broker response. Persist only bounded
+client/credential/plan/boot-correlated evidence in the existing scheduler
+state. Require a different actual Linux boot, independently corroborated by
+fresh authenticated Status uptime, current Display delivery revision and
+server calendar boundaries, exact completed installation chronology, healthy
+Calendar service, power ON and current authenticated fullscreen compositor
+proof. Missing, stale, mismatched, overridden, prior-installation or legacy
+proof cannot pass. A same-day manual boot cannot substitute for the scheduled
+reboot. Do not force a calendar change or extra reboot to obtain this gate.
+The 33-gate aggregate must reject a report lacking Calendar. No extra polling,
+DB migration, service privilege, command endpoint or release authority.

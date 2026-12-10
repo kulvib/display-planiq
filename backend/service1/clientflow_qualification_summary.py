@@ -32,6 +32,7 @@ FUNCTIONAL_REQUIRED = (
     "selected_server_rollback",
     "selected_local_rollback",
     "forward_reinstall_after_selected_rollback",
+    "calendar_scheduled_sleep_wake_reboot",
 )
 MACHINE_REQUIRED = (
     "closed_order_policy",

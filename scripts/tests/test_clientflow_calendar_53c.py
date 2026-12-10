@@ -243,3 +243,54 @@ def test_calendar_first_on_is_baseline_off_is_enforced_and_wake_reboots(monkeypa
 def test_calendar_reboot_broker_ignores_session_inhibitors_like_legacy():
     broker = (ROOT / "client/runtime/clientflow_runtime/calendar_reboot_broker.py").read_text(encoding="utf-8")
     assert '["/usr/bin/systemctl", "--no-block", "--check-inhibitors=no", "reboot"]' in broker
+
+
+
+def test_calendar_qualification_only_records_real_scheduled_sleep_and_acknowledged_reboot(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from datetime import datetime, timezone
+    from clientflow_runtime import calendar_agent as agent
+    off = datetime(2026, 12, 10, 20, tzinfo=timezone.utc).timestamp()
+    on = datetime(2026, 12, 11, 9, tzinfo=timezone.utc).timestamp()
+    # Use the host local wall-clock to construct the actual schedule fixture.
+    off_local, on_local = (datetime.fromtimestamp(v).astimezone() for v in (off, on))
+    plan = {"client_id": 37, "revision": "a"*64, "seasons": {"fixture": {
+        off_local.date().isoformat(): {"status": "on", "onTime": "00:00", "offTime": off_local.strftime("%H:%M")},
+        on_local.date().isoformat(): {"status": "on", "onTime": on_local.strftime("%H:%M"), "offTime": "23:59"}}}}
+    boot = "12345678-1234-4234-8234-123456789abc"
+    credential = "22345678-1234-4234-8234-123456789abc"
+    ctx = (plan, credential)
+    now = [off+1]
+    monkeypatch.setattr(agent.time, "time", lambda: now[0])
+    monkeypatch.setattr(agent, "_boot_evidence", lambda: (boot, off-3600))
+    monkeypatch.setattr(agent, "calendar_manual_override_created_at", lambda: None)
+    monkeypatch.setattr(agent, "display_control_lock", nullcontext)
+    monkeypatch.setattr(agent, "SCHEDULER_STATE_PATH", tmp_path/"scheduler.json")
+    monkeypatch.setattr(agent, "POWER_STATE_PATH", tmp_path/"power.json")
+    monkeypatch.setattr(agent, "QUALIFICATION_RUNTIME_PATH", tmp_path/"runtime.json")
+    import json
+    def sleep(mode):
+        assert mode == "off"
+        now[0] += 10
+        agent.POWER_STATE_PATH.write_text(json.dumps({"schema_version": 1, "state": "off", "updated_at": now[0]}))
+        agent.QUALIFICATION_RUNTIME_PATH.write_text(json.dumps({"schema_version": 1, "state": "stopped",
+            "step": "display_sleep_complete", "display_power": "off", "browser_requested": False,
+            "browser_pid": None, "browser_fullscreen": "unknown", "browser_fullscreen_updated_at": None,
+            "browser_document": None, "updated_at": now[0]}))
+    monkeypatch.setattr(agent, "set_display_power", sleep)
+    state = {}
+    agent._apply_calendar_state("off", state=state, now_epoch=off+1, qualification_context=ctx)
+    assert state["qualification_sleep"]["power_at"] == off+11
+    now[0] = on+1
+    monkeypatch.setattr(agent, "_request_calendar_reboot", lambda: {"reboot_requested": True})
+    agent._apply_calendar_state("on", state=state, now_epoch=on+1, qualification_context=ctx)
+    assert state["qualification_sleep"] is None
+    assert state["qualification_cycle"]["sleep"]["boot_id"] == boot
+    assert agent._load_scheduler_state()["qualification_cycle"] == state["qualification_cycle"]
+
+
+def test_calendar_qualification_rejects_noncanonical_local_journal():
+    from clientflow_runtime import calendar_agent as agent
+    assert agent._qualification_sleep_record({"schema_version": 1}) is None
+    assert agent._qualification_cycle_record({"schema_version": 1, "sleep": {},
+        "requested_at": float("nan"), "wake_boundary_at": 1, "accepted_at": 2}) is None
