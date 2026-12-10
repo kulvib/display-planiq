@@ -2140,3 +2140,40 @@ bounded driver SQLSTATE if available (never SQL or parameters), to
 distinguish timeout, lock and other DB conditions. Do not infer the
 cause from the exception class. Re-observe after green CI and an
 attended quiescent backend deployment; no client release rebuild.
+
+
+### 69F-I144 — graphical qualification failure lifecycle and bounded diagnostics
+
+Baseline: deployed main c08346edc69268e5734626bdb3de08d967a78655,
+1262, Render observation 2026-12-10 20:55:36Z: 25/33 PASS, zero FAIL,
+eight NOT_OBSERVED, promotion unauthorized. I138 confirmed both exact
+Server and local rollback/reinstall cycles complete, with no DB changes
+in the verification command; do not repeat them just to obtain evidence.
+I140's diagnostic import failed without HLS_BASE_DIR=/tmp/display-hls;
+I140-B explicitly supplied the existing startup value with display_app
+and the exact live commit. Use bounded systemctl/journalctl commands:
+I143's unbounded systemctl diagnostic stalled; I143-B restored bounded
+observation. Two reported RD worker attempts (20:37:23–39Z and
+20:48:23–37Z) reached root_mapped, then closed/failed after about 4–5 s.
+IncompleteReadError is downstream, not a proven browser root cause.
+The installed worker suppresses raw errors by design; add allowlisted
+exercise and compositor guard stages without exporting pixels, URL,
+credentials, challenge or exception text. This is diagnostic only; it
+does not relax any input, geometry, marker or root cleanup requirement.
+
+The functional and visual Shout coordinators previously removed
+in-memory jobs but did not finalize persistent unsuccessful machine
+sessions. Close only the exact server-owned order under the existing
+per-client transaction lock, with a matching server start and no success
+proof; retain the original deadline and attempt/cooldown history.
+Reconcile expired graphical orders in bounded batches (32), including
+offline clients, after restart. Never treat a failed/expired session as
+actual physical cleanup or PASS; leave human sessions and completed
+proofs untouched. No manual SQL, schema or release authority changes.
+The diagnostics change client source and therefore cannot diagnose the
+already installed worker without a separately reviewed client release;
+do not install one automatically. Preserve the natural scheduled
+calendar cycle. Outstanding: actual RD assertion/root cause, Shout
+proof, concurrent Livestream/RD, real Control Room and release UI
+browser producers, calendar evidence and final qualification. No new
+PASS may be claimed from this implementation or CI.
