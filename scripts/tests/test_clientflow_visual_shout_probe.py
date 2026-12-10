@@ -109,7 +109,9 @@ def test_failed_visual_surface_logs_only_fixed_phase_and_still_cleans_up(capsys)
             "issued_unix_ms":1000,"expires_unix_ms":76000},
             "local",rpc=rpc,clock=lambda:1_000_000_000,wall=lambda:1_000_000_000))
     assert calls == ["qualification_visual_frame","stop_capture"]
-    assert capsys.readouterr().err.strip() == "CLIENTFLOW_VISUAL_SHOUT_DENIED=before_surface"
+    assert capsys.readouterr().err.splitlines() == [
+        "CLIENTFLOW_VISUAL_SHOUT_DENIED=before_surface",
+        "CLIENTFLOW_VISUAL_SHOUT_SAMPLE_PHASE=capture_rpc"]
 
 
 def test_raw_rgb_layout_uses_actual_offset_stride_and_rejects_truncation():
@@ -129,3 +131,29 @@ def test_raw_rgb_layout_uses_actual_offset_stride_and_rejects_truncation():
     ):
         with pytest.raises(ValueError):
             pattern.packed_rgb(data, offset=start, stride=step)
+
+
+@pytest.mark.parametrize("changes, phase", [
+    ({"extra":"private"},"response_shape"),
+    ({"marker_visible":True},"marker"),
+    ({"nonuniform":False},"nonuniform"),
+    ({"monitor":""},"monitor_identity"),
+    ({"sample_observed_ns":0},"freshness"),
+])
+def test_pre_overlay_denials_are_distinct_and_never_admit_overlay(capsys, changes, phase):
+    calls=[]
+    def rpc(_,request,**kwargs):
+        calls.append(request["action"])
+        if request["action"] == "qualification_visual_frame":
+            return {"marker_visible":False,"nonuniform":True,"monitor":"local-only",
+                    "sample_observed_ns":1_000_000_000,**changes}
+        assert request["action"] == "stop_capture"
+        return {}
+    with pytest.raises(ValueError):
+        asyncio.run(probe.run_probe({"type":probe.REQUEST,"session_id":str(uuid.uuid4()),
+            "marker":MARKER,"issued_unix_ms":1000,"expires_unix_ms":76000},
+            "local",rpc=rpc,clock=lambda:1_000_000_000,wall=lambda:1_000_000_000))
+    assert calls == ["qualification_visual_frame","stop_capture"]
+    assert capsys.readouterr().err.splitlines() == [
+        "CLIENTFLOW_VISUAL_SHOUT_DENIED=before_surface",
+        "CLIENTFLOW_VISUAL_SHOUT_SAMPLE_PHASE="+phase]
