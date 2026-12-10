@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { isPlayableHlsHealth } from "../src/utils/livestreamHealth.mjs";
+import { createLivestreamViewerLease } from "../src/pages/clientdetailspage/livestreamBrowserTiming.mjs";
 
 function read(relativePath) {
   return readFileSync(new URL(`../${relativePath}`, import.meta.url), "utf8");
@@ -216,4 +217,81 @@ test("both livestream views require explicit fresh segment evidence", () => {
   }
   assert.match(source, /isPlayableHlsHealth\(data\)/);
   assert.match(read("src/pages/adminpages/LivestreamOverview.jsx"), /isPlayableHlsHealth\(health\)/);
+});
+
+function leaseFixture() {
+  let next = 0;
+  const leaves = [], results = [], errors = [];
+  const lease = createLivestreamViewerLease({makeId: () => "lease-"+(++next),
+    lateSource:"late", leave: (id,source) => leaves.push([id,source])});
+  return {lease, leaves, results, errors,
+    heartbeat: request => lease.heartbeat(request, p=>results.push(p), e=>errors.push(e))};
+}
+
+test("short tab switches keep one identity and coalesce concurrent heartbeats", async () => {
+  const f=leaseFixture();
+  const id=f.lease.activate();
+  let resolve;
+  const first=f.heartbeat(viewer_id=>new Promise(r=>{resolve=()=>r({viewer_id});}));
+  assert.equal(f.lease.activate(),id);
+  assert.equal(await f.heartbeat(()=>{throw Error("duplicate request");}),false);
+  resolve();
+  assert.equal(await first,true);
+  assert.deepEqual(f.results,[{viewer_id:id}]);
+  assert.deepEqual(f.leaves,[]);
+});
+
+test("late heartbeat and late leave are confined to retired viewer identity", async () => {
+  const f=leaseFixture();
+  const old=f.lease.activate();
+  let resolve;
+  const pending=f.heartbeat(viewer_id=>new Promise(r=>{resolve=()=>r({viewer_id});}));
+  f.lease.retire("hidden");
+  f.lease.retire("duplicate");
+  const fresh=f.lease.activate();
+  assert.notEqual(fresh,old);
+  assert.equal(await f.heartbeat(async viewer_id=>({viewer_id})),true);
+  resolve();
+  assert.equal(await pending,false);
+  assert.deepEqual(f.results,[{viewer_id:fresh}]);
+  assert.deepEqual(f.leaves,[[old,"hidden"],[old,"late"]]);
+  assert.deepEqual(f.errors,[]);
+});
+
+test("late network error cannot replace current viewer state", async () => {
+  const f=leaseFixture(), old=f.lease.activate();
+  let reject;
+  const pending=f.heartbeat(()=>new Promise((_r,j)=>{reject=j;}));
+  f.lease.retire("unmount");
+  const fresh=f.lease.activate();
+  reject(Error("late timeout"));
+  assert.equal(await pending,false);
+  assert.deepEqual(f.errors,[]);
+  assert.deepEqual(f.leaves,[[old,"unmount"],[old,"late"]]);
+  assert.equal(await f.heartbeat(async viewer_id=>({viewer_id})),true);
+  assert.deepEqual(f.results,[{viewer_id:fresh}]);
+});
+
+test("wrong heartbeat identity fails closed and current lease remains retryable", async () => {
+  const f=leaseFixture(), id=f.lease.activate();
+  assert.equal(await f.heartbeat(async ()=>({viewer_id:"wrong"})),false);
+  assert.equal(f.errors.length,1);
+  assert.deepEqual(f.results,[]);
+  assert.equal(await f.heartbeat(async viewer_id=>({viewer_id})),true);
+  assert.deepEqual(f.results,[{viewer_id:id}]);
+  f.lease.retire("unmount");
+  assert.equal(await f.heartbeat(()=>{throw Error("retired request");}),false);
+});
+
+test("both real viewer components use the same fenced lease without changing warm grace", () => {
+  const wall=read("src/pages/adminpages/LivestreamOverview.jsx");
+  for (const component of [wall,source]) {
+    assert.match(component,/createLivestreamViewerLease\(/);
+    assert.match(component,/lease\.heartbeat\(/);
+    assert.match(component,/lease\.activate\(\)/);
+    assert.match(component,/lease\.retire\(/);
+  }
+  assert.match(source,/HIDDEN_MEDIA_WARM_GRACE_MS = 30_000/);
+  assert.match(wall,/PAGE_HIDDEN_WARM_GRACE_MS = 30_000/);
+  assert.match(source,/window\.addEventListener\("pageshow", onFocus\)/);
 });
