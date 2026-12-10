@@ -105,6 +105,26 @@ def reviewed_chain():
     return deepcopy(_reviewed_chain())
 
 
+def _exact_review_entry(registry_sha256):
+    # The pinned history is already verified and cached per process. Do not
+    # clone every historical registry merely to read one immutable field.
+    matches = [entry for entry in _reviewed_chain()
+               if entry["review"]["draft_registry_fingerprint"] == registry_sha256]
+    require(len(matches) == 1, "Exact fleet review missing or ambiguous")
+    return matches[0]
+
+
+def reviewed_retained_release_ids(registry_sha256):
+    """Immutable historical membership only, never current store authority."""
+    return frozenset(_exact_review_entry(registry_sha256)
+                     ["review"]["registry_draft"]["retained_release_ids"])
+
+
+def reviewed_entry_for(registry_sha256):
+    """Copy only the requested reviewed entry; private history never escapes."""
+    return deepcopy(_exact_review_entry(registry_sha256))
+
+
 def is_chain_extension(registry):
     base = _base_registry()
     rows = registry.get("releases", [])

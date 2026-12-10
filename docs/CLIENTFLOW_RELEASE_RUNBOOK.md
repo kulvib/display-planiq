@@ -2105,3 +2105,38 @@ every current edge, mutated policies on cache hits, independent returned
 scopes, and historical plan digest equivalence. Do not count CI as a new
 physical gate. Re-measure runtime after green CI and an attended, quiescent
 backend-only deployment; no client release rebuild or archive rotation.
+
+### 69F-I128 — targeted recovery review lookup, exact local pair and DB diagnostics
+
+I127 on deployed main `1eec02d3c75f0d0a9440165136af3af1f0b52ed4` observed 19/33 PASS, 0 FAIL,
+14 NOT_OBSERVED. Rollback observation improved from 23.08 to 6.711 s;
+fleet qualification rose from 15.915 to 39.998 s and total from 45.81
+to 55.909 s. The two samples had different live-gate coverage, so this
+is not a controlled regression benchmark. The scope cache reported 3270
+hits / 3 misses. I127 stacks explicitly identified the repeated full
+reviewed_chain deepcopy in recovery exercise review during nested
+authenticated parent-history validation. Replace that full copy with
+immutable exact historical retention membership, and copy only the
+selected entry for local review. All policy, pin, credential, journal,
+authority and live evidence validation remain in place.
+
+Record exact 1262-to-1260 isolated local-only archive review from green
+workflow 48618524143, job 149410083334, artifact 16439232909. The report
+was retrieved from the actual successful GitHub job log and crosschecked
+against the independently reviewed 1262 archive report and approved
+dispatcher source manifest; artifact ZIP digest was retrieved from
+GitHub metadata and is not a new local download/hash observation.
+Pin the non-authorizing report bytes in the same format as prior
+reviewed local pairs. The retained Server predecessor is 1261; 1260 is
+outside the three-release server store. Require actual successful
+Server rollback and return, authenticated inventory, signer, locks,
+local bytes, permit, execution and return proofs before physical local
+qualification. No additional release, promotion, rotation or deletion
+authority is created by the archived fixture or its pin.
+
+Render 20:06:33Z still reported rollback_admission:OperationalError.
+Preserve the exact transaction and fail-closed behavior; emit only a
+bounded driver SQLSTATE if available (never SQL or parameters), to
+distinguish timeout, lock and other DB conditions. Do not infer the
+cause from the exception class. Re-observe after green CI and an
+attended quiescent backend deployment; no client release rebuild.

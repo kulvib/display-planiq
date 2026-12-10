@@ -16,6 +16,7 @@ PINS = (
     ("clientflow_local_pair_1259_review.stage.json", "76c3d4cf0041fafda04bd18262d39ab46e7e8f3f1539665605f1a5a202ab99b6"),
     ("clientflow_local_pair_1260_review.stage.json", "ec374f8d25aa0423999dd80d2f65b63725e813277c0d0dd44d74f93162f0f133"),
     ("clientflow_local_pair_1261_review.stage.json", "79ecf8e28e6aabc2fc85a79c0cb8acad41047c01bdd4594821b2618061818710"),
+    ("clientflow_local_pair_1262_review.stage.json", "8926afe4b273fbf1658bc2377fda3202e18aaca3d68b8d4651af99b5a5549770"),
 )
 FLAGS = ("actual_activation_verified", "actual_client_rollback_verified",
     "direct_forward_certified", "rollback_authorized", "reinstall_authorized",
@@ -25,7 +26,7 @@ FLAGS = ("actual_activation_verified", "actual_client_rollback_verified",
 
 def reviewed_policies(policy, *, previous_release_id=None):
     """Return exact reviewed local return edges for this closed successor."""
-    from .clientflow_fleet_review_chain import reviewed_chain, pinned_document
+    from .clientflow_fleet_review_chain import reviewed_entry_for, pinned_document
     from .clientflow_managed_release_registry import transition_record
     from .clientflow_rotation_planning import fingerprint
     result = []
@@ -40,10 +41,7 @@ def reviewed_policies(policy, *, previous_release_id=None):
             and report["reviewed_source"] == policy.target["source_commit"]
             and all(report.get(key) is False for key in FLAGS),
             "Local pair review authority differs")
-        entries = [e for e in reviewed_chain()
-            if e["review"]["draft_registry_fingerprint"] == report["registry_sha256"]]
-        managed.require(len(entries) == 1, "Exact local pair successor review missing")
-        entry = entries[0]
+        entry = reviewed_entry_for(report["registry_sha256"])
         registry = entry["review"]["registry_draft"]
         retained = set(registry["retained_release_ids"])
         refs = {r["snapshot"]["target_release_id"]: r for r in entry["reference"]["verified"]}

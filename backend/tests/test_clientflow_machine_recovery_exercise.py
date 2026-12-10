@@ -245,3 +245,24 @@ def test_registered_recovery_reviews_are_exact_and_never_ordinary_authority(sequ
     assert pin["registry_sha256"] == entry["review"]["draft_registry_fingerprint"]
     assert pin["guard_sha256"] == "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156"
     assert pin["unit_sha256"] == "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8"
+
+def test_recovery_review_does_not_copy_entire_chain_on_hot_path(reviewed, monkeypatch):
+    from service1 import clientflow_fleet_review_chain as chain
+    from service1 import clientflow_fleet_machine_scope as scope
+
+    policy, row, exact, pin = reviewed
+    # Scope is already verified and warm. The recovery pin must never copy the
+    # full historical chain for each nested credential-bound event validation.
+    scope.scope_for(policy, row.client_id)
+    monkeypatch.setattr(chain, "reviewed_chain",
+        lambda: pytest.fail("hot path copied entire review history"))
+    for cid in range(1, 101):
+        assert exercise.reviewed_for(policy, cid) == exact[exercise.FIELD]
+    retained = chain.reviewed_retained_release_ids(pin["registry_sha256"])
+    assert isinstance(retained, frozenset)
+    assert {pin["source_release_id"], pin["target_release_id"]} <= retained
+    copy = chain.reviewed_entry_for(pin["registry_sha256"])
+    copy["review"]["registry_draft"]["retained_release_ids"].clear()
+    assert chain.reviewed_retained_release_ids(pin["registry_sha256"]) == retained
+    with pytest.raises(ValueError):
+        chain.reviewed_retained_release_ids("0" * 64)
