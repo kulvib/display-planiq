@@ -2212,3 +2212,31 @@ jobs. This lock does not prevent the future dedicated, explicitly
 coordinated Livestream/RD integration exercise. No deadline or
 retry bound is extended. These changes do not assert physical PASS
 or establish the root cause of a previously failed capture.
+
+### 69F-I145 — viewer lifecycle ordering across browser visibility
+
+The I144-B head d3493bc5351bc73ec4b5c3f956751a3fad40a8ae passed
+CI 48649714498 and PostgreSQL smoke 48649714593. The running backend
+remains c08346ed and 1262 remains installed. The authenticated scheduled
+sleep continues; do not interrupt it or promise that old-boot browser,
+terminal and file evidence automatically carries forward across reboot.
+
+Both ordinary Livestream detail and wall previously reused a desktop
+viewer ID after explicit leave. The server reopened ended rows on
+heartbeat, including delayed requests. An old async response or late
+cleanup could therefore affect a newly activated viewer. I145 introduces
+one server-fenced cf-viewer-v2 identity per activation, single-flight
+heartbeats and stale-response isolation shared by both views. Explicit
+leave is terminal for these identities, even if it overtakes the first
+heartbeat; a closed row uses the existing per-client transaction lock and
+never registers presence or creates a capture generation. An unseen
+viewer tombstone does not reset the stop-grace boundary. Ordinary
+lease expiry remains recoverable until explicit leave. Legacy viewer
+identities retain their existing contract, so frontend/backend rollout
+order remains compatible. Existing authentication, explicit-stop latch,
+25-second heartbeat, 30-second warm grace, media permissions and
+server-owned capture lifecycle are unchanged. No per-heartbeat durable
+write or database migration is introduced. Test races in both directions,
+principal isolation, short tab switch identity, stale responses, timeout
+and recovery. These are functional lifecycle corrections, not proof of
+simultaneous live RDP and HLS or a new release qualification PASS.
