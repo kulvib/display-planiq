@@ -12,6 +12,8 @@ import importlib
 import os
 from pathlib import Path
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -84,6 +86,28 @@ class StartupWire:
         await asyncio.Future()
 
 
+def ci_browser(_production_path):
+    """Hosted CI is not a provisioned ClientFlow host.
+
+    Resolve the runner-provided browser as in the other real Chromium tests.
+    The production worker's root-owned executable check is not modified.
+    """
+    if os.environ.get("GITHUB_ACTIONS")!="true":
+        raise RuntimeError("Hosted CI browser selection is test-only")
+    for name in ("google-chrome","google-chrome-stable","chromium","chromium-browser"):
+        found=shutil.which(name)
+        if found is None:
+            continue
+        binary=Path(found).resolve(strict=True)
+        meta=binary.stat()
+        if (stat.S_ISREG(meta.st_mode) and meta.st_uid in {0,os.getuid()}
+                and not meta.st_mode&0o002 and os.access(binary,os.X_OK)):
+            print("NATIVE_RDP_CI_BROWSER="+name+" owner="+
+                  ("root" if meta.st_uid==0 else "runner"),flush=True)
+            return binary
+    raise RuntimeError("No trusted hosted CI Chromium executable")
+
+
 async def prove(raw):
     digest=hashlib.sha256(raw).hexdigest()
     bodies=assets.validate_archive(raw,size=len(raw),sha256=digest)
@@ -103,7 +127,7 @@ async def prove(raw):
             *args[1:]],**kwargs)
         processes.append(process)
         return process
-    with patch.object(worker.subprocess,"Popen",spawn):
+    with patch.object(worker,"trusted_chrome",ci_browser), patch.object(worker.subprocess,"Popen",spawn):
         task=asyncio.create_task(worker.run_browser(wire,header,bodies))
         try:
             done,_=await asyncio.wait((task,wire.first),timeout=75,
@@ -114,9 +138,14 @@ async def prove(raw):
             assert wire.first in done and wire.first.result()>0, "No actual WASM RDP startup"
             assert wire.opened and len(processes)==1
         finally:
-            task.cancel()
+            # Do not mask an original startup exception with a cancellation
+            # assertion. Still verify retirement for every launched process.
+            requested_cancel=task.cancel()
             result=await asyncio.gather(task,return_exceptions=True)
-            assert isinstance(result[0],asyncio.CancelledError), "Owned browser teardown failed"
+            if requested_cancel and not isinstance(result[0],asyncio.CancelledError):
+                if isinstance(result[0],BaseException):
+                    raise result[0]
+                raise AssertionError("Owned browser teardown failed")
             assert all(p.poll() is not None for p in processes), "Chrome process remains"
     print("NATIVE_RDP_REAL_BROWSER_WORKER_START=PASS")
 
