@@ -312,6 +312,7 @@ class FramePipeline:
         self.last_frame: bytes | None = None
         self.last_geometry: tuple[int, int] | None = None
         self.last_observation: tuple[int, float] | None = None
+        self.visual_phase = "not_started"
 
     def close(self) -> None:
         if self.pipeline is not None:
@@ -409,8 +410,10 @@ class FramePipeline:
         return int(layout.offset[0]), int(layout.stride[0])
 
     def capture(self, *, visual: bool = False) -> tuple[bytes, int, int, str, int, float]:
+        self.visual_phase = "pipeline_ready"
         if self.pipeline is None or self.sink is None:
             raise RuntimeError("GStreamer pipeline er ikke startet")
+        self.visual_phase = "pipeline_bus"
         bus = self.pipeline.get_bus()
         message = bus.pop_filtered(Gst.MessageType.ERROR | Gst.MessageType.EOS)
         if message is not None:
@@ -419,12 +422,14 @@ class FramePipeline:
                 raise RuntimeError(f"GStreamer-fejl: {error.message}; debug={debug or ''}")
             raise RuntimeError("GStreamer-stream stoppede")
 
+        self.visual_phase = "new_sample"
         sample = self.sink.try_pull_sample(2 * Gst.SECOND)
         if sample is None:
             if (not visual and self.last_frame is not None and self.last_geometry is not None
                     and self.last_observation is not None):
                 return self.last_frame, *self.last_geometry, "cached", *self.last_observation
             raise RuntimeError("GStreamer returnerede ingen frame")
+        self.visual_phase = "sample_caps"
         caps = sample.get_caps()
         if caps is None or caps.get_size() < 1:
             raise RuntimeError("GStreamer-frame mangler geometri")
@@ -437,7 +442,9 @@ class FramePipeline:
         if buffer is None:
             raise RuntimeError("GStreamer returnerede ingen buffer")
         if visual:
+            self.visual_phase = "rgb_layout"
             offset, stride = self.visual_layout(caps, buffer, actual_width, actual_height)
+        self.visual_phase = "buffer_map"
         ok, info = buffer.map(Gst.MapFlags.READ)
         if not ok:
             raise RuntimeError("GStreamer-frame kunne ikke læses")
@@ -452,13 +459,28 @@ class FramePipeline:
         observed = (time.monotonic_ns(), time.time())
         geometry = (int(actual_width), int(actual_height))
         if visual:
+            self.visual_phase = "rgb_plane"
             from remote_desktop_visual_pattern import packed_rgb
             frame = packed_rgb(frame, offset=offset, stride=stride)
         else:
             self.last_frame = frame
             self.last_geometry = geometry
             self.last_observation = observed
+        self.visual_phase = "complete"
         return frame, *geometry, "new", *observed
+
+
+def _report_visual_capture_denial(phase, pipeline, attempt):
+    # Fixed stages and existing bounded attempt ordinal only.
+    phases = {"stream_start", "pipeline_start", "sample", "sample_identity",
+              "pixel_measurement"}
+    sample_phases = {"not_started", "pipeline_ready", "pipeline_bus", "new_sample",
+                     "sample_caps", "rgb_layout", "buffer_map", "rgb_plane", "complete"}
+    detail = pipeline.visual_phase if phase == "sample" else "not_started"
+    if phase not in phases or detail not in sample_phases or attempt not in (0,1):
+        raise ValueError("Invalid visual capture diagnostic")
+    print("CLIENTFLOW_VISUAL_CAPTURE_DENIED="+phase+" sample="+detail
+          +" attempt="+str(attempt+1), file=sys.stderr, flush=True)
 
 
 class Worker:
@@ -513,20 +535,25 @@ class Worker:
 
         last_error: Exception | None = None
         for attempt in range(2):
+            phase = "stream_start"
             try:
                 if self.node_id is None or requested_monitor != self.requested_monitor:
                     self._start_stream(requested_monitor)
                 assert self.node_id is not None
+                phase = "pipeline_start"
                 self.pipeline.ensure(
                     self.node_id, width, height, quality,
                     native=native, source_mode=self.source_mode, visual=visual,
                 )
+                phase = "sample"
                 observation = self.pipeline.capture(visual=True) if visual else self.pipeline.capture()
+                phase = "sample_identity"
                 frame, actual_width, actual_height, sample_kind, observed_ns, observed_at = observation
                 if visual:
                     # Raw pixels never leave this unprivileged worker.
                     if (actual_width, actual_height) != (WIDTH, HEIGHT) or sample_kind != "new":
                         raise ValueError("Missing new exact visual capture")
+                    phase = "pixel_measurement"
                     result = measure_pixels(frame, width=WIDTH, height=HEIGHT,
                                             stride=WIDTH * 3, channels=3, marker=marker)
                     return {"ok": True, **result, "monitor": self.monitor,
@@ -548,6 +575,8 @@ class Worker:
                 }
             except RuntimeError as exc:
                 last_error = exc
+                if visual:
+                    _report_visual_capture_denial(phase, self.pipeline, attempt)
                 # Recover one genuine zero-frame failure using an alternative
                 # bounded buffer negotiation. Other faults retain the existing
                 # clean restart, but never change capture transport or auth.
@@ -558,6 +587,10 @@ class Worker:
                         self.source_mode = "bounded"
                     continue
                 break
+            except Exception:
+                if visual:
+                    _report_visual_capture_denial(phase, self.pipeline, attempt)
+                raise
         raise RuntimeError(f"Mutter/PipeWire capture kunne ikke genetableres: {last_error}")
 
 
@@ -600,13 +633,17 @@ def main() -> int:
             if len(raw) > 64 * 1024:
                 _write({"ok": False, "error": "Worker-request er for stor"})
                 continue
+            request = None
             try:
                 request = json.loads(raw)
                 if not isinstance(request, dict):
                     raise ValueError("Worker-request skal være et JSON-objekt")
                 _write(worker.handle(request))
             except Exception as exc:
-                _write({"ok": False, "error": str(exc)[:1000]})
+                if isinstance(request,dict) and "visual_marker" in request:
+                    _write({"ok":False,"error":"Visual qualification capture denied"})
+                else:
+                    _write({"ok": False, "error": str(exc)[:1000]})
         return 0
     finally:
         worker.close()
