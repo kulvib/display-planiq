@@ -100,3 +100,34 @@ def test_server_challenge_contains_exact_bounded_lease():
     request=c.request(sid,now=now)
     assert request["issued_unix_ms"]==int(now.timestamp()*1000)
     assert request["expires_unix_ms"]-request["issued_unix_ms"]==gate.PROBE_SECONDS*1000
+
+
+@pytest.mark.parametrize("first,second", [
+    ("visual","functional"),("functional","visual")])
+def test_graphical_qualification_admission_is_serial_before_job_registration(monkeypatch,first,second):
+    async def run():
+        lock = asyncio.Lock()
+        monkeypatch.setattr(router,"GRAPHICAL_QUALIFICATION_LOCK",lock)
+        started,release = asyncio.Event(),asyncio.Event()
+        calls=[]
+        async def first_tick():
+            calls.append(first)
+            started.set()
+            await release.wait()
+        async def second_tick():
+            calls.append(second)
+        monkeypatch.setattr(router,"_"+first+"_qualification_tick",first_tick)
+        monkeypatch.setattr(router,"_"+second+"_qualification_tick",second_tick)
+        one=getattr(router,first+"_qualification_tick")
+        two=getattr(router,second+"_qualification_tick")
+        task=asyncio.create_task(one())
+        try:
+            await asyncio.wait_for(started.wait(),1)
+            await asyncio.wait_for(two(),1)
+            assert calls == [first]
+        finally:
+            release.set()
+            await asyncio.wait_for(task,1)
+        await asyncio.wait_for(two(),1)
+        assert calls == [first,second] and not lock.locked()
+    asyncio.run(run())
