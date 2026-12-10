@@ -21,6 +21,7 @@ def test_pins_match_immutable_renewable_source_tree():
         "client/runtime/clientflow_runtime/remote_desktop_agent.py": "63d54-remote_desktop_agent.py.txt",
         "client/runtime/clientflow_runtime/native_rdp_forwarder.py": "63d54-native_rdp_forwarder.py.txt",
         "client/runtime/clientflow_runtime/native_rdp_autologin.py": "63d54-native_rdp_autologin.py.txt",
+        "client/runtime/clientflow_runtime/native_rdp_https_peer.py": "63d54-native_rdp_https_peer.py.txt",
     }
     for path, expected in pilot.PINS.items():
         source = ROOT / "scripts/tests/fixtures" / historic[path] if path in historic else ROOT / path
