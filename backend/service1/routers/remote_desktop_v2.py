@@ -1257,6 +1257,30 @@ def _persist_visual_qualification(sid,bound,result):
         session.commit()
 
 
+def _persist_unverified_qualification(sid, client_id, reason):
+    from ..clientflow_rd_qualification_binding import close_unsuccessful_probe
+    try:
+        with Session(engine) as session:
+            closed = close_unsuccessful_probe(session, sid, client_id, probe_reason=reason,
+                                               now=datetime.now(timezone.utc))
+            session.commit()
+        if closed:
+            logger.info("machine_graphical_qualification_closed client_id=%s", client_id)
+    except Exception as exc:
+        # The expiry reconciler also covers a failed finalization or process restart.
+        logger.info("machine_graphical_qualification_close_pending client_id=%s reason=%s",
+                    client_id, type(exc).__name__)
+
+
+def _expire_graphical_qualification_sessions():
+    from ..clientflow_rd_qualification_binding import expire_graphical_probes
+    with Session(engine) as session:
+        closed = expire_graphical_probes(session, now=datetime.now(timezone.utc))
+        session.commit()
+    if closed:
+        logger.info("machine_graphical_qualification_expired count=%s", closed)
+
+
 async def _run_visual_qualification(channel,runtime_commit):
     challenge = visual_qualification.Challenge()
     sid = None
@@ -1289,7 +1313,11 @@ async def _run_visual_qualification(channel,runtime_commit):
         logger.info("machine_visual_shout_pending client_id=%s reason=%s",channel.client_id,type(exc).__name__)
     finally:
         if sid is not None:
-            VISUAL_QUALIFICATION_PROBES.pop(sid,None)
+            try:
+                await asyncio.to_thread(_persist_unverified_qualification, sid,
+                    channel.client_id, visual_qualification.REASON)
+            finally:
+                VISUAL_QUALIFICATION_PROBES.pop(sid,None)
 
 
 async def visual_qualification_tick():
@@ -1455,6 +1483,7 @@ def _persist_functional_qualification(job, result):
 async def _run_functional_qualification(channel, runtime_commit):
     from .native_rdp_tunnel import close_native_rdp_session
     job = None
+    sid = None
     try:
         if (CONTROL_AGENTS.get(channel.client_id) is not channel
                 or not await asyncio.to_thread(_remote_desktop_agent_channel_valid, channel)):
@@ -1463,6 +1492,7 @@ async def _run_functional_qualification(channel, runtime_commit):
         if reserved is None:
             return
         payload, bound, asset_metadata = reserved
+        sid = payload["session_id"]
         remaining = (datetime.fromisoformat(payload["expires_at"]) - datetime.now(timezone.utc)).total_seconds()
         if not 0 < remaining <= functional_qualification.FUNCTIONAL_SECONDS:
             return
@@ -1495,17 +1525,25 @@ async def _run_functional_qualification(channel, runtime_commit):
         logger.info("machine_native_rdp_functional_pending client_id=%s reason=%s",
                     channel.client_id,type(exc).__name__)
     finally:
-        if job is not None and FUNCTIONAL_QUALIFICATION_JOBS.get(job.session_id) is job:
-            job.failed = True
+        try:
+            if job is not None and FUNCTIONAL_QUALIFICATION_JOBS.get(job.session_id) is job:
+                job.failed = True
+                try:
+                    await close_native_rdp_session(channel.client_id,job.session_id)
+                    if CONTROL_AGENTS.get(channel.client_id) is channel:
+                        await asyncio.wait_for(_send_agent(channel,{"type":"native_rdp_functional_cancel",
+                            "session_id":job.session_id,"request_id":job.request_id}),timeout=3)
+                except Exception as exc:
+                    logger.info("machine_native_rdp_functional_cleanup_pending client_id=%s reason=%s",
+                                channel.client_id,type(exc).__name__)
+        finally:
             try:
-                await close_native_rdp_session(channel.client_id,job.session_id)
-                if CONTROL_AGENTS.get(channel.client_id) is channel:
-                    await asyncio.wait_for(_send_agent(channel,{"type":"native_rdp_functional_cancel",
-                        "session_id":job.session_id,"request_id":job.request_id}),timeout=3)
-            except Exception:
-                pass
+                if sid is not None:
+                    await asyncio.to_thread(_persist_unverified_qualification, sid,
+                        channel.client_id, functional_qualification.FUNCTIONAL_REASON)
             finally:
-                FUNCTIONAL_QUALIFICATION_JOBS.pop(job.session_id,None)
+                if job is not None and FUNCTIONAL_QUALIFICATION_JOBS.get(job.session_id) is job:
+                    FUNCTIONAL_QUALIFICATION_JOBS.pop(job.session_id,None)
 
 
 async def functional_qualification_tick():
@@ -1516,6 +1554,7 @@ async def functional_qualification_tick():
     if (not IS_PRODUCTION or os.environ.get("DATABASE_URL") != machine.DB_URL
             or not re.fullmatch(r"[a-f0-9]{40}",runtime)):
         return
+    await asyncio.to_thread(_expire_graphical_qualification_sessions)
     async with LOCK:
         if (len(CONTROL_AGENTS)>MAX_REVIEW_CLIENTS or FUNCTIONAL_QUALIFICATION_JOBS
                 or VISUAL_QUALIFICATION_PROBES):
