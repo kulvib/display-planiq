@@ -520,7 +520,7 @@ def calendar_cycle_sample():
 
 
 @pytest.mark.parametrize("change", ["valid", "missing", "same_boot", "override",
-    "old_installation", "old_credential", "wrong_client", "wrong_credential", "revoked",
+    "old_installation", "preinstallation_fetch", "old_credential", "wrong_client", "wrong_credential", "revoked",
     "wrong_plan", "stale", "malformed", "nan", "wrong_boundary", "wrong_uptime",
     "wrong_boot", "late_boot", "manual_reboot", "reboot_error", "power_off",
     "calendar_inactive", "sleep", "boot_grace"])
@@ -533,7 +533,13 @@ def test_calendar_physical_gate_independently_rechecks_exact_schedule_and_boot(c
     if change == "same_boot":
         calendar["qualification_boot"]["boot_id"] = presence.status.boot_id = sleep["boot_id"]
     if change == "override": calendar["manual_override"] = True
-    if change == "old_installation": completed = now-timedelta(minutes=1)
+    if change == "old_installation":
+        # Isolate a prior-installation sleep with a fresh post-installation
+        # calendar fetch and status, so the historical-cycle guard is exercised.
+        completed = datetime.fromtimestamp(sleep["runtime_at"]+1, timezone.utc)
+    if change == "preinstallation_fetch":
+        # A recent fetch is still invalid if it precedes the installation.
+        completed = now-timedelta(minutes=1)
     if change == "old_credential": credential.created_at = now-timedelta(minutes=1)
     if change == "wrong_client": sleep["client_id"] = 38
     if change == "wrong_credential": sleep["credential_id"] = BOOT
