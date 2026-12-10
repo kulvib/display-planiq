@@ -585,6 +585,19 @@ async def browser_qualification_loop() -> None:
                 type(exc).__name__, pending_phase(exc))
 
 
+async def functional_rdp_qualification_loop() -> None:
+    while True:
+        try:
+            await asyncio.sleep(30)
+            from .routers.remote_desktop_v2 import functional_qualification_tick
+            await functional_qualification_tick()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logging.getLogger("uvicorn.error").info(
+                "machine_native_rdp_functional_pending reason=%s",type(exc).__name__)
+
+
 async def refresh_token_cleanup_loop() -> None:
     """Kør refresh-token-oprydning periodisk uden at blokere event loopet."""
     while True:
@@ -644,6 +657,7 @@ async def lifespan(app: FastAPI):
     incident_task = asyncio.create_task(operational_incident_loop())
     release_inventory_task = asyncio.create_task(release_inventory_maintenance_loop())
     browser_qualification_task = asyncio.create_task(browser_qualification_loop())
+    functional_rdp_task = asyncio.create_task(functional_rdp_qualification_loop())
     try:
         yield
     finally:
@@ -652,7 +666,9 @@ async def lifespan(app: FastAPI):
         incident_task.cancel()
         release_inventory_task.cancel()
         browser_qualification_task.cancel()
-        for task in (cleanup_task, season_task, incident_task, release_inventory_task,browser_qualification_task):
+        functional_rdp_task.cancel()
+        for task in (cleanup_task, season_task, incident_task, release_inventory_task,
+                     browser_qualification_task,functional_rdp_task):
             try:
                 await task
             except asyncio.CancelledError:

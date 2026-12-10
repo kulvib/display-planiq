@@ -38,7 +38,7 @@ _SEQUENCE = re.compile(r"0|[1-9][0-9]{0,15}", re.ASCII)
 
 
 def _gate(client_id: int, role: str = "browser") -> None:
-    if not native_rdp_transport_allowed(client_id, role, "https"):
+    if not native_rdp_transport_allowed(client_id, "browser" if role=="qualification_browser" else role, "https"):
         raise HTTPException(404, "ClientFlow-transport ikke tilgængelig")
 
 
@@ -106,7 +106,7 @@ class TransportCounters:
 
     def report(self, role: str) -> None:
         # Role is drawn only from the two authenticated endpoint types.
-        if role not in {"agent", "browser"}:
+        if role not in {"agent", "browser", "qualification_browser"}:
             return
         logger.info(
             "native_rdp_https_summary role=%s elapsed_ms=%d uploads=%d "
@@ -153,18 +153,24 @@ def _browser_owner(request: Request, client_id: int) -> Owner:
     return Owner("browser", client_id, str(user.id), int(user.token_version or 0), binding)
 
 
-def _agent_owner(request: Request, client_id: int) -> Owner:
+def _agent_owner(request: Request, client_id: int, *, role="agent") -> Owner:
     try:
         with Session(engine) as db:
             credential = verify_remote_desktop_agent_token(
                 db, control._extract_agent_bearer(request), client_id=client_id
             )
-            return Owner("agent", client_id, str(credential.id), int(credential.token_version))
+            return Owner(role, client_id, str(credential.id), int(credential.token_version))
     except Exception as exc:
         raise HTTPException(401, "Ugyldig agentgodkendelse") from exc
 
 
 def _identity_context(owner: Owner, session_id: str) -> tuple[Any, Any, str]:
+    job = control.FUNCTIONAL_QUALIFICATION_JOBS.get(session_id)
+    if owner.role=="qualification_browser" or (owner.role=="agent" and job is not None):
+        if (job is None or job.client_id!=owner.client_id
+                or not job.matches_credential(owner.principal,owner.version)):
+            raise HTTPException(404,"Machine qualification session unavailable")
+        return job,job.channel,job.request_id
     active = control.BROWSERS.get(session_id)
     channel = control.CONTROL_AGENTS.get(owner.client_id)
     if (active is None or channel is None or active.client_id != owner.client_id
@@ -192,6 +198,10 @@ def _identity_context(owner: Owner, session_id: str) -> tuple[Any, Any, str]:
 
 def _active_context(owner: Owner, session_id: str) -> tuple[Any, Any, str]:
     active, channel, request_id = _identity_context(owner, session_id)
+    if isinstance(active,control.FunctionalRdpJob):
+        if not active.valid():
+            raise HTTPException(403,"Machine qualification session denied")
+        return active,channel,request_id
     current, state = control._remote_desktop_browser_auth_state(active)
     if current is None or not current.is_superadmin or state != "ok":
         raise HTTPException(403, "ClientFlow-session ikke godkendt")
@@ -209,7 +219,7 @@ def _tunnel(entry: Entry):
             or tunnel.managed_request_id != entry.request_id
             or tunnel.control_channel is not entry.channel):
         return None
-    attached = tunnel.browser if entry.owner.role == "browser" else tunnel.agent
+    attached = tunnel.browser if entry.owner.role in {"browser","qualification_browser"} else tunnel.agent
     return tunnel if attached is entry.peer else None
 
 
@@ -238,6 +248,8 @@ async def _run(entry: Entry) -> None:
     try:
         if entry.owner.role == "browser":
             await native.native_rdp_browser_ws(entry.peer, entry.owner.client_id, entry.session_id)
+        elif entry.owner.role=="qualification_browser":
+            await native.native_rdp_functional_browser_ws(entry.peer,entry.owner.client_id,entry.session_id)
         else:
             await native.native_rdp_agent_ws(
                 entry.peer, entry.owner.client_id, entry.session_id, entry.tunnel_id
@@ -264,6 +276,12 @@ async def _open(request: Request, owner: Owner, session_id: str,
         # verifies the same active login binding again before accepting.
         headers = {"sec-websocket-protocol": "planiq-ws-ticket," + ticket,
                    "origin": request.headers["origin"]}
+    elif owner.role=="qualification_browser":
+        grant=request.headers.get("x-clientflow-qualification","")
+        if request.headers.get("origin") is not None or not active.matches_grant(grant):
+            raise HTTPException(403,"Machine qualification grant denied")
+        headers={"authorization":request.headers.get("authorization",""),
+                 "x-clientflow-qualification":grant}
     else:
         _uuid(tunnel_id or "")
         tunnel = native._TUNNELS.get(tunnel_id)
@@ -274,7 +292,9 @@ async def _open(request: Request, owner: Owner, session_id: str,
         headers = {"authorization": request.headers.get("authorization", "")}
     # No await between reservation check and insertion: single event loop.
     if len(_PEERS) >= MAX_PEERS or any(
-        item.owner.role == owner.role and item.owner.client_id == owner.client_id
+        (item.owner.role == owner.role
+         or {item.owner.role,owner.role} <= {"browser","qualification_browser"})
+        and item.owner.client_id == owner.client_id
         for item in _PEERS.values()
     ):
         raise HTTPException(409, "ClientFlow-transport optaget")
@@ -408,6 +428,14 @@ async def browser_open(client_id: int, session_id: str, request: Request):
     return await _open(request, _browser_owner(request, client_id), session_id)
 
 
+@router.post("/remote-desktop-agent/clients/{client_id}/native-qualification/{session_id}/https/open")
+async def functional_browser_open(client_id:int,session_id:str,request:Request):
+    _gate(client_id,"qualification_browser")
+    if request.headers.get("origin") is not None:
+        raise HTTPException(403,"Machine qualification grant denied")
+    return await _open(request,_agent_owner(request,client_id,role="qualification_browser"),session_id)
+
+
 @router.post("/remote-desktop-agent/clients/{client_id}/native-https/{session_id}/{tunnel_id}/open")
 async def agent_open(client_id: int, session_id: str, tunnel_id: str, request: Request):
     _gate(client_id, "agent")
@@ -420,6 +448,10 @@ def _request_entry(request: Request, client_id: int, role: str, peer_id: str) ->
         owner = _browser_owner(request, client_id)
     elif role == "agent":
         owner = _agent_owner(request, client_id)
+    elif role=="qualification_browser":
+        if request.headers.get("origin") is not None:
+            raise HTTPException(403,"Machine qualification grant denied")
+        owner=_agent_owner(request,client_id,role=role)
     else:
         raise HTTPException(404, "ClientFlow-transport ikke fundet")
     return _entry(owner, peer_id)

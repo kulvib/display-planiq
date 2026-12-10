@@ -33,6 +33,7 @@ from ..websocket_auth import authenticate_browser_websocket_with_context
 from .remote_desktop_v2 import (
     BROWSERS,
     CONTROL_AGENTS,
+    FUNCTIONAL_QUALIFICATION_JOBS,
     _extract_agent_bearer,
     _platform_client_accessible,
     _remote_desktop_browser_auth_state,
@@ -77,7 +78,7 @@ class NativeRdpTunnel:
     client_id: int
     session_id: str
     tunnel_id: str
-    user_id: int
+    user_id: int | None
     browser: WebSocket
     created_at: float = field(default_factory=time.monotonic)
     agent: WebSocket | None = None
@@ -98,8 +99,18 @@ class NativeRdpTunnel:
     observation_binding: dict | None = None
     observation_opened_at: datetime | None = None
     observation_attempted: bool = False
+    machine_job: object | None = None
+    observation_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def authorized_browser(self) -> bool:
+        if self.machine_job is not None:
+            job = self.machine_job
+            return (self.user_id is None and not self.renewable
+                    and job.session_id == self.session_id and job.client_id == self.client_id
+                    and job.tunnel_id == self.tunnel_id and job.request_id == self.managed_request_id
+                    and job.channel is self.control_channel and job.valid()
+                    and authorize_native_rdp_client(self.client_id)
+                    and native_rdp_transport_allowed(self.client_id, "browser", _binary_transport(self.browser)))
         active = BROWSERS.get(self.session_id)
         if active is None or active.client_id != self.client_id or active.user_id != self.user_id:
             return False
@@ -186,7 +197,19 @@ def _persist_transport(session_id, user_id, details, now):
         logger.info("native_rdp_evidence_not_recorded reason=%s", type(exc).__name__)
 
 
+def _persist_machine_transport(job, details, now):
+    with Session(engine) as db:
+        qualification.record_functional_transport(db, job.session_id, job.bound, details,
+            credential_id=job.channel.credential_id, token_version=job.channel.token_version, now=now)
+        db.commit()
+
+
 async def _observe_transport(tunnel):
+    async with tunnel.observation_lock:
+        await _observe_transport_locked(tunnel)
+
+
+async def _observe_transport_locked(tunnel):
     if (tunnel.observation_attempted or tunnel.observation_binding is None
             or tunnel.observation_opened_at is None or tunnel.closed.is_set()
             or tunnel.agent is None or not tunnel.ready.is_set()
@@ -201,7 +224,17 @@ async def _observe_transport(tunnel):
             "browser_transport": _binary_transport(tunnel.browser), "agent_transport": _binary_transport(tunnel.agent),
             "browser_frames": tunnel.browser_to_agent.frames, "browser_bytes": tunnel.browser_to_agent.bytes,
             "agent_frames": tunnel.agent_to_browser.frames, "agent_bytes": tunnel.agent_to_browser.bytes}
-    await asyncio.to_thread(_persist_transport, tunnel.session_id, tunnel.user_id, data, datetime.now(timezone.utc))
+    if tunnel.machine_job is not None:
+        job = tunnel.machine_job
+        try:
+            await asyncio.to_thread(_persist_machine_transport,job,data,datetime.now(timezone.utc))
+        except Exception as exc:
+            job.failed = True
+            logger.info("machine_native_rdp_transport_denied reason=%s",type(exc).__name__)
+            return
+        job.transport_verified = True
+    else:
+        await asyncio.to_thread(_persist_transport, tunnel.session_id, tunnel.user_id, data, datetime.now(timezone.utc))
 
 
 async def _watch_traffic(tunnel: NativeRdpTunnel) -> None:
@@ -375,6 +408,8 @@ def _binary_transport(peer: object) -> str:
 
 async def _publish_transport(tunnel: NativeRdpTunnel, *, ready: bool) -> None:
     """Best-effort UI-only status over the existing authorized control path."""
+    if tunnel.machine_job is not None:
+        return
     async with tunnel.status_lock:
         if ready:
             if tunnel.closed.is_set() or tunnel.agent is None or not tunnel.ready.is_set():
@@ -408,6 +443,12 @@ async def _publish_transport(tunnel: NativeRdpTunnel, *, ready: bool) -> None:
 async def _cleanup(tunnel: NativeRdpTunnel) -> None:
     if tunnel.closed.is_set():
         return
+    # A short completed machine tunnel must not depend on a 10-second
+    # sampling tick. Record only the independently forwarded counters.
+    if tunnel.machine_job is not None:
+        await _observe_transport(tunnel)
+        if tunnel.closed.is_set():
+            return
     tunnel.closed.set()
     _traffic_summary(tunnel, "closed")
     # Retain the one-client reservation until both close attempts complete.
@@ -424,6 +465,8 @@ async def _cleanup(tunnel: NativeRdpTunnel) -> None:
                 _TUNNELS.pop(tunnel.tunnel_id, None)
             if _CLIENT_TUNNELS.get(tunnel.client_id) == tunnel.tunnel_id:
                 _CLIENT_TUNNELS.pop(tunnel.client_id, None)
+        if tunnel.machine_job is not None:
+            tunnel.machine_job.transport_closed.set()
 
 
 async def close_native_rdp_session(client_id: int, session_id: str) -> None:
@@ -535,6 +578,67 @@ async def native_rdp_browser_ws(ws: WebSocket, client_id: int, session_id: str) 
             await _cleanup(tunnel)
     except WebSocketDisconnect:
         return
+
+
+@router.websocket("/remote-desktop-agent/clients/{client_id}/native-qualification/{session_id}/ws")
+async def native_rdp_functional_browser_ws(ws: WebSocket, client_id: int, session_id: str) -> None:
+    """Machine browser proxy, never a browser user or a generic RDP grant.
+
+    Only the existing Remote Desktop credential and the one-time grant sent
+    on its exact live control generation can claim the durable machine order.
+    """
+    if (ws.headers.get("origin") is not None
+            or not native_rdp_transport_allowed(client_id,"browser",_binary_transport(ws))):
+        await _reject(ws,"Machine qualification unavailable")
+        return
+    grant = ws.headers.get("x-clientflow-qualification","")
+    try:
+        with Session(engine) as db:
+            credential = verify_remote_desktop_agent_token(db,_extract_agent_bearer(ws),client_id=client_id)
+        job = FUNCTIONAL_QUALIFICATION_JOBS.get(session_id)
+        if (job is None or job.client_id!=client_id
+                or not job.matches_credential(credential.id,int(credential.token_version))
+                or not job.matches_grant(grant) or not job.valid()):
+            await _reject(ws,"Machine qualification denied")
+            return
+    except Exception:
+        await _reject(ws,"Machine qualification denied",4401)
+        return
+    async with _LOCK:
+        denied = (len(_TUNNELS)>=MAX_TUNNELS or client_id in _CLIENT_TUNNELS
+                  or not job.matches_grant(grant) or not job.owned())
+        if not denied:
+            tunnel=NativeRdpTunnel(client_id=client_id,session_id=session_id,
+                tunnel_id=str(uuid.uuid4()),user_id=None,browser=ws,control_channel=job.channel,
+                managed_request_id=job.request_id, machine_job=job,
+                observation_binding=job.bound,observation_opened_at=datetime.now(timezone.utc))
+            job.grant_used=True
+            job.tunnel_id=tunnel.tunnel_id
+            _TUNNELS[tunnel.tunnel_id]=tunnel
+            _CLIENT_TUNNELS[client_id]=tunnel.tunnel_id
+    del grant
+    if denied:
+        await _reject(ws,"Machine qualification occupied",4409)
+        return
+    monitor=None
+    try:
+        await ws.accept()
+        if not tunnel.authorized_browser() or tunnel.closed.is_set():
+            return
+        await _send_agent(job.channel,{"type":"native_rdp_functional_open",
+            "session_id":session_id,"request_id":job.request_id,"tunnel_id":tunnel.tunnel_id})
+        await asyncio.wait_for(tunnel.ready.wait(),timeout=OPEN_TIMEOUT)
+        if tunnel.agent is None or tunnel.closed.is_set():
+            return
+        monitor=asyncio.create_task(_watch_traffic(tunnel))
+        await _pump(tunnel,ws,browser_side=True)
+    except (asyncio.TimeoutError,WebSocketDisconnect,OSError,RuntimeError) as exc:
+        logger.info("machine_native_rdp_relay_closed client_id=%s reason=%s",client_id,type(exc).__name__)
+    finally:
+        if monitor is not None:
+            monitor.cancel()
+            await asyncio.gather(monitor,return_exceptions=True)
+        await _cleanup(tunnel)
 
 
 @router.websocket("/remote-desktop-agent/clients/{client_id}/native-rdp/{session_id}/{tunnel_id}/ws")
