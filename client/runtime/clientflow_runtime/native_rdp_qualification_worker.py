@@ -29,8 +29,8 @@ from websockets.legacy.server import serve
 from .browser_document import _rpc,_url_identity,_frame
 from .browser_pixels import MAX_BASE64_BYTES
 from .livestream_browser_worker import CHROME,resource_ready,trusted_chrome
-from .native_rdp_browser_exercise import exercise_native_functional
-from .native_rdp_browser_observation import _tree,EXPRESSION
+from .native_rdp_browser_exercise import exercise_native_functional, EXERCISE_PHASES
+from .native_rdp_browser_observation import _tree,EXPRESSION,OBSERVATION_PHASES
 from .native_rdp_input_challenge import FINAL_SECONDS,FUNCTIONAL_SECONDS
 from .native_rdp_qualification_assets import validate_archive
 from .native_rdp_qualification_wire import Wire,require,validate_header
@@ -98,6 +98,14 @@ def startup_phase(phase):
     # These are fixed stage names only, never raw browser errors or traffic.
     require(phase in STARTUP_PHASES)
     print("CLIENTFLOW_NATIVE_RDP_BROWSER_PHASE="+phase,file=sys.stderr,flush=True)
+
+
+def report_exercise_failure(step, observation):
+    # Fixed allowlisted codes only: never exception messages, credentials,
+    # URL, selectors, geometry values, challenge bits or compositor pixels.
+    require(step in EXERCISE_PHASES and observation in OBSERVATION_PHASES)
+    print("CLIENTFLOW_NATIVE_RDP_BROWSER_PHASE=exercise_failed step="+step
+          +" observation="+observation,file=sys.stderr,flush=True)
 
 
 class LocalBrowser:
@@ -416,7 +424,8 @@ async def run_browser(wire,header,assets,*,startup_timeout=35):
                         startup_phase("root_mapped")
                         result=await local.wait(exercise_native_functional(ws,page_url=page_url,
                             viewer_url=viewer_url,source=source,seed=header["seed"],
-                            physical_display=physical,deadline=deadline),max(0,deadline-time.monotonic()))
+                            physical_display=physical,deadline=deadline,
+                            diagnostic=report_exercise_failure),max(0,deadline-time.monotonic()))
                         startup_phase("exercise_complete")
                         await asyncio.sleep(FINAL_SECONDS)
                         local.completed=True
