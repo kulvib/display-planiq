@@ -35,6 +35,7 @@ class AgentJob:
     channel:object
     tunnel:asyncio.Future
     task:asyncio.Task|None=None
+    phase:str="order"
 
 
 def validate_order(order):
@@ -156,8 +157,10 @@ async def run_job(transport,ssl_context,job):
         "seed":seed,"physical_display":order["physical_display"],"asset_size":order["asset_size"],
         "asset_sha256":order["asset_sha256"],"deadline":deadline})
     async with asyncio.timeout_at(deadline):
+        job.phase="assets"
         raw=await asyncio.wait_for(asyncio.to_thread(fetch_assets,transport,ssl_context,order),timeout=30)
         validate_archive(raw,size=header["asset_size"],sha256=header["asset_sha256"])
+        job.phase="worker_socket"
         reader,writer=await asyncio.wait_for(asyncio.open_unix_connection(str(SOCKET)),timeout=3)
         wire=Wire(reader,writer)
         try:
@@ -167,15 +170,19 @@ async def run_job(transport,ssl_context,job):
             await wire.send(header)
             await wire.send_archive(raw)
             del raw
+            job.phase="browser_key"
             key=await wire.expect("public_key",("public_key",),timeout=35)
             require(isinstance(key["public_key"],str) and re.fullmatch(r"[A-Za-z0-9_-]{87}",key["public_key"]))
+            job.phase="root_lease"
             async with open_managed_native_rdp_login(client_id=cid,session_id=sid,request_id=rid,
                     public_key=key["public_key"],qualification_seed=seed) as (envelope,root_reader,root_writer):
                 await wire.send({"type":"envelope","envelope":envelope})
                 del envelope
+                job.phase="browser_open"
                 await wire.expect("open",timeout=30)
                 forward_task=None
                 try:
+                    job.phase="relay_open"
                     async with machine_peer(transport,ssl_context,order) as peer:
                         tunnel_id=await asyncio.wait_for(job.tunnel,timeout=15)
                         require(canonical_uuid(tunnel_id))
@@ -183,6 +190,7 @@ async def run_job(transport,ssl_context,job):
                             client_id=cid,session_id=sid,tunnel_id=tunnel_id,
                             ssl_context=ssl_context,functional=True))
                         await wire.send({"type":"ready"})
+                        job.phase="functional_exercise"
                         mapped,browser=await bridge(wire,peer,forward_task,root_reader,root_writer,order)
                 finally:
                     if forward_task is not None:
@@ -190,8 +198,10 @@ async def run_job(transport,ssl_context,job):
                         await asyncio.gather(forward_task,return_exceptions=True)
                 # The actual data tunnel and forwarding task are closed before
                 # stopping the disposable browser and explicitly finishing root.
+                job.phase="browser_cleanup"
                 await wire.send({"type":"stop"})
                 await wire.expect("browser_closed",timeout=12)
+                job.phase="root_cleanup"
                 cleaned=await finish_managed_native_rdp_login(root_reader,root_writer,
                     session_id=sid,request_id=rid,sequence=2,qualification_seed=seed)
                 return {"mapped":mapped,"browser":browser,"cleaned":cleaned}

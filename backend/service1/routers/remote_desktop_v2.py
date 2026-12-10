@@ -1320,6 +1320,9 @@ async def visual_qualification_tick():
 # inserted in BROWSERS and cannot acquire a human ticket, session or MFA grant.
 FUNCTIONAL_QUALIFICATION_JOBS = {}
 FUNCTIONAL_QUALIFICATION_CURSOR = 0
+FUNCTIONAL_FAILURE_PHASES = frozenset({"admission","order","assets","worker_socket",
+    "browser_key","root_lease","browser_open","relay_open","functional_exercise",
+    "browser_cleanup","root_cleanup"})
 
 
 @dataclass
@@ -1410,7 +1413,12 @@ def _receive_functional_qualification(channel, message):
     expected = {"type", "session_id", "request_id"}
     if message.get("type") == "native_rdp_functional_result":
         expected.add("result")
-    if (set(message) != expected or message.get("request_id") != job.request_id
+        valid_phase = True
+    else:
+        expected.add("phase")
+        valid_phase = (isinstance(message.get("phase"),str)
+                       and message["phase"] in FUNCTIONAL_FAILURE_PHASES)
+    if (not valid_phase or set(message) != expected or message.get("request_id") != job.request_id
             or len(json.dumps(message, ensure_ascii=True)) > 8192):
         job.failed = True
         job.reply.put_nowait({"type": "native_rdp_functional_error"})
@@ -1470,6 +1478,10 @@ async def _run_functional_qualification(channel, runtime_commit):
         del grant
         reply = await asyncio.wait_for(job.reply.get(), timeout=max(0,job.deadline-time.monotonic()))
         if reply.get("type") != "native_rdp_functional_result" or not job.owned():
+            phase=reply.get("phase")
+            if isinstance(phase,str) and phase in FUNCTIONAL_FAILURE_PHASES:
+                logger.info("machine_native_rdp_functional_pending client_id=%s phase=%s",
+                            channel.client_id,phase)
             return
         await asyncio.wait_for(job.transport_closed.wait(), timeout=min(12,max(0,job.deadline-time.monotonic())))
         if (not job.transport_verified or not job.owned()

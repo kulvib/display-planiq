@@ -467,7 +467,8 @@ class RemoteDesktopAgent:
             if (channel is None or job is not None or self.control_sessions or self.stream_tasks
                     or self.managed_rdp_logins or self.native_rdp_tasks or not functional_probe.capability()):
                 await self._send_control({"type":"native_rdp_functional_error",
-                    "session_id":message["session_id"],"request_id":message.get("request_id")})
+                    "session_id":message["session_id"],"request_id":message.get("request_id"),
+                    "phase":"admission"})
                 return
             order=functional_probe.validate_order(message)
             job=functional_probe.AgentJob(order,channel,asyncio.get_running_loop().create_future())
@@ -480,8 +481,9 @@ class RemoteDesktopAgent:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    self.logger.info("machine_native_rdp_pending",extra={"event":type(exc).__name__})
-                    reply={"type":"native_rdp_functional_error"}
+                    self.logger.info("machine_native_rdp_pending phase=%s",job.phase,
+                                     extra={"event":type(exc).__name__})
+                    reply={"type":"native_rdp_functional_error","phase":job.phase}
                 try:
                     async with self.control_send_lock:
                         if self.control_ws is channel and self.functional_rdp_job is job:

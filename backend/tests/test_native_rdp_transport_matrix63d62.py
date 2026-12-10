@@ -390,3 +390,27 @@ def test_machine_qualification_uses_real_relay_without_a_human_principal(monkeyp
             assert job.failed
             assert not job.owned()
     asyncio.run(asyncio.wait_for(exercise(),timeout=10))
+
+
+@pytest.mark.parametrize("phase,valid",[("browser_key",True),("root_cleanup",True),
+    ("admission",True),("untrusted arbitrary string",False),(["root_cleanup"],False),(None,False)])
+def test_machine_failure_phase_is_content_free_and_never_accepted_as_proof(monkeypatch,phase,valid):
+    import time
+    async def exercise():
+        channel=SimpleNamespace(client_id=27,credential_id="credential",token_version=5)
+        job=control.FunctionalRdpJob(channel,SESSION,"22345678-1234-4234-8234-123456789abc",
+            {"client_id":27,"credential_id":"credential","token_version":5},
+            "a"*64,time.monotonic()+30)
+        monkeypatch.setattr(control,"FUNCTIONAL_QUALIFICATION_JOBS",{SESSION:job})
+        monkeypatch.setattr(control,"CONTROL_AGENTS",{27:channel})
+        message={"type":"native_rdp_functional_error","session_id":SESSION,
+            "request_id":job.request_id,"phase":phase}
+        assert control._receive_functional_qualification(channel,message)
+        reply=await job.reply.get()
+        assert reply["type"]=="native_rdp_functional_error"
+        assert not job.transport_verified
+        if valid:
+            assert reply==message and not job.failed
+        else:
+            assert reply=={"type":"native_rdp_functional_error"} and job.failed
+    asyncio.run(exercise())

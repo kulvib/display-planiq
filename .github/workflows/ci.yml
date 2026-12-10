@@ -392,6 +392,22 @@ jobs:
           node scripts/buildNativeRdpQualification.mjs "$RUNNER_TEMP/native-rdp-browser"
           python3 ../scripts/build_native_rdp_qualification_archive.py --root "$RUNNER_TEMP/native-rdp-browser" --output "$RUNNER_TEMP/native-rdp-qualification.tar"
 
+      - name: Set up Python for the real native RDP browser-worker integration
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13.16"
+          pip-version: "26.1.2"
+          cache: "pip"
+          cache-dependency-path: requirements-ci.lock.txt
+
+      - name: Execute exact built native RDP browser-worker startup proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --require-hashes -r requirements-ci.lock.txt
+          python -m pip check
+          python scripts/prove_clientflow_native_rdp_browser_start.py --archive "$RUNNER_TEMP/native-rdp-qualification.tar"
+
       - name: Execute isolated rendered ClientFlow browser qualification
         working-directory: frontend
         run: node scripts/runReleaseBrowserQualification.mjs
