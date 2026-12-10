@@ -15,7 +15,8 @@ os.environ.setdefault("FRONTEND_URL", "http://localhost:5173")
 os.environ.setdefault("CORS_ALLOW_ORIGINS", "http://localhost:5173")
 
 from sqlalchemy.pool import StaticPool
-from sqlmodel import SQLModel, Session, create_engine
+from sqlmodel import SQLModel, Session, create_engine, select
+from fastapi import HTTPException
 
 from service1.models import Client
 from service1.livestream_v2_models import LivestreamV2Command, LivestreamV2Generation, LivestreamV2Viewer
@@ -99,6 +100,104 @@ class LivestreamV2ExplicitStopTests(unittest.TestCase):
             source="viewer_grace_expired",
         )
         self.assertEqual(client.livestream_stop_reason, "explicit_stop:browser_manual_stop")
+
+    def test_terminal_viewer_leave_before_first_heartbeat_is_not_presence(self):
+        self.seed_running_with_viewer()
+        viewer_id = "cf-viewer-v2-" + "a"*32
+        with Session(self.engine) as session:
+            row = livestream_v2.viewer_leave(session,client_id=self.CLIENT_ID,
+                principal=self.principal(),viewer_id=viewer_id,source="hidden")
+            session.commit()
+            self.assertEqual(row.end_reason,"leave_before_heartbeat")
+            self.assertIsNotNone(row.ended_at)
+            with self.assertRaises(HTTPException) as exc:
+                livestream_v2.viewer_heartbeat(session,client_id=self.CLIENT_ID,
+                    principal=self.principal(),viewer_id=viewer_id,source="late")
+            self.assertEqual(exc.exception.status_code,409)
+            self.assertEqual(row.end_reason,"leave_before_heartbeat")
+            self.assertEqual(len(session.exec(select(LivestreamV2Viewer).where(
+                LivestreamV2Viewer.viewer_id==viewer_id)).all()),1)
+            self.assertNotIn((viewer_id,"admin:7"),livestream_v2.ephemeral_viewer_keys(
+                self.CLIENT_ID,lease_seconds=livestream_v2.VIEWER_LEASE_SECONDS,
+                now=livestream_v2._now()))
+
+    def test_terminal_viewer_late_heartbeat_and_leave_cannot_affect_new_viewer(self):
+        self.seed_running_with_viewer()
+        old_id = "cf-viewer-v2-" + "b"*32
+        fresh_id = "cf-viewer-v2-" + "c"*32
+        with Session(self.engine) as session:
+            old,_,_=livestream_v2.viewer_heartbeat(session,client_id=self.CLIENT_ID,
+                principal=self.principal(),viewer_id=old_id,source="initial")
+            session.commit()
+            livestream_v2.viewer_leave(session,client_id=self.CLIENT_ID,
+                principal=self.principal(),viewer_id=old_id,source="hidden")
+            session.commit()
+            fresh,_,_=livestream_v2.viewer_heartbeat(session,client_id=self.CLIENT_ID,
+                principal=self.principal(),viewer_id=fresh_id,source="visible")
+            session.commit()
+            ended = old.ended_at
+            with self.assertRaises(HTTPException) as exc:
+                livestream_v2.viewer_heartbeat(session,client_id=self.CLIENT_ID,
+                    principal=self.principal(),viewer_id=old_id,source="late")
+            self.assertEqual(exc.exception.status_code,409)
+            livestream_v2.viewer_leave(session,client_id=self.CLIENT_ID,
+                principal=self.principal(),viewer_id=old_id,source="late")
+            session.commit()
+            self.assertEqual(old.ended_at,ended)
+            self.assertIsNone(fresh.ended_at)
+            # Explicitly close the live test identity to retire its ephemeral key.
+            livestream_v2.viewer_leave(session,client_id=self.CLIENT_ID,
+                principal=self.principal(),viewer_id=fresh_id,source="test_done")
+            session.commit()
+
+    def test_terminal_viewer_expiry_recoverable_until_explicit_leave(self):
+        self.seed_running_with_viewer()
+        viewer_id = "cf-viewer-v2-" + "d"*32
+        with Session(self.engine) as session:
+            expired_at=livestream_v2._now()-timedelta(seconds=30)
+            row=LivestreamV2Viewer(client_id=self.CLIENT_ID,viewer_id=viewer_id,
+                principal_key="admin:7",source="test",last_seen_at=expired_at,
+                ended_at=expired_at,end_reason="lease_expired")
+            session.add(row)
+            session.commit()
+            reopened,_,_=livestream_v2.viewer_heartbeat(session,client_id=self.CLIENT_ID,
+                principal=self.principal(),viewer_id=viewer_id,source="reconnect")
+            self.assertIsNone(reopened.ended_at)
+            reopened.ended_at=expired_at
+            reopened.end_reason="lease_expired"
+            session.add(reopened)
+            session.commit()
+            livestream_v2.viewer_leave(session,client_id=self.CLIENT_ID,
+                principal=self.principal(),viewer_id=viewer_id,source="closed")
+            session.commit()
+            self.assertEqual(reopened.ended_at,expired_at)
+            self.assertEqual(reopened.end_reason,"leave")
+            with self.assertRaises(HTTPException):
+                livestream_v2.viewer_heartbeat(session,client_id=self.CLIENT_ID,
+                    principal=self.principal(),viewer_id=viewer_id,source="late")
+
+    def test_terminal_viewer_keeps_principal_isolation_and_legacy_reopen(self):
+        self.seed_running_with_viewer()
+        viewer_id = "cf-viewer-v2-" + "e"*32
+        with Session(self.engine) as session:
+            livestream_v2.viewer_leave(session,client_id=self.CLIENT_ID,
+                principal=self.principal(),viewer_id=viewer_id,source="closed")
+            session.commit()
+            other=SimpleNamespace(id=8,role="admin",is_client=False)
+            for operation in (livestream_v2.viewer_heartbeat,livestream_v2.viewer_leave):
+                with self.assertRaises(HTTPException) as exc:
+                    operation(session,client_id=self.CLIENT_ID,principal=other,
+                        viewer_id=viewer_id,source="wrong")
+                self.assertEqual(exc.exception.status_code,409)
+            livestream_v2.viewer_leave(session,client_id=self.CLIENT_ID,
+                principal=self.principal(),viewer_id="viewer-a",source="legacy")
+            session.commit()
+            reopened,_,_=livestream_v2.viewer_heartbeat(session,client_id=self.CLIENT_ID,
+                principal=self.principal(),viewer_id="viewer-a",source="legacy")
+            self.assertIsNone(reopened.ended_at)
+            livestream_v2.viewer_leave(session,client_id=self.CLIENT_ID,
+                principal=self.principal(),viewer_id="viewer-a",source="test_done")
+            session.commit()
 
     def test_explicit_stop_blocks_active_viewer_until_manual_start(self) -> None:
         self.seed_running_with_viewer()
