@@ -480,3 +480,95 @@ def test_geometry_checkpoint_does_not_change_display_or_wake_sleep(monkeypatch):
     runtime.update(state="running",display_power="on",browser_requested=True)
     checkpoint.refresh()
     assert len(calls)==2
+
+
+
+@pytest.fixture
+def calendar_cycle_sample():
+    now = datetime(2026, 12, 11, 10, tzinfo=timezone.utc)
+    off = datetime(2026, 12, 10, 19, tzinfo=timezone.utc).timestamp()
+    on = datetime(2026, 12, 11, 7, tzinfo=timezone.utc).timestamp()
+    old_boot = "22222222-2222-4333-8444-555555555555"
+    credential = SimpleNamespace(id="33333333-2222-4333-8444-555555555555",
+        client_id=37, domain="display", revoked_at=None,
+        created_at=datetime.fromtimestamp(off-3600, timezone.utc))
+    plan = {"client_id": 37, "revision": "a"*64, "seasons": {"fixture": {
+        "2026-12-10": {"status": "on", "onTime": "08:00", "offTime": "20:00"},
+        "2026-12-11": {"status": "on", "onTime": "08:00", "offTime": "20:00"}}}}
+    sleep = {"schema_version": 1, "client_id": 37, "credential_id": credential.id,
+        "revision": plan["revision"], "boot_id": old_boot, "boundary_at": off,
+        "started_at": off+1, "power_at": off+11, "runtime_at": off+12}
+    cycle = {"schema_version": 1, "sleep": sleep, "wake_boundary_at": on,
+        "requested_at": on+1, "accepted_at": on+17}
+    daily = {"schema_version": 1, "day": "2026-12-11", "request_day": "2026-12-11",
+        "scheduled_today": True, "requested_at": on+1, "request_boot_id": old_boot, "error": None}
+    calendar = {"schema_version": 1, "state": "running", "schedule_state": "on",
+        "error": None, "manual_override": False, "calendar_revision": plan["revision"],
+        "updated_at": now.timestamp()-10, "last_fetch_at": now.timestamp()-100,
+        "daily_reboot": daily, "qualification_cycle": cycle,
+        "qualification_boot": {"boot_id": BOOT, "boot_at": on+25}}
+    reported = now-timedelta(seconds=5)
+    status = SimpleNamespace(boot_id=BOOT, status_reported_at=reported,
+        status_payload={"uptime_seconds": reported.timestamp()-on-25,
+            "system_timezone": "Europe/Copenhagen", "services": {"clientflow-calendar.service": "active"}})
+    display = SimpleNamespace(status_payload={"calendar": calendar,
+        "display_power": {"schema_version": 1, "state": "on", "updated_at": on+120},
+        "runtime": {"display_power": "on"}})
+    presence = SimpleNamespace(status=status, display=display)
+    completed = datetime.fromtimestamp(off-1800, timezone.utc)
+    return presence, plan, credential, now, completed
+
+
+@pytest.mark.parametrize("change", ["valid", "missing", "same_boot", "override",
+    "old_installation", "preinstallation_fetch", "old_credential", "wrong_client", "wrong_credential", "revoked",
+    "wrong_plan", "stale", "malformed", "nan", "wrong_boundary", "wrong_uptime",
+    "wrong_boot", "late_boot", "manual_reboot", "reboot_error", "power_off",
+    "calendar_inactive", "sleep", "boot_grace"])
+def test_calendar_physical_gate_independently_rechecks_exact_schedule_and_boot(calendar_cycle_sample, change):
+    presence, plan, credential, now, completed = calendar_cycle_sample
+    calendar = presence.display.status_payload["calendar"]
+    cycle = calendar["qualification_cycle"]
+    sleep = cycle["sleep"]
+    if change == "missing": calendar["qualification_cycle"] = None
+    if change == "same_boot":
+        calendar["qualification_boot"]["boot_id"] = presence.status.boot_id = sleep["boot_id"]
+    if change == "override": calendar["manual_override"] = True
+    if change == "old_installation":
+        # Isolate a prior-installation sleep with a fresh post-installation
+        # calendar fetch and status, so the historical-cycle guard is exercised.
+        completed = datetime.fromtimestamp(sleep["runtime_at"]+1, timezone.utc)
+    if change == "preinstallation_fetch":
+        # A recent fetch is still invalid if it precedes the installation.
+        completed = now-timedelta(minutes=1)
+    if change == "old_credential": credential.created_at = now-timedelta(minutes=1)
+    if change == "wrong_client": sleep["client_id"] = 38
+    if change == "wrong_credential": sleep["credential_id"] = BOOT
+    if change == "revoked": credential.revoked_at = now
+    if change == "wrong_plan": plan["revision"] = "b"*64
+    if change == "stale": calendar["updated_at"] -= 300
+    if change == "malformed": cycle["arbitrary"] = True
+    if change == "nan": cycle["accepted_at"] = float("nan")
+    if change == "wrong_boundary": sleep["boundary_at"] -= 60
+    if change == "wrong_uptime": presence.status.status_payload["uptime_seconds"] += 600
+    if change == "wrong_boot": calendar["qualification_boot"]["boot_id"] = credential.id
+    if change == "late_boot": calendar["qualification_boot"]["boot_at"] += 600
+    if change == "manual_reboot": calendar["daily_reboot"]["request_boot_id"] = credential.id
+    if change == "reboot_error": calendar["daily_reboot"]["error"] = "reboot_not_observed"
+    if change == "power_off": presence.display.status_payload["display_power"]["state"] = "off"
+    if change == "calendar_inactive": presence.status.status_payload["services"]["clientflow-calendar.service"] = "inactive"
+    if change == "sleep": calendar["schedule_state"] = "off"
+    if change == "boot_grace": calendar["state"] = "boot_grace"
+    def verify():
+        return live.verify_calendar_cycle(presence, plan, credential, client_id=37,
+            now=now, completed_at=completed)
+    if change == "valid":
+        proof = verify()
+        assert proof["scheduled_sleep_verified"] is True
+        assert proof["calendar_reboot_verified"] is True
+        assert proof["kiosk_restored_verified"] is True
+        assert credential.id not in json.dumps(proof)
+    elif change in {"missing", "same_boot", "override", "old_installation", "old_credential", "sleep", "boot_grace"}:
+        assert verify() is None
+    else:
+        with pytest.raises(ValueError):
+            verify()

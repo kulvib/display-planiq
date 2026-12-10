@@ -322,6 +322,18 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                 checks.append(_entry(name,"FAIL","authenticated_actual_published_media_browser_frames"))
         elif name == "livestream_actual_frames_and_proportions" and publication is not None:
             checks.append(_entry(name,"NOT_OBSERVED","server_media_publication_only",supporting_evidence=publication))
+        elif name == "calendar_scheduled_sleep_wake_reboot":
+            calendar = live[0].get("evidence", {}).get("calendar_qualification", {})
+            state = calendar.get("state", "NOT_OBSERVED")
+            proof = calendar.get("evidence")
+            # The live observer is the only Calendar producer; no operator
+            # attestation, arbitrary payload flag or CI substitution.
+            if live[0]["state"] != "PASS" or state not in {"PASS", "FAIL", "NOT_OBSERVED"}:
+                state = "NOT_OBSERVED"
+            if state == "PASS" and not isinstance(proof, dict):
+                state = "NOT_OBSERVED"
+            checks.append(_entry(name, state, "authenticated_calendar_sleep_reboot_and_restored_kiosk",
+                **({"evidence": proof} if state == "PASS" else {})))
         elif name == "system_network_diagnostics_configuration_updates" and all(row["state"]=="PASS" for row in live):
             from scripts.clientflow_qualification_control_room import observe as observe_control_room
             from scripts.clientflow_qualification_live_runtime import DENIED as CONTROL_ROOM_DENIED

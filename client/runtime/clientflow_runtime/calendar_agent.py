@@ -4,7 +4,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import hashlib
 import json
+import math
 import os
+import re
+from uuid import UUID
 from pathlib import Path
 import time
 from typing import Any
@@ -13,6 +16,7 @@ from .atomic import atomic_write_json
 from .config import DomainCredential
 from .constants import Domain
 from .display_local_control import (
+    POWER_STATE_PATH,
     calendar_manual_override_created_at,
     clear_calendar_manual_override,
     display_control_lock,
@@ -36,6 +40,11 @@ CALENDAR_REBOOT_SOCKET = os.getenv("CLIENTFLOW_CALENDAR_REBOOT_SOCKET", "/run/cl
 SCHEMA_VERSION = 1
 BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
 PROC_STAT_PATH = Path("/proc/stat")
+QUALIFICATION_RUNTIME_PATH = Path(os.getenv("CLIENTFLOW_DISPLAY_STATUS_FILE", "/var/lib/clientflow/display-runtime/runtime-status.json"))
+QUALIFICATION_BOUNDARY_SECONDS = 180
+QUALIFICATION_SLEEP_KEYS = frozenset({"schema_version", "client_id", "credential_id", "revision",
+    "boot_id", "boundary_at", "started_at", "power_at", "runtime_at"})
+QUALIFICATION_CYCLE_KEYS = frozenset({"schema_version", "sleep", "wake_boundary_at", "requested_at", "accepted_at"})
 
 
 def _boot_evidence() -> tuple[str | None, float | None]:
@@ -287,6 +296,125 @@ def _calendar_boundary_since(plan: dict[str, Any], since: datetime, now: datetim
     return False
 
 
+def _qualification_stamp(value):
+    return type(value) in (int, float) and math.isfinite(value) and 0 < value < 253402300799
+
+
+def _qualification_uuid(value):
+    try:
+        return isinstance(value, str) and str(UUID(value)) == value
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def _qualification_sleep_record(value):
+    if (not isinstance(value, dict) or set(value) != QUALIFICATION_SLEEP_KEYS
+            or type(value["schema_version"]) is not int or value["schema_version"] != 1
+            or type(value["client_id"]) is not int or value["client_id"] <= 0
+            or not _qualification_uuid(value["credential_id"])
+            or not _qualification_uuid(value["boot_id"])
+            or not isinstance(value["revision"], str) or not re.fullmatch(r"[a-f0-9]{64}", value["revision"])
+            or not all(_qualification_stamp(value[k]) for k in ("boundary_at", "started_at", "power_at", "runtime_at"))
+            or not 0 <= value["started_at"]-value["boundary_at"] <= QUALIFICATION_BOUNDARY_SECONDS
+            or not value["started_at"] <= value["power_at"] <= value["runtime_at"] <= value["started_at"]+120):
+        return None
+    return dict(value)
+
+
+def _qualification_cycle_record(value):
+    if (not isinstance(value, dict) or set(value) != QUALIFICATION_CYCLE_KEYS
+            or type(value["schema_version"]) is not int or value["schema_version"] != 1
+            or not all(_qualification_stamp(value[k]) for k in ("wake_boundary_at", "requested_at", "accepted_at"))):
+        return None
+    sleep = _qualification_sleep_record(value["sleep"])
+    if (sleep is None or not sleep["runtime_at"] < value["wake_boundary_at"] <= value["requested_at"]
+            or not 0 <= value["requested_at"]-value["wake_boundary_at"] <= QUALIFICATION_BOUNDARY_SECONDS
+            or not 0 <= value["accepted_at"]-value["requested_at"] <= 120):
+        return None
+    return {**value, "sleep": sleep}
+
+
+def _qualification_boundary(plan, now_epoch, desired):
+    # Qualification observes only an actual wall-clock boundary in the
+    # already-authorized plan, not an edit, startup enforcement or manual action.
+    try:
+        now = datetime.fromtimestamp(now_epoch).astimezone()
+        entry = _entry_for_today(plan, now)
+        if entry.get("status") != "on":
+            return None
+        start = _parse_hhmm(entry.get("onTime"))
+        end = _parse_hhmm(entry.get("offTime"))
+        if start >= end:
+            return None
+        hour, minute = start if desired == "on" else end
+        boundary = now.replace(hour=hour, minute=minute, second=0, microsecond=0).timestamp()
+        if 0 <= now_epoch-boundary <= QUALIFICATION_BOUNDARY_SECONDS and _desired_state(plan, now) == desired:
+            return boundary
+    except (CalendarPlanError, ValueError, TypeError, OSError, OverflowError):
+        pass
+    return None
+
+
+def _qualification_sleep_stamps():
+    # The existing power broker and Display runtime must independently agree
+    # on completed sleep. No raw runtime payload or kiosk URL is retained.
+    try:
+        with POWER_STATE_PATH.open("rb") as stream:
+            power = json.loads(stream.read(65536))
+        with QUALIFICATION_RUNTIME_PATH.open("rb") as stream:
+            runtime = json.loads(stream.read(65536))
+        if (not isinstance(power, dict) or not isinstance(runtime, dict)
+                or type(power.get("schema_version")) is not int or power["schema_version"] != 1
+                or type(runtime.get("schema_version")) is not int or runtime["schema_version"] != 1
+                or power.get("state") != "off" or runtime.get("display_power") != "off"
+                or runtime.get("state") != "stopped" or runtime.get("step") != "display_sleep_complete"
+                or runtime.get("browser_requested") is not False
+                or runtime["browser_pid"] is not None or runtime.get("browser_fullscreen") != "unknown"
+                or runtime["browser_fullscreen_updated_at"] is not None
+                or runtime["browser_document"] is not None):
+            return None
+        p, r = power.get("updated_at"), runtime.get("updated_at")
+        if all(_qualification_stamp(v) for v in (p, r)) and p <= r <= time.time()+1:
+            return p, r
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return None
+
+
+def _capture_qualification_sleep(context, now_epoch):
+    if context is None:
+        return None
+    plan, credential_id = context
+    boundary = _qualification_boundary(plan, now_epoch, "off")
+    stamps = _qualification_sleep_stamps()
+    boot_id, _ = _boot_evidence()
+    if boundary is None or stamps is None or calendar_manual_override_created_at() is not None:
+        return None
+    return _qualification_sleep_record({"schema_version": 1, "client_id": plan["client_id"],
+        "credential_id": credential_id, "revision": plan["revision"], "boot_id": boot_id,
+        "boundary_at": boundary, "started_at": now_epoch, "power_at": stamps[0], "runtime_at": stamps[1]})
+
+
+def _prepare_qualification_wake(context, state, now_epoch, boot_id):
+    sleep = _qualification_sleep_record(state.get("qualification_sleep"))
+    # Consume the pending sleep at the next wake, never reuse it on a later
+    # reboot. Persisted accepted evidence is separate.
+    state["qualification_sleep"] = None
+    if context is None or sleep is None:
+        return None
+    plan, credential_id = context
+    boundary = _qualification_boundary(plan, now_epoch, "on")
+    with display_control_lock():
+        stamps = _qualification_sleep_stamps()
+        overridden = calendar_manual_override_created_at() is not None
+    if (boundary is None or overridden or stamps is None or stamps[0] != sleep["power_at"]
+            or sleep["runtime_at"] > stamps[1] or sleep["runtime_at"] >= boundary
+            or sleep["boot_id"] != boot_id or sleep["client_id"] != plan["client_id"]
+            or sleep["credential_id"] != credential_id or sleep["revision"] != plan["revision"]):
+        return None
+    return {"schema_version": 1, "sleep": sleep, "wake_boundary_at": boundary, "requested_at": now_epoch}
+
+
 def _load_scheduler_state() -> dict[str, Any]:
     try:
         value = json.loads(SCHEDULER_STATE_PATH.read_text(encoding="utf-8"))
@@ -310,6 +438,8 @@ def _load_scheduler_state() -> dict[str, Any]:
         "last_wake_reboot_boot_id": str(value.get("last_wake_reboot_boot_id") or "")[:128],
         "last_wake_reboot_error": str(value.get("last_wake_reboot_error") or "")[:100],
         "post_reboot_ready_boot_id": str(value.get("post_reboot_ready_boot_id") or "")[:128],
+        "qualification_sleep": _qualification_sleep_record(value.get("qualification_sleep")),
+        "qualification_cycle": _qualification_cycle_record(value.get("qualification_cycle")),
     }
 
 
@@ -330,12 +460,19 @@ def _apply_calendar_state(
     now_epoch: float,
     initial: bool = False,
     startup_off_enforcement: bool = False,
+    qualification_context=None,
 ) -> None:
     if desired == "off":
         # display_local_control owns the exact legacy sleep sequence:
         # stop browser -> 10 second countdown -> display off.
         with display_control_lock():
             set_display_power("off")
+            if qualification_context is not None:
+                try:
+                    state["qualification_sleep"] = _capture_qualification_sleep(qualification_context, now_epoch)
+                except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                    # An unavailable proof must not change the completed power action.
+                    state["qualification_sleep"] = None
         return
     if desired != "on":
         raise CalendarPlanError("Ukendt calendar desired state")
@@ -345,6 +482,8 @@ def _apply_calendar_state(
         return
     boot_id, boot_epoch = _boot_evidence()
     if not _calendar_reboot_required(state, now_epoch=now_epoch, boot_epoch=boot_epoch):
+        if qualification_context is not None:
+            state["qualification_sleep"] = None
         # A reboot already occurred today, or its evidence is unavailable.
         # Keep the display available rather than risking a reboot loop.
         with display_control_lock():
@@ -357,9 +496,15 @@ def _apply_calendar_state(
     state["last_wake_reboot_day"] = _local_day(now_epoch)
     state["last_wake_reboot_boot_id"] = boot_id
     state["last_wake_reboot_error"] = ""
+    try:
+        wake = _prepare_qualification_wake(qualification_context, state, now_epoch, boot_id)
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        wake = None
+    if qualification_context is not None:
+        state["qualification_cycle"] = None
     _save_scheduler_state(state)
     try:
-        _request_calendar_reboot()
+        receipt = _request_calendar_reboot()
     except (RpcError, OSError, RuntimeError, ValueError):
         state["last_wake_reboot_error"] = "reboot_request_failed"
         _save_scheduler_state(state)
@@ -368,6 +513,16 @@ def _apply_calendar_state(
             set_display_power("on")
             runtime_action("start_browser", payload={"source": "calendar"})
         raise
+    if wake is not None and receipt == {"reboot_requested": True}:
+        state["qualification_cycle"] = _qualification_cycle_record({**wake, "accepted_at": time.time()})
+        if state["qualification_cycle"] is not None:
+            try:
+                _save_scheduler_state(state)
+            except OSError:
+                # The canonical reboot was already accepted. Never turn a
+                # failed optional qualification receipt write into a retry or
+                # physical wake on the outgoing boot.
+                state["qualification_cycle"] = None
 
 
 
@@ -438,6 +593,8 @@ def _write_status(
         scheduled_today = _entry_for_today(plan, now).get("status") == "on" if plan else None
     except CalendarPlanError:
         scheduled_today = None
+    cycle = _qualification_cycle_record(scheduler.get("qualification_cycle"))
+    boot_id, boot_at = _boot_evidence() if cycle is not None else (None, None)
     daily_reboot = {
         "schema_version": 1,
         "day": now.date().isoformat(),
@@ -460,6 +617,8 @@ def _write_status(
             "updated_at": time.time(),
             "manual_override": bool(manual_override),
             "daily_reboot": daily_reboot,
+            "qualification_cycle": cycle,
+            "qualification_boot": {"boot_id": boot_id, "boot_at": boot_at} if cycle is not None else None,
             "error": (error or "")[:500] or None,
         },
         mode=0o600,
@@ -543,6 +702,12 @@ def main() -> int:
             override_created_at = calendar_manual_override_created_at()
             manual_override = override_created_at is not None
             if manual_override:
+                # A manual power/browser action invalidates pending/accepted
+                # calendar proof, even when the next boundary clears the override.
+                if scheduler.get("qualification_sleep") is not None or scheduler.get("qualification_cycle") is not None:
+                    scheduler["qualification_sleep"] = None
+                    scheduler["qualification_cycle"] = None
+                    _save_scheduler_state(scheduler)
                 override_local = datetime.fromtimestamp(override_created_at).astimezone()
                 if _calendar_boundary_since(plan, override_local, now_local):
                     clear_calendar_manual_override()
@@ -582,7 +747,8 @@ def main() -> int:
                     startup_calendar_state_enforced = True
                     changed = True
                 elif desired != last_schedule_state:
-                    _apply_calendar_state(desired, state=scheduler, now_epoch=time.time())
+                    _apply_calendar_state(desired, state=scheduler, now_epoch=time.time(),
+                        qualification_context=(plan, credential.credential_id))
                     startup_calendar_state_enforced = True
                     changed = True
                 else:

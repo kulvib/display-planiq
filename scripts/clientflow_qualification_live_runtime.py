@@ -9,12 +9,16 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import math
+import re
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from uuid import UUID
 
+from fastapi import HTTPException
 from sqlmodel import select
 
 from service1 import clientflow_managed_rollout as managed
-from service1.client_domain_models import DisplayDesiredConfiguration
+from service1.client_domain_models import ClientDomainCredential, DisplayDesiredConfiguration
+from service1.calendar_control import build_display_calendar_delivery
 from service1.client_presence import load_client_presence, PRESENCE_TIMEOUT_SECONDS
 from service1.display_control import (
     DISPLAY_DESIRED_SCHEMA, DISPLAY_CONFIGURATION_SCHEMA,
@@ -488,6 +492,153 @@ def _observe_isolated_domains(session, client_id, policy, now, completed_at, boo
     return result
 
 
+CALENDAR_GATE = "calendar_scheduled_sleep_wake_reboot"
+CALENDAR_SLEEP_KEYS = frozenset({"schema_version", "client_id", "credential_id", "revision",
+    "boot_id", "boundary_at", "started_at", "power_at", "runtime_at"})
+CALENDAR_CYCLE_KEYS = frozenset({"schema_version", "sleep", "wake_boundary_at", "requested_at", "accepted_at"})
+
+
+def _calendar_stamp(value):
+    managed.require(type(value) in (int, float) and math.isfinite(value)
+                    and 0 < value < 253402300799, "Calendar timestamp invalid")
+    return float(value)
+
+
+def _calendar_boundary(plan, epoch, zone, desired):
+    when = datetime.fromtimestamp(epoch, zone)
+    entries = [days[when.date().isoformat()] for days in plan["seasons"].values()
+               if when.date().isoformat() in days]
+    managed.require(len(entries) == 1 and entries[0]["status"] == "on",
+                    "Calendar date absent or ambiguous")
+    row = entries[0]
+    start, end = row["onTime"], row["offTime"]
+    managed.require(all(isinstance(v, str) and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", v)
+                        for v in (start, end)) and start < end, "Calendar window invalid")
+    managed.require(when.strftime("%H:%M") == (start if desired == "on" else end)
+                    and when.second == 0 and when.microsecond == 0, "Not an exact scheduled boundary")
+
+
+def verify_calendar_cycle(presence, plan, credential, *, client_id, now, completed_at):
+    """Independently verify bounded authenticated cross-boot Calendar evidence.
+
+    No raw calendar, credential identifier, kiosk URL or arbitrary error text is
+    returned. Current durable Display/Status/System identity and kiosk proof
+    must have been checked by the caller in the same read-only transaction.
+    """
+    display, status = presence.display.status_payload, presence.status.status_payload
+    calendar = _mapping(display.get("calendar"))
+    cycle = calendar.get("qualification_cycle")
+    if cycle is None:
+        return None
+    if calendar.get("state") == "boot_grace" or calendar.get("manual_override") is True:
+        return None
+    managed.require(type(calendar.get("schema_version")) is int and calendar["schema_version"] == 1
+                    and calendar.get("state") == "running" and calendar.get("error") is None
+                    and calendar.get("manual_override") is False
+                    and fresh(datetime.fromtimestamp(_calendar_stamp(calendar["updated_at"]), timezone.utc),
+                              now, 120, skew=MAX_CLOCK_SKEW_SECONDS, not_before=completed_at)
+                    and fresh(datetime.fromtimestamp(_calendar_stamp(calendar["last_fetch_at"]), timezone.utc),
+                              now, 600, skew=MAX_CLOCK_SKEW_SECONDS, not_before=completed_at),
+                    "Calendar status invalid or stale")
+    managed.require(isinstance(cycle, dict) and set(cycle) == CALENDAR_CYCLE_KEYS
+                    and type(cycle["schema_version"]) is int and cycle["schema_version"] == 1,
+                    "Calendar cycle malformed")
+    sleep = _mapping(cycle["sleep"])
+    managed.require(set(sleep) == CALENDAR_SLEEP_KEYS
+                    and type(sleep["schema_version"]) is int and sleep["schema_version"] == 1
+                    and type(sleep["client_id"]) is int and sleep["client_id"] == client_id
+                    and credential.client_id == client_id and credential.domain == "display"
+                    and credential.revoked_at is None and _canonical_boot(credential.id)
+                    and sleep["credential_id"] == credential.id
+                    and plan["client_id"] == client_id
+                    and sleep["revision"] == calendar["calendar_revision"] == plan["revision"],
+                    "Calendar client, credential or plan binding differs")
+    off, started, power, runtime = (_calendar_stamp(sleep[k])
+        for k in ("boundary_at", "started_at", "power_at", "runtime_at"))
+    on, requested, accepted = (_calendar_stamp(cycle[k])
+        for k in ("wake_boundary_at", "requested_at", "accepted_at"))
+    # A previous installation/reinstall or credential lifetime is not this
+    # release's physical proof, even if its local journal survived.
+    if off < max(utc(completed_at).timestamp(), utc(credential.created_at).timestamp()):
+        return None
+    managed.require(off <= started <= power <= runtime < on <= requested <= accepted
+                    and started-off <= 180 and runtime-started <= 120
+                    and requested-on <= 180 and accepted-requested <= 120
+                    and accepted <= utc(now).timestamp(), "Calendar event chronology differs")
+    boot = _mapping(calendar.get("qualification_boot"))
+    managed.require(set(boot) == {"boot_id", "boot_at"} and _canonical_boot(sleep["boot_id"])
+                    and _canonical_boot(boot["boot_id"]) and boot["boot_id"] == presence.status.boot_id,
+                    "Calendar boot binding differs")
+    if boot["boot_id"] == sleep["boot_id"]:
+        return None  # Accepted reboot is not a completed reboot.
+    boot_at = _calendar_stamp(boot["boot_at"])
+    uptime = status.get("uptime_seconds")
+    managed.require(type(uptime) in (int, float) and math.isfinite(uptime) and uptime >= 0
+                    and requested < boot_at <= requested+180 and accepted <= boot_at+1
+                    and boot_at <= utc(now).timestamp()
+                    and abs(utc(presence.status.status_reported_at).timestamp()-uptime-boot_at) <= 90,
+                    "Independent Status uptime or reboot chronology differs")
+    zone_name = status.get("system_timezone")
+    managed.require(isinstance(zone_name, str) and 0 < len(zone_name) <= 128,
+                    "Calendar timezone missing")
+    zone = ZoneInfo(zone_name)
+    _calendar_boundary(plan, off, zone, "off")
+    _calendar_boundary(plan, on, zone, "on")
+    managed.require(datetime.fromtimestamp(off, zone).date() < datetime.fromtimestamp(on, zone).date(),
+                    "Calendar daily reboot must cross a local day")
+    daily = _mapping(calendar.get("daily_reboot"))
+    managed.require(daily.get("schema_version") == 1 and daily.get("scheduled_today") is True
+                    and daily.get("request_day") == datetime.fromtimestamp(requested, zone).date().isoformat()
+                    and daily.get("day") == daily["request_day"]
+                    and daily.get("requested_at") == requested and daily.get("request_boot_id") == sleep["boot_id"]
+                    and daily.get("error") is None,
+                    "Calendar daily reboot receipt differs")
+    if calendar.get("schedule_state") != "on":
+        return None  # Normal sleep is not a failed wake or new PASS.
+    current_power, current_runtime = _mapping(display.get("display_power")), _mapping(display.get("runtime"))
+    managed.require(current_power.get("schema_version") == 1 and current_power.get("state") == "on"
+                    and current_runtime.get("display_power") == "on"
+                    and boot_at <= _calendar_stamp(current_power.get("updated_at")) <= utc(now).timestamp()+60,
+                    "Actual post-reboot display wake absent")
+    managed.require(_mapping(status.get("services")).get("clientflow-calendar.service") == "active",
+                    "Calendar service not active")
+    return {"schedule_revision": plan["revision"], "sleep_at": datetime.fromtimestamp(power, timezone.utc).isoformat(),
+            "scheduled_wake_at": datetime.fromtimestamp(on, timezone.utc).isoformat(),
+            "reboot_accepted_at": datetime.fromtimestamp(accepted, timezone.utc).isoformat(),
+            "new_boot_at": datetime.fromtimestamp(boot_at, timezone.utc).isoformat(),
+            "boot_id": boot["boot_id"], "calendar_reboot_verified": True,
+            "scheduled_sleep_verified": True, "kiosk_restored_verified": True}
+
+
+def _observe_calendar(session, client, presence, checks, now, completed_at):
+    result = {"state": "NOT_OBSERVED"}
+    # A current, credential-bound actual compositor surface, fullscreen and
+    # correct configuration are required; do not borrow kiosk PASS from CI.
+    if not all(checks[i]["state"] == "PASS" for i in (0, 1, 2, 4, 5)):
+        return result
+    document = checks[1].get("evidence", {}).get("browser_document", {})
+    if document.get("surface", {}).get("browser_compositor_pixels_verified") is not True:
+        return result
+    calendar = presence.display.status_payload.get("calendar")
+    if not isinstance(calendar, dict) or calendar.get("qualification_cycle") is None:
+        return result
+    try:
+        credential = session.exec(select(ClientDomainCredential).where(
+            ClientDomainCredential.client_id == client.id,
+            ClientDomainCredential.domain == "display",
+            ClientDomainCredential.revoked_at.is_(None))).one_or_none()
+        if credential is None:
+            return result
+        plan = build_display_calendar_delivery(session, client_id=client.id, authorized_client=client)
+        proof = verify_calendar_cycle(presence, plan, credential, client_id=client.id,
+                                      now=now, completed_at=completed_at)
+        if proof is not None:
+            return {"state": "PASS", "evidence": proof}
+    except (HTTPException, ZoneInfoNotFoundError, OverflowError, *DENIED):
+        return {"state": "FAIL"}
+    return result
+
+
 def observe_live_runtime(session, client_id, policy, now):
     """Use existing credential-bound presence and desired configuration only."""
     try:
@@ -507,7 +658,7 @@ def observe_live_runtime(session, client_id, policy, now):
         presence = load_client_presence(session, client, now=now, durable_only=True)
         desired = session.get(DisplayDesiredConfiguration, client_id)
         checks = evaluate_live_runtime(presence, policy, desired, now, latest.completed_at)
-        # Keep the canonical 32-check inventory. Expand the existing same-boot
+        # Keep the canonical live inventory. Expand the existing same-boot
         # gate rather than conflating isolated agents with functional tests.
         if checks[0]["state"] == "PASS":
             isolated = _observe_isolated_domains(session, client_id, policy, now,
@@ -517,6 +668,8 @@ def observe_live_runtime(session, client_id, policy, now):
             evidence["domains"].extend(row["domain"] for row in isolated if row["state"] == "PASS")
             if any(row["state"] != "PASS" for row in isolated):
                 checks[0]["state"] = "FAIL"
+            evidence["calendar_qualification"] = _observe_calendar(
+                session, client, presence, checks, now, latest.completed_at)
         return checks
     except DENIED:
         return [{"check": name, "state": "NOT_OBSERVED", "source": "authenticated_live_runtime"}
