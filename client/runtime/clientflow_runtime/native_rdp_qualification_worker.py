@@ -189,34 +189,63 @@ class LocalBrowser:
             await asyncio.gather(task,fail,return_exceptions=True)
 
 
+class BrowserStartupPending(ValueError):
+    """Fixed diagnostic codes only; never expose profile, URL or CDP content."""
+
+
 def cdp_target(profile,page_url):
-    data=(profile/"DevToolsActivePort").read_text(encoding="ascii").splitlines()
-    port=int(data[0])
-    require(0<port<=65535)
+    try:
+        data=(profile/"DevToolsActivePort").read_text(encoding="ascii").splitlines()
+    except OSError:
+        raise BrowserStartupPending("debug_port_pending") from None
+    try:
+        port=int(data[0])
+        require(0<port<=65535)
+    except (ValueError,IndexError):
+        raise BrowserStartupPending("debug_port_invalid") from None
     opener=build_opener(ProxyHandler({}))
-    with opener.open(f"http://127.0.0.1:{port}/json/list",timeout=1) as response:
-        raw=response.read(65537)
-    require(len(raw)<=65536)
-    targets=json.loads(raw)
+    try:
+        with opener.open(f"http://127.0.0.1:{port}/json/list",timeout=1) as response:
+            raw=response.read(65537)
+    except OSError:
+        raise BrowserStartupPending("debug_http_pending") from None
+    try:
+        require(len(raw)<=65536)
+        targets=json.loads(raw)
+        require(isinstance(targets,list) and all(isinstance(t,dict) for t in targets))
+    except (ValueError,TypeError):
+        raise BrowserStartupPending("debug_targets_invalid") from None
     pages=[target for target in targets if target.get("type")=="page"]
-    require(len(pages)==1 and pages[0].get("url")==page_url)
+    if len(pages)!=1:
+        raise BrowserStartupPending("debug_page_count")
     page=pages[0]
-    value=page["webSocketDebuggerUrl"]
-    url=urlsplit(value)
-    require(url.scheme=="ws" and url.hostname=="127.0.0.1" and url.port==port
-            and not url.username and not url.password and not url.query and not url.fragment
-            and url.path=="/devtools/page/"+page["id"] and 0<len(page["id"])<=128)
+    if page.get("url")!=page_url:
+        raise BrowserStartupPending("debug_page_url")
+    try:
+        value=page["webSocketDebuggerUrl"]
+        url=urlsplit(value)
+        require(url.scheme=="ws" and url.hostname=="127.0.0.1" and url.port==port
+                and not url.username and not url.password and not url.query and not url.fragment
+                and isinstance(page["id"],str) and 0<len(page["id"])<=128
+                and url.path=="/devtools/page/"+page["id"])
+    except (ValueError,TypeError,KeyError):
+        raise BrowserStartupPending("debug_socket_invalid") from None
     return value
 
 
-async def wait_cdp(process,profile,page_url):
-    deadline=time.monotonic()+35
+async def wait_cdp(process,profile,page_url,*,startup_timeout=35):
+    require(type(startup_timeout) is int and 1<=startup_timeout<=90)
+    deadline=time.monotonic()+startup_timeout
+    phase="debug_port_pending"
     while process.poll() is None and time.monotonic()<deadline:
         try:
             return await asyncio.to_thread(cdp_target,profile,page_url)
-        except (OSError,ValueError,TypeError,KeyError,IndexError):
+        except BrowserStartupPending as exc:
+            phase=str(exc)
             await asyncio.sleep(.2)
-    raise RuntimeError("Owned browser page unavailable")
+    if process.poll() is not None:
+        phase="browser_exited"
+    raise RuntimeError("Owned browser page unavailable: "+phase)
 
 
 async def source_geometry(ws,page_url,viewer_url):
@@ -272,7 +301,8 @@ def retire(process):
     raise RuntimeError("Browser process group retirement unverified")
 
 
-async def run_browser(wire,header,assets):
+async def run_browser(wire,header,assets,*,startup_timeout=35):
+    require(type(startup_timeout) is int and 1<=startup_timeout<=90)
     require(resource_ready())
     chrome=trusted_chrome(CHROME)
     physical=(header["physical_display"]["width"],header["physical_display"]["height"])
@@ -313,7 +343,8 @@ async def run_browser(wire,header,assets):
                     stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                     env=environment,start_new_session=True,close_fds=True)
                 try:
-                    socket_url=await local.wait(wait_cdp(process,profile,page_url),36)
+                    socket_url=await local.wait(wait_cdp(process,profile,page_url,
+                        startup_timeout=startup_timeout),startup_timeout+2)
                     await local.wait(local.connected.wait(),190)
                     async with connect(socket_url,open_timeout=2,close_timeout=1,
                                        max_size=MAX_BASE64_BYTES+65536) as ws:

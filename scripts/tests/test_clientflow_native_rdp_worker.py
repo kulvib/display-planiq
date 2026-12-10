@@ -123,3 +123,41 @@ def test_local_browser_ticket_never_accepts_foreign_or_repeated_protocol():
     assert not worker.local_ticket(ws,token)
     ws.request_headers=Headers("planiq-ws-ticket,"+token+","+token)
     assert not worker.local_ticket(ws,token)
+
+
+@pytest.mark.parametrize("change,phase",[
+    ("valid",None),("no_port","debug_port_pending"),("bad_port","debug_port_invalid"),
+    ("http","debug_http_pending"),("malformed","debug_targets_invalid"),
+    ("extra_page","debug_page_count"),("different_page","debug_page_url"),
+    ("foreign_socket","debug_socket_invalid"),("query","debug_socket_invalid")])
+def test_owned_browser_startup_diagnostics_keep_exact_identity(tmp_path,monkeypatch,change,phase):
+    import json
+    from io import BytesIO
+    page="http://localhost:12345/qualification.html"
+    socket="ws://127.0.0.1:23456/devtools/page/owned"
+    target={"type":"page","url":page,"id":"owned","webSocketDebuggerUrl":socket}
+    targets=[target]
+    if change!="no_port":
+        (tmp_path/"DevToolsActivePort").write_text("bad" if change=="bad_port" else "23456\n")
+    if change=="extra_page":targets.append(dict(target,id="other"))
+    if change=="different_page":target["url"]="http://localhost:12345/other"
+    if change=="foreign_socket":target["webSocketDebuggerUrl"]=socket.replace("127.0.0.1","example.invalid")
+    if change=="query":target["webSocketDebuggerUrl"]=socket+"?secret=hidden"
+    class Opener:
+        def open(self,url,timeout):
+            assert url=="http://127.0.0.1:23456/json/list" and timeout==1
+            if change=="http":raise OSError("private details")
+            return BytesIO(b"malformed" if change=="malformed" else json.dumps(targets).encode())
+    monkeypatch.setattr(worker,"build_opener",lambda *_:Opener())
+    if phase is None:
+        assert worker.cdp_target(tmp_path,page)==socket
+    else:
+        with pytest.raises(worker.BrowserStartupPending) as error:
+            worker.cdp_target(tmp_path,page)
+        assert str(error.value)==phase
+
+
+@pytest.mark.parametrize("invalid",[0,91,True,35.5])
+def test_cdp_start_budget_is_bounded(invalid):
+    with pytest.raises(ValueError):
+        asyncio.run(worker.wait_cdp(None,None,None,startup_timeout=invalid))
