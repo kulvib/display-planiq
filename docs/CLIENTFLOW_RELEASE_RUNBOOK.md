@@ -2345,3 +2345,35 @@ observations are not transferable proof of the next release. Recheck
 same-boot, installation-specific rollback and natural calendar evidence
 without forcing calendar changes or counting synthetic tests as PASS.
 No pilot or special distribution. Preserve the three-release limit.
+
+
+### 69F-I162 — exact closed 1263 recovery and local pair registration
+
+PR 603 merged at 0ccb7d9c69e567f1979e31dd815a6291321e49ac; main CI 48797251050 passed.
+Render backend dep-dce05sc9v7es73ejkbug and frontend
+dep-dce07cflot8c739ugp6g became live on this source. Backend logged
+DISPLAY_FLEET_SUCCESSOR=COMPLETE:fcc979c98fbd9d5f32aef5c8b37451c29a2194f6fabbec7d2275e1ed6b8a3b66
+and DISPLAY_CHAIN_RETIREMENT=DEFERRED_FRESH_EVIDENCE; retirement is not
+claimed complete. I161 operator read-only output independently matched
+registry revision 13, exactly retained 1255/1262/1263, 1,075,609,600
+available bytes, no DB blockers, and online client 3 with durable
+1262 installation. Both approved TARs and version-rooted recovery
+component bytes matched their original manifests; no database or store
+changes. Register only the exact 1262->1263 recovery edge. Existing
+fresh locked live checks, automatic root arm, one recovery and exact
+retry remain mandatory.
+
+Register the isolated local pair from successful workflow 48793565891,
+job 150012680440, artifact 16525868278. Report recovered from the actual
+successful job log, with manifest/tree identities crosschecked against
+the registered independent archive evidence and dispatcher hash against
+the original source manifest. Artifact ZIP digest is GitHub metadata,
+not a separately downloaded ZIP observation. Local 1261 and return 1263
+require the completed authenticated Server 1262 rollback/reinstall anchor,
+actual local inventory/seals, signer and live locks. Extend historical
+and multi-client regression cases without altering authorization guards.
+Ordinary catalog, registry, release source and three-package store remain
+unchanged. No rebuild or pilot. No physical PASS is inferred. Render
+reported 0/33 on the new target before admission; old 1262 evidence
+remains historical. After green PR/main CI, deploy the backend only
+when the actual test runtime is quiescent and verify authenticated execution.
