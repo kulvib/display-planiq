@@ -43,7 +43,7 @@ import { compactDarkChipSx } from "../utils/chipStyles";
 import AdminRefreshButton from "../components/AdminRefreshButton";
 import { isPageVisible } from "../utils/pageVisibility";
 import { realtimeSnapshotDelayMs } from "../utils/realtimeSnapshotPacing.mjs";
-import { createRealtimeRequestScope, realtimeRetryDelayMs, waitForRealtimeRetry } from "../utils/controlRoomRealtimeLifecycle.mjs";
+import { realtimeRetryDelayMs, waitForRealtimeRetry, readRealtimeCapability, readRealtimeWake, bindVisibleRealtime } from "../utils/controlRoomRealtimeLifecycle.mjs";
 import {
   pageHeaderIconSx,
   pageHeaderPaperSx,
@@ -844,7 +844,7 @@ export default function ClientInfoPage() {
     [showSnackbar],
   );
 
-  const resyncClientsAfterCurrentFetch = useCallback(async () => {
+  const resyncClientsAfterCurrentFetch = useCallback(async (signal) => {
     const inFlight = fetchingClientsPromiseRef.current;
     if (inFlight) {
       try {
@@ -854,7 +854,7 @@ export default function ClientInfoPage() {
         // still requires one authoritative snapshot after the in-flight read.
       }
     }
-    if (isPageVisible() && !isDraggingRef.current) {
+    if (!signal?.aborted && isPageVisible() && !isDraggingRef.current) {
       await fetchClients(false, false);
     }
   }, [fetchClients]);
@@ -897,7 +897,7 @@ export default function ClientInfoPage() {
   // signed capability and does not hold/query PostgreSQL. On any relevant
   // backend state commit, fetch the existing authoritative list immediately.
   useEffect(() => {
-    const scope = createRealtimeRequestScope(getAuthSessionSignal());
+    const runVisible = async (scope) => {
     const { signal } = scope;
     // Preserve the canonical three-argument realtime subscription contract.
     // These local adapters bind both requests to the same abortable route and
@@ -919,22 +919,21 @@ export default function ClientInfoPage() {
           if (!capability) {
             const issued = await createControlRoomRealtimeCapability();
             if (signal.aborted) break;
-            capability = issued?.capability || null;
-            generation = Number(issued?.generation || 0);
-            if (!capability) throw new Error("Realtime-capability mangler");
+            ({ capability, generation } = readRealtimeCapability(issued));
             // Snapshot-after-subscription closes the race where a state commit
             // lands between the previous list fetch and capability issuance.
             if (isPageVisible() && !isDraggingRef.current) {
-              await resyncClientsAfterCurrentFetch();
+              await resyncClientsAfterCurrentFetch(signal);
             }
           }
           if (signal.aborted) break;
           const wake = await waitForControlRoomRealtime(capability, generation, 25);
           if (signal.aborted) break;
           failures = 0;
-          const nextGeneration = Number(wake?.generation || generation);
-          const changed = wake?.changed === true || nextGeneration > generation;
-          generation = Math.max(generation, nextGeneration);
+          const next = readRealtimeWake(wake, generation);
+          if (next.reset) { capability = null; continue; }
+          const changed = next.changed;
+          generation = next.generation;
           if (changed && isPageVisible() && !isDraggingRef.current) {
             // The first change is immediate. During a fleet-wide status burst,
             // cap redundant full-list reads while the generation counter still
@@ -942,7 +941,7 @@ export default function ClientInfoPage() {
             const pause = realtimeSnapshotDelayMs(Date.now(), lastRealtimeSnapshotAt);
             if (pause > 0) await waitForRealtimeRetry(pause, signal);
             if (signal.aborted || !isPageVisible() || isDraggingRef.current) continue;
-            await resyncClientsAfterCurrentFetch();
+            await resyncClientsAfterCurrentFetch(signal);
             lastRealtimeSnapshotAt = Date.now();
           }
         } catch (error) {
@@ -956,8 +955,9 @@ export default function ClientInfoPage() {
         }
       }
     };
-    void run();
-    return () => scope.cancel();
+    await run();
+    };
+    return bindVisibleRealtime({ document, authSignal: getAuthSessionSignal(), run: runVisible });
   }, [resyncClientsAfterCurrentFetch]);
 
   // Initial load + adaptive reconciliation polling. Hidden pages perform no DB-backed poll.
