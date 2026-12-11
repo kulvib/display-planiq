@@ -507,7 +507,7 @@ def test_start_intent_change_never_launches_alternative_capture(monkeypatch, tmp
 
 
 @pytest.mark.parametrize("status,version,rc,expected", [
-    ("ii", "50.1-0ubuntu2.5", 0, True),
+    ("ii", "50.1-0ubuntu2.5", 0, False),
     ("ii", "50.1-0ubuntu2.6", 0, False),
     ("ii", "50.5-0ubuntu1", 0, False),
     ("rc", "50.1-0ubuntu2.5", 0, False),
@@ -578,3 +578,43 @@ def test_qualified_normal_success_does_not_use_gl(monkeypatch, tmp_path):
     producer._start(generation)
     assert modes == ["normal"]
     assert states == ["starting", "running"]
+
+
+def _display_state(width=2560, height=1080, *, scale=1.0, transform=0,
+                   primary=True, x=0, y=0, current=True):
+    spec = ("HDMI-1", "vendor", "product", "serial")
+    mode = ("mode", width, height, 60.0, 1.0, [1.0], {"is-current": current})
+    return (5, [(spec, [mode], {})], [(x, y, scale, transform, primary, [spec], {})], {})
+
+
+@pytest.mark.parametrize("width,height", [(2560, 1080), (1920, 1080), (1080, 1920), (3840, 2160)])
+def test_area_selection_uses_exact_single_monitor_native_geometry(width, height):
+    scope = {}
+    exec(compile(ast.Module(body=[_ast_entry(LIVESTREAM, "_single_monitor_area")],
+                            type_ignores=[]), str(LIVESTREAM), "exec"), scope)
+    assert scope["_single_monitor_area"](_display_state(width, height)) == (
+        5, "HDMI-1", (0, 0, width, height))
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"scale": 1.25}, {"transform": 1}, {"primary": False}, {"current": False},
+    {"width": 8193}, {"height": 199}, {"width": 1921},
+])
+def test_area_selection_does_not_infer_unsupported_geometry(kwargs):
+    scope = {}
+    exec(compile(ast.Module(body=[_ast_entry(LIVESTREAM, "_single_monitor_area")],
+                            type_ignores=[]), str(LIVESTREAM), "exec"), scope)
+    assert scope["_single_monitor_area"](_display_state(**kwargs)) is None
+
+
+def test_area_selection_rejects_multiple_monitors_and_forced_mismatch():
+    scope = {}
+    exec(compile(ast.Module(body=[_ast_entry(LIVESTREAM, "_single_monitor_area")],
+                            type_ignores=[]), str(LIVESTREAM), "exec"), scope)
+    select = scope["_single_monitor_area"]
+    serial, physical, logical, props = _display_state()
+    assert select((serial, physical * 2, logical, props)) is None
+    assert select((serial, physical, logical * 2, props)) is None
+    assert select(_display_state(), "DP-1") is None
+    assert select(_display_state(), "HDMI-1") is not None
+    assert select(_display_state(x=-2560)) == (5, "HDMI-1", (-2560, 0, 2560, 1080))
