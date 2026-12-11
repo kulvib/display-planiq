@@ -56,6 +56,12 @@ FINAL_GENERATION_STATES = {"stopped", "failed", "superseded"}
 VIEWER_HEARTBEAT_SECONDS = max(10, int(os.getenv("LIVESTREAM_V2_VIEWER_HEARTBEAT_SECONDS", "25")))
 VIEWER_LEASE_SECONDS = max(45, int(os.getenv("LIVESTREAM_V2_VIEWER_LEASE_SECONDS", "75")))
 VIEWER_STOP_GRACE_SECONDS = max(5, int(os.getenv("LIVESTREAM_V2_VIEWER_STOP_GRACE_SECONDS", "30")))
+DESKTOP_VIEW_SECONDS = 180
+DESKTOP_HIDDEN_SECONDS = 30
+DESKTOP_TERMINAL_REASONS = {"desktop_timeout", "desktop_hidden_timeout"}
+DESKTOP_LEAVE_REASONS = {"desktop_absolute_timeout":"desktop_timeout",
+                         "desktop_hidden_timeout":"desktop_hidden_timeout"}
+DESKTOP_IMMEDIATE_STOP_REASONS = DESKTOP_TERMINAL_REASONS | {"desktop_lease_expired"}
 VIEWER_SWEEP_SECONDS = max(2, int(os.getenv("LIVESTREAM_V2_VIEWER_SWEEP_SECONDS", "5")))
 # Keep the 5-second sweep while Livestream needs lifecycle decisions. Empty
 # control planes are woken immediately by authenticated lifecycle events in
@@ -337,42 +343,103 @@ def _normalise_viewer_id(value: str | None) -> str:
     return viewer_id
 
 
+def _desktop_root_id(viewer_id: str) -> str | None:
+    match = re.fullmatch(r"cf-viewer-v3-([a-f0-9]{32})-[a-f0-9]{32}", viewer_id)
+    return f"cf-viewer-v3-{match[1]}-{match[1]}" if match else None
+
+
 def _terminal_viewer_identity(viewer_id: str) -> bool:
-    # Browser lease v2 IDs are one-use after explicit leave. Legacy IDs keep
-    # their existing reopen behavior until their callers adopt this contract.
-    return re.fullmatch(r"cf-viewer-v2-[a-f0-9]{32}", viewer_id) is not None
+    # v2 and v3 browser leases are one-use after explicit leave.
+    return re.fullmatch(r"cf-viewer-v2-[a-f0-9]{32}", viewer_id) is not None or _desktop_root_id(viewer_id) is not None
 
 
-def _expire_stale_viewers(session: Session, client_id: int, *, now: datetime) -> None:
+def _desktop_presence(source):
+    match = re.fullmatch(r"desktop_(visible|hidden):([0-9]{1,9})", source or "")
+    return (match[1],int(match[2])) if match else None
+
+
+def _desktop_cutoff(row, root, now):
+    if root is None:
+        return now, "desktop_timeout"
+    absolute = root.created_at + timedelta(seconds=DESKTOP_VIEW_SECONDS)
+    presence = _desktop_presence(row.source)
+    if presence and presence[0] == "hidden":
+        hidden = row.last_seen_at + timedelta(seconds=DESKTOP_HIDDEN_SECONDS)
+        if hidden < absolute:
+            return hidden, "desktop_hidden_timeout"
+    return absolute, "desktop_timeout"
+
+
+def _viewer_key(row):
+    return int(row.client_id),row.viewer_id,row.principal_key
+
+
+def _desktop_deadlines(session, rows, *, now):
+    """Resolve immutable roots in bounded batches; never infer a new period."""
+    desktop = [(row,_desktop_root_id(row.viewer_id)) for row in rows
+               if _desktop_root_id(row.viewer_id) is not None]
+    roots = {_viewer_key(row):row for row,root_id in desktop if row.viewer_id==root_id}
+    missing = sorted({root_id for row,root_id in desktop
+                      if (int(row.client_id),root_id,row.principal_key) not in roots})
+    for start in range(0,len(missing),128):
+        for root in session.exec(select(LivestreamV2Viewer).where(
+                LivestreamV2Viewer.viewer_id.in_(missing[start:start+128]))).all():
+            roots[_viewer_key(root)] = root
+    return {_viewer_key(row):_desktop_cutoff(row,
+            roots.get((int(row.client_id),root_id,row.principal_key)),now)
+            for row,root_id in desktop}
+
+
+def _expire_stale_viewers(session: Session, client_id: int, *, now: datetime,
+                          expire_desktop: bool = True) -> None:
     cutoff = now - timedelta(seconds=VIEWER_LEASE_SECONDS)
     live_ephemeral = ephemeral_viewer_keys(client_id, lease_seconds=VIEWER_LEASE_SECONDS, now=now)
-    rows = session.exec(
-        select(LivestreamV2Viewer).where(
-            LivestreamV2Viewer.client_id == client_id,
-            LivestreamV2Viewer.ended_at.is_(None),
-            LivestreamV2Viewer.last_seen_at < cutoff,
-        )
-    ).all()
+    rows = session.exec(select(LivestreamV2Viewer).where(
+        LivestreamV2Viewer.client_id == client_id,
+        LivestreamV2Viewer.ended_at.is_(None),
+        or_(LivestreamV2Viewer.last_seen_at < cutoff,
+            LivestreamV2Viewer.viewer_id.like("cf-viewer-v3-%")),
+    ).execution_options(populate_existing=True)).all()
+    deadlines = _desktop_deadlines(session,rows,now=now) if expire_desktop else {}
     for row in rows:
-        if (row.viewer_id, row.principal_key) in live_ephemeral:
+        desktop = _desktop_root_id(row.viewer_id) is not None
+        if desktop and not expire_desktop:
+            continue
+        if desktop:
+            deadline,reason = deadlines[_viewer_key(row)]
+            if now >= deadline:
+                row.ended_at = deadline
+                row.end_reason = reason
+                ephemeral_viewer_leave(client_id,row.viewer_id,row.principal_key)
+                session.add(row)
+                continue
+        if row.last_seen_at >= cutoff or (row.viewer_id,row.principal_key) in live_ephemeral:
             continue
         row.ended_at = row.last_seen_at + timedelta(seconds=VIEWER_LEASE_SECONDS)
-        row.end_reason = "lease_expired"
+        row.end_reason = "desktop_lease_expired" if desktop else "lease_expired"
         session.add(row)
 
 
 def active_viewer_count(session: Session, client_id: int) -> int:
     now = _now()
-    _expire_stale_viewers(session, client_id, now=now)
+    # Read-only desktop expiry projection here; the locked reconciliation
+    # path persists it so a concurrent visibility transition cannot be lost.
+    _expire_stale_viewers(session, client_id, now=now, expire_desktop=False)
     ephemeral = ephemeral_viewer_keys(client_id, lease_seconds=VIEWER_LEASE_SECONDS, now=now)
-    durable = session.exec(
-        select(LivestreamV2Viewer).where(
-            LivestreamV2Viewer.client_id == client_id,
-            LivestreamV2Viewer.ended_at.is_(None),
-        )
-    ).all()
+    durable = session.exec(select(LivestreamV2Viewer).where(
+        LivestreamV2Viewer.client_id == client_id,
+        LivestreamV2Viewer.ended_at.is_(None),
+    )).all()
     keys = {(row.viewer_id, row.principal_key) for row in durable}
     keys.update(ephemeral)
+    cutoff = now - timedelta(seconds=VIEWER_LEASE_SECONDS)
+    deadlines = _desktop_deadlines(session,durable,now=now)
+    for row in durable:
+        deadline = deadlines.get(_viewer_key(row))
+        key = (row.viewer_id,row.principal_key)
+        if deadline is not None and (now>=deadline[0] or
+                (row.last_seen_at<cutoff and key not in ephemeral)):
+            keys.discard(key)
     return len(keys)
 
 
@@ -396,6 +463,34 @@ def viewer_heartbeat(
         )
     ).first()
     source_value = str(source or "")[:120] or None
+    root_id = _desktop_root_id(viewer_id)
+    presence = _desktop_presence(source_value) if root_id else None
+    old_presence = None
+    if root_id:
+        if presence is None:
+            raise HTTPException(status_code=400,detail="Ugyldig desktop-viewer status")
+        root = row if root_id==viewer_id else session.exec(select(LivestreamV2Viewer).where(
+            LivestreamV2Viewer.client_id==client_id,LivestreamV2Viewer.viewer_id==root_id)).first()
+        if root_id!=viewer_id and (root is None or root.principal_key!=principal_key):
+            raise HTTPException(status_code=409,detail="Desktop-viewer periode mangler")
+        if root is not None and (root.principal_key!=principal_key or
+                now>=root.created_at+timedelta(seconds=DESKTOP_VIEW_SECONDS)):
+            raise HTTPException(status_code=409,detail="Desktop-viewer periode er udløbet")
+        if row is not None:
+            if row.principal_key!=principal_key:
+                raise HTTPException(status_code=409,detail="Viewer_id tilhører en anden session")
+            if row.ended_at is not None and row.end_reason in ({"leave","leave_before_heartbeat"} | DESKTOP_TERMINAL_REASONS):
+                raise HTTPException(status_code=409,detail="Viewer-sessionen er afsluttet")
+            cutoff,_reason = _desktop_cutoff(row,root,now)
+            if now>=cutoff:
+                raise HTTPException(status_code=409,detail="Desktop-viewer er udløbet")
+            old_presence = _desktop_presence(row.source)
+            if old_presence is None:
+                raise HTTPException(status_code=409,detail="Desktop-viewer status mangler")
+            if presence[1] < old_presence[1]:
+                return row,current_generation(session,client_id),None
+            if presence[1]==old_presence[1] and presence[0]!=old_presence[0]:
+                raise HTTPException(status_code=409,detail="Desktop-viewer status afviger")
     if row is None:
         row = LivestreamV2Viewer(
             client_id=client_id,
@@ -410,7 +505,7 @@ def viewer_heartbeat(
         if row.principal_key != principal_key:
             raise HTTPException(status_code=409, detail="viewer_id tilhører en anden session")
         if (_terminal_viewer_identity(viewer_id) and row.ended_at is not None
-                and row.end_reason in {"leave", "leave_before_heartbeat"}):
+                and row.end_reason in ({"leave", "leave_before_heartbeat"} | DESKTOP_TERMINAL_REASONS)):
             raise HTTPException(status_code=409, detail="Viewer-sessionen er afsluttet")
         # Steady heartbeats are ephemeral. Persist only a lifecycle transition
         # (legacy reopen or lease-expiry recovery) or a changed source label.
@@ -421,6 +516,8 @@ def viewer_heartbeat(
             row.end_reason = None
             changed = True
         if row.source != source_value:
+            if root_id and (old_presence is None or presence[0]!=old_presence[0]):
+                row.last_seen_at = now
             row.source = source_value
             changed = True
         if changed:
@@ -469,13 +566,13 @@ def viewer_leave(
     ephemeral_viewer_leave(client_id, row.viewer_id, principal_key)
     if row.ended_at is None:
         row.ended_at = _now()
-        row.end_reason = "leave"
+        row.end_reason = DESKTOP_LEAVE_REASONS.get(source,"leave") if _desktop_root_id(viewer_id) else "leave"
         row.source = str(source or row.source or "")[:120] or None
         session.add(row)
-    elif terminal_identity and row.end_reason == "lease_expired":
+    elif terminal_identity and row.end_reason in {"lease_expired","desktop_lease_expired"}:
         # Explicit leave of an expired lease must also fence its delayed
         # requests, without resetting the original end/stop-grace timestamp.
-        row.end_reason = "leave"
+        row.end_reason = DESKTOP_LEAVE_REASONS.get(source,"leave") if _desktop_root_id(viewer_id) else "leave"
         session.add(row)
     return row
 
@@ -1142,7 +1239,7 @@ def reconcile_viewer_lifecycle(session: Session, client_id: int) -> str | None:
         return None
 
     last_viewer_ended = session.exec(
-        select(LivestreamV2Viewer.ended_at)
+        select(LivestreamV2Viewer)
         .where(
             LivestreamV2Viewer.client_id == client_id,
             LivestreamV2Viewer.ended_at.is_not(None),
@@ -1152,37 +1249,44 @@ def reconcile_viewer_lifecycle(session: Session, client_id: int) -> str | None:
         .order_by(LivestreamV2Viewer.ended_at.desc())
         .limit(1)
     ).first()
-    absent_since = last_viewer_ended if last_viewer_ended is not None else generation.created_at
-    if now - absent_since < timedelta(seconds=VIEWER_STOP_GRACE_SECONDS):
+    absent_since = last_viewer_ended.ended_at if last_viewer_ended is not None else generation.created_at
+    deadline_stop = last_viewer_ended is not None and last_viewer_ended.end_reason in DESKTOP_IMMEDIATE_STOP_REASONS
+    if not deadline_stop and now - absent_since < timedelta(seconds=VIEWER_STOP_GRACE_SECONDS):
         return None
     request_stop(session, client_id, source="viewer_grace_expired")
     return "stop"
 
 
 def _active_viewer_client_ids(
-    session: Session,
-    *,
-    now: datetime | None = None,
+    session: Session, *, now: datetime | None = None,
+    desktop_due: set[int] | None = None,
 ) -> set[int]:
-    """Return live viewer clients while persisting only lease-expiry boundaries."""
+    """One fleet scan; due desktop rows are finalized under the client lock."""
     now = now or _now()
     cutoff = now - timedelta(seconds=VIEWER_LEASE_SECONDS)
     active = ephemeral_viewer_client_ids(lease_seconds=VIEWER_LEASE_SECONDS, now=now)
     rows = session.exec(
         select(LivestreamV2Viewer).where(LivestreamV2Viewer.ended_at.is_(None))
     ).all()
+    deadlines = _desktop_deadlines(session,rows,now=now)
     for row in rows:
-        if (row.viewer_id, row.principal_key) in ephemeral_viewer_keys(
-            int(row.client_id), lease_seconds=VIEWER_LEASE_SECONDS, now=now
-        ):
-            active.add(int(row.client_id))
+        cid = int(row.client_id)
+        key = (row.viewer_id,row.principal_key)
+        live = key in ephemeral_viewer_keys(cid,lease_seconds=VIEWER_LEASE_SECONDS,now=now)
+        deadline = deadlines.get(_viewer_key(row))
+        if deadline is not None and (now>=deadline[0] or (not live and row.last_seen_at<cutoff)):
+            if desktop_due is not None:
+                desktop_due.add(cid)
+            continue
+        if live:
+            active.add(cid)
             continue
         if row.last_seen_at < cutoff:
             row.ended_at = row.last_seen_at + timedelta(seconds=VIEWER_LEASE_SECONDS)
             row.end_reason = "lease_expired"
             session.add(row)
             continue
-        active.add(int(row.client_id))
+        active.add(cid)
     return active
 
 
@@ -1211,8 +1315,9 @@ def reconcile_all_viewer_lifecycles(
         if state != "stopping"
     }
     # A support-only Terminal/RD session must never be a sweep candidate.
-    steady_presence_client_ids = _active_viewer_client_ids(session, now=now)
-    candidate_ids = active_generation_client_ids | steady_presence_client_ids
+    desktop_due: set[int] = set()
+    steady_presence_client_ids = _active_viewer_client_ids(session, now=now, desktop_due=desktop_due)
+    candidate_ids = active_generation_client_ids | steady_presence_client_ids | desktop_due
     if sweep_activity is not None:
         # A stopping generation is finalized by the agent, not by this loop.
         # All other candidates may need a start, lease expiry, or grace stop.
@@ -1225,6 +1330,9 @@ def reconcile_all_viewer_lifecycles(
         # status. The viewer sweeper cannot safely advance it, so polling it
         # every five seconds only repeats locks and presence/generation reads.
         if client_id in stopping_generation_client_ids:
+            if client_id in desktop_due:
+                _lock_client(session,client_id)
+                _expire_stale_viewers(session,client_id,now=now)
             continue
         # The sweep-wide reads already prove the common steady state: an active
         # generation still has authenticated browser presence. Avoid repeating
@@ -1234,6 +1342,7 @@ def reconcile_all_viewer_lifecycles(
         if (
             client_id in active_generation_client_ids
             and client_id in steady_presence_client_ids
+            and client_id not in desktop_due
         ):
             continue
         action = reconcile_viewer_lifecycle(session, client_id)

@@ -200,14 +200,16 @@ class LivestreamV2IsolationSourceTests(unittest.TestCase):
 
         self.assertNotIn("localExplicitStop", viewer_block)
         self.assertNotIn("explicitlyStopped", viewer_block)
-        # Desktop must retain the original viewer-owned lease automatically.
-        # Only touch-handset viewing is gated by its bounded, explicit session.
+        # Desktop retains viewer-owned playback with a bounded viewing period.
+        # Touch-handset viewing retains the original explicit mobile session.
         self.assertIn("const mobileViewerActive = !isTouchHandset || mobileSession.isActive;", source)
         self.assertIn(
             "if (!clientId || inactivityStopped || !mobileViewerActive) return undefined;",
             viewer_block,
         )
-        self.assertIn("[clientId, inactivityStopped, mobileViewerActive, isTouchHandset]", viewer_block)
+        self.assertIn("if (!isTouchHandset && !desktop.active) return undefined;", viewer_block)
+        self.assertIn("desktop.revision", viewer_block)
+        self.assertIn("desktop.canView", viewer_block)
         # A stopped mobile session must release *its viewer*, not issue a
         # producer-wide stop that could interrupt a desktop viewer.
         self.assertIn('sendLeaveOnce("client_details_livestream_unmount")', viewer_block)
