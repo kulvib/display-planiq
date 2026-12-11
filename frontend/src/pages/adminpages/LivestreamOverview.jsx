@@ -25,7 +25,9 @@ import { clientMatchesSearch, clientPresenceState, organizationNamesById, sortLi
 import { MOBILE_LIVESTREAM_DURATIONS } from "../../utils/mobileLivestreamTiming.mjs";
 import { isPlayableHlsHealth } from "../../utils/livestreamHealth.mjs";
 import { useMobileLivestreamSession } from "../../utils/useMobileLivestreamSession";
-import { createLivestreamViewerLease, createHlsReserveController, hlsHttpTransportLabel, livestreamLatencyStatus } from "../clientdetailspage/livestreamBrowserTiming.mjs";
+import { createLivestreamViewerLease, createHlsReserveController, hlsHttpTransportLabel, livestreamLatencyStatus, rememberLivestreamFrame } from "../clientdetailspage/livestreamBrowserTiming.mjs";
+import useDesktopLivestreamSession from "../clientdetailspage/useDesktopLivestreamSession.js";
+import DesktopLivestreamRestartOverlay from "../clientdetailspage/DesktopLivestreamRestartOverlay.jsx";
 import LivestreamFullscreenViewport from "../clientdetailspage/LivestreamFullscreenViewport.jsx";
 import { bindLivestreamFrameObservation, LIVE_FRAME_MAX_AGE_MS } from "../clientdetailspage/livestreamFrameObservation.mjs";
 import { toggleLivestreamFullscreen } from "../clientdetailspage/livestreamViewport.mjs";
@@ -70,6 +72,8 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
   const heartbeatTimerRef = useRef(null);
   const healthTimerRef = useRef(null);
   const leaseRef = useRef(null);
+  const desktopRetireRef = useRef(null);
+  const lastDesktopFrameRef = useRef(null);
   const mediaCapabilityRef = useRef("");
   const isTouchHandset = useMediaQuery("(hover: none) and (pointer: coarse) and (max-width: 1023.95px)");
   const mobileSession = useMobileLivestreamSession(isTouchHandset);
@@ -88,7 +92,10 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
 
   const presence = inventoryValid ? clientPresenceState(client) : "unknown";
   const clientOnline = presence === "online";
-  const shouldRun = Boolean(pageMediaActive && intersecting && clientOnline && mobileViewerActive);
+  const desktop = useDesktopLivestreamSession(!isTouchHandset,client.id,
+    Boolean(intersecting && clientOnline && inventoryValid),reason => desktopRetireRef.current?.(reason));
+  const shouldRun = Boolean(pageMediaActive && intersecting && clientOnline && mobileViewerActive &&
+    (isTouchHandset || desktop.active));
 
   useEffect(() => {
     setFrameObservation(null);
@@ -137,6 +144,7 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
   }, []);
 
   const destroyPlayer = useCallback(() => {
+    if (!isTouchHandset) lastDesktopFrameRef.current = rememberLivestreamFrame(videoRef.current,lastDesktopFrameRef.current);
     frameObserverRef.current?.reset();
     setFrameObservation(null);
     transportControllerRef.current?.dispose();
@@ -160,7 +168,7 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
         video.load();
       } catch {}
     }
-  }, []);
+  }, [isTouchHandset]);
 
   const stopLocalWork = useCallback((leave = true) => {
     if (heartbeatTimerRef.current) {
@@ -180,6 +188,14 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
       owned.retire("livestream_wall_inactive");
     }
   }, [destroyPlayer]);
+
+  desktopRetireRef.current = reason => {
+    leaseRef.current?.retire(reason);
+    stopLocalWork(false);
+  };
+  const restartDesktop = () => {
+    if (desktop.restart()) lastDesktopFrameRef.current = null;
+  };
 
   useEffect(() => {
     const node = rootRef.current;
@@ -220,6 +236,7 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
     const lease = createLivestreamViewerLease({
       leave: (id, source) => sendViewerLeave(client.id, id, source),
       lateSource: "livestream_wall_late_heartbeat",
+      ...(!isTouchHandset ? {makeId:desktop.viewerId} : {}),
     });
     leaseRef.current = lease;
     const sessionViewerId = lease.activate();
@@ -432,8 +449,10 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
       }
     };
 
-    const heartbeat = async () => {
-      if (cancelled) return;
+    const desktopCurrent = () => isTouchHandset || desktop.canView(desktop.revision);
+    const heartbeat = async (transition = false) => {
+      if (cancelled || !desktopCurrent() ||
+          (!isTouchHandset && document.visibilityState === "hidden" && !transition)) return;
       return lease.heartbeat(async viewerId => {
         const resp = await authenticatedFetch(`${apiUrl}/api/livestream-v2/hls/${encodeURIComponent(client.id)}/viewer-heartbeat`, {
           method: "POST",
@@ -445,13 +464,14 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
           },
           body: JSON.stringify({
             viewer_id: viewerId,
-            source: "superadmin_livestream_wall",
+            source: isTouchHandset ? "superadmin_livestream_wall" : desktop.presenceSource(),
           }),
           signal: AbortSignal.timeout(8000),
         });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         return resp.json();
       }, payload => {
+        if (!desktopCurrent()) return;
         if (payload?.media_capability) {
           mediaCapabilityRef.current = String(payload.media_capability);
         }
@@ -472,6 +492,7 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
           void checkHealthUntilReady();
         }
       }, error => {
+        if (!desktopCurrent()) return;
         if (isRequestTimeout(error)) {
           setState((current) => (current === "live" ? current : "starting"));
           setMessage("Livestream-kontakt er forsinket — prøver igen automatisk …");
@@ -479,14 +500,17 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
           setState("error");
           setMessage(error?.message || "Kunne ikke registrere livestream-viewer.");
         }
-      });
+      }, {replace:transition && !isTouchHandset});
     };
 
     void heartbeat();
     heartbeatTimerRef.current = window.setInterval(heartbeat, VIEWER_HEARTBEAT_MS);
+    const onVisibility = () => { if (!isTouchHandset) void heartbeat(true); };
+    document.addEventListener("visibilitychange",onVisibility);
 
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange",onVisibility);
       window.clearTimeout(startupWarning);
       // The retiring effect may not close a replacement effect's viewer.
       lease.retire("livestream_wall_inactive");
@@ -495,7 +519,8 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
         stopLocalWork(false);
       }
     };
-  }, [client.id, clientOnline, presence, shouldRun, mobileViewerActive, isTouchHandset, stopLocalWork, updateLatency, destroyPlayer]);
+  }, [client.id, clientOnline, presence, shouldRun, mobileViewerActive, isTouchHandset, stopLocalWork, updateLatency, destroyPlayer,
+    desktop]);
 
   useEffect(() => () => stopLocalWork(true), [stopLocalWork]);
 
@@ -585,7 +610,9 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
           style={{ width: "100%", height: "100%", display: "block", objectFit: "contain" }}
         />
         </LivestreamFullscreenViewport>
-        {needsTapToPlay && shouldRun && (
+        {desktop.expired && <DesktopLivestreamRestartOverlay frame={lastDesktopFrameRef.current}
+          onRestart={restartDesktop} disabled={!clientOnline || !inventoryValid}/>}
+        {needsTapToPlay && shouldRun && !desktop.expired && (
           <Button
             variant="contained"
             onClick={() => {
@@ -621,7 +648,7 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
             <FullscreenIcon fontSize="small" />
           </IconButton>
         </Tooltip>
-        {visibleState !== "live" && (
+        {visibleState !== "live" && !desktop.expired && (
           <Stack
             spacing={1}
             sx={{

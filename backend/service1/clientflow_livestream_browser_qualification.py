@@ -43,7 +43,7 @@ MAX_ATTEMPTS = 3
 JOB_SECONDS = 180
 CLAIM_SECONDS = 60
 COOLDOWN_SECONDS = 300
-CAPABILITY = "browser_playback_probe"
+CAPABILITY = "browser_playback_marker_probe"
 DENIED = (ValueError,RuntimeError,OSError,TypeError,KeyError,AttributeError)
 PENDING_PHASES = frozenset({
     "installation_identity", "exercise_scope", "live_same_boot",
@@ -293,6 +293,18 @@ def _credential(bound,credential):
         and credential.revoked_at is None,"Qualification credential differs")
 
 
+def marker_for_nonce(nonce):
+    """Balanced synthetic pattern, unique to this server-owned browser job."""
+    if not isinstance(nonce,str) or not re.fullmatch(r"[a-f0-9]{64}",nonce):
+        raise ValueError("Invalid browser qualification nonce")
+    for retry in range(256):
+        raw=hashlib.sha256(f"clientflow-hls-marker-v1:{nonce}:{retry}".encode("ascii")).digest()
+        marker=format(int.from_bytes(raw[:3],"big"),"024b")
+        if 6<=marker.count("1")<=18:
+            return marker
+    raise ValueError("Unable to derive balanced browser qualification marker")
+
+
 def _header(row):
     payload = row.payload
     return {"job_id":row.id,"nonce":payload["nonce"],"generation_id":payload["generation_id"],
@@ -312,14 +324,166 @@ def validate_result(row,result):
         "Actual browser challenge identity differs")
     metrics = result["metrics"]
     require(isinstance(metrics,dict) and set(metrics)=={"width","height","presented_frames",
-        "media_advance_ms","decoded_frames","object_fit"}
-        and all(type(metrics[k]) is int for k in ("width","height","presented_frames","media_advance_ms","decoded_frames"))
+        "media_advance_ms","decoded_frames","nonuniform_frames","marker_frames","object_fit"}
+        and all(type(metrics[k]) is int for k in ("width","height","presented_frames","media_advance_ms","decoded_frames","nonuniform_frames","marker_frames"))
         and (metrics["width"],metrics["height"])==(header["width"],header["height"])
-        and 3<=metrics["presented_frames"]<=metrics["decoded_frames"]<=2000
+        and 3<=metrics["marker_frames"]==metrics["nonuniform_frames"]<=metrics["presented_frames"]<=metrics["decoded_frames"]<=2000
         and 200<=metrics["media_advance_ms"]<=20000 and metrics["object_fit"]=="contain",
         "Actual browser presentation or native proportions differ")
     return {"asset_sha256":result["asset_sha256"],"generation_id":result["generation_id"],
             "metrics":dict(metrics)}
+
+
+
+# The Shout coordinator owns overlay admission and its authenticated reply.
+# This lane owns the exact HLS generation and the single machine viewer.
+SHARED_VISUAL_BINDING = ("client_id","deployment_id","release_id","bundle_sha256",
+                         "runtime_commit","boot_id","installation_completed_at")
+
+
+def visual_candidate(session,client_id,*,runtime_commit,now):
+    """Under the shared client lock, select one eligible, unbound HLS job."""
+    from . import livestream_v2 as media
+    from scripts.clientflow_qualification_live_runtime import _livestream_publication
+    rows=session.exec(select(LivestreamV2Command).where(
+        LivestreamV2Command.client_id==client_id,LivestreamV2Command.command_type==COMMAND,
+        LivestreamV2Command.state==WAITING).limit(2)).all()
+    require(len(rows)<=1,"Ambiguous visual browser job")
+    if not rows:
+        return None
+    row=rows[0]
+    if ("visual" in row.payload or utc(now)+timedelta(seconds=75)>=_deadline(row)
+            or media.explicit_stop_latched(session,client_id)
+            or _viewer(session,row).ended_at is not None
+            or media.active_viewer_count(session,client_id)!=1):
+        return None
+    try:
+        bound=context(session,client_id,runtime_commit=runtime_commit,now=now,execution=True)
+        generation=media.current_generation(session,client_id)
+        require(bound==row.payload["binding"] and generation is not None
+                and generation.id==row.payload["generation_id"] and generation.state=="running",
+                "Visual browser generation differs")
+        status=session.exec(select(LivestreamV2AgentStatus).where(
+            LivestreamV2AgentStatus.client_id==client_id)).one_or_none()
+        geometry=capture_geometry(status,generation,now)
+        _livestream_publication(status,[generation],client_id=client_id,now=now,
+            completed_at=datetime.fromisoformat(bound["installation_completed_at"]))
+        require(type(generation.last_sequence) is int and generation.last_sequence>=0,
+                "Visual browser sequence floor missing")
+    except DENIED:
+        return None
+    return row,geometry,generation.last_sequence
+
+
+def bind_visual(session,candidate,sid,rd_bound,marker):
+    row,geometry,floor=candidate
+    bound=row.payload["binding"]
+    require(all(bound[k]==rd_bound[k] for k in SHARED_VISUAL_BINDING)
+            and marker==marker_for_nonce(row.payload["nonce"]) and "visual" not in row.payload,
+            "Visual challenge binding differs")
+    row.payload={**row.payload,"geometry":geometry,"visual":{
+        "session_id":sid,"challenge_sha256":digest(marker.encode("ascii")),
+        "sequence_floor":floor}}
+    session.add(row)
+
+
+def _visual_row(session,client_id,sid):
+    rows=session.exec(select(LivestreamV2Command).where(
+        LivestreamV2Command.client_id==client_id,LivestreamV2Command.command_type==COMMAND,
+        LivestreamV2Command.state==WAITING).limit(2)).all()
+    require(len(rows)<=1,"Ambiguous visual snapshot job")
+    return next((row for row in rows if row.payload.get("visual",{}).get("session_id")==sid),None)
+
+
+def stage_visual_snapshot(session,rd_row,rd_bound,proof,now):
+    """Stage only existing published media after an authenticated overlay receipt.
+
+    No extra media store or longer HLS retention. Rotation or missing marker is
+    an ordinary bounded qualification failure, never a transport success.
+    """
+    from . import livestream_v2 as media
+    from .routers.livestream_media import safe_client_dir
+    from scripts.clientflow_qualification_live_runtime import _livestream_publication
+    row=_visual_row(session,rd_row.client_id,rd_row.id)
+    if row is None:
+        return
+    try:
+        bound=context(session,row.client_id,runtime_commit=rd_bound["runtime_commit"],now=now,execution=True)
+        generation=media.current_generation(session,row.client_id)
+        marker=row.payload["visual"]
+        require(bound==row.payload["binding"] and all(bound[k]==rd_bound[k] for k in SHARED_VISUAL_BINDING)
+                and marker["challenge_sha256"]==proof["challenge_sha256"]
+                and utc(row.created_at)<=utc(rd_row.created_at)<=utc(now)<_deadline(row)
+                and generation is not None and generation.id==row.payload["generation_id"]
+                and generation.state=="running" and not media.explicit_stop_latched(session,row.client_id)
+                and _viewer(session,row).ended_at is None and media.active_viewer_count(session,row.client_id)==1,
+                "Visual snapshot scope changed")
+        status=session.exec(select(LivestreamV2AgentStatus).where(
+            LivestreamV2AgentStatus.client_id==row.client_id)).one_or_none()
+        require(capture_geometry(status,generation,now)==row.payload["geometry"],
+                "Visual snapshot geometry changed")
+        publication=_livestream_publication(status,[generation],client_id=row.client_id,now=now,
+            completed_at=datetime.fromisoformat(bound["installation_completed_at"]))
+        snap=snapshot(Path(safe_client_dir(str(row.client_id))),generation.id)
+        first,last=snap["sequence"]
+        require(marker["sequence_floor"]<first<=last<=generation.last_sequence
+                and publication["observed_sequence_range"][0]<=first,
+                "Visual snapshot predates challenge")
+    except DENIED:
+        close(session,row,now)
+        return
+    row.payload={**row.payload,"snapshot":snap,"visual_snapshot_at":utc(now).isoformat()}
+    row.state=READY
+    row.updated_at=utc(now).replace(tzinfo=None)
+    session.add(row)
+
+
+def verify_visual_binding(session,row,*,now,completed_at):
+    """Revalidate the independent server-owned visual journal on finish/read."""
+    from . import clientflow_visual_shout_qualification as visual
+    from .remote_desktop_session_models import RemoteDesktopSession
+    marker=row.payload["visual"]
+    require(isinstance(marker,dict) and set(marker)=={"session_id","challenge_sha256","sequence_floor"}
+            and marker["challenge_sha256"]==digest(marker_for_nonce(row.payload["nonce"]).encode("ascii"))
+            and type(marker["sequence_floor"]) is int and marker["sequence_floor"]>=0,
+            "Visual browser marker binding differs")
+    bound=row.payload["binding"]
+    rd_bound=visual.context(session,row.client_id,runtime_commit=bound["runtime_commit"],now=now)
+    require(rd_bound is not None and all(bound[k]==rd_bound[k] for k in SHARED_VISUAL_BINDING),
+            "Visual browser installation or boot differs")
+    rd_row=session.get(RemoteDesktopSession,marker["session_id"])
+    starts=visual.events(session,marker["session_id"],visual.START)
+    proofs=visual.events(session,marker["session_id"],visual.PROOF)
+    require(rd_row is not None and rd_row.id==marker["session_id"] and len(starts)==len(proofs)==1,
+            "Independent visual browser journal missing")
+    visual.verify(rd_row,starts[0],proofs[0],rd_bound,now=now,reason=visual.LS_REASON)
+    stamp=utc(datetime.fromisoformat(row.payload["visual_snapshot_at"]))
+    snap=row.payload["snapshot"]
+    sequence=snap["sequence"]
+    require(starts[0].details["challenge_sha256"]==marker["challenge_sha256"]
+            and utc(row.created_at)<=utc(rd_row.created_at)<=utc(proofs[0].created_at)<=stamp
+            <=utc(completed_at)<=min(_deadline(row),utc(now))
+            and isinstance(sequence,list) and len(sequence)==2
+            and all(type(n) is int for n in sequence) and marker["sequence_floor"]<sequence[0]<=sequence[1]
+            and 3<=sequence[1]-sequence[0]+1<=4,
+            "Visual browser journal chronology or sequence differs")
+    generation=row.payload["generation_id"]
+    # Re-bind the stored sequence range to the actual ordered asset descriptors
+    # and exact generation-namespaced files, not only a claimed range.
+    names=[item["name"] for item in snap["assets"]]
+    media=[name for name in names if name.startswith("segment-")]
+    require(len(media)==sequence[1]-sequence[0]+1
+            and all(re.fullmatch(r"segment-[0-9]{9}\.(?:ts|m4s)",name) for name in media)
+            and [int(name[8:17]) for name in media]==list(range(sequence[0],sequence[1]+1))
+            and len({name.rsplit(".",1)[1] for name in media})==1
+            and ("init.mp4" in names)==media[0].endswith(".m4s")
+            and snap["media"]=={name:f"g-{generation}-{name}" for name in names
+                                if name.startswith("segment-") or name=="init.mp4"}
+            and len(names)==len(set(names)),
+            "Visual browser snapshot sequence or generation differs")
+    # The original Shout verifier observes marker removal; do not claim a
+    # configured kiosk surface until its independent post-overlay proof exists.
+    return marker["session_id"],rd_row.disconnected_at
 
 
 def _require_job_geometry(session,row,generation,now):
@@ -347,6 +511,8 @@ def _validate_running(session,row,credential,claim,now,*,verify_geometry=True):
         and generation.state=="running" and not ls.explicit_stop_latched(session,row.client_id),
         "Browser qualification generation changed")
     if verify_geometry:
+        require(ls.active_viewer_count(session,row.client_id)==1,
+                "Qualification viewer no longer exclusive")
         _require_job_geometry(session,row,generation,now)
     return generation
 
@@ -369,7 +535,10 @@ def claim(session,credential,now):
     require(_viewer(session,row).ended_at is None and generation is not None
             and generation.id==row.payload["generation_id"] and generation.state=="running"
             and not ls.explicit_stop_latched(session,row.client_id),"Browser qualification generation changed")
+    require(ls.active_viewer_count(session,row.client_id)==1,
+            "Qualification viewer no longer exclusive")
     _require_job_geometry(session,row,generation,now)
+    verify_visual_binding(session,row,now=now,completed_at=now)
     raw=secrets.token_urlsafe(32)
     row.claim_token_digest=digest(raw.encode("ascii"))
     row.lease_expires_at=min(_deadline(row),utc(now)+timedelta(seconds=CLAIM_SECONDS)).replace(tzinfo=None)
@@ -407,6 +576,7 @@ def finish(session,row,credential,claim_token,now,*,result=None):
         close(session,row,now)
         return
     managed.require_quiescent_release_authority(session,now=now)
+    verify_visual_binding(session,row,now=now,completed_at=now)
     proof=validate_result(row,result)
     close(session,row,now,success=True,result=proof)
 
@@ -432,9 +602,15 @@ def observe(session,client_id,*,runtime_commit,now):
             "Missing server-normalized actual browser proof")
     normalized=validate_result(row,{"job_id":row.id,"nonce":row.payload["nonce"],**stored})
     require(normalized==stored,"Browser qualification result differs")
+    sid,restored_after=verify_visual_binding(session,row,now=now,completed_at=row.completed_at)
+    from . import clientflow_visual_shout_qualification as visual
+    if not visual.surface_after(session,client_id,now=now,after=restored_after):
+        return None
     return {"job_id":row.id,"deployment_id":bound["deployment_id"],"boot_id":bound["boot_id"],
         "runtime_commit":runtime_commit,"generation_id":stored["generation_id"],
         "actual_browser_frames_verified":True,"native_proportions_verified":True,
+        "nonuniform_browser_frames_verified":True,"expected_content_verified":True,
+        "visual_challenge_session_id":sid,"configured_browser_surface_observed_after_marker":True,
         "decoded_geometry":stored["metrics"],"operator_ui_verified":False,
         "live_visibility_and_concurrent_rd_verified":False}
 
@@ -443,8 +619,6 @@ def tick(session,*,runtime_commit,now):
     from . import livestream_v2 as ls
     from .clientflow_machine_install import current_install_policy
     from .clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
-    from scripts.clientflow_qualification_live_runtime import _livestream_publication
-    from .routers.livestream_media import safe_client_dir
     primary=current_install_policy()
     approved=set(session.exec(select(Client.id).where(Client.status=="approved",Client.deleted_at.is_(None))
         .limit(MAX_REVIEW_CLIENTS+1)).all())
@@ -484,23 +658,10 @@ def tick(session,*,runtime_commit,now):
             return
         viewer.last_seen_at=utc(now).replace(tzinfo=None)
         session.add(viewer)
-        if row.state!=WAITING or generation.state!="running":
-            return
-        status=session.exec(select(LivestreamV2AgentStatus).where(
-            LivestreamV2AgentStatus.client_id==row.client_id)).one_or_none()
-        try:
-            geometry=capture_geometry(status,generation,now)
-            publication=_livestream_publication(status,[generation],client_id=row.client_id,now=now,
-                completed_at=datetime.fromisoformat(bound["installation_completed_at"]))
-            snap=snapshot(Path(safe_client_dir(str(row.client_id))),generation.id)
-            require(publication["observed_sequence_range"][0]<=snap["sequence"][0]
-                    and snap["sequence"][1]<=generation.last_sequence,"Actual publication sequence differs")
-        except DENIED:
-            return  # actual producer/manifest can still become ready
-        row.payload={**row.payload,"geometry":geometry,"snapshot":snap}
-        row.state=READY
-        row.updated_at=utc(now).replace(tzinfo=None)
-        session.add(row)
+        # The authenticated graphical coordinator stages the snapshot only
+        # after an exact nonce-bound Shout receipt. No arbitrary playback job.
+        if ls.active_viewer_count(session,row.client_id)!=1:
+            close(session,row,now)
         return
     if len(selected)!=1:
         return

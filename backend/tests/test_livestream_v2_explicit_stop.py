@@ -101,6 +101,85 @@ class LivestreamV2ExplicitStopTests(unittest.TestCase):
         )
         self.assertEqual(client.livestream_stop_reason, "explicit_stop:browser_manual_stop")
 
+    def test_desktop_viewer_root_deadline_survives_hidden_pause_and_never_stops_other_viewer(self):
+        self.seed_running_with_viewer()
+        now = livestream_v2._now()
+        root = "cf-viewer-v3-" + "a"*32 + "-" + "a"*32
+        resumed = "cf-viewer-v3-" + "a"*32 + "-" + "b"*32
+        def heartbeat(session,viewer,source,elapsed):
+            with patch.object(livestream_v2,"_now",return_value=now+timedelta(seconds=elapsed)):
+                return livestream_v2.viewer_heartbeat(session,client_id=self.CLIENT_ID,
+                    principal=self.principal(),viewer_id=viewer,source=source)
+        with Session(self.engine) as session:
+            try:
+                first,_,_=heartbeat(session,root,"desktop_visible:1",0)
+                session.commit()
+                heartbeat(session,root,"desktop_visible:1",5)
+                session.commit()
+                self.assertEqual(first.last_seen_at,now)
+                heartbeat(session,root,"desktop_hidden:2",10)
+                session.commit()
+                heartbeat(session,root,"desktop_hidden:2",12)
+                session.commit()
+                self.assertEqual(first.last_seen_at,now+timedelta(seconds=10))
+                heartbeat(session,root,"desktop_visible:1",15)
+                session.commit()
+                self.assertEqual(first.source,"desktop_hidden:2")
+                self.assertEqual(first.last_seen_at,now+timedelta(seconds=10))
+                with patch.object(livestream_v2,"_now",return_value=now+timedelta(seconds=40)):
+                    livestream_v2._expire_stale_viewers(session,self.CLIENT_ID,now=livestream_v2._now())
+                    session.commit()
+                self.assertEqual(first.end_reason,"desktop_hidden_timeout")
+                with self.assertRaises(HTTPException):
+                    heartbeat(session,root,"desktop_visible:3",41)
+                child,_,_=heartbeat(session,resumed,"desktop_visible:3",41)
+                session.commit()
+                heartbeat(session,resumed,"desktop_visible:3",179)
+                session.commit()
+                self.assertEqual(child.last_seen_at,now+timedelta(seconds=41))
+                with self.assertRaises(HTTPException):
+                    heartbeat(session,resumed,"desktop_visible:3",180)
+                with patch.object(livestream_v2,"_now",return_value=now+timedelta(seconds=180)):
+                    livestream_v2.viewer_heartbeat(session,client_id=self.CLIENT_ID,
+                        principal=self.principal(),viewer_id="viewer-a",source="test")
+                    session.commit()
+                    self.assertIsNone(livestream_v2.reconcile_viewer_lifecycle(session,self.CLIENT_ID))
+                    session.commit()
+                self.assertEqual(child.end_reason,"desktop_timeout")
+                self.assertEqual(child.ended_at,now+timedelta(seconds=180))
+                self.assertEqual(session.get(LivestreamV2Generation,self.GENERATION_ID).state,"running")
+                with self.assertRaises(HTTPException):
+                    heartbeat(session,"cf-viewer-v3-"+"a"*32+"-"+"c"*32,"desktop_visible:4",181)
+            finally:
+                for viewer in (root,resumed,"viewer-a"):
+                    livestream_v2.ephemeral_viewer_leave(self.CLIENT_ID,viewer,"admin:7")
+
+    def test_desktop_hidden_timeout_without_other_viewers_has_no_second_stop_grace(self):
+        self.seed_running_with_viewer()
+        now=livestream_v2._now()
+        root="cf-viewer-v3-"+"d"*32+"-"+"d"*32
+        with Session(self.engine) as session:
+            try:
+                with patch.object(livestream_v2,"_now",return_value=now):
+                    livestream_v2.viewer_leave(session,client_id=self.CLIENT_ID,principal=self.principal(),
+                        viewer_id="viewer-a",source="test")
+                    row,_,_=livestream_v2.viewer_heartbeat(session,client_id=self.CLIENT_ID,
+                        principal=self.principal(),viewer_id=root,source="desktop_visible:1")
+                    session.commit()
+                with patch.object(livestream_v2,"_now",return_value=now+timedelta(seconds=20)):
+                    livestream_v2.viewer_heartbeat(session,client_id=self.CLIENT_ID,
+                        principal=self.principal(),viewer_id=root,source="desktop_hidden:2")
+                    session.commit()
+                with patch.object(livestream_v2,"_now",return_value=now+timedelta(seconds=49)):
+                    self.assertIsNone(livestream_v2.reconcile_viewer_lifecycle(session,self.CLIENT_ID))
+                with patch.object(livestream_v2,"_now",return_value=now+timedelta(seconds=50)):
+                    self.assertEqual(livestream_v2.reconcile_viewer_lifecycle(session,self.CLIENT_ID),"stop")
+                    session.commit()
+                self.assertEqual(row.end_reason,"desktop_hidden_timeout")
+                self.assertEqual(session.get(LivestreamV2Generation,self.GENERATION_ID).state,"stopping")
+            finally:
+                livestream_v2.ephemeral_viewer_leave(self.CLIENT_ID,root,"admin:7")
+
     def test_recent_legacy_ended_viewer_without_reason_preserves_stop_grace(self):
         self.seed_running_with_viewer()
         now = livestream_v2._now()

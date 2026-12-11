@@ -184,10 +184,16 @@ def test_livestream_viewer_steady_presence_does_not_rewrite_last_seen():
     assert "ephemeral_viewer_leave" in service
     assert "active_keys" in presence
     heartbeat = service[service.index("def viewer_heartbeat("):service.index("def viewer_leave(")]
-    # Existing active viewer rows are not rewritten merely to renew last_seen;
-    # the timestamp is only persisted when an ended viewer is re-opened.
+    # The durable clock changes only on reopen or a desktop visibility
+    # transition. A repeated visible/hidden heartbeat cannot rewrite it.
     steady = heartbeat[heartbeat.index("if row.ended_at is not None:"):]
-    assert steady.count("row.last_seen_at = now") == 1
+    assert steady.count("row.last_seen_at = now") == 2
+    assert """if row.ended_at is not None:
+            row.last_seen_at = now""" in steady
+    assert """if row.source != source_value:
+            if root_id and (old_presence is None or presence[0]!=old_presence[0]):
+                row.last_seen_at = now""" in steady
+    assert "if changed:\n            session.add(row)" in steady
     assert "Steady heartbeats are ephemeral" in heartbeat
     assert "ephemeral_viewer_touch(" in heartbeat
 

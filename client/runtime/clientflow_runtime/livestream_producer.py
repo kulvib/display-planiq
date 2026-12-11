@@ -45,10 +45,11 @@ def retry_delay_seconds(attempt: int) -> int:
     return min(RETRY_BASE_SECONDS * (2 ** min(max(attempt - 1, 0), 5)), RETRY_MAX_SECONDS)
 
 
-# Only the exact installed Ubuntu package demonstrated in 69F-I39R/T is
-# admitted initially. Newer/backported versions are not inferred from a
-# major/minor string. Expanding this set requires actual platform evidence.
-DMABUF_COMPAT_MUTTER_VERSIONS = frozenset({"50.1-0ubuntu2.5"})
+# I187/I188/I194: the previously admitted package produced black frames
+# even before encoding with both monitor and area capture. No package is
+# currently admitted to automatic DMA-BUF selection. Keep the explicit
+# diagnostic pipeline, but require new content evidence before re-admission.
+DMABUF_COMPAT_MUTTER_VERSIONS = frozenset()
 
 
 def mutter_dmabuf_candidate() -> bool:

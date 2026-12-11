@@ -22,6 +22,8 @@ RESULT = "machine_visual_shout_result_v1"
 ERROR = "machine_visual_shout_error_v1"
 CAPABILITY = "visual_shout_probe"
 REASON = "clientflow_machine_visual_shout_v1"
+LS_REASON = "clientflow_machine_livestream_marker_v1"
+REASONS = (REASON,LS_REASON)
 START = "machine_visual_shout_started"
 PROOF = "machine_visual_shout_verified"
 PROBE_SECONDS = 75
@@ -37,7 +39,7 @@ def digest(marker):
 
 
 def is_probe(row):
-    return row is not None and row.requested_by_user_id is None and row.user_agent == REASON
+    return row is not None and row.requested_by_user_id is None and row.user_agent in REASONS
 
 
 def validate_timings(value):
@@ -51,15 +53,18 @@ def validate_timings(value):
 
 
 class Challenge:
-    def __init__(self):
-        # Exclude uniform or nearly uniform patterns. This is a random visual
-        # challenge, not a credential and not a test of arbitrary user content.
-        while True:
-            marker = format(secrets.randbits(24), "024b")
-            if 6 <= marker.count("1") <= 18:
-                self.marker = marker
-                break
-        self.sha256 = digest(self.marker)
+    def __init__(self, marker=None):
+        # An LS job derives its own balanced code from the server-generated
+        # nonce. The ordinary Shout proof retains an independent random code.
+        if marker is None:
+            while True:
+                marker=format(secrets.randbits(24),"024b")
+                if 6<=marker.count("1")<=18:
+                    break
+        require(isinstance(marker,str) and re.fullmatch(r"[01]{24}",marker)
+                and 6<=marker.count("1")<=18,"Invalid visual challenge marker")
+        self.marker=marker
+        self.sha256=digest(marker)
 
     def request(self, sid, *, now):
         issued = int(utc(now).timestamp()*1000)
@@ -108,11 +113,12 @@ def surface_after(session, client_id, *, now, after=None):
     return after is None or utc(datetime.fromisoformat(document["observed_at"])) >= utc(after)
 
 
-def attempts(session, bound):
+def attempts(session, bound, *, reason=REASON):
+    require(reason in REASONS,"Invalid visual qualification purpose")
     after = datetime.fromisoformat(bound["installation_completed_at"]).replace(tzinfo=None)
     rows = session.exec(select(RemoteDesktopSession).where(
         RemoteDesktopSession.client_id == bound["client_id"],
-        RemoteDesktopSession.user_agent == REASON,
+        RemoteDesktopSession.user_agent == reason,
         RemoteDesktopSession.requested_by_user_id.is_(None),
         RemoteDesktopSession.created_at >= after
     ).order_by(RemoteDesktopSession.created_at.desc(),RemoteDesktopSession.id.desc()).limit(33)).all()
@@ -125,11 +131,29 @@ def attempts(session, bound):
             yield row,starts[0]
 
 
-def may_attempt(session,bound,*,now):
-    rows = list(attempts(session,bound))
+def _closed_attempt_history(session,rows,bound,*,now,reason):
+    """Prior local overlay success is not a successful HLS playback receipt."""
+    for index,(row,start) in enumerate(rows):
+        if row.status not in {"disconnected","failed","expired"}:
+            return False
+        proofs=events(session,row.id,PROOF)
+        require(len(proofs)<=1,"Duplicate visual proof")
+        if proofs:
+            verify(row,start,proofs[0],bound,now=now,reason=reason)
+            if reason==REASON:
+                return False
+        if index+1<len(rows):
+            require(utc(rows[index+1][0].expires_at)+timedelta(seconds=COOLDOWN)
+                    <=utc(row.created_at),"Ambiguous visual retry history")
+    return True
+
+
+def may_attempt(session,bound,*,now,reason=REASON):
+    rows = list(attempts(session,bound,reason=reason))
     require(len(rows) <= MAX_ATTEMPTS,"Visual attempt bound exceeded")
-    return (len(rows) < MAX_ATTEMPTS and not any(events(session,row.id,PROOF) for row,_ in rows)
-            and (not rows or utc(now) >= utc(rows[0][0].expires_at)+timedelta(seconds=COOLDOWN)))
+    return (len(rows) < MAX_ATTEMPTS
+            and (not rows or utc(now) >= utc(rows[0][0].expires_at)+timedelta(seconds=COOLDOWN))
+            and _closed_attempt_history(session,rows,bound,now=now,reason=reason))
 
 
 def active_probe(session,client_id,*,now):
@@ -137,7 +161,7 @@ def active_probe(session,client_id,*,now):
     return session.exec(select(RemoteDesktopSession.id).where(
         RemoteDesktopSession.client_id == client_id,
         RemoteDesktopSession.requested_by_user_id.is_(None),
-        RemoteDesktopSession.user_agent == REASON,
+        RemoteDesktopSession.user_agent.in_(REASONS),
         RemoteDesktopSession.status == "authorized",
         RemoteDesktopSession.expires_at > naive).limit(1)).first() is not None
 
@@ -150,7 +174,7 @@ def reserve(session, client_id, *, credential_id, token_version, runtime_commit,
     require(bound["credential_id"] == credential_id and bound["token_version"] == token_version,
             "Connected visual credential differs")
     managed.require_quiescent_release_authority(session,now=now)
-    if not may_attempt(session,bound,now=now) or not surface_after(session,client_id,now=now):
+    if not surface_after(session,client_id,now=now):
         return None
     naive = utc(now).replace(tzinfo=None)
     if session.exec(select(RemoteDesktopSession.id).where(
@@ -158,20 +182,32 @@ def reserve(session, client_id, *, credential_id, token_version, runtime_commit,
         RemoteDesktopSession.status.in_(("requested","authorized","connected")),
         RemoteDesktopSession.expires_at > naive).limit(1)).first() is not None:
         return None
+    from . import clientflow_livestream_browser_qualification as browser
+    from . import livestream_v2 as media
+    candidate=browser.visual_candidate(session,client_id,runtime_commit=runtime_commit,now=now)
+    reason=LS_REASON if candidate is not None else REASON
+    if reason==REASON and media.active_viewer_count(session,client_id)>0:
+        return None  # never overlay an operator's Livestream
+    if not may_attempt(session,bound,now=now,reason=reason):
+        return None
+    if candidate is not None:
+        challenge=Challenge(browser.marker_for_nonce(candidate[0].payload["nonce"]))
     row = RemoteDesktopSession(id=str(uuid.uuid4()),client_id=client_id,
-        requested_by_user_id=None,user_agent=REASON,created_at=naive,
+        requested_by_user_id=None,user_agent=reason,created_at=naive,
         expires_at=naive+timedelta(seconds=PROBE_SECONDS),status="authorized")
     session.add(row)
     session.flush([row])
     session.add(RemoteDesktopSessionEvent(id=str(uuid.uuid4()),remote_desktop_session_id=row.id,
         event_type=START,created_at=naive,details={"binding":bound,"challenge_sha256":challenge.sha256}))
-    return challenge.request(row.id,now=now),bound
+    if candidate is not None:
+        browser.bind_visual(session,candidate,row.id,bound,challenge.marker)
+    return challenge.request(row.id,now=now),bound,reason
 
 
-def verify(row,start,proof,bound,*,now):
+def verify(row,start,proof,bound,*,now,reason=REASON):
     value = proof.details
-    require(is_probe(row) and row.client_id == bound["client_id"]
-        and row.status == "disconnected" and row.close_reason == REASON
+    require(reason in REASONS and is_probe(row) and row.user_agent==reason and row.client_id == bound["client_id"]
+        and row.status == "disconnected" and row.close_reason == reason
         and server_event(start) and server_event(proof)
         and start.event_type == START and proof.event_type == PROOF
         and start.remote_desktop_session_id == proof.remote_desktop_session_id == row.id
@@ -191,25 +227,30 @@ def verify(row,start,proof,bound,*,now):
             "browser_ui_verified":False}
 
 
-def record_success(session,sid,bound,result,*,now):
+def record_success(session,sid,bound,result,*,now,reason=REASON):
     managed.lock_system_client(session,bound["client_id"])
     require(context(session,bound["client_id"],runtime_commit=bound["runtime_commit"],now=now,
                     execution=True) == bound,"Visual qualification binding changed")
     managed.require_quiescent_release_authority(session,now=now)
     row = session.get(RemoteDesktopSession,sid)
-    rows = list(attempts(session,bound))
-    require(is_probe(row) and row.status == "authorized" and 0 < len(rows) <= MAX_ATTEMPTS
-            and rows[0][0].id == sid and all(not events(session,r.id,PROOF) for r,_ in rows),
+    rows = list(attempts(session,bound,reason=reason))
+    require(reason in REASONS and is_probe(row) and row.user_agent==reason and row.status == "authorized" and 0 < len(rows) <= MAX_ATTEMPTS
+            and rows[0][0].id == sid and not events(session,sid,PROOF)
+            and (len(rows)==1 or utc(rows[1][0].expires_at)+timedelta(seconds=COOLDOWN)<=utc(row.created_at))
+            and _closed_attempt_history(session,rows[1:],bound,now=now,reason=reason),
             "Visual challenge missing, superseded or duplicate")
     stamp = utc(now).replace(tzinfo=None)
     row.status = "disconnected"
     row.disconnected_at = row.last_activity_at = stamp
-    row.close_reason = REASON
+    row.close_reason = reason
     proof = RemoteDesktopSessionEvent(id=str(uuid.uuid4()),remote_desktop_session_id=sid,
         event_type=PROOF,created_at=stamp,details={"binding":bound,**result})
-    verify(row,rows[0][1],proof,bound,now=now)
+    verify(row,rows[0][1],proof,bound,now=now,reason=reason)
     session.add(row)
     session.add(proof)
+    if reason==LS_REASON:
+        from . import clientflow_livestream_browser_qualification as browser
+        browser.stage_visual_snapshot(session,row,bound,result,now)
 
 
 def observe(session,client_id,*,runtime_commit,now):

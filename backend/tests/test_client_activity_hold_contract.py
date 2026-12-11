@@ -56,8 +56,13 @@ def test_support_only_clients_are_not_sweeper_candidates_for_start():
     start = source.index("def reconcile_all_viewer_lifecycles(")
     end = source.index("def _sweeper_loop(", start)
     block = source[start:end]
-    assert "steady_presence_client_ids = _active_viewer_client_ids(session, now=now)" in block
-    assert "candidate_ids = active_generation_client_ids | steady_presence_client_ids" in block
+    assert "steady_presence_client_ids = _active_viewer_client_ids(session, now=now, desktop_due=desktop_due)" in block
+    assert "candidate_ids = active_generation_client_ids | steady_presence_client_ids | desktop_due" in block
+    helper = source[source.index("def _active_viewer_client_ids("):start]
+    assert "desktop_due.add(cid)" in helper
+    assert "LivestreamV2Viewer.ended_at.is_(None)" in helper
+    assert "deadline = deadlines.get(_viewer_key(row))" in helper
+    assert "and client_id not in desktop_due" in block
     assert "active_livestream_activity_client_ids" not in block
 
 
@@ -98,10 +103,11 @@ def test_viewer_departure_retains_30_second_stop_grace():
     block = source[start:end]
     assert "last_viewer_ended" in block
     assert (
-        "absent_since = last_viewer_ended if last_viewer_ended is not None "
+        "absent_since = last_viewer_ended.ended_at if last_viewer_ended is not None "
         "else generation.created_at"
     ) in block
-    assert "VIEWER_STOP_GRACE_SECONDS" in block
+    assert "last_viewer_ended.end_reason in DESKTOP_IMMEDIATE_STOP_REASONS" in block
+    assert "if not deadline_stop and now - absent_since < timedelta(seconds=VIEWER_STOP_GRACE_SECONDS):" in block
     assert 'request_stop(session, client_id, source="viewer_grace_expired")' in block
     assert "last_activity_ended" not in block
 

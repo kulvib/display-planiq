@@ -14,13 +14,13 @@ from .browser_document import _rpc, _url_identity
 from .browser_pixels import require
 from .native_rdp_browser_observation import (_observe_native_surface, _tree, _clip,
                                             EXPRESSION, OBSERVATION_PHASES)
-from .native_rdp_input_challenge import markers, PHASES, LEFT, RIGHT, FUNCTIONAL_SECONDS
+from .native_rdp_input_challenge import markers, PHASES, LEFT, RIGHT, ARM, FUNCTIONAL_SECONDS
 from .remote_desktop_visual_pattern import valid_marker
 
 STEP_SECONDS = 4
 TOTAL_SECONDS = 28
 
-EXERCISE_PHASES = frozenset(["initial","presentation_initial_fit","presentation_resolution_initial","presentation_native_control","presentation_native_pixels","presentation_native_state","presentation_zoom_control","presentation_zoom_pixels","presentation_zoom_state","presentation_fit_control","presentation_fit_pixels","presentation_fit_state","presentation_fullscreen_control","presentation_fullscreen_pixels","presentation_fullscreen_resolution","presentation_exit_fullscreen_control","presentation_exit_fullscreen_pixels","presentation_final_resolution","input_initial_pixels","input_pointer","input_pointer_pixels","input_click","input_click_pixels","input_drag","input_drag_pixels","input_scroll","input_scroll_pixels","input_keyboard","input_keyboard_pixels","final_anchor"])
+EXERCISE_PHASES = frozenset(["initial","presentation_initial_fit","presentation_resolution_initial","presentation_native_control","presentation_native_pixels","presentation_native_state","presentation_zoom_control","presentation_zoom_pixels","presentation_zoom_state","presentation_fit_control","presentation_fit_pixels","presentation_fit_state","presentation_fullscreen_control","presentation_fullscreen_pixels","presentation_fullscreen_resolution","presentation_exit_fullscreen_control","presentation_exit_fullscreen_pixels","presentation_final_resolution","input_initial_pixels","input_pointer_arm","input_pointer_armed_pixels","input_pointer","input_pointer_pixels","input_click","input_click_pixels","input_drag","input_drag_pixels","input_scroll","input_scroll_pixels","input_keyboard","input_keyboard_pixels","final_anchor"])
 
 # Fixed selectors within the uniquely identified production viewer panel.
 # No caller-controlled selector, JavaScript, destination or input.
@@ -239,7 +239,7 @@ class Exercise:
         _, geometry = await self.see(codes[0])
         self.geometry = geometry
         left = self.point(geometry, LEFT)
-        middle = self.point(geometry, (.5, .5))
+        middle = self.point(geometry, ARM)
         right = self.point(geometry, RIGHT)
 
         async def next_marker(index):
@@ -248,6 +248,15 @@ class Exercise:
             # recalculate a later gesture on an unreviewed surface.
             require(current == geometry)
 
+        # The initial code remains stable throughout all presentation
+        # actions. Arm pointer input with a separate real neutral click,
+        # then independently re-observe the same code and geometry.
+        self.step("input_pointer_arm")
+        await self.mouse("mouseMoved", middle)
+        await self.mouse("mousePressed", middle, buttons=1, button="left", clickCount=1)
+        await self.mouse("mouseReleased", middle, button="left", clickCount=1)
+        self.step("input_pointer_armed_pixels")
+        await next_marker(0)
         self.step("input_pointer")
         await self.mouse("mouseMoved", left)
         self.step("input_pointer_pixels")

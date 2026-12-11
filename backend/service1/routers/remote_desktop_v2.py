@@ -1253,9 +1253,9 @@ def _reserve_visual_qualification(channel,runtime_commit,challenge):
         return result
 
 
-def _persist_visual_qualification(sid,bound,result):
+def _persist_visual_qualification(sid,bound,result,reason):
     with Session(engine) as session:
-        visual_qualification.record_success(session,sid,bound,result,now=datetime.now(timezone.utc))
+        visual_qualification.record_success(session,sid,bound,result,now=datetime.now(timezone.utc),reason=reason)
         session.commit()
 
 
@@ -1286,6 +1286,7 @@ def _expire_graphical_qualification_sessions():
 async def _run_visual_qualification(channel,runtime_commit):
     challenge = visual_qualification.Challenge()
     sid = None
+    reason = visual_qualification.REASON
     try:
         if CONTROL_AGENTS.get(channel.client_id) is not channel:
             return
@@ -1294,8 +1295,9 @@ async def _run_visual_qualification(channel,runtime_commit):
         reserved = await asyncio.to_thread(_reserve_visual_qualification,channel,runtime_commit,challenge)
         if reserved is None:
             return
-        payload,bound = reserved
+        payload,bound,reason = reserved
         sid = payload["session_id"]
+        challenge=visual_qualification.Challenge(payload["marker"])
         queue = asyncio.Queue(maxsize=2)
         VISUAL_QUALIFICATION_PROBES[sid] = (channel,queue)
         if CONTROL_AGENTS.get(channel.client_id) is not channel:
@@ -1307,7 +1309,7 @@ async def _run_visual_qualification(channel,runtime_commit):
                 or not await asyncio.to_thread(_remote_desktop_agent_channel_valid,channel)
                 or CONTROL_AGENTS.get(channel.client_id) is not channel):
             return
-        await asyncio.to_thread(_persist_visual_qualification,sid,bound,result)
+        await asyncio.to_thread(_persist_visual_qualification,sid,bound,result,reason)
         logger.info("machine_visual_shout_verified client_id=%s",channel.client_id)
     except asyncio.CancelledError:
         raise
@@ -1317,7 +1319,7 @@ async def _run_visual_qualification(channel,runtime_commit):
         if sid is not None:
             try:
                 await asyncio.to_thread(_persist_unverified_qualification, sid,
-                    channel.client_id, visual_qualification.REASON)
+                    channel.client_id, reason)
             finally:
                 VISUAL_QUALIFICATION_PROBES.pop(sid,None)
 

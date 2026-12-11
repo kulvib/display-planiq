@@ -114,6 +114,33 @@ def _monitor_candidates() -> list[str]:
     return candidates or ["HDMI-1"]
 
 
+def _single_monitor_area(state, forced=""):
+    """Return only the full, unscaled, unrotated single-monitor area.
+
+    RecordArea coordinates are logical. Do not infer native pixels for
+    fractional scale, transforms, mirrors or multi-monitor layouts. Those
+    layouts retain the existing monitor capture path until separately proven.
+    """
+    serial, monitors, logical, _properties = state
+    if len(logical) != 1 or len(monitors) != 1:
+        return None
+    x, y, scale, transform, primary, specs, _properties = logical[0]
+    if primary is not True or scale != 1.0 or transform != 0 or len(specs) != 1:
+        return None
+    spec, modes, _properties = monitors[0]
+    if tuple(spec) != tuple(specs[0]) or (forced and spec[0] != forced):
+        return None
+    current = [mode for mode in modes if mode[-1].get("is-current") is True]
+    if len(current) != 1:
+        return None
+    width, height = current[0][1:3]
+    if (type(serial) is not int or not all(type(v) is int for v in (x, y, width, height))
+            or not 320 <= width <= 8192 or not 200 <= height <= 8192
+            or width % 2 or height % 2 or width * height > 32 * 1024 * 1024):
+        return None
+    return serial, spec[0], (x, y, width, height)
+
+
 class MutterScreenCast:
     def __init__(self) -> None:
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -137,6 +164,23 @@ class MutterScreenCast:
         self.session_path = str(result.unpack()[0])
         if not self.session_path.startswith("/"):
             raise RuntimeError("Mutter returned no ScreenCast session path")
+
+    def display_state(self):
+        return _call(self.bus, DISPLAY_DEST, DISPLAY_ROOT, DISPLAY_IFACE,
+                     "GetCurrentState", timeout_ms=2000).unpack()
+
+    def record_area(self, area) -> None:
+        if not self.session_path:
+            raise RuntimeError("Mutter ScreenCast session is not created")
+        result = _call(
+            self.bus, MUTTER_DEST, self.session_path, MUTTER_SESSION_IFACE,
+            "RecordArea",
+            GLib.Variant("(iiiia{sv})", (*area, {"cursor-mode": GLib.Variant("u", 1)})),
+            "(o)",
+        )
+        self.stream_path = str(result.unpack()[0])
+        if not self.stream_path.startswith("/"):
+            raise RuntimeError("Mutter returned no ScreenCast area stream path")
 
     def record_monitor(self) -> str:
         if not self.session_path:
@@ -356,7 +400,7 @@ def _observe_source_geometry(pipeline, output, previous, changes):
     return current,changes
 
 
-def _run_pipeline(pipeline: Gst.Pipeline, output: Path) -> None:
+def _run_pipeline(pipeline: Gst.Pipeline, output: Path, *, topology_check=None) -> None:
     """Log bounded stage progress without copying pixels or exposing screenshots.
 
     The producer owns the 25s startup deadline. Once HLS becomes ready,
@@ -406,6 +450,7 @@ def _run_pipeline(pipeline: Gst.Pipeline, output: Path) -> None:
     last_running_report = started
     last_startup_report = started
     last_geometry_report = started - 5
+    last_topology_check = started
     source_geometry = None
     geometry_changes = 0
 
@@ -470,6 +515,8 @@ def _run_pipeline(pipeline: Gst.Pipeline, output: Path) -> None:
         return (stat.st_mtime_ns, stat.st_size, latest)
 
     try:
+        if topology_check is not None:
+            topology_check()
         state_result = pipeline.set_state(Gst.State.PLAYING)
         if state_result == Gst.StateChangeReturn.FAILURE:
             raise RuntimeError("GStreamer could not enter PLAYING state")
@@ -487,6 +534,9 @@ def _run_pipeline(pipeline: Gst.Pipeline, output: Path) -> None:
                         raise RuntimeError("GStreamer stream ended unexpectedly")
                     break
             now = time.monotonic()
+            if topology_check is not None and now - last_topology_check >= 1:
+                last_topology_check = now
+                topology_check()
             if (counters["source"] > 0 and now-last_geometry_report >= 3
                     and callable(getattr(pipeline.get_by_name("capture_source").get_static_pad("src"),
                                          "get_current_caps",None))):
@@ -644,12 +694,27 @@ def main() -> int:
     capture = MutterScreenCast()
     try:
         capture.create_session()
-        monitor = capture.record_monitor()
+        forced = os.environ.get("CLIENTFLOW_MONITOR", "").strip()
+        area_binding = (_single_monitor_area(capture.display_state(), forced)
+                        if args.source_mode in {"normal", "bounded"} else None)
+        topology_check = None
+        if area_binding is None:
+            monitor = capture.record_monitor()
+            target = "monitor"
+        else:
+            _, monitor, area = area_binding
+            capture.record_area(area)
+            target = "area"
+
+            def topology_check():
+                if _single_monitor_area(capture.display_state(), forced) != area_binding:
+                    raise RuntimeError("Mutter capture area topology changed")
+
         node_id = capture.start()
         print(
             f"clientflow_wayland_capture_ready backend=mutter node={node_id} "
             f"monitor={monitor} fps={args.fps} bitrate_kbit={args.bitrate_kbit} "
-            f"source_mode={args.source_mode} phase=node_only",
+            f"source_mode={args.source_mode} capture_target={target} phase=node_only",
             flush=True,
         )
         pipeline = _build_pipeline(
@@ -669,11 +734,11 @@ def main() -> int:
             handoff = FragmentHandoff(Gst, pipeline, output)
             handoff.start()
             try:
-                _run_pipeline(pipeline, output)
+                _run_pipeline(pipeline, output, topology_check=topology_check)
             finally:
                 handoff.close()
         else:
-            _run_pipeline(pipeline, output)
+            _run_pipeline(pipeline, output, topology_check=topology_check)
         return 0
     finally:
         capture.close()

@@ -62,7 +62,7 @@ def _tree(result, expected_page, expected_viewer):
     return outer, inner["id"], inner["loaderId"]
 
 
-OBSERVATION_PHASES = frozenset(["not_started","frame_anchor","document_identity","frame_tree_before","isolated_world","geometry_before_dom","geometry_before_layout","screenshot","png_decode_and_marker","geometry_after_dom","geometry_after_layout","frame_tree_after","stable_geometry","marker_match","geometry_before_surface","geometry_before_source","geometry_before_viewport","geometry_before_coordinates","geometry_before_mode","geometry_before_scale","geometry_before_centering","geometry_before_outer_viewport","geometry_before_bounds","geometry_before_sample","geometry_after_surface","geometry_after_source","geometry_after_viewport","geometry_after_coordinates","geometry_after_mode","geometry_after_scale","geometry_after_centering","geometry_after_outer_viewport","geometry_after_bounds","geometry_after_sample"])
+OBSERVATION_PHASES = frozenset(["not_started","frame_anchor","document_identity","frame_tree_before","isolated_world","geometry_before_dom","geometry_before_layout","screenshot","png_decode_and_marker","geometry_after_dom","geometry_after_layout","frame_tree_after","stable_geometry","marker_match","marker_uniform","marker_nonuniform_mismatch","geometry_before_surface","geometry_before_source","geometry_before_viewport","geometry_before_coordinates","geometry_before_mode","geometry_before_scale","geometry_before_centering","geometry_before_outer_viewport","geometry_before_bounds","geometry_before_sample","geometry_after_surface","geometry_after_source","geometry_after_viewport","geometry_after_coordinates","geometry_after_mode","geometry_after_scale","geometry_after_centering","geometry_after_outer_viewport","geometry_after_bounds","geometry_after_sample"])
 
 
 def _clip(value, metrics, source, *, mode="fit", zoom=100, expected_fullscreen=None,
@@ -171,7 +171,12 @@ async def _observe_native_surface(socket, *, page_url, viewer_url, marker, sourc
     mark("stable_geometry")
     require(before==after and value==after_value and clip==after_clip)
     mark("marker_match")
-    require(proof["marker_visible"] is True and proof["nonuniform"] is True)
+    if proof["nonuniform"] is not True:
+        mark("marker_uniform")
+        require(False)
+    if proof["marker_visible"] is not True:
+        mark("marker_nonuniform_mismatch")
+        require(False)
     summary = {"source_width":source[0],"source_height":source[1],
             "display_width":value["width"],"display_height":value["height"],
             "actual_compositor_challenge_match":True,"fullscreen":value["fullscreen"],

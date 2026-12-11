@@ -137,8 +137,11 @@ def test_visual_dmabuf_waits_for_real_nonuniform_samples_and_preserves_normal_ca
     samples = []
 
     class Cast:
-        def start(self, monitor):
+        area_binding = None
+        def start(self, monitor, *, visual=False):
             return 111, "DP-1"
+        def check_area(self):
+            pass
         def close(self):
             pass
 
@@ -174,3 +177,48 @@ def test_visual_dmabuf_waits_for_real_nonuniform_samples_and_preserves_normal_ca
     scope["_report_visual_capture_denial"] = lambda *_: None
     with pytest.raises(ValueError, match="Missing new exact"):
         worker.capture(request)
+
+
+def test_visual_area_isolated_from_ordinary_capture_and_disables_dma_fallback():
+    import sys
+    import pytest
+    sys.path.insert(0,str(WORKER.parent))
+    tree=ast.parse(WORKER.read_text(encoding="utf-8"))
+    cls=next(node for node in tree.body if isinstance(node,ast.ClassDef) and node.name=="Worker")
+    marker="010011100101010110101001"
+    row=b"".join(bytes((192,32,32) if bit=="0" else (32,32,192))*20 for bit in marker)
+    samples=[(row*270,480,270,"new",1,1.0)]
+    modes=[]
+    starts=[]
+    class Cast:
+        area_binding=None
+        changed=False
+        def start(self,monitor,*,visual=False):
+            starts.append(visual)
+            self.area_binding=(5,"DP-1",(0,0,2560,1080)) if visual else None
+            return 111,"DP-1"
+        def close(self):
+            self.area_binding=None
+        def check_area(self):
+            if self.changed:
+                raise ValueError("Visual qualification capture topology changed")
+    class Pipeline:
+        def ensure(self,*args,**kwargs):
+            modes.append(kwargs["source_mode"])
+        def capture(self,*,visual=False):
+            return samples.pop(0) if visual else (b"jpeg",1280,720,"new",2,1.0)
+        def close(self):
+            pass
+    scope={"Any":Any,"base64":base64,"MutterScreenCast":Cast,"FramePipeline":Pipeline,
+           "_report_visual_capture_denial":lambda *args:None}
+    exec(compile(ast.Module(body=[cls],type_ignores=[]),str(WORKER),"exec"),scope)
+    worker=scope["Worker"](visual_dmabuf=True)
+    request={"action":"capture","width":480,"height":270,"visual_marker":marker}
+    assert worker.capture(request)["marker_visible"] is True
+    assert starts==[True] and modes==["normal"]
+    worker.capture({"action":"capture"})
+    assert starts==[True,False] and modes==["normal","normal"]
+    worker.cast.changed=True
+    with pytest.raises(ValueError,match="topology changed"):
+        worker.capture(request)
+    assert worker.node_id is None and worker.cast.area_binding is None

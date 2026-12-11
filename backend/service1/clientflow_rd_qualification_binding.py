@@ -67,7 +67,8 @@ def _probe_lifecycles():
     from . import clientflow_native_rdp_qualification as rdp
     from . import clientflow_visual_shout_qualification as shout
     return {rdp.FUNCTIONAL_REASON: (rdp.FUNCTIONAL_START, rdp.FUNCTIONAL_PROOF),
-            shout.REASON: (shout.START, shout.PROOF)}
+            shout.REASON: (shout.START, shout.PROOF),
+            shout.LS_REASON: (shout.START, shout.PROOF)}
 
 
 def close_unsuccessful_probe(session, sid, client_id, *, probe_reason, now,

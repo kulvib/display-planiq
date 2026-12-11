@@ -313,8 +313,16 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
             from service1.clientflow_livestream_browser_qualification import DENIED as LS_DENIED, observe
             try:
                 proof=observe(session,client_id,runtime_commit=expected_runtime_commit,now=now)
-                if proof:
-                    checks.append(_entry(name,"PASS","authenticated_actual_published_media_browser_frames",evidence=proof))
+                # Advancing nonuniform decoded frames prove playback, not the
+                # expected compositor surface. Do not award the release gate
+                # until an independently bound visual challenge is observed.
+                if (proof and all(proof.get(key) is True for key in
+                        ("actual_browser_frames_verified","native_proportions_verified",
+                         "nonuniform_browser_frames_verified","expected_content_verified"))):
+                    checks.append(_entry(name,"PASS","authenticated_expected_published_media_browser_content",evidence=proof))
+                elif proof:
+                    checks.append(_entry(name,"NOT_OBSERVED","authenticated_decoded_content_without_expected_marker",
+                        supporting_evidence=proof))
                 else:
                     checks.append(_entry(name,"NOT_OBSERVED","server_media_publication_only",
                         **({"supporting_evidence":publication} if publication is not None else {})))
