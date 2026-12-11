@@ -454,11 +454,12 @@ def verify_visual_binding(session,row,*,now,completed_at):
     rd_row=session.get(RemoteDesktopSession,marker["session_id"])
     starts=visual.events(session,marker["session_id"],visual.START)
     proofs=visual.events(session,marker["session_id"],visual.PROOF)
-    require(rd_row is not None and len(starts)==len(proofs)==1,
+    require(rd_row is not None and rd_row.id==marker["session_id"] and len(starts)==len(proofs)==1,
             "Independent visual browser journal missing")
     visual.verify(rd_row,starts[0],proofs[0],rd_bound,now=now,reason=visual.LS_REASON)
     stamp=utc(datetime.fromisoformat(row.payload["visual_snapshot_at"]))
-    sequence=row.payload["snapshot"]["sequence"]
+    snap=row.payload["snapshot"]
+    sequence=snap["sequence"]
     require(starts[0].details["challenge_sha256"]==marker["challenge_sha256"]
             and utc(row.created_at)<=utc(rd_row.created_at)<=utc(proofs[0].created_at)<=stamp
             <=utc(completed_at)<=min(_deadline(row),utc(now))
@@ -466,6 +467,20 @@ def verify_visual_binding(session,row,*,now,completed_at):
             and all(type(n) is int for n in sequence) and marker["sequence_floor"]<sequence[0]<=sequence[1]
             and 3<=sequence[1]-sequence[0]+1<=4,
             "Visual browser journal chronology or sequence differs")
+    generation=row.payload["generation_id"]
+    # Re-bind the stored sequence range to the actual ordered asset descriptors
+    # and exact generation-namespaced files, not only a claimed range.
+    names=[item["name"] for item in snap["assets"]]
+    media=[name for name in names if name.startswith("segment-")]
+    require(len(media)==sequence[1]-sequence[0]+1
+            and all(re.fullmatch(r"segment-[0-9]{9}\.(?:ts|m4s)",name) for name in media)
+            and [int(name[8:17]) for name in media]==list(range(sequence[0],sequence[1]+1))
+            and len({name.rsplit(".",1)[1] for name in media})==1
+            and ("init.mp4" in names)==media[0].endswith(".m4s")
+            and snap["media"]=={name:f"g-{generation}-{name}" for name in names
+                                if name.startswith("segment-") or name=="init.mp4"}
+            and len(names)==len(set(names)),
+            "Visual browser snapshot sequence or generation differs")
     # The original Shout verifier observes marker removal; do not claim a
     # configured kiosk surface until its independent post-overlay proof exists.
     return marker["session_id"],rd_row.disconnected_at
@@ -496,6 +511,8 @@ def _validate_running(session,row,credential,claim,now,*,verify_geometry=True):
         and generation.state=="running" and not ls.explicit_stop_latched(session,row.client_id),
         "Browser qualification generation changed")
     if verify_geometry:
+        require(ls.active_viewer_count(session,row.client_id)==1,
+                "Qualification viewer no longer exclusive")
         _require_job_geometry(session,row,generation,now)
     return generation
 
@@ -518,7 +535,10 @@ def claim(session,credential,now):
     require(_viewer(session,row).ended_at is None and generation is not None
             and generation.id==row.payload["generation_id"] and generation.state=="running"
             and not ls.explicit_stop_latched(session,row.client_id),"Browser qualification generation changed")
+    require(ls.active_viewer_count(session,row.client_id)==1,
+            "Qualification viewer no longer exclusive")
     _require_job_geometry(session,row,generation,now)
+    verify_visual_binding(session,row,now=now,completed_at=now)
     raw=secrets.token_urlsafe(32)
     row.claim_token_digest=digest(raw.encode("ascii"))
     row.lease_expires_at=min(_deadline(row),utc(now)+timedelta(seconds=CLAIM_SECONDS)).replace(tzinfo=None)

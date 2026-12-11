@@ -89,3 +89,11 @@ timing, segment availability and the new coordinator have not yet been
 qualified. A successful independent visual test can precede a failed HLS
 snapshot; separate bounded retries do not reset existing attempts. No
 promotion or runtime changes are made by this source candidate.
+
+I198 follow-up review: an independently successful local overlay may be
+followed by a failed browser job. Only the LS-purpose journal permits another
+local overlay after its original cooldown and within both existing attempt
+bounds. Prior local proofs are revalidated, never adopted as HLS receipts.
+Ordinary Shout still stops after its first valid proof. Claim and successful
+completion recheck exclusive machine viewer ownership; the exact published
+segment names and generation mapping are also revalidated with the journal.

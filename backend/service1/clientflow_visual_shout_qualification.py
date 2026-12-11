@@ -131,11 +131,29 @@ def attempts(session, bound, *, reason=REASON):
             yield row,starts[0]
 
 
+def _closed_attempt_history(session,rows,bound,*,now,reason):
+    """Prior local overlay success is not a successful HLS playback receipt."""
+    for index,(row,start) in enumerate(rows):
+        if row.status not in {"disconnected","failed","expired"}:
+            return False
+        proofs=events(session,row.id,PROOF)
+        require(len(proofs)<=1,"Duplicate visual proof")
+        if proofs:
+            verify(row,start,proofs[0],bound,now=now,reason=reason)
+            if reason==REASON:
+                return False
+        if index+1<len(rows):
+            require(utc(rows[index+1][0].expires_at)+timedelta(seconds=COOLDOWN)
+                    <=utc(row.created_at),"Ambiguous visual retry history")
+    return True
+
+
 def may_attempt(session,bound,*,now,reason=REASON):
     rows = list(attempts(session,bound,reason=reason))
     require(len(rows) <= MAX_ATTEMPTS,"Visual attempt bound exceeded")
-    return (len(rows) < MAX_ATTEMPTS and not any(events(session,row.id,PROOF) for row,_ in rows)
-            and (not rows or utc(now) >= utc(rows[0][0].expires_at)+timedelta(seconds=COOLDOWN)))
+    return (len(rows) < MAX_ATTEMPTS
+            and (not rows or utc(now) >= utc(rows[0][0].expires_at)+timedelta(seconds=COOLDOWN))
+            and _closed_attempt_history(session,rows,bound,now=now,reason=reason))
 
 
 def active_probe(session,client_id,*,now):
@@ -217,7 +235,9 @@ def record_success(session,sid,bound,result,*,now,reason=REASON):
     row = session.get(RemoteDesktopSession,sid)
     rows = list(attempts(session,bound,reason=reason))
     require(reason in REASONS and is_probe(row) and row.user_agent==reason and row.status == "authorized" and 0 < len(rows) <= MAX_ATTEMPTS
-            and rows[0][0].id == sid and all(not events(session,r.id,PROOF) for r,_ in rows),
+            and rows[0][0].id == sid and not events(session,sid,PROOF)
+            and (len(rows)==1 or utc(rows[1][0].expires_at)+timedelta(seconds=COOLDOWN)<=utc(row.created_at))
+            and _closed_attempt_history(session,rows[1:],bound,now=now,reason=reason),
             "Visual challenge missing, superseded or duplicate")
     stamp = utc(now).replace(tzinfo=None)
     row.status = "disconnected"

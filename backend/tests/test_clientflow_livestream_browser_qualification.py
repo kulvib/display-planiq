@@ -168,6 +168,7 @@ def test_changed_live_geometry_cannot_finish_verified_job(monkeypatch,change):
     monkeypatch.setattr(q,"verify_visual_binding",lambda *a,**kw:None)
     monkeypatch.setattr(ls,"current_generation",lambda *_:generation)
     monkeypatch.setattr(ls,"explicit_stop_latched",lambda *_:False)
+    monkeypatch.setattr(ls,"active_viewer_count",lambda *_:1)
     closed=[]
     monkeypatch.setattr(q,"close",lambda *a,**kw:closed.append(kw))
 
@@ -346,7 +347,11 @@ def test_exact_visual_binding_rejects_wrong_purpose_generation_floor_and_install
     marker=q.marker_for_nonce(row.payload["nonce"])
     db=SimpleNamespace(add=lambda *_:None)
     q.bind_visual(db,(row,{"width":2560,"height":1080},40),sid,rd_bound,marker)
-    row.payload["snapshot"]["sequence"]=[42,45]
+    row.payload["snapshot"]["sequence"]=[42,44]
+    names=[f"segment-{i:09d}.ts" for i in range(42,45)]
+    row.payload["snapshot"]["assets"]=[q.asset(name,b"test-only") for name in
+        ["hls.js","frame.mjs","proof.mjs","index.m3u8",*names]]
+    row.payload["snapshot"]["media"]={name:f"g-{GEN}-{name}" for name in names}
     row.payload["visual_snapshot_at"]=(now-timedelta(seconds=2)).isoformat()
     rd_row=SimpleNamespace(id=sid,client_id=27,requested_by_user_id=None,user_agent=visual.LS_REASON,
         status="disconnected",close_reason=visual.LS_REASON,created_at=now-timedelta(seconds=25),
@@ -370,6 +375,11 @@ def test_exact_visual_binding_rejects_wrong_purpose_generation_floor_and_install
         with pytest.raises(ValueError):
             q.verify_visual_binding(db,row,now=now,completed_at=now)
         row.payload["visual"][field]=previous
+    name=names[0]
+    row.payload["snapshot"]["media"][name]=f"g-{uuid.uuid4()}-{name}"
+    with pytest.raises(ValueError,match="sequence or generation"):
+        q.verify_visual_binding(db,row,now=now,completed_at=now)
+    row.payload["snapshot"]["media"][name]=f"g-{GEN}-{name}"
     rd_row.user_agent=visual.REASON
     with pytest.raises(ValueError):
         q.verify_visual_binding(db,row,now=now,completed_at=now)
