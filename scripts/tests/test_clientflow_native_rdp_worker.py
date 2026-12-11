@@ -231,3 +231,70 @@ def test_functional_exercise_reports_exact_stage_without_swallowing_failure(monk
                 deadline=time.monotonic()+10,diagnostic=lambda *args:reports.append(args))
     asyncio.run(run())
     assert reports == [("presentation_initial_fit","geometry_before_scale")]
+
+
+@pytest.mark.parametrize("change", ["stable", "resize", "partial", "new_outer", "new_viewer"])
+def test_mapping_requires_stable_complete_framebuffer_and_same_document(monkeypatch, change):
+    from clientflow_runtime import native_rdp_browser_observation as obs
+    page="http://localhost:12345/qualification.html"
+    viewer="http://localhost:12345/native-rdp/viewer.html"
+    outer={"id":"outer","loaderId":"loader","url":page}
+    inner={"id":"inner","loaderId":"child","parentId":"outer","url":viewer}
+    tree={"frameTree":{"frame":outer,"childFrames":[{"frame":inner}]}}
+    read_count=0
+    frames=0
+    async def rpc(_socket,ident,method,params=None):
+        nonlocal read_count,frames
+        if method=="Page.getFrameTree":
+            frames+=1
+            if change=="new_outer" and frames>=3:
+                return {"frameTree":{"frame":dict(outer,loaderId="replacement"),
+                        "childFrames":[{"frame":inner}]}}
+            if change=="new_viewer" and frames>=3:
+                return {"frameTree":{"frame":outer,"childFrames":[
+                        {"frame":dict(inner,loaderId="replacement")}]}}
+            return tree
+        if method=="Page.createIsolatedWorld":
+            return {"executionContextId":1}
+        if method=="Page.getLayoutMetrics":
+            return {"cssVisualViewport":{"pageX":0,"pageY":0,"clientWidth":2400,
+                    "clientHeight":1600,"scale":1}}
+        assert method=="Runtime.evaluate"
+        read_count+=1
+        width,height=(640,360) if change=="resize" and read_count==1 else (1920,1080)
+        left=(2200-width)/2
+        if change=="partial" and read_count==1:
+            left+=50
+        return {"result":{"value":{"source_width":width,"source_height":height,
+            "left":left,"top":(1400-height)/2,"width":width,"height":height,
+            "viewport_left":0,"viewport_top":0,"viewport_width":2200,
+            "viewport_height":1400,"unoccluded":True,"fullscreen":False}}}
+    monkeypatch.setattr(worker,"_rpc",rpc)
+    call=worker.source_geometry(None,page,viewer,identity=("outer","loader"))
+    if change in {"new_outer","new_viewer"}:
+        with pytest.raises(ValueError):
+            asyncio.run(call)
+    else:
+        source,anchor=asyncio.run(call)
+        assert source==(1920,1080) and anchor==obs._tree(tree,worker._url_identity(page),viewer)
+        assert read_count==(2 if change=="stable" else 3)
+
+
+def test_functional_exercise_rejects_replaced_tree_before_input(monkeypatch):
+    import time
+    from clientflow_runtime import native_rdp_browser_exercise as exercise
+    page="http://localhost:12345/qualification.html"
+    viewer="http://localhost:12345/native-rdp/viewer.html"
+    old=(("outer","loader",worker._url_identity(page)),"inner","old")
+    new=(old[0],"inner","replacement")
+    async def rpc(self,method,params=None):
+        assert method=="Page.getFrameTree"
+        return {}
+    monkeypatch.setattr(exercise.Exercise,"rpc",rpc)
+    monkeypatch.setattr(exercise,"_tree",lambda *_:new)
+    async def run():
+        with pytest.raises(ValueError):
+            await exercise.exercise_native_functional(None,page_url=page,viewer_url=viewer,
+                source=(1920,1080),seed="a"*64,physical_display=(1920,1080),
+                deadline=time.monotonic()+10,expected_tree=old)
+    asyncio.run(run())
