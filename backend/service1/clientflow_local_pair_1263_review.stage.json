@@ -1,0 +1,51 @@
+{
+  "workflow_run_id": 48793565891,
+  "workflow_job_id": 150012680440,
+  "artifact_id": 16525868278,
+  "artifact_zip_sha256": "304793823bcfae3a59a7434df92489b693b9e5e24e771f59fd29d00c90a4dbc9",
+  "report": {
+    "actual_activation_verified": false,
+    "actual_client_rollback_verified": false,
+    "audit_source": "cc95cea07796ca4f5c5c0ba61caf3db6c82f0cc8",
+    "deletion_authorized": false,
+    "deployment_authorized": false,
+    "direct_forward_certified": false,
+    "mode": "approved_archive_isolated_local_pair",
+    "pairs": [
+      {
+        "actual_archive_pair_preparation_verified": true,
+        "dispatcher_sha256": "febda69e291b51624633d8d9e314ef60de51d5c3ca7313e14684cdad70772dd0",
+        "installation_source": "local",
+        "isolated_dispatch_contract_verified": true,
+        "missing_and_wrong_seals_denied": true,
+        "previous_release_id": "clientflow-1.4.12-seq-1262",
+        "source_release_id": "clientflow-1.4.13-seq-1263",
+        "tampered_fixture_closure_denied": true,
+        "target_release_id": "clientflow-1.4.11-seq-1261",
+        "verified_pair": [
+          {
+            "manifest_sha256": "2d4bbdde6b1a491074c60f4ae1ae9eead8b53eeae50d6e25fb0ba131c4332995",
+            "prepared_runtime_sha256": "4f482fc158e16160247d65c408ab08e420c0447972ab51702d5cffbd97909481",
+            "release_id": "clientflow-1.4.11-seq-1261",
+            "source_tree_sha256": "e51b8619e861a38a81192346c0f11f7fa93fa5add71184a496f86e659c7a80a7"
+          },
+          {
+            "manifest_sha256": "669d3ccf19417592d720caa45808577085f53a4607b483c698ce2f5fe51e5332",
+            "prepared_runtime_sha256": "526edb0a2ef3d680bf87b8dd63eb4f9f9512e856efbbba74553a141fbedfc9ed",
+            "release_id": "clientflow-1.4.13-seq-1263",
+            "source_tree_sha256": "9062fe478ef97801e4b15147801c234507d0cc1a9cb00f105b7dcd8b601cbe42"
+          }
+        ]
+      }
+    ],
+    "promotion_authorized": false,
+    "registry_sha256": "fcc979c98fbd9d5f32aef5c8b37451c29a2194f6fabbec7d2275e1ed6b8a3b66",
+    "registry_write_authorized": false,
+    "reinstall_authorized": false,
+    "reviewed_source": "29ea9afc8779e1effeebc347f526ac0d90b5e11d",
+    "rollback_authorized": false,
+    "rotation_authorized": false,
+    "schema_version": 1,
+    "source_release_id": "clientflow-1.4.13-seq-1263"
+  }
+}

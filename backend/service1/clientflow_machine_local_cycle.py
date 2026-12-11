@@ -17,6 +17,7 @@ PINS = (
     ("clientflow_local_pair_1260_review.stage.json", "ec374f8d25aa0423999dd80d2f65b63725e813277c0d0dd44d74f93162f0f133"),
     ("clientflow_local_pair_1261_review.stage.json", "79ecf8e28e6aabc2fc85a79c0cb8acad41047c01bdd4594821b2618061818710"),
     ("clientflow_local_pair_1262_review.stage.json", "8926afe4b273fbf1658bc2377fda3202e18aaca3d68b8d4651af99b5a5549770"),
+    ("clientflow_local_pair_1263_review.stage.json", "2588a5da180a86f084d1e776b656a2bf4d8e2ccc0aa193374b9e20109082d529"),
 )
 FLAGS = ("actual_activation_verified", "actual_client_rollback_verified",
     "direct_forward_certified", "rollback_authorized", "reinstall_authorized",
