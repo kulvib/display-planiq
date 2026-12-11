@@ -43,7 +43,7 @@ MAX_ATTEMPTS = 3
 JOB_SECONDS = 180
 CLAIM_SECONDS = 60
 COOLDOWN_SECONDS = 300
-CAPABILITY = "browser_playback_probe"
+CAPABILITY = "browser_playback_content_probe"
 DENIED = (ValueError,RuntimeError,OSError,TypeError,KeyError,AttributeError)
 PENDING_PHASES = frozenset({
     "installation_identity", "exercise_scope", "live_same_boot",
@@ -312,10 +312,10 @@ def validate_result(row,result):
         "Actual browser challenge identity differs")
     metrics = result["metrics"]
     require(isinstance(metrics,dict) and set(metrics)=={"width","height","presented_frames",
-        "media_advance_ms","decoded_frames","object_fit"}
-        and all(type(metrics[k]) is int for k in ("width","height","presented_frames","media_advance_ms","decoded_frames"))
+        "media_advance_ms","decoded_frames","nonuniform_frames","object_fit"}
+        and all(type(metrics[k]) is int for k in ("width","height","presented_frames","media_advance_ms","decoded_frames","nonuniform_frames"))
         and (metrics["width"],metrics["height"])==(header["width"],header["height"])
-        and 3<=metrics["presented_frames"]<=metrics["decoded_frames"]<=2000
+        and 3<=metrics["nonuniform_frames"]<=metrics["presented_frames"]<=metrics["decoded_frames"]<=2000
         and 200<=metrics["media_advance_ms"]<=20000 and metrics["object_fit"]=="contain",
         "Actual browser presentation or native proportions differ")
     return {"asset_sha256":result["asset_sha256"],"generation_id":result["generation_id"],
@@ -435,6 +435,7 @@ def observe(session,client_id,*,runtime_commit,now):
     return {"job_id":row.id,"deployment_id":bound["deployment_id"],"boot_id":bound["boot_id"],
         "runtime_commit":runtime_commit,"generation_id":stored["generation_id"],
         "actual_browser_frames_verified":True,"native_proportions_verified":True,
+        "nonuniform_browser_frames_verified":True,"expected_content_verified":False,
         "decoded_geometry":stored["metrics"],"operator_ui_verified":False,
         "live_visibility_and_concurrent_rd_verified":False}
 

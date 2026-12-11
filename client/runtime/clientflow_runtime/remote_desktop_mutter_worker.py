@@ -71,25 +71,12 @@ def _call(
 
 
 def _prepare_visual_dmabuf() -> bool:
-    """Select the physically observed import path only for the exact Mutter package.
+    """No automatic visual DMA-BUF admission after I188/I194 black samples.
 
-    No package installation, compositor change, or caller-selected mode.
-    Prepare this worker's GL environment before Gst.init, as Livestream does.
-    A missing capability leaves ordinary capture available.
+    Retain the explicit diagnostic pipeline and exact marker requirement;
+    renewed automatic admission requires positive physical content evidence.
     """
-    try:
-        result = subprocess.run(
-            ["/usr/bin/dpkg-query", "-W", "-f=${db:Status-Abbrev}\\t${Version}",
-             "libmutter-18-0"],
-            capture_output=True, text=True, timeout=2, check=False,
-        )
-        if result.returncode or result.stdout.split() != ["ii", "50.1-0ubuntu2.5"]:
-            return False
-        from livestream_wayland_capture import _prepare_dmabuf_environment
-        _prepare_dmabuf_environment()
-        return True
-    except (OSError, RuntimeError, KeyError, ImportError, subprocess.SubprocessError):
-        return False
+    return False
 
 
 def _require_elements() -> None:
@@ -108,6 +95,7 @@ class MutterScreenCast:
         self.node_id: int | None = None
         self.loop: GLib.MainLoop | None = None
         self.monitor: str | None = None
+        self.area_binding = None
 
     def monitor_candidates(self, preferred: str | None) -> list[str]:
         candidates: list[str] = []
@@ -131,8 +119,21 @@ class MutterScreenCast:
             raise RuntimeError("Mutter returnerede ingen aktive monitorer")
         return candidates
 
-    def start(self, preferred_monitor: str | None) -> tuple[int, str]:
+    def display_state(self):
+        return _call(self.bus, DISPLAY_DEST, DISPLAY_ROOT, DISPLAY_IFACE,
+                     "GetCurrentState", timeout_ms=2000).unpack()
+
+    def check_area(self):
+        if self.area_binding is not None:
+            from livestream_wayland_capture import _single_monitor_area
+            if _single_monitor_area(self.display_state()) != self.area_binding:
+                raise ValueError("Visual qualification capture topology changed")
+
+    def start(self, preferred_monitor: str | None, *, visual: bool = False) -> tuple[int, str]:
         self.close()
+        if visual:
+            from livestream_wayland_capture import _single_monitor_area
+            self.area_binding = _single_monitor_area(self.display_state(), preferred_monitor or "")
         options = {"disable-animations": GLib.Variant("b", True)}
         result = _call(
             self.bus,
@@ -148,25 +149,36 @@ class MutterScreenCast:
             raise RuntimeError("Mutter returnerede ingen ScreenCast-session")
 
         last_error: Exception | None = None
-        for connector in self.monitor_candidates(preferred_monitor):
-            try:
-                result = _call(
-                    self.bus,
-                    MUTTER_DEST,
-                    self.session_path,
-                    MUTTER_SESSION_IFACE,
-                    "RecordMonitor",
-                    GLib.Variant(
-                        "(sa{sv})",
-                        (connector, {"cursor-mode": GLib.Variant("u", 1)}),
-                    ),
-                    "(o)",
-                )
-                self.stream_path = str(result.unpack()[0])
-                self.monitor = connector
-                break
-            except Exception as exc:
-                last_error = exc
+        if self.area_binding is not None:
+            _, self.monitor, area = self.area_binding
+            result = _call(
+                self.bus, MUTTER_DEST, self.session_path, MUTTER_SESSION_IFACE,
+                "RecordArea",
+                GLib.Variant("(iiiia{sv})", (*area, {"cursor-mode": GLib.Variant("u", 1)})),
+                "(o)",
+            )
+            self.stream_path = str(result.unpack()[0])
+            self.check_area()
+        else:
+            for connector in self.monitor_candidates(preferred_monitor):
+                try:
+                    result = _call(
+                        self.bus,
+                        MUTTER_DEST,
+                        self.session_path,
+                        MUTTER_SESSION_IFACE,
+                        "RecordMonitor",
+                        GLib.Variant(
+                            "(sa{sv})",
+                            (connector, {"cursor-mode": GLib.Variant("u", 1)}),
+                        ),
+                        "(o)",
+                    )
+                    self.stream_path = str(result.unpack()[0])
+                    self.monitor = connector
+                    break
+                except Exception as exc:
+                    last_error = exc
         if not self.stream_path or not self.monitor:
             raise RuntimeError(f"Ingen Mutter-monitor kunne optages: {last_error}")
 
@@ -244,6 +256,7 @@ class MutterScreenCast:
         self.stream_path = None
         self.node_id = None
         self.monitor = None
+        self.area_binding = None
 
 
 class MutterKeyboard:
@@ -526,6 +539,7 @@ class Worker:
         self.node_id: int | None = None
         self.monitor: str | None = None
         self.requested_monitor: str | None = None
+        self.visual_capture = False
         self.source_mode = "normal"
 
     def stop_capture(self) -> None:
@@ -534,6 +548,7 @@ class Worker:
         self.node_id = None
         self.monitor = None
         self.requested_monitor = None
+        self.visual_capture = False
         self.source_mode = "normal"
 
     def close(self) -> None:
@@ -542,10 +557,12 @@ class Worker:
             self.keyboard.close()
             self.keyboard = None
 
-    def _start_stream(self, requested_monitor: str | None) -> None:
+    def _start_stream(self, requested_monitor: str | None, *, visual: bool = False) -> None:
         self.pipeline.close()
-        self.node_id, self.monitor = self.cast.start(requested_monitor)
+        self.node_id, self.monitor = (self.cast.start(requested_monitor, visual=True)
+                                     if visual else self.cast.start(requested_monitor))
         self.requested_monitor = requested_monitor
+        self.visual_capture = visual
 
     def capture(self, request: dict[str, Any]) -> dict[str, Any]:
         if request.get("action") != "capture":
@@ -569,13 +586,17 @@ class Worker:
         last_error: Exception | None = None
         for attempt in range(2):
             phase = "stream_start"
+            mode = self.source_mode
             try:
-                if self.node_id is None or requested_monitor != self.requested_monitor:
-                    self._start_stream(requested_monitor)
+                if (self.node_id is None or requested_monitor != self.requested_monitor
+                        or visual != self.visual_capture):
+                    self._start_stream(requested_monitor, visual=visual)
                 assert self.node_id is not None
+                if visual:
+                    self.cast.check_area()
                 phase = "pipeline_start"
                 mode = ("dmabuf" if visual and self.visual_dmabuf and attempt == 0
-                        else self.source_mode)
+                        and self.cast.area_binding is None else self.source_mode)
                 self.pipeline.ensure(
                     self.node_id, width, height, quality,
                     native=native, source_mode=mode, visual=visual,
@@ -611,6 +632,7 @@ class Worker:
                             phase = "pixel_measurement"
                             result = measure_pixels(frame, width=WIDTH, height=HEIGHT,
                                                     stride=WIDTH * 3, channels=3, marker=marker)
+                    self.cast.check_area()
                     return {"ok": True, **result, "monitor": self.monitor,
                             "sample_observed_ns": observed_ns}
                 return {
@@ -635,7 +657,7 @@ class Worker:
                 # Recover one genuine zero-frame failure using an alternative
                 # bounded buffer negotiation. Other faults retain the existing
                 # clean restart, but never change capture transport or auth.
-                fallback = (attempt == 0 and not (visual and self.visual_dmabuf)
+                fallback = (attempt == 0 and mode != "dmabuf"
                             and "GStreamer returnerede ingen frame" in str(exc))
                 self.close()
                 if attempt == 0:
@@ -646,6 +668,7 @@ class Worker:
             except Exception:
                 if visual:
                     _report_visual_capture_denial(phase, self.pipeline, attempt)
+                    self.stop_capture()
                 raise
         raise RuntimeError(f"Mutter/PipeWire capture kunne ikke genetableres: {last_error}")
 

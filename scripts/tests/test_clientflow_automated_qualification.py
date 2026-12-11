@@ -277,6 +277,14 @@ def test_livestream_decoded_proof_is_independent_of_publication_and_concurrency(
     assert states()["livestream_actual_frames_and_proportions"]=="NOT_OBSERVED"
     monkeypatch.setattr(browser,"observe",lambda *a,**k:{"actual_browser_frames_verified":True,
         "native_proportions_verified":True})
+    assert states()["livestream_actual_frames_and_proportions"]=="NOT_OBSERVED"
+    monkeypatch.setattr(browser,"observe",lambda *a,**k:{"actual_browser_frames_verified":True,
+        "native_proportions_verified":True,"nonuniform_browser_frames_verified":True,
+        "expected_content_verified":False})
+    assert states()["livestream_actual_frames_and_proportions"]=="NOT_OBSERVED"
+    monkeypatch.setattr(browser,"observe",lambda *a,**k:{"actual_browser_frames_verified":True,
+        "native_proportions_verified":True,"nonuniform_browser_frames_verified":True,
+        "expected_content_verified":True})
     assert states()["livestream_actual_frames_and_proportions"]=="PASS"
     assert states()["livestream_tab_visibility_and_concurrent_remote_desktop"]=="NOT_OBSERVED"
     assert not run()["promotion_authorized"]

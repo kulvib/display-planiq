@@ -69,7 +69,7 @@ def fixture():
     header=q._header(row)
     result={"job_id":row.id,"nonce":"a"*64,"generation_id":GEN,"asset_sha256":wire.asset_fingerprint(header),
         "metrics":{"width":2560,"height":1080,"presented_frames":4,"decoded_frames":5,
-                   "media_advance_ms":300,"object_fit":"contain"}}
+                   "media_advance_ms":300,"nonuniform_frames":3,"object_fit":"contain"}}
     return row,header,result
 
 
@@ -82,12 +82,20 @@ def test_client_server_exact_result_and_asset_contract_agree():
         with pytest.raises(ValueError):
             q.validate_result(row,{**result,**change})
     for change in ({"width":1280},{"presented_frames":True},{"media_advance_ms":0},
-                   {"object_fit":"fill"},{"decoded_frames":2},{"pixels":"never"}):
+                   {"object_fit":"fill"},{"decoded_frames":2},{"pixels":"never"},
+                   {"nonuniform_frames":0},{"nonuniform_frames":True},{"nonuniform_frames":5}):
         metrics={**result["metrics"],**change}
         with pytest.raises(ValueError):
             q.validate_result(row,{**result,"metrics":metrics})
         with pytest.raises(ValueError):
             wire.validate_metrics(metrics,header)
+    legacy = dict(result["metrics"])
+    del legacy["nonuniform_frames"]
+    with pytest.raises(ValueError):
+        q.validate_result(row,{**result,"metrics":legacy})
+    with pytest.raises(ValueError):
+        wire.validate_metrics(legacy,header)
+    assert q.CAPABILITY == wire.CAPABILITY == "browser_playback_content_probe"
 
 
 def test_actual_source_caps_must_be_fresh_and_unchanged():
