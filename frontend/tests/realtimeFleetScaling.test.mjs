@@ -44,5 +44,6 @@ test("detail uses only a client-authorized scoped capability", () => {
   assert.match(api, /client_id=\$\{encodeURIComponent\(clientId\)\}/);
   assert.match(api, /export async function createControlRoomRealtimeCapability\(signal\)/);
   assert.match(list, /realtimeSnapshotDelayMs\(Date\.now\(\), lastRealtimeSnapshotAt\)/);
-  assert.match(list, /await resyncClientsAfterCurrentFetch\(\)/);
+  assert.match(list, /await resyncClientsAfterCurrentFetch\(signal\)/);
+  assert.match(list, /!signal\?\.aborted && isPageVisible\(\) && !isDraggingRef\.current/);
 });
