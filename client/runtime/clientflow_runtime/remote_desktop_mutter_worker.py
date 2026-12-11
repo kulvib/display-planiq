@@ -10,7 +10,9 @@ import base64
 import ctypes
 import ctypes.util
 import json
+import os
 import signal
+import subprocess
 import sys
 import time
 from typing import Any
@@ -66,6 +68,28 @@ def _call(
         timeout_ms,
         None,
     )
+
+
+def _prepare_visual_dmabuf() -> bool:
+    """Select the physically observed import path only for the exact Mutter package.
+
+    No package installation, compositor change, or caller-selected mode.
+    Prepare this worker's GL environment before Gst.init, as Livestream does.
+    A missing capability leaves ordinary capture available.
+    """
+    try:
+        result = subprocess.run(
+            ["/usr/bin/dpkg-query", "-W", "-f=${db:Status-Abbrev}\\t${Version}",
+             "libmutter-18-0"],
+            capture_output=True, text=True, timeout=2, check=False,
+        )
+        if result.returncode or result.stdout.split() != ["ii", "50.1-0ubuntu2.5"]:
+            return False
+        from livestream_wayland_capture import _prepare_dmabuf_environment
+        _prepare_dmabuf_environment()
+        return True
+    except (OSError, RuntimeError, KeyError, ImportError, subprocess.SubprocessError):
+        return False
 
 
 def _require_elements() -> None:
@@ -328,7 +352,7 @@ class FramePipeline:
     def description(node_id: int, width: int, height: int, quality: int,
                     native: bool = False, source_mode: str = "normal",
                     visual: bool = False) -> str:
-        if source_mode not in {"normal", "bounded"}:
+        if source_mode not in {"normal", "bounded", "dmabuf"} or (source_mode == "dmabuf" and not visual):
             raise ValueError("Ukendt PipeWire source mode")
         if visual:
             from remote_desktop_visual_pattern import WIDTH, HEIGHT
@@ -339,6 +363,13 @@ class FramePipeline:
         source_options = (
             " min-buffers=2 max-buffers=4 use-bufferpool=false"
             if source_mode == "bounded" else ""
+        )
+        gpu_import = (
+            "! video/x-raw(memory:DMABuf),format=DMA_DRM "
+            "! glupload ! glcolorconvert "
+            "! video/x-raw(memory:GLMemory),format=RGBA,texture-target=2D "
+            "! gldownload ! video/x-raw,format=RGBA "
+            if source_mode == "dmabuf" else ""
         )
         if native:
             description = (
@@ -355,6 +386,7 @@ class FramePipeline:
             encoder = "" if visual else f"! jpegenc quality={quality} "
             description = (
                 f"pipewiresrc path={node_id} do-timestamp=true on-disconnect=error keepalive-time=100{source_options} "
+                f"{gpu_import}"
                 "! queue max-size-buffers=2 leaky=downstream "
                 "! videoconvert ! videoscale "
                 f"! video/x-raw,width={width},height={height},pixel-aspect-ratio=1/1{raw_format} "
@@ -484,7 +516,8 @@ def _report_visual_capture_denial(phase, pipeline, attempt):
 
 
 class Worker:
-    def __init__(self) -> None:
+    def __init__(self, *, visual_dmabuf: bool = False) -> None:
+        self.visual_dmabuf = visual_dmabuf
         self.cast = MutterScreenCast()
         # Capture must remain available even when keyboard injection dependencies
         # (e.g. libxkbcommon) are missing or disabled in the kiosk session.
@@ -541,9 +574,11 @@ class Worker:
                     self._start_stream(requested_monitor)
                 assert self.node_id is not None
                 phase = "pipeline_start"
+                mode = ("dmabuf" if visual and self.visual_dmabuf and attempt == 0
+                        else self.source_mode)
                 self.pipeline.ensure(
                     self.node_id, width, height, quality,
-                    native=native, source_mode=self.source_mode, visual=visual,
+                    native=native, source_mode=mode, visual=visual,
                 )
                 phase = "sample"
                 observation = self.pipeline.capture(visual=True) if visual else self.pipeline.capture()
@@ -556,6 +591,26 @@ class Worker:
                     phase = "pixel_measurement"
                     result = measure_pixels(frame, width=WIDTH, height=HEIGHT,
                                             stride=WIDTH * 3, channels=3, marker=marker)
+                    # A newly negotiated DMA-BUF stream can deliver a sample
+                    # that does not prove visible content. Allow at most two
+                    # more real samples on this stream; never admit a uniform
+                    # frame, synthesize pixels or replay a cached observation.
+                    if mode == "dmabuf":
+                        for _ in range(2):
+                            if result["nonuniform"]:
+                                break
+                            phase = "sample"
+                            frame, actual_width, actual_height, sample_kind, stamp, _ = (
+                                self.pipeline.capture(visual=True)
+                            )
+                            phase = "sample_identity"
+                            if ((actual_width, actual_height) != (WIDTH, HEIGHT)
+                                    or sample_kind != "new" or stamp <= observed_ns):
+                                raise ValueError("Missing new exact visual capture")
+                            observed_ns = stamp
+                            phase = "pixel_measurement"
+                            result = measure_pixels(frame, width=WIDTH, height=HEIGHT,
+                                                    stride=WIDTH * 3, channels=3, marker=marker)
                     return {"ok": True, **result, "monitor": self.monitor,
                             "sample_observed_ns": observed_ns}
                 return {
@@ -580,7 +635,8 @@ class Worker:
                 # Recover one genuine zero-frame failure using an alternative
                 # bounded buffer negotiation. Other faults retain the existing
                 # clean restart, but never change capture transport or auth.
-                fallback = attempt == 0 and "GStreamer returnerede ingen frame" in str(exc)
+                fallback = (attempt == 0 and not (visual and self.visual_dmabuf)
+                            and "GStreamer returnerede ingen frame" in str(exc))
                 self.close()
                 if attempt == 0:
                     if fallback:
@@ -623,9 +679,14 @@ def _write(payload: dict[str, Any]) -> None:
 def main() -> int:
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
+    visual_dmabuf = _prepare_visual_dmabuf()
     Gst.init(None)
     _require_elements()
-    worker = Worker()
+    visual_dmabuf = visual_dmabuf and all(
+        Gst.ElementFactory.find(name) is not None
+        for name in ("glupload", "glcolorconvert", "gldownload")
+    )
+    worker = Worker(visual_dmabuf=visual_dmabuf)
     try:
         for raw in sys.stdin:
             if _STOP:
