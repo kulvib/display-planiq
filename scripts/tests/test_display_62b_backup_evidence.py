@@ -150,6 +150,11 @@ def test_ci_contract_proves_real_isolated_database_restore_not_just_listing():
     assert 'pg_restore --exit-on-error --single-transaction' in workflow
     assert 'display-62b-isolated-restore' in workflow
     assert '--network none' in workflow
+    assert 'RESTORE_IMAGE: postgres:18.4@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636' in workflow
+    assert workflow.index('Prefetch exact isolated restore image') < workflow.index('Build PostgreSQL plus Display backend image')
+    assert 'docker run --pull=never -d --name display-62b-isolated-restore' in workflow
+    assert 'docker image inspect "$RESTORE_IMAGE" >/dev/null' in workflow
+    assert '"$RESTORE_IMAGE"' in workflow
     assert 'SELECT id FROM ci_persistence_marker.proof' in workflow
     assert 'SELECT count(*) FROM alembic_version' in workflow
     assert 'DISPLAY_62B_CI_FIXTURE_RESTORE_PASS' in workflow
@@ -210,3 +215,46 @@ def test_offline_restore_wrapper_requires_isolation_and_closed_release():
     assert 'DISPLAY_62B_OFFLINE_RESTORE_PASS' in script
     assert '--network host' not in script
     assert 'docker cp' not in script
+
+
+@pytest.mark.parametrize("failures,inspect_status,expected_attempts,expected_status", [
+    (0, 0, 1, 0),
+    (1, 0, 2, 0),
+    (4, 0, 4, 1),
+    (0, 1, 1, 1),
+])
+def test_restore_image_prefetch_retries_only_pinned_pull_and_fails_closed(
+    tmp_path, failures, inspect_status, expected_attempts, expected_status,
+):
+    # Execute the actual workflow shell with a synthetic registry/daemon.
+    # No Docker daemon, live network, database or production secrets.
+    import textwrap
+    workflow = (ROOT / '.github/workflows/single-node-smoke.yml').read_text()
+    image = 'postgres:18.4@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636'
+    step = workflow.split('      - name: Prefetch exact isolated restore image\n', 1)[1]
+    step = step.split('      - name: Build PostgreSQL plus Display backend image\n', 1)[0]
+    shell = textwrap.dedent(step.split('        run: |\n', 1)[1])
+    docker = tmp_path / 'docker'
+    docker.write_text("""#!/bin/bash
+set -eu
+if [[ "$1" == pull && "$2" == "$RESTORE_IMAGE" ]]; then
+  n=$(cat "$COUNTER"); n=$((n+1)); echo "$n" > "$COUNTER"
+  (( n > FAILURES ))
+elif [[ "$*" == "image inspect $RESTORE_IMAGE" ]]; then
+  exit "$INSPECT_STATUS"
+else exit 99; fi
+""")
+    sleep = tmp_path / 'sleep'
+    sleep.write_text('#!/bin/sh\nexit 0\n')
+    docker.chmod(0o755)
+    sleep.chmod(0o755)
+    counter = tmp_path / 'count'
+    counter.write_text('0\n')
+    env = {**os.environ, 'PATH': str(tmp_path) + os.pathsep + os.environ['PATH'],
+           'RESTORE_IMAGE': image, 'COUNTER': str(counter),
+           'FAILURES': str(failures), 'INSPECT_STATUS': str(inspect_status)}
+    result = subprocess.run(['bash', '-c', shell], env=env, text=True,
+                            capture_output=True, timeout=15)
+    assert result.returncode == expected_status, result.stderr
+    assert int(counter.read_text()) == expected_attempts
+    assert ('DISPLAY_RESTORE_IMAGE_READY=PASS' in result.stdout) == (expected_status == 0)

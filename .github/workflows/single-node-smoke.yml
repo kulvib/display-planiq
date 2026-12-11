@@ -17,10 +17,27 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: read
+    env:
+      RESTORE_IMAGE: postgres:18.4@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Prefetch exact isolated restore image
+        shell: bash
+        run: |
+          set -euo pipefail
+          for delay in 0 5 15 30; do
+            if (( delay > 0 )); then sleep "$delay"; fi
+            if timeout --kill-after=5s 90s docker pull "$RESTORE_IMAGE"; then
+              docker image inspect "$RESTORE_IMAGE" >/dev/null
+              echo 'DISPLAY_RESTORE_IMAGE_READY=PASS'
+              exit 0
+            fi
+            echo "Pinned restore image pull failed (delay=$delay seconds)" >&2
+          done
+          echo 'Pinned restore image unavailable after four attempts' >&2
+          exit 1
       - name: Build PostgreSQL plus Display backend image
         run: docker build --file backend/Dockerfile.single-node --tag display-single-node:ci --build-arg RENDER_GIT_COMMIT="$(git rev-parse HEAD)" .
       - name: Verify build-embedded source ZIP against the tracked checkout
@@ -306,9 +323,9 @@ jobs:
             pg_restore --list < "$dump" >/dev/null
 
           # Throwaway isolated PostgreSQL, no host port or network access.
-          docker run -d --name display-62b-isolated-restore \
+          docker run --pull=never -d --name display-62b-isolated-restore \
             --network none -e POSTGRES_PASSWORD=disposable-ci-only-password \
-            postgres:18.4@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636
+            "$RESTORE_IMAGE"
           # Official image starts a temporary socket-only server during initdb.
           # Wait until its entrypoint has exec'd the final postgres as PID 1.
           for attempt in $(seq 1 60); do
