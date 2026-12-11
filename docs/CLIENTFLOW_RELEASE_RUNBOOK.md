@@ -2269,3 +2269,30 @@ guards remain unchanged. No sandbox permission, broker timeout or
 release proof requirement changes. This is a candidate correction
 requiring green CI and actual installed-release verification, not
 a physical PASS. RDP post-map denial remains separately unresolved.
+
+
+### 69F-I147 — bind stable real viewer geometry before physical mapping
+
+The prior I146-D head 71a149cd passed CI 48746491823, PostgreSQL
+48746491814 and real Chromium MSE 48746491854. Render remained
+26/33 on the installed 1262. The RD worker previously accepted
+any unoccluded canvas dimensions after transport progress, without
+checking the same fit/centering/outer-viewport contract that its
+first actual challenge observation requires, without establishing
+stable geometry and without preserving the viewer tree across
+the root mapping. Transport readiness is not proof of desktop
+paint. I147 applies the existing complete-fit contract before
+begin, requires two matching observations in the existing startup
+budget, retains exact document and iframe identity, and confirms
+that native 1:1 can fit without clipping. A changed document fails
+closed rather than being adopted by the exercise. The challenge
+marker, actual compositor screenshot, input sequence and physical
+root cleanup receipts are still required. No extension of physical
+challenge lifetime or relaxation of proof. These are independently
+identified contract gaps; the earlier post-map failure is not
+proven to originate here. Verify installed candidate physically.
+
+The I145 viewer reconciliation excludes only unseen leave
+tombstones, preserving nullable historical end reasons in the
+grace lookup. The sweep delegates to the same locked per-client
+reconciliation; no duplicate sweep policy or schema change.
