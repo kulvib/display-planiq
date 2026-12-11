@@ -30,7 +30,10 @@ test("superadmin administration includes a viewport-bounded multi-client livestr
   assert.match(admin, /key: "livestream"[\s\S]*superadminOnly: true[\s\S]*viewerAllowed: false/);
   assert.match(admin, /<LivestreamOverview \/>/);
   assert.match(wall, /IntersectionObserver/);
-  assert.match(wall, /source: "superadmin_livestream_wall"/);
+  assert.match(wall, /source: isTouchHandset \? "superadmin_livestream_wall" : desktop\.presenceSource\(\)/);
+  assert.match(wall, /makeId:desktop\.viewerId/);
+  assert.match(wall, /useDesktopLivestreamSession\(/);
+  assert.match(wall, /desktop\.canView\(desktop\.revision\)/);
   assert.match(wall, /active_viewers/);
   assert.match(wall, /PAGE_HIDDEN_WARM_GRACE_MS = 30_000/);
   assert.match(wall, /viewer-heartbeat/);
