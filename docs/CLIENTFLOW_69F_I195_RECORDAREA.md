@@ -30,3 +30,30 @@ I194 did not itself prove the Shout marker or native RDP browser marker.
 CI adds actual positive HLS TS/fMP4 fixtures and rejects uniform black and solid
 red fixtures, checks legacy/malformed receipts, and verifies that unbound
 nonuniform content cannot satisfy the aggregate gate.
+
+## I197 — native RDP initial surface readiness and deliberate input arming
+
+I190 failed three times at presentation_initial_fit/marker_match after the
+root reported mapping. Review found two independent shortcomings: GTK
+reported ready on focus/mapping without proving the initial marker draw, and
+any motion in the left target could advance the initial marker before the
+browser finished its presentation exercise. Neither is asserted to be the
+confirmed physical cause.
+
+The fixed GTK child now requires a draw of the initial marker and completion
+of that same Gdk frame before emitting the existing exact readiness marker.
+The hard lifetime, root authorization, browser identity, and final process
+receipt remain unchanged. After the complete presentation exercise, the
+browser performs a real neutral-center click to arm the pointer challenge,
+re-observes the same marker at the same geometry, then moves left. All five
+original gestures still require six distinct seed-bound markers, ordered
+actual GTK events, stable compositor evidence and cleanup. An unsolicited
+motion, incomplete arm or leaving the surface cannot consume the initial
+marker. The fixed failure classification distinguishes uniform and
+nonuniform mismatched browser surfaces without leaking any color or marker.
+
+Deterministic tests cover draw/paint ordering, unsolicited motion, wrong and
+incomplete arm, geometry/navigation rejection during arming, and both
+classes of marker mismatch. They are not a physical GTK/FreeRDP proof.
+The generation-bound expected HLS challenge scheduler is still open; the
+aggregate continues to reject mere nonuniform playback as a release PASS.

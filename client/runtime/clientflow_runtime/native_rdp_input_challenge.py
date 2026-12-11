@@ -11,6 +11,7 @@ import re
 PHASES = ("pointer", "click", "drag", "scroll", "keyboard", "complete")
 LEFT = (.25, .5)
 RIGHT = (.75, .5)
+ARM = (.5, .5)
 
 # One shared physical surface clock for GTK and the browser exercise.
 HARD_SECONDS = 45
@@ -48,6 +49,27 @@ def near(value,target):
     return value is not None and abs(value[0]-target[0])<=.045 and abs(value[1]-target[1])<=.09
 
 
+class InitialPaint:
+    """Local initial marker draw and same-frame paint completion, not RDP proof."""
+    def __init__(self, marker):
+        self.marker = marker
+        self.reset()
+
+    def reset(self):
+        self.drawn_frame = None
+        self.painted = False
+
+    def draw_completed(self, frame, marker):
+        if type(frame) is not int or frame < 0:
+            raise ValueError("Invalid challenge paint frame")
+        self.drawn_frame = frame if marker == self.marker else None
+        self.painted = False
+
+    def after_paint(self, frame):
+        if type(frame) is int and self.drawn_frame is not None and frame == self.drawn_frame:
+            self.painted = True
+
+
 class InputChallenge:
     """Requires ordered actual local gestures, never a remote 'step passed' flag."""
 
@@ -59,6 +81,7 @@ class InputChallenge:
         self._drag_crossed=False
         self._key_pressed=False
         self._position=None
+        self._pointer_armed=False
 
     @property
     def phase(self):
@@ -72,6 +95,7 @@ class InputChallenge:
         if self.phase=="complete":
             return False
         self._phase+=1
+        self._pointer_armed=False
         self._pressed=False
         self._drag_origin=None
         self._drag_crossed=False
@@ -80,23 +104,35 @@ class InputChallenge:
 
     def motion(self,x,y):
         self._position=point(x,y)
-        if self.phase=="pointer" and near(self._position,LEFT):
+        # Mapping/focus and unsolicited motion must not consume the initial
+        # presentation marker. Require a deliberate neutral click first.
+        if self.phase=="pointer" and self._pointer_armed and near(self._position,LEFT):
             return self._advance()
         return False
 
     def leave(self):
         self._position=None
+        self._pointer_armed=False
         self._pressed=False
         self._drag_origin=None
         self._drag_crossed=False
         self._key_pressed=False
 
     def click_press(self,x,y,count):
-        if self.phase=="click":
+        if self.phase=="pointer":
+            self._pointer_armed=False
+            self._pressed=(type(count) is int and count==1 and near(point(x,y),ARM))
+        elif self.phase=="click":
             self._pressed=(type(count) is int and count==1 and near(point(x,y),LEFT))
         return False
 
     def click_release(self,x,y,count):
+        if self.phase=="pointer":
+            pressed,self._pressed=self._pressed,False
+            self._pointer_armed=(pressed and type(count) is int and count==1
+                                 and near(point(x,y),ARM))
+            # Arming never changes the visual marker or awards a gesture.
+            return False
         if self.phase!="click":
             return False
         pressed,self._pressed=self._pressed,False

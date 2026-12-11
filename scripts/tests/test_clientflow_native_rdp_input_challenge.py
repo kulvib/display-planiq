@@ -25,6 +25,10 @@ def test_ordered_local_input_receives_one_distinct_marker_per_step():
     c=q.InputChallenge(SEED)
     seen=[c.marker]
     assert c.phase=="pointer"
+    assert not c.motion(.25,.5)
+    assert not c.click_press(.5,.5,1)
+    assert not c.click_release(.5,.5,1)
+    assert c.marker==seen[0]
     assert c.motion(.25,.5)
     seen.append(c.marker)
     assert c.phase=="click"
@@ -53,6 +57,16 @@ def test_out_of_order_wrong_position_and_incomplete_gestures_cannot_pass():
     assert not c.click_release(.25,.5,1)
     assert not c.motion(.75,.5)
     assert not c.motion(float("nan"),.5)
+    assert not c.motion(.25,.5)
+    assert not c.click_press(.5,.5,1)
+    assert not c.click_release(.75,.5,1)
+    assert not c.motion(.25,.5)
+    assert not c.click_press(.5,.5,1)
+    assert not c.click_release(.5,.5,1)
+    c.leave()
+    assert not c.motion(.25,.5)
+    assert not c.click_press(.5,.5,1)
+    assert not c.click_release(.5,.5,1)
     assert c.motion(.25,.5)
     assert not c.click_release(.25,.5,1)
     c.click_press(.75,.5,1)
@@ -91,3 +105,43 @@ def test_out_of_order_wrong_position_and_incomplete_gestures_cannot_pass():
     assert not c.key_release(True,True)
     c.key_press(True,True)
     assert c.key_release(True,True)
+
+
+def test_initial_marker_requires_draw_and_same_frame_paint():
+    marker=q.markers(SEED)[0]
+    paint=q.InitialPaint(marker)
+    assert not paint.painted
+    paint.after_paint(1)
+    assert not paint.painted
+    paint.draw_completed(2,marker)
+    assert not paint.painted
+    paint.after_paint(3)
+    assert not paint.painted
+    paint.draw_completed(4,q.markers(SEED)[1])
+    paint.after_paint(4)
+    assert not paint.painted
+    paint.draw_completed(5,marker)
+    paint.after_paint(5)
+    assert paint.painted
+    paint.reset()
+    assert not paint.painted
+    paint.after_paint(5)
+    assert not paint.painted
+
+
+def test_presentation_marker_stays_fixed_until_deliberate_arming_and_pointer():
+    c=q.InputChallenge(SEED)
+    initial=c.marker
+    for _ in range(10):
+        for x,y in (q.LEFT,q.RIGHT,q.ARM):
+            assert not c.motion(x,y)
+        assert not c.click_press(*q.LEFT,1)
+        assert not c.click_release(*q.LEFT,1)
+        assert c.marker==initial and c.phase=="pointer"
+    assert not c.click_release(*q.ARM,1)
+    assert not c.motion(*q.LEFT)
+    assert not c.click_press(*q.ARM,1)
+    assert not c.click_release(*q.ARM,1)
+    assert c.marker==initial
+    assert c.motion(*q.LEFT)
+    assert c.marker!=initial and c.phase=="click"

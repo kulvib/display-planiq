@@ -11,10 +11,10 @@ import time
 
 # The installed helper may be launched as a script by the trusted local broker.
 if __package__:
-    from .native_rdp_input_challenge import InputChallenge, LEFT, RIGHT, HARD_SECONDS, FINAL_SECONDS, READY_SECONDS
+    from .native_rdp_input_challenge import InputChallenge, InitialPaint, LEFT, RIGHT, ARM, HARD_SECONDS, FINAL_SECONDS, READY_SECONDS
     from .remote_desktop_shout import _wayland_display
 else:
-    from native_rdp_input_challenge import InputChallenge, LEFT, RIGHT, HARD_SECONDS, FINAL_SECONDS, READY_SECONDS
+    from native_rdp_input_challenge import InputChallenge, InitialPaint, LEFT, RIGHT, ARM, HARD_SECONDS, FINAL_SECONDS, READY_SECONDS
     from remote_desktop_shout import _wayland_display
 
 READY = "CLIENTFLOW_RDP_INPUT_MAPPED_V1"
@@ -49,6 +49,9 @@ def main():
         area=Gtk.DrawingArea()
         area.set_focusable(True)
         window.set_child(area)
+        initial_paint=InitialPaint(challenge.marker)
+        paint_clock=None
+        paint_handler=None
 
         def draw(_area,cr,width,height):
             marker=challenge.marker
@@ -59,10 +62,12 @@ def main():
                 cr.rectangle(x,0,(i+1)*width/24-x,height)
                 cr.fill()
             # Center guide only, leaving both visual verification bands clear.
-            for x,y in (LEFT,RIGHT):
+            for x,y in (LEFT,ARM,RIGHT):
                 cr.set_source_rgb(1,1,1)
                 cr.arc(x*width,y*height,min(width,height)*.025,0,6.284)
                 cr.fill()
+            if not ready and paint_clock is not None:
+                initial_paint.draw_completed(paint_clock.get_frame_counter(),marker)
         area.set_draw_func(draw)
 
         def focused_surface():
@@ -127,7 +132,7 @@ def main():
         area.add_controller(keys)
 
         def tick():
-            nonlocal ready,completed
+            nonlocal ready,completed,paint_clock,paint_handler
             now=time.monotonic()
             if now-started>=HARD_SECONDS:
                 close()
@@ -135,9 +140,29 @@ def main():
             if not ready:
                 area.grab_focus()
                 if focused_surface():
-                    ready=True
-                    print(READY,flush=True)
-                elif now-started>=READY_SECONDS:
+                    clock=area.get_frame_clock()
+                    if clock is not None and clock!=paint_clock:
+                        if paint_clock is not None and paint_handler is not None:
+                            paint_clock.disconnect(paint_handler)
+                        paint_clock=clock
+                        initial_paint.reset()
+                        paint_handler=clock.connect("after-paint",
+                            lambda current:initial_paint.after_paint(current.get_frame_counter()))
+                        area.queue_draw()
+                    elif clock is not None and initial_paint.painted:
+                        # Mapping/focus alone was insufficient: the initial
+                        # marker must have been drawn and its frame processed.
+                        # The independent RDP browser still has to match it.
+                        clock.disconnect(paint_handler)
+                        paint_handler=None
+                        ready=True
+                        print(READY,flush=True)
+                else:
+                    if paint_clock is not None and paint_handler is not None:
+                        paint_clock.disconnect(paint_handler)
+                    paint_clock=paint_handler=None
+                    initial_paint.reset()
+                if not ready and now-started>=READY_SECONDS:
                     close()
                     return GLib.SOURCE_REMOVE
             elif not focused_surface():
