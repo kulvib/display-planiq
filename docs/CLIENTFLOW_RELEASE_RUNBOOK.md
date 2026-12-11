@@ -2321,3 +2321,27 @@ restart, hide/show, logout and no duplicate scope. These are
 functional browser lifecycle corrections, not authenticated live
 browser qualification producers; the three outstanding browser
 gates remain NOT_OBSERVED until independently exercised.
+
+
+### 69F-I150 — stage next ordinary 1.4.13/1263 candidate
+
+PR 601 merged at 32524a79fb53d4f1762336bf493d2a1e3d134b24.
+Exact main CI 48754765387 succeeded. Automatic build admission
+48755653557 succeeded with NO_NEW_BUILD_ELIGIBLE_SOURCE; the
+existing source still identified 1.4.12/1262. Both Render services
+were still on c08346ed. The latest inspected runtime observation
+at 09:36:42Z on 2026-12-11 was 26/33 PASS, 0 FAIL, 7 NOT_OBSERVED.
+Prepare only the next ordinary candidate version and sequence, using
+the version-neutral reviewed predecessor contract. Registry revision
+12 stays closed with retained 1255, 1261 and 1262. No registry,
+policy, catalog, signer, deployment, rotation or database changes.
+The canonical build admission must independently check the complete
+reviewed predecessor and remote unpublished identity before dispatch.
+The exact signed archive, independent audit, closed successor review
+and actual store/capacity observations are separate requirements.
+I146-D and I147 remain physically unverified until the new candidate
+is installed through the authorized procedure. Existing 1262 PASS
+observations are not transferable proof of the next release. Recheck
+same-boot, installation-specific rollback and natural calendar evidence
+without forcing calendar changes or counting synthetic tests as PASS.
+No pilot or special distribution. Preserve the three-release limit.
