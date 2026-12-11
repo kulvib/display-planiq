@@ -41,23 +41,34 @@ async def run_probe(message, capture_socket, *, rpc=call, sleep=asyncio.sleep,
     start = clock()
     monitor = None
     previous = -1
+    sample_phase = "not_started"
 
     async def invoke(action, **fields):
         return await asyncio.to_thread(rpc, capture_socket, {"action":action, **fields}, timeout=15)
 
     async def sample(expected):
-        nonlocal monitor, previous
+        nonlocal monitor, previous, sample_phase
+        sample_phase = "capture_rpc"
         asked = clock()
         value = await invoke("qualification_visual_frame", marker=marker)
-        stamp = value.get("sample_observed_ns")
-        require(set(value) == {"marker_visible","nonuniform","monitor","sample_observed_ns"}
-                and value["marker_visible"] is expected and value["nonuniform"] is True
-                and isinstance(value["monitor"],str) and bool(value["monitor"])
-                and type(stamp) is int and asked <= stamp <= clock() and stamp > previous)
+        sample_phase = "response_shape"
+        require(isinstance(value,dict)
+                and set(value) == {"marker_visible","nonuniform","monitor","sample_observed_ns"})
+        stamp = value["sample_observed_ns"]
+        sample_phase = "marker"
+        require(value["marker_visible"] is expected)
+        sample_phase = "nonuniform"
+        require(value["nonuniform"] is True)
+        sample_phase = "monitor_identity"
+        require(isinstance(value["monitor"],str) and bool(value["monitor"]))
+        sample_phase = "freshness"
+        require(type(stamp) is int and asked <= stamp <= clock() and stamp > previous)
+        sample_phase = "same_monitor"
         if monitor is None:
             monitor = value["monitor"]
         require(monitor == value["monitor"])
         previous = stamp
+        sample_phase = "complete"
         return (stamp - start)//1_000_000
 
     async def status():
@@ -106,6 +117,8 @@ async def run_probe(message, capture_socket, *, rpc=call, sleep=asyncio.sleep,
         # Fixed stage only: never emit the challenge, monitor, raw RPC,
         # exception string, or a pixel buffer. Propagate the original denial.
         print("CLIENTFLOW_VISUAL_SHOUT_DENIED=" + phase, file=sys.stderr, flush=True)
+        print("CLIENTFLOW_VISUAL_SHOUT_SAMPLE_PHASE=" + sample_phase,
+              file=sys.stderr, flush=True)
         raise
     finally:
         try:

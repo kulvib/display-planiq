@@ -6,7 +6,7 @@ import {
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import client from "../../api/client";
 import { assertActiveAuthSession, getAuthSessionSignal, createReleaseAdministrationRealtimeCapability, waitForControlRoomRealtime, cancelClientflowDeployment } from "../../api";
-import { createRealtimeRequestScope, realtimeRetryDelayMs, waitForRealtimeRetry } from "../../utils/controlRoomRealtimeLifecycle.mjs";
+import { createRealtimeRequestScope, realtimeRetryDelayMs, waitForRealtimeRetry, readRealtimeCapability, readRealtimeWake } from "../../utils/controlRoomRealtimeLifecycle.mjs";
 import AdminRefreshButton from "../../components/AdminRefreshButton";
 import ClientFlowDeploymentHistory, { ClientFlowOperationHistory, ClientFlowActiveRollback } from "./ClientFlowDeploymentHistory";
 import ClientFlowFleetOverview from "./ClientFlowFleetOverview";
@@ -113,11 +113,7 @@ export default function ClientFlowReleaseAdministration({engineering = false} = 
             if (!capability) {
               const issued = await createReleaseAdministrationRealtimeCapability(signal);
               if (signal.aborted) break;
-              capability = issued?.capability;
-              generation = Number(issued?.generation);
-              if (!capability || !Number.isSafeInteger(generation) || generation < 0) {
-                throw new Error("Release-realtime-capability mangler");
-              }
+              ({ capability, generation } = readRealtimeCapability(issued));
               attemptedSnapshot = true;
               const snapshotOk = await refresh();
               if (signal.aborted) break;
@@ -126,17 +122,15 @@ export default function ClientFlowReleaseAdministration({engineering = false} = 
             }
             const result = await waitForControlRoomRealtime(capability, generation, 25, signal);
             if (signal.aborted) break;
-            const next = Number(result?.generation);
-            if (!Number.isSafeInteger(next) || next < 0) throw new Error("Ugyldig release-realtime-status");
-            if (next < generation) {
+            const next = readRealtimeWake(result, generation);
+            if (next.reset) {
               setLiveStatus("connecting");
               capability = null; // process restart; re-subscribe and resync
               continue;
             }
             failures = 0;
-            if (result?.changed === true || next > generation ||
-                performance.now() >= rollbackExpiryDeadline.current) {
-              generation = next;
+            if (next.changed || performance.now() >= rollbackExpiryDeadline.current) {
+              generation = next.generation;
               if (!await waitForRealtimeRetry(750, signal)) break;
               if (!await refresh()) throw new Error("Release-status kunne ikke verificeres");
             }

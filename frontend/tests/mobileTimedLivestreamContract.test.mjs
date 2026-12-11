@@ -53,7 +53,8 @@ test("portrait and landscape phone livestream start stop use only viewer leases"
     assert.doesNotMatch(view, /sendLivestreamCommand\(clientId, "livestream_stop"/);
   }
   assert.match(wall, /pageMediaActive && intersecting && clientOnline && mobileViewerActive/);
-  assert.match(wall, /if \(cancelled\) \{[\s\S]*?livestream_wall_late_heartbeat/);
+  assert.match(wall, /lateSource: "livestream_wall_late_heartbeat"/);
+  assert.match(wall, /lease\.retire\("livestream_wall_inactive"\)/);
   assert.match(detail, /!clientId \|\| inactivityStopped \|\| !mobileViewerActive/);
   assert.match(detail, /!clientId \|\| inactivityStopped \|\| !pageVisible \|\| !hasMediaCapability \|\| !mobileViewerActive/);
   assert.match(detail, /!clientId \|\| !serverReady \|\| inactivityStopped \|\| !pageVisible \|\| !hasMediaCapability \|\| !mobileViewerActive/);

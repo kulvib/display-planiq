@@ -28,7 +28,7 @@ const ClientCalendarDialog = lazy(() => import("../calendarpage/ClientCalendarDi
 import { ubuntuInventoryView } from "../../utils/controlRoomPresentation.mjs";
 import { compactDarkChipSx } from "../../utils/chipStyles";
 import { isPageVisible } from "../../utils/pageVisibility";
-import { createRealtimeRequestScope, realtimeRetryDelayMs, waitForRealtimeRetry } from "../../utils/controlRoomRealtimeLifecycle.mjs";
+import { createRealtimeRequestScope, realtimeRetryDelayMs, waitForRealtimeRetry, readRealtimeCapability, readRealtimeWake, bindVisibleRealtime } from "../../utils/controlRoomRealtimeLifecycle.mjs";
 import { receiveBrowserCountdown, formatBrowserCountdownStatus } from "./browserCountdown.mjs";
 import { useAuth } from "../../auth/AuthProvider";
 
@@ -1113,20 +1113,17 @@ export default function ClientDetailsPage({
             if (!capability) {
               const issued = await createReleaseAdministrationRealtimeCapability(signal);
               if (signal.aborted) break;
-              capability = issued?.capability;
-              generation = Number(issued?.generation);
-              if (!capability || !Number.isSafeInteger(generation) || generation < 0) throw new Error("Release-capability mangler");
+              ({ capability, generation } = readRealtimeCapability(issued));
               await refreshClientflowDeployment();
             }
             if (signal.aborted) break;
             const wake = await requestControlRoomRealtimeWait(capability, generation, 25, signal);
             if (signal.aborted) break;
-            const next = Number(wake?.generation);
-            if (!Number.isSafeInteger(next) || next < 0) throw new Error("Ugyldig release-generation");
-            if (next < generation) { capability = null; continue; }
+            const next = readRealtimeWake(wake, generation);
+            if (next.reset) { capability = null; continue; }
             failures = 0;
-            if (wake?.changed === true || next > generation) {
-              generation = next;
+            if (next.changed) {
+              generation = next.generation;
               if (!await waitForRealtimeRetry(750, signal)) break;
               await refreshClientflowDeployment();
             }
@@ -1256,7 +1253,7 @@ export default function ClientDetailsPage({
   // fallback polling remains for reconciliation after lost events/restarts.
   useEffect(() => {
     if (!client?.id) return undefined;
-    const scope = createRealtimeRequestScope(getAuthSessionSignal());
+    const runVisible = async (scope) => {
     const { signal } = scope;
     // Keep the existing capability/generation/25s contract while providing a
     // route-scoped abort signal to the actual HTTP long-poll request.
@@ -1273,9 +1270,7 @@ export default function ClientDetailsPage({
           if (!capability) {
             const issued = await createControlRoomRealtimeCapability(client.id, signal);
             if (signal.aborted) break;
-            capability = issued?.capability || null;
-            generation = Number(issued?.generation || 0);
-            if (!capability) throw new Error("Realtime-capability mangler");
+            ({ capability, generation } = readRealtimeCapability(issued));
             // Latch a resync after subscription. If the hot poll is currently
             // fetching, the latch is consumed immediately after that fetch so
             // the capability-generation boundary cannot lose a state change.
@@ -1290,9 +1285,10 @@ export default function ClientDetailsPage({
           const wake = await waitForControlRoomRealtime(capability, generation, 25);
           if (signal.aborted) break;
           failures = 0;
-          const nextGeneration = Number(wake?.generation || generation);
-          const changed = wake?.changed === true || nextGeneration > generation;
-          generation = Math.max(generation, nextGeneration);
+          const next = readRealtimeWake(wake, generation);
+          if (next.reset) { capability = null; continue; }
+          const changed = next.changed;
+          generation = next.generation;
           if (changed && isPageVisible()) {
             hotPollRealtimeResyncRef.current = true;
             if (typeof hotPollWakeRef.current === "function") {
@@ -1307,8 +1303,9 @@ export default function ClientDetailsPage({
         }
       }
     };
-    void run();
-    return () => scope.cancel();
+    await run();
+    };
+    return bindVisibleRealtime({ document, authSignal: getAuthSessionSignal(), run: runVisible });
   }, [client?.id]);
 
   // ---------------------------------------------------------------------------
@@ -1324,6 +1321,7 @@ export default function ClientDetailsPage({
   useEffect(() => {
     if (!client?.id) return;
     mountedRef.current = true;
+    const pollScope = createRealtimeRequestScope(getAuthSessionSignal());
     let cancelled = false;
     let nextPollMs = CHROME_STATUS_ACTIVE_POLL_MS;
 
@@ -1350,14 +1348,14 @@ export default function ClientDetailsPage({
     document.addEventListener("visibilitychange", wakeWhenVisible);
 
     async function poll() {
-      while (!cancelled && mountedRef.current) {
+      while (!cancelled && !pollScope.signal.aborted && mountedRef.current) {
         if (!isPageVisible()) {
           await waitForNextPoll(CHROME_STATUS_HIDDEN_CHECK_MS);
           continue;
         }
         try {
-          const data = await getChromeStatus(client.id);
-          if (cancelled || !mountedRef.current) break;
+          const data = await getChromeStatus(client.id, { signal: pollScope.signal });
+          if (cancelled || pollScope.signal.aborted || !mountedRef.current) break;
 
           const pendingChromeAction = String(data?.pending_chrome_action ?? "none").toLowerCase();
           hotPollObservationRef.current = {
@@ -1451,6 +1449,7 @@ export default function ClientDetailsPage({
           // Presence is canonical server state. If the hot poll cannot obtain a
           // fresh server evaluation, fail closed locally instead of keeping a
           // stale online value. Retry at the historical active cadence.
+          if (pollScope.signal.aborted) break;
           if (!cancelled && mountedRef.current) {
             setLivePresence((previous) => presenceFetchFailed(previous));
           }
@@ -1464,9 +1463,15 @@ export default function ClientDetailsPage({
       }
     }
 
+    const wakeOnLogout = () => {
+      if (typeof hotPollWakeRef.current === "function") hotPollWakeRef.current();
+    };
+    pollScope.signal.addEventListener("abort", wakeOnLogout, { once: true });
     poll();
     return () => {
       cancelled = true;
+      pollScope.cancel();
+      pollScope.signal.removeEventListener("abort", wakeOnLogout);
       if (typeof hotPollWakeRef.current === "function") hotPollWakeRef.current();
       hotPollWakeRef.current = null;
       hotPollRealtimeResyncRef.current = false;

@@ -50,3 +50,55 @@ export function waitForRealtimeRetry(delayMs, signal) {
     timerId = setTimeout(finish, Math.max(0, Number(delayMs) || 0));
   });
 }
+
+
+// All four consumers use the exact server contract. In particular zero is a
+// valid generation after process restart, not a missing value. A wake is an
+// invalidation, never an authoritative snapshot or permission to order.
+export function readRealtimeCapability(value) {
+  if (typeof value?.capability !== "string" || !value.capability.trim() ||
+      !Number.isSafeInteger(value.generation) || value.generation < 0) {
+    throw new Error("Ugyldig realtime-capability");
+  }
+  return { capability: value.capability, generation: value.generation };
+}
+
+export function readRealtimeWake(value, previous) {
+  if (!Number.isSafeInteger(previous) || previous < 0 ||
+      !Number.isSafeInteger(value?.generation) || value.generation < 0 ||
+      typeof value.changed !== "boolean" ||
+      value.changed !== (value.generation > previous)) {
+    throw new Error("Ugyldig realtime-generation");
+  }
+  return { generation: value.generation, reset: value.generation < previous,
+    changed: value.changed };
+}
+
+// Own exactly one visibility-scoped subscription. Re-showing creates a new
+// scope, never resurrects an old capability. A cancelled callback cannot
+// acquire the next scope. The caller retains the normal auth-session signal.
+export function bindVisibleRealtime({ document, authSignal, run }) {
+  let scope = null;
+  let disposed = false;
+  const stop = () => {
+    scope?.cancel();
+    scope = null;
+  };
+  const sync = () => {
+    if (disposed || document.visibilityState === "hidden" || authSignal?.aborted) {
+      stop();
+      return;
+    }
+    if (scope) return;
+    const owned = createRealtimeRequestScope(authSignal);
+    scope = owned;
+    void run(owned);
+  };
+  document.addEventListener("visibilitychange", sync);
+  sync();
+  return () => {
+    disposed = true;
+    document.removeEventListener("visibilitychange", sync);
+    stop();
+  };
+}

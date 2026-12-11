@@ -2140,3 +2140,184 @@ bounded driver SQLSTATE if available (never SQL or parameters), to
 distinguish timeout, lock and other DB conditions. Do not infer the
 cause from the exception class. Re-observe after green CI and an
 attended quiescent backend deployment; no client release rebuild.
+
+
+### 69F-I144 — graphical qualification failure lifecycle and bounded diagnostics
+
+Baseline: deployed main c08346edc69268e5734626bdb3de08d967a78655,
+1262, Render observation 2026-12-10 20:55:36Z: 25/33 PASS, zero FAIL,
+eight NOT_OBSERVED, promotion unauthorized. I138 confirmed both exact
+Server and local rollback/reinstall cycles complete, with no DB changes
+in the verification command; do not repeat them just to obtain evidence.
+I140's diagnostic import failed without HLS_BASE_DIR=/tmp/display-hls;
+I140-B explicitly supplied the existing startup value with display_app
+and the exact live commit. Use bounded systemctl/journalctl commands:
+I143's unbounded systemctl diagnostic stalled; I143-B restored bounded
+observation. Two reported RD worker attempts (20:37:23–39Z and
+20:48:23–37Z) reached root_mapped, then closed/failed after about 4–5 s.
+IncompleteReadError is downstream, not a proven browser root cause.
+The installed worker suppresses raw errors by design; add allowlisted
+exercise and compositor guard stages without exporting pixels, URL,
+credentials, challenge or exception text. This is diagnostic only; it
+does not relax any input, geometry, marker or root cleanup requirement.
+
+The functional and visual Shout coordinators previously removed
+in-memory jobs but did not finalize persistent unsuccessful machine
+sessions. Close only the exact server-owned order under the existing
+per-client transaction lock, with a matching server start and no success
+proof; retain the original deadline and attempt/cooldown history.
+Reconcile expired graphical orders in bounded batches (32), including
+offline clients, after restart. Never treat a failed/expired session as
+actual physical cleanup or PASS; leave human sessions and completed
+proofs untouched. No manual SQL, schema or release authority changes.
+The diagnostics change client source and therefore cannot diagnose the
+already installed worker without a separately reviewed client release;
+do not install one automatically. Preserve the natural scheduled
+calendar cycle. Outstanding: actual RD assertion/root cause, Shout
+proof, concurrent Livestream/RD, real Control Room and release UI
+browser producers, calendar evidence and final qualification. No new
+PASS may be claimed from this implementation or CI.
+
+
+### 69F-I144-B — independent graphical failure boundaries
+
+I144-A confirmed deployment d8263359-3833-4579-a845-ce63f9b0c51a
+(1262, completed 2026-12-10 20:33:48.640392Z), three persistent RD
+orders (two connected with transport receipts, third authorized with
+only start), two authorized Shout orders without proof, and six of
+seven live checks PASS. The kiosk check was NOT_OBSERVED with the
+explicit planned_display_sleep diagnostic: schedule off, no manual
+override, calendar running. Render reported 23/33 after the natural
+22:00 local sleep. No database or client changes were made by either
+diagnostic. Do not treat this scheduled sleep as a new failure.
+
+I144-B reproduced visual Shout denial before_surface at 20:44:48Z
+and 20:56:42Z. The overlay had not been admitted. The third RD
+attempt reached root_mapped at 21:00:02Z and worker_failed at
+21:00:06Z. It overlapped scheduled sleep but repeated the earlier
+4–5 second post-map pattern. Neither observation establishes the
+exact failed assertion. The initial CI on #601 passed (48647450157,
+PostgreSQL smoke 48647450049); subsequent edits need new CI.
+
+Separate Shout RPC, response shape, marker, nonuniformity, monitor
+identity and fresh-sample denial stages. Distinguish the existing
+Mutter stream start, GStreamer pipeline, fresh sample, RGB layout
+and buffer path, and pixel measurement; log only fixed codes and
+bounded attempt ordinal, not exception strings, raw pixels or
+monitor identities. Preserve every existing positive acceptance
+guard and the capture cleanup. Serialize admission of the two
+graphical coordinator ticks before reservation and registration;
+do not allow independent async ticks to start competing graphical
+jobs. This lock does not prevent the future dedicated, explicitly
+coordinated Livestream/RD integration exercise. No deadline or
+retry bound is extended. These changes do not assert physical PASS
+or establish the root cause of a previously failed capture.
+
+### 69F-I145 — viewer lifecycle ordering across browser visibility
+
+The I144-B head d3493bc5351bc73ec4b5c3f956751a3fad40a8ae passed
+CI 48649714498 and PostgreSQL smoke 48649714593. The running backend
+remains c08346ed and 1262 remains installed. The authenticated scheduled
+sleep continues; do not interrupt it or promise that old-boot browser,
+terminal and file evidence automatically carries forward across reboot.
+
+Both ordinary Livestream detail and wall previously reused a desktop
+viewer ID after explicit leave. The server reopened ended rows on
+heartbeat, including delayed requests. An old async response or late
+cleanup could therefore affect a newly activated viewer. I145 introduces
+one server-fenced cf-viewer-v2 identity per activation, single-flight
+heartbeats and stale-response isolation shared by both views. Explicit
+leave is terminal for these identities, even if it overtakes the first
+heartbeat; a closed row uses the existing per-client transaction lock and
+never registers presence or creates a capture generation. An unseen
+viewer tombstone does not reset the stop-grace boundary. Ordinary
+lease expiry remains recoverable until explicit leave. Legacy viewer
+identities retain their existing contract, so frontend/backend rollout
+order remains compatible. Existing authentication, explicit-stop latch,
+25-second heartbeat, 30-second warm grace, media permissions and
+server-owned capture lifecycle are unchanged. No per-heartbeat durable
+write or database migration is introduced. Test races in both directions,
+principal isolation, short tab switch identity, stale responses, timeout
+and recovery. These are functional lifecycle corrections, not proof of
+simultaneous live RDP and HLS or a new release qualification PASS.
+
+
+### 69F-I146-C/D — visual capture source compatibility
+
+Natural wake/reboot on 2026-12-11 restored the two kiosk gates and
+qualified the calendar cycle. Render at 08:13:10Z reports 26/33,
+zero FAIL and seven NOT_OBSERVED on 1262/c08346ed. I146-A repeated
+the four-second post-root-map RDP denial on the new boot, while the
+installed RGB synthetic component passed. I146-B reached actual
+Mutter ScreenCast and pipeline startup but received no frame.
+I146-C on libmutter-18-0 50.1-0ubuntu2.5 observed zero source/sink
+buffers in normal and bounded modes. The reviewed Livestream
+DMA-BUF GPU import chain yielded one source and one sink buffer,
+and a decoded RGB sample, but pixel measurement failed an assertion.
+This is source compatibility evidence, not proof of visible content
+or a complete Shout challenge. The failing pixel assertion was not
+individually reported. No client configuration or database changed.
+
+I146-D uses that exact package and available GL elements to select
+the known DMA-BUF path for visual capture only. It retains the
+ordinary RD capture path and existing normal/ bounded fallback for
+other platforms. At most two additional actual RGB samples after
+a uniform DMA-BUF sample are permitted; each must have new sample
+provenance and strictly increasing read timestamp. The agent's
+marker, nonuniformity, monitor, timestamp and overlay acceptance
+guards remain unchanged. No sandbox permission, broker timeout or
+release proof requirement changes. This is a candidate correction
+requiring green CI and actual installed-release verification, not
+a physical PASS. RDP post-map denial remains separately unresolved.
+
+
+### 69F-I147 — bind stable real viewer geometry before physical mapping
+
+The prior I146-D head 71a149cd passed CI 48746491823, PostgreSQL
+48746491814 and real Chromium MSE 48746491854. Render remained
+26/33 on the installed 1262. The RD worker previously accepted
+any unoccluded canvas dimensions after transport progress, without
+checking the same fit/centering/outer-viewport contract that its
+first actual challenge observation requires, without establishing
+stable geometry and without preserving the viewer tree across
+the root mapping. Transport readiness is not proof of desktop
+paint. I147 applies the existing complete-fit contract before
+begin, requires two matching observations in the existing startup
+budget, retains exact document and iframe identity, and confirms
+that native 1:1 can fit without clipping. A changed document fails
+closed rather than being adopted by the exercise. The challenge
+marker, actual compositor screenshot, input sequence and physical
+root cleanup receipts are still required. No extension of physical
+challenge lifetime or relaxation of proof. These are independently
+identified contract gaps; the earlier post-map failure is not
+proven to originate here. Verify installed candidate physically.
+
+The I145 viewer reconciliation excludes only unseen leave
+tombstones, preserving nullable historical end reasons in the
+grace lookup. The sweep delegates to the same locked per-client
+reconciliation; no duplicate sweep policy or schema change.
+
+
+### 69F-I148 — canonical realtime visibility and restart reconciliation
+
+I147 head c9961872 passed CI 48748600561, PostgreSQL smoke 48748600646
+and real Chromium MSE 48748600578. Running 1262/c08346ed remained
+26/33 at 09:00:57Z on 2026-12-11. The list and detail Control Room
+consumers used Number(wake.generation || generation) and Math.max,
+which could mask a valid generation zero after backend restart.
+They also retained capability waits in hidden tabs. I148 shares
+strict capability/wake validation across list, detail, detail
+deployment state and release administration. A lower generation
+forces reissue and snapshot-after-subscription instead of keeping
+an obsolete high-water mark. List/detail subscriptions are
+visibility-owned and abort on hide, route teardown and logout.
+The detail hot-read also aborts on logout/unmount; a cancelled
+response cannot update the mounted presentation. Preserve the
+ordinary 25-second long wait, reconciliation cadences, backend
+authorization and release review/receipt behavior. No new
+endpoints, human login bypass, database migration or operator
+qualification UI. Tests cover generation zero, malformed replies,
+restart, hide/show, logout and no duplicate scope. These are
+functional browser lifecycle corrections, not authenticated live
+browser qualification producers; the three outstanding browser
+gates remain NOT_OBSERVED until independently exercised.

@@ -401,3 +401,54 @@ export function livestreamLatencyStatus(seconds) {
   if (tenths <= 150) return { text, severity: "elevated", color: "#fb923c" };
   return { text, severity: "error", color: "#f87171" };
 }
+
+/**
+ * One immutable viewer identity per active browser lease. Short visibility
+ * changes keep the lease; actual leave permanently retires that identity.
+ * Old requests cannot publish data into a newer lease. The server independently
+ * fences terminal identities, including leave-before-first-heartbeat.
+ */
+export function createLivestreamViewerLease({leave, lateSource, makeId = () =>
+  "cf-viewer-v2-" + Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
+    byte => byte.toString(16).padStart(2, "0")).join("")}) {
+  let active = null;
+  const bestEffortLeave = (id, source) => {
+    try { void Promise.resolve(leave(id, source)).catch(() => {}); } catch {}
+  };
+  return {
+    activate() {
+      if (!active) active = {id: makeId(), inFlight: false};
+      return active.id;
+    },
+    retire(source) {
+      if (!active) return;
+      const retired = active;
+      active = null;
+      bestEffortLeave(retired.id, source);
+    },
+    async heartbeat(request, onResult, onError) {
+      const owned = active;
+      if (!owned || owned.inFlight) return false;
+      owned.inFlight = true;
+      try {
+        const payload = await request(owned.id);
+        if (active !== owned) {
+          bestEffortLeave(owned.id, lateSource);
+          return false;
+        }
+        if (payload?.viewer_id !== owned.id) throw new Error("Livestream-viewer svarer ikke til sessionen.");
+        onResult(payload);
+        return true;
+      } catch (error) {
+        if (active !== owned) {
+          bestEffortLeave(owned.id, lateSource);
+          return false;
+        }
+        onError(error);
+        return false;
+      } finally {
+        owned.inFlight = false;
+      }
+    },
+  };
+}

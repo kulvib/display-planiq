@@ -24,7 +24,7 @@ import uuid
 
 import jwt
 from fastapi import HTTPException, status
-from sqlmodel import Session, select
+from sqlmodel import Session, select, or_
 
 from .auth import SECRET_KEY
 from .db import engine
@@ -337,6 +337,12 @@ def _normalise_viewer_id(value: str | None) -> str:
     return viewer_id
 
 
+def _terminal_viewer_identity(viewer_id: str) -> bool:
+    # Browser lease v2 IDs are one-use after explicit leave. Legacy IDs keep
+    # their existing reopen behavior until their callers adopt this contract.
+    return re.fullmatch(r"cf-viewer-v2-[a-f0-9]{32}", viewer_id) is not None
+
+
 def _expire_stale_viewers(session: Session, client_id: int, *, now: datetime) -> None:
     cutoff = now - timedelta(seconds=VIEWER_LEASE_SECONDS)
     live_ephemeral = ephemeral_viewer_keys(client_id, lease_seconds=VIEWER_LEASE_SECONDS, now=now)
@@ -403,8 +409,11 @@ def viewer_heartbeat(
     else:
         if row.principal_key != principal_key:
             raise HTTPException(status_code=409, detail="viewer_id tilhører en anden session")
+        if (_terminal_viewer_identity(viewer_id) and row.ended_at is not None
+                and row.end_reason in {"leave", "leave_before_heartbeat"}):
+            raise HTTPException(status_code=409, detail="Viewer-sessionen er afsluttet")
         # Steady heartbeats are ephemeral. Persist only a lifecycle transition
-        # (re-open after leave/expiry) or a changed source label.
+        # (legacy reopen or lease-expiry recovery) or a changed source label.
         changed = False
         if row.ended_at is not None:
             row.last_seen_at = now
@@ -433,15 +442,28 @@ def viewer_leave(
     source: str | None,
 ) -> LivestreamV2Viewer | None:
     _lock_client(session, client_id)
+    viewer_id = _normalise_viewer_id(viewer_id)
+    principal_key = _principal_key(principal)
+    terminal_identity = _terminal_viewer_identity(viewer_id)
     row = session.exec(
         select(LivestreamV2Viewer).where(
             LivestreamV2Viewer.client_id == client_id,
-            LivestreamV2Viewer.viewer_id == _normalise_viewer_id(viewer_id),
+            LivestreamV2Viewer.viewer_id == viewer_id,
         )
     ).first()
     if row is None:
-        return None
-    principal_key = _principal_key(principal)
+        if not terminal_identity:
+            return None
+        # The authenticated leave can overtake its first heartbeat. Persist a
+        # closed identity under the same per-client lock, without ever touching
+        # ephemeral presence or starting a generation. Repeated leaves reuse it.
+        now = _now()
+        row = LivestreamV2Viewer(client_id=client_id, viewer_id=viewer_id,
+            principal_key=principal_key, source=str(source or "")[:120] or None,
+            created_at=now, last_seen_at=now, ended_at=now,
+            end_reason="leave_before_heartbeat")
+        session.add(row)
+        return row
     if row.principal_key != principal_key:
         raise HTTPException(status_code=409, detail="viewer_id tilhører en anden session")
     ephemeral_viewer_leave(client_id, row.viewer_id, principal_key)
@@ -449,6 +471,11 @@ def viewer_leave(
         row.ended_at = _now()
         row.end_reason = "leave"
         row.source = str(source or row.source or "")[:120] or None
+        session.add(row)
+    elif terminal_identity and row.end_reason == "lease_expired":
+        # Explicit leave of an expired lease must also fence its delayed
+        # requests, without resetting the original end/stop-grace timestamp.
+        row.end_reason = "leave"
         session.add(row)
     return row
 
@@ -1119,6 +1146,8 @@ def reconcile_viewer_lifecycle(session: Session, client_id: int) -> str | None:
         .where(
             LivestreamV2Viewer.client_id == client_id,
             LivestreamV2Viewer.ended_at.is_not(None),
+            or_(LivestreamV2Viewer.end_reason.is_(None),
+                LivestreamV2Viewer.end_reason != "leave_before_heartbeat"),
         )
         .order_by(LivestreamV2Viewer.ended_at.desc())
         .limit(1)

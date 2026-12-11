@@ -304,10 +304,11 @@ def test_control_room_realtime_subscription_resyncs_snapshot_without_shortening_
     assert "Snapshot-after-subscription" in client_list
     assert "resyncClientsAfterCurrentFetch" in client_list
     assert "const inFlight = fetchingClientsPromiseRef.current" in client_list
+    assert "if (!signal?.aborted && isPageVisible() && !isDraggingRef.current)" in client_list
     issued = client_list[client_list.index("const issued = await createControlRoomRealtimeCapability()"):]
-    assert issued.index("await resyncClientsAfterCurrentFetch()") < issued.index("await waitForControlRoomRealtime")
+    assert issued.index("await resyncClientsAfterCurrentFetch(signal)") < issued.index("await waitForControlRoomRealtime")
     changed = issued[issued.index("const changed ="):]
-    assert "await resyncClientsAfterCurrentFetch()" in changed
+    assert "await resyncClientsAfterCurrentFetch(signal)" in changed
     assert "CHROME_STATUS_IDLE_POLL_MS = 60000" in details
     assert "hotPollRealtimeResyncRef.current = true" in details
     assert "if (hotPollRealtimeResyncRef.current)" in details

@@ -62,36 +62,54 @@ def _tree(result, expected_page, expected_viewer):
     return outer, inner["id"], inner["loaderId"]
 
 
-def _clip(value, metrics, source, *, mode="fit", zoom=100, expected_fullscreen=None):
+OBSERVATION_PHASES = frozenset(["not_started","frame_anchor","document_identity","frame_tree_before","isolated_world","geometry_before_dom","geometry_before_layout","screenshot","png_decode_and_marker","geometry_after_dom","geometry_after_layout","frame_tree_after","stable_geometry","marker_match","geometry_before_surface","geometry_before_source","geometry_before_viewport","geometry_before_coordinates","geometry_before_mode","geometry_before_scale","geometry_before_centering","geometry_before_outer_viewport","geometry_before_bounds","geometry_before_sample","geometry_after_surface","geometry_after_source","geometry_after_viewport","geometry_after_coordinates","geometry_after_mode","geometry_after_scale","geometry_after_centering","geometry_after_outer_viewport","geometry_after_bounds","geometry_after_sample"])
+
+
+def _clip(value, metrics, source, *, mode="fit", zoom=100, expected_fullscreen=None,
+          diagnostic=None):
+    def mark(phase):
+        if diagnostic is not None:
+            diagnostic(phase)
+
+    mark("surface")
     require(isinstance(value,dict) and set(value)==FIELDS
             and value["unoccluded"] is True and type(value["fullscreen"]) is bool)
+    mark("source")
     sw,sh = source
     require(all(type(n) is int and 16<=n<=8192 for n in source)
             and sw*sh<=32*1024*1024)
     require(all(type(value[k]) is int for k in ("source_width","source_height",
                                                "viewport_width","viewport_height"))
             and (value["source_width"],value["source_height"])==source)
+    mark("viewport")
     vw,vh = value["viewport_width"],value["viewport_height"]
     require(32<=vw<=16384 and 32<=vh<=16384)
+    mark("coordinates")
     x,y,w,h,vx,vy = (value[k] for k in ("left","top","width","height","viewport_left","viewport_top"))
     require(all(type(v) in (int,float) and math.isfinite(v) for v in (x,y,w,h,vx,vy)))
+    mark("mode")
     require(expected_fullscreen is None or type(expected_fullscreen) is bool)
     require(expected_fullscreen is None or value["fullscreen"] is expected_fullscreen)
     require(mode in ("fit","native","zoom") and type(zoom) is int and 25<=zoom<=200)
+    mark("scale")
     scale = min(1,vw/sw,vh/sh) if mode=="fit" else 1 if mode=="native" else zoom/100
     expected_w,expected_h=math.floor(sw*scale),math.floor(sh*scale)
     require(w==expected_w and h==expected_h)
+    mark("centering")
     # Only complete unscrolled challenge surfaces can be qualified.
     # This does not restrict ordinary operator scroll or zoom.
     require(0<w<=vw and 0<h<=vh
             and abs(x-(vx+(vw-w)/2))<=1 and abs(y-(vy+(vh-h)/2))<=1)
+    mark("outer_viewport")
     viewport=metrics["cssVisualViewport"]
     px,py,pw,ph,scale=(viewport[k] for k in ("pageX","pageY","clientWidth","clientHeight","scale"))
     require(all(type(n) in (int,float) and math.isfinite(n) for n in (px,py,pw,ph,scale))
             and 0<=px<=10000000 and 0<=py<=10000000
             and 32<=pw<=16384 and 32<=ph<=16384 and scale==1)
+    mark("bounds")
     require(vx>=0 and vy>=0 and vx+vw<=pw+0.01 and vy+vh<=ph+0.01
             and x>=0 and y>=0 and x+w<=pw+0.01 and y+h<=ph+0.01)
+    mark("sample")
     left,top=math.ceil(px+x),math.ceil(py+y)
     width,height=math.floor(px+x+w)-left,math.floor(py+y+h)-top
     require(width>=192 and height>=64)
@@ -102,7 +120,7 @@ def _clip(value, metrics, source, *, mode="fit", zoom=100, expected_fullscreen=N
 
 async def _observe_native_surface(socket, *, page_url, viewer_url, marker, source,
                                   mode="fit", zoom=100, expected_fullscreen=None,
-                                  expected_tree=None):
+                                  expected_tree=None, diagnostic=None):
     """Read an exact fully visible RDP canvas twice around a real CDP pixel capture.
 
     The socket is an existing caller-owned dedicated Chrome page connection;
@@ -110,34 +128,49 @@ async def _observe_native_surface(socket, *, page_url, viewer_url, marker, sourc
     Caller supplies its independently verified expected source dimensions.
     All calls must run under the caller's bounded job deadline.
     """
+    def mark(phase):
+        if diagnostic is not None:
+            diagnostic(phase)
+
+    mark("document_identity")
     require(valid_marker(marker) and isinstance(source,tuple) and len(source)==2)
     outer_url,inner_url=_url_identity(page_url),_url_identity(viewer_url)
     require(outer_url[:3]==inner_url[:3]
             and inner_url[3:]==("/native-rdp/viewer.html","",""))
+    mark("frame_tree_before")
     before=_tree(await _rpc(socket,101,"Page.getFrameTree"),outer_url,viewer_url)
     require(expected_tree is None or before==expected_tree)
+    mark("isolated_world")
     world=await _rpc(socket,102,"Page.createIsolatedWorld",
                     {"frameId":before[0][0],"worldName":"clientflow-rdp-pixel-observation"})
     context=world.get("executionContextId")
     require(type(context) is int and context>0)
 
-    async def geometry(ident):
+    async def geometry(ident, prefix):
+        mark(prefix+"_dom")
         response=await _rpc(socket,ident,"Runtime.evaluate",{"expression":EXPRESSION,
             "contextId":context,"returnByValue":True,"silent":True,"awaitPromise":False})
         require("exceptionDetails" not in response)
         value=response.get("result",{}).get("value")
+        mark(prefix+"_layout")
         clip=_clip(value,await _rpc(socket,ident+1,"Page.getLayoutMetrics"),source,
-                   mode=mode,zoom=zoom,expected_fullscreen=expected_fullscreen)
+                   mode=mode,zoom=zoom,expected_fullscreen=expected_fullscreen,
+                   diagnostic=lambda phase: mark(prefix+"_"+phase))
         return value,clip
 
-    value,clip=await geometry(103)
+    value,clip=await geometry(103,"geometry_before")
+    mark("screenshot")
     screenshot=await _rpc(socket,105,"Page.captureScreenshot",
         {"format":"png","fromSurface":True,"captureBeyondViewport":False,"clip":clip})
+    mark("png_decode_and_marker")
     proof=observe_png(screenshot.get("data"),clip,marker=marker)
     del screenshot
-    after_value,after_clip=await geometry(106)
+    after_value,after_clip=await geometry(106,"geometry_after")
+    mark("frame_tree_after")
     after=_tree(await _rpc(socket,108,"Page.getFrameTree"),outer_url,viewer_url)
+    mark("stable_geometry")
     require(before==after and value==after_value and clip==after_clip)
+    mark("marker_match")
     require(proof["marker_visible"] is True and proof["nonuniform"] is True)
     summary = {"source_width":source[0],"source_height":source[1],
             "display_width":value["width"],"display_height":value["height"],

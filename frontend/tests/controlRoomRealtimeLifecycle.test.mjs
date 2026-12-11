@@ -8,6 +8,9 @@ import {
   realtimeRetryDelayMs,
   REALTIME_RETRY_MAX_MS,
   waitForRealtimeRetry,
+  readRealtimeCapability,
+  readRealtimeWake,
+  bindVisibleRealtime,
 } from "../src/utils/controlRoomRealtimeLifecycle.mjs";
 
 const frontendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -35,12 +38,80 @@ test("a queued retry resolves immediately when the route or session is aborted",
 test("both pages preserve the 25s capability contract and bind all transport calls to one abortable session scope", () => {
   for (const page of ["src/pages/ClientInfoPage.jsx", "src/pages/clientdetailspage/ClientDetailsPage.jsx"]) {
     const source = read(page);
-    assert.match(source, /createRealtimeRequestScope\(getAuthSessionSignal\(\)\)/);
+    assert.match(source, /bindVisibleRealtime\(\{ document, authSignal: getAuthSessionSignal\(\), run: runVisible \}\)/);
     assert.match(source, /while \(!signal\.aborted && getAuthToken\(\)\)/);
     assert.match(source, /waitForControlRoomRealtime\(capability, generation, 25\)/);
     assert.match(source, /requestControlRoomRealtimeWait\(capability, generation, timeoutSeconds, scope\.signal\)/);
     assert.match(source, /error\?\.status === 403/);
-    assert.match(source, /return \(\) => scope\.cancel\(\)/);
+    assert.match(source, /readRealtimeCapability\(issued\)/);
+    assert.match(source, /readRealtimeWake\(wake, generation\)/);
+    assert.match(source, /if \(next\.reset\) \{ capability = null; continue; \}/);
     assert.doesNotMatch(source, /window\.setTimeout\(resolve, 2000\)/);
   }
+});
+
+
+test("strict realtime generation contract recognises zero and server reset", () => {
+  assert.deepEqual(readRealtimeCapability({ capability: "scoped", generation: 0 }),
+    { capability: "scoped", generation: 0 });
+  assert.deepEqual(readRealtimeWake({generation: 0, changed: false}, 19),
+    { generation: 0, changed: false, reset: true });
+  assert.deepEqual(readRealtimeWake({generation: 4, changed: true}, 3),
+    { generation: 4, changed: true, reset: false });
+  assert.deepEqual(readRealtimeWake({generation: 4, changed: false}, 4),
+    { generation: 4, changed: false, reset: false });
+  for (const bad of [null, {}, {generation: "0", changed: false},
+    {generation: -1, changed: false}, {generation: 1.5, changed: false},
+    {generation: 1, changed: false}, {generation: 0, changed: true}]) {
+    assert.throws(() => readRealtimeWake(bad, 0));
+  }
+  for (const bad of [null, {}, {capability:"",generation:0},
+    {capability:"scoped",generation:"0"}, {capability:"scoped",generation:-1}]) {
+    assert.throws(() => readRealtimeCapability(bad));
+  }
+});
+
+test("hidden tab retires its exact subscription, visible tab gets a new scope, logout stops both", async () => {
+  class Page extends EventTarget {
+    visibilityState = "visible";
+    change(value) {
+      this.visibilityState = value;
+      this.dispatchEvent(new Event("visibilitychange"));
+    }
+  }
+  const page = new Page();
+  const auth = new AbortController();
+  const scopes = [];
+  const stop = bindVisibleRealtime({document:page,authSignal:auth.signal,run:scope => {
+    scopes.push(scope);
+    return waitForRealtimeRetry(60000, scope.signal);
+  }});
+  page.change("visible");
+  assert.equal(scopes.length, 1);
+  page.change("hidden");
+  assert.equal(scopes[0].signal.aborted, true);
+  page.change("visible");
+  assert.equal(scopes.length, 2);
+  assert.notEqual(scopes[0], scopes[1]);
+  assert.equal(scopes[1].signal.aborted, false);
+  auth.abort();
+  assert.equal(scopes[1].signal.aborted, true);
+  page.change("hidden");
+  page.change("visible");
+  assert.equal(scopes.length, 2);
+  stop();
+  page.change("visible");
+  assert.equal(scopes.length, 2);
+});
+
+test("initially hidden browser never acquires a capability", () => {
+  const page = new EventTarget();
+  page.visibilityState = "hidden";
+  let calls = 0;
+  const stop = bindVisibleRealtime({document:page,run:()=>{calls++;}});
+  assert.equal(calls,0);
+  stop();
+  page.visibilityState = "visible";
+  page.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(calls,0);
 });

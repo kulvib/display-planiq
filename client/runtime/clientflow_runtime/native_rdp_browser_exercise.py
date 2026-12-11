@@ -12,12 +12,15 @@ import time
 
 from .browser_document import _rpc, _url_identity
 from .browser_pixels import require
-from .native_rdp_browser_observation import _observe_native_surface, _tree, _clip, EXPRESSION
+from .native_rdp_browser_observation import (_observe_native_surface, _tree, _clip,
+                                            EXPRESSION, OBSERVATION_PHASES)
 from .native_rdp_input_challenge import markers, PHASES, LEFT, RIGHT, FUNCTIONAL_SECONDS
 from .remote_desktop_visual_pattern import valid_marker
 
 STEP_SECONDS = 4
 TOTAL_SECONDS = 28
+
+EXERCISE_PHASES = frozenset(["initial","presentation_initial_fit","presentation_resolution_initial","presentation_native_control","presentation_native_pixels","presentation_native_state","presentation_zoom_control","presentation_zoom_pixels","presentation_zoom_state","presentation_fit_control","presentation_fit_pixels","presentation_fit_state","presentation_fullscreen_control","presentation_fullscreen_pixels","presentation_fullscreen_resolution","presentation_exit_fullscreen_control","presentation_exit_fullscreen_pixels","presentation_final_resolution","input_initial_pixels","input_pointer","input_pointer_pixels","input_click","input_click_pixels","input_drag","input_drag_pixels","input_scroll","input_scroll_pixels","input_keyboard","input_keyboard_pixels","final_anchor"])
 
 # Fixed selectors within the uniquely identified production viewer panel.
 # No caller-controlled selector, JavaScript, destination or input.
@@ -63,6 +66,17 @@ class Exercise:
         self.tree = None
         self.geometry = None
         self.ident = 1000
+        self.phase = "initial"
+        self.observation_phase = "not_started"
+
+    def step(self, phase):
+        require(phase in EXERCISE_PHASES)
+        self.phase = phase
+        self.observation_phase = "not_started"
+
+    def observe_phase(self, phase):
+        require(phase in OBSERVATION_PHASES)
+        self.observation_phase = phase
 
     async def rpc(self, method, params=None):
         self.ident += 1
@@ -77,15 +91,18 @@ class Exercise:
 
     async def see(self, marker, *, mode="fit", zoom=100, fullscreen=False):
         deadline = time.monotonic() + STEP_SECONDS
+        last_rejection = None
         while time.monotonic() < deadline:
+            self.observe_phase("frame_anchor")
             await self.anchor()
             try:
                 result, geometry, tree = await asyncio.wait_for(
                     _observe_native_surface(self.socket, page_url=self.page_url,
                         viewer_url=self.viewer_url, marker=marker, source=self.source,
                         mode=mode, zoom=zoom, expected_fullscreen=fullscreen,
-                        expected_tree=self.tree), timeout=2)
+                        expected_tree=self.tree, diagnostic=self.observe_phase), timeout=2)
             except ValueError:
+                last_rejection = self.observation_phase
                 # A new frame may still be in transit. A changed document,
                 # failed RPC timeout or missing frame-tree identity never retries.
                 await self.anchor()
@@ -93,6 +110,8 @@ class Exercise:
                 continue
             require(tree == self.tree)
             return result, geometry
+        if last_rejection is not None:
+            self.observe_phase(last_rejection)
         raise ValueError("Expected distinct browser compositor observation missing")
 
     async def guard_input_surface(self):
@@ -174,22 +193,39 @@ class Exercise:
             require(value["label"] == f"Skærmopløsning {width} gange {height}"
                     and value["text"] == f"{width} × {height}")
 
+        self.step("presentation_initial_fit")
         await self.see(marker)
+        self.step("presentation_resolution_initial")
         await resolution()
+        self.step("presentation_native_control")
         await self.click_control("native")
+        self.step("presentation_native_pixels")
         await self.see(marker,mode="native")
+        self.step("presentation_native_state")
         require((await self.control("native"))["pressed"]=="true")
+        self.step("presentation_zoom_control")
         await self.click_control("zoom_out")
+        self.step("presentation_zoom_pixels")
         await self.see(marker,mode="zoom",zoom=75)
+        self.step("presentation_zoom_state")
         require((await self.control("zoom_value"))["value"]=="75")
+        self.step("presentation_fit_control")
         await self.click_control("fit")
+        self.step("presentation_fit_pixels")
         await self.see(marker)
+        self.step("presentation_fit_state")
         require((await self.control("fit"))["pressed"]=="true")
+        self.step("presentation_fullscreen_control")
         await self.click_control("fullscreen")
+        self.step("presentation_fullscreen_pixels")
         await self.see(marker,fullscreen=True)
+        self.step("presentation_fullscreen_resolution")
         await resolution()
+        self.step("presentation_exit_fullscreen_control")
         await self.click_control("exit_fullscreen")
+        self.step("presentation_exit_fullscreen_pixels")
         await self.see(marker)
+        self.step("presentation_final_resolution")
         await resolution()
         return {"source_width":self.source[0],"source_height":self.source[1],
             "confirmed_display_width":width,"confirmed_display_height":height,
@@ -199,6 +235,7 @@ class Exercise:
 
     async def input(self, seed):
         codes = markers(seed)
+        self.step("input_initial_pixels")
         _, geometry = await self.see(codes[0])
         self.geometry = geometry
         left = self.point(geometry, LEFT)
@@ -211,23 +248,33 @@ class Exercise:
             # recalculate a later gesture on an unreviewed surface.
             require(current == geometry)
 
+        self.step("input_pointer")
         await self.mouse("mouseMoved", left)
+        self.step("input_pointer_pixels")
         await next_marker(1)
+        self.step("input_click")
         await self.mouse("mousePressed", left, buttons=1, button="left", clickCount=1)
         await self.mouse("mouseReleased", left, button="left", clickCount=1)
+        self.step("input_click_pixels")
         await next_marker(2)
+        self.step("input_drag")
         await self.mouse("mousePressed", left, buttons=1, button="left", clickCount=1)
         await self.mouse("mouseMoved", middle, buttons=1, button="left")
         await asyncio.sleep(.15)
         await self.mouse("mouseMoved", right, buttons=1, button="left")
         await self.mouse("mouseReleased", right, button="left", clickCount=1)
+        self.step("input_drag_pixels")
         await next_marker(3)
+        self.step("input_scroll")
         await self.mouse("mouseWheel", right, deltaX=0, deltaY=120)
+        self.step("input_scroll_pixels")
         await next_marker(4)
+        self.step("input_keyboard")
         await self.dispatch("Input.dispatchKeyEvent", type="keyDown", key=" ", code="Space",
                             windowsVirtualKeyCode=32, nativeVirtualKeyCode=32)
         await self.dispatch("Input.dispatchKeyEvent", type="keyUp", key=" ", code="Space",
                             windowsVirtualKeyCode=32, nativeVirtualKeyCode=32)
+        self.step("input_keyboard_pixels")
         await next_marker(5)
         return {"source_width":self.source[0], "source_height":self.source[1],
                 "actual_compositor_challenge_match":True,
@@ -259,7 +306,7 @@ async def exercise_native_presentation(socket, *, page_url, viewer_url, source,
 
 
 async def exercise_native_functional(socket, *, page_url, viewer_url, source, seed,
-                                     physical_display, deadline):
+                                     physical_display, deadline, diagnostic=None, expected_tree=None):
     """Observe presentation and input on one anchored, disposable document.
 
     The caller sets its monotonic deadline *before* requesting the physical
@@ -273,11 +320,19 @@ async def exercise_native_functional(socket, *, page_url, viewer_url, source, se
     require(remaining > 0)
     codes = markers(seed)
     driver = Exercise(socket, page_url=page_url, viewer_url=viewer_url, source=source)
+    if expected_tree is not None:
+        driver.tree = expected_tree
 
     async def run():
         presentation = await driver.presentation(codes[0], physical_display)
         inputs = await driver.input(seed)
+        driver.step("final_anchor")
         await driver.anchor()
         return {"presentation": presentation, "input": inputs}
 
-    return await asyncio.wait_for(run(), timeout=remaining)
+    try:
+        return await asyncio.wait_for(run(), timeout=remaining)
+    except (Exception, asyncio.CancelledError):
+        if diagnostic is not None:
+            diagnostic(driver.phase, driver.observation_phase)
+        raise
