@@ -11,7 +11,9 @@ import { useAuth } from "../../auth/AuthProvider";
 import { apiUrl, authenticatedFetch, authHeaders, getAuthSessionSignal, updateClient } from "../../api";
 import { MOBILE_LIVESTREAM_DURATIONS } from "../../utils/mobileLivestreamTiming.mjs";
 import { isPlayableHlsHealth } from "../../utils/livestreamHealth.mjs";
-import { createLivestreamViewerLease, createLivestreamBrowserTiming, createHlsReserveController, latestManifestSegment, hlsHttpTransportLabel, livestreamLatencyStatus } from "./livestreamBrowserTiming.mjs";
+import { createLivestreamViewerLease, createLivestreamBrowserTiming, createHlsReserveController, latestManifestSegment, hlsHttpTransportLabel, livestreamLatencyStatus, rememberLivestreamFrame } from "./livestreamBrowserTiming.mjs";
+import useDesktopLivestreamSession from "./useDesktopLivestreamSession.js";
+import DesktopLivestreamRestartOverlay from "./DesktopLivestreamRestartOverlay.jsx";
 import { useMobileLivestreamSession } from "../../utils/useMobileLivestreamSession";
 import { bindLivestreamFrameObservation, LIVE_FRAME_MAX_AGE_MS } from "./livestreamFrameObservation.mjs";
 import LivestreamFullscreenViewport from "./LivestreamFullscreenViewport.jsx";
@@ -690,6 +692,9 @@ export default function ClientDetailsLivestreamSection({
   const [mediaTransport, setMediaTransport] = useState(null);
   const [frameObservation, setFrameObservation] = useState(null);
   const viewerIdRef = useRef(null);
+  const desktopRetireRef = useRef(null);
+  const desktopLeaseRetireRef = useRef(null);
+  const lastDesktopFrameRef = useRef(null);
   const hiddenInactivityTimerRef = useRef(null);
   const hiddenMediaGraceTimerRef = useRef(null);
   const mediaCapabilityRef = useRef("");
@@ -718,9 +723,9 @@ export default function ClientDetailsLivestreamSection({
   // Health and HLS requests always read the newest capability from the ref.
   const [mediaCapabilityClientId, setMediaCapabilityClientId] = useState(null);
   const hasMediaCapability = mediaCapabilityClientId !== null && mediaCapabilityClientId === clientId;
-  const [pageVisible, setPageVisible] = useState(() => document.visibilityState !== "hidden");
-  const [inactivityStopped, setInactivityStopped] = useState(false);
-  const [inactivityStopMessage, setInactivityStopMessage] = useState("");
+  const [mobilePageVisible, setPageVisible] = useState(() => document.visibilityState !== "hidden");
+  const [mobileInactivityStopped, setInactivityStopped] = useState(false);
+  const [mobileInactivityStopMessage, setInactivityStopMessage] = useState("");
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const autoDetectOnOpenRef = useRef(false);
@@ -761,6 +766,12 @@ export default function ClientDetailsLivestreamSection({
   const isTouchHandset = useMediaQuery("(hover: none) and (pointer: coarse) and (max-width: 1023.95px)");
   const mobileSession = useMobileLivestreamSession(isTouchHandset);
   const mobileViewerActive = !isTouchHandset || mobileSession.isActive;
+  const desktop = useDesktopLivestreamSession(!isTouchHandset,clientId,Boolean(clientId),
+    reason => desktopRetireRef.current?.(reason));
+  const pageVisible = isTouchHandset ? mobilePageVisible : desktop.active;
+  const inactivityStopped = isTouchHandset ? mobileInactivityStopped : desktop.expired;
+  const inactivityStopMessage = desktop.expired
+    ? "Den maksimale visningstid på 3 minutter er nået." : mobileInactivityStopMessage;
   const { user } = useAuth();
   const role = user?.role || "";
   const isSuperadmin = role === "superadmin";
@@ -771,7 +782,7 @@ export default function ClientDetailsLivestreamSection({
   // Den gamle globale clientOnline-status tilhører det samlede ClientFlow-system
   // og må ikke blokere Livestream v2. Hvis HLS faktisk er klar, er Livestream
   // tilgængelig, selv hvis den gamle globale status stadig siger offline.
-  const livestreamVisuallyOffline = clientOnline === false && !serverReady && !manifestReady;
+  const livestreamVisuallyOffline = clientOnline === false && !serverReady && !manifestReady && !desktop.expired;
 
 
   /*
@@ -812,6 +823,11 @@ export default function ClientDetailsLivestreamSection({
     : getLivestreamAspectRatio(client);
 
   const resetStreamState = useCallback(() => {
+    if (!isTouchHandset) {
+      const previous = lastDesktopFrameRef.current?.clientId === clientId
+        ? lastDesktopFrameRef.current.frame : null;
+      lastDesktopFrameRef.current = {clientId,frame:rememberLivestreamFrame(videoRef.current,previous)};
+    }
     transportControllerRef.current?.dispose();
     transportControllerRef.current = null;
     setFrameObservation(null);
@@ -845,11 +861,28 @@ export default function ClientDetailsLivestreamSection({
     setStreamStale(false);
     setHealthInfo(null);
     setAutoStartError("");
-  }, []);
+  }, [clientId,isTouchHandset]);
 
+  desktopRetireRef.current = reason => {
+    desktopLeaseRetireRef.current?.(reason);
+    resetStreamState();
+    mediaCapabilityRef.current = "";
+    setMediaCapabilityClientId(null);
+    setPilotGeneration(null);
+    setNeedsTapToPlay(false);
+    setViewerContactEstablished(false);
+    setViewerContactActiveViewers(null);
+    setAutoStartStatus("");
+  };
+
+  const restartDesktop = () => {
+    if (!desktop.restart()) return;
+    lastDesktopFrameRef.current = null;
+    setAutoStartStatus("");
+  };
 
   const ensureStreamStarted = useCallback(async (reason = "auto", { force = false } = {}) => {
-    if (!canControlStream || !mobileViewerActive) return false;
+    if (!canControlStream || !mobileViewerActive || (!isTouchHandset && !desktop.canView())) return false;
     if (!clientId || clientOnline === false) return false;
     if (!force && autoStartRequestedRef.current) return false;
     if (autoStartInFlightRef.current) return false;
@@ -887,7 +920,7 @@ export default function ClientDetailsLivestreamSection({
     } finally {
       autoStartInFlightRef.current = false;
     }
-  }, [canControlStream, clientId, clientOnline, mobileViewerActive, onCommandSent]);
+  }, [canControlStream, clientId, clientOnline, mobileViewerActive, onCommandSent, isTouchHandset, desktop.canView]);
 
   const refreshPlayerAfterDisplayChange = useCallback(() => {
     if (!clientId || clientOnline === false || !mobileViewerActive) return;
@@ -907,6 +940,7 @@ export default function ClientDetailsLivestreamSection({
     autoStartRequestedRef.current = false;
     autoStartInFlightRef.current = false;
     streamStartedByThisViewRef.current = false;
+    lastDesktopFrameRef.current = null;
     if (hiddenInactivityTimerRef.current) {
       window.clearTimeout(hiddenInactivityTimerRef.current);
       hiddenInactivityTimerRef.current = null;
@@ -924,11 +958,10 @@ export default function ClientDetailsLivestreamSection({
     setAutoStartError("");
   }, [clientId]);
 
-  // Page Visibility is the media-work authority, with an already-running player kept warm for 30 seconds.
-  // A quick tab switch therefore resumes without rebuilding HLS. After the
-  // bounded grace, browser media/health work is released. The independent
-  // three-minute inactivity marker remains a UX state, not lifecycle authority.
+  // Page Visibility is the media-work authority. Desktop uses the shared
+  // absolute deadline above; retain the existing touch-handset behavior.
   useEffect(() => {
+    if (!isTouchHandset) return undefined;
     const applyVisibility = () => {
       const visible = document.visibilityState !== "hidden";
 
@@ -976,7 +1009,7 @@ export default function ClientDetailsLivestreamSection({
         hiddenInactivityTimerRef.current = null;
       }
     };
-  }, [clientId]);
+  }, [clientId,isTouchHandset]);
 
   useEffect(() => {
     if (!isTouchHandset || mobileSession.isActive) return;
@@ -1015,7 +1048,7 @@ export default function ClientDetailsLivestreamSection({
       return undefined;
     }
 
-    if (!wasOnline && isOnline) {
+    if (!wasOnline && isOnline && (isTouchHandset || desktop.canView())) {
       let cancelled = false;
       autoStartRequestedRef.current = false;
       autoStartInFlightRef.current = false;
@@ -1050,7 +1083,7 @@ export default function ClientDetailsLivestreamSection({
     }
 
     return undefined;
-  }, [clientId, clientOnline, mobileViewerActive, ensureStreamStarted, onRestartStream, resetStreamState]);
+  }, [clientId, clientOnline, mobileViewerActive, ensureStreamStarted, onRestartStream, resetStreamState, isTouchHandset, desktop.canView]);
 
   // -------------------------------------------------------------------------
   // Viewer-owned lifecycle: 25s heartbeat, 75s lease and a 30s browser warm-grace.
@@ -1059,16 +1092,22 @@ export default function ClientDetailsLivestreamSection({
   // -------------------------------------------------------------------------
   useEffect(() => {
     if (!clientId || inactivityStopped || !mobileViewerActive) return undefined;
+    if (!isTouchHandset && !desktop.active) return undefined;
 
     let stopped = false;
     let hiddenLeaveTimer = null;
     const lease = createLivestreamViewerLease({
       leave: (id, source) => sendViewerLeave(clientId, id, {keepalive: true, source}),
       lateSource: "client_details_livestream_late_heartbeat",
+      ...(!isTouchHandset ? {makeId:desktop.viewerId} : {}),
     });
+    const desktopCurrent = () => isTouchHandset || desktop.canView(desktop.revision);
+    const retire = reason => lease.retire(reason);
+    if (!isTouchHandset) desktopLeaseRetireRef.current = retire;
 
-    const sendHeartbeat = async () => {
-      if (stopped || document.visibilityState === "hidden") return;
+    const sendHeartbeat = async (transition = false) => {
+      if (stopped || !desktopCurrent() ||
+          (document.visibilityState === "hidden" && (isTouchHandset || !transition))) return;
       return lease.heartbeat(async sessionViewerId => {
         const resp = await authenticatedFetch(`${apiUrl}/api/livestream-v2/hls/${encodeURIComponent(clientId)}/viewer-heartbeat`, {
           method: "POST",
@@ -1080,7 +1119,7 @@ export default function ClientDetailsLivestreamSection({
           },
           body: JSON.stringify({
             viewer_id: sessionViewerId,
-            source: "client_details_livestream",
+            source: isTouchHandset ? "client_details_livestream" : desktop.presenceSource(),
           }),
           signal: AbortSignal.timeout(8000),
         });
@@ -1094,6 +1133,7 @@ export default function ClientDetailsLivestreamSection({
         }
         return resp.json();
       }, payload => {
+        if (!desktopCurrent()) return;
         if (payload?.media_capability) {
           mediaCapabilityRef.current = String(payload.media_capability);
           setMediaCapabilityClientId(clientId);
@@ -1124,16 +1164,16 @@ export default function ClientDetailsLivestreamSection({
         setViewerContactEstablished(false);
         // Browseren må ikke overtage lifecycle-authority, men autoritative
         // heartbeat-fejl skal være synlige; 401/403/500 må ikke ligne producerfejl.
-        setAutoStartError(err?.message || "Viewer-heartbeat kunne ikke registreres.");
-      });
+        if (desktopCurrent()) setAutoStartError(err?.message || "Viewer-heartbeat kunne ikke registreres.");
+      }, {replace:transition && !isTouchHandset});
     };
 
     const sendLeaveOnce = (source = "client_details_livestream_leave") => {
       lease.retire(source);
     };
 
-    const reactivateViewer = () => {
-      if (stopped || document.visibilityState === "hidden") return;
+    const reactivateViewer = (transition = false) => {
+      if (stopped || !desktopCurrent() || document.visibilityState === "hidden") return;
       const identity = lease.activate();
       if (viewerIdRef.current !== identity) {
         viewerIdRef.current = identity;
@@ -1145,7 +1185,7 @@ export default function ClientDetailsLivestreamSection({
         setViewerContactEstablished(false);
         setViewerContactActiveViewers(null);
       }
-      void sendHeartbeat();
+      void sendHeartbeat(transition);
     };
 
     const clearHiddenLeaveTimer = () => {
@@ -1165,6 +1205,11 @@ export default function ClientDetailsLivestreamSection({
 
     const handleVisibilityChange = () => {
       const visible = document.visibilityState !== "hidden";
+      if (!isTouchHandset) {
+        if (visible) reactivateViewer(true);
+        else void sendHeartbeat(true);
+        return;
+      }
       if (!visible) {
         scheduleHiddenLeave("client_details_livestream_hidden_grace_expired");
       } else {
@@ -1174,7 +1219,7 @@ export default function ClientDetailsLivestreamSection({
     };
 
     if (document.visibilityState === "hidden") {
-      scheduleHiddenLeave("client_details_livestream_hidden_mount_grace_expired");
+      if (isTouchHandset) scheduleHiddenLeave("client_details_livestream_hidden_mount_grace_expired");
     } else {
       reactivateViewer();
     }
@@ -1209,8 +1254,10 @@ export default function ClientDetailsLivestreamSection({
       document.removeEventListener("fullscreenchange", onFullscreenChange);
       document.removeEventListener("webkitfullscreenchange", onFullscreenChange);
       sendLeaveOnce("client_details_livestream_unmount");
+      if (desktopLeaseRetireRef.current === retire) desktopLeaseRetireRef.current = null;
     };
-  }, [clientId, inactivityStopped, mobileViewerActive, isTouchHandset]);
+  }, [clientId, inactivityStopped, mobileViewerActive, isTouchHandset, desktop.active, desktop.revision,
+    desktop.canView, desktop.viewerId, desktop.presenceSource]);
 
   // -------------------------------------------------------------------------
   // Poll /health
@@ -1712,7 +1759,7 @@ export default function ClientDetailsLivestreamSection({
   // Handlers
   // -------------------------------------------------------------------------
   const handleRefreshClick = async () => {
-    if (refreshing || !clientId || !mobileViewerActive) return;
+    if (refreshing || !clientId || !mobileViewerActive || (!isTouchHandset && !desktop.canView())) return;
 
     autoStartRequestedRef.current = false;
     autoStartInFlightRef.current = false;
@@ -2555,10 +2602,13 @@ export default function ClientDetailsLivestreamSection({
                   display: "block",
                 }}
                 tabIndex={-1}
-                key={effectiveRefreshKey}
+                key={String(clientId)+":"+effectiveRefreshKey}
               />
               </LivestreamFullscreenViewport>
-              {needsTapToPlay && (
+              {desktop.expired && <DesktopLivestreamRestartOverlay
+                frame={lastDesktopFrameRef.current?.clientId === clientId ? lastDesktopFrameRef.current.frame : null}
+                onRestart={restartDesktop} disabled={clientOnline === false}/>}
+              {needsTapToPlay && !desktop.expired && (
                 <Button
                   variant="contained"
                   onClick={() => {
@@ -2662,7 +2712,7 @@ export default function ClientDetailsLivestreamSection({
                 </Box>
               )}
 
-              {!manifestReady && (!isTouchHandset || mobileSession.isActive) && (
+              {!desktop.expired && !manifestReady && (!isTouchHandset || mobileSession.isActive) && (
                 <Box sx={{
                   position: "absolute",
                   inset: 0,
@@ -2679,7 +2729,7 @@ export default function ClientDetailsLivestreamSection({
                 </Box>
               )}
 
-              {manifestReady && buffering && (
+              {!desktop.expired && manifestReady && buffering && (
                 <Box sx={{
                   position: "absolute",
                   inset: 0,

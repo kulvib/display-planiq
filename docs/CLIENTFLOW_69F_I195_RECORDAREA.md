@@ -97,3 +97,27 @@ bounds. Prior local proofs are revalidated, never adopted as HLS receipts.
 Ordinary Shout still stops after its first valid proof. Claim and successful
 completion recheck exclusive machine viewer ownership; the exact published
 segment names and generation mapping are also revalidated with the journal.
+
+## I199 — desktop viewing lifetime and restart overlay
+
+Control Room and the Livestream overview retain their existing layout, mobile
+timed controls, aspect ratios, fullscreen controls and transport. Desktop
+starts automatically, remains warm for short tab changes, releases its viewer
+after 30 seconds hidden, and has an absolute 180-second viewing period that
+does not reset on resumption or player recovery. No visible countdown. Only
+after absolute expiry a centered, slightly translucent Start livestream button
+is rendered above the last available decoded frame, retained in a bounded
+local canvas without serialization or persistence. If no frame was decoded,
+the background remains black. A new period requires a deliberate restart or
+opening a new view. Desktop sessions use the existing viewer table with a
+versioned root identity and one-use child leases, no schema migration. Server
+deadlines derive from the durable original root; visibility messages are
+ordered and hidden renewals cannot extend the hidden deadline. An expired
+desktop viewer is retired independently and skips the additional ordinary
+stop grace when it is the last viewer. Other viewers, explicit-stop authority,
+mobile, RD, and machine qualification leases retain their own lifecycle.
+A server sweep/agent command still needs bounded processing time, and a
+network failure before a hidden notification arrives uses the existing
+lease-expiry fallback, capped by the absolute root deadline. Regression tests
+cover hidden 5/20/30s, throttled timers, 180s, manual restart, late responses,
+other active viewers and frozen image handling. No live release PASS is implied.

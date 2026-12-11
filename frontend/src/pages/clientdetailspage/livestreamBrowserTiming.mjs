@@ -417,7 +417,7 @@ export function createLivestreamViewerLease({leave, lateSource, makeId = () =>
   };
   return {
     activate() {
-      if (!active) active = {id: makeId(), inFlight: false};
+      if (!active) active = {id: makeId(), inFlight: false, revision: 0};
       return active.id;
     },
     retire(source) {
@@ -426,9 +426,10 @@ export function createLivestreamViewerLease({leave, lateSource, makeId = () =>
       active = null;
       bestEffortLeave(retired.id, source);
     },
-    async heartbeat(request, onResult, onError) {
+    async heartbeat(request, onResult, onError, {replace = false} = {}) {
       const owned = active;
-      if (!owned || owned.inFlight) return false;
+      if (!owned || (owned.inFlight && !replace)) return false;
+      const revision = ++owned.revision;
       owned.inFlight = true;
       try {
         const payload = await request(owned.id);
@@ -436,6 +437,7 @@ export function createLivestreamViewerLease({leave, lateSource, makeId = () =>
           bestEffortLeave(owned.id, lateSource);
           return false;
         }
+        if (revision !== owned.revision) return false;
         if (payload?.viewer_id !== owned.id) throw new Error("Livestream-viewer svarer ikke til sessionen.");
         onResult(payload);
         return true;
@@ -444,11 +446,103 @@ export function createLivestreamViewerLease({leave, lateSource, makeId = () =>
           bestEffortLeave(owned.id, lateSource);
           return false;
         }
+        if (revision !== owned.revision) return false;
         onError(error);
         return false;
       } finally {
-        owned.inFlight = false;
+        if (revision === owned.revision) owned.inFlight = false;
       }
     },
   };
+}
+
+
+export const DESKTOP_LIVESTREAM_MAX_MS = 180_000;
+export const DESKTOP_LIVESTREAM_HIDDEN_MS = 30_000;
+
+const randomViewerPart = () => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
+  byte => byte.toString(16).padStart(2, "0")).join("");
+
+// A viewing period is independent of the player and its individual leases.
+// A hidden pause retires a lease, not the original three-minute deadline.
+export function createDesktopLivestreamSession({now = Date.now, makeId = randomViewerPart} = {}) {
+  let deadline = null, hiddenAt = null, lastVisible = null, group = null;
+  let issued = 0, active = false, expired = false, revision = 0, presenceRevision = 0;
+  function begin(at) {
+    deadline = at + DESKTOP_LIVESTREAM_MAX_MS;
+    group = makeId();
+    issued = 0;
+    expired = false;
+  }
+  function canView(expectedRevision = revision) {
+    const at = now();
+    return active && expectedRevision === revision && deadline !== null && at < deadline &&
+      (hiddenAt === null || at - hiddenAt < DESKTOP_LIVESTREAM_HIDDEN_MS);
+  }
+  function sync(visible, eligible) {
+    const at = now();
+    if (lastVisible !== visible) {
+      lastVisible = visible;
+      presenceRevision++;
+      if (!visible) hiddenAt = at;
+    }
+    const hiddenElapsed = hiddenAt !== null && at - hiddenAt >= DESKTOP_LIVESTREAM_HIDDEN_MS;
+    if (deadline === null && visible && eligible) begin(at);
+    let retire = null;
+    if (deadline !== null && at >= deadline && !expired) {
+      expired = true;
+      active = false;
+      retire = "desktop_absolute_timeout";
+      revision++;
+    } else if (!expired) {
+      if (active && (hiddenElapsed || !eligible)) {
+        retire = hiddenElapsed ? "desktop_hidden_timeout" : "desktop_inactive";
+        active = false;
+        revision++;
+      }
+      active = Boolean(deadline !== null && eligible && (visible || active) &&
+        (visible || !hiddenElapsed));
+    }
+    if (visible) hiddenAt = null;
+    const nextAt = deadline === null || expired ? null :
+      active && hiddenAt !== null ? Math.min(deadline, hiddenAt + DESKTOP_LIVESTREAM_HIDDEN_MS) : deadline;
+    return {active, expired, revision, retire, nextAt};
+  }
+  return {
+    sync, canView,
+    restart(visible, eligible) {
+      if (!expired || !visible || !eligible) return false;
+      begin(now());
+      hiddenAt = null;
+      active = true;
+      revision++;
+      return true;
+    },
+    viewerId() {
+      if (!canView()) throw new Error("Desktop Livestream viewing period expired");
+      const suffix = issued++ === 0 ? group : makeId();
+      return "cf-viewer-v3-" + group + "-" + suffix;
+    },
+    presenceSource() {
+      return "desktop_" + (lastVisible ? "visible" : "hidden") + ":" + presenceRevision;
+    },
+  };
+}
+
+// A single in-memory canvas, sampled only when retiring/replacing a player.
+// No image serialization, network request, storage or continuous pixel reads.
+export function rememberLivestreamFrame(video, previous = null, documentRef = document) {
+  const width = video?.videoWidth, height = video?.videoHeight;
+  if (!video || video.readyState < 2 || !Number.isInteger(width) || !Number.isInteger(height) ||
+      width < 16 || height < 16 || width > 16384 || height > 16384) return previous;
+  try {
+    const scale = Math.min(1, 1920 / Math.max(width, height));
+    const canvas = documentRef.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) return previous;
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  } catch { return previous; }
 }

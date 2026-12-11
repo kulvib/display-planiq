@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { isPlayableHlsHealth } from "../src/utils/livestreamHealth.mjs";
-import { createLivestreamViewerLease } from "../src/pages/clientdetailspage/livestreamBrowserTiming.mjs";
+import { createLivestreamViewerLease, createDesktopLivestreamSession, rememberLivestreamFrame }
+  from "../src/pages/clientdetailspage/livestreamBrowserTiming.mjs";
 
 function read(relativePath) {
   return readFileSync(new URL(`../${relativePath}`, import.meta.url), "utf8");
@@ -294,4 +295,77 @@ test("both real viewer components use the same fenced lease without changing war
   assert.match(source,/HIDDEN_MEDIA_WARM_GRACE_MS = 30_000/);
   assert.match(wall,/PAGE_HIDDEN_WARM_GRACE_MS = 30_000/);
   assert.match(source,/window\.addEventListener\("pageshow", onFocus\)/);
+});
+
+
+test("desktop viewing period survives 5/20 second switches and a 30 second suspension",()=>{
+  let now=0,id=0;
+  const q=createDesktopLivestreamSession({now:()=>now,makeId:()=>String(++id).padStart(32,"0")});
+  assert.equal(q.sync(true,true).nextAt,180000);
+  const first=q.viewerId();
+  const root=first.split("-").at(-2);
+  assert.equal(first.split("-").at(-1),root);
+  for (const [start,end] of [[1000,6000],[10000,30000]]) {
+    now=start;assert.equal(q.sync(false,true).active,true);
+    now=end;assert.equal(q.sync(true,true).retire,null);
+  }
+  now=40000;assert.equal(q.sync(false,true).nextAt,70000);
+  now=69999;assert.equal(q.sync(false,true).active,true);
+  now=70000;assert.deepEqual(q.sync(false,true),{active:false,expired:false,revision:1,
+    retire:"desktop_hidden_timeout",nextAt:180000});
+  now=71000;assert.equal(q.sync(true,true).active,true);
+  const second=q.viewerId();
+  assert.equal(second.split("-").at(-2),root);
+  assert.notEqual(first,second);
+  now=179999;assert.equal(q.canView(),true);
+  now=180000;assert.equal(q.canView(),false);
+  assert.equal(q.sync(true,true).retire,"desktop_absolute_timeout");
+  assert.equal(q.sync(true,true).expired,true);
+  now=250000;assert.equal(q.sync(true,true).active,false);
+  assert.equal(q.restart(false,true),false);
+  assert.equal(q.restart(true,true),true);
+  assert.equal(q.sync(true,true).nextAt,430000);
+  assert.notEqual(q.viewerId().split("-").at(-2),root);
+});
+
+test("desktop return after throttled hidden timer retires old lease before reactivation",()=>{
+  let now=0;
+  const q=createDesktopLivestreamSession({now:()=>now,makeId:()=>"a".repeat(32)});
+  const first=q.sync(true,true);
+  now=1000;q.sync(false,true);
+  now=31000;
+  const returned=q.sync(true,true);
+  assert.equal(returned.retire,"desktop_hidden_timeout");
+  assert.equal(returned.active,true);
+  assert.equal(q.canView(first.revision),false);
+  assert.equal(q.canView(returned.revision),true);
+  now=181000;assert.equal(q.sync(true,true).expired,true);
+});
+
+test("late heartbeat response cannot rewind a newer visibility transition",async()=>{
+  const f=leaseFixture();
+  const id=f.lease.activate();
+  let resolve;
+  const old=f.heartbeat(()=>new Promise(r=>{resolve=()=>r({viewer_id:id,old:true});}));
+  assert.equal(await f.lease.heartbeat(async()=>({viewer_id:id,new:true}),
+    p=>f.results.push(p),e=>f.errors.push(e),{replace:true}),true);
+  resolve();assert.equal(await old,false);
+  assert.deepEqual(f.results,[{viewer_id:id,new:true}]);
+  assert.deepEqual(f.leaves,[]);
+});
+
+test("last decoded frame remains in one bounded local canvas, without serialization",()=>{
+  const draws=[];
+  const canvas={getContext:()=>({drawImage:(...a)=>draws.push(a)})};
+  const video={readyState:2,videoWidth:2560,videoHeight:1080};
+  const doc={createElement:name=>{assert.equal(name,"canvas");return canvas;}};
+  assert.equal(rememberLivestreamFrame(video,null,doc),canvas);
+  assert.equal(canvas.width,1920);assert.equal(canvas.height,810);
+  assert.deepEqual(draws,[[video,0,0,1920,810]]);
+  video.readyState=0;
+  assert.equal(rememberLivestreamFrame(video,canvas,doc),canvas);
+  const overlay=read("src/pages/clientdetailspage/DesktopLivestreamRestartOverlay.jsx");
+  assert.match(overlay,/rgba\(15,23,42,0\.82\)/);
+  assert.match(overlay,/Start livestream/);
+  assert.doesNotMatch(overlay,/countdown|remainingSeconds|toDataURL|localStorage|fetch\(/);
 });
