@@ -306,7 +306,7 @@ async def exercise_native_presentation(socket, *, page_url, viewer_url, source,
 
 
 async def exercise_native_functional(socket, *, page_url, viewer_url, source, seed,
-                                     physical_display, deadline, diagnostic=None):
+                                     physical_display, deadline, diagnostic=None, expected_tree=None):
     """Observe presentation and input on one anchored, disposable document.
 
     The caller sets its monotonic deadline *before* requesting the physical
@@ -320,6 +320,8 @@ async def exercise_native_functional(socket, *, page_url, viewer_url, source, se
     require(remaining > 0)
     codes = markers(seed)
     driver = Exercise(socket, page_url=page_url, viewer_url=viewer_url, source=source)
+    if expected_tree is not None:
+        driver.tree = expected_tree
 
     async def run():
         presentation = await driver.presentation(codes[0], physical_display)
