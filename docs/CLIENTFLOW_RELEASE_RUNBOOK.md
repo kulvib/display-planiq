@@ -2240,3 +2240,32 @@ write or database migration is introduced. Test races in both directions,
 principal isolation, short tab switch identity, stale responses, timeout
 and recovery. These are functional lifecycle corrections, not proof of
 simultaneous live RDP and HLS or a new release qualification PASS.
+
+
+### 69F-I146-C/D — visual capture source compatibility
+
+Natural wake/reboot on 2026-12-11 restored the two kiosk gates and
+qualified the calendar cycle. Render at 08:13:10Z reports 26/33,
+zero FAIL and seven NOT_OBSERVED on 1262/c08346ed. I146-A repeated
+the four-second post-root-map RDP denial on the new boot, while the
+installed RGB synthetic component passed. I146-B reached actual
+Mutter ScreenCast and pipeline startup but received no frame.
+I146-C on libmutter-18-0 50.1-0ubuntu2.5 observed zero source/sink
+buffers in normal and bounded modes. The reviewed Livestream
+DMA-BUF GPU import chain yielded one source and one sink buffer,
+and a decoded RGB sample, but pixel measurement failed an assertion.
+This is source compatibility evidence, not proof of visible content
+or a complete Shout challenge. The failing pixel assertion was not
+individually reported. No client configuration or database changed.
+
+I146-D uses that exact package and available GL elements to select
+the known DMA-BUF path for visual capture only. It retains the
+ordinary RD capture path and existing normal/ bounded fallback for
+other platforms. At most two additional actual RGB samples after
+a uniform DMA-BUF sample are permitted; each must have new sample
+provenance and strictly increasing read timestamp. The agent's
+marker, nonuniformity, monitor, timestamp and overlay acceptance
+guards remain unchanged. No sandbox permission, broker timeout or
+release proof requirement changes. This is a candidate correction
+requiring green CI and actual installed-release verification, not
+a physical PASS. RDP post-map denial remains separately unresolved.
