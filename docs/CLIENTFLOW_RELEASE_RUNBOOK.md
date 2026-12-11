@@ -2377,3 +2377,27 @@ unchanged. No rebuild or pilot. No physical PASS is inferred. Render
 reported 0/33 on the new target before admission; old 1262 evidence
 remains historical. After green PR/main CI, deploy the backend only
 when the actual test runtime is quiescent and verify authenticated execution.
+
+
+### 69F-I200 — stage next ordinary 1.4.14/1264 candidate
+
+PR 605 merged at c4ef653c5cf8fe4c753d3fa569a93bc6222dcec8.
+Exact PR head 95df1524e192ca5b4fb2daab7915d80cd2408ffa passed
+CI 48868447263, PostgreSQL smoke 48868447153 and real Chromium
+MSE 48868447100. Exact main CI 48870036983 passed; automatic
+build admission 48870890130 reported NO_NEW_BUILD_ELIGIBLE_SOURCE.
+Both Render services were still live on 43ad6fc38343 with manual
+Deploy. Registry revision 13 is closed and retains 1255/1262/1263.
+Advance only the source version and sequence, preserving registry,
+policy, catalog, signer, database and three-package storage cap.
+The ordinary automatic admission must independently verify the
+reviewed predecessor, full manifest and unpublished remote identity.
+I195-I199 capture, expected-content challenge, Shout and RDP marker
+and desktop viewer deadlines are not physical release PASS evidence.
+The 24/33 uncontested handoff count is historical, not a new-release
+receipt. Require signed archive, independent audit, closed successor
+review and live capacity/authority checks before installation.
+Observe authenticated actual RD, LS, Shout, browser integrations and
+calendar evidence on the exact new installation; retain all attempt
+bounds and exact rollback/reinstall requirements. No pilot, bypass,
+intermediate deployment or inference of physical success.
