@@ -179,7 +179,7 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
       leaseRef.current = null;
       owned.retire("livestream_wall_inactive");
     }
-  }, [client.id, destroyPlayer]);
+  }, [destroyPlayer]);
 
   useEffect(() => {
     const node = rootRef.current;
