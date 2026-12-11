@@ -99,3 +99,78 @@ def test_cached_buffer_preserves_the_original_sample_observation():
     pipe.pipeline = None
     pipe.close()
     assert pipe.last_observation is None and pipe.last_frame is None
+
+
+def test_dmabuf_pipeline_is_visual_only_and_preserves_rgb_contract():
+    import sys
+    import pytest
+    sys.path.insert(0, str(WORKER.parent))
+    tree = ast.parse(WORKER.read_text(encoding="utf-8"))
+    cls = next(node for node in tree.body
+               if isinstance(node, ast.ClassDef) and node.name == "FramePipeline")
+    scope = {}
+    exec(compile(ast.Module(body=[cls], type_ignores=[]), str(WORKER), "exec"), scope)
+    describe = scope["FramePipeline"].description
+    normal = describe(111, 480, 270, 90, visual=True)
+    dmabuf = describe(111, 480, 270, 90, source_mode="dmabuf", visual=True)
+    assert "memory:DMABuf" not in normal
+    assert "memory:DMABuf),format=DMA_DRM" in dmabuf
+    assert "glupload ! glcolorconvert" in dmabuf
+    assert "gldownload ! video/x-raw,format=RGBA" in dmabuf
+    assert "video/x-raw,width=480,height=270,pixel-aspect-ratio=1/1,format=RGB" in dmabuf
+    with pytest.raises(ValueError):
+        describe(111, 480, 270, 90, source_mode="dmabuf")
+
+
+def test_visual_dmabuf_waits_for_real_nonuniform_samples_and_preserves_normal_capture():
+    import sys
+    import pytest
+    sys.path.insert(0, str(WORKER.parent))
+    tree = ast.parse(WORKER.read_text(encoding="utf-8"))
+    cls = next(node for node in tree.body
+               if isinstance(node, ast.ClassDef) and node.name == "Worker")
+    marker = "010011100101010110101001"
+    row = b"".join(bytes((192,32,32) if bit == "0" else (32,32,192))*20 for bit in marker)
+    valid = row * 270
+    blank = bytes(len(valid))
+    modes = []
+    samples = []
+
+    class Cast:
+        def start(self, monitor):
+            return 111, "DP-1"
+        def close(self):
+            pass
+
+    class Pipeline:
+        def ensure(self, *_args, **kwargs):
+            modes.append(kwargs["source_mode"])
+        def capture(self, *, visual=False):
+            if not visual:
+                return b"jpeg", 1280, 720, "new", 100, 1.0
+            return samples.pop(0)
+        def close(self):
+            pass
+
+    scope = {"Any": Any, "base64": base64, "MutterScreenCast": Cast,
+             "FramePipeline": Pipeline}
+    exec(compile(ast.Module(body=[cls], type_ignores=[]), str(WORKER), "exec"), scope)
+    worker = scope["Worker"](visual_dmabuf=True)
+    request = {"action": "capture", "width": 480, "height": 270,
+               "visual_marker": marker}
+    samples.extend([(blank, 480, 270, "new", 1, 1.0),
+                    (valid, 480, 270, "new", 2, 1.0)])
+    result = worker.capture(request)
+    assert result["marker_visible"] and result["nonuniform"]
+    assert result["sample_observed_ns"] == 2 and modes == ["dmabuf"]
+    samples.extend((blank, 480, 270, "new", i, 1.0) for i in (3, 4, 5))
+    result = worker.capture(request)
+    assert not result["nonuniform"] and not result["marker_visible"]
+    assert result["sample_observed_ns"] == 5 and not samples
+    worker.capture({"action": "capture"})
+    assert modes[-1] == "normal"
+    samples.extend([(blank, 480, 270, "new", 6, 1.0),
+                    (valid, 480, 270, "new", 6, 1.0)])
+    scope["_report_visual_capture_denial"] = lambda *_: None
+    with pytest.raises(ValueError, match="Missing new exact"):
+        worker.capture(request)
