@@ -101,6 +101,23 @@ class LivestreamV2ExplicitStopTests(unittest.TestCase):
         )
         self.assertEqual(client.livestream_stop_reason, "explicit_stop:browser_manual_stop")
 
+    def test_recent_legacy_ended_viewer_without_reason_preserves_stop_grace(self):
+        self.seed_running_with_viewer()
+        now = livestream_v2._now()
+        with Session(self.engine) as session:
+            generation = session.get(LivestreamV2Generation, self.GENERATION_ID)
+            generation.created_at = now - timedelta(minutes=5)
+            session.add(generation)
+            row = session.exec(select(LivestreamV2Viewer).where(
+                LivestreamV2Viewer.client_id == self.CLIENT_ID)).one()
+            row.ended_at = now - timedelta(seconds=1)
+            row.end_reason = None
+            session.add(row)
+            session.flush()
+            with patch.object(livestream_v2, "_now", return_value=now):
+                self.assertIsNone(livestream_v2.reconcile_viewer_lifecycle(session,self.CLIENT_ID))
+                self.assertEqual(generation.state, "running")
+
     def test_terminal_viewer_leave_before_first_heartbeat_is_not_presence(self):
         self.seed_running_with_viewer()
         viewer_id = "cf-viewer-v2-" + "a"*32
