@@ -520,7 +520,7 @@ function LivestreamTile({ client, pageMediaActive, inventoryValid }) {
       }
     };
   }, [client.id, clientOnline, presence, shouldRun, mobileViewerActive, isTouchHandset, stopLocalWork, updateLatency, destroyPlayer,
-    desktop.revision, desktop.canView, desktop.viewerId, desktop.presenceSource]);
+    desktop]);
 
   useEffect(() => () => stopLocalWork(true), [stopLocalWork]);
 

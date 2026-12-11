@@ -920,7 +920,7 @@ export default function ClientDetailsLivestreamSection({
     } finally {
       autoStartInFlightRef.current = false;
     }
-  }, [canControlStream, clientId, clientOnline, mobileViewerActive, onCommandSent, isTouchHandset, desktop.canView]);
+  }, [canControlStream, clientId, clientOnline, mobileViewerActive, onCommandSent, isTouchHandset, desktop]);
 
   const refreshPlayerAfterDisplayChange = useCallback(() => {
     if (!clientId || clientOnline === false || !mobileViewerActive) return;
@@ -1083,7 +1083,7 @@ export default function ClientDetailsLivestreamSection({
     }
 
     return undefined;
-  }, [clientId, clientOnline, mobileViewerActive, ensureStreamStarted, onRestartStream, resetStreamState, isTouchHandset, desktop.canView]);
+  }, [clientId, clientOnline, mobileViewerActive, ensureStreamStarted, onRestartStream, resetStreamState, isTouchHandset, desktop]);
 
   // -------------------------------------------------------------------------
   // Viewer-owned lifecycle: 25s heartbeat, 75s lease and a 30s browser warm-grace.
@@ -1256,8 +1256,7 @@ export default function ClientDetailsLivestreamSection({
       sendLeaveOnce("client_details_livestream_unmount");
       if (desktopLeaseRetireRef.current === retire) desktopLeaseRetireRef.current = null;
     };
-  }, [clientId, inactivityStopped, mobileViewerActive, isTouchHandset, desktop.active, desktop.revision,
-    desktop.canView, desktop.viewerId, desktop.presenceSource]);
+  }, [clientId, inactivityStopped, mobileViewerActive, isTouchHandset, desktop]);
 
   // -------------------------------------------------------------------------
   // Poll /health

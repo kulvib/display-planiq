@@ -14,6 +14,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const folder = await mkdtemp(join(tmpdir(), "cf-mse-63d75-"));
 let server, chrome, cdp, primaryError;
 let chromeExited;
+let chromeStderr = "", chromeSpawnError = null;
 const binaries = ["google-chrome", "chromium", "chromium-browser"];
 const browser = binaries.find(name => spawnSync("which", [name], { encoding: "utf8" }).status === 0);
 const moduleNames = ["livestreamWssPlayer.mjs", "livestreamWssWire.mjs", "livestreamFmp4Codec.mjs", "livestreamFrameObservation.mjs"];
@@ -184,17 +185,30 @@ try {
     "--disable-background-networking", "--no-first-run", "--no-default-browser-check",
     "--autoplay-policy=no-user-gesture-required", "--remote-debugging-address=127.0.0.1",
     "--remote-debugging-port=0", "--user-data-dir=" + profile, pageUrl,
-  ], { stdio: "ignore", detached: true });
+  ], { stdio: ["ignore","ignore","pipe"], detached: true });
+  // Drain and bound diagnostics even when Chromium never exposes DevTools.
+  // This is a local synthetic-media CI browser; no live credentials are used.
+  chrome.stderr.setEncoding("utf8");
+  chrome.stderr.on("data",chunk => {chromeStderr=(chromeStderr+chunk).slice(-8192);});
   chromeExited = new Promise(resolve => {
     chrome.once("exit", resolve);
-    chrome.once("error", resolve);
+    chrome.once("error", error => {chromeSpawnError=error;resolve();});
   });
+  const version=spawnSync(browser,["--version"],{encoding:"utf8",timeout:5000});
+  console.log("CHROMIUM_STARTUP_VERSION",String(version.stdout||"unavailable").trim().slice(0,200));
   let port;
-  for (let i = 0; i < 100; i++) {
-    try { port = Number((await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]); if (port) break; } catch {}
+  const devtoolsDeadline=Date.now()+30000;
+  while (Date.now()<devtoolsDeadline) {
+    if (chromeSpawnError) throw chromeSpawnError;
+    if (chrome.exitCode!==null || chrome.signalCode!==null)
+      throw Error("Chromium exited before DevTools: "+JSON.stringify({code:chrome.exitCode,signal:chrome.signalCode}));
+    try {
+      const candidate=Number((await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0]);
+      if (Number.isInteger(candidate) && candidate>0 && candidate<=65535) {port=candidate;break;}
+    } catch {}
     await sleep(100);
   }
-  assert.ok(port, "Chromium DevTools startup");
+  assert.ok(port, "Chromium DevTools startup (30s bounded deadline)");
   let target;
   for (let i = 0; i < 100; i++) {
     try {
@@ -281,6 +295,7 @@ try {
   // Preserve the primary exception even if profile cleanup also fails.
   primaryError = error;
   console.error("CHROMIUM_PRIMARY_FAILURE", error?.stack || error);
+  if (chromeStderr) console.error("CHROMIUM_STDERR_TAIL",chromeStderr);
 } finally {
   const cleanupErrors = [];
   try { cdp?.close(); } catch (error) { cleanupErrors.push(error); }

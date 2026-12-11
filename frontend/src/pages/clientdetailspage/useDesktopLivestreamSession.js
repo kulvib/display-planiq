@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createDesktopLivestreamSession } from "./livestreamBrowserTiming.mjs";
 
 // A single wall-clock deadline, checked again when a throttled tab returns.
@@ -53,6 +53,11 @@ export default function useDesktopLivestreamSession(enabled, identity, eligible,
     return true;
   },[identity]);
   const current=enabled && state.identity===identity;
-  return {active:Boolean(current && state.active),expired:Boolean(current && state.expired),
-    revision:current?state.revision:0,canView,viewerId,presenceSource,restart};
+  const active=Boolean(current && state.active);
+  const expired=Boolean(current && state.expired);
+  const revision=current?state.revision:0;
+  // Stable across unrelated player/status renders: consumers may depend on
+  // the complete session without tearing down the viewer lease per frame.
+  return useMemo(()=>({active,expired,revision,canView,viewerId,presenceSource,restart}),
+    [active,expired,revision,canView,viewerId,presenceSource,restart]);
 }
