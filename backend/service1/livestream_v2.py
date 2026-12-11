@@ -24,7 +24,7 @@ import uuid
 
 import jwt
 from fastapi import HTTPException, status
-from sqlmodel import Session, select
+from sqlmodel import Session, select, or_
 
 from .auth import SECRET_KEY
 from .db import engine
@@ -1146,7 +1146,8 @@ def reconcile_viewer_lifecycle(session: Session, client_id: int) -> str | None:
         .where(
             LivestreamV2Viewer.client_id == client_id,
             LivestreamV2Viewer.ended_at.is_not(None),
-            LivestreamV2Viewer.end_reason != "leave_before_heartbeat",
+            or_(LivestreamV2Viewer.end_reason.is_(None),
+                LivestreamV2Viewer.end_reason != "leave_before_heartbeat"),
         )
         .order_by(LivestreamV2Viewer.ended_at.desc())
         .limit(1)
