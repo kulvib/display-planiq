@@ -2296,3 +2296,28 @@ The I145 viewer reconciliation excludes only unseen leave
 tombstones, preserving nullable historical end reasons in the
 grace lookup. The sweep delegates to the same locked per-client
 reconciliation; no duplicate sweep policy or schema change.
+
+
+### 69F-I148 — canonical realtime visibility and restart reconciliation
+
+I147 head c9961872 passed CI 48748600561, PostgreSQL smoke 48748600646
+and real Chromium MSE 48748600578. Running 1262/c08346ed remained
+26/33 at 09:00:57Z on 2026-12-11. The list and detail Control Room
+consumers used Number(wake.generation || generation) and Math.max,
+which could mask a valid generation zero after backend restart.
+They also retained capability waits in hidden tabs. I148 shares
+strict capability/wake validation across list, detail, detail
+deployment state and release administration. A lower generation
+forces reissue and snapshot-after-subscription instead of keeping
+an obsolete high-water mark. List/detail subscriptions are
+visibility-owned and abort on hide, route teardown and logout.
+The detail hot-read also aborts on logout/unmount; a cancelled
+response cannot update the mounted presentation. Preserve the
+ordinary 25-second long wait, reconciliation cadences, backend
+authorization and release review/receipt behavior. No new
+endpoints, human login bypass, database migration or operator
+qualification UI. Tests cover generation zero, malformed replies,
+restart, hide/show, logout and no duplicate scope. These are
+functional browser lifecycle corrections, not authenticated live
+browser qualification producers; the three outstanding browser
+gates remain NOT_OBSERVED until independently exercised.
