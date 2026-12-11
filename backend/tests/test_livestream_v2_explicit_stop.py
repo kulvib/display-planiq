@@ -114,8 +114,14 @@ class LivestreamV2ExplicitStopTests(unittest.TestCase):
             try:
                 first,_,_=heartbeat(session,root,"desktop_visible:1",0)
                 session.commit()
+                heartbeat(session,root,"desktop_visible:1",5)
+                session.commit()
+                self.assertEqual(first.last_seen_at,now)
                 heartbeat(session,root,"desktop_hidden:2",10)
                 session.commit()
+                heartbeat(session,root,"desktop_hidden:2",12)
+                session.commit()
+                self.assertEqual(first.last_seen_at,now+timedelta(seconds=10))
                 heartbeat(session,root,"desktop_visible:1",15)
                 session.commit()
                 self.assertEqual(first.source,"desktop_hidden:2")
@@ -130,6 +136,7 @@ class LivestreamV2ExplicitStopTests(unittest.TestCase):
                 session.commit()
                 heartbeat(session,resumed,"desktop_visible:3",179)
                 session.commit()
+                self.assertEqual(child.last_seen_at,now+timedelta(seconds=41))
                 with self.assertRaises(HTTPException):
                     heartbeat(session,resumed,"desktop_visible:3",180)
                 with patch.object(livestream_v2,"_now",return_value=now+timedelta(seconds=180)):
