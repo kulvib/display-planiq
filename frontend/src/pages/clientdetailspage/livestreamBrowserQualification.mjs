@@ -5,30 +5,32 @@ import { bindLivestreamFrameObservation } from "./frame.mjs";
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const integer = n => Number.isSafeInteger(n) && n > 0 && n <= 16384;
 
-// Detached, bounded qualification-only sampling. No RGB values, images, hashes
-// or screenshots leave the isolated page. Variation is necessary for this
-// exercise but is not evidence that the expected kiosk scene was captured.
-function contentSampler(documentRef) {
+// Match the exact 24-bit fullscreen pattern in two independent bands,
+// with the same RGB predicates as the existing GTK/Shout verifier.
+// Only the count returns. No decoded code, pixels or screenshot is exported.
+function contentSampler(documentRef, marker) {
   const canvas = documentRef.createElement("canvas");
-  canvas.width = 64;
-  canvas.height = 36;
+  canvas.width = 480;
+  canvas.height = 270;
   const context = canvas.getContext("2d", {willReadFrequently:true});
   if (!context) throw Error("pixel-observer-unavailable");
   return {
-    nonuniform(video) {
+    matches(video) {
       context.drawImage(video, 0, 0, canvas.width, canvas.height);
       const rgba = context.getImageData(0, 0, canvas.width, canvas.height).data;
       if (rgba.length !== canvas.width * canvas.height * 4) throw Error("pixel-layout");
-      const low = [255,255,255], high = [0,0,0];
-      for (let i=0; i<rgba.length; i+=4) {
-        if (rgba[i+3] !== 255) throw Error("pixel-alpha");
-        for (let channel=0; channel<3; channel++) {
-          const value=rgba[i+channel];
-          low[channel]=Math.min(low[channel],value);
-          high[channel]=Math.max(high[channel],value);
+      for (let bit=0;bit<24;bit++) {
+        const center=bit*20+10;
+        for (const y of [33,236]) {
+          for (const dx of [-2,0,2]) {
+            const i=(y*480+center+dx)*4;
+            const r=rgba[i],g=rgba[i+1],b=rgba[i+2];
+            if (rgba[i+3]!==255 || g>=95 ||
+                (marker[bit]==="0" ? !(r>115 && r-b>80) : !(b>115 && b-r>80))) return false;
+          }
         }
       }
-      return high.some((value,channel)=>value-low[channel]>=24);
+      return true;
     },
     dispose() {canvas.width=0;canvas.height=0;}
   };
@@ -36,9 +38,12 @@ function contentSampler(documentRef) {
 
 export async function provePlayback({video, Hls, configuration, documentRef = document,
                                      clock = () => performance.now(), wait = delay}) {
-  if (!Hls?.isSupported() || !integer(configuration.width) || !integer(configuration.height))
+  if (!Hls?.isSupported() || !integer(configuration.width) || !integer(configuration.height)
+      || typeof configuration.marker!=="string" || !/^[01]{24}$/.test(configuration.marker)
+      || (configuration.marker.match(/1/g)||[]).length<6
+      || (configuration.marker.match(/1/g)||[]).length>18)
     throw Error("unsupported-browser-qualification");
-  const sampler = contentSampler(documentRef);
+  const sampler = contentSampler(documentRef,configuration.marker);
   const hls = new Hls({enableWorker:true, lowLatencyMode:false, maxBufferLength:12,
     maxMaxBufferLength:32, backBufferLength:12, maxLiveSyncPlaybackRate:1,
     startPosition:0});
@@ -58,7 +63,7 @@ export async function provePlayback({video, Hls, configuration, documentRef = do
           throw Error("native-geometry-differs");
         if (previous && (current.mediaTime<=previous.mediaTime || current.presentedFrames<=previous.presentedFrames)) {
           reset();
-        } else if (sampler.nonuniform(video)) {
+        } else if (sampler.matches(video)) {
           if (!first) first=current;
           last=current;
           samples++;
@@ -101,7 +106,7 @@ export async function provePlayback({video, Hls, configuration, documentRef = do
         return {width:w,height:h,presented_frames:last.presentedFrames-first.presentedFrames+1,
           media_advance_ms:Math.round((last.mediaTime-first.mediaTime)*1000),
           decoded_frames:video.getVideoPlaybackQuality().totalVideoFrames,
-          nonuniform_frames:samples,object_fit:"contain"};
+          nonuniform_frames:samples,marker_frames:samples,object_fit:"contain"};
       }
       await wait(50);
     }

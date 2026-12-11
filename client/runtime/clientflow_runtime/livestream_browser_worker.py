@@ -114,7 +114,8 @@ def run_browser(header, assets, *, binary=CHROME, spawn=subprocess.Popen, check_
         raise RuntimeError("Browser qualification resource reserve unavailable")
     binary = validate_binary(binary)
     prefix = "/" + secrets.token_hex(24) + "/"
-    config = json.dumps({k:header[k] for k in ("nonce","width","height")}).encode("ascii")
+    config = json.dumps({**{k:header[k] for k in ("nonce","width","height")},
+                         "marker":wire.marker_for_nonce(header["nonce"])}).encode("ascii")
     bodies = {**assets,"":HTML,"config.json":config}
     completed = threading.Event()
     result = []

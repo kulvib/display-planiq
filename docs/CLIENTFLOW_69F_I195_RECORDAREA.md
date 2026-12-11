@@ -57,3 +57,35 @@ incomplete arm, geometry/navigation rejection during arming, and both
 classes of marker mismatch. They are not a physical GTK/FreeRDP proof.
 The generation-bound expected HLS challenge scheduler is still open; the
 aggregate continues to reject mere nonuniform playback as a release PASS.
+
+## I198 — independently authenticated HLS marker exercise
+
+The visual coordinator reuses its existing bounded, credential-bound Shout
+overlay with a separate server-owned purpose and attempt journal for HLS.
+The browser job nonce derives a balanced 24-bit code; only the hash and
+visual session identity are stored in the job binding. Before admission the
+exact generation must be running, have fresh geometry and actual publication,
+and have only its machine viewer. The existing RD exclusion, graphical lock,
+reviewed scope, release quiescence, deadlines and cooldown are retained.
+The normal Shout qualification remains independent; a successful normal
+Shout receipt does not authorize an HLS receipt or vice versa.
+
+After the authenticated marker lifecycle completes, the server selects the
+existing last 3–4 published segments, requires every selected sequence to be
+strictly newer than the pre-challenge floor, and checks generation and
+geometry. No media retention, operator viewer policy or storage limit is
+expanded. A late/rotated snapshot or absence of the pattern fails closed.
+The isolated browser derives the expected code from the nonce and matches
+both bands of at least three advancing decoded frames using the original
+RGB criteria. Only counts return. Finish and read-only observation reverify
+the independent visual journal, exact shared release/boot/client identity,
+chronology and sequence floor; read-only PASS additionally requires an
+independent restored configured kiosk surface. This proves a controlled
+compositor challenge, not arbitrary kiosk content or operator UI visibility.
+
+Actual Chromium TS/fMP4 fixtures now use the expected colored code;
+black, solid red and wrong balanced code must all be rejected. Physical
+timing, segment availability and the new coordinator have not yet been
+qualified. A successful independent visual test can precede a failed HLS
+snapshot; separate bounded retries do not reset existing attempts. No
+promotion or runtime changes are made by this source candidate.

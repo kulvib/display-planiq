@@ -131,3 +131,17 @@ def test_graphical_qualification_admission_is_serial_before_job_registration(mon
         await asyncio.wait_for(two(),1)
         assert calls == [first,second] and not lock.locked()
     asyncio.run(run())
+
+
+def test_livestream_visual_purpose_is_separate_and_server_owned():
+    from service1.clientflow_rd_qualification_binding import _probe_lifecycles
+    row=SimpleNamespace(client_id=27,requested_by_user_id=None,user_agent=gate.LS_REASON)
+    assert gate.is_probe(row)
+    assert _probe_lifecycles()[gate.LS_REASON]==(gate.START,gate.PROOF)
+    session=SimpleNamespace(get=lambda *a:row)
+    with pytest.raises(HTTPException) as exc:
+        record_remote_desktop_event(session,client_id=27,session_id=str(uuid.uuid4()),
+            event_type=gate.PROOF,details={})
+    assert exc.value.status_code==403
+    with pytest.raises(ValueError):
+        gate.Challenge("1"*24)

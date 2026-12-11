@@ -6,7 +6,7 @@ import struct
 import uuid
 
 SOCKET = "/run/clientflow/livestream-browser-qualification.sock"
-CAPABILITY = "browser_playback_content_probe"
+CAPABILITY = "browser_playback_marker_probe"
 MAX_ITEM = 8 * 1024 * 1024
 MAX_TOTAL = 24 * 1024 * 1024
 MAX_HEADER = 32768
@@ -23,6 +23,18 @@ def canonical_uuid(value):
         return isinstance(value,str) and str(uuid.UUID(value)) == value
     except (ValueError,TypeError,AttributeError):
         return False
+
+
+def marker_for_nonce(nonce):
+    """Balanced synthetic pattern, unique to this server-owned browser job."""
+    if not isinstance(nonce,str) or not re.fullmatch(r"[a-f0-9]{64}",nonce):
+        raise ValueError("Invalid browser qualification nonce")
+    for retry in range(256):
+        raw=hashlib.sha256(f"clientflow-hls-marker-v1:{nonce}:{retry}".encode("ascii")).digest()
+        marker=format(int.from_bytes(raw[:3],"big"),"024b")
+        if 6<=marker.count("1")<=18:
+            return marker
+    raise ValueError("Unable to derive balanced browser qualification marker")
 
 
 def validate_header(value):
@@ -56,10 +68,10 @@ def validate_header(value):
 
 def validate_metrics(value, header):
     require(isinstance(value,dict) and set(value) == {"width","height","presented_frames",
-        "media_advance_ms","decoded_frames","nonuniform_frames","object_fit"}
-        and all(type(value[k]) is int for k in ("width","height","presented_frames","media_advance_ms","decoded_frames","nonuniform_frames"))
+        "media_advance_ms","decoded_frames","nonuniform_frames","marker_frames","object_fit"}
+        and all(type(value[k]) is int for k in ("width","height","presented_frames","media_advance_ms","decoded_frames","nonuniform_frames","marker_frames"))
         and value["width"] == header["width"] and value["height"] == header["height"]
-        and 3 <= value["nonuniform_frames"] <= value["presented_frames"] <= value["decoded_frames"] <= 2000
+        and 3 <= value["marker_frames"] == value["nonuniform_frames"] <= value["presented_frames"] <= value["decoded_frames"] <= 2000
         and 200 <= value["media_advance_ms"] <= 20000
         and value["object_fit"] == "contain")
     return value

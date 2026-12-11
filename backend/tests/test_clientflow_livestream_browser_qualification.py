@@ -69,7 +69,7 @@ def fixture():
     header=q._header(row)
     result={"job_id":row.id,"nonce":"a"*64,"generation_id":GEN,"asset_sha256":wire.asset_fingerprint(header),
         "metrics":{"width":2560,"height":1080,"presented_frames":4,"decoded_frames":5,
-                   "media_advance_ms":300,"nonuniform_frames":3,"object_fit":"contain"}}
+                   "media_advance_ms":300,"nonuniform_frames":3,"marker_frames":3,"object_fit":"contain"}}
     return row,header,result
 
 
@@ -83,7 +83,8 @@ def test_client_server_exact_result_and_asset_contract_agree():
             q.validate_result(row,{**result,**change})
     for change in ({"width":1280},{"presented_frames":True},{"media_advance_ms":0},
                    {"object_fit":"fill"},{"decoded_frames":2},{"pixels":"never"},
-                   {"nonuniform_frames":0},{"nonuniform_frames":True},{"nonuniform_frames":5}):
+                   {"nonuniform_frames":0},{"nonuniform_frames":True},{"nonuniform_frames":5},
+                   {"marker_frames":0},{"marker_frames":True},{"marker_frames":4}):
         metrics={**result["metrics"],**change}
         with pytest.raises(ValueError):
             q.validate_result(row,{**result,"metrics":metrics})
@@ -95,7 +96,11 @@ def test_client_server_exact_result_and_asset_contract_agree():
         q.validate_result(row,{**result,"metrics":legacy})
     with pytest.raises(ValueError):
         wire.validate_metrics(legacy,header)
-    assert q.CAPABILITY == wire.CAPABILITY == "browser_playback_content_probe"
+    assert q.CAPABILITY == wire.CAPABILITY == "browser_playback_marker_probe"
+    for nonce in ("a"*64,"b"*64,"0"*64):
+        marker=q.marker_for_nonce(nonce)
+        assert marker==wire.marker_for_nonce(nonce) and 6<=marker.count("1")<=18
+    assert q.marker_for_nonce("a"*64)!=q.marker_for_nonce("b"*64)
 
 
 def test_actual_source_caps_must_be_fresh_and_unchanged():
@@ -160,6 +165,7 @@ def test_changed_live_geometry_cannot_finish_verified_job(monkeypatch,change):
     monkeypatch.setattr(q.managed,"require_quiescent_release_authority",lambda *a,**kw:None)
     monkeypatch.setattr(q,"context",lambda *a,**kw:bound)
     monkeypatch.setattr(q,"_viewer",lambda *_:SimpleNamespace(ended_at=None))
+    monkeypatch.setattr(q,"verify_visual_binding",lambda *a,**kw:None)
     monkeypatch.setattr(ls,"current_generation",lambda *_:generation)
     monkeypatch.setattr(ls,"explicit_stop_latched",lambda *_:False)
     closed=[]
@@ -324,3 +330,50 @@ def test_completed_display_sleep_blocks_graphical_job_but_not_read_only_observer
             q.context(session,27,runtime_commit="a"*40,now=datetime.now(timezone.utc),
                       execution=execution)
         assert q.pending_phase(caught.value)==expected
+
+
+def test_exact_visual_binding_rejects_wrong_purpose_generation_floor_and_installation(monkeypatch):
+    from service1 import clientflow_visual_shout_qualification as visual
+    now=datetime.now(timezone.utc)
+    row,_,_=fixture()
+    row.client_id=27
+    row.created_at=now-timedelta(seconds=30)
+    bound=dict(client_id=27,deployment_id="d",release_id="r",bundle_sha256="b"*64,
+               runtime_commit="a"*40,boot_id="boot",installation_completed_at="2026-12-10T00:00:00+00:00")
+    row.payload["binding"]=bound
+    sid=str(uuid.uuid4())
+    rd_bound={**bound,"credential_id":"rd"}
+    marker=q.marker_for_nonce(row.payload["nonce"])
+    db=SimpleNamespace(add=lambda *_:None)
+    q.bind_visual(db,(row,{"width":2560,"height":1080},40),sid,rd_bound,marker)
+    row.payload["snapshot"]["sequence"]=[42,45]
+    row.payload["visual_snapshot_at"]=(now-timedelta(seconds=2)).isoformat()
+    rd_row=SimpleNamespace(id=sid,client_id=27,requested_by_user_id=None,user_agent=visual.LS_REASON,
+        status="disconnected",close_reason=visual.LS_REASON,created_at=now-timedelta(seconds=25),
+        disconnected_at=now-timedelta(seconds=3),expires_at=now+timedelta(seconds=50))
+    challenge=visual.Challenge(marker)
+    start=SimpleNamespace(actor_user_id=None,credential_id=None,event_type=visual.START,
+        remote_desktop_session_id=sid,created_at=rd_row.created_at,
+        details={"binding":rd_bound,"challenge_sha256":challenge.sha256})
+    result=challenge.verify(dict(type=visual.RESULT,session_id=sid,marker=marker,same_monitor=True,
+        before_ms=100,mapped_ms=2000,during_first_ms=2600,during_second_ms=3200,
+        completed_ms=14100,after_first_ms=14800,after_second_ms=15400),sid)
+    proof=SimpleNamespace(actor_user_id=None,credential_id=None,event_type=visual.PROOF,
+        remote_desktop_session_id=sid,created_at=rd_row.disconnected_at,details={"binding":rd_bound,**result})
+    db.get=lambda *args:rd_row
+    monkeypatch.setattr(visual,"context",lambda *a,**k:rd_bound)
+    monkeypatch.setattr(visual,"events",lambda _s,_sid,kind:[start if kind==visual.START else proof])
+    assert q.verify_visual_binding(db,row,now=now,completed_at=now)==(sid,rd_row.disconnected_at)
+    for field,value in (("challenge_sha256","0"*64),("sequence_floor",42)):
+        previous=row.payload["visual"][field]
+        row.payload["visual"][field]=value
+        with pytest.raises(ValueError):
+            q.verify_visual_binding(db,row,now=now,completed_at=now)
+        row.payload["visual"][field]=previous
+    rd_row.user_agent=visual.REASON
+    with pytest.raises(ValueError):
+        q.verify_visual_binding(db,row,now=now,completed_at=now)
+    rd_row.user_agent=visual.LS_REASON
+    rd_bound["boot_id"]="different"
+    with pytest.raises(ValueError):
+        q.verify_visual_binding(db,row,now=now,completed_at=now)
