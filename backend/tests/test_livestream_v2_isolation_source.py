@@ -168,11 +168,16 @@ class LivestreamV2IsolationSourceTests(unittest.TestCase):
             self.assertNotIn("clientOnline", block, name)
 
         self.assertIn(
-            "const livestreamVisuallyOffline = clientOnline === false && !serverReady && !manifestReady;",
+            "const livestreamVisuallyOffline = clientOnline === false && !serverReady && !manifestReady && !desktop.expired;",
             source,
         )
+        # The offline presentation must not hide an expired desktop session's
+        # retained image or its restart affordance. It still cannot gate the
+        # viewer, health, HLS or recovery loops checked above.
+        self.assertIn("{livestreamVisuallyOffline ? (", source)
+        self.assertIn("{desktop.expired && <DesktopLivestreamRestartOverlay", source)
 
-    def test_livestream_frontend_has_no_manual_start_stop_state_or_buttons(self) -> None:
+    def test_livestream_frontend_has_no_permanent_manual_start_stop_controls(self) -> None:
         source = (REPO / "frontend/src/pages/clientdetailspage/ClientDetailsLivestreamSection.jsx").read_text(
             encoding="utf-8"
         )
@@ -189,6 +194,26 @@ class LivestreamV2IsolationSourceTests(unittest.TestCase):
 
         self.assertIn("Viewer-presence ejer Livestream-v2 lifecycle server-side", source)
         self.assertIn("viewer-heartbeat", source)
+
+        # The sole desktop restart control is an expiry-only local viewer
+        # action, never an explicit producer-wide start or stop command.
+        self.assertEqual(source.count("<DesktopLivestreamRestartOverlay"), 1)
+        self.assertIn("{desktop.expired && <DesktopLivestreamRestartOverlay", source)
+        self.assertIn("onRestart={restartDesktop}", source)
+        restart_start = source.index("const restartDesktop = () => {")
+        restart_end = source.index("const ensureStreamStarted", restart_start)
+        restart = source[restart_start:restart_end]
+        self.assertIn("if (!desktop.restart()) return;", restart)
+        self.assertNotIn("sendLivestreamCommand", restart)
+        overlay = (REPO / "frontend/src/pages/clientdetailspage/DesktopLivestreamRestartOverlay.jsx").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("Start livestream", overlay)
+        self.assertIn("onClick={onRestart}", overlay)
+        self.assertNotIn("Stop livestream", overlay)
+        self.assertNotIn("sendLivestreamCommand", overlay)
+        self.assertNotIn("remainingSeconds", overlay)
+        self.assertIn('background:"rgba(15,23,42,0.82)"', overlay)
 
     def test_viewer_presence_effect_is_not_torn_down_by_legacy_server_stop_state(self) -> None:
         source = (REPO / "frontend/src/pages/clientdetailspage/ClientDetailsLivestreamSection.jsx").read_text(
