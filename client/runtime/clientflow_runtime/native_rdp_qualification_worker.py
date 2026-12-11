@@ -30,7 +30,7 @@ from .browser_document import _rpc,_url_identity,_frame
 from .browser_pixels import MAX_BASE64_BYTES
 from .livestream_browser_worker import CHROME,resource_ready,trusted_chrome
 from .native_rdp_browser_exercise import exercise_native_functional, EXERCISE_PHASES
-from .native_rdp_browser_observation import _tree,EXPRESSION,OBSERVATION_PHASES
+from .native_rdp_browser_observation import _tree,_clip,EXPRESSION,OBSERVATION_PHASES
 from .native_rdp_input_challenge import FINAL_SECONDS,FUNCTIONAL_SECONDS
 from .native_rdp_qualification_assets import validate_archive
 from .native_rdp_qualification_wire import Wire,require,validate_header
@@ -307,16 +307,36 @@ async def confirm_owned_page(ws,page_url,identity):
     require(_frame(frame)==(*identity,_url_identity(page_url)))
 
 
-async def source_geometry(ws,page_url,viewer_url):
+async def source_geometry(ws,page_url,viewer_url,*,identity):
+    """Fence the physical mapping to an already stable, fully visible fit.
+
+    Transport-ready is not a negotiated framebuffer or proof of a paint.
+    Keep the already navigated outer identity and the first complete viewer
+    tree, and validate the same geometry contract used after root mapping.
+    The actual marker is still required independently by the exercise.
+    """
     deadline=time.monotonic()+20
     ident=10
+    tree_anchor=None
+    previous=None
     async def rpc(method,params=None):
         nonlocal ident
         ident+=1
         return await asyncio.wait_for(_rpc(ws,ident,method,params),timeout=2)
     while time.monotonic()<deadline:
+        frame_result=await rpc("Page.getFrameTree")
+        require(_frame(frame_result)==(*identity,_url_identity(page_url)))
         try:
-            tree=_tree(await rpc("Page.getFrameTree"),_url_identity(page_url),viewer_url)
+            tree=_tree(frame_result,_url_identity(page_url),viewer_url)
+        except (ValueError,TypeError,KeyError):
+            if tree_anchor is not None:
+                raise
+            previous=None
+            await asyncio.sleep(.15)
+            continue
+        require(tree_anchor is None or tree_anchor==tree)
+        tree_anchor=tree
+        try:
             world=await rpc("Page.createIsolatedWorld",{"frameId":tree[0][0],
                                                        "worldName":"clientflow-rdp-ready"})
             context=world["executionContextId"]
@@ -324,16 +344,24 @@ async def source_geometry(ws,page_url,viewer_url):
             reply=await rpc("Runtime.evaluate",{"expression":EXPRESSION,"contextId":context,
                 "returnByValue":True,"silent":True,"awaitPromise":False})
             value=reply.get("result",{}).get("value")
-            require("exceptionDetails" not in reply and isinstance(value,dict)
-                    and value.get("unoccluded") is True and value.get("fullscreen") is False)
+            require("exceptionDetails" not in reply and isinstance(value,dict))
             source=(value.get("source_width"),value.get("source_height"))
-            require(all(type(n) is int and 16<=n<=8192 for n in source)
-                    and source[0]*source[1]<=32*1024*1024)
-            require(_tree(await rpc("Page.getFrameTree"),_url_identity(page_url),viewer_url)==tree)
-            return source
+            metrics=await rpc("Page.getLayoutMetrics")
+            clip=_clip(value,metrics,source,expected_fullscreen=False)
+            # Do not spend the physical challenge lifetime on a browser that
+            # cannot subsequently display the entire native-size framebuffer.
+            require(source[0]<=value["viewport_width"] and source[1]<=value["viewport_height"])
         except (ValueError,TypeError,KeyError):
+            previous=None
             await asyncio.sleep(.15)
-    raise RuntimeError("Actual RDP canvas not available")
+            continue
+        require(_tree(await rpc("Page.getFrameTree"),_url_identity(page_url),viewer_url)==tree)
+        candidate=(tree,source,value,clip)
+        if candidate==previous:
+            return source,tree
+        previous=candidate
+        await asyncio.sleep(.15)
+    raise RuntimeError("Stable complete RDP canvas not available")
 
 
 def retire(process):
@@ -417,7 +445,7 @@ async def run_browser(wire,header,assets,*,startup_timeout=35):
                         await local.wait(confirm_owned_page(ws,page_url,identity),5)
                         startup_phase("page_navigated")
                         await local.wait(local.connected.wait(),190)
-                        source=await local.wait(source_geometry(ws,page_url,viewer_url),22)
+                        source,tree=await local.wait(source_geometry(ws,page_url,viewer_url,identity=identity),22)
                         startup_phase("source_geometry")
                         await wire.send({"type":"begin"})
                         deadline=await local.wait(local.mapped,12)
@@ -425,7 +453,7 @@ async def run_browser(wire,header,assets,*,startup_timeout=35):
                         result=await local.wait(exercise_native_functional(ws,page_url=page_url,
                             viewer_url=viewer_url,source=source,seed=header["seed"],
                             physical_display=physical,deadline=deadline,
-                            diagnostic=report_exercise_failure),max(0,deadline-time.monotonic()))
+                            diagnostic=report_exercise_failure,expected_tree=tree),max(0,deadline-time.monotonic()))
                         startup_phase("exercise_complete")
                         await asyncio.sleep(FINAL_SECONDS)
                         local.completed=True
