@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, Box, Button, Paper, Stack, Typography } from "@mui/material";
-import ClientFlowFleetOverview from "../pages/adminpages/ClientFlowFleetOverview";
-import {ClientFlowOperationHistory} from "../pages/adminpages/ClientFlowDeploymentHistory";
+import { Alert, Box, Paper, Stack, Typography } from "@mui/material";
+import AdminRefreshButton from "../components/AdminRefreshButton";
+import {ReleaseCatalogSummary, ReleaseActionStatus, ReleaseFleetAccordion, ReleaseHistoryAccordion} from "../pages/adminpages/ClientFlowReleaseReadSurface";
 import {releaseOperationHistory} from "../pages/adminpages/clientflowDeploymentHistory.mjs";
 import { ubuntuInventoryView, firmwareInventoryView, diagnosticServiceLevel } from "../utils/controlRoomPresentation.mjs";
 import { ARM_EVENT, AUTO_REFRESH_MS, MACHINE_FRONTEND_ORIGIN, MACHINE_READ_URL, validateReadProof, validateReadProjection } from "./machineBrowserReadContract.mjs";
@@ -19,6 +19,7 @@ export default function MachineBrowserReadOnly() {
   const [phase, setPhase] = useState("waiting");
   const [result, setResult] = useState(null);
   const [readMode, setReadMode] = useState("");
+  const [historyVisibleCount,setHistoryVisibleCount] = useState(3);
 
   const read = useCallback(async (mode) => {
     if (!armed.current || inFlight.current || location.origin !== MACHINE_FRONTEND_ORIGIN) return;
@@ -29,6 +30,7 @@ export default function MachineBrowserReadOnly() {
     armed.current = null;
     setReady(false);
     setResult(null);
+    setHistoryVisibleCount(3);
     setPhase("reading");
     const controller = new AbortController();
     inFlight.current = controller;
@@ -116,6 +118,8 @@ export default function MachineBrowserReadOnly() {
 
   const control = result?.projection.control;
   const release = result?.projection.release;
+  const history = release ? releaseOperationHistory(release.history.updates, release.history.rollbacks, true) : null;
+  const releaseStatus = release ? {stable_version:release.stable_version,managed_rollout:null} : null;
   const values = control ? [
     ["client_version","ClientFlow",control.client_version],
     ["ubuntu_version","Ubuntu",control.ubuntu_version],
@@ -138,8 +142,8 @@ export default function MachineBrowserReadOnly() {
     <Stack spacing={2}>
       <Typography variant="h5">ClientFlow · Automatisk læsekvalifikation</Typography>
       <Alert severity="info">Afgrænset teknisk visning. Ingen brugerlogin, releasehandling eller fysisk godkendelse.</Alert>
-      <Button data-testid="machine-browser-refresh" disabled={!ready || phase === "reading"}
-        variant="outlined" onClick={() => void read("manual")}>Opdater verificeret læsning</Button>
+      <AdminRefreshButton ariaLabel="Opdater ClientFlow releaseadministration" disabled={!ready || phase === "reading"}
+        loading={phase === "reading"} onClick={() => void read("manual")}/>
       {phase === "refresh_scheduled" && <Alert severity="info">Afventer automatisk opdatering af verificeret status</Alert>}
       {phase === "denied" && <Alert severity="error">Læsning afvist</Alert>}
       {phase === "pending" && <Alert severity="warning">Afventer aktuel kvalifikationsidentitet</Alert>}
@@ -149,13 +153,15 @@ export default function MachineBrowserReadOnly() {
             <Typography>{label}</Typography><Typography data-testid={"machine-"+id}>{value}</Typography>
           </Stack>)}
         </Stack></Paper>
-        <Typography data-testid="machine-stable-version">Standardversion: {release.stable_version}</Typography>
-        <ClientFlowFleetOverview clients={[release.client]} stableVersion={release.stable_version}
-          activeRows={[]} activeComplete={true} managedPolicy={null} />
-        <Paper data-testid="machine-order-history" sx={{p:2}}>
-          <Typography variant="h6">Autentificerede maskinordrer · afsluttede handlinger</Typography>
-          <ClientFlowOperationHistory rows={releaseOperationHistory(release.history.updates, release.history.rollbacks, true).rows}/>
-        </Paper>
+        <Stack data-testid="machine-release-surface" spacing={2}>
+          <ReleaseCatalogSummary status={releaseStatus} fleetCount={release.fleet_count}/>
+          <ReleaseActionStatus liveStatus="active" loading={false} activeRows={[]} activeComplete={true}
+            rollbackStatus={{verified:true,rows:[]}} operationHistory={history} recentOperations={history.rows}/>
+          <ReleaseFleetAccordion available={[release.client]} status={releaseStatus} activeRows={[]}
+            activeComplete={true} fleetCount={release.fleet_count} scoped/>
+          <ReleaseHistoryAccordion recentOperations={history.rows} recentProblems={0}
+            historyVisibleCount={historyVisibleCount} setHistoryVisibleCount={setHistoryVisibleCount}/>
+        </Stack>
       </>}
     </Stack>
   </Box>;

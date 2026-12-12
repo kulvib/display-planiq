@@ -103,6 +103,55 @@ def observe_history(session, policy, epoch, scope, *, now):
     return {"updates": updates, "rollbacks": rollbacks}
 
 
+def release_surface_digest(release):
+    # Exclude only the advancing version-report timestamp. All displayed
+    # stable metadata and the complete selected machine history are bound.
+    from .clientflow_machine_browser_identity import canonical
+    stable = {key: value for key, value in release.items()
+              if key not in {"surface_sha256", "client"}}
+    stable["client"] = {key: value for key, value in release["client"].items()
+                        if key != "version_reported_at"}
+    return hashlib.sha256(canonical(stable)).hexdigest()
+
+
+def observe_release_surface(session, policy, epoch, scope, *, now, projected=None):
+    """Read the actual closed Releases surface and verified machine order chain.
+
+    The machine sees the selected client's row and aggregate fleet counts,
+    never another client's name, credentials or pending order payload.
+    A nonempty or unknown active inventory cannot be projected as empty.
+    """
+    cid = scope["client_id"]
+    release = reader(session)() if projected is None else projected
+    require(compare_release(release, policy, client_id=cid,
+        completed_at=epoch.completed_at, now=now) is not None)
+    require(release["client_inventory_complete"] is True
+            and release["active_deployments_complete"] is True
+            and release["pending_rollbacks_complete"] is True
+            and release["pending_recoveries_complete"] is True
+            and release["recent_rollbacks_verified"] is True)
+    for field in ("active_deployments", "pending_rollbacks", "pending_recoveries"):
+        require(isinstance(release[field], list) and not release[field])
+    inventory = release["available_clients"]
+    require(isinstance(inventory, list) and 1 <= len(inventory) <= 1000
+            and len({row["id"] for row in inventory}) == len(inventory))
+    selected = [row for row in inventory if row["id"] == cid]
+    require(len(selected) == 1 and isinstance(selected[0]["name"], str)
+            and 0 < len(selected[0]["name"]) <= 255)
+    row = selected[0]
+    history = observe_history(session, policy, epoch, scope, now=now)
+    require(all(item["client_name"] == row["name"] for item in history["updates"] + history["rollbacks"]))
+    fleet = {"history": history, "history_sha256": history_digest(history),
+             "stable_version": release["stable_version"], "revision": release["revision"],
+             "fleet_count": len(inventory), "active_updates_count": len(release["active_deployments"]),
+             "active_rollbacks_count": len(release["pending_rollbacks"]),
+             "pending_recoveries_count": len(release["pending_recoveries"]),
+             "client": {k: row[k] for k in ("id", "name", "reported_version", "version_reported_at")}}
+    fleet = jsonable_encoder(fleet)
+    fleet["surface_sha256"] = release_surface_digest(fleet)
+    return fleet
+
+
 def observe(session, policy, epoch, bound, scope, *, now):
     cid = scope["client_id"]
     client, presence, rows = load_client_with_presence_rows(session, cid, now=now)
@@ -112,14 +161,8 @@ def observe(session, policy, epoch, bound, scope, *, now):
     projected = _project_control_room_hot_read(session, client, presence, rows)
     control = compare_control(projected, presence, desired, client_id=cid,
         version=policy.target["target_version"], boot=bound["boot_id"])
-    release = reader(session)()
-    verified = compare_release(release, policy, client_id=cid,
-        completed_at=epoch.completed_at, now=now)
-    require(control is not None and verified is not None)
-    selected = [row for row in release["available_clients"] if row["id"] == cid]
-    require(len(selected) == 1 and isinstance(selected[0]["name"], str)
-            and 0 < len(selected[0]["name"]) <= 255)
-    row = selected[0]
+    require(control is not None)
+    fleet = observe_release_surface(session, policy, epoch, scope, now=now)
     # Do not expose the full fleet, raw release history or source credential.
     # A browser can verify the actual selected-client fleet row and inventory
     # labels; these restricted reads are not the complete operator UI.
@@ -143,10 +186,4 @@ def observe(session, policy, epoch, bound, scope, *, now):
                               "services": {field: projected[field] for field in SERVICES}},
               "ubuntu_update_inventory": {k: ubuntu[k] for k in ("state", "error", "update_count")},
               "firmware": {k: firmware[k] for k in ("supported", "error", "stale", "update_count", "update_available")}}
-    history = observe_history(session, policy, epoch, scope, now=now)
-    require(all(item["client_name"] == row["name"] for item in history["updates"] + history["rollbacks"]))
-    fleet = {"history": history, "history_sha256": history_digest(history),
-             "stable_version": release["stable_version"],
-             "revision": release["revision"],
-             "client": {k: row[k] for k in ("id", "name", "reported_version", "version_reported_at")}}
     return jsonable_encoder({"control": public, "release": fleet})

@@ -32,7 +32,11 @@ def actual(monkeypatch):
         {"id": 3, "name": "selected", "reported_version": "1.4.15", "version_reported_at": NOW,
          "organization_name": "private-organization"},
         {"id": 4, "name": "other-client", "reported_version": "1.4.14", "version_reported_at": NOW},
-    ], "recent_deployments": ["private-history"]}
+    ], "recent_deployments": ["private-history"],
+        "client_inventory_complete": True, "active_deployments_complete": True,
+        "pending_rollbacks_complete": True, "pending_recoveries_complete": True,
+        "recent_rollbacks_verified": True, "active_deployments": [],
+        "pending_rollbacks": [], "pending_recoveries": []}
     monkeypatch.setattr(projection, "load_client_with_presence_rows", lambda s, cid, now: (client, presence, rows))
     monkeypatch.setattr(projection, "_project_control_room_hot_read", lambda *args: control)
     monkeypatch.setattr(projection, "reader", lambda s: lambda: release)
@@ -65,6 +69,9 @@ def test_scope_and_privacy_of_actual_application_projection(actual):
     assert result["control"]["client_version"] == control["client_version"]
     assert result["release"]["stable_version"] == release["stable_version"]
     assert result["release"]["history_sha256"] == projection.history_digest(result["release"]["history"])
+    assert result["release"]["surface_sha256"] == projection.release_surface_digest(result["release"])
+    assert result["release"]["fleet_count"] == 2
+    assert result["release"]["active_updates_count"] == result["release"]["active_rollbacks_count"] == 0
     assert result["control"]["ubuntu_update_inventory"]["update_count"] == 0
     assert result["control"]["presence"]["status"]["status_reported_at"] == NOW.isoformat()
     assert result["control"]["diagnostics"]["services"] == {field:"active" for field in projection.SERVICES}
@@ -146,3 +153,24 @@ def test_exact_machine_history_projects_both_real_cycles_without_human_receipts(
         assert all(x["state"]=="succeeded" for x in history["updates"]+history["rollbacks"])
         assert "actor_user_id" not in str(history) and "credential" not in str(history)
         assert len(projection.history_digest(history))==64
+
+
+@pytest.mark.parametrize("damage", ["active_deployments","pending_rollbacks","pending_recoveries",
+    "client_inventory_complete","active_deployments_complete","pending_rollbacks_complete",
+    "pending_recoveries_complete","recent_rollbacks_verified"])
+def test_release_surface_never_projects_unknown_or_active_inventory_as_closed(actual, damage):
+    session, _, release, _ = actual
+    release[damage] = [{}] if isinstance(release[damage], list) else False
+    with pytest.raises(ValueError):
+        projection.observe(session,POLICY,EPOCH,BOUND,SCOPE,now=NOW)
+
+
+def test_release_surface_digest_binds_catalog_fleet_and_history_not_heartbeat(actual):
+    session, _, release, _ = actual
+    surface = projection.observe_release_surface(session,POLICY,EPOCH,SCOPE,now=NOW)
+    digest = surface["surface_sha256"]
+    surface["client"]["version_reported_at"] = "2026-12-12T20:00:00Z"
+    assert projection.release_surface_digest(surface) == digest
+    for change in ({"fleet_count":3},{"stable_version":"1.4.13"},{"revision":10},
+                   {"active_updates_count":1},{"history_sha256":"a"*64}):
+        assert projection.release_surface_digest({**surface,**change}) != digest

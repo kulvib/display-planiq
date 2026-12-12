@@ -125,3 +125,62 @@ def test_v3_binds_same_actual_machine_history_to_both_server_reads(database,dama
         assert result["browser_qualification"] is result["physical_qualification"] is False
         assert result["promotion_authorized"] is result["deployment_authorized"] is False
         assert verify_row(database.exec(select(AuditLog)).one(),SCOPE,now=NOW)==result
+
+
+@pytest.mark.parametrize("damage", [None,"surface_digest","surface_flag","old_domain"])
+def test_v4_binds_exact_shared_release_surface_to_both_server_reads(database,damage):
+    from service1.clientflow_machine_browser_read_receipt import DOMAIN_V3, DOMAIN_V4
+    key=Ed25519PrivateKey.generate()
+    report,_,_,_=sample()
+    report.update(schema_version=4,automatic_refresh_verified=True,machine_history_rendered=True,
+        machine_history_sha256="b"*64,release_surface_rendered=damage!="surface_flag",
+        release_surface_sha256="c"*64)
+    first=NOW-timedelta(seconds=25)
+    last=first+timedelta(seconds=21)
+    reads=[{"sha256":digest,"sampled_at":stamp.isoformat(),"status_reported_at":stamp.isoformat(),
+            "history_sha256":"b"*64,
+            "release_surface_sha256":"d"*64 if damage=="surface_digest" and i==1 else "c"*64}
+           for i,(digest,stamp) in enumerate(zip(report["response_sha256"],(first,last)))]
+    sig=key.sign((DOMAIN_V3 if damage=="old_domain" else DOMAIN_V4)+canonical(report)).hex()
+    pub=key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+    if damage:
+        with pytest.raises(Denied):
+            record(database,SCOPE,report,sig,pub,reads,now=NOW)
+        assert database.exec(select(AuditLog)).all()==[]
+    else:
+        result=record(database,SCOPE,report,sig,pub,reads,now=NOW)
+        database.commit()
+        assert result["machine_release_surface_rendered_verified"] is True
+        assert result["browser_qualification"] is result["physical_qualification"] is False
+        assert result["promotion_authorized"] is result["deployment_authorized"] is False
+        assert verify_row(database.exec(select(AuditLog)).one(),SCOPE,now=NOW)==result
+
+
+def test_v4_new_surface_retains_immutable_previous_receipt(database):
+    from service1.clientflow_machine_browser_read_receipt import DOMAIN_V4
+    key=Ed25519PrivateKey.generate()
+    pub=key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+    report,_,_,_=sample()
+    report.update(schema_version=4,automatic_refresh_verified=True,machine_history_rendered=True,
+        machine_history_sha256="b"*64,release_surface_rendered=True)
+    first=NOW-timedelta(seconds=25)
+    last=first+timedelta(seconds=21)
+
+    def store(digest):
+        value={**report,"release_surface_sha256":digest}
+        reads=[{"sha256":body,"sampled_at":stamp.isoformat(),"status_reported_at":stamp.isoformat(),
+                "history_sha256":"b"*64,"release_surface_sha256":digest}
+               for body,stamp in zip(value["response_sha256"],(first,last))]
+        signature=key.sign(DOMAIN_V4+canonical(value)).hex()
+        result=record(database,SCOPE,value,signature,pub,reads,now=NOW)
+        database.commit()
+        return result
+
+    first_result=store("c"*64)
+    assert store("c"*64)==first_result
+    assert len(database.exec(select(AuditLog)).all())==1
+    assert store("d"*64)==first_result
+    rows=database.exec(select(AuditLog)).all()
+    assert len(rows)==2
+    assert {row.details["report"]["release_surface_sha256"] for row in rows}=={"c"*64,"d"*64}
+    assert all(verify_row(row,SCOPE,now=NOW)==first_result for row in rows)

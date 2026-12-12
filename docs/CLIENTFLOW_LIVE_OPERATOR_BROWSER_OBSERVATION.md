@@ -588,3 +588,32 @@ receipt remain outstanding. No human receipt is reclassified, no new
 order authority is created, and all 33 promotion predicates are unchanged.
 No physical PASS is inferred from this journal. Track integration in
 #614 and final procedure in #613.
+
+
+## 69F-I288 — purpose-bound shared Releases browser verification
+
+The machine-authorized path remains distinct from the attended operator
+receipt. The closed release projection must have complete client,
+deployment, rollback and recovery inventories, no active order or pending
+recovery, a verified history, and the exact installed client. Only aggregate
+counts, the selected client, and the independently verified logical
+install/Server/Local cycle history reach the machine browser.
+
+The runner exercises shared Releases presentation components: catalog,
+active inventory, fleet search, collapsed history, history pagination and
+each actual operation's details. The second signed HTTPS read is
+automatic and requires advancing authenticated status. v4 binds the stable
+surface digest to both response digests and the same machine history.
+Finalization and independent observation revalidate that surface. Earlier
+v1-v3 receipts cannot satisfy the machine release gate. Receipts stay
+immutable, one per exact surface, bounded to 32 per installation/boot/
+runtime epoch; changed surfaces require fresh observation.
+
+The release-administration gate now distinguishes the existing ordinary
+human receipt from the reviewed machine exercise with exact v4 shared
+presentation and both independently verified rollback/forward-reinstall
+cycles. The machine route does not test a human login or initiate new
+orders. The receipt alone is not a physical PASS or authorization. No
+human receipt is reclassified. Other gates, ordinary superadmin
+authorization and release permission remain unchanged. Actual live
+observation, not CI or the existence of this code, determines PASS.

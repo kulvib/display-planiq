@@ -46,7 +46,11 @@ export function expectedValues(value) {
     client_time_utc:control.diagnostics.client_time_utc,
     ...Object.fromEntries(Object.entries(control.diagnostics.services).map(([field,state])=>
       [field,diagnosticServiceLevel(state)==="ok"?"Aktiv":"Ikke verificeret"])),
-    "stable-version":"Standardversion: " + release.stable_version},
+    },
+    releaseValues:{"stable-version":"Standardversion: "+release.stable_version,
+      "fleet-count":release.fleet_count+" "+(release.fleet_count===1?"klient":"klienter"),
+      "active-updates":"Aktive opdateringer (0)","active-rollbacks":"Aktive rollbacks (0)",
+      "empty-updates":"Ingen aktive opdateringer.","empty-rollbacks":"Ingen aktive rollbacks."},
     row:[release.client.name, release.client.reported_version,
       versionStatus[fleetVersionStatus(release.client,release.stable_version)],"Ingen aktiv"]};
 }
@@ -63,6 +67,8 @@ export function verifyReadPair(first, second, scope) {
   assert.equal(first.projection.release.stable_version, second.projection.release.stable_version);
   assert.equal(first.projection.release.client.id, second.projection.release.client.id);
   assert.equal(first.projection.release.history_sha256,second.projection.release.history_sha256);
+  assert.equal(first.projection.release.surface_sha256,second.projection.release.surface_sha256);
+  assert.equal(first.projection.release.fleet_count,second.projection.release.fleet_count);
   assert.deepEqual(first.projection.release.history,second.projection.release.history);
   return true;
 }
@@ -170,7 +176,7 @@ async function click(peer, selector) {
 }
 
 const SURFACE = '[data-testid="machine-browser-surface"]';
-const BUTTON = '[data-testid="machine-browser-refresh"]';
+const BUTTON = 'button[aria-label="Opdater ClientFlow releaseadministration"]';
 const TABLE = 'table[aria-label="ClientFlow klientoversigt"] tbody';
 const OWNED = `location.origin===${JSON.stringify(MACHINE_FRONTEND_ORIGIN)}&&location.pathname===${JSON.stringify(MACHINE_BROWSER_PATH)}&&!location.search&&!location.hash`;
 async function rendered(peer,value) {
@@ -178,10 +184,13 @@ async function rendered(peer,value) {
   await until(async()=>await peer.evaluate(`(()=>{if(!(${OWNED}))return false;
     const root=document.querySelector(${JSON.stringify(SURFACE)});
     return root?.dataset.phase==="observed"&&Number(root.dataset.sequence)===${value.sequence};})()`),15000);
-  const actual = await peer.evaluate(`(()=>{const result={values:{},row:[]};
+  const actual = await peer.evaluate(`(()=>{const result={values:{},releaseValues:{},row:[]};
     for(const key of ${JSON.stringify(Object.keys(expected.values))}){
       const e=document.querySelector('[data-testid="machine-'+key+'"]');
       if(!e||!e.getClientRects().length)return null;result.values[key]=e.innerText.trim();}
+    for(const key of ${JSON.stringify(Object.keys(expected.releaseValues))}){
+      const e=document.querySelector('[data-testid="release-'+key+'"]');
+      if(!e||!e.getClientRects().length)return null;result.releaseValues[key]=e.innerText.trim();}
     const rows=document.querySelectorAll(${JSON.stringify(TABLE + " tr")});
     if(rows.length!==1||rows[0].cells.length!==4)return null;
     result.row=[...rows[0].cells].map((e,i)=>i===1?e.innerText.trim().split("\\n")[0]:e.innerText.trim());
@@ -189,7 +198,18 @@ async function rendered(peer,value) {
   assert.deepEqual(actual,expected,"Rendered projection differs");
 }
 
-const HISTORY = '[data-testid="machine-order-history"]';
+const HISTORY = '[data-testid="machine-release-surface"]';
+const FLEET_TOGGLE='[data-testid="release-fleet-toggle"]';
+const HISTORY_TOGGLE='[data-testid="release-history-toggle"]';
+const HISTORY_MORE='[data-testid="release-history-more"]';
+const HISTORY_LESS='[data-testid="release-history-less"]';
+
+async function expand(peer,selector) {
+  assert.equal(await peer.evaluate(`document.querySelector(${JSON.stringify(selector)})?.getAttribute("aria-expanded")`),"false");
+  await click(peer,selector);
+  await until(()=>peer.evaluate(`document.querySelector(${JSON.stringify(selector)})?.getAttribute("aria-expanded")==="true"`),5000);
+  await delay(400);
+}
 
 export function expectedHistory(value) {
   const rows=validateMachineHistory(value.projection.release,value.scope,value.sampled_at);
@@ -206,8 +226,11 @@ export function expectedHistory(value) {
 
 async function historyRoundTrip(peer,value) {
   const expected=expectedHistory(value);
-  const actual=await peer.evaluate(`[...document.querySelectorAll(${JSON.stringify(HISTORY+" [data-operation-key]")})].map(e=>e.dataset.operationKey)`);
-  assert.deepEqual(actual,expected.map(row=>row.key),"Rendered operation inventory differs");
+  const keys=()=>peer.evaluate(`[...document.querySelectorAll(${JSON.stringify(HISTORY+" [data-operation-key]")})].map(e=>e.dataset.operationKey)`);
+  await expand(peer,HISTORY_TOGGLE);
+  assert.deepEqual(await keys(),expected.slice(0,3).map(row=>row.key),"Initial history differs");
+  await click(peer,HISTORY_MORE);
+  await until(async()=>JSON.stringify(await keys())===JSON.stringify(expected.map(row=>row.key)),5000);
   for (const row of expected) {
     const selector=HISTORY+' [data-operation-key="'+row.key+'"]';
     const summary=selector+" details > summary";
@@ -220,6 +243,8 @@ async function historyRoundTrip(peer,value) {
     await click(peer,summary);
     await until(()=>peer.evaluate(`document.querySelector(${JSON.stringify(selector+" details")})?.open===false`),5000);
   }
+  await click(peer,HISTORY_LESS);
+  await until(async()=>JSON.stringify(await keys())===JSON.stringify(expected.slice(0,3).map(row=>row.key)),5000);
 }
 
 async function filterFleet(peer,value) {
@@ -252,6 +277,9 @@ async function read(peer,verified,sequence) {
   const observed = await peer.response(sequence);
   if (!observed) return null;
   assert.deepEqual(observed.value.scope,verified.scope);
+  await until(()=>peer.evaluate(`document.querySelector(${JSON.stringify(SURFACE)})?.dataset.phase==="observed"&&
+    Number(document.querySelector(${JSON.stringify(SURFACE)})?.dataset.sequence)===${sequence}`),15000);
+  await expand(peer,FLEET_TOGGLE);
   await rendered(peer,observed.value);
   assert.equal(await peer.evaluate(`document.querySelector(${JSON.stringify(SURFACE)})?.dataset.readMode`),
     sequence===1?"manual":"automatic");
@@ -302,10 +330,12 @@ export async function runMachineBrowserRead({verified,chrome}) {
     const second = await read(peer,verified,2);
     if (!second) return false;
     verifyReadPair(first.value,second.value,verified.scope);
+    await filterFleet(peer,second.value);
     await historyRoundTrip(peer,second.value);
     return {response_sha256:[first.sha256,second.sha256],rendered_read_pair:true,fleet_search_round_trip:true,
       automatic_refresh_verified:true,machine_history_rendered:true,
-      machine_history_sha256:second.value.projection.release.history_sha256};
+      machine_history_sha256:second.value.projection.release.history_sha256,
+      release_surface_rendered:true,release_surface_sha256:second.value.projection.release.surface_sha256};
   } finally {
     peer?.close();
     if (child && child.exitCode===null) {

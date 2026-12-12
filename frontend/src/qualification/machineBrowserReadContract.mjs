@@ -25,7 +25,7 @@ export function validateReadProof(value) {
 export function validateReadProjection(value, sequence) {
   keys(value, ["schema_version","scope","sequence","sampled_at","projection","browser_qualification",
     "deployment_authorized","promotion_authorized"]);
-  require(value.schema_version === 3 && value.sequence === sequence &&
+  require(value.schema_version === 4 && value.sequence === sequence &&
     value.browser_qualification === false && value.deployment_authorized === false && value.promotion_authorized === false &&
     typeof value.sampled_at === "string" && Number.isFinite(Date.parse(value.sampled_at)));
   const scope = value.scope;
@@ -67,7 +67,11 @@ export function validateReadProjection(value, sequence) {
   require(ubuntu.state === "known" && ubuntu.error === null && Number.isSafeInteger(ubuntu.update_count) && ubuntu.update_count >= 0 &&
     firmware.supported === true && firmware.error === null && firmware.stale === false &&
     Number.isSafeInteger(firmware.update_count) && firmware.update_count >= 0 && firmware.update_available === (firmware.update_count > 0));
-  keys(release, ["stable_version","revision","client","history","history_sha256"]);
+  keys(release, ["stable_version","revision","client","history","history_sha256","surface_sha256",
+    "fleet_count","active_updates_count","active_rollbacks_count","pending_recoveries_count"]);
+  require(typeof release.surface_sha256 === "string" && DIGEST.test(release.surface_sha256) &&
+    Number.isSafeInteger(release.fleet_count) && release.fleet_count >= 1 && release.fleet_count <= 1000 &&
+    release.active_updates_count === 0 && release.active_rollbacks_count === 0 && release.pending_recoveries_count === 0);
   keys(release.client, ["id","name","reported_version","version_reported_at"]);
   require(typeof release.stable_version === "string" && VERSION.test(release.stable_version) &&
     Number.isSafeInteger(release.revision) && release.revision > 0 &&

@@ -21,7 +21,7 @@ function history() {
   return {updates,rollbacks};
 }
 function sample(sequence=1) {
-  return {schema_version:3,scope:{...scope},sequence,sampled_at:sequence===1?"2026-12-12T12:00:01Z":"2026-12-12T12:00:22Z",
+  return {schema_version:4,scope:{...scope},sequence,sampled_at:sequence===1?"2026-12-12T12:00:01Z":"2026-12-12T12:00:22Z",
     browser_qualification:false,deployment_authorized:false,promotion_authorized:false,
     projection:{control:{client_id:3,client_version:"1.4.15",ubuntu_version:"26.04",network_status:"ok",
       network_has_connection:true,browser_fullscreen:"fullscreen",system_timezone:"Europe/Copenhagen",
@@ -34,7 +34,8 @@ function sample(sequence=1) {
       ubuntu_update_inventory:{state:"known",error:null,update_count:0},
       firmware:{supported:true,error:null,stale:false,update_count:0,update_available:false}},
     release:{stable_version:"1.4.14",revision:9,client:{id:3,name:"test",reported_version:"1.4.15",
-      version_reported_at:"2026-12-12T12:00:00Z"},history_sha256:"f".repeat(64),history:history()}}};
+      version_reported_at:"2026-12-12T12:00:00Z"},history_sha256:"f".repeat(64),history:history(),
+      surface_sha256:"e".repeat(64),fleet_count:2,active_updates_count:0,active_rollbacks_count:0,pending_recoveries_count:0}}};
 }
 
 test("actual read proof binds exact operation, scope, lease and sequence",()=>{
@@ -57,6 +58,13 @@ test("restricted projection uses actual update and fleet presentation policy",()
   assert.equal(expected.values.firmware_inventory,"0 firmwareopdateringer (lokal metadata)");
   assert.deepEqual(expected.row,["test","1.4.15","Nyere end standard","Ingen aktiv"]);
   assert.equal(expected.values.service_browser_guard_status,"Aktiv");
+  assert.equal(expected.releaseValues["fleet-count"],"2 klienter");
+  for(const field of ["active_updates_count","active_rollbacks_count","pending_recoveries_count"]){
+    const active=sample();active.projection.release[field]=1;
+    assert.throws(()=>validateReadProjection(active,1));
+  }
+  const changed=sample(2);changed.projection.release.surface_sha256="d".repeat(64);
+  assert.throws(()=>verifyReadPair(value,changed,scope));
   assert.ok(verifyReadPair(value,sample(2),scope));
   const stale=sample(2);stale.projection.control.presence.status.status_reported_at=value.projection.control.presence.status.status_reported_at;
   assert.throws(()=>verifyReadPair(value,stale,scope));
