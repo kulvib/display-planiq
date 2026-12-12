@@ -56,7 +56,7 @@ def project(report, *, commit, now):
     # credentials, or raw observations. Preserve the recovery-scope contract.
     keys = ("runtime_commit", "source_commit", "release_id", "observed_at", "observed_client_count",
             "checks", "release_recovery", "qualification_scope", "blockers", "all_required_checks_passed",
-            "kiosk_diagnostics", "calendar_diagnostics", "rd_diagnostics", "promotion_authorized", "deployment_authorized")
+            "kiosk_diagnostics", "calendar_diagnostics", "rd_diagnostics", "isolated_browser_read_receipts", "promotion_authorized", "deployment_authorized")
     result = {key: deepcopy(report[key]) for key in keys if key in report}
     result["qualification_counts"] = counts
     result["operator_browser_readiness"] = deepcopy(readiness)

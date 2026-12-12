@@ -393,3 +393,31 @@ attempt budget, or invalid journal. The safe aggregate is published through the
 existing runtime log and keyless evidence snapshot; no raw client IDs, credential
 values or exception details are exported. This is diagnostic information only,
 never an admission decision or a new PASS.
+
+
+## 69F-I256 — durable isolated browser read receipts
+
+The same verified canonical GitHub OIDC runner that establishes the ephemeral
+key must sign the completed two-read browser report. Each server-side read
+records a SHA256 of the exact JSONResponse body in the in-memory lease.
+Chromium CDP obtains and hashes the actual completed noncached responses; the
+runner signs those ordered digests only after verifying the rendered values,
+real fleet search interaction and refreshed read pair. No private key,
+bearer token, raw projection or screenshot is retained.
+
+Finalization requires the original OIDC token identity, the same ephemeral key,
+a completed unexpired lease, matching server-side response digests and the
+unchanged installed release/boot/credential epoch. A fixed internal endpoint
+records an immutable, separately named server audit receipt in the same
+bounded transaction as the current epoch check; no release order, user
+session, or other write operation is exposed. One existing valid receipt per
+epoch is reused, rather than accumulating one on every scheduled run. The
+independent qualification observer rechecks the signature and current epoch
+and exposes only verified/not-observed/unavailable coverage, separately from
+the canonical 33 gate counts. Receipt expiration or a changed epoch cannot
+be repaired by fabricating a new human or physical observation.
+
+This proves only the actual isolated machine surface's two reads and fleet
+search, not ordinary Control Room tabs/automatic refresh, historical order
+recovery, simultaneous native RD and live HLS playback, or promotion. The
+existing 33 predicates and authorization requirements remain unchanged.

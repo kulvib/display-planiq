@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {createPublicKey, verify} from "node:crypto";
-import {AUDIENCE, BASE, canonical, establish, githubToken, boundedJson, validateChallenge} from "../scripts/machineBrowserIdentity.mjs";
+import {createPublicKey, verify, generateKeyPairSync, createHash} from "node:crypto";
+import {AUDIENCE, BASE, canonical, establish, githubToken, boundedJson, validateChallenge, finalizeRead} from "../scripts/machineBrowserIdentity.mjs";
 
 const expected = {commit:"a".repeat(40), source:"b".repeat(40),
   release:"clientflow-1.4.15-seq-1265", runId:"123"};
@@ -72,4 +72,28 @@ test("OIDC audience is separate and credentials cannot follow a redirect", async
   assert.equal(await boundedJson(BASE,{}, {pending:true,transport:async()=>new Response(null,{status:409})}), null);
   await assert.rejects(boundedJson(BASE,{}, {transport:async()=>new Response(JSON.stringify({data:"x".repeat(17000)}),
     {status:200,headers:{"content-type":"application/json"}})}));
+});
+
+
+test("final receipt signs the actual two response digests and never requests authority", async () => {
+  const {publicKey,privateKey}=generateKeyPairSync("ed25519");
+  const verified={scope,lease:response.lease,privateKey};
+  const observation={response_sha256:["a".repeat(64),"b".repeat(64)],rendered_read_pair:true,fleet_search_round_trip:true};
+  const result={schema_version:1,isolated_browser_read_receipt_verified:true,browser_qualification:false,
+    physical_qualification:false,deployment_authorized:false,promotion_authorized:false};
+  const args={verified,observation,token:"short-token",runId:"123"};
+  assert.equal(await finalizeRead({...args,request:async (url,opts)=>{
+    assert.equal(url,BASE+"/read-receipt");
+    assert.equal(opts.headers.Authorization,"Bearer short-token");
+    const {report,signature}=JSON.parse(opts.body);
+    assert.deepEqual(report.scope,scope);
+    assert.deepEqual(report.response_sha256,observation.response_sha256);
+    assert.equal(report.lease_sha256,createHash("sha256").update(verified.lease.id,"ascii").digest("hex"));
+    assert.ok(verify(null,Buffer.from("clientflow/machine-browser-read-receipt/v1\0"+canonical(report),"ascii"),
+      publicKey,Buffer.from(signature,"hex")));
+    return result;
+  }}),true);
+  assert.equal(await finalizeRead({...args,request:async()=>null}),false);
+  await assert.rejects(finalizeRead({...args,request:async()=>({...result,physical_qualification:true})}));
+  await assert.rejects(finalizeRead({...args,observation:{...observation,response_sha256:["a".repeat(64)]}}));
 });

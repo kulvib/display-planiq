@@ -2,7 +2,7 @@
 // browser cookie, release authority or manually provisioned public key.
 // Keep the private key in this process only. The handshake is not a browser test.
 import assert from "node:assert/strict";
-import {generateKeyPairSync, sign} from "node:crypto";
+import {generateKeyPairSync, sign, createHash} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import {join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -124,6 +124,28 @@ export async function establish({expected, token, request = boundedJson}) {
   return {scope:verified.scope, lease:verified.lease, privateKey};
 }
 
+export async function finalizeRead({verified, observation, token, runId, request = boundedJson}) {
+  assert.ok(observation?.rendered_read_pair === true && observation.fleet_search_round_trip === true &&
+    Array.isArray(observation.response_sha256) && observation.response_sha256.length === 2 &&
+    observation.response_sha256.every(value => typeof value === "string" && DIGEST.test(value)) &&
+    observation.response_sha256[0] !== observation.response_sha256[1] && RUN.test(runId));
+  const report = {schema_version:1,scope:verified.scope,run_id:runId,
+    lease_sha256:createHash("sha256").update(verified.lease.id,"ascii").digest("hex"),
+    response_sha256:observation.response_sha256,rendered_read_pair:true,fleet_search_round_trip:true};
+  const signature = sign(null,Buffer.from("clientflow/machine-browser-read-receipt/v1\0"+canonical(report),"ascii"),
+    verified.privateKey).toString("hex");
+  const result = await request(BASE+"/read-receipt",{method:"POST",
+    headers:{Authorization:"Bearer "+token,Accept:"application/json","Content-Type":"application/json"},
+    body:JSON.stringify({report,signature})},{pending:true});
+  if (result === null) return false;
+  keys(result,["schema_version","isolated_browser_read_receipt_verified","browser_qualification",
+    "physical_qualification","deployment_authorized","promotion_authorized"]);
+  assert.ok(result.schema_version === 1 && result.isolated_browser_read_receipt_verified === true &&
+    result.browser_qualification === false && result.physical_qualification === false &&
+    result.deployment_authorized === false && result.promotion_authorized === false);
+  return true;
+}
+
 async function main(env) {
   assert.ok(env.GITHUB_REPOSITORY === "kulvib/display-planiq" &&
     env.GITHUB_REF === "refs/heads/main" && COMMIT.test(env.GITHUB_SHA) && RUN.test(env.GITHUB_RUN_ID));
@@ -133,14 +155,16 @@ async function main(env) {
     evidence.deployment_authorized === false);
   const expected = {commit:env.GITHUB_SHA, release:evidence.release_id, source:evidence.source_commit,
     runId:env.GITHUB_RUN_ID};
-  const verified = await establish({expected, token:await githubToken(env)});
+  const token = await githubToken(env);
+  const verified = await establish({expected, token});
   if (!verified) {
     console.log("MACHINE_BROWSER_KEY=PENDING");
     return;
   }
   console.log("MACHINE_BROWSER_KEY=VERIFIED_NOT_AUTHORIZED");
   const observation = await runMachineBrowserRead({verified, chrome:env.CHROME_PATH});
-  console.log(observation ? "MACHINE_BROWSER_READ=OBSERVED_NOT_QUALIFIED" : "MACHINE_BROWSER_READ=PENDING");
+  const stored = observation && await finalizeRead({verified,observation,token,runId:expected.runId});
+  console.log(stored ? "MACHINE_BROWSER_READ=JOURNAL_VERIFIED_NOT_QUALIFIED" : "MACHINE_BROWSER_READ=PENDING");
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

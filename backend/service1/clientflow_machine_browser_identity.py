@@ -66,8 +66,8 @@ def caller(claims, token):
 
 
 @contextmanager
-def live_scope(commit):
-    """Resolve the actual exercise inside a bounded read-only transaction."""
+def live_scope(commit, *, journal=False):
+    """Resolve actual exercise; only receipt finalization may write its journal."""
     from sqlalchemy import text
     from sqlmodel import Session, select
     from .db import engine, IS_PRODUCTION
@@ -90,11 +90,12 @@ def live_scope(commit):
     now = datetime.now(timezone.utc)
     try:
         with engine.connect() as conn, conn.begin():
-            conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+            conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ " +
+                              ("READ WRITE" if journal else "READ ONLY")))
             conn.execute(text("SET LOCAL statement_timeout = '10s'"))
             conn.execute(text("SET LOCAL lock_timeout = '2s'"))
-            if conn.execute(text("SHOW transaction_read_only")).scalar_one() != "on":
-                raise Pending("Read-only verification unavailable")
+            if conn.execute(text("SHOW transaction_read_only")).scalar_one() != ("off" if journal else "on"):
+                raise Pending("Exact transaction mode unavailable")
             with Session(bind=conn, autoflush=False) as session:
                 policy = machine.current_install_policy()
                 approved = set(session.exec(select(managed.Client.id).where(
@@ -107,6 +108,8 @@ def live_scope(commit):
                 if len(selected) != 1:
                     raise Pending("Unique reviewed exercise unavailable")
                 cid = next(iter(selected))
+                if journal:
+                    managed.lock_system_client(session, cid)
                 epoch, exact_policy = resolve(session, cid, execution=True)
                 if (exact_policy.target != policy.target
                         or exact_policy.target["target_release_id"] != observed["release_id"]
@@ -194,7 +197,8 @@ def verify(caller_identity, nonce, signature):
             raise Pending("OIDC lifetime too short for browser reads")
         lease = {"id": secrets.token_hex(32), "expires_at": expiry, "max_reads": MAX_READS}
         _verified = {"lease": lease, "scope": document["scope"],
-                     "public_key": document["public_key"], "next_sequence": 1}
+                     "public_key": document["public_key"], "next_sequence": 1,
+                     "caller": dict(caller_identity), "reads": []}
         return {"schema_version": 1, "scope": document["scope"], "lease": dict(lease),
                 "key_possession_verified": True, "human_session_created": False, "browser_qualification": False,
                 "deployment_authorized": False, "promotion_authorized": False}
@@ -237,11 +241,52 @@ def read_projection(commit, lease_id, sequence, signature):
                 raise Pending("Qualification epoch changed")
             result = observe(session, policy, epoch, bound, scope, now=now)
         require(int(time.time()) < record["lease"]["expires_at"])
-        if sequence < MAX_READS:
-            _verified = record
-        return {"schema_version": 1, "scope": scope, "sequence": sequence,
-                "sampled_at": now.isoformat(), "projection": result,
-                "browser_qualification": False, "deployment_authorized": False,
-                "promotion_authorized": False}
+        response = {"schema_version": 1, "scope": scope, "sequence": sequence,
+                    "sampled_at": now.isoformat(), "projection": result,
+                    "browser_qualification": False, "deployment_authorized": False,
+                    "promotion_authorized": False}
+        # Hash the exact JSONResponse bytes, not a separately reconstructed
+        # JavaScript object. The runner obtains these bytes from Chromium CDP.
+        from fastapi.responses import JSONResponse
+        record["reads"].append({"sha256": hashlib.sha256(JSONResponse(response).body).hexdigest(),
+                                "sampled_at": response["sampled_at"]})
+        _verified = record
+        return response
+    finally:
+        _lock.release()
+
+
+def finalize(caller_identity, report, signature):
+    """Consume the exact completed lease, recheck scope, persist partial evidence.
+
+    Only the original verified canonical workflow and its ephemeral key may
+    finalize. The receipt is explicitly not a human or physical gate.
+    """
+    global _verified
+    from . import clientflow_machine_browser_read_receipt as receipt
+
+    if not _lock.acquire(blocking=False):
+        raise Busy("Read lease occupied")
+    try:
+        record = _verified
+        require(record is not None and record["caller"] == caller_identity
+                and record["next_sequence"] == MAX_READS + 1
+                and len(record["reads"]) == MAX_READS
+                and int(time.time()) < record["lease"]["expires_at"])
+        receipt.validate_report(report, signature, record["public_key"])
+        require(report["scope"] == record["scope"]
+                and report["run_id"] == caller_identity["run_id"]
+                and report["lease_sha256"] == hashlib.sha256(record["lease"]["id"].encode("ascii")).hexdigest()
+                and report["response_sha256"] == [read["sha256"] for read in record["reads"]])
+        # Consume before persistence. Ambiguous writes cannot be repeated.
+        _verified = None
+        with live_scope(caller_identity["runtime_commit"], journal=True) as (session, _, _, _, scope, now):
+            if scope != record["scope"] or int(time.time()) >= record["lease"]["expires_at"]:
+                raise Pending("Qualification epoch or lease changed")
+            receipt.record(session, scope, report, signature, record["public_key"],
+                           record["reads"], now=now)
+        return {"schema_version": 1, "isolated_browser_read_receipt_verified": True,
+                "browser_qualification": False, "physical_qualification": False,
+                "deployment_authorized": False, "promotion_authorized": False}
     finally:
         _lock.release()

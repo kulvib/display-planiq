@@ -190,6 +190,12 @@ def aggregate_counts(report):
                                    row=checks[CALENDAR_GATE])
     if "rd_diagnostics" in report:
         rd_diagnostic_counts(report["rd_diagnostics"], count=count, row=checks[RD_GATE])
+    if "isolated_browser_read_receipts" in report:
+        reads = report["isolated_browser_read_receipts"]
+        if (not isinstance(reads, dict) or set(reads) != {"verified", "not_observed", "unavailable"}
+                or any(type(n) is not int or not 0 <= n <= count for n in reads.values())
+                or sum(reads.values()) != count):
+            raise ValueError("Invalid isolated browser receipt coverage")
     if (report["blockers"] != sorted(blockers)
             or report["all_required_checks_passed"] is not
                 (count > 0 and gates["pass"] == len(expected))):

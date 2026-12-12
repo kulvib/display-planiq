@@ -173,3 +173,64 @@ def test_read_endpoint_rejects_normal_user_and_untrusted_origin(monkeypatch):
         with pytest.raises(HTTPException) as denied:
             endpoint.runner_read_administration(body, Request({"type":"http","headers":headers}))
         assert denied.value.status_code == 403
+
+
+def test_final_receipt_binds_actual_server_responses_and_original_oidc(scope, monkeypatch):
+    from contextlib import contextmanager
+    from datetime import datetime, timezone, timedelta
+    from hashlib import sha256
+    from fastapi.responses import JSONResponse
+    from service1 import clientflow_machine_browser_projection as projection
+    from service1 import clientflow_machine_browser_read_receipt as receipt
+
+    stamps = iter([datetime.now(timezone.utc)-timedelta(seconds=2),
+                   datetime.now(timezone.utc)-timedelta(seconds=1),
+                   datetime.now(timezone.utc)])
+    @contextmanager
+    def live(commit, *, journal=False):
+        assert commit == HEAD
+        yield None, None, None, None, dict(scope), next(stamps)
+
+    monkeypatch.setattr(identity, "live_scope", live)
+    monkeypatch.setattr(projection, "observe", lambda *args, **kwargs: {"name": "Ærlig øvelse"})
+    recorded = []
+    monkeypatch.setattr(receipt, "record", lambda *args, **kwargs: recorded.append((args, kwargs)))
+    actor = caller()
+    key, public = new_key()
+    doc = identity.issue(actor, public)
+    lease = identity.verify(actor, doc["nonce"], signature(key, doc))["lease"]
+
+    def read(sequence):
+        signed = {"lease":lease,"scope":SCOPE,"operation":"read_administration","sequence":sequence}
+        proof = key.sign(identity.READ_DOMAIN+identity.canonical(signed)).hex()
+        return identity.read_projection(HEAD,lease["id"],sequence,proof)
+
+    first = read(1)
+    report = {"schema_version":1,"scope":dict(scope),"run_id":actor["run_id"],
+              "lease_sha256":sha256(lease["id"].encode("ascii")).hexdigest(),
+              "response_sha256":[sha256(JSONResponse(first).body).hexdigest(),"f"*64],
+              "rendered_read_pair":True,"fleet_search_round_trip":True}
+
+    def finalize(value=report, who=actor):
+        sig = key.sign(receipt.DOMAIN+identity.canonical(value)).hex()
+        return identity.finalize(who,value,sig)
+
+    with pytest.raises(identity.Denied):
+        finalize()
+    second = read(2)
+    with pytest.raises(identity.Denied):
+        finalize()
+    report["response_sha256"][1] = sha256(JSONResponse(second).body).hexdigest()
+    with pytest.raises(identity.Denied):
+        finalize(who={**actor,"token_sha256":"a"*64})
+    with pytest.raises(identity.Denied):
+        identity.finalize(actor,report,"0"*128)
+    assert not recorded
+    result = finalize()
+    assert result["isolated_browser_read_receipt_verified"] is True
+    assert result["browser_qualification"] is result["physical_qualification"] is False
+    assert result["promotion_authorized"] is result["deployment_authorized"] is False
+    assert len(recorded)==1 and recorded[0][0][2]==report
+    with pytest.raises(identity.Denied):
+        finalize()
+    assert identity._verified is None

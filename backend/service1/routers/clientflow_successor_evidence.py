@@ -5,6 +5,7 @@ import os
 import re
 import threading
 import time
+from typing import Annotated
 
 import jwt
 from fastapi import APIRouter, HTTPException, Request
@@ -235,3 +236,38 @@ def runner_read_administration(body: RunnerReadRequest, request: Request):
         raise HTTPException(status_code=403, detail="Runner origin or credential denied")
     return _runner_response(lambda: identity.read_projection(
         commit, body.lease_id, body.sequence, body.signature))
+
+
+class RunnerReceiptScope(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    runtime_commit: str = Field(pattern=r"^[a-f0-9]{40}$", min_length=40, max_length=40)
+    source_commit: str = Field(pattern=r"^[a-f0-9]{40}$", min_length=40, max_length=40)
+    release_id: str = Field(pattern=r"^clientflow-[0-9]+\.[0-9]+\.[0-9]+-seq-[1-9][0-9]*$", max_length=80)
+    client_id: int = Field(gt=0, le=2147483647)
+    epoch: str = Field(pattern=r"^[a-f0-9]{64}$", min_length=64, max_length=64)
+
+
+class RunnerReceiptReport(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    schema_version: int = Field(ge=1, le=1)
+    scope: RunnerReceiptScope
+    run_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$", max_length=19)
+    lease_sha256: str = Field(pattern=r"^[a-f0-9]{64}$", min_length=64, max_length=64)
+    response_sha256: list[Annotated[str, Field(pattern=r"^[a-f0-9]{64}$", min_length=64, max_length=64)]] = Field(min_length=2, max_length=2)
+    rendered_read_pair: bool
+    fleet_search_round_trip: bool
+
+
+class RunnerReceiptRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    report: RunnerReceiptReport
+    signature: str = Field(pattern=r"^[a-f0-9]{128}$", min_length=128, max_length=128)
+
+
+@router.post("/live-qualification-runner/read-receipt", include_in_schema=False)
+def runner_read_receipt(body: RunnerReceiptRequest, request: Request):
+    """The original OIDC runner signs the completed actual browser read pair."""
+    from .. import clientflow_machine_browser_identity as identity
+
+    caller = _runner_identity(request)
+    return _runner_response(lambda: identity.finalize(caller, body.report.model_dump(), body.signature))

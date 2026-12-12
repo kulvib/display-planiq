@@ -202,6 +202,16 @@ def observe_runtime():
                             now=observed_at, source_ci=ci)]
                     from service1.clientflow_operator_order_receipts import observe_historical_coverage
                     browser_readiness = observe_historical_coverage(session, clients, now=observed_at)
+                    from service1.clientflow_machine_browser_read_receipt import observe as observe_isolated_read
+                    from service1.clientflow_operator_browser_checkpoint import DENIED
+                    isolated_reads = dict.fromkeys(("verified", "not_observed", "unavailable"), 0)
+                    for cid in clients:
+                        try:
+                            result = observe_isolated_read(session, cid, runtime_commit=deployed, now=observed_at)
+                        except DENIED:
+                            isolated_reads["unavailable"] += 1
+                        else:
+                            isolated_reads["verified" if result is not None else "not_observed"] += 1
                     # A single-client diagnostic remains optional; fleet-wide
                     # authenticated cycle results are included in the aggregate checks.
                     rollback = (observe_rollback(session, next(iter(clients)), policy, registry,
@@ -215,6 +225,7 @@ def observe_runtime():
                 "source_commit": policy.target["source_commit"], "observed_client_count": len(reports),
                 "observed_at": observed_at.isoformat(),
                 "operator_browser_readiness": browser_readiness,
+                "isolated_browser_read_receipts": isolated_reads,
                 "checks": {check: {"pass": sum(r["checks"][check] == "PASS" for r in reports),
                                    "fail": sum(r["checks"][check] == "FAIL" for r in reports),
                                    "not_observed": sum(r["checks"][check] == "NOT_OBSERVED" for r in reports)}

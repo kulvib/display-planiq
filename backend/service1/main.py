@@ -441,6 +441,10 @@ def observe_machine_qualification_once() -> None:
         if rd_diagnostic:
             release_logger.info("machine_qualification_rd_diagnostics runtime=%s release=%s reasons=%s",
                                 deployed, rid, ",".join(f"{key}:{rd_diagnostic[key]}" for key in sorted(rd_diagnostic)))
+        reads = report.get("isolated_browser_read_receipts")
+        if reads is not None:
+            release_logger.info("machine_qualification_isolated_browser_reads runtime=%s release=%s verified=%s not_observed=%s unavailable=%s",
+                                deployed, rid, reads["verified"], reads["not_observed"], reads["unavailable"])
         scope = report.get("qualification_scope")
         if scope is not None:
             release_logger.info("machine_qualification_scope runtime=%s release=%s scope=reviewed_release_exercise approved_fleet_count=%s observed_qualification_clients=%s",

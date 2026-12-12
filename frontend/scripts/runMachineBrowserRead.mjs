@@ -4,7 +4,7 @@
 // mocked API, private key in the browser, screenshots or raw data artifacts.
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
-import {sign, randomBytes} from "node:crypto";
+import {sign, randomBytes, createHash} from "node:crypto";
 import {mkdtemp, readFile, rm, stat} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {isAbsolute, join} from "node:path";
@@ -143,7 +143,8 @@ async function connect(debuggerUrl, port) {
     const data = await send("Network.getResponseBody",{requestId:row.id});
     const buffer = Buffer.from(data.body, data.base64Encoded ? "base64" : "utf8");
     assert.ok(buffer.length > 0 && buffer.length <= MAX_JSON);
-    return validateReadProjection(JSON.parse(buffer.toString("utf8")),sequence);
+    return {value:validateReadProjection(JSON.parse(buffer.toString("utf8")),sequence),
+      sha256:createHash("sha256").update(buffer).digest("hex")};
   }
   return {send,evaluate,response,close:()=>ws.close()};
 }
@@ -200,11 +201,11 @@ async function read(peer,verified,sequence) {
   await peer.evaluate(`window.dispatchEvent(new CustomEvent(${JSON.stringify(ARM_EVENT)},{detail:${JSON.stringify(proof)}}))`);
   await until(()=>peer.evaluate(`document.querySelector(${JSON.stringify(BUTTON)})?.disabled===false`),5000);
   await click(peer,BUTTON);
-  const value = await peer.response(sequence);
-  if (!value) return null;
-  assert.deepEqual(value.scope,verified.scope);
-  await rendered(peer,value);
-  return value;
+  const observed = await peer.response(sequence);
+  if (!observed) return null;
+  assert.deepEqual(observed.value.scope,verified.scope);
+  await rendered(peer,observed.value);
+  return observed;
 }
 
 export async function runMachineBrowserRead({verified,chrome}) {
@@ -246,12 +247,12 @@ export async function runMachineBrowserRead({verified,chrome}) {
     await until(()=>peer.evaluate(`Boolean(document.querySelector(${JSON.stringify(SURFACE)}))`),15000);
     const first = await read(peer,verified,1);
     if (!first) return false;
-    await filterFleet(peer,first);
+    await filterFleet(peer,first.value);
     await delay(1100);
     const second = await read(peer,verified,2);
     if (!second) return false;
-    verifyReadPair(first,second,verified.scope);
-    return true;
+    verifyReadPair(first.value,second.value,verified.scope);
+    return {response_sha256:[first.sha256,second.sha256],rendered_read_pair:true,fleet_search_round_trip:true};
   } finally {
     peer?.close();
     if (child && child.exitCode===null) {
