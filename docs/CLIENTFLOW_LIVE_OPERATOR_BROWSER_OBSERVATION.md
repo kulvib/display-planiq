@@ -766,3 +766,22 @@ DOM fields now produce precise structural errors rather than an opaque
 null; exact rendered values, response bytes, scope, history and timing
 remain mandatory. This addresses an identified code defect, not a
 confirmed successful browser rerun or a physical PASS.
+
+## 69F-I291-C — bounded shared Chromium startup and failure isolation
+
+CI run 49024936496 passed backend, PostgreSQL, Ubuntu, frontend lint and
+production build, but the new browser step failed with an unhandled
+DOMException TimeoutError and no stack location. The fixture had a direct
+two-second fetch of the local debugger target list that could terminate
+on the first transient timeout; the live driver had a separate polling
+implementation. The exact origin of the observed timeout is not proven.
+Both now use the same direct loopback HTTP probe, bounded to 15 seconds
+overall, with per-request deadlines, no proxy/redirect, a response size
+limit, and retries restricted to startup transport failures or absence
+of the blank target. Malformed responses, HTTP errors and a dead process
+fail closed. No signed read, interaction or evidence assertion is retried.
+The CI fixture reports mode, connection stage, read count and fixture
+errors on failure. Loopback regression tests cover transient timeout,
+HTTP failure, exited process and missing-target deadline. All existing
+browser, security, physical gate and calendar requirements remain.
+New CI and physical qualification remain separate.

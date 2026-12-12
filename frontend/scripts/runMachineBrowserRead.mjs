@@ -4,6 +4,7 @@
 // mocked API, private key in the browser, screenshots or raw data artifacts.
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
+import {get} from "node:http";
 import {sign, randomBytes, createHash} from "node:crypto";
 import {mkdtemp, readFile, rm, stat} from "node:fs/promises";
 import {tmpdir} from "node:os";
@@ -77,11 +78,61 @@ async function until(fn, timeout) {
   throw Error("Browser observation deadline exceeded");
 }
 
-async function localJson(port, path) {
-  const response = await fetch("http://127.0.0.1:" + port + path,
-    {redirect:"error", signal:AbortSignal.timeout(2000)});
-  assert.equal(response.status, 200);
-  return response.json();
+// Direct loopback HTTP: no environment proxy, redirect, or remote host.
+function localTargetList(port, timeoutMs) {
+  return new Promise((resolve,reject)=>{
+    const req=get({hostname:"127.0.0.1",port,path:"/json/list",agent:false,
+      signal:AbortSignal.timeout(timeoutMs)},res=>{
+      res.on("error",reject);
+      if(res.statusCode!==200){
+        res.resume();
+        reject(Error("Unexpected Chromium target-list HTTP status: "+res.statusCode));
+        return;
+      }
+      const chunks=[];
+      let size=0;
+      res.on("data",chunk=>{
+        size+=chunk.length;
+        if(size>65536){res.destroy(Error("Chromium target list exceeds limit"));return;}
+        chunks.push(chunk);
+      });
+      res.on("end",()=>{
+        try{
+          const targets=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          assert.ok(Array.isArray(targets),"Invalid Chromium target list");
+          resolve(targets);
+        }catch(error){reject(error);}
+      });
+    });
+    req.on("error",reject);
+  });
+}
+
+// Retry only the disposable local startup probe, never a signed read or
+// evidence assertion. Both CI and live use the same bounded discovery.
+export async function waitForMachineBrowserTarget(port,isRunning,{timeoutMs=15000,requestTimeoutMs=2000}={}) {
+  assert.ok(Number.isInteger(port)&&port>0&&port<65536);
+  assert.ok(Number.isInteger(timeoutMs)&&timeoutMs>0&&Number.isInteger(requestTimeoutMs)&&requestTimeoutMs>0);
+  const end=performance.now()+timeoutMs;
+  let last="no blank page";
+  while(performance.now()<end){
+    assert.ok(isRunning(),"Chromium exited during target discovery");
+    try{
+      const targets=await localTargetList(port,Math.max(1,Math.min(requestTimeoutMs,Math.ceil(end-performance.now()))));
+      const target=targets.find(v=>v?.type==="page"&&v.url==="about:blank");
+      if(target){
+        assert.ok(typeof target.webSocketDebuggerUrl==="string","Blank page debugger URL unavailable");
+        return target;
+      }
+      last="no blank page";
+    }catch(error){
+      if(!["ABORT_ERR","ECONNREFUSED","ECONNRESET","EPIPE","ETIMEDOUT"].includes(error.code))throw error;
+      last=error.code;
+    }
+    const remaining=end-performance.now();
+    if(remaining>0)await delay(Math.min(150,remaining));
+  }
+  throw Error("Chromium target discovery deadline exceeded: "+last);
 }
 
 export async function connectMachineBrowser(debuggerUrl, port, onEvent) {
@@ -349,10 +400,7 @@ export async function runMachineBrowserRead({verified,chrome}) {
         return Number.isInteger(p)&&p>0&&p<65536?p:false;
       } catch { return false; }
     },20000);
-    const target = await until(async()=>{
-      try { return (await localJson(port,"/json/list")).find(v=>v.type==="page"&&v.url==="about:blank"); }
-      catch { return false; }
-    },5000);
+    const target = await waitForMachineBrowserTarget(port,()=>!failed&&child.exitCode===null);
     peer = await connectMachineBrowser(target.webSocketDebuggerUrl,port);
     return await exerciseMachineBrowser(peer,verified);
   } finally {

@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {generateKeyPairSync, verify} from "node:crypto";
+import {createServer} from "node:http";
 import {canonical} from "../scripts/machineBrowserIdentity.mjs";
-import {signedReadProof, expectedValues, verifyReadPair, expectedHistory} from "../scripts/runMachineBrowserRead.mjs";
+import {signedReadProof, expectedValues, verifyReadPair, expectedHistory, waitForMachineBrowserTarget} from "../scripts/runMachineBrowserRead.mjs";
 import {validateReadProof, validateReadProjection, MACHINE_READ_URL} from "../src/qualification/machineBrowserReadContract.mjs";
 
 import {scope,sample} from "./fixtures/machineBrowserFixture.mjs";
@@ -97,4 +98,42 @@ test("shared Control Room observation preserves exact public values and read-onl
   assert.equal(expected.refreshInterval,"900");
   assert.ok(!Object.hasOwn(expected.values,"kiosk_url"));
   assert.ok(!Object.hasOwn(expected.values,"active_network_ip"));
+});
+
+async function localProbeServer(t,handler){
+  const server=createServer(handler);
+  await new Promise((resolve,reject)=>{
+    server.once("error",reject);
+    server.listen(0,"127.0.0.1",resolve);
+  });
+  t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
+  return server.address().port;
+}
+
+test("Chromium discovery retries a timed-out loopback startup request only",async t=>{
+  let requests=0;
+  const target={type:"page",url:"about:blank",webSocketDebuggerUrl:"ws://127.0.0.1:1234/devtools/page/test"};
+  const port=await localProbeServer(t,(req,res)=>{
+    assert.equal(req.url,"/json/list");
+    if(++requests===1)return;
+    res.writeHead(200,{"Content-Type":"application/json"});
+    res.end(JSON.stringify([target]));
+  });
+  assert.deepEqual(await waitForMachineBrowserTarget(port,()=>true,{timeoutMs:3000,requestTimeoutMs:100}),target);
+  assert.equal(requests,2);
+});
+
+test("Chromium discovery fails closed on malformed HTTP status and dead process",async t=>{
+  let requests=0;
+  const port=await localProbeServer(t,(_req,res)=>{requests++;res.writeHead(503);res.end();});
+  await assert.rejects(waitForMachineBrowserTarget(port,()=>true),/Unexpected Chromium target-list HTTP status: 503/);
+  assert.equal(requests,1);
+  await assert.rejects(waitForMachineBrowserTarget(port,()=>false),/Chromium exited during target discovery/);
+  assert.equal(requests,1);
+});
+
+test("Chromium discovery has a bounded missing-target deadline",async t=>{
+  const port=await localProbeServer(t,(_req,res)=>{res.writeHead(200);res.end("[]");});
+  await assert.rejects(waitForMachineBrowserTarget(port,()=>true,{timeoutMs:400,requestTimeoutMs:100}),
+    /Chromium target discovery deadline exceeded/);
 });

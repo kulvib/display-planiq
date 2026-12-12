@@ -12,7 +12,7 @@ import {extname,isAbsolute,join,resolve,sep} from "node:path";
 import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
 import {performance} from "node:perf_hooks";
-import {connectMachineBrowser,exerciseMachineBrowser} from "./runMachineBrowserRead.mjs";
+import {connectMachineBrowser,exerciseMachineBrowser,waitForMachineBrowserTarget} from "./runMachineBrowserRead.mjs";
 import {canonical} from "./machineBrowserIdentity.mjs";
 import {MACHINE_BROWSER_PATH,MACHINE_FRONTEND_ORIGIN,MACHINE_READ_URL,AUTO_REFRESH_MS,
   validateReadProof} from "../src/qualification/machineBrowserReadContract.mjs";
@@ -128,7 +128,8 @@ async function scenario(mode){
   const verified={scope:{...fixtureScope,runtime_commit:metadata.commit,client_id:9003},
     lease:{id:randomBytes(32).toString("hex"),expires_at:Math.floor(Date.now()/1000)+180,max_reads:2},privateKey};
   const server=fixture(mode,verified,publicKey);
-  let browser,peer;
+  let browser,peer,stage="launch";
+  console.log("MACHINE_BROWSER_FIXTURE_BEGIN="+mode);
   try{
     const args=["--headless=new","--disable-dev-shm-usage","--disable-background-networking",
       "--disable-component-update","--disable-sync","--no-first-run","--no-default-browser-check",
@@ -148,14 +149,14 @@ async function scenario(mode){
         return Number.isInteger(p)&&p>0&&p<65536?p:false;
       }catch{return false;}
     });
-    const target=await until(async()=>{
-      const response=await fetch("http://127.0.0.1:"+port+"/json/list",{signal:AbortSignal.timeout(2000),redirect:"error"});
-      assert.equal(response.status,200);
-      return (await response.json()).find(v=>v.type==="page"&&v.url==="about:blank");
-    },5000);
+    stage="target discovery";
+    const target=await waitForMachineBrowserTarget(port,()=>!failed&&browser.exitCode===null);
+    stage="debugger connection";
     peer=await connectMachineBrowser(target.webSocketDebuggerUrl,port,server.onEvent);
     await peer.send("Runtime.enable");
     await peer.send("Fetch.enable",{patterns:[{urlPattern:"*",requestStage:"Request"}]});
+    stage="browser interaction";
+    console.log("MACHINE_BROWSER_FIXTURE_CONNECTED="+mode);
     if(mode==="wrong_scope"||mode==="stale"){
       await assert.rejects(exerciseMachineBrowser(peer,verified),error=>error.code==="ERR_ASSERTION");
     }else{
@@ -168,6 +169,7 @@ async function scenario(mode){
         assert.equal(result.release_surface_sha256,"e".repeat(64));
       }else assert.equal(result,false);
     }
+    stage="evidence inventory";
     await Promise.all([...server.pending]);
     assert.deepEqual(server.errors,[],"Fixture/CDP runtime error");
     assert.deepEqual(server.reads,mode==="wrong_commit"?[]:mode==="success"||mode==="stale"?[1,2]:[1]);
@@ -176,6 +178,9 @@ async function scenario(mode){
     // All reads are synthetic; no production credential, report signer,
     // release receipt write or physical acceptance is present.
     console.log("MACHINE_BROWSER_FIXTURE_"+mode.toUpperCase()+"=PASS");
+  }catch(error){
+    console.error("MACHINE_BROWSER_FIXTURE_FAILURE",mode,stage,"reads="+server.reads.length,JSON.stringify(server.errors));
+    throw error;
   }finally{
     peer?.close();
     if(browser&&browser.exitCode===null){
