@@ -5,11 +5,8 @@ independently derived from the exact installation, ordinary native RD relay
 journal and actual HLS publication. No caller-supplied PASS, no new credential,
 no persisted acceptance. Raw identities are not exported.
 """
-from datetime import datetime
 import hashlib
 import json
-
-from sqlmodel import select
 
 from . import clientflow_native_rdp_qualification as rd
 from . import clientflow_livestream_browser_qualification as ls
@@ -35,31 +32,31 @@ def epoch_digest(rd_bound, ls_bound, revision):
     return digest(["operator-epoch-v1", rd_bound, ls_bound, revision])
 
 
-def ordinary_rd(session, bound, user_id, *, now):
-    stamp = utc(now).replace(tzinfo=None)
-    rows = session.exec(select(RemoteDesktopSession).where(
-        RemoteDesktopSession.client_id == bound["client_id"],
-        RemoteDesktopSession.requested_by_user_id == user_id,
-        RemoteDesktopSession.status.in_(("authorized", "connected")),
-        RemoteDesktopSession.expires_at > stamp,
-    ).limit(2)).all()
-    require(len(rows) <= 1, "Ambiguous ordinary RD session")
-    if not rows or rows[0].status != "connected":
+def ordinary_rd(session, bound, user_id, relay, *, now):
+    if relay is None:
         return None
-    row = rows[0]
-    receipts = events(session, row.id, rd.PROOF)
-    # The ordinary relay may reconnect; reject ambiguity rather than selecting
-    # a convenient receipt from a different transport.
-    if len(receipts) != 1:
+    sid, tid, credential_id, token_version = relay
+    require(credential_id == bound["credential_id"] and token_version == bound["token_version"],
+            "Live relay credential changed")
+    row = session.get(RemoteDesktopSession, sid)
+    require(row is not None and row.id == sid and row.client_id == bound["client_id"]
+            and row.requested_by_user_id == user_id
+            and row.status in ("authorized", "connected") and row.disconnected_at is None
+            and utc(row.expires_at) > utc(now), "Live ordinary RD session changed")
+    receipts = events(session, sid, rd.PROOF)
+    # A previous relay receipt must not stand in for the currently live tunnel.
+    # An unrecorded new relay remains pending.
+    matches = [event for event in receipts if event.id == tid]
+    if len(matches) != 1:
         return None
-    receipt = receipts[0]
+    receipt = matches[0]
     proof = rd.verify(row, receipt, bound, now=now)
     require(proof["encrypted_bidirectional_transport_observed"] is True,
             "Ordinary relay observation missing")
-    return digest(["operator-rd-v1", row.id, receipt.id])
+    return digest(["operator-rd-v1", sid, tid])
 
 
-def observe(session, client_id, *, user_id, auth_binding, runtime_commit, now):
+def observe(session, client_id, *, user_id, auth_binding, runtime_commit, now, relay):
     from scripts.clientflow_qualification_control_room import observe as control_room
     from scripts.clientflow_qualification_release_administration import reader, compare_projection
 
@@ -79,7 +76,7 @@ def observe(session, client_id, *, user_id, auth_binding, runtime_commit, now):
                            completed_at=epoch.completed_at, boot=rd_bound["boot_id"])
     require(admin is not None and control is not None,
             "Live administrative projections not verified")
-    rd_identity = ordinary_rd(session, rd_bound, user_id, now=now)
+    rd_identity = ordinary_rd(session, rd_bound, user_id, relay, now=now)
     media = None
     if rd_identity is not None:
         try:

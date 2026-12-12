@@ -150,6 +150,40 @@ class NativeRdpTunnel:
             return False
 
 
+def operator_checkpoint_identity(client_id, user_id, auth_binding, user_token_version):
+    """Snapshot only the exact live ordinary relay on the owning event loop.
+
+    No DB, IO, mutation, credential export or browser-originated identifiers.
+    Call on both sides of the independent read-only DB observation.
+    """
+    tid = _CLIENT_TUNNELS.get(client_id)
+    if tid is None:
+        return None
+    tunnel = _TUNNELS.get(tid)
+    if tunnel is None or tunnel.client_id != client_id or tunnel.tunnel_id != tid:
+        raise ValueError("Native relay identity differs")
+    if tunnel.machine_job is not None or tunnel.user_id != user_id:
+        raise ValueError("Native relay belongs to a different principal")
+    active = BROWSERS.get(tunnel.session_id)
+    if (active is None or active.client_id != client_id or active.user_id != user_id
+            or active.auth_session_binding != auth_binding
+            or active.user_token_version != user_token_version):
+        raise ValueError("Native relay belongs to a different login")
+    control = CONTROL_AGENTS.get(client_id)
+    if (tunnel.closed.is_set() or not tunnel.ready.is_set() or tunnel.agent is None
+            or not tunnel.observation_attempted or not tunnel.browser_to_agent.frames
+            or not tunnel.agent_to_browser.frames or control is None
+            or control is not tunnel.control_channel
+            or str(control.credential_id) != tunnel.agent_credential_id
+            or control.token_version != tunnel.agent_token_version
+            or active.native_rdp_managed_request_id != tunnel.managed_request_id
+            or not active.native_rdp_managed_ready
+            or active.native_rdp_managed_channel is not control
+            or (active.native_idle is not None and active.native_idle.expired(time.monotonic()))):
+        raise ValueError("Native relay not currently ready")
+    return (tunnel.session_id, tid, tunnel.agent_credential_id, tunnel.agent_token_version)
+
+
 def _traffic_summary(tunnel: NativeRdpTunnel, phase: str) -> None:
     """Periodic bounded diagnostics; no tickets, secrets, packet content or IDs."""
     # Uvicorn configures uvicorn.error at INFO, while other module loggers may

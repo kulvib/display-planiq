@@ -57,3 +57,16 @@ This correlates live observations independently but does not authenticate
 the local CDP runner itself, nor establish an unattended trusted browser
 receipt. The three browser qualification gates still require that trust
 boundary; this report cannot independently award physical PASS.
+
+## 69F-I239 — mounted route and exact active ordinary relay
+
+The checkpoint is registered only on the mounted managed administration
+router, not the historical offline router. Before and after the bounded
+read-only DB transaction the event-loop owner checks the exact active ordinary
+native relay, its parent login binding, token version, current authenticated
+agent control channel and bidirectional traffic. The database read requires
+the receipt for that exact tunnel; an older receipt for the same user or
+client is not sufficient. No new traffic, credentials or durable PASS
+authority is introduced. CI exercises the mounted route and rejects a
+foreign login, credential or closed relay. This is still correlation, not
+a trusted browser-rendering receipt.

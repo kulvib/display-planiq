@@ -562,52 +562,6 @@ def _managed_standard_status(session, catalog):
         "waves": []}
 
 
-@router.get("/live-browser-checkpoint/{client_id}")
-def live_browser_checkpoint(
-    client_id: int,
-    request: Request,
-    response: Response,
-    user: User = Depends(get_current_superadmin_user),
-    token: str = Depends(oauth2_scheme),
-):
-    """Bounded live observation; no write, command or acceptance endpoint."""
-    import os
-    from sqlalchemy import text
-    from sqlalchemy.exc import SQLAlchemyError
-    from ..auth import require_active_browser_auth_session_binding
-    from ..db import engine, IS_PRODUCTION
-    from ..clientflow_machine_install import DB_URL
-    from ..rate_limit import enforce_key_rate_limit
-    from .. import clientflow_operator_browser_checkpoint as checkpoint
-
-    _require_actor(request, user)
-    _no_store(response)
-    enforce_key_rate_limit(bucket="clientflow-live-browser-checkpoint", key=str(user.id),
-                           max_attempts=20, window_seconds=60)
-    runtime = os.environ.get("RENDER_GIT_COMMIT", "")
-    if (not IS_PRODUCTION or engine.dialect.name != "postgresql"
-            or os.environ.get("DATABASE_URL") != DB_URL
-            or not re.fullmatch(r"[a-f0-9]{40}", runtime)):
-        raise HTTPException(503, "Live-kvalifikation er ikke tilgængelig")
-    try:
-        with engine.connect() as conn:
-            with conn.begin():
-                conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
-                conn.execute(text("SET LOCAL statement_timeout = '10s'"))
-                conn.execute(text("SET LOCAL lock_timeout = '2s'"))
-                with Session(bind=conn, autoflush=False) as session:
-                    current = session.get(User, user.id)
-                    if current is None or not current.is_active or not current.is_superadmin:
-                        raise HTTPException(403, "Kun aktiv superadministrator")
-                    binding = require_active_browser_auth_session_binding(
-                        session, token=token, user=current)
-                    return checkpoint.observe(session, client_id, user_id=current.id,
-                        auth_binding=binding, runtime_commit=runtime,
-                        now=datetime.now(timezone.utc))
-    except (*checkpoint.DENIED, SQLAlchemyError):
-        raise HTTPException(409, "Live-kvalifikationens aktuelle evidens mangler") from None
-
-
 @router.get("")
 def read_release_administration(
     request: Request,
@@ -895,6 +849,68 @@ def cancel_rollout_draft(
 # the running administration API. Historic router remains offline-test-only.
 managed_router = APIRouter(prefix="/clientflow/release-administration",
                            tags=["clientflow-release-administration"])
+
+
+@managed_router.get("/live-browser-checkpoint/{client_id}")
+async def live_browser_checkpoint(
+    client_id: int,
+    request: Request,
+    response: Response,
+    user: User = Depends(get_current_superadmin_user),
+    token: str = Depends(oauth2_scheme),
+):
+    """Bounded live observation; no write, command or acceptance endpoint."""
+    import os
+    from sqlalchemy import text
+    from sqlalchemy.exc import SQLAlchemyError
+    from starlette.concurrency import run_in_threadpool
+    from ..auth import get_access_token_session_binding, require_active_browser_auth_session_binding
+    from ..db import engine, IS_PRODUCTION
+    from ..clientflow_machine_install import DB_URL
+    from ..rate_limit import enforce_key_rate_limit
+    from .. import clientflow_operator_browser_checkpoint as checkpoint
+    from .native_rdp_tunnel import operator_checkpoint_identity
+
+    _require_actor(request, user)
+    _no_store(response)
+    await run_in_threadpool(enforce_key_rate_limit, bucket="clientflow-live-browser-checkpoint",
+                            key=str(user.id), max_attempts=20, window_seconds=60)
+    runtime = os.environ.get("RENDER_GIT_COMMIT", "")
+    if (not IS_PRODUCTION or engine.dialect.name != "postgresql"
+            or os.environ.get("DATABASE_URL") != DB_URL
+            or not re.fullmatch(r"[a-f0-9]{40}", runtime)):
+        raise HTTPException(503, "Live-kvalifikation er ikke tilgængelig")
+    binding = get_access_token_session_binding(token, user)
+    user_id, version = int(user.id), int(user.token_version or 0)
+
+    def read(relay):
+        with engine.connect() as conn:
+            with conn.begin():
+                conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                conn.execute(text("SET LOCAL statement_timeout = '10s'"))
+                conn.execute(text("SET LOCAL lock_timeout = '2s'"))
+                with Session(bind=conn, autoflush=False) as session:
+                    current = session.get(User, user_id)
+                    if current is None or not current.is_active or not current.is_superadmin:
+                        raise HTTPException(403, "Kun aktiv superadministrator")
+                    verified = require_active_browser_auth_session_binding(session, token=token, user=current)
+                    if verified != binding or int(current.token_version or 0) != version:
+                        raise HTTPException(401, "Sessionen er ændret")
+                    return checkpoint.observe(session, client_id, user_id=user_id,
+                        auth_binding=binding, runtime_commit=runtime,
+                        now=datetime.now(timezone.utc), relay=relay)
+
+    try:
+        # The in-memory relay/control registries are event-loop owned.
+        # The blocking PostgreSQL work runs in a worker; reject replacement
+        # or closure during that observation rather than exporting stale data.
+        relay = operator_checkpoint_identity(client_id, user_id, binding, version)
+        result = await run_in_threadpool(read, relay)
+        if operator_checkpoint_identity(client_id, user_id, binding, version) != relay:
+            raise ValueError("Native relay changed during checkpoint")
+        return result
+    except (*checkpoint.DENIED, SQLAlchemyError):
+        raise HTTPException(409, "Live-kvalifikationens aktuelle evidens mangler") from None
 
 
 @managed_router.get("")
