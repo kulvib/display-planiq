@@ -70,3 +70,23 @@ client is not sufficient. No new traffic, credentials or durable PASS
 authority is introduced. CI exercises the mounted route and rejects a
 foreign login, credential or closed relay. This is still correlation, not
 a trusted browser-rendering receipt.
+
+## 69F-I240 — completed live reads and actual presented video frames
+
+The live runner now correlates CDP request, response and loading completion
+for exact GET endpoints. A request begun before the relevant observation
+cannot satisfy a later Control Room tab; cached, redirected, failed and
+foreign responses do not count. The normal viewer heartbeat and leave
+POSTs are tracked separately without retaining their bodies or credentials.
+Video progress requires two requestVideoFrameCallback observations with
+increasing presentedFrames and mediaTime from the same visible video element.
+A short hidden interval must not retire the viewer; the long interval must
+retire it and a fresh heartbeat must follow the return. The original absolute
+period is conservatively bracketed by navigation and the first heartbeat
+request, not the first decoded frame; an ambiguous start fails closed.
+The expiry also checks the presence of the frozen-frame canvas, and explicit
+restart requires a new successful heartbeat and presented frames. This does
+not independently authenticate the workstation or establish pixel identity
+for the frozen frame. No 5/20-second requirements, UI changes, release
+authority or physical PASS are introduced. Exact 29/30 and 179/180 tests
+remain the responsibility of the existing deterministic CI contract.

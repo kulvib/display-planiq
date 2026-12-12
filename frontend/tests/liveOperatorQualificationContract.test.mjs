@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,verifyServerCorrelation}
+import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,verifyServerCorrelation,createLiveNetworkObservation,hiddenDuration,expiryWindow}
   from "../scripts/liveOperatorQualificationContract.mjs";
 const args=["--origin","https://display.example","--api-origin","https://api.example",
   "--client","3","--commit","a".repeat(40),"--backend-commit","b".repeat(40),"--chrome","/usr/bin/chromium"];
@@ -21,11 +21,14 @@ test("only exact successful fresh API read paths are counted; no foreign client 
     {url:"https://api.example/api/clients/4/chrome-status"}])
     assert.equal(exactApiRead({...base,...changes},"https://api.example",3),null);
 });
-test("video requires actual media clock progress and same native geometry",()=>{
-  const first={ready:true,time:10,width:1920,height:1080};
-  assert.equal(advancingVideo(first,{...first,time:11}),true);
-  for(const last of [{...first},{...first,time:11,ready:false},{...first,time:11,width:0},
-    {...first,time:11,width:1280},null])assert.equal(advancingVideo(first,last),false);
+test("video requires compositor frame advancement and same native geometry",()=>{
+  const first={ready:true,time:10,presentedFrames:20,width:1920,height:1080};
+  const next={...first,time:11,presentedFrames:22};
+  assert.equal(advancingVideo(first,next),true);
+  for(const last of [{...first},{...next,ready:false},{...next,width:0},
+    {...next,width:1280},{...next,presentedFrames:20},{...next,presentedFrames:19},
+    {...next,presentedFrames:undefined},{...next,time:10},null])
+    assert.equal(advancingVideo(first,last),false);
 });
 test("RD observation requires same actual viewer document, bidirectional status and geometry",()=>{
   const first={connected:true,documentEpoch:123,width:1920,height:1080};
@@ -71,4 +74,48 @@ test("server checkpoint correlation requires same session, epoch, native relay a
     assert.throws(()=>verifyServerCorrelation(...a,expected));
   }
   assert.throws(()=>validateCheckpoint(null,expected));
+});
+
+test("fresh network observation requires a new completed exact request and rejects cached, redirected, failed and foreign responses",()=>{
+  let now=100;
+  const n=createLiveNetworkObservation({apiOrigin:"https://api.example",clientId:3,now:()=>++now});
+  const url="https://api.example/api/clients/3/chrome-status";
+  const request=(id,changes={})=>n.observe("Network.requestWillBeSent",
+    {requestId:id,request:{url,method:"GET",...changes}});
+  const response=(id,changes={})=>n.observe("Network.responseReceived",
+    {requestId:id,response:{url,status:200,...changes}});
+  const finish=id=>n.observe("Network.loadingFinished",{requestId:id});
+  request("old");response("old");
+  assert.equal(n.after("control_room"),false);
+  const mark=n.mark();finish("old");
+  assert.equal(n.after("control_room",mark),false);
+  assert.equal(n.after("control_room"),true);
+  request("fresh");response("fresh");finish("fresh");
+  assert.equal(n.after("control_room",mark),true);
+  assert.ok(n.first("control_room").sequence<n.latest("control_room").sequence);
+  const last=n.mark();
+  for(const [id,changes] of [["post",{method:"POST"}],["foreign",{url:url.replace("/3/","/4/")}]]){
+    request(id,changes);response(id);finish(id);
+  }
+  for(const [id,changes] of [["disk",{fromDiskCache:true}],["worker",{fromServiceWorker:true}],
+    ["prefetch",{fromPrefetchCache:true}],["bad",{status:403}],["foreignresponse",{url:url.replace("/3/","/4/")}]]){
+    request(id);response(id,changes);finish(id);
+  }
+  request("cached");response("cached");n.observe("Network.requestServedFromCache",{requestId:"cached"});finish("cached");
+  request("failed");response("failed");n.observe("Network.loadingFailed",{requestId:"failed"});finish("failed");
+  request("redirect");n.observe("Network.requestWillBeSent",{requestId:"redirect",redirectResponse:{status:302},
+    request:{url,method:"GET"}});response("redirect");finish("redirect");
+  assert.equal(n.after("control_room",last),false);
+  const beat="https://api.example/api/livestream-v2/hls/3/viewer-heartbeat";
+  request("beat",{url:beat,method:"POST"});response("beat",{url:beat});finish("beat");
+  assert.equal(n.after("viewer_heartbeat",last),true);
+  assert.deepEqual(Object.keys(n.first("viewer_heartbeat")).sort(),["completedAt","sequence","startedAt"]);
+});
+test("real hidden interval is bounded, and absolute expiry uses original navigation and heartbeat rather than playback",()=>{
+  assert.deepEqual(hiddenDuration({hideStarted:0,hiddenObserved:100,showStarted:27100,visibleObserved:27300}),
+    {minimum:27000,maximum:27300});
+  assert.throws(()=>hiddenDuration({hideStarted:100,hiddenObserved:0,showStarted:27100,visibleObserved:27300}));
+  assert.deepEqual(expiryWindow(1000,4000),{earliest:181000,latest:187000});
+  assert.throws(()=>expiryWindow(1000,32000));
+  assert.throws(()=>expiryWindow(1000,0));
 });

@@ -10,7 +10,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {performance} from "node:perf_hooks";
-import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint} from "./liveOperatorQualificationContract.mjs";
+import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,expiryWindow} from "./liveOperatorQualificationContract.mjs";
 
 const args=parseLiveArguments(process.argv.slice(2));
 const observations={};
@@ -44,14 +44,11 @@ async function connect(url) {
     ws.addEventListener("error",()=>{clearTimeout(timer);reject(Error("Debugger failed"));},{once:true});
   });
   let sequence=0;
-  const pending=new Map(),reads=new Set();
+  const pending=new Map(),network=createLiveNetworkObservation(args);
   ws.addEventListener("message",event=>{
     let message;
     try{message=JSON.parse(event.data);}catch{return;}
-    if(message.method==="Network.responseReceived") {
-      const key=exactApiRead(message.params.response,args.apiOrigin,args.clientId);
-      if(key)reads.add(key);
-    }
+    if(message.method?.startsWith("Network."))network.observe(message.method,message.params);
     const waiting=pending.get(message.id);
     if(waiting) {
       pending.delete(message.id);
@@ -66,21 +63,21 @@ async function connect(url) {
     }
     pending.clear();
   });
-  function send(method,params={}) {
+  function send(method,params={},timeout=5000) {
     return new Promise((resolve,reject)=>{
       const id=++sequence;
-      const timer=setTimeout(()=>{pending.delete(id);reject(Error("Debugger command timeout"));},5000);
+      const timer=setTimeout(()=>{pending.delete(id);reject(Error("Debugger command timeout"));},timeout);
       pending.set(id,{resolve,reject,timer});
       try{ws.send(JSON.stringify({id,method,params}));}
       catch{clearTimeout(timer);pending.delete(id);reject(Error("Debugger send failed"));}
     });
   }
-  async function evaluate(expression) {
-    const value=await send("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});
+  async function evaluate(expression,timeout=5000) {
+    const value=await send("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true},timeout);
     if(value.exceptionDetails)throw Error("Browser observation unavailable");
     return value.result?.value;
   }
-  return {send,evaluate,reads};
+  return {send,evaluate,network};
 }
 async function openPage(controller,path) {
   const target=await controller.send("Target.createTarget",{url:"about:blank"});
@@ -89,8 +86,9 @@ async function openPage(controller,path) {
   await peer.send("Page.enable");
   await peer.send("Network.enable");
   await peer.send("Network.setCacheDisabled",{cacheDisabled:true});
+  const navigationAt=performance.now();
   await peer.send("Page.navigate",{url:args.origin+path});
-  return {...peer,id:target.targetId,path};
+  return {...peer,id:target.targetId,path,navigationAt};
 }
 async function owned(page) {
   return page.evaluate("location.origin === "+JSON.stringify(args.origin)+
@@ -104,9 +102,9 @@ async function activate(controller,page) {
 async function requireHidden(page) {
   await until(async()=>await page.evaluate("document.visibilityState")==="hidden",5000);
 }
-async function read(page,expression) {
+async function read(page,expression,timeout=5000) {
   assert.ok(await owned(page),"Unexpected page identity");
-  return page.evaluate(expression);
+  return page.evaluate(expression,timeout);
 }
 async function click(page,selector,label) {
   const position=await read(page,`(()=>{const a=[...document.querySelectorAll(${JSON.stringify(selector)})].filter(e=>
@@ -126,13 +124,32 @@ const rdpExpression=`(()=>{try{const f=document.querySelector('iframe[title="Cli
   const d=f?.contentDocument,c=d?.getElementById("canvas"),s=d?.getElementById("status");
   return c&&s?{connected:s.hidden===true,documentEpoch:f.contentWindow.performance.timeOrigin,
   width:c.width,height:c.height}:null;}catch{return null;}})()`;
+// Two compositor-presented video frames from the same real element. A seek,
+// a resolved play() promise or media-clock movement alone is insufficient.
+const videoFramesExpression=`(()=>new Promise(resolve=>{
+  const v=document.querySelector("#livestream-video");
+  if(!v||document.visibilityState!=="visible"||typeof v.requestVideoFrameCallback!=="function")return resolve(null);
+  let first=null,handle=null,done=false;
+  const finish=value=>{if(done)return;done=true;clearTimeout(timer);
+    if(handle!==null)v.cancelVideoFrameCallback(handle);resolve(value);};
+  const timer=setTimeout(()=>finish(null),1800);
+  const frame=(_now,meta)=>{
+    handle=null;
+    if(!v.isConnected||document.querySelector("#livestream-video")!==v||
+       document.visibilityState!=="visible"||v.seeking||v.paused||v.ended||v.readyState<2)
+      return finish(null);
+    const sample={ready:true,time:meta.mediaTime,presentedFrames:meta.presentedFrames,
+      width:v.videoWidth,height:v.videoHeight};
+    if(!first)first=sample;
+    else if(sample.time>first.time+0.15)return finish({first,last:sample});
+    handle=v.requestVideoFrameCallback(frame);
+  };
+  handle=v.requestVideoFrameCallback(frame);
+}))()`;
 async function videoAdvances(page,ms=12000) {
-  let first=null;
   return until(async()=>{
-    const sample=await read(page,videoExpression);
-    if(!sample?.ready){first=null;return false;}
-    if(!first){first=sample;return false;}
-    return advancingVideo(first,sample)?sample:false;
+    const pair=await read(page,videoFramesExpression);
+    return pair&&advancingVideo(pair.first,pair.last)?pair.last:false;
   },ms);
 }
 async function rdpReady(page) {
@@ -152,7 +169,7 @@ async function checkpoint(page) {
   const url=args.apiOrigin+"/api/clientflow/release-administration/live-browser-checkpoint/"+args.clientId;
   const value=await read(page,`(async()=>{const r=await fetch(${JSON.stringify(url)},
     {credentials:"include",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)});
-    if(!r.ok)return null;return r.json();})()`);
+    if(!r.ok)return null;return r.json();})()`,17000);
   return value===null?null:validateCheckpoint(value,args);
 }
 async function liveCheckpoint(page,needsMedia=false) {
@@ -166,11 +183,12 @@ async function liveCheckpoint(page,needsMedia=false) {
 async function controlTab(page,tab,content,readKey) {
   await activate(controller,page);
   await until(()=>read(page,`[...document.querySelectorAll('[role="tab"]')].some(e=>e.textContent.trim()===${JSON.stringify(tab)})`),10000);
+  const mark=page.network.mark();
   await click(page,'[role="tab"]',tab);
   await until(()=>read(page,`(()=>{const tabs=[...document.querySelectorAll('[role="tab"]')];
     return tabs.some(e=>e.textContent.trim()===${JSON.stringify(tab)}&&e.getAttribute("aria-selected")==="true")
       &&document.body.innerText.includes(${JSON.stringify(content)});})()`),15000);
-  await until(()=>page.reads.has(readKey),15000);
+  await until(()=>page.network.after(readKey,mark),15000);
 }
 let controller;
 try {
@@ -190,12 +208,13 @@ try {
   console.error("Log ind normalt i det separate Chrome-vindue. Ingen adgangskode eller token læses af værktøjet.");
   // A normal login can redirect to home. Do not navigate until auth/me
   // has actually succeeded, then return to the ordinary administration route.
-  await until(()=>release.reads.has("auth"),300000);
-  if(!await owned(release))await release.send("Page.navigate",{url:args.origin+release.path});
+  await until(()=>release.network.after("auth"),300000);
+  const releaseMark=release.network.mark();
+  await release.send("Page.navigate",{url:args.origin+release.path});
   stage="release_administration";
   await until(()=>owned(release),30000);
   await verifyFrontend(release);
-  await until(async()=>release.reads.has("release_administration")&&await read(release,
+  await until(async()=>release.network.after("release_administration",releaseMark)&&await read(release,
     `document.body.innerText.includes("Live-status aktiv")&&
       document.querySelectorAll('section[aria-label="Opdatering"]').length===1&&
       document.querySelectorAll('section[aria-label="Rollback"]').length===1`),30000);
@@ -209,28 +228,34 @@ try {
   const initialRd=await rdpReady(rd);
   observations.rd_connection=true;
   stage="livestream_initial_playback";
-  const start=performance.now();
   const client=await openPage(controller,"/clients/"+args.clientId);
   await until(()=>owned(client),20000);
   await activate(controller,client);
   await verifyFrontend(client);
   await requireHidden(rd);
   await videoAdvances(client,45000);
-  const firstFrameAt=performance.now();
+  await until(()=>client.network.after("viewer_heartbeat"),15000);
+  const deadline=expiryWindow(client.navigationAt,client.network.first("viewer_heartbeat").startedAt);
   assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed");
   observations.livestream_initial_playback=true;
   stage="server_first_overlap";
   const first=await liveCheckpoint(client,true);
   assert.ok(sameCheckpoint(baseline,first),"Server epoch changed");
   stage="short_real_tab_switch";
+  const shortMark=client.network.mark();
+  const hideStarted=performance.now();
   await activate(controller,rd);
   await requireHidden(client);
-  const shortStart=performance.now();
+  const hiddenObserved=performance.now();
   await delay(27000);
+  const showStarted=performance.now();
   await activate(controller,client);
-  assert.ok(performance.now()-shortStart<30000,"Short switch exceeded boundary");
+  const visibleObserved=performance.now();
+  const short=hiddenDuration({hideStarted,hiddenObserved,showStarted,visibleObserved});
+  assert.ok(short.minimum>=27000&&short.maximum<30000,"Short switch exceeded boundary");
   assert.equal(await overlay(client),false);
   await videoAdvances(client);
+  assert.ok(!client.network.after("viewer_leave",shortMark),"Short switch retired a viewer");
   assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed");
   observations.short_real_tab_switch=true;
   stage="server_second_overlap";
@@ -238,22 +263,54 @@ try {
   assert.ok(sameCheckpoint(first,last)&&first.rd===last.rd&&first.media.generation===last.media.generation&&
     first.media.sequence<last.media.sequence,"No matching server-side concurrent publication");
   stage="hidden_timeout_and_resume";
+  const longMark=client.network.mark();
+  const longHideStarted=performance.now();
   await activate(controller,rd);
   await requireHidden(client);
+  const longHiddenObserved=performance.now();
   await delay(32000);
-  await until(async()=>{const v=await read(client,videoExpression);return !v?.ready;},8000);
+  await until(async()=>{const v=await read(client,videoExpression);
+    return !v?.ready&&client.network.after("viewer_leave",longMark);},10000);
+  assert.ok(client.network.latest("viewer_leave").startedAt>=longHideStarted+30000,
+    "Viewer retired before the hidden timeout");
+  const resumeMark=client.network.mark();
+  const longShowStarted=performance.now();
   await activate(controller,client);
+  const long=hiddenDuration({hideStarted:longHideStarted,hiddenObserved:longHiddenObserved,
+    showStarted:longShowStarted,visibleObserved:performance.now()});
+  assert.ok(long.minimum>=30000,"Long switch too short");
   assert.equal(await overlay(client),false,"Absolute timeout occurred before resume");
   await videoAdvances(client,20000);
+  await until(()=>client.network.after("viewer_heartbeat",resumeMark),10000);
   observations.hidden_timeout_and_resume=true;
   stage="absolute_timeout_and_restart";
-  await until(()=>overlay(client),Math.max(1,firstFrameAt+185000-performance.now()));
-  assert.ok(performance.now()-start>=180000,"Absolute timeout occurred before navigation + 180s");
+  // The actual application start is bracketed by navigation and the first
+  // completed heartbeat's request start, not by the first displayed frame.
+  // Never claim an exact wall-clock boundary from this interval alone.
+  const expiryMark=client.network.mark();
+  assert.ok(performance.now()<deadline.earliest-1000,"Insufficient time to observe expiry");
+  let lastVisibleAt=performance.now();
+  await until(async()=>{
+    if(await overlay(client))return true;
+    lastVisibleAt=performance.now();
+    return false;
+  },Math.max(1,deadline.latest-performance.now()));
+  const expiredAt=performance.now();
+  assert.ok(lastVisibleAt>=deadline.earliest-1000&&expiredAt>=deadline.earliest&&
+    expiredAt<=deadline.latest,"Absolute expiry not bounded by original viewing period");
   const stopped=await read(client,videoExpression);
   assert.ok(!stopped?.ready,"Expired video still playing");
+  await until(()=>client.network.after("viewer_leave",expiryMark),10000);
+  assert.ok(await read(client,`(()=>{const e=document.querySelector('[data-testid="desktop-livestream-restart"]');
+    const canvases=[...e.parentElement.children].filter(c=>c.tagName==="CANVAS"&&c.getAttribute("aria-hidden")==="true");
+    return canvases.some(c=>c.width>=16&&c.height>=16&&c.getClientRects().length>0);})()`),
+    "Frozen frame canvas not present");
   assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed");
+  const restartMark=client.network.mark();
   await click(client,'[data-testid="desktop-livestream-restart"]',"Start livestream");
   await videoAdvances(client,30000);
+  await until(()=>client.network.after("viewer_heartbeat",restartMark),10000);
+  assert.equal(await overlay(client),false);
   observations.absolute_timeout_and_restart=true;
   observations.rd_connection_preserved=true;
   stage="control_room";

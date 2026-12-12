@@ -25,27 +25,95 @@ export function parseLiveArguments(args) {
     clientId:Number(values.client),commit:values.commit,backendCommit:values["backend-commit"],chrome:values.chrome};
 }
 
-export function exactApiRead(response, apiOrigin, clientId) {
+function operationKey(url,method,apiOrigin,clientId) {
   try {
-    const u=new URL(response.url);
-    if(u.origin!==apiOrigin || response.status!==200 ||
-       response.fromDiskCache || response.fromServiceWorker) return null;
-    const paths=new Map([
+    const u=new URL(url);
+    if(u.origin!==apiOrigin || u.username || u.password)return null;
+    const paths=method==="GET"?new Map([
       ["/api/auth/me","auth"],
       ["/api/clients/"+clientId+"/chrome-status","control_room"],
       ["/api/clients/"+clientId+"/livestream-diagnostics","diagnostics"],
       ["/api/clientflow/release-administration","release_administration"],
-    ]);
-    return paths.get(u.pathname) || null;
-  } catch { return null; }
+    ]):method==="POST"?new Map([
+      ["/api/livestream-v2/hls/"+clientId+"/viewer-heartbeat","viewer_heartbeat"],
+      ["/api/livestream-v2/hls/"+clientId+"/viewer-leave","viewer_leave"],
+    ]):null;
+    return paths?.get(u.pathname)||null;
+  }catch{return null;}
+}
+function freshResponse(response) {
+  return response?.status===200 && !response.fromDiskCache &&
+    !response.fromServiceWorker && !response.fromPrefetchCache;
+}
+export function exactApiRead(response,apiOrigin,clientId) {
+  return freshResponse(response)?operationKey(response.url,"GET",apiOrigin,clientId):null;
+}
+
+// The CDP transport supplies events, not application success flags. Count
+// only exact request/response pairs which finish after a new request started.
+// No request/response body, headers, raw URLs or credentials are retained.
+export function createLiveNetworkObservation({apiOrigin,clientId,now=()=>performance.now()}) {
+  const pending=new Map(),latest=new Map(),first=new Map();
+  let sequence=0;
+  function observe(method,params) {
+    const id=params?.requestId;
+    if(typeof id!=="string"||!id)return;
+    if(method==="Network.requestWillBeSent"){
+      const old=pending.delete(id);
+      if(old||params.redirectResponse)return;
+      const verb=params.request?.method;
+      const key=operationKey(params.request?.url,verb,apiOrigin,clientId);
+      if(!key)return;
+      if(pending.size>=256)pending.delete(pending.keys().next().value);
+      pending.set(id,{key,verb,sequence:++sequence,startedAt:now(),responded:false});
+    }else if(method==="Network.requestServedFromCache"||method==="Network.loadingFailed"){
+      pending.delete(id);
+    }else if(method==="Network.responseReceived"){
+      const row=pending.get(id);
+      if(!row)return;
+      if(!freshResponse(params.response)||
+        operationKey(params.response.url,row.verb,apiOrigin,clientId)!==row.key){
+        pending.delete(id);return;
+      }
+      row.responded=true;
+    }else if(method==="Network.loadingFinished"){
+      const row=pending.get(id);
+      pending.delete(id);
+      if(!row?.responded)return;
+      const receipt={sequence:row.sequence,startedAt:row.startedAt,completedAt:now()};
+      if(!first.has(row.key)||first.get(row.key).sequence>row.sequence)first.set(row.key,receipt);
+      if(!latest.has(row.key)||latest.get(row.key).sequence<row.sequence)latest.set(row.key,receipt);
+    }
+  }
+  return {observe,mark:()=>sequence,
+    after:(key,mark=0)=>Boolean(latest.get(key)?.sequence>mark),
+    first:(key)=>first.has(key)?{...first.get(key)}:null,
+    latest:(key)=>latest.has(key)?{...latest.get(key)}:null};
 }
 
 export function advancingVideo(first,last) {
   return Boolean(first && last && first.ready && last.ready &&
     Number.isFinite(first.time) && Number.isFinite(last.time) &&
     last.time>first.time+0.15 && first.width===last.width && first.height===last.height &&
+    Number.isSafeInteger(first.presentedFrames) && first.presentedFrames>=1 &&
+    Number.isSafeInteger(last.presentedFrames) && last.presentedFrames>first.presentedFrames &&
     Number.isSafeInteger(last.width) && Number.isSafeInteger(last.height) &&
     last.width>=16 && last.height>=16 && last.width*last.height<=32*1024*1024);
+}
+
+// Browser activation is not instantaneous. Bound the observed hidden
+// duration on both sides rather than pretending CDP command time equals
+// the actual visibility event. Exact 29/30 and 179/180 remain CI contracts.
+export function hiddenDuration({hideStarted,hiddenObserved,showStarted,visibleObserved}) {
+  assert.ok([hideStarted,hiddenObserved,showStarted,visibleObserved].every(Number.isFinite));
+  assert.ok(hideStarted<=hiddenObserved && hiddenObserved<=showStarted && showStarted<=visibleObserved);
+  return {minimum:showStarted-hiddenObserved,maximum:visibleObserved-hideStarted};
+}
+export function expiryWindow(navigationAt,heartbeatAt) {
+  assert.ok(Number.isFinite(navigationAt)&&Number.isFinite(heartbeatAt)&&
+    navigationAt<=heartbeatAt&&heartbeatAt-navigationAt<=30000,
+    "Viewing period start is insufficiently bounded");
+  return {earliest:navigationAt+180000,latest:heartbeatAt+183000};
 }
 
 export function sameRdp(first,last) {
