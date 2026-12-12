@@ -132,6 +132,17 @@ def observe_release_surface(session, policy, epoch, scope, *, now, projected=Non
             and release["recent_rollbacks_verified"] is True)
     for field in ("active_deployments", "pending_rollbacks", "pending_recoveries"):
         require(isinstance(release[field], list) and not release[field])
+    # Match the ordinary activeRollbackHistory/validateRollbackQueue
+    # empty-reservation contract. An empty reservation list alone cannot
+    # establish a verified queue; unknown or contradictory status must not
+    # be rendered as "Ingen aktive rollbacks".
+    queue = release.get("rollback_queue")
+    require(isinstance(queue, dict) and queue.get("complete") is True
+            and queue.get("rollback_authorized") is False
+            and type(queue.get("delivery_enabled")) is bool
+            and type(queue.get("observed_at")) is int
+            and 0 < queue["observed_at"] <= 9007199254740991
+            and isinstance(queue.get("entries"), list) and not queue["entries"])
     inventory = release["available_clients"]
     require(isinstance(inventory, list) and 1 <= len(inventory) <= 1000
             and len({row["id"] for row in inventory}) == len(inventory))

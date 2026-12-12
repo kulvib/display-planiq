@@ -617,3 +617,27 @@ orders. The receipt alone is not a physical PASS or authorization. No
 human receipt is reclassified. Other gates, ordinary superadmin
 authorization and release permission remain unchanged. Actual live
 observation, not CI or the existence of this code, determines PASS.
+
+
+### 69F-I288-B — shared read-surface regression closure
+
+CI run 49017442902 passed 5657 tests but failed the existing Python
+source gate for event-driven operator history: the assertion still
+expected ClientFlowDeploymentHistory to be directly mounted by
+ClientFlowReleaseAdministration. The history is now mounted via the
+shared ReleaseActionStatus and ReleaseHistoryAccordion components.
+The source gate follows both actual consumers and retains the
+bounded superadmin endpoint, on-demand client history, event-driven
+realtime refresh and no periodic database reads. No test is skipped.
+
+A second source-contract audit identified that the machine release
+surface required an empty pending rollback inventory but did not
+validate the accompanying rollback_queue before rendering it as verified.
+The ordinary activeRollbackHistory path also validates queue completeness,
+authorization=false, boolean delivery state, a positive safe-integer
+observation timestamp and exact entries. The machine path now requires
+the equivalent verified empty queue. Missing, incomplete, malformed or
+nonempty queues are rejected; both valid delivery modes remain supported.
+No authorization or raw queue contents are exported. Regression cases
+cover the malformed and valid empty-queue variants. This does not claim
+physical observation or complete ordinary-browser equivalence.

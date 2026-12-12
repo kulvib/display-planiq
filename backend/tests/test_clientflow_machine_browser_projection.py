@@ -36,7 +36,9 @@ def actual(monkeypatch):
         "client_inventory_complete": True, "active_deployments_complete": True,
         "pending_rollbacks_complete": True, "pending_recoveries_complete": True,
         "recent_rollbacks_verified": True, "active_deployments": [],
-        "pending_rollbacks": [], "pending_recoveries": []}
+        "pending_rollbacks": [], "pending_recoveries": [],
+        "rollback_queue": {"complete": True, "rollback_authorized": False,
+            "delivery_enabled": False, "observed_at": int(NOW.timestamp()), "entries": []}}
     monkeypatch.setattr(projection, "load_client_with_presence_rows", lambda s, cid, now: (client, presence, rows))
     monkeypatch.setattr(projection, "_project_control_room_hot_read", lambda *args: control)
     monkeypatch.setattr(projection, "reader", lambda s: lambda: release)
@@ -174,3 +176,28 @@ def test_release_surface_digest_binds_catalog_fleet_and_history_not_heartbeat(ac
     for change in ({"fleet_count":3},{"stable_version":"1.4.13"},{"revision":10},
                    {"active_updates_count":1},{"history_sha256":"a"*64}):
         assert projection.release_surface_digest({**surface,**change}) != digest
+
+
+@pytest.mark.parametrize("damage", [
+    None, {"complete": False}, {"rollback_authorized": True},
+    {"delivery_enabled": None}, {"delivery_enabled": 0}, {"observed_at": True},
+    {"observed_at": 0}, {"observed_at": 9007199254740992},
+    {"observed_at": "123"}, {"entries": None}, {"entries": [{}]},
+])
+def test_machine_release_requires_verified_empty_rollback_queue(actual, damage):
+    session, _, release, _ = actual
+    if damage is None:
+        release.pop("rollback_queue")
+    else:
+        release["rollback_queue"].update(damage)
+    with pytest.raises(ValueError):
+        projection.observe_release_surface(session, POLICY, EPOCH, SCOPE, now=NOW)
+
+
+def test_verified_empty_queue_allows_both_delivery_modes_without_inventing_orders(actual):
+    session, _, release, _ = actual
+    for enabled in (False, True):
+        release["rollback_queue"]["delivery_enabled"] = enabled
+        surface = projection.observe_release_surface(session, POLICY, EPOCH, SCOPE, now=NOW)
+        assert surface["active_rollbacks_count"] == 0
+        assert "rollback_queue" not in surface  # no raw queue or authority exposed
