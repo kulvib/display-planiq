@@ -8,6 +8,7 @@ The source is the exact reviewed successor commit, not mutable main.
 from __future__ import annotations
 
 import argparse
+import ast
 from copy import deepcopy
 import hashlib
 import json
@@ -71,6 +72,56 @@ def scope(source_id):
     return {"registry_sha256": fingerprint(registry), "source_id": source_id,
             "source_commit": source["source_commit"], "previous_id": previous,
             "local_targets": local, "references": {rid: reference[rid] for rid in sorted(ids)}}
+
+
+RECOVERY_COMPONENTS = {
+    "guard_sha256": "libexec/qualification-health-guard.py",
+    "unit_sha256": "systemd/clientflow-stable-rollback-promote.service",
+}
+
+
+def recovery_component_expectations(plan, *, root=ROOT, read_git=None):
+    """Read static review data without importing runtime/database modules."""
+    if read_git is None:
+        from scripts.verify_clientflow_1257_archive import _git_bytes
+        read_git = lambda commit, path: _git_bytes("show", commit + ":" + path)
+    tree = ast.parse((root / "backend/service1/clientflow_machine_recovery_exercise.py").read_text())
+    assignments = [node for node in tree.body if isinstance(node, ast.Assign)
+                   and any(isinstance(target, ast.Name) and target.id == "REVIEW_PINS"
+                           for target in node.targets)]
+    require(len(assignments) == 1, "Missing static recovery pin inventory")
+    pins = ast.literal_eval(assignments[0].value)
+    matches = [pin for pin in pins if pin["target_release_id"] == plan["source_id"]]
+    require(len(matches) <= 1, "Ambiguous recovery pin")
+    if not matches:
+        return {}  # isolated local archive audit before admission registration
+    pin = matches[0]
+    source, previous = plan["source_id"], plan["previous_id"]
+    refs = plan["references"]
+    require(pin["source_release_id"] == previous and pin["registry_sha256"] == plan["registry_sha256"]
+            and pin["target_source_commit"] == refs[source]["snapshot"]["source_commit"]
+            and pin["source_bundle_sha256"] == refs[previous]["snapshot"]["bundle_sha256"]
+            and pin["target_bundle_sha256"] == refs[source]["snapshot"]["bundle_sha256"],
+            "Recovery pin differs from exact reviewed pair")
+    result = {}
+    for rid in (source, previous):
+        commit = refs[rid]["snapshot"]["source_commit"]
+        result[rid] = {}
+        for key, path in RECOVERY_COMPONENTS.items():
+            raw = read_git(commit, "client/" + path)
+            require(0 < len(raw) <= 128 * 1024 and hashlib.sha256(raw).hexdigest() == pin[key],
+                    "Recovery pin differs from original Git component")
+            result[rid][path] = pin[key]
+    return result
+
+
+def verify_recovery_components(release, expected):
+    for path, digest in expected.items():
+        component = release / "client-runtime" / path
+        require(component.is_file() and not component.is_symlink()
+                and 0 < component.stat().st_size <= 128 * 1024
+                and hashlib.sha256(component.read_bytes()).hexdigest() == digest,
+                "Approved recovery component bytes differ")
 
 
 def download_inputs(directory, source_id):
@@ -189,6 +240,7 @@ def worker(source_root, directory, plan):
                 require(retention._bounded_source_tree(release) == ref["source_tree_sha256"],
                         "Extracted source differs from independent archive")
                 txn._validate_release_tree(release, manifest)
+                verify_recovery_components(release, plan.get("recovery_components", {}).get(rid, {}))
                 txn.prepare_runtime(release, manifest)
                 txn.atomic_write_json(release / "release-manifest.json", manifest, mode=0o444)
                 txn._validate_prepared_release_tree(release, manifest)
@@ -332,6 +384,7 @@ def compare(directory, output, source_id):
     plan = scope(source_id)
     read_inputs(directory, plan)
     source_commit = plan["source_commit"]
+    plan["recovery_components"] = recovery_component_expectations(plan)
     head = git("rev-parse", "HEAD")
     git("merge-base", "--is-ancestor", source_commit, head)
     with tempfile.TemporaryDirectory(prefix="cf-local-reviewed-source-") as work:
@@ -363,6 +416,8 @@ def compare(directory, output, source_id):
         json.dump(report, handle, sort_keys=True, indent=2)
         handle.write("\n")
     print(json.dumps(report, sort_keys=True))
+    if plan["recovery_components"]:
+        print("APPROVED_RECOVERY_COMPONENTS=PASS_NOT_AUTHORIZED:" + str(len(plan["recovery_components"])))
     print("APPROVED_LOCAL_PAIR_ARCHIVE_PROOF=PASS_NOT_AUTHORIZED")
 
 

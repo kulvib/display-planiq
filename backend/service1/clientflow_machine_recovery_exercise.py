@@ -95,6 +95,19 @@ REVIEW_PINS = (
         "guard_sha256": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
         "unit_sha256": "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
     },
+    # 69F-I263: closed revision 15, exact 1264/1265 source components.
+    # PR archive audit independently checks actual extracted TAR components.
+    # Existing authenticated arm, retention and live authority gates apply.
+    {
+        "registry_sha256": "a8dfb350e0e2962b8d4b790b0e652f77528755b8d25633e9903f91599bb857f6",
+        "source_release_id": "clientflow-1.4.14-seq-1264",
+        "target_release_id": "clientflow-1.4.15-seq-1265",
+        "source_bundle_sha256": "d4267ea95919b10932ef6f7c5c31dc7ad29e463e2267c3c55d881532b0f89a86",
+        "target_bundle_sha256": "507c54172fad669001adf78945cf5f7ec5f516c7d718dc30249a080e82919736",
+        "target_source_commit": "e9b0b6d9bbd3938ab2ba2baceaff6e2f69714a46",
+        "guard_sha256": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
+        "unit_sha256": "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
+    },
 )
 KEYS = {"registry_sha256", "source_release_id", "target_release_id",
         "source_bundle_sha256", "target_bundle_sha256", "target_source_commit",

@@ -2574,3 +2574,33 @@ The private key remains on the protected dedicated workstation; the
 backend receives only the public key. Ordinary login and independent
 physical qualification remain required. Do not treat successful
 provisioning or CI as one of the 33 physical PASS gates.
+
+
+### 69F-I263 — closed revision 15 qualification admission
+
+Backend and frontend live on 17d2a8f78faba9b480809226f8b7119553bca5b7;
+startup logged DISPLAY_FLEET_SUCCESSOR=COMPLETE for
+a8dfb350e0e2962b8d4b790b0e652f77528755b8d25633e9903f91599bb857f6. First observer reported zero
+selected exercise clients, 33 NOT_OBSERVED; installation selection
+returned history_compatible_baseline. The recovery pin for 1265 was
+absent, and the local pair review was not registered. Do not interpret
+this as installation failure or carry forward 1264 PASS.
+
+Append only 1264 -> 1265 recovery review and 1265 -> 1263 -> 1265
+local pair, with 1264 as the reviewed Server predecessor.
+The original local pair artifact 16623904115 from run 48992318287,
+job 150689474209, was downloaded and ZIP SHA256 independently matched
+GitHub metadata; the report also matches the successful job log.
+The approved archive report independently binds both local pair
+manifest and source tree digests. Both original Git source component
+bytes matched their manifest digests. The updated archive audit must
+also independently verify extracted guard/unit bytes from both
+approved TARs against those pins before merge. No client rebuild,
+ordinary authority, physical PASS or retention change.
+
+Future registrations must include exact recovery pin and local pair
+evidence before deployment intended to initiate qualification. The
+audit now validates a registered recovery pin against original Git
+source and approved extracted archive bytes without changing runtime
+authority. Existing fresh inventory, store, authenticated root arm,
+bounded attempts, locks and signer requirements are unchanged.
