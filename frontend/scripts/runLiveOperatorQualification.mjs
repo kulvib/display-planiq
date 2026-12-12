@@ -6,9 +6,9 @@
 // No update, rollback, configuration or power order.
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
-import {mkdtemp,readFile,rm,open} from "node:fs/promises";
-import {constants} from "node:fs";
-import {createPrivateKey,randomBytes,sign} from "node:crypto";
+import {mkdtemp,readFile,rm} from "node:fs/promises";
+import {randomBytes,sign} from "node:crypto";
+import {loadSigner,requireDedicatedAccount} from "./liveOperatorSigningKey.mjs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
@@ -34,17 +34,6 @@ function canonical(value) {
   if(value!==null&&typeof value==="object")
     return "{"+Object.keys(value).sort().map(key=>JSON.stringify(key)+":"+canonical(value[key])).join(",")+"}";
   return JSON.stringify(value);
-}
-async function loadSigner(path) {
-  assert.ok(path.startsWith("/")&&typeof process.getuid==="function"&&process.getuid()!==0);
-  const fd=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW);
-  try{
-    const stat=await fd.stat();
-    assert.ok(stat.isFile()&&stat.uid===process.getuid()&&(stat.mode&0o077)===0&&stat.size<=4096);
-    const key=createPrivateKey(await fd.readFile());
-    assert.equal(key.asymmetricKeyType,"ed25519");
-    return key;
-  }finally{await fd.close();}
 }
 let stage="startup",browser=null,profile=null,debugPort=null;
 const peers=new Set();
@@ -366,6 +355,7 @@ let controller;
 try {
   if(signerPath){
     assert.equal(args.commit,args.backendCommit,"Trusted run requires exact matching deployed commits");
+    requireDedicatedAccount();
     signer=await loadSigner(signerPath);
   }
   profile=await mkdtemp(join(tmpdir(),"planiq-live-operator-"));

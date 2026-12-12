@@ -225,3 +225,55 @@ This review does not create an order, change a release identity, deploy,
 provision a key or establish physical PASS. The runner still requires a
 protected, independently provisioned account/key and ordinary attended
 login; historical human receipts may be absent.
+
+
+## 69F-I247 — dedicated key lifecycle and next source identity
+
+The runner and the standalone provisioning CLI share the same strict
+Ed25519 key admission code. The key must be a regular, single-link,
+account-owned 0600 file in a canonical account-owned 0700 directory.
+Symlinks, hardlinks, incorrect ownership or permissions, wrong key type
+and malformed or oversized files fail closed. Key creation is exclusive,
+never replaces a previous key, and verifies the persisted public identity.
+The CLI prints only the raw 32-byte public key as 64 lowercase hex
+characters. Tests use disposable fixture keys and verify signing,
+exclusive creation, unsafe-path rejection and syntax of the actual runner.
+
+Before the first trusted run, use a protected dedicated non-root OS
+account on the qualification workstation, with the reviewed source and
+the required Node/Chromium runtime. Keep its browser debugging endpoint
+local and do not run untrusted code under that account. For example, from
+the reviewed repository root on that workstation:
+
+    umask 077
+    mkdir -p "$HOME/.local/share/planiq-operator-qualification"
+    chmod 700 "$HOME/.local/share/planiq-operator-qualification"
+    KEY_DIR="$(cd "$HOME/.local/share/planiq-operator-qualification" && pwd -P)"
+    node frontend/scripts/provisionLiveOperatorSigningKey.mjs create "$KEY_DIR/runner.pem"
+
+Use the printed PUBLIC hex only for the existing backend environment
+setting CLIENTFLOW_OPERATOR_BROWSER_PUBLIC_KEY. The public value must be
+checked against the output of the CLI with show instead of create. Do not
+put the private PEM in Render, GitHub, a chat, a shared directory or an
+ordinary browser profile. Do not provision on the kiosk under its graphical
+user. Keep the signer separate from all release-signing keys. No key is
+created by CI except disposable test fixtures. A key rotation invalidates
+the old trusted receipts; rerun the live qualification after rotation.
+
+After the planned normal deployment of the reviewed main commit and the
+closed installation on the selected client, invoke the existing headed
+runner from that same dedicated account:
+
+    export CLIENTFLOW_OPERATOR_BROWSER_SIGNING_KEY_FILE="$KEY_DIR/runner.pem"
+    node frontend/scripts/runLiveOperatorQualification.mjs \
+      --origin "$VERIFIED_FRONTEND_ORIGIN" --api-origin "$VERIFIED_API_ORIGIN" \
+      --client "$VERIFIED_CLIENT_ID" --commit "$DEPLOYED_MAIN_SHA" \
+      --backend-commit "$DEPLOYED_MAIN_SHA" --chrome "$ABSOLUTE_CHROME_PATH"
+    unset CLIENTFLOW_OPERATOR_BROWSER_SIGNING_KEY_FILE
+
+All variables in this example must be resolved from the actual deployment,
+not guessed; do not use a disabled Render subdomain. Complete normal
+interactive login in the dedicated browser. This is attended authentication,
+not a manual PASS or a release order. The actual live proof, historical
+order availability, ordinary RD functional exercise and real calendar
+cycle must still be observed. No broadening of the allowed release writes.

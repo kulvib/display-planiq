@@ -2549,3 +2549,28 @@ overlap is not real simultaneous browser playback or tab visibility.
 The existing 33 gates and closed authority remain unchanged. No completed
 authenticated operator-browser producer is claimed. Manual Wake remains
 display-only; no calendar or power action is initiated.
+
+
+### 69F-I247 — prepare the next ordinary source candidate 1.4.15 / 1265
+
+Exact I246 head 8022144ab80bb9ba2575e3a4ba8db98a80fc2013 completed
+CI 48979279888, PostgreSQL smoke 48979279911 and real Chromium MSE
+48979279913 successfully. Reviewed source registry active revision 14
+is disabled, with high-water 1264, exactly three retained releases
+1255/1263/1264 and no registered pending qualification edge. The GitHub
+1.4.15 tag prefix has no matching refs. Stage only the next source version
+and sequence; preserve the registry, catalog, approval and security
+policy, lock/transport identity and storage cap. The canonical admission
+still independently verifies the reviewed predecessor, source manifest
+and remote unpublished identity before any build. No unsigned or signed
+artifact, registration, deployment, approval or installation is created
+by this source change. Use the existing main-based general release path
+after reviewed green CI and main CI. Do not reuse the registered 1264
+identity for modified client bytes.
+
+The separate live operator runner key has a tested exclusive provisioning
+and validation CLI (see CLIENTFLOW_LIVE_OPERATOR_BROWSER_OBSERVATION.md).
+The private key remains on the protected dedicated workstation; the
+backend receives only the public key. Ordinary login and independent
+physical qualification remain required. Do not treat successful
+provisioning or CI as one of the 33 physical PASS gates.
