@@ -2505,3 +2505,15 @@ Production browser exercise still requires a reviewed narrowly scoped
 real-client/real-server protocol, no synthetic production principal,
 no unverified order, no borrowed CI PASS. No release identity or
 authority change.
+
+
+I234: exact I233 CI 48963658845 and PostgreSQL smoke 48963658955
+passed. Use 29/30 and 179/180 second desktop boundaries instead of
+the arbitrary 5/20 second cases. Preserve native decoded aspect
+through local frame capture and teardown (no layout redesign, no
+mobile or other-viewer changes). Observe the canonical closed release
+administration server projection once per read-only fleet transaction,
+bound to the actual verified installation epoch. It is supporting
+evidence only; the authenticated HTTP superadmin route, authorization,
+rollback orders and gate requirements remain unchanged. No real
+browser session, overlap proof, new physical PASS or release authority.

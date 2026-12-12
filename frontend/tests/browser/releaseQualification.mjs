@@ -238,18 +238,20 @@ async function proveDesktopSession(){
     const originalStream=video.srcObject;
     const geometry=()=>[host().clientWidth,host().clientHeight];
     const originalGeometry=geometry();
-    for(const [hidden,returned] of [[1000,6000],[10000,30000]]){
-      setTime(hidden,"hidden");
-      await sleep(100);
-      require(active()&&lease()===first&&!expired(),"Short switch retired viewer");
-      setTime(returned,"visible");
-      await sleep(100);
-      require(active()&&lease()===first&&video.srcObject===originalStream&&!overlay(),
-        "Warm return replaced player or viewer");
-    }
+    setTime(1000,"hidden");
+    setTime(30000,"hidden");
+    await sleep(100);
+    require(active()&&lease()===first&&!expired(),"29 second switch retired viewer");
+    setTime(30000,"visible");
+    await sleep(100);
+    require(active()&&lease()===first&&video.srcObject===originalStream&&!overlay(),
+      "Warm return replaced player or viewer");
     require(sessionRetirements.length===0,"Short visibility switch caused retirement");
     mark("desktop_hook_short_visibility_keeps_viewer");
     setTime(40000,"hidden");
+    setTime(69000,"hidden");
+    await sleep(100);
+    require(active()&&lease()===first&&!expired(),"Hidden cutoff fired before 30 seconds");
     setTime(70000,"hidden");
     await until(()=>!active()&&!expired()&&lease()==="","Hidden timeout did not retire viewer");
     require(sessionRetirements.join(",")==="desktop_hidden_timeout"&&!overlay(),
@@ -259,6 +261,9 @@ async function proveDesktopSession(){
     require(second.split("-").at(-2)===first.split("-").at(-2),"Hidden return renewed absolute viewing period");
     await until(()=>!video.paused&&video.readyState>=2,"Hidden return did not resume video");
     mark("desktop_hook_hidden_timeout_preserves_absolute_period");
+    setTime(179000,"visible");
+    await sleep(0);
+    require(active()&&!expired(),"Absolute limit expired before 180 seconds");
     setTime(179999,"visible");
     await sleep(0);
     require(!expired(),"Absolute limit expired early");

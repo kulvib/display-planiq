@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { isPlayableHlsHealth } from "../src/utils/livestreamHealth.mjs";
-import { createLivestreamViewerLease, createDesktopLivestreamSession, rememberLivestreamFrame }
+import { createLivestreamViewerLease, createDesktopLivestreamSession, rememberLivestreamFrame, rememberDesktopLivestreamPresentation }
   from "../src/pages/clientdetailspage/livestreamBrowserTiming.mjs";
 
 function read(relativePath) {
@@ -298,18 +298,18 @@ test("both real viewer components use the same fenced lease without changing war
 });
 
 
-test("desktop viewing period survives 5/20 second switches and a 30 second suspension",()=>{
+test("desktop viewing period preserves the 29/30 and 179/180 second boundaries",()=>{
   let now=0,id=0;
   const q=createDesktopLivestreamSession({now:()=>now,makeId:()=>String(++id).padStart(32,"0")});
   assert.equal(q.sync(true,true).nextAt,180000);
   const first=q.viewerId();
   const root=first.split("-").at(-2);
   assert.equal(first.split("-").at(-1),root);
-  for (const [start,end] of [[1000,6000],[10000,30000]]) {
-    now=start;assert.equal(q.sync(false,true).active,true);
-    now=end;assert.equal(q.sync(true,true).retire,null);
-  }
+  now=1000;assert.equal(q.sync(false,true).active,true);
+  now=30000;assert.equal(q.sync(false,true).active,true);
+  assert.equal(q.sync(true,true).retire,null);
   now=40000;assert.equal(q.sync(false,true).nextAt,70000);
+  now=69000;assert.equal(q.sync(false,true).active,true);
   now=69999;assert.equal(q.sync(false,true).active,true);
   now=70000;assert.deepEqual(q.sync(false,true),{active:false,expired:false,revision:1,
     retire:"desktop_hidden_timeout",nextAt:180000});
@@ -317,6 +317,7 @@ test("desktop viewing period survives 5/20 second switches and a 30 second suspe
   const second=q.viewerId();
   assert.equal(second.split("-").at(-2),root);
   assert.notEqual(first,second);
+  now=179000;assert.equal(q.sync(true,true).active,true);
   now=179999;assert.equal(q.canView(),true);
   now=180000;assert.equal(q.canView(),false);
   assert.equal(q.sync(true,true).retire,"desktop_absolute_timeout");
@@ -368,4 +369,36 @@ test("last decoded frame remains in one bounded local canvas, without serializat
   assert.match(overlay,/rgba\(15,23,42,0\.82\)/);
   assert.match(overlay,/Start livestream/);
   assert.doesNotMatch(overlay,/countdown|remainingSeconds|toDataURL|localStorage|fetch\(/);
+});
+
+
+test("frozen desktop presentation keeps native aspect through media teardown",()=>{
+  const doc={createElement:()=>({getContext:()=>({drawImage(){}})})};
+  const video={readyState:2,videoWidth:2561,videoHeight:1080};
+  const presentation=rememberDesktopLivestreamPresentation(video,null,doc);
+  assert.equal(presentation.aspectRatio,"2561 / 1080");
+  assert.equal(presentation.frame.width,1920);
+  assert.equal(presentation.frame.height,810);
+  video.readyState=0;
+  assert.equal(rememberDesktopLivestreamPresentation(video,presentation,doc),presentation);
+  const broken={createElement:()=>({getContext:()=>null})};
+  video.readyState=2;
+  assert.equal(rememberDesktopLivestreamPresentation(video,presentation,broken),presentation);
+  video.videoWidth=1080;video.videoHeight=1920;
+  const next=rememberDesktopLivestreamPresentation(video,presentation,doc);
+  assert.equal(next.aspectRatio,"1080 / 1920");
+  assert.notEqual(next.frame,presentation.frame);
+  assert.match(source,/frozenDesktopPresentation\?\.aspectRatio \|\| getLivestreamAspectRatio\(client\)/);
+});
+
+test("absolute deadline takes precedence while hidden, even before hidden cutoff",()=>{
+  let now=0,id=0;
+  const q=createDesktopLivestreamSession({now:()=>now,makeId:()=>String(++id).padStart(32,"0")});
+  q.sync(true,true);
+  now=170000;q.sync(false,true);
+  now=179999;assert.equal(q.sync(false,true).active,true);
+  now=180000;assert.equal(q.sync(false,true).retire,"desktop_absolute_timeout");
+  assert.equal(q.sync(true,true).expired,true);
+  assert.equal(q.restart(true,true),true);
+  assert.equal(q.sync(true,true).nextAt,360000);
 });

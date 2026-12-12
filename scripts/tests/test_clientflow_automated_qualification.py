@@ -30,6 +30,7 @@ def observed(monkeypatch):
         "candidate_count": 1, "rejected_by_stage": {},
         "proofs": [{"kind": "incoming_failed_update", "deployment_id": "test-only"}]})
     monkeypatch.setattr(qualification, "observe_cycles", lambda *a: [])
+    monkeypatch.setattr(qualification.release_admin, "reader", lambda session: None)
     monkeypatch.setattr(qualification, "observe_live_runtime", lambda *a: [
         {"check": name, "state": "PASS", "source": "synthetic_test_only"}
         for name in qualification.LIVE_REQUIRED])
@@ -442,3 +443,32 @@ def test_calendar_pending_reason_propagates_without_fabricated_pass(monkeypatch,
     live[0]["evidence"]["calendar_qualification"]["diagnostic"] = "private"
     row = next(r for r in run()["checks"] if r["check"] == "calendar_scheduled_sleep_wake_reboot")
     assert "diagnostic" not in row
+
+
+def test_release_admin_support_never_promotes_browser_gate(monkeypatch, observed):
+    from types import SimpleNamespace
+    from service1 import clientflow_qualification_installation as installation
+    from service1 import clientflow_file_qualification as files
+    from service1 import clientflow_terminal_qualification as terminal
+    from service1 import clientflow_visual_shout_qualification as visual
+    from service1 import clientflow_shout_qualification as shout
+    from service1 import clientflow_native_rdp_qualification as rd
+    from service1 import clientflow_livestream_browser_qualification as ls
+    policy,_ = observed
+    live = [{"check":name,"state":"PASS","source":"synthetic"} for name in qualification.LIVE_REQUIRED]
+    live[0]["evidence"] = {"boot_id":"test-only"}
+    monkeypatch.setattr(qualification,"observe_live_runtime",lambda *a:live)
+    for module in (files,terminal,visual,shout,rd,ls):
+        monkeypatch.setattr(module,"observe",lambda *a,**k:None)
+    monkeypatch.setattr(qualification.managed,"latest_order",lambda *a:None)
+    from scripts import clientflow_qualification_control_room
+    monkeypatch.setattr(clientflow_qualification_control_room,"observe",lambda *a,**k:None)
+    monkeypatch.setattr(installation,"resolve",lambda *a,**k:
+        (SimpleNamespace(completed_at=datetime(2026,12,2,tzinfo=timezone.utc)),policy))
+    monkeypatch.setattr(qualification.release_admin,"reader",lambda s:lambda: {})
+    proof={"closed_release_projection_verified":True,"browser_ui_verified":False}
+    monkeypatch.setattr(qualification.release_admin,"compare_projection",lambda *a,**k:proof)
+    report=run()
+    row=next(r for r in report["checks"] if r["check"]=="browser_release_administration")
+    assert row["state"]=="NOT_OBSERVED" and row["supporting_evidence"]==proof
+    assert not report["promotion_authorized"]

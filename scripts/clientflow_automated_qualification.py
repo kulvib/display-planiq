@@ -18,6 +18,7 @@ from scripts.audit_clientflow_managed_retention import collect_database
 from scripts.clientflow_qualification_reentry import observe_cycles
 from scripts.clientflow_qualification_source_ci import matches_source_observation
 from scripts.clientflow_qualification_live_runtime import observe_live_runtime
+from scripts import clientflow_qualification_release_administration as release_admin
 from service1.clientflow_qualification_summary import (
     FUNCTIONAL_REQUIRED, MACHINE_REQUIRED, CALENDAR_DIAGNOSTIC_STATES,
 )
@@ -143,7 +144,7 @@ def observe_machine_qualification(session, client_id, *, expected_runtime_commit
     database = collect_database(session, registry, now=now)
     return _observe_client(session, client_id, registry=registry, database=database,
         expected_runtime_commit=expected_runtime_commit, store_verified=store_verified,
-        now=now, source_ci=source_ci)
+        now=now, source_ci=source_ci, release_admin_reader=release_admin.reader(session))
 
 
 def observe_fleet_qualification(session, client_ids, *, expected_runtime_commit,
@@ -165,13 +166,14 @@ def observe_fleet_qualification(session, client_ids, *, expected_runtime_commit,
         return []
     registry = managed.load_registry()
     database = collect_database(session, registry, now=now)
+    read_release_admin = release_admin.reader(session)
     return [_observe_client(session, cid, registry=registry, database=database,
         expected_runtime_commit=expected_runtime_commit, store_verified=store_verified,
-        now=now, source_ci=source_ci) for cid in sorted(client_ids)]
+        now=now, source_ci=source_ci, release_admin_reader=read_release_admin) for cid in sorted(client_ids)]
 
 
 def _observe_client(session, client_id, *, registry, database, expected_runtime_commit,
-                    store_verified, now, source_ci):
+                    store_verified, now, source_ci, release_admin_reader=None):
     managed.require(type(client_id) is int and client_id > 0, "Invalid test client")
     from service1 import clientflow_machine_install as machine
     policy = machine.current_install_policy()
@@ -348,6 +350,20 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                 details["diagnostic"] = diagnostic
             checks.append(_entry(name, state, "authenticated_calendar_sleep_reboot_and_restored_kiosk",
                 **details))
+        elif name == "browser_release_administration" and release_admin_reader is not None and (
+                live[0].get("evidence", {}).get("boot_id") and all(
+                    row["state"] == "PASS" for row in checks[:9])):
+            try:
+                from service1.clientflow_qualification_installation import resolve
+                epoch, exact_policy = resolve(session, client_id)
+                managed.require(exact_policy == policy, "Release administration epoch differs")
+                proof = release_admin.compare_projection(release_admin_reader(), policy,
+                    client_id=client_id, completed_at=epoch.completed_at, now=now)
+                checks.append(_entry(name, "NOT_OBSERVED",
+                    "authenticated_installation_release_administration_projection_only",
+                    **({"supporting_evidence": proof} if proof else {})))
+            except release_admin.DENIED:
+                checks.append(_entry(name, "FAIL", "authenticated_installation_release_administration_projection_only"))
         elif name == "system_network_diagnostics_configuration_updates" and all(row["state"]=="PASS" for row in live):
             from scripts.clientflow_qualification_control_room import observe as observe_control_room
             from scripts.clientflow_qualification_live_runtime import DENIED as CONTROL_ROOM_DENIED
