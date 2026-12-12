@@ -2457,3 +2457,18 @@ restored kiosk and current same-boot evidence. Do not copy earlier
 release or boot proofs. Plan around the natural calendar boundary;
 do not force or silently modify the customer's schedule. No new release,
 deployment, promotion, or widening of release authority is implied.
+
+
+I231 CI 48961086417: Ubuntu 26.04 platform proof and PostgreSQL smoke
+succeeded; backend suite failed 11 historical fixture/transport tests.
+Freeze the original exact 1259 platform lock (SHA-256
+00f91a5bb65845223d5a75e6529f060a8bce8f63134140dd032b3074997d6cad) in the historical fixture; do not modify sealed pins.
+The only current lock change is two additive Ubuntu host packages;
+all runtime/platform/bootstrap artifact declarations are identical.
+The deterministic transport builder writes only locked artifact members,
+not the host requirements. GitHub release metadata confirms the existing
+1251 transport asset digest 14c5fee3193b8a8c93559643afa5bf96de910ca64233e483628aafee643021fb
+and size 222248960. Rebind the exact full current lock digest to that
+unchanged transport. No claim of a new archive download; the canonical
+build still independently checks the entire archive/member bytes.
+Keep the historical hash checks and fail-closed full-lock binding intact.

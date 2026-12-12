@@ -1,0 +1,166 @@
+{
+  "schema_version": 1,
+  "runtime_python": "3.13.14",
+  "architecture": "amd64",
+  "artifacts": [
+    {
+      "file": "evdev-1.9.3-cp313-cp313-linux_x86_64.whl",
+      "sha256": "8fa20b121c58bf286520f65149d1dd9f37c1e8eedea3811a5e1e1f5755d8f71d",
+      "size": 76711
+    },
+    {
+      "file": "pip-26.1.2-py3-none-any.whl",
+      "sha256": "382ff9f685ee3bc25864f820aa50505825f10f5458ffff07e30a6d96e5715cab",
+      "size": 1813144
+    },
+    {
+      "file": "pyjwt-2.15.1-py3-none-any.whl",
+      "sha256": "42d59d631f7768a1028a64c7ff581a9bf7519804daf91fc5b6c56e30eec5e193",
+      "size": 33860
+    },
+    {
+      "file": "python-runtime-amd64.tar",
+      "sha256": "a57cd52a31a466a9c3290cf05cf20bf10e293afae736526d76d3593ca3ea0d15",
+      "size": 77547520
+    },
+    {
+      "file": "websockets-12.0-cp313-cp313-linux_x86_64.whl",
+      "sha256": "98b9b9088ca8dca67bf538fad84b14f69196a534f21d6a363ad1f4f1f50b0243",
+      "size": 122647
+    }
+  ],
+  "platform_artifacts": [
+    {
+      "file": "google-chrome-stable_152.0.7977.82-1_amd64.deb",
+      "package": "google-chrome-stable",
+      "version": "152.0.7977.82-1",
+      "architecture": "amd64",
+      "size": 141157492,
+      "sha256": "4d25e4a028c78a7ae910683551c2f234792cc5595e7e3e34939f599342ada446"
+    }
+  ],
+  "host_requirements": {
+    "os_id": "ubuntu",
+    "version_id": "26.04",
+    "architecture": "amd64",
+    "package_authority": "Ubuntu signed APT repositories",
+    "packages": [
+      {
+        "package": "acl",
+        "minimum_version": "2.3.2-2",
+        "required_binaries": [
+          "/usr/bin/setfacl"
+        ]
+      },
+      {
+        "package": "rfkill",
+        "minimum_version": "2.41.3-3ubuntu2",
+        "required_binaries": [
+          "/usr/sbin/rfkill"
+        ]
+      },
+      {
+        "package": "polkitd",
+        "minimum_version": "127-2ubuntu1"
+      },
+      {
+        "package": "python3-gi",
+        "minimum_version": "3.56.2-1",
+        "required_python": "/usr/bin/python3"
+      },
+      {
+        "package": "dbus",
+        "minimum_version": "1.16.2-2ubuntu4",
+        "required_binaries": [
+          "/usr/bin/dbus-run-session"
+        ]
+      },
+      {
+        "package": "libglib2.0-bin",
+        "minimum_version": "2.88.0-1",
+        "required_binaries": [
+          "/usr/bin/gdbus",
+          "/usr/bin/gsettings"
+        ]
+      },
+      {
+        "package": "gir1.2-gstreamer-1.0",
+        "minimum_version": "1.28.2-1",
+        "required_gi_namespaces": [
+          "Gst-1.0"
+        ]
+      },
+      {
+        "package": "gir1.2-gst-plugins-base-1.0",
+        "minimum_version": "1.28.2-1",
+        "required_gi_namespaces": [
+          "GstApp-1.0"
+        ]
+      },
+      {
+        "package": "gir1.2-gtk-4.0",
+        "minimum_version": "4.22.2+ds-1ubuntu1",
+        "required_gi_namespaces": [
+          "Gtk-4.0",
+          "Pango-1.0"
+        ]
+      },
+      {
+        "package": "gstreamer1.0-plugins-base",
+        "minimum_version": "1.28.2-1",
+        "required_elements": [
+          "queue",
+          "videoconvert",
+          "videorate",
+          "videoscale",
+          "appsink"
+        ]
+      },
+      {
+        "package": "gstreamer1.0-plugins-good",
+        "minimum_version": "1.28.2-2",
+        "required_elements": [
+          "jpegenc"
+        ]
+      },
+      {
+        "package": "gstreamer1.0-plugins-bad",
+        "minimum_version": "1.28.2-1ubuntu1",
+        "required_elements": [
+          "h264parse",
+          "mpegtsmux",
+          "hlssink"
+        ]
+      },
+      {
+        "package": "gstreamer1.0-plugins-ugly",
+        "minimum_version": "1.28.2-1",
+        "required_elements": [
+          "x264enc"
+        ]
+      },
+      {
+        "package": "gstreamer1.0-pipewire",
+        "minimum_version": "1.6.2-1ubuntu1",
+        "required_elements": [
+          "pipewiresrc"
+        ]
+      }
+    ]
+  },
+  "preclaim_bootstrap_artifacts": [
+    {
+      "file": "apt_3.2.0_amd64.deb",
+      "package": "apt",
+      "version": "3.2.0",
+      "architecture": "amd64",
+      "size": 1485978,
+      "sha256": "c8f0ba37e66fc367f57a887fba686c67d9487b290ca83bc992baeedc994bf47a",
+      "bootstrap_role": "apt-recovery",
+      "trust_authority": "ubuntu-signed-apt-repository",
+      "ubuntu_suite": "resolute",
+      "ubuntu_component": "main",
+      "archive_url": "https://archive.ubuntu.com/ubuntu/pool/main/a/apt/apt_3.2.0_amd64.deb"
+    }
+  ]
+}

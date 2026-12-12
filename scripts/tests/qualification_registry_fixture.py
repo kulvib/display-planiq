@@ -214,6 +214,7 @@ def historical_1259_source_bytes(name):
         "backend/service1/clientflow_managed_release_registry.json": "clientflow_1259_build_registry.json",
         "backend/service1/clientflow_fleet_review_chain.py": "clientflow_1259_build_review_chain.py.txt",
         "client/release/lib/clientflow_release/update_controller.py": "clientflow_1256_1259_update_controller.py.txt",
+        "client/release/runtime-platform-inputs.lock.json": "clientflow_1259_runtime_platform_inputs.lock.json",
     }
     raw = (fixtures / special[name] if name in special else root / name).read_bytes()
     if name in SEALED_SUCCESSOR_PINS:
