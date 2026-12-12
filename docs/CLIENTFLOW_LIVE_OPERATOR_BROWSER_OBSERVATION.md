@@ -641,3 +641,28 @@ nonempty queues are rejected; both valid delivery modes remain supported.
 No authorization or raw queue contents are exported. Regression cases
 cover the malformed and valid empty-queue variants. This does not claim
 physical observation or complete ordinary-browser equivalence.
+
+
+## 69F-I289-A — shared Control Room read presentation
+
+Extract the actual ordinary diagnostic row/status dot and browser refresh
+configuration field as pure shared components, preserving ordinary labels,
+layout, copy controls and permission-controlled inputs. Share actual date,
+uptime, network, version, fullscreen and critical-service presentation.
+The scoped machine surface uses these production primitives rather than a
+separate list of simulated green strings. Chromium compares visible row
+values, diagnostic levels and the disabled numeric configuration input
+against the two exact authenticated HTTPS projections. The selected
+public fields include separate NTP enabled/synchronized, actual service
+state, package counts and formatted timestamps. No private IP, MAC,
+kiosk URL or arbitrary client data is exported to the machine runner.
+No new database polling, login, order or configuration mutation is added.
+
+This is a shared read-presentation implementation, not the complete
+Control Room gate. The original full operator evidence additionally
+requires actual network type/address/interface, kiosk URL and actual
+current Livestream diagnostics. Those requirements remain in the
+independent operator verifier; no PASS is awarded from the restricted
+machine presentation. RD/LS concurrent playback and actual media
+qualification remain independent. Regression checks retain the
+ordinary rendering and read-only constraints.

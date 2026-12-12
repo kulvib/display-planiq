@@ -12,7 +12,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {performance} from "node:perf_hooks";
 import {ARM_EVENT, AUTO_REFRESH_MS, MACHINE_BROWSER_PATH, MACHINE_FRONTEND_ORIGIN, MACHINE_READ_URL,
   validateReadProof, validateReadProjection, validateMachineHistory} from "../src/qualification/machineBrowserReadContract.mjs";
-import {ubuntuInventoryView, firmwareInventoryView, diagnosticServiceLevel} from "../src/utils/controlRoomPresentation.mjs";
+import {restrictedControlRows, formatDiagnosticValue} from "../src/utils/controlRoomReadValues.mjs";
 import {fleetVersionStatus} from "../src/pages/adminpages/clientflowReleasePlan.mjs";
 
 const MAX_JSON = 16384;
@@ -36,17 +36,11 @@ export function signedReadProof(verified, sequence) {
 export function expectedValues(value) {
   const {control, release} = value.projection;
   const versionStatus = {standard:"Matcher standard",older:"Ældre version",newer:"Nyere end standard",unknown:"Version ukendt"};
-  return {values:{
-    client_version:control.client_version, ubuntu_version:control.ubuntu_version,
-    ubuntu_inventory:ubuntuInventoryView(control).label, firmware_inventory:firmwareInventoryView(control).label,
-    network:"Forbundet", fullscreen:control.browser_fullscreen, timezone:control.system_timezone,
-    ntp:"Ja", refresh_interval:String(control.browser_refresh_interval_sec),
-    status_reported_at:control.presence.status.status_reported_at,
-    uptime:control.diagnostics.uptime, diagnostics_updated_at:control.diagnostics.updated_at,
-    client_time_utc:control.diagnostics.client_time_utc,
-    ...Object.fromEntries(Object.entries(control.diagnostics.services).map(([field,state])=>
-      [field,diagnosticServiceLevel(state)==="ok"?"Aktiv":"Ikke verificeret"])),
-    },
+  const rows=restrictedControlRows(control);
+  return {values:Object.fromEntries(rows.map(row=>
+    [row.proofKey,formatDiagnosticValue(row.value,row.fallback || "ukendt")])),
+    levels:Object.fromEntries(rows.map(row=>[row.proofKey,row.level||"neutral"])),
+    refreshInterval:String(control.browser_refresh_interval_sec),
     releaseValues:{"stable-version":"Standardversion: "+release.stable_version,
       "fleet-count":release.fleet_count+" "+(release.fleet_count===1?"klient":"klienter"),
       "active-updates":"Aktive opdateringer (0)","active-rollbacks":"Aktive rollbacks (0)",
@@ -184,10 +178,13 @@ async function rendered(peer,value) {
   await until(async()=>await peer.evaluate(`(()=>{if(!(${OWNED}))return false;
     const root=document.querySelector(${JSON.stringify(SURFACE)});
     return root?.dataset.phase==="observed"&&Number(root.dataset.sequence)===${value.sequence};})()`),15000);
-  const actual = await peer.evaluate(`(()=>{const result={values:{},releaseValues:{},row:[]};
+  const actual = await peer.evaluate(`(()=>{const result={values:{},levels:{},refreshInterval:"",releaseValues:{},row:[]};
     for(const key of ${JSON.stringify(Object.keys(expected.values))}){
       const e=document.querySelector('[data-testid="machine-'+key+'"]');
-      if(!e||!e.getClientRects().length)return null;result.values[key]=e.innerText.trim();}
+      if(!e||!e.getClientRects().length)return null;result.values[key]=e.innerText.trim();result.levels[key]=e.dataset.level;}
+    const interval=document.querySelector(\'[data-testid="machine-refresh_interval"]\');
+    if(!interval||interval.tagName!=="INPUT"||interval.disabled!==true||!interval.getClientRects().length)return null;
+    result.refreshInterval=interval.value;
     for(const key of ${JSON.stringify(Object.keys(expected.releaseValues))}){
       const e=document.querySelector('[data-testid="release-'+key+'"]');
       if(!e||!e.getClientRects().length)return null;result.releaseValues[key]=e.innerText.trim();}

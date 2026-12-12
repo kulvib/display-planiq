@@ -57,7 +57,14 @@ test("restricted projection uses actual update and fleet presentation policy",()
   assert.equal(expected.values.ubuntu_inventory,"Ingen opdateringer");
   assert.equal(expected.values.firmware_inventory,"0 firmwareopdateringer (lokal metadata)");
   assert.deepEqual(expected.row,["test","1.4.15","Nyere end standard","Ingen aktiv"]);
-  assert.equal(expected.values.service_browser_guard_status,"Aktiv");
+  assert.equal(expected.values.service_browser_guard_status,"active");
+  assert.equal(expected.levels.service_browser_guard_status,"ok");
+  assert.equal(expected.values.client_version,"v1.4.15");
+  assert.equal(expected.values.uptime,"2 min. 0 sek.");
+  assert.equal(expected.values.fullscreen,"Ja");
+  assert.equal(expected.values.ntp_enabled,"Ja");
+  assert.equal(expected.values.ntp_synchronized,"Ja");
+  assert.equal(expected.refreshInterval,"60");
   assert.equal(expected.releaseValues["fleet-count"],"2 klienter");
   for(const field of ["active_updates_count","active_rollbacks_count","pending_recoveries_count"]){
     const active=sample();active.projection.release[field]=1;
@@ -99,4 +106,24 @@ test("machine order history binds both actual rollback sources and every rendere
   }
   const changed=sample(2);changed.projection.release.history_sha256="e".repeat(64);
   assert.throws(()=>verifyReadPair(value,changed,scope));
+});
+
+
+test("shared Control Room observation preserves exact public values and read-only configuration",()=>{
+  const value=sample();
+  const control=value.projection.control;
+  control.ubuntu_update_inventory.update_count=4;
+  control.firmware.update_count=2;
+  control.firmware.update_available=true;
+  control.browser_refresh_interval_sec=900;
+  control.diagnostics.uptime="3723";
+  const expected=expectedValues(validateReadProjection(value,1));
+  assert.equal(expected.values.ubuntu_inventory,"4 pakker klar");
+  assert.equal(expected.values.firmware_inventory,"2 firmwareopdateringer klar");
+  assert.equal(expected.levels.ubuntu_inventory,"warn");
+  assert.equal(expected.levels.firmware_inventory,"warn");
+  assert.equal(expected.values.uptime,"1 t. 2 min.");
+  assert.equal(expected.refreshInterval,"900");
+  assert.ok(!Object.hasOwn(expected.values,"kiosk_url"));
+  assert.ok(!Object.hasOwn(expected.values,"active_network_ip"));
 });

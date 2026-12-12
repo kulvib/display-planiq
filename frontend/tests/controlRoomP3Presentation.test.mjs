@@ -1,4 +1,5 @@
 import test from "node:test";
+import {networkConnectionLabel, networkStatusLevel, fullscreenDiagnosticRow, criticalServiceRows, formatUptime, formatDiagnosticDate} from "../src/utils/controlRoomReadValues.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
@@ -16,6 +17,9 @@ import {
 
 const detail = readFileSync(new URL("../src/pages/clientdetailspage/ClientDetailsPage.jsx", import.meta.url), "utf8");
 const diagnostics = readFileSync(new URL("../src/pages/clientdetailspage/ClientDetailsInfoSection.jsx", import.meta.url), "utf8");
+const readPrimitives = readFileSync(new URL("../src/pages/clientdetailspage/ControlRoomReadPrimitives.jsx", import.meta.url), "utf8");
+const readValues = readFileSync(new URL("../src/utils/controlRoomReadValues.mjs", import.meta.url), "utf8");
+const machineRead = readFileSync(new URL("../src/qualification/MachineBrowserReadOnly.jsx", import.meta.url), "utf8");
 const listing = readFileSync(new URL("../src/pages/ClientInfoPage.jsx", import.meta.url), "utf8");
 
 test("header shows only non-normal current action, not historic successful events", () => {
@@ -80,7 +84,8 @@ test("mobile client overview preserves access to all data with discoverable scro
 test("System, Network and Diagnostics retain technical details without false current status", () => {
   assert.match(diagnostics, /Tekniske driftsoplysninger/);
   assert.match(diagnostics, /NetworkPanel client=\{client\} clientOnline=\{clientOnline\}/);
-  assert.match(diagnostics, /Senest rapporteret · ikke aktuel/);
+  assert.match(diagnostics, /<NetworkConnectionHeading client=\{client\} clientOnline=\{clientOnline\}/);
+  assert.match(readValues, /Senest rapporteret · ikke aktuel/);
   assert.match(diagnostics, /Tekniske netværksoplysninger/);
   assert.match(diagnostics, /onlineValue !== true && onlineValue !== false/);
   assert.ok(diagnostics.indexOf("Kræver opmærksomhed") < diagnostics.indexOf("summaryCards.map(renderSummaryCard)"));
@@ -227,4 +232,32 @@ test("Ubuntu installation is enabled only with verified positive inventory and n
   assert.match(panel, /const disabled = !ubuntuInstallAllowed/);
   assert.match(panel, /const startUbuntuUpdate = async \(event\) => \{[\s\S]*?if \(disabled\) return;/);
   assert.match(panel, /disabled=\{disabled\} type="button" onClick=\{startUbuntuUpdate\}/);
+});
+
+
+test("ordinary diagnostics and the restricted machine read share the same presentation without machine mutations",()=>{
+  for (const name of ["ControlRoomDiagnosticRow","BrowserRefreshIntervalField"]) {
+    assert.ok(readPrimitives.includes("export function "+name));
+    assert.ok(diagnostics.includes("<"+name));
+    assert.ok(machineRead.includes("<"+name));
+  }
+  assert.match(diagnostics,/sharedCriticalServiceRows\(client\)/);
+  assert.match(diagnostics,/fullscreenDiagnosticRow\(client\)/);
+  assert.match(machineRead,/restrictedControlRows\(control\)/);
+  assert.match(machineRead,/<BrowserRefreshIntervalField[^>]*disabled proofKey="refresh_interval"\/>/);
+  assert.doesNotMatch(readPrimitives,/fetch\(|useEffect\(|setTimeout\(|setInterval\(|AuthProvider|apiClient/);
+  assert.doesNotMatch(readValues,/fetch\(|useEffect\(|setTimeout\(|setInterval\(|AuthProvider|apiClient/);
+});
+
+
+test("shared read values keep unknown/offline status distinct from a healthy report",()=>{
+  assert.equal(networkConnectionLabel({network_status:"ok"},false),"Senest rapporteret · ikke aktuel");
+  assert.equal(networkConnectionLabel({},true),"Ikke verificeret");
+  assert.equal(networkConnectionLabel({network_status:"ok",network_has_connection:false},true),"Ingen forbindelse");
+  assert.equal(networkStatusLevel({network_status:"ok",network_has_connection:false}),"error");
+  assert.equal(fullscreenDiagnosticRow({browser_fullscreen:"windowed"}).level,"warn");
+  assert.equal(fullscreenDiagnosticRow({}).level,"neutral");
+  assert.equal(formatUptime(null),"ukendt");
+  assert.equal(formatDiagnosticDate("invalid"),"ukendt");
+  assert.equal(criticalServiceRows({}).find(row=>row.label==="Backend sync").value,undefined);
 });

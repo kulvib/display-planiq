@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, Box, Paper, Stack, Typography } from "@mui/material";
+import { Alert, Box, Grid, Paper, Stack, Typography } from "@mui/material";
 import AdminRefreshButton from "../components/AdminRefreshButton";
 import {ReleaseCatalogSummary, ReleaseActionStatus, ReleaseFleetAccordion, ReleaseHistoryAccordion} from "../pages/adminpages/ClientFlowReleaseReadSurface";
 import {releaseOperationHistory} from "../pages/adminpages/clientflowDeploymentHistory.mjs";
-import { ubuntuInventoryView, firmwareInventoryView, diagnosticServiceLevel } from "../utils/controlRoomPresentation.mjs";
+import {restrictedControlRows} from "../utils/controlRoomReadValues.mjs";
+import {ControlRoomDiagnosticRow, BrowserRefreshIntervalField} from "../pages/clientdetailspage/ControlRoomReadPrimitives";
 import { ARM_EVENT, AUTO_REFRESH_MS, MACHINE_FRONTEND_ORIGIN, MACHINE_READ_URL, validateReadProof, validateReadProjection } from "./machineBrowserReadContract.mjs";
 
 // A separate read-only machine surface; ordinary Control Room and Releases
@@ -120,23 +121,7 @@ export default function MachineBrowserReadOnly() {
   const release = result?.projection.release;
   const history = release ? releaseOperationHistory(release.history.updates, release.history.rollbacks, true) : null;
   const releaseStatus = release ? {stable_version:release.stable_version,managed_rollout:null} : null;
-  const values = control ? [
-    ["client_version","ClientFlow",control.client_version],
-    ["ubuntu_version","Ubuntu",control.ubuntu_version],
-    ["ubuntu_inventory","Ubuntu-opdateringer",ubuntuInventoryView(control).label],
-    ["firmware_inventory","Firmware",firmwareInventoryView(control).label],
-    ["network","Netværk",control.network_has_connection ? "Forbundet" : "Ikke verificeret"],
-    ["fullscreen","Browser",control.browser_fullscreen],
-    ["timezone","Tidszone",control.system_timezone],
-    ["ntp","Tidssynkronisering",control.ntp_enabled && control.ntp_synchronized ? "Ja" : "Nej"],
-    ["refresh_interval","Browserinterval",String(control.browser_refresh_interval_sec)],
-    ["status_reported_at","Seneste varige status",control.presence.status.status_reported_at],
-    ["uptime","Oppetid (sek.)",control.diagnostics.uptime],
-    ["diagnostics_updated_at","Diagnostik opdateret",control.diagnostics.updated_at],
-    ["client_time_utc","Klientens UTC-tid",control.diagnostics.client_time_utc],
-    ...Object.entries(control.diagnostics.services).map(([field,value]) =>
-      [field,field,diagnosticServiceLevel(value) === "ok" ? "Aktiv" : "Ikke verificeret"]),
-  ] : [];
+  const values = control ? restrictedControlRows(control) : [];
   return <Box data-testid="machine-browser-surface" data-phase={phase}
     data-sequence={result?.sequence ?? 0} data-read-mode={readMode} sx={{maxWidth:960,mx:"auto",p:3}}>
     <Stack spacing={2}>
@@ -148,11 +133,15 @@ export default function MachineBrowserReadOnly() {
       {phase === "denied" && <Alert severity="error">Læsning afvist</Alert>}
       {phase === "pending" && <Alert severity="warning">Afventer aktuel kvalifikationsidentitet</Alert>}
       {result && <>
-        <Paper sx={{p:2}}><Stack spacing={1}>
-          {values.map(([id,label,value]) => <Stack key={id} direction="row" spacing={2}>
-            <Typography>{label}</Typography><Typography data-testid={"machine-"+id}>{value}</Typography>
-          </Stack>)}
-        </Stack></Paper>
+        <Paper sx={{p:2}} data-testid="machine-control-surface">
+          <Stack spacing={2}>
+            <Typography fontWeight={850}>Control Room · afgrænsede læseværdier</Typography>
+            <Grid container spacing={0.85}>
+              {values.map(row=><ControlRoomDiagnosticRow key={row.proofKey} row={row} level={row.level}/>)}
+            </Grid>
+            <BrowserRefreshIntervalField value={String(control.browser_refresh_interval_sec)} disabled proofKey="refresh_interval"/>
+          </Stack>
+        </Paper>
         <Stack data-testid="machine-release-surface" spacing={2}>
           <ReleaseCatalogSummary status={releaseStatus} fleetCount={release.fleet_count}/>
           <ReleaseActionStatus liveStatus="active" loading={false} activeRows={[]} activeComplete={true}
