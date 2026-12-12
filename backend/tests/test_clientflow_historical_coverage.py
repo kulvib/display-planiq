@@ -18,8 +18,19 @@ def row(kind, actor):
 
 
 def session(rows):
+    # The receipt candidate query is storage-specific; model the actual
+    # PostgreSQL session contract without bypassing query construction.
+    from sqlalchemy.dialects import postgresql
+
+    def execute(query):
+        compiled = query.compile(dialect=postgresql.dialect())
+        assert "@>" in str(compiled)
+        assert orders.MAX_HISTORY + 1 in compiled.params.values()
+        return SimpleNamespace(all=lambda: rows)
+
     return SimpleNamespace(get=lambda *args: SimpleNamespace(id=3, status="approved", deleted_at=None),
-        exec=lambda query: SimpleNamespace(all=lambda: rows))
+        get_bind=lambda: SimpleNamespace(dialect=postgresql.dialect()),
+        exec=execute)
 
 
 @pytest.mark.parametrize(("rows", "state"), [
