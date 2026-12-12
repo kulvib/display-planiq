@@ -5,38 +5,9 @@ import {canonical} from "../scripts/machineBrowserIdentity.mjs";
 import {signedReadProof, expectedValues, verifyReadPair, expectedHistory} from "../scripts/runMachineBrowserRead.mjs";
 import {validateReadProof, validateReadProjection, MACHINE_READ_URL} from "../src/qualification/machineBrowserReadContract.mjs";
 
-const scope={runtime_commit:"a".repeat(40),source_commit:"b".repeat(40),release_id:"clientflow-1.4.15-seq-1265",
-  client_id:3,epoch:"c".repeat(64)};
+import {scope,sample} from "./fixtures/machineBrowserFixture.mjs";
+
 const lease={id:"d".repeat(64),expires_at:Math.floor(Date.now()/1000)+120,max_reads:2};
-function history() {
-  const stamp = minute => "2026-12-12T11:"+String(minute).padStart(2,"0")+":00Z";
-  const updates = [0,10,20].map((minute,i)=>({id:"00000000-0000-4000-8000-00000000000"+i,
-    client_id:3,client_name:"test",target_release_id:scope.release_id,target_version:"1.4.15",
-    state:"succeeded",observed_release_id:scope.release_id,requested_at:stamp(minute),
-    completed_at:stamp(minute+1),state_updated_at:stamp(minute+1)}));
-  const rollbacks = ["server","local"].map((kind,i)=>({operation_id:"11111111-1111-4111-8111-11111111111"+i,
-    client_id:3,client_name:"test",source_release_id:scope.release_id,
-    target_release_id:"clientflow-1.4."+(14-i)+"-seq-"+(1264-i),installation_source:kind,state:"succeeded",
-    observed_release_id:"clientflow-1.4."+(14-i)+"-seq-"+(1264-i),completed_at:stamp(5+10*i)}));
-  return {updates,rollbacks};
-}
-function sample(sequence=1) {
-  return {schema_version:4,scope:{...scope},sequence,sampled_at:sequence===1?"2026-12-12T12:00:01Z":"2026-12-12T12:00:22Z",
-    browser_qualification:false,deployment_authorized:false,promotion_authorized:false,
-    projection:{control:{client_id:3,client_version:"1.4.15",ubuntu_version:"26.04",network_status:"ok",
-      network_has_connection:true,browser_fullscreen:"fullscreen",system_timezone:"Europe/Copenhagen",
-      ntp_enabled:true,ntp_synchronized:true,browser_refresh_interval_sec:60,
-      presence:{is_online:true,system:{is_online:true},status:{reported_at:"2026-12-12T12:00:00Z",
-        status_reported_at:sequence===1?"2026-12-12T12:00:00Z":"2026-12-12T12:00:15Z"}},
-      diagnostics:{uptime:"120",updated_at:"2026-12-12T12:00:00Z",client_time_utc:"2026-12-12T12:00:00Z",
-        services:{service_clientflow_status:"active",service_browser_guard_status:"active",
-          service_remote_terminal_status:"active",service_remote_desktop_status:"active"}},
-      ubuntu_update_inventory:{state:"known",error:null,update_count:0},
-      firmware:{supported:true,error:null,stale:false,update_count:0,update_available:false}},
-    release:{stable_version:"1.4.14",revision:9,client:{id:3,name:"test",reported_version:"1.4.15",
-      version_reported_at:"2026-12-12T12:00:00Z"},history_sha256:"f".repeat(64),history:history(),
-      surface_sha256:"e".repeat(64),fleet_count:2,active_updates_count:0,active_rollbacks_count:0,pending_recoveries_count:0}}};
-}
 
 test("actual read proof binds exact operation, scope, lease and sequence",()=>{
   const {privateKey,publicKey}=generateKeyPairSync("ed25519");

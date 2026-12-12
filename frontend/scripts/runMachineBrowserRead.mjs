@@ -84,7 +84,7 @@ async function localJson(port, path) {
   return response.json();
 }
 
-async function connect(debuggerUrl, port) {
+export async function connectMachineBrowser(debuggerUrl, port, onEvent) {
   const address = new URL(debuggerUrl);
   assert.ok(address.protocol === "ws:" && address.hostname === "127.0.0.1" &&
     Number(address.port) === port && address.pathname.startsWith("/devtools/page/") &&
@@ -100,6 +100,11 @@ async function connect(debuggerUrl, port) {
   ws.addEventListener("message", event => {
     let value;
     try { value = JSON.parse(event.data); } catch { invalid = true; return; }
+    if (onEvent && value.method) {
+      // The isolated executable CI harness may observe generic CDP events.
+      // The live runner never supplies a handler or intercepts requests.
+      try { onEvent(value,send); } catch { invalid = true; }
+    }
     const p = value.params;
     if (value.method === "Network.requestWillBeSent" && p?.request?.url === MACHINE_READ_URL &&
         p.request.method === "POST") {
@@ -155,7 +160,12 @@ async function connect(debuggerUrl, port) {
     return {value:validateReadProjection(JSON.parse(buffer.toString("utf8")),sequence),
       sha256:createHash("sha256").update(buffer).digest("hex")};
   }
-  return {send,evaluate,response,close:()=>ws.close()};
+  function assertCompletedReads() {
+    assert.ok(!invalid && reads.size===2 &&
+      [...reads.values()].every(row=>row.status===200&&row.finished),
+      "Unexpected browser read inventory");
+  }
+  return {send,evaluate,response,assertCompletedReads,close:()=>ws.close()};
 }
 
 async function click(peer, selector) {
@@ -283,6 +293,40 @@ async function read(peer,verified,sequence) {
   return observed;
 }
 
+// The same actual browser driver is mandatory in live qualification and
+// the isolated, synthetic CI executable test. No fixture mode exists in
+// the live entry point.
+export async function exerciseMachineBrowser(peer,verified) {
+  await peer.send("Page.enable");
+  await peer.send("Network.enable");
+  await peer.send("Network.setCacheDisabled",{cacheDisabled:true});
+  await peer.send("Network.setBypassServiceWorker",{bypass:true});
+  const navigation=await peer.send("Page.navigate",{url:MACHINE_FRONTEND_ORIGIN+MACHINE_BROWSER_PATH});
+  assert.ok(!navigation.errorText,"Exact browser navigation failed");
+  await until(async()=>{try{return await peer.evaluate(OWNED);}catch{return false;}},15000);
+  // Exact frontend identity. The live caller supplies the deployed runtime;
+  // the isolated CI caller supplies the actual production-build metadata.
+  const exact = await peer.evaluate(`(async()=>{const r=await fetch("/release.json",{cache:"no-store",credentials:"omit",redirect:"error"});
+    if(!r.ok)return false;const v=await r.json();return v.product==="PlanIQ Display"&&v.component==="frontend"&&
+    v.commit===${JSON.stringify(verified.scope.runtime_commit)};})()`,10000);
+  if (!exact) return false;
+  await until(()=>peer.evaluate(`Boolean(document.querySelector(${JSON.stringify(SURFACE)}))`),15000);
+  const first = await read(peer,verified,1);
+  if (!first) return false;
+  await filterFleet(peer,first.value);
+  await historyRoundTrip(peer,first.value);
+  const second = await read(peer,verified,2);
+  if (!second) return false;
+  verifyReadPair(first.value,second.value,verified.scope);
+  await filterFleet(peer,second.value);
+  await historyRoundTrip(peer,second.value);
+  peer.assertCompletedReads();
+  return {response_sha256:[first.sha256,second.sha256],rendered_read_pair:true,fleet_search_round_trip:true,
+    automatic_refresh_verified:true,machine_history_rendered:true,
+    machine_history_sha256:second.value.projection.release.history_sha256,
+    release_surface_rendered:true,release_surface_sha256:second.value.projection.release.surface_sha256};
+}
+
 export async function runMachineBrowserRead({verified,chrome}) {
   assert.ok(typeof chrome === "string" && isAbsolute(chrome) && (await stat(chrome)).isFile());
   // Avoid starting with a lease that cannot cover a fresh browser session.
@@ -307,32 +351,8 @@ export async function runMachineBrowserRead({verified,chrome}) {
       try { return (await localJson(port,"/json/list")).find(v=>v.type==="page"&&v.url==="about:blank"); }
       catch { return false; }
     },5000);
-    peer = await connect(target.webSocketDebuggerUrl,port);
-    await peer.send("Page.enable");
-    await peer.send("Network.enable");
-    await peer.send("Network.setCacheDisabled",{cacheDisabled:true});
-    await peer.send("Network.setBypassServiceWorker",{bypass:true});
-    await peer.send("Page.navigate",{url:MACHINE_FRONTEND_ORIGIN+MACHINE_BROWSER_PATH});
-    await until(async()=>{try{return await peer.evaluate(OWNED);}catch{return false;}},15000);
-    // Exact deployed frontend identity, not a local fixture build.
-    const exact = await peer.evaluate(`(async()=>{const r=await fetch("/release.json",{cache:"no-store",credentials:"omit",redirect:"error"});
-      if(!r.ok)return false;const v=await r.json();return v.product==="PlanIQ Display"&&v.component==="frontend"&&
-      v.commit===${JSON.stringify(verified.scope.runtime_commit)};})()`,10000);
-    if (!exact) return false;
-    await until(()=>peer.evaluate(`Boolean(document.querySelector(${JSON.stringify(SURFACE)}))`),15000);
-    const first = await read(peer,verified,1);
-    if (!first) return false;
-    await filterFleet(peer,first.value);
-    await historyRoundTrip(peer,first.value);
-    const second = await read(peer,verified,2);
-    if (!second) return false;
-    verifyReadPair(first.value,second.value,verified.scope);
-    await filterFleet(peer,second.value);
-    await historyRoundTrip(peer,second.value);
-    return {response_sha256:[first.sha256,second.sha256],rendered_read_pair:true,fleet_search_round_trip:true,
-      automatic_refresh_verified:true,machine_history_rendered:true,
-      machine_history_sha256:second.value.projection.release.history_sha256,
-      release_surface_rendered:true,release_surface_sha256:second.value.projection.release.surface_sha256};
+    peer = await connectMachineBrowser(target.webSocketDebuggerUrl,port);
+    return await exerciseMachineBrowser(peer,verified);
   } finally {
     peer?.close();
     if (child && child.exitCode===null) {

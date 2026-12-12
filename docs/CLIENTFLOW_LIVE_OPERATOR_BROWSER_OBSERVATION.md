@@ -717,3 +717,37 @@ explicit stop, and legacy compatibility. This does not claim
 physical marker playback, ordinary operator playback, concurrent RD/LS,
 or a new PASS. The same independent compositor, decoded-frame, geometry,
 cleanup and current installation verifiers remain mandatory.
+
+
+## 69F-I291 — executable integration of the complete machine browser read path
+
+All prior machine read contracts, the shared Releases presentation and
+the shared Control Room diagnostics were covered by source/unit checks
+but the exact production-built machine route and the actual live CDP
+driver were not exercised together before deployment. This is now a
+mandatory frontend CI step, using the existing pinned Node/Chromium
+environment and the actual preceding production build, not a duplicate
+React fixture or injected application state. The live runner and CI
+execute the same browser interaction and response-digest implementation.
+The live entry point still accepts no fixture configuration.
+
+The synthetic test has a disposable browser profile, blocked external DNS,
+deny-by-default CDP request interception, and a fresh synthetic Ed25519
+key/lease. It serves only exact built static assets and the two signed
+read responses; no user cookie, OIDC token, real client or order endpoint
+is available. It verifies the actual frontend route and build identity,
+manual first read, page-owned automatic second read after at least 20
+seconds, actual visible diagnostic values and disabled configuration,
+fleet search, both rollback sources and every history detail, the exact
+response-byte digests and complete two-read inventory. It exercises
+advanced status/inventory/configuration values on the second read and
+rejects pending, wrong scope, stale status and wrong frontend commit.
+No synthetic fixture can enter live receipt persistence or authorize
+a release. No raw private client fields are added to the existing
+restricted machine projection.
+
+This is an executable pre-deployment integration contract, not a
+physical acceptance or new PASS. The ordinary full Control Room evidence
+still requires the exact private values and active Livestream diagnostic
+state; ordinary concurrent native RD/LS remains separate. These
+requirements are not reclassified or relaxed by this fixture.

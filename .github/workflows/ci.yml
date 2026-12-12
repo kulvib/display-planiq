@@ -384,6 +384,15 @@ jobs:
         working-directory: frontend
         run: npm run build
 
+      - name: Execute actual production-built machine browser read contract
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CHROME_PATH="$(command -v google-chrome)"
+          test -x "$CHROME_PATH"
+          node scripts/runMachineBrowserIntegration.mjs
+
       - name: Build exact isolated native RDP qualification browser
         working-directory: frontend
         shell: bash
