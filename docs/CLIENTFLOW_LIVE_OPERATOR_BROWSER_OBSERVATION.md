@@ -111,3 +111,39 @@ automatic observer must not promote a report from this runner until a
 separately reviewed trusted execution mechanism and independently verified
 durable browser receipt exist. No synthetic superadmin or release-authority
 exception is permitted.
+
+## 69F-I243 — trusted runner and durable browser receipt
+
+An optional independently provisioned Ed25519 runner identity closes the
+local report trust gap for the Livestream visibility/concurrent RD gate.
+This is a software execution trust boundary: the dedicated restricted
+workstation account, reviewed runner and its private key must be protected
+from ordinary operator scripts. It is not hardware remote attestation.
+Do not reuse a release-signing key or expose the private key to Chrome.
+The existing ordinary superadmin MFA/passkey login is still required;
+the runner is attended for login, not a manual acceptance form.
+
+The backend is closed by default. Configure only the separately reviewed
+raw 32-byte Ed25519 public key (64 lowercase hex characters) in
+CLIENTFLOW_OPERATOR_BROWSER_PUBLIC_KEY. The runner's private PEM must
+belong to its dedicated non-root OS account, have no group/other access,
+and be supplied via CLIENTFLOW_OPERATOR_BROWSER_SIGNING_KEY_FILE.
+No private key belongs in GitHub or Render. Both frontend/backend must
+be deployed from the exact same reviewed SHA. Without this provisioning
+the existing diagnostic runner remains non-authoritative.
+
+Four exact server observations are MAC-bound to one random challenge
+using a domain-separated server key. The runner signs only after actual
+browser observations complete. The dedicated authenticated POST verifies
+the signature, chronology, current closed installation, current ordinary
+login and exact active RD transport, then consumes the challenge in the
+existing server-only Remote Desktop event journal. Generic agent events
+cannot create this receipt. The automatic observer independently verifies
+the stored signature, MACs, current key, installation, boot, credentials
+and ordinary relay; only in combination with the existing independent
+functional RD proof may it award the Livestream tab/concurrency gate.
+A key change or new installation/boot/runtime invalidates old evidence.
+No new database table, release order, acceptance screen or release authority.
+Control Room and release administration observations remain supporting
+evidence until exact rendered values/live refresh and browser order/receipt
+coverage are completed; no PASS is awarded for those gates here.

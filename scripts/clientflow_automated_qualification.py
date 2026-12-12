@@ -249,6 +249,18 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                 runtime_commit=expected_runtime_commit,now=now)
         except native_rdp.DENIED:
             rd_failed = True
+    # The independently trusted runner receipt is reverified from the
+    # server-owned journal. Its human login and machine key never authorize
+    # deployment, and its read-only UI observations are not order receipts.
+    from service1 import clientflow_operator_browser_receipt as operator_browser
+    browser_receipt = None
+    browser_receipt_failed = False
+    if rd_functional is not None:
+        try:
+            browser_receipt = operator_browser.observe(session,client_id,
+                runtime_commit=expected_runtime_commit,now=now)
+        except operator_browser.DENIED:
+            browser_receipt_failed = True
     for name in FUNCTIONAL_REQUIRED[1:]:
         if name in {"selected_server_rollback", "selected_local_rollback", "forward_reinstall_after_selected_rollback"}:
             kind = {"selected_server_rollback": "server", "selected_local_rollback": "local"}.get(name)
@@ -335,6 +347,18 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
         elif name == "livestream_actual_frames_and_proportions" and publication is not None:
             checks.append(_entry(name,"NOT_OBSERVED","server_media_publication_only",supporting_evidence=publication))
         elif name == "livestream_tab_visibility_and_concurrent_remote_desktop" and rd_functional is not None:
+            if browser_receipt_failed:
+                checks.append(_entry(name,"FAIL","trusted_live_operator_browser_journal"))
+                continue
+            if (browser_receipt is not None
+                    and browser_receipt["deployment_id"]==rd_functional["deployment_id"]
+                    and browser_receipt["boot_id"]==rd_functional["boot_id"]
+                    and browser_receipt["runtime_commit"]==rd_functional["runtime_commit"]
+                    and all(browser_receipt[k] is True for k in ("trusted_browser_receipt_verified",
+                        "actual_browser_playback_and_tab_visibility_verified","concurrent_ordinary_native_rd_verified"))):
+                checks.append(_entry(name,"PASS","trusted_live_operator_browser_and_functional_rd_journal",
+                                     evidence=browser_receipt))
+                continue
             from service1 import clientflow_qualification_media_overlap as overlap
             try:
                 proof = overlap.observe(session, client_id, rd_functional,

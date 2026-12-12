@@ -5,7 +5,9 @@
 // qualification receipt. No update, rollback, configuration or power order.
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
-import {mkdtemp,readFile,rm} from "node:fs/promises";
+import {mkdtemp,readFile,rm,open} from "node:fs/promises";
+import {constants} from "node:fs";
+import {createPrivateKey,randomBytes,sign} from "node:crypto";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
@@ -14,6 +16,28 @@ import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,l
 
 const args=parseLiveArguments(process.argv.slice(2));
 const observations={};
+const signerPath=process.env.CLIENTFLOW_OPERATOR_BROWSER_SIGNING_KEY_FILE;
+const challenge=signerPath?randomBytes(32).toString("hex"):null;
+const envelopes=new Map();
+let signer=null;
+
+function canonical(value) {
+  if(Array.isArray(value))return "["+value.map(canonical).join(",")+"]";
+  if(value!==null&&typeof value==="object")
+    return "{"+Object.keys(value).sort().map(key=>JSON.stringify(key)+":"+canonical(value[key])).join(",")+"}";
+  return JSON.stringify(value);
+}
+async function loadSigner(path) {
+  assert.ok(path.startsWith("/")&&typeof process.getuid==="function"&&process.getuid()!==0);
+  const fd=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW);
+  try{
+    const stat=await fd.stat();
+    assert.ok(stat.isFile()&&stat.uid===process.getuid()&&(stat.mode&0o077)===0&&stat.size<=4096);
+    const key=createPrivateKey(await fd.readFile());
+    assert.equal(key.asymmetricKeyType,"ed25519");
+    return key;
+  }finally{await fd.close();}
+}
 let stage="startup",browser=null,profile=null,debugPort=null;
 const peers=new Set();
 
@@ -166,11 +190,21 @@ async function verifyFrontend(page) {
   assert.equal(ok,true,"Frontend commit differs");
 }
 async function checkpoint(page) {
-  const url=args.apiOrigin+"/api/clientflow/release-administration/live-browser-checkpoint/"+args.clientId;
+  const url=args.apiOrigin+"/api/clientflow/release-administration/live-browser-checkpoint/"+args.clientId+
+    (challenge?"?challenge="+challenge:"");
   const value=await read(page,`(async()=>{const r=await fetch(${JSON.stringify(url)},
     {credentials:"include",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)});
     if(!r.ok)return null;return r.json();})()`,17000);
-  return value===null?null:validateCheckpoint(value,args);
+  if(value===null)return null;
+  if(!challenge)return validateCheckpoint(value,args);
+  assert.ok(value&&Object.keys(value).sort().join(",")==="challenge,checkpoint,mac"&&
+    value.challenge===challenge&&/^[a-f0-9]{64}$/.test(value.mac));
+  const result=validateCheckpoint(value.checkpoint,args);
+  // Only keep the selected observations (bounded; old retry envelopes are
+  // discarded). No access token, cookie, media body or private key in CDP.
+  if(envelopes.size>=32)envelopes.delete(envelopes.keys().next().value);
+  envelopes.set(result,value);
+  return result;
 }
 async function liveCheckpoint(page,needsMedia=false) {
   return until(async()=>{
@@ -192,6 +226,10 @@ async function controlTab(page,tab,content,readKey) {
 }
 let controller;
 try {
+  if(signerPath){
+    assert.equal(args.commit,args.backendCommit,"Trusted run requires exact matching deployed commits");
+    signer=await loadSigner(signerPath);
+  }
   profile=await mkdtemp(join(tmpdir(),"planiq-live-operator-"));
   browser=spawn(args.chrome,["--no-first-run","--no-default-browser-check",
     "--disable-background-networking","--remote-debugging-address=127.0.0.1",
@@ -326,8 +364,27 @@ try {
   await verifyFrontend(client);
   stage="server_final";
   const final=await liveCheckpoint(client);
-  console.log(JSON.stringify(liveReport({clientId:args.clientId,commit:args.commit,backendCommit:args.backendCommit,
-    observations,checkpoints:[baseline,first,last,final]})));
+  const checkpoints=[baseline,first,last,final];
+  const diagnostic=liveReport({clientId:args.clientId,commit:args.commit,backendCommit:args.backendCommit,
+    observations,checkpoints});
+  if(!signer)console.log(JSON.stringify(diagnostic));
+  else{
+    stage="trusted_receipt";
+    const report={schema_version:1,client_id:args.clientId,frontend_commit:args.commit,
+      backend_commit:args.backendCommit,observations,checkpoints:checkpoints.map(value=>envelopes.get(value))};
+    assert.ok(report.checkpoints.every(Boolean),"Missing server-signed checkpoint");
+    const signature=sign(null,Buffer.from("clientflow/operator-browser-report/v1\0"+canonical(report),"ascii"),signer).toString("hex");
+    const url=args.apiOrigin+"/api/clientflow/release-administration/live-browser-receipt/"+args.clientId;
+    const body=JSON.stringify({report,signature});
+    const result=await read(client,`(async()=>{const r=await fetch(${JSON.stringify(url)},
+      {method:"POST",credentials:"include",cache:"no-store",redirect:"error",headers:{"Content-Type":"application/json"},
+       body:${JSON.stringify(body)},signal:AbortSignal.timeout(15000)});
+      return r.ok?await r.json():null;})()`,17000);
+    assert.ok(result?.trusted_browser_receipt_verified===true&&result.physical_qualification===false&&
+      result.promotion_authorized===false&&result.deployment_authorized===false&&
+      /^[a-f0-9-]{36}$/.test(result.receipt_id));
+    console.log(JSON.stringify({...diagnostic,trusted_browser_receipt_verified:true,receipt_id:result.receipt_id}));
+  }
 }catch{
   // Never print CDP errors, HTML, URLs, credentials or application payloads.
   console.error("LIVE_OPERATOR_BROWSER_NOT_OBSERVED stage="+stage);

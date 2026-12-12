@@ -140,6 +140,7 @@ def test_running_app_exposes_only_managed_release_administration():
     assert {(method, path) for method, path in live if path == admin or path.startswith(admin + "/")} == {
         ("GET", admin),
         ("GET", admin + "/live-browser-checkpoint/{client_id}"),
+        ("POST", admin + "/live-browser-receipt/{client_id}"),
         ("GET", admin + "/rotation-inventory"),
         ("POST", admin + "/rotation-inventory"),
         ("GET", admin + "/rotation-inventory/{survey_id}"),
@@ -191,7 +192,14 @@ def test_running_app_exposes_only_managed_release_administration():
     assert "200" in operation["responses"]
     assert {(p["name"], p["in"], p["required"]) for p in operation["parameters"]} == {
         ("client_id", "path", True),
+        ("challenge", "query", False),
     }
+    receipt = paths[admin + "/live-browser-receipt/{client_id}"]
+    assert set(receipt) == {"post"}
+    assert receipt["post"].get("security")
+    schema = _resolve_ref(app.openapi(), _json_schema(receipt["post"]["requestBody"]["content"]))
+    assert set(schema["properties"]) == set(schema["required"]) == {"report", "signature"}
+    assert schema["additionalProperties"] is False
     direct = "/api/clients/{client_id}/clientflow-deployments"
     assert ("GET", direct) in live and ("GET", direct + "/active") in live
     assert ("POST", direct) not in live and "post" not in paths[direct]
