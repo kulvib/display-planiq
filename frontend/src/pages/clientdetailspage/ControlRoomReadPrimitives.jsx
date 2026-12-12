@@ -100,7 +100,7 @@ export function ControlRoomDiagnosticRow({row, level="neutral", CopyControl: cop
 export function BrowserRefreshIntervalField({value,onChange,disabled=false,editable=false,sx,proofKey}) {
   return <TextField size="small" fullWidth type="number" label="Automatisk browser refresh (sek.)"
     value={value} onChange={onChange} disabled={disabled || !editable}
-    inputProps={{min:0,max:86400,step:1,...(proofKey ? {"data-testid":"machine-"+proofKey} : {})}}
+    slotProps={{htmlInput:{min:0,max:86400,step:1,...(proofKey ? {"data-testid":"machine-"+proofKey} : {})}}}
     helperText={editable ? "0 = slået fra. Ellers 60–86400 sekunder." : "Du har kun læseadgang til browser refresh"} sx={sx}/>;
 }
 

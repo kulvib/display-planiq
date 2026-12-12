@@ -751,3 +751,18 @@ physical acceptance or new PASS. The ordinary full Control Room evidence
 still requires the exact private values and active Livestream diagnostic
 state; ordinary concurrent native RD/LS remains separate. These
 requirements are not reclassified or relaxed by this fixture.
+
+## 69F-I291-B — MUI native refresh input contract
+
+The first production-built Chromium CI run reached the signed read and
+observed state, but returned a null rendered projection. Inspection found
+that the shared browser refresh field still used legacy `inputProps`
+while the repository uses MUI 9.4.0. Use `slotProps.htmlInput` to place
+limits and the proof marker on the actual native input in both ordinary
+configuration and the read-only machine surface. The source contract now
+requires that slot; the executable DOM proof additionally requires a
+visible, disabled number input with min=0, max=86400 and step=1. Missing
+DOM fields now produce precise structural errors rather than an opaque
+null; exact rendered values, response bytes, scope, history and timing
+remain mandatory. This addresses an identified code defect, not a
+confirmed successful browser rerun or a physical PASS.

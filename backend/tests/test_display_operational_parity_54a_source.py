@@ -63,7 +63,9 @@ def test_browser_guard_uses_dynamic_display_configuration_and_loopback_devtools(
     assert '<BrowserRefreshIntervalField value={form.browser_refresh_interval_sec}' in frontend
     assert 'editable={canEditBrowserMaintenance}' in frontend
     assert '0 = slået fra. Ellers 60–86400 sekunder.' in shared
-    assert 'inputProps={{min:0,max:86400,step:1,' in shared
+    assert 'slotProps={{htmlInput:{min:0,max:86400,step:1,' in shared
+    assert 'inputProps=' not in shared
+    assert '{"data-testid":"machine-"+proofKey}' in shared
     assert 'disabled={disabled || !editable}' in shared
     assert '<BrowserRefreshIntervalField value={String(control.browser_refresh_interval_sec)} disabled proofKey="refresh_interval"/>' in machine
 

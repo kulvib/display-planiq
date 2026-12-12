@@ -191,17 +191,19 @@ async function rendered(peer,value) {
   const actual = await peer.evaluate(`(()=>{const result={values:{},levels:{},refreshInterval:"",releaseValues:{},row:[]};
     for(const key of ${JSON.stringify(Object.keys(expected.values))}){
       const e=document.querySelector('[data-testid="machine-'+key+'"]');
-      if(!e||!e.getClientRects().length)return null;result.values[key]=e.innerText.trim();result.levels[key]=e.dataset.level;}
+      if(!e||!e.getClientRects().length)return {observationError:"Missing diagnostic field: "+key};result.values[key]=e.innerText.trim();result.levels[key]=e.dataset.level;}
     const interval=document.querySelector(\'[data-testid="machine-refresh_interval"]\');
-    if(!interval||interval.tagName!=="INPUT"||interval.disabled!==true||!interval.getClientRects().length)return null;
+    if(!interval||interval.tagName!=="INPUT"||interval.disabled!==true||!interval.getClientRects().length)return {observationError:"Missing visible disabled native refresh input"};
+    if(interval.type!=="number"||interval.min!=="0"||interval.max!=="86400"||interval.step!=="1")return {observationError:"Native refresh input constraints differ"};
     result.refreshInterval=interval.value;
     for(const key of ${JSON.stringify(Object.keys(expected.releaseValues))}){
       const e=document.querySelector('[data-testid="release-'+key+'"]');
-      if(!e||!e.getClientRects().length)return null;result.releaseValues[key]=e.innerText.trim();}
+      if(!e||!e.getClientRects().length)return {observationError:"Missing release field: "+key};result.releaseValues[key]=e.innerText.trim();}
     const rows=document.querySelectorAll(${JSON.stringify(TABLE + " tr")});
-    if(rows.length!==1||rows[0].cells.length!==4)return null;
+    if(rows.length!==1||rows[0].cells.length!==4)return {observationError:"Fleet row shape differs"};
     result.row=[...rows[0].cells].map((e,i)=>i===1?e.innerText.trim().split("\\n")[0]:e.innerText.trim());
     return result;})()`);
+  assert.ok(actual && !actual.observationError,actual?.observationError || "Rendered projection unavailable");
   assert.deepEqual(actual,expected,"Rendered projection differs");
 }
 
