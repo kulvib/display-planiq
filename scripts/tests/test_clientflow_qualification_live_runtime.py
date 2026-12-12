@@ -558,17 +558,65 @@ def test_calendar_physical_gate_independently_rechecks_exact_schedule_and_boot(c
     if change == "calendar_inactive": presence.status.status_payload["services"]["clientflow-calendar.service"] = "inactive"
     if change == "sleep": calendar["schedule_state"] = "off"
     if change == "boot_grace": calendar["state"] = "boot_grace"
+    diagnostic = {}
     def verify():
         return live.verify_calendar_cycle(presence, plan, credential, client_id=37,
-            now=now, completed_at=completed)
+            now=now, completed_at=completed, diagnostics=diagnostic)
     if change == "valid":
         proof = verify()
         assert proof["scheduled_sleep_verified"] is True
         assert proof["calendar_reboot_verified"] is True
         assert proof["kiosk_restored_verified"] is True
         assert credential.id not in json.dumps(proof)
+        assert not diagnostic
     elif change in {"missing", "same_boot", "override", "old_installation", "old_credential", "sleep", "boot_grace"}:
         assert verify() is None
+        reasons = {"missing": "calendar_cycle_missing", "same_boot": "calendar_reboot_not_yet_observed",
+            "override": "calendar_manual_override", "old_installation": "calendar_prior_installation_or_credential",
+            "old_credential": "calendar_prior_installation_or_credential", "sleep": "calendar_scheduled_off",
+            "boot_grace": "calendar_boot_grace"}
+        assert diagnostic == {"diagnostic": reasons[change]}
     else:
         with pytest.raises(ValueError):
             verify()
+
+
+
+@pytest.mark.parametrize("case,state,reason", [
+    ("valid", "PASS", None),
+    ("prerequisite", "NOT_OBSERVED", "calendar_live_prerequisites_pending"),
+    ("surface", "NOT_OBSERVED", "calendar_kiosk_surface_pending"),
+    ("no_status", "NOT_OBSERVED", "calendar_status_missing"),
+    ("no_cycle", "NOT_OBSERVED", "calendar_cycle_missing"),
+    ("no_credential", "NOT_OBSERVED", "calendar_credential_missing"),
+    ("previous_install", "NOT_OBSERVED", "calendar_prior_installation_or_credential"),
+    ("invalid", "FAIL", "calendar_evidence_invalid"),
+])
+def test_calendar_observer_reports_bounded_phase_without_new_orders(
+        monkeypatch, calendar_cycle_sample, case, state, reason):
+    presence, plan, credential, now, completed = calendar_cycle_sample
+    calendar = presence.display.status_payload["calendar"]
+    checks = [{"state": "PASS"} for _ in live.CHECKS]
+    checks[1]["evidence"] = {"browser_document": {"surface": {
+        "browser_compositor_pixels_verified": True}}}
+    if case == "prerequisite":
+        checks[0]["state"] = "FAIL"
+    elif case == "surface":
+        checks[1].pop("evidence")
+    elif case == "no_status":
+        presence.display.status_payload.pop("calendar")
+    elif case == "no_cycle":
+        calendar["qualification_cycle"] = None
+    elif case == "no_credential":
+        credential = None
+    elif case == "previous_install":
+        completed = datetime.fromtimestamp(calendar["qualification_cycle"]["sleep"]["runtime_at"]+1, timezone.utc)
+    elif case == "invalid":
+        calendar["qualification_cycle"]["unexpected"] = "private"
+    session = SimpleNamespace(exec=lambda *a: SimpleNamespace(one_or_none=lambda: credential))
+    monkeypatch.setattr(live, "build_display_calendar_delivery", lambda *a, **k: plan)
+    result = live._observe_calendar(session, SimpleNamespace(id=37), presence, checks, now, completed)
+    assert result["state"] == state
+    assert result.get("diagnostic") == reason
+    assert ("evidence" in result) is (state == "PASS")
+    assert "private" not in json.dumps(result)

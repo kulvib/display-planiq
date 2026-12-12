@@ -20,7 +20,8 @@ from scripts.clientflow_automated_qualification import (
 from scripts.clientflow_qualification_source_ci import collect_source_ci
 from service1.clientflow_rotation_planning import fingerprint
 from service1.clientflow_qualification_summary import (
-    RECOVERY_SCOPE_FIELDS, KIOSK_DIAGNOSTIC_STATES, aggregate_counts, recovery_gate_state,
+    RECOVERY_SCOPE_FIELDS, KIOSK_DIAGNOSTIC_STATES, CALENDAR_GATE,
+    CALENDAR_DIAGNOSTIC_STATES, aggregate_counts, recovery_gate_state,
 )
 
 
@@ -100,9 +101,14 @@ def summarize(report, *, runtime_commit, release):
     if diagnostic is not None and (not isinstance(diagnostic, str)
             or KIOSK_DIAGNOSTIC_STATES.get(diagnostic) != kiosk["state"]):
         raise ValueError("Invalid kiosk diagnostic")
+    calendar = next(row for row in rows if row["check"] == CALENDAR_GATE)
+    calendar_diagnostic = calendar.get("diagnostic")
+    if calendar_diagnostic is not None and (not isinstance(calendar_diagnostic, str)
+            or CALENDAR_DIAGNOSTIC_STATES.get(calendar_diagnostic) != calendar["state"]):
+        raise ValueError("Invalid calendar diagnostic")
     return {"release_id": release["target_release_id"], "source_commit": release["source_commit"],
             "checks": {row["check"]: row["state"] for row in rows},
-            "kiosk_diagnostic": diagnostic,
+            "kiosk_diagnostic": diagnostic, "calendar_diagnostic": calendar_diagnostic,
             "recovery_observation": recovery_observation(report, release),
             "blockers": blockers, "all_required_checks_passed": not blockers,
             "promotion_authorized": False, "deployment_authorized": False}
@@ -209,6 +215,9 @@ def observe_runtime():
                 "promotion_authorized": False, "deployment_authorized": False}
         report["kiosk_diagnostics"] = {reason: sum(r["kiosk_diagnostic"] == reason for r in reports)
             for reason in sorted(KIOSK_DIAGNOSTIC_STATES) if any(r["kiosk_diagnostic"] == reason for r in reports)}
+        report["calendar_diagnostics"] = {reason: sum(r["calendar_diagnostic"] == reason for r in reports)
+            for reason in sorted(CALENDAR_DIAGNOSTIC_STATES)
+            if any(r["calendar_diagnostic"] == reason for r in reports)}
         if scope is not None:
             report["qualification_scope"] = scope
         blockers = {b for r in reports for b in r["blockers"]}

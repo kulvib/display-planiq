@@ -422,6 +422,10 @@ def observe_machine_qualification_once() -> None:
         if diagnostic:
             release_logger.info("machine_qualification_kiosk_diagnostics runtime=%s release=%s reasons=%s",
                                 deployed, rid, ",".join(f"{key}:{diagnostic[key]}" for key in sorted(diagnostic)))
+        calendar_diagnostic = report.get("calendar_diagnostics")
+        if calendar_diagnostic:
+            release_logger.info("machine_qualification_calendar_diagnostics runtime=%s release=%s reasons=%s",
+                                deployed, rid, ",".join(f"{key}:{calendar_diagnostic[key]}" for key in sorted(calendar_diagnostic)))
         scope = report.get("qualification_scope")
         if scope is not None:
             release_logger.info("machine_qualification_scope runtime=%s release=%s scope=reviewed_release_exercise approved_fleet_count=%s observed_qualification_clients=%s",

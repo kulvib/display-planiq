@@ -2472,3 +2472,22 @@ and size 222248960. Rebind the exact full current lock digest to that
 unchanged transport. No claim of a new archive download; the canonical
 build still independently checks the entire archive/member bytes.
 Keep the historical hash checks and fail-closed full-lock binding intact.
+
+
+I232: exact CI 48961682542 completed with 10 failing historical tests,
+all at the remaining sealed automatic-build-transport.json pin; host
+and frontend proofs and PostgreSQL smoke succeeded. Compare the entire
+branch diff against the 1259 sealed pin set: only the platform lock
+and automatic transport record changed. Preserve both original files
+as independently pinned historical fixtures, never rewrite the pins.
+Calendar is already a required physical cross-boot verifier. Add
+bounded reason codes through the existing read-only observer, shared
+fleet count contract and periodic runtime log (no new polling).
+Distinguish prior installation/credential, missing cycle, boot grace,
+manual override, pending reboot and invalid evidence without inferring
+PASS or changing power/reboot behavior. Validate reason counts for
+1/25/100/200 clients. Observe only a real scheduled sleep and wake after
+final installation; re-observe same-boot functional checks after reboot.
+No calendar configuration edit, reboot request, attempt reset, release
+or authority change. Remaining authenticated browser producers are
+not completed by this change.

@@ -426,3 +426,19 @@ def test_calendar_is_independent_required_gate_from_authenticated_live_observer(
     assert rows["calendar_scheduled_sleep_wake_reboot"]["state"] == expected
     assert report["promotion_authorized"] is False
     assert report["all_required_checks_passed"] is False
+
+
+
+def test_calendar_pending_reason_propagates_without_fabricated_pass(monkeypatch, observed):
+    live = [{"check": name, "state": "PASS", "source": "synthetic_test_only"}
+            for name in qualification.LIVE_REQUIRED]
+    live[0]["evidence"] = {"calendar_qualification": {
+        "state": "NOT_OBSERVED", "diagnostic": "calendar_prior_installation_or_credential"}}
+    monkeypatch.setattr(qualification, "observe_live_runtime", lambda *a: live)
+    row = next(r for r in run()["checks"] if r["check"] == "calendar_scheduled_sleep_wake_reboot")
+    assert row["state"] == "NOT_OBSERVED"
+    assert row["diagnostic"] == "calendar_prior_installation_or_credential"
+    assert "evidence" not in row
+    live[0]["evidence"]["calendar_qualification"]["diagnostic"] = "private"
+    row = next(r for r in run()["checks"] if r["check"] == "calendar_scheduled_sleep_wake_reboot")
+    assert "diagnostic" not in row

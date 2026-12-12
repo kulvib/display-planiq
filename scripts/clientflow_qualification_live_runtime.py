@@ -518,20 +518,28 @@ def _calendar_boundary(plan, epoch, zone, desired):
                     and when.second == 0 and when.microsecond == 0, "Not an exact scheduled boundary")
 
 
-def verify_calendar_cycle(presence, plan, credential, *, client_id, now, completed_at):
+def verify_calendar_cycle(presence, plan, credential, *, client_id, now, completed_at,
+                          diagnostics=None):
     """Independently verify bounded authenticated cross-boot Calendar evidence.
 
     No raw calendar, credential identifier, kiosk URL or arbitrary error text is
     returned. Current durable Display/Status/System identity and kiosk proof
     must have been checked by the caller in the same read-only transaction.
     """
+    def pending(reason):
+        if diagnostics is not None:
+            diagnostics["diagnostic"] = reason
+        return None
+
     display, status = presence.display.status_payload, presence.status.status_payload
     calendar = _mapping(display.get("calendar"))
     cycle = calendar.get("qualification_cycle")
     if cycle is None:
-        return None
-    if calendar.get("state") == "boot_grace" or calendar.get("manual_override") is True:
-        return None
+        return pending("calendar_cycle_missing")
+    if calendar.get("state") == "boot_grace":
+        return pending("calendar_boot_grace")
+    if calendar.get("manual_override") is True:
+        return pending("calendar_manual_override")
     managed.require(type(calendar.get("schema_version")) is int and calendar["schema_version"] == 1
                     and calendar.get("state") == "running" and calendar.get("error") is None
                     and calendar.get("manual_override") is False
@@ -560,7 +568,7 @@ def verify_calendar_cycle(presence, plan, credential, *, client_id, now, complet
     # A previous installation/reinstall or credential lifetime is not this
     # release's physical proof, even if its local journal survived.
     if off < max(utc(completed_at).timestamp(), utc(credential.created_at).timestamp()):
-        return None
+        return pending("calendar_prior_installation_or_credential")
     managed.require(off <= started <= power <= runtime < on <= requested <= accepted
                     and started-off <= 180 and runtime-started <= 120
                     and requested-on <= 180 and accepted-requested <= 120
@@ -570,7 +578,7 @@ def verify_calendar_cycle(presence, plan, credential, *, client_id, now, complet
                     and _canonical_boot(boot["boot_id"]) and boot["boot_id"] == presence.status.boot_id,
                     "Calendar boot binding differs")
     if boot["boot_id"] == sleep["boot_id"]:
-        return None  # Accepted reboot is not a completed reboot.
+        return pending("calendar_reboot_not_yet_observed")
     boot_at = _calendar_stamp(boot["boot_at"])
     uptime = status.get("uptime_seconds")
     managed.require(type(uptime) in (int, float) and math.isfinite(uptime) and uptime >= 0
@@ -594,7 +602,7 @@ def verify_calendar_cycle(presence, plan, credential, *, client_id, now, complet
                     and daily.get("error") is None,
                     "Calendar daily reboot receipt differs")
     if calendar.get("schedule_state") != "on":
-        return None  # Normal sleep is not a failed wake or new PASS.
+        return pending("calendar_scheduled_off")
     current_power, current_runtime = _mapping(display.get("display_power")), _mapping(display.get("runtime"))
     managed.require(current_power.get("schema_version") == 1 and current_power.get("state") == "on"
                     and current_runtime.get("display_power") == "on"
@@ -611,32 +619,37 @@ def verify_calendar_cycle(presence, plan, credential, *, client_id, now, complet
 
 
 def _observe_calendar(session, client, presence, checks, now, completed_at):
-    result = {"state": "NOT_OBSERVED"}
+    def pending(reason):
+        return {"state": "NOT_OBSERVED", "diagnostic": reason}
+
     # A current, credential-bound actual compositor surface, fullscreen and
     # correct configuration are required; do not borrow kiosk PASS from CI.
     if not all(checks[i]["state"] == "PASS" for i in (0, 1, 2, 4, 5)):
-        return result
+        return pending("calendar_live_prerequisites_pending")
     document = checks[1].get("evidence", {}).get("browser_document", {})
     if document.get("surface", {}).get("browser_compositor_pixels_verified") is not True:
-        return result
+        return pending("calendar_kiosk_surface_pending")
     calendar = presence.display.status_payload.get("calendar")
-    if not isinstance(calendar, dict) or calendar.get("qualification_cycle") is None:
-        return result
+    if not isinstance(calendar, dict):
+        return pending("calendar_status_missing")
+    if calendar.get("qualification_cycle") is None:
+        return pending("calendar_cycle_missing")
     try:
         credential = session.exec(select(ClientDomainCredential).where(
             ClientDomainCredential.client_id == client.id,
             ClientDomainCredential.domain == "display",
             ClientDomainCredential.revoked_at.is_(None))).one_or_none()
         if credential is None:
-            return result
+            return pending("calendar_credential_missing")
         plan = build_display_calendar_delivery(session, client_id=client.id, authorized_client=client)
+        diagnostic = {}
         proof = verify_calendar_cycle(presence, plan, credential, client_id=client.id,
-                                      now=now, completed_at=completed_at)
+                                      now=now, completed_at=completed_at, diagnostics=diagnostic)
         if proof is not None:
             return {"state": "PASS", "evidence": proof}
+        return pending(diagnostic["diagnostic"])
     except (HTTPException, ZoneInfoNotFoundError, OverflowError, *DENIED):
-        return {"state": "FAIL"}
-    return result
+        return {"state": "FAIL", "diagnostic": "calendar_evidence_invalid"}
 
 
 def observe_live_runtime(session, client_id, policy, now):

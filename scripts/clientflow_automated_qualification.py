@@ -18,7 +18,9 @@ from scripts.audit_clientflow_managed_retention import collect_database
 from scripts.clientflow_qualification_reentry import observe_cycles
 from scripts.clientflow_qualification_source_ci import matches_source_observation
 from scripts.clientflow_qualification_live_runtime import observe_live_runtime
-from service1.clientflow_qualification_summary import FUNCTIONAL_REQUIRED, MACHINE_REQUIRED
+from service1.clientflow_qualification_summary import (
+    FUNCTIONAL_REQUIRED, MACHINE_REQUIRED, CALENDAR_DIAGNOSTIC_STATES,
+)
 from service1.clientflow_qualification_summary import LIVE_REQUIRED as LIVE_REQUIRED
 
 SCHEMA_VERSION = 1
@@ -340,8 +342,12 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                 state = "NOT_OBSERVED"
             if state == "PASS" and not isinstance(proof, dict):
                 state = "NOT_OBSERVED"
+            diagnostic = calendar.get("diagnostic")
+            details = {"evidence": proof} if state == "PASS" else {}
+            if isinstance(diagnostic, str) and CALENDAR_DIAGNOSTIC_STATES.get(diagnostic) == state:
+                details["diagnostic"] = diagnostic
             checks.append(_entry(name, state, "authenticated_calendar_sleep_reboot_and_restored_kiosk",
-                **({"evidence": proof} if state == "PASS" else {})))
+                **details))
         elif name == "system_network_diagnostics_configuration_updates" and all(row["state"]=="PASS" for row in live):
             from scripts.clientflow_qualification_control_room import observe as observe_control_room
             from scripts.clientflow_qualification_live_runtime import DENIED as CONTROL_ROOM_DENIED

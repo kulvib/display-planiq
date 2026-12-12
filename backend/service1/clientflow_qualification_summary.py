@@ -70,6 +70,31 @@ def kiosk_diagnostic_counts(value, *, count, kiosk_failures, kiosk_pending=0):
     return value
 
 
+CALENDAR_GATE = "calendar_scheduled_sleep_wake_reboot"
+CALENDAR_DIAGNOSTIC_STATES = {
+    **dict.fromkeys((
+        "calendar_live_prerequisites_pending", "calendar_kiosk_surface_pending",
+        "calendar_status_missing", "calendar_cycle_missing", "calendar_credential_missing",
+        "calendar_boot_grace", "calendar_manual_override",
+        "calendar_prior_installation_or_credential", "calendar_reboot_not_yet_observed",
+        "calendar_scheduled_off",
+    ), "NOT_OBSERVED"),
+    "calendar_evidence_invalid": "FAIL",
+}
+
+
+def calendar_diagnostic_counts(value, *, count, row):
+    """Bounded reasons, not independent evidence or authority."""
+    if (not isinstance(value, dict) or not set(value) <= set(CALENDAR_DIAGNOSTIC_STATES)
+            or any(type(n) is not int or not 0 < n <= count for n in value.values())):
+        raise ValueError("Invalid calendar diagnostic counts")
+    for state, key in (("NOT_OBSERVED", "not_observed"), ("FAIL", "fail")):
+        if sum(n for reason, n in value.items()
+               if CALENDAR_DIAGNOSTIC_STATES[reason] == state) > row[key]:
+            raise ValueError("Calendar diagnostic state/count differs")
+    return value
+
+
 def recovery_gate_state(count, row, scope):
     """Release-level proof; individual missing exercises are not cloned PASSes.
 
@@ -139,6 +164,9 @@ def aggregate_counts(report):
         kiosk = checks["live_kiosk_runtime_and_fullscreen"]
         kiosk_diagnostic_counts(report["kiosk_diagnostics"], count=count,
                                 kiosk_failures=kiosk["fail"], kiosk_pending=kiosk["not_observed"])
+    if "calendar_diagnostics" in report:
+        calendar_diagnostic_counts(report["calendar_diagnostics"], count=count,
+                                   row=checks[CALENDAR_GATE])
     if (report["blockers"] != sorted(blockers)
             or report["all_required_checks_passed"] is not
                 (count > 0 and gates["pass"] == len(expected))):
