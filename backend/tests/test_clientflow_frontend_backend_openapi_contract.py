@@ -139,6 +139,7 @@ def test_running_app_exposes_only_managed_release_administration():
     standard = "/api/clientflow/standard-deployments"
     assert {(method, path) for method, path in live if path == admin or path.startswith(admin + "/")} == {
         ("GET", admin),
+        ("GET", admin + "/live-browser-checkpoint/{client_id}"),
         ("GET", admin + "/rotation-inventory"),
         ("POST", admin + "/rotation-inventory"),
         ("GET", admin + "/rotation-inventory/{survey_id}"),
@@ -182,6 +183,15 @@ def test_running_app_exposes_only_managed_release_administration():
     assert not any(path.startswith("/api/clientflow/release-pilot-") for _, path in live)
     assert not any(path.startswith("/api/clientflow/release-pilot-") for path in paths)
     assert paths[admin]["get"]["operationId"].startswith("read_managed_release_administration_")
+    checkpoint = paths[admin + "/live-browser-checkpoint/{client_id}"]
+    assert set(checkpoint) == {"get"}
+    operation = checkpoint["get"]
+    assert operation["operationId"].startswith("live_browser_checkpoint_")
+    assert operation.get("security") and "requestBody" not in operation
+    assert "200" in operation["responses"]
+    assert {(p["name"], p["in"], p["required"]) for p in operation["parameters"]} == {
+        ("client_id", "path", True),
+    }
     direct = "/api/clients/{client_id}/clientflow-deployments"
     assert ("GET", direct) in live and ("GET", direct + "/active") in live
     assert ("POST", direct) not in live and "post" not in paths[direct]
