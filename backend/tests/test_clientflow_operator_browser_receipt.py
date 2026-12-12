@@ -79,3 +79,28 @@ def test_unconfigured_key_is_closed(monkeypatch):
     monkeypatch.setenv(receipt.KEY_ENV,"invalid")
     with pytest.raises(ValueError):
         receipt.key_bytes()
+
+
+def test_full_browser_observation_must_fit_actual_installation_and_rd_session(monkeypatch):
+    from types import SimpleNamespace
+    _,_,report,now=setup_report(monkeypatch)
+    baseline,first,last,final=[item["checkpoint"] for item in report["checkpoints"]]
+    started=receipt.stamp(baseline["sampled_at"])
+    bound={"installation_completed_at":(started-timedelta(seconds=1)).isoformat()}
+    row=SimpleNamespace(created_at=started+timedelta(seconds=5),
+                        expires_at=now+timedelta(seconds=5),disconnected_at=None)
+    def verify():
+        receipt.require_observation_lifetime(row,bound,baseline,first,last,final,now=now)
+    verify()
+    for attr,value in (("created_at",started-timedelta(seconds=1)),
+                       ("created_at",started+timedelta(seconds=21)),
+                       ("expires_at",started+timedelta(seconds=199)),
+                       ("disconnected_at",started+timedelta(seconds=199))):
+        old=getattr(row,attr)
+        setattr(row,attr,value)
+        with pytest.raises(ValueError):
+            verify()
+        setattr(row,attr,old)
+    bound["installation_completed_at"]=(started+timedelta(seconds=1)).isoformat()
+    with pytest.raises(ValueError):
+        verify()

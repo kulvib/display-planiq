@@ -198,3 +198,30 @@ cycles. Existing synthetic Chromium regression still tests new order
 submission and mismatched responses. A missing historical human receipt
 keeps this gate NOT_OBSERVED without preventing the other browser gates.
 No release authority, deployment, user impersonation or new database table.
+
+## 69F-I246 — integration review, write prevention and lifetime fencing
+
+The disposable browser now pauses matching release API requests at CDP's
+request stage, for both the backend origin and the frontend proxy. Reads
+and CORS preflights may continue; every matched write is blocked before
+dispatch, except a single exact receipt POST explicitly armed after the
+observations. Service-worker bypass prevents cached worker responses from
+being accepted as fresh display reads. The guard is checked before and
+after evidence submission. This is runner-side defense in depth, not a
+replacement for ordinary server authorization or a general network sandbox.
+
+Historical order discovery now uses the same bounded PostgreSQL read-only
+repeatable-read transaction policy as the checkpoint route, including
+fresh actor/session validation. The durable receipt verifier requires the
+baseline to follow the installation and precede the actual RD session,
+and all three concurrent samples to lie within that session's lifetime.
+Receipt admission flushes the journal and rechecks the exact in-memory
+relay on its owning event loop immediately before committing. A concurrent
+disconnect that invalidates a sampled interval also fails later journal
+verification. Tests exercise blocked release writes, mounted historical
+HTTP admission and invalid RD lifetimes.
+
+This review does not create an order, change a release identity, deploy,
+provision a key or establish physical PASS. The runner still requires a
+protected, independently provisioned account/key and ordinary attended
+login; historical human receipts may be absent.

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,verifyServerCorrelation,createLiveNetworkObservation,hiddenDuration,expiryWindow}
+import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,verifyServerCorrelation,createLiveNetworkObservation,hiddenDuration,expiryWindow,createReleaseWriteGuard}
   from "../scripts/liveOperatorQualificationContract.mjs";
 const args=["--origin","https://display.example","--api-origin","https://api.example",
   "--client","3","--commit","a".repeat(40),"--backend-commit","b".repeat(40),"--chrome","/usr/bin/chromium"];
@@ -150,4 +150,40 @@ test("receipt recovery counts only the exact completed watched GET and detects n
   assert.equal(n.after("order_receipt",next),true);
   complete("write","https://api.example/api/clientflow/standard-deployments/managed","POST");
   assert.equal(n.orderWriteSeen(),true);
+});
+
+test("release namespace writes are blocked before dispatch; only one armed evidence POST",()=>{
+  const config={origin:"https://display.example",apiOrigin:"https://api.example",clientId:3};
+  const guard=createReleaseWriteGuard(config);
+  const admin=config.apiOrigin+"/api/clientflow/release-administration";
+  const evidence=admin+"/live-browser-receipt/3";
+  assert.equal(guard.patterns.length,4);
+  assert.equal(guard.decide(admin,"GET"),true);
+  assert.equal(guard.decide(evidence,"OPTIONS"),true);
+  guard.assertClean();
+  guard.arm();
+  assert.equal(guard.decide(evidence,"POST"),true);
+  guard.assertConsumed();
+  assert.equal(guard.decide(evidence,"POST"),false);
+  assert.throws(()=>guard.assertClean());
+  assert.throws(()=>guard.arm());
+  for(const [url,method,armed] of [
+    [evidence,"POST",false],
+    [evidence+"?other=1","POST",true],
+    [evidence.replace("/3","/4"),"POST",true],
+    [evidence.replace(config.apiOrigin,config.origin),"POST",true],
+    [admin+"/rollback/clients/3/orders","POST",true],
+    [admin+"/retention/clients/3/operation/abandon","POST",true],
+    [config.apiOrigin+"/api/clientflow/standard-deployments/managed","POST",true],
+    [config.origin+"/api/clients/3/clientflow-deployments","POST",true],
+    [admin,"DELETE",true],
+  ]){
+    const isolated=createReleaseWriteGuard(config);
+    if(armed)isolated.arm();
+    assert.equal(isolated.decide(url,method),false);
+    assert.throws(()=>isolated.assertClean());
+  }
+  const failed=createReleaseWriteGuard(config);
+  failed.arm();failed.failed();
+  assert.throws(()=>failed.assertConsumed());
 });

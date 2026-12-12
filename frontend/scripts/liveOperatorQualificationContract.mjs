@@ -25,6 +25,37 @@ export function parseLiveArguments(args) {
     clientId:Number(values.client),commit:values.commit,backendCommit:values["backend-commit"],chrome:values.chrome};
 }
 
+// Intercept release-namespace writes before network dispatch, including
+// the same-origin proxy. Only one exact evidence POST may be armed by
+// the trusted runner after its observations have completed.
+export function createReleaseWriteGuard({origin,apiOrigin,clientId}) {
+  const origins=new Set([origin,apiOrigin]);
+  const receiptPath="/api/clientflow/release-administration/live-browser-receipt/"+clientId;
+  let armed=false,used=false,blocked=false;
+  const patterns=[...origins].flatMap(base=>[
+    {urlPattern:base+"/api/clientflow/*",requestStage:"Request"},
+    {urlPattern:base+"/api/clients/*/clientflow-deployments*",requestStage:"Request"},
+  ]);
+  return {patterns,arm(){
+    assert.ok(!armed&&!used&&!blocked,"Receipt admission unavailable");
+    armed=true;
+  },decide(url,method){
+    let u;
+    try{u=new URL(url);}catch{blocked=true;return false;}
+    if(!origins.has(u.origin)||u.username||u.password){blocked=true;return false;}
+    if(["GET","HEAD","OPTIONS"].includes(method))return true;
+    if(armed&&!used&&method==="POST"&&u.origin===apiOrigin&&u.pathname===receiptPath&&
+        !u.search&&!u.hash){
+      used=true;armed=false;return true;
+    }
+    blocked=true;armed=false;return false;
+  },failed(){blocked=true;armed=false;},assertClean(){
+    assert.ok(!blocked,"Unexpected release namespace write or interception failure");
+  },assertConsumed(){
+    assert.ok(used&&!armed&&!blocked,"Exact evidence POST was not admitted");
+  }};
+}
+
 function operationKey(url,method,apiOrigin,clientId) {
   try {
     const u=new URL(url);

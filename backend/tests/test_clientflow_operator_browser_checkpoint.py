@@ -157,3 +157,61 @@ def test_mounted_checkpoint_http_admission_and_transaction(case, expected, monke
         assert observed[0][1]["relay"] is None
         assert set(response.json().values()) == {False}
     assert client.post(path, headers=headers, json={}).status_code == 405
+
+
+@pytest.mark.parametrize("case,expected",[
+    ("valid",200),("no_token",401),("ordinary",403),("revoked",401),
+    ("read_write",409),("non_production",503),("unconfigured",503),
+])
+def test_order_history_http_is_bounded_read_only_and_actor_scoped(case,expected,monkeypatch):
+    from contextlib import nullcontext
+    from fastapi import FastAPI,HTTPException
+    from service1 import auth,db,rate_limit,clientflow_qualification_installation
+    from service1 import clientflow_operator_browser_receipt as receipt
+    from service1 import clientflow_operator_order_receipts as orders
+    from service1.clientflow_machine_install import DB_URL
+    from service1.routers import clientflow_release_administration as route
+    from tests.test_clientflow_release_admin_61a_http import _ASGITestClient
+
+    app=FastAPI()
+    app.include_router(route.managed_router,prefix="/api")
+    actor=SimpleNamespace(id=7,is_superadmin=case!="ordinary",is_active=True,token_version=1)
+    app.dependency_overrides[auth.get_current_superadmin_user]=lambda:actor
+    monkeypatch.setattr(db,"IS_PRODUCTION",case!="non_production")
+    monkeypatch.setenv("DATABASE_URL",DB_URL)
+    monkeypatch.setenv("RENDER_GIT_COMMIT","a"*40)
+    monkeypatch.setattr(receipt,"key_bytes",lambda:None if case=="unconfigured" else bytes(32))
+    monkeypatch.setattr(rate_limit,"enforce_key_rate_limit",lambda **kwargs:None)
+    monkeypatch.setattr(auth,"get_access_token_session_binding",lambda *args:"b"*64)
+    def revalidate(*args,**kwargs):
+        if case=="revoked":
+            raise HTTPException(401,"Session expired")
+        return "b"*64
+    monkeypatch.setattr(auth,"require_active_browser_auth_session_binding",revalidate)
+    sql=[]
+    def execute(statement):
+        sql.append(str(statement))
+        return SimpleNamespace(scalar_one=lambda:"off" if case=="read_write" else "on")
+    connection=SimpleNamespace(begin=lambda:nullcontext(),execute=execute)
+    monkeypatch.setattr(db,"engine",SimpleNamespace(dialect=SimpleNamespace(name="postgresql"),
+        connect=lambda:nullcontext(connection)))
+    session=SimpleNamespace(get=lambda *args:actor)
+    monkeypatch.setattr(route,"Session",lambda **kwargs:nullcontext(session))
+    monkeypatch.setattr(clientflow_qualification_installation,"resolve",lambda *args:None)
+    seen=[]
+    def discover(session,client_id,actor_id,**kwargs):
+        seen.append((client_id,actor_id))
+        return {"client_id":client_id,"actor_id":actor_id,"locators":dict.fromkeys(orders.KINDS),
+                "promotion_authorized":False,"deployment_authorized":False}
+    monkeypatch.setattr(orders,"discover",discover)
+    client=_ASGITestClient(app)
+    path="/api/clientflow/release-administration/live-browser-order-receipts/3"
+    headers={} if case=="no_token" else {"Authorization":"Bearer test-only-token"}
+    response=client.get(path,headers=headers)
+    assert response.status_code==expected
+    assert seen==([(3,7)] if case=="valid" else [])
+    if case=="valid":
+        assert sql==["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+            "SET LOCAL statement_timeout = '10s'","SET LOCAL lock_timeout = '2s'","SHOW transaction_read_only"]
+        assert response.json()["locators"]==dict.fromkeys(orders.KINDS)
+    assert client.post(path,headers=headers,json={}).status_code==405

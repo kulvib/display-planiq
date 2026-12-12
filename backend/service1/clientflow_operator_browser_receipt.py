@@ -171,6 +171,20 @@ def _current_epoch(session, client_id, runtime_commit, now):
     return bound,checkpoint.epoch_digest(bound,media,policy.revision)
 
 
+def require_observation_lifetime(row, bound, baseline, first, last, final, *, now):
+    """The entire concurrent interval must fit the actual RD session."""
+    times=[stamp(value["sampled_at"]) for value in (baseline,first,last,final)]
+    installed=stamp(bound["installation_completed_at"])
+    created=utc(row.created_at)
+    expires=utc(row.expires_at)
+    require(installed<=times[0]<=created<=times[1]<times[2]<times[3]
+            <=min(expires,utc(now)),
+            "Browser observation outside installation or RD lifetime")
+    if row.disconnected_at is not None:
+        require(times[3]<=utc(row.disconnected_at),
+                "Browser observation extends beyond RD disconnect")
+
+
 def _verify_transport(session, row, tunnel_id, bound, final, now):
     receipt=session.get(RemoteDesktopSessionEvent,tunnel_id)
     require(receipt is not None and receipt.id==tunnel_id and row.requested_by_user_id is not None
@@ -203,6 +217,7 @@ def record(session, client_id, *, user_id, auth_binding, runtime_commit, relay, 
     require(row is not None and row.client_id==client_id and row.requested_by_user_id==user_id
             and row.status in {"authorized","connected"} and row.disconnected_at is None
             and utc(row.expires_at)>utc(now),"Current ordinary session unavailable")
+    require_observation_lifetime(row,bound,baseline,first,last,final,now=now)
     _verify_transport(session,row,tid,bound,final,now)
     orders.verify(session,client_id,user_id,report["order_receipts"],now=now)
     identity_id=event_id(report)
@@ -250,6 +265,7 @@ def observe(session, client_id, *, runtime_commit, now):
                 and utc(event.created_at)<=utc(now)
                 and 0<=(utc(event.created_at)-stamp(final["sampled_at"])).total_seconds()<=45,
                 "Stored browser receipt scope or chronology differs")
+        require_observation_lifetime(row,bound,baseline,first,last,final,now=event.created_at)
         _verify_transport(session,row,details["tunnel_id"],bound,final,now)
         # Revalidate existing source receipts independently, rather than
         # trusting the runner's assertion about an order or its outcome.

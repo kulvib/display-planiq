@@ -921,11 +921,12 @@ async def live_browser_checkpoint(
 
 @managed_router.get("/live-browser-order-receipts/{client_id}")
 def live_browser_order_receipts(client_id: int, request: Request, response: Response,
-    session: Session = Depends(get_session), user: User = Depends(get_current_superadmin_user),
-    token: str = Depends(oauth2_scheme)):
-    """Find only this active actor's existing receipts; no order is submitted."""
+    user: User = Depends(get_current_superadmin_user), token: str = Depends(oauth2_scheme)):
+    """Find only this active actor's existing receipts in a read-only snapshot."""
     import os
-    from ..auth import require_active_browser_auth_session_binding
+    from sqlalchemy import text
+    from sqlalchemy.exc import SQLAlchemyError
+    from ..auth import get_access_token_session_binding, require_active_browser_auth_session_binding
     from ..db import IS_PRODUCTION, engine
     from ..clientflow_machine_install import DB_URL
     from ..rate_limit import enforce_key_rate_limit
@@ -939,17 +940,31 @@ def live_browser_order_receipts(client_id: int, request: Request, response: Resp
                            key=str(user.id),max_attempts=6,window_seconds=600)
     if (not IS_PRODUCTION or engine.dialect.name!="postgresql"
             or os.environ.get("DATABASE_URL")!=DB_URL
-            or not re.fullmatch(r"[a-f0-9]{40}",os.environ.get("RENDER_GIT_COMMIT",""))
-            or receipt.key_bytes() is None):
+            or not re.fullmatch(r"[a-f0-9]{40}",os.environ.get("RENDER_GIT_COMMIT",""))):
         raise HTTPException(503,"Browserkvitteringshistorik er ikke tilgængelig")
-    require_active_browser_auth_session_binding(session,token=token,user=user)
+    binding=get_access_token_session_binding(token,user)
+    user_id,version=int(user.id),int(user.token_version or 0)
     try:
-        resolve(session,client_id)
-        return orders.discover(session,client_id,int(user.id),now=datetime.now(timezone.utc))
-    except receipt.DENIED:
+        if receipt.key_bytes() is None:
+            raise HTTPException(503,"Browserkvitteringshistorik er ikke tilgængelig")
+        with engine.connect() as conn:
+            with conn.begin():
+                conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                conn.execute(text("SET LOCAL statement_timeout = '10s'"))
+                conn.execute(text("SET LOCAL lock_timeout = '2s'"))
+                if conn.execute(text("SHOW transaction_read_only")).scalar_one()!="on":
+                    raise ValueError("Read-only order history required")
+                with Session(bind=conn,autoflush=False) as session:
+                    current=session.get(User,user_id)
+                    if current is None or not current.is_active or not current.is_superadmin:
+                        raise HTTPException(403,"Kun aktiv superadministrator")
+                    verified=require_active_browser_auth_session_binding(session,token=token,user=current)
+                    if verified!=binding or int(current.token_version or 0)!=version:
+                        raise HTTPException(401,"Sessionen er ændret")
+                    resolve(session,client_id)
+                    return orders.discover(session,client_id,user_id,now=datetime.now(timezone.utc))
+    except (*receipt.DENIED,SQLAlchemyError):
         raise HTTPException(409,"Browserkvitteringshistorik kunne ikke verificeres") from None
-    finally:
-        session.rollback()
 
 
 class LiveBrowserReceiptBody(BaseModel):
@@ -969,6 +984,8 @@ async def live_browser_receipt(
 ):
     """Record only a separately trusted runner's exact signed observation."""
     import os
+    from anyio import from_thread
+    from sqlalchemy import text
     from sqlalchemy.exc import SQLAlchemyError
     from starlette.concurrency import run_in_threadpool
     from ..auth import get_access_token_session_binding, require_active_browser_auth_session_binding
@@ -995,6 +1012,8 @@ async def live_browser_receipt(
 
     def write(relay):
         with Session(engine) as session:
+            session.execute(text("SET LOCAL statement_timeout = '10s'"))
+            session.execute(text("SET LOCAL lock_timeout = '2s'"))
             current=session.get(User,user_id)
             if current is None or not current.is_active or not current.is_superadmin:
                 raise HTTPException(403,"Kun aktiv superadministrator")
@@ -1004,6 +1023,11 @@ async def live_browser_receipt(
             result=receipt.record(session,client_id,user_id=user_id,auth_binding=binding,
                 runtime_commit=runtime,relay=relay,report=body.report,signature=body.signature,
                 now=datetime.now(timezone.utc))
+            # Flush before the final live relay snapshot, and do not access
+            # the event-loop-owned registry directly from this worker.
+            session.flush()
+            if from_thread.run_sync(operator_checkpoint_identity,client_id,user_id,binding,version)!=relay:
+                raise ValueError("Native relay changed before receipt commit")
             session.commit()
             return result
     try:

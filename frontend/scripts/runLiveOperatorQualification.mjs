@@ -1,7 +1,8 @@
 // Real, headed Chromium, ordinary interactive login, no mock API or injected
-// session. Never read credentials, cookies or browser storage. Only the
-// three exact completed display GETs and content-free checkpoints are read;
-// display data stays in memory and never enters a signed report or log.
+// session. Never read credentials or cookies. Only exact completed display
+// GETs, content-free checkpoints and historical order locator fields are read.
+// The latter are restored only in this disposable profile. Display values
+// stay in memory and never enter a signed report or log.
 // No update, rollback, configuration or power order.
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
@@ -12,7 +13,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {performance} from "node:perf_hooks";
-import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,expiryWindow} from "./liveOperatorQualificationContract.mjs";
+import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,expiryWindow,createReleaseWriteGuard} from "./liveOperatorQualificationContract.mjs";
 
 import {controlProjection,newerControl,diagnosticsProjection,releaseProjection,sameRelease,
   assertAdministrativeObservations} from "./liveOperatorAdministrativeEvidence.mjs";
@@ -75,11 +76,19 @@ async function connect(url) {
     ws.addEventListener("error",()=>{clearTimeout(timer);reject(Error("Debugger failed"));},{once:true});
   });
   let sequence=0;
-  const pending=new Map(),network=createLiveNetworkObservation(args);
+  const pending=new Map(),network=createLiveNetworkObservation(args),guard=createReleaseWriteGuard(args);
   ws.addEventListener("message",event=>{
     let message;
     try{message=JSON.parse(event.data);}catch{return;}
     if(message.method?.startsWith("Network."))network.observe(message.method,message.params);
+    if(message.method==="Fetch.requestPaused"){
+      const {requestId,request}=message.params;
+      const allowed=guard.decide(request.url,request.method);
+      // A paused denied request is never continued. On a debugger failure,
+      // mark the observation unusable; do not retry an uncertain write.
+      void send(allowed?"Fetch.continueRequest":"Fetch.failRequest",
+        allowed?{requestId}:{requestId,errorReason:"BlockedByClient"}).catch(()=>guard.failed());
+    }
     const waiting=pending.get(message.id);
     if(waiting) {
       pending.delete(message.id);
@@ -108,7 +117,7 @@ async function connect(url) {
     if(value.exceptionDetails)throw Error("Browser observation unavailable");
     return value.result?.value;
   }
-  return {send,evaluate,network};
+  return {send,evaluate,network,guard};
 }
 async function openPage(controller,path) {
   const target=await controller.send("Target.createTarget",{url:"about:blank"});
@@ -117,6 +126,8 @@ async function openPage(controller,path) {
   await peer.send("Page.enable");
   await peer.send("Network.enable");
   await peer.send("Network.setCacheDisabled",{cacheDisabled:true});
+  await peer.send("Network.setBypassServiceWorker",{bypass:true});
+  await peer.send("Fetch.enable",{patterns:peer.guard.patterns});
   const navigationAt=performance.now();
   await peer.send("Page.navigate",{url:args.origin+path});
   return {...peer,id:target.targetId,path,navigationAt};
@@ -336,6 +347,7 @@ async function recoverHistoricalReceipts(page){
       "Rollbackbestillingen er journalført. Følg status i klientoversigten.";
     await until(()=>read(page,`document.body.innerText.includes(${JSON.stringify(message)})&&
       localStorage.getItem(${JSON.stringify(key)})===null`),20000);
+    page.guard.assertClean();
     assert.ok(!page.network.orderWriteSeen(),"Unexpected new release order");
     orderReceipts[kind]=locator.request_id;
   }
@@ -523,6 +535,7 @@ try {
   administrativeObservations.control_diagnostics_values=true;
   observations.control_room_diagnostics=true;
   assertAdministrativeObservations(administrativeObservations);
+  for(const page of [release,rd,client])page.guard.assertClean();
   await verifyFrontend(client);
   stage="server_final";
   const final=await liveCheckpoint(client);
@@ -542,6 +555,7 @@ try {
     const signature=sign(null,Buffer.from("clientflow/operator-browser-report/v3\0"+canonical(report),"ascii"),signer).toString("hex");
     const url=args.apiOrigin+"/api/clientflow/release-administration/live-browser-receipt/"+args.clientId;
     const body=JSON.stringify({report,signature});
+    client.guard.arm();
     const result=await read(client,`(async()=>{const r=await fetch(${JSON.stringify(url)},
       {method:"POST",credentials:"include",cache:"no-store",redirect:"error",headers:{"Content-Type":"application/json"},
        body:${JSON.stringify(body)},signal:AbortSignal.timeout(15000)});
@@ -549,6 +563,8 @@ try {
     assert.ok(result?.trusted_browser_receipt_verified===true&&result.physical_qualification===false&&
       result.promotion_authorized===false&&result.deployment_authorized===false&&
       /^[a-f0-9-]{36}$/.test(result.receipt_id));
+    client.guard.assertConsumed();
+    for(const page of [release,rd,client])page.guard.assertClean();
     console.log(JSON.stringify({...diagnostic,trusted_browser_receipt_verified:true,receipt_id:result.receipt_id}));
   }
 }catch{
