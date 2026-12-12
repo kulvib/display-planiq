@@ -2491,3 +2491,17 @@ final installation; re-observe same-boot functional checks after reboot.
 No calendar configuration edit, reboot request, attempt reset, release
 or authority change. Remaining authenticated browser producers are
 not completed by this change.
+
+
+I233: exact branch CI 48962451864 and PostgreSQL smoke 48962451866
+passed after I232. Extend the actual rendered isolated Chromium
+qualification fixture with desktop session lifecycle, frozen frame and
+explicit restart, and authenticated-fixture Control Room panels.
+The existing release administration browser order/receipt contract
+remains mandatory. Synthetic fixture scope and physical_acceptance=false
+are unchanged. This establishes executable regression coverage for
+the browser portions; it is not the missing live evidence producer.
+Production browser exercise still requires a reviewed narrowly scoped
+real-client/real-server protocol, no synthetic production principal,
+no unverified order, no borrowed CI PASS. No release identity or
+authority change.
