@@ -9,6 +9,7 @@ import time
 import jwt
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..db import IS_PRODUCTION
 
@@ -19,11 +20,14 @@ REPOSITORY = "kulvib/display-planiq"
 REPOSITORY_ID = "1334135139"
 WORKFLOW_REF = REPOSITORY + "/.github/workflows/release-successor-review.yml@refs/heads/main"
 QUALIFICATION_AUDIENCE = "planiq-display-live-qualification-evidence"
+RUNNER_AUDIENCE = "planiq-display-live-qualification-runner"
 QUALIFICATION_WORKFLOW_REF = REPOSITORY + "/.github/workflows/release-live-qualification.yml@refs/heads/main"
 _SCOPE = {
     "successor": (AUDIENCE, WORKFLOW_REF, frozenset({"workflow_dispatch", "workflow_run"})),
     "qualification": (QUALIFICATION_AUDIENCE, QUALIFICATION_WORKFLOW_REF,
                       frozenset({"workflow_dispatch", "schedule"})),
+    "runner": (RUNNER_AUDIENCE, QUALIFICATION_WORKFLOW_REF,
+               frozenset({"workflow_dispatch", "schedule"})),
 }
 SHA = re.compile(r"[0-9a-f]{40}")
 KID = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -146,3 +150,66 @@ def live_qualification_evidence(request: Request):
     if result is None:
         raise HTTPException(status_code=409, detail="Fresh qualification observation pending")
     return JSONResponse(result, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+
+
+class RunnerKeyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    public_key: str = Field(pattern=r"^[a-f0-9]{64}$", min_length=64, max_length=64)
+
+
+class RunnerProofRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    nonce: str = Field(pattern=r"^[a-f0-9]{64}$", min_length=64, max_length=64)
+    signature: str = Field(pattern=r"^[a-f0-9]{128}$", min_length=128, max_length=128)
+
+
+def _runner_identity(request):
+    from .. import clientflow_machine_browser_identity as identity
+
+    commit = os.environ.get("RENDER_GIT_COMMIT", "")
+    if not IS_PRODUCTION or not SHA.fullmatch(commit):
+        raise HTTPException(status_code=404, detail="Unavailable")
+    headers = request.headers.getlist("authorization")
+    if len(headers) != 1 or not headers[0].startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    token = headers[0][7:]
+    try:
+        claims = verify_identity(token, purpose="runner")
+        caller = identity.caller(claims, token)
+    except (jwt.PyJWTError, OSError, ValueError, TypeError, KeyError):
+        raise HTTPException(status_code=401, detail="Unauthorized") from None
+    if caller["runtime_commit"] != commit:
+        raise HTTPException(status_code=409, detail="Exact main deployment pending")
+    return caller
+
+
+def _runner_response(operation):
+    from .. import clientflow_machine_browser_identity as identity
+
+    try:
+        result = operation()
+    except identity.Pending:
+        raise HTTPException(status_code=409, detail="Runner qualification scope pending") from None
+    except identity.Busy:
+        raise HTTPException(status_code=429, detail="Runner challenge busy") from None
+    except identity.Denied:
+        raise HTTPException(status_code=403, detail="Runner proof denied") from None
+    except Exception:
+        raise HTTPException(status_code=503, detail="Runner verification unavailable") from None
+    return JSONResponse(result, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+
+
+@router.post("/live-qualification-runner/challenge", include_in_schema=False)
+def runner_challenge(body: RunnerKeyRequest, request: Request):
+    from .. import clientflow_machine_browser_identity as identity
+
+    caller = _runner_identity(request)
+    return _runner_response(lambda: identity.issue(caller, body.public_key))
+
+
+@router.post("/live-qualification-runner/verify", include_in_schema=False)
+def runner_verify(body: RunnerProofRequest, request: Request):
+    from .. import clientflow_machine_browser_identity as identity
+
+    caller = _runner_identity(request)
+    return _runner_response(lambda: identity.verify(caller, body.nonce, body.signature))

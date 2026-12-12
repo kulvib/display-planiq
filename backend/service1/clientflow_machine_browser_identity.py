@@ -1,0 +1,180 @@
+"""Short-lived, exact-epoch machine browser key establishment.
+
+The canonical GitHub workflow proves possession of an ephemeral Ed25519 key.
+No human user, session cookie, JWT, release grant or PASS is minted. The
+one-use challenge is in memory and invalidated on process restart. Both
+sides of the exchange resolve the actual reviewed physical installation.
+"""
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+import re
+import secrets
+import threading
+import time
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+DOMAIN = b"clientflow/machine-browser-key/v1\x00"
+DIGEST = re.compile(r"[a-f0-9]{64}")
+SIGNATURE = re.compile(r"[a-f0-9]{128}")
+COMMIT = re.compile(r"[a-f0-9]{40}")
+RUN_ID = re.compile(r"[1-9][0-9]{0,18}")
+TTL_SECONDS = 60
+_lock = threading.Lock()
+_pending = None
+
+
+class Pending(RuntimeError):
+    pass
+
+
+class Busy(RuntimeError):
+    pass
+
+
+class Denied(ValueError):
+    pass
+
+
+def require(ok):
+    if not ok:
+        raise Denied("Invalid machine browser identity")
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+                      allow_nan=False).encode("ascii")
+
+
+def caller(claims, token):
+    """Call only after verification of the dedicated OIDC audience/workflow."""
+    require(isinstance(token, str) and 0 < len(token) <= 16384
+            and isinstance(claims.get("sha"), str) and COMMIT.fullmatch(claims["sha"])
+            and isinstance(claims.get("run_id"), str) and RUN_ID.fullmatch(claims["run_id"])
+            and type(claims.get("exp")) is int and int(time.time()) < claims["exp"])
+    return {"runtime_commit": claims["sha"], "run_id": claims["run_id"],
+            "token_sha256": hashlib.sha256(token.encode("ascii")).hexdigest(),
+            "expires_at": claims["exp"]}
+
+
+def current_scope(commit):
+    """Revalidate the live installation, never accept a caller-selected client."""
+    from sqlalchemy import text
+    from sqlmodel import Session, select
+    from .db import engine, IS_PRODUCTION
+    from . import clientflow_machine_install as machine, clientflow_managed_rollout as managed
+    from . import clientflow_machine_recovery_exercise as exercise
+    from . import clientflow_qualification_evidence_snapshot as snapshot
+    from . import clientflow_native_rdp_qualification as rd
+    from . import clientflow_livestream_browser_qualification as ls
+    from .clientflow_operator_browser_checkpoint import epoch_digest
+    from .clientflow_qualification_installation import resolve
+    from .clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
+
+    if (not IS_PRODUCTION or os.environ.get("RENDER_GIT_COMMIT") != commit
+            or os.environ.get("DATABASE_URL") != machine.DB_URL or engine.dialect.name != "postgresql"):
+        raise Pending("Exact runtime unavailable")
+    observed = snapshot.read(commit)
+    if (observed is None or observed.get("observed_client_count") != 1
+            or observed.get("qualification_scope", {}).get("mode") != "reviewed_release_exercise"):
+        raise Pending("Exact qualification observation unavailable")
+    now = datetime.now(timezone.utc)
+    try:
+        with engine.connect() as conn, conn.begin():
+            conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+            conn.execute(text("SET LOCAL statement_timeout = '10s'"))
+            conn.execute(text("SET LOCAL lock_timeout = '2s'"))
+            if conn.execute(text("SHOW transaction_read_only")).scalar_one() != "on":
+                raise Pending("Read-only verification unavailable")
+            with Session(bind=conn, autoflush=False) as session:
+                policy = machine.current_install_policy()
+                approved = set(session.exec(select(managed.Client.id).where(
+                    managed.Client.status == "approved", managed.Client.deleted_at.is_(None)
+                ).order_by(managed.Client.id).limit(MAX_REVIEW_CLIENTS + 1)).all())
+                if (len(approved) > MAX_REVIEW_CLIENTS or policy.enabled is not False
+                        or policy.target["target_release_sequence"] < exercise.FIRST_SCOPED_SEQUENCE):
+                    raise Pending("Closed reviewed exercise unavailable")
+                selected = exercise.qualification_clients(session, policy, approved)
+                if len(selected) != 1:
+                    raise Pending("Unique reviewed exercise unavailable")
+                cid = next(iter(selected))
+                epoch, exact_policy = resolve(session, cid, execution=True)
+                if (exact_policy.target != policy.target
+                        or exact_policy.target["target_release_id"] != observed["release_id"]
+                        or exact_policy.target["source_commit"] != observed["source_commit"]):
+                    raise Pending("Current release differs")
+                managed.require_quiescent_release_authority(session, now=now)
+                rd_bound = rd.context(session, cid, runtime_commit=commit, now=now)
+                ls_bound = ls.context(session, cid, runtime_commit=commit, now=now, execution=True)
+                if rd_bound is None or ls_bound is None or rd_bound["deployment_id"] != epoch.id:
+                    raise Pending("Current graphical identity unavailable")
+                identity = epoch_digest(rd_bound, ls_bound, exact_policy.revision)
+                return {"runtime_commit": commit, "release_id": exact_policy.target["target_release_id"],
+                        "source_commit": exact_policy.target["source_commit"], "client_id": cid,
+                        "epoch": identity}
+    except (ValueError, RuntimeError, OSError, TypeError, KeyError, AttributeError) as exc:
+        raise Pending("Live exercise unavailable") from exc
+
+
+def _live(caller_identity):
+    require(type(caller_identity["expires_at"]) is int and int(time.time()) < caller_identity["expires_at"])
+    return current_scope(caller_identity["runtime_commit"])
+
+
+def issue(caller_identity, public_key):
+    global _pending
+    require(isinstance(public_key, str) and DIGEST.fullmatch(public_key))
+    Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_key))
+    if not _lock.acquire(blocking=False):
+        raise Busy("Challenge occupied")
+    try:
+        now = int(time.time())
+        if _pending is not None and _pending["document"]["expires_at"] > now:
+            raise Busy("Challenge occupied")
+        _pending = None
+        scope = _live(caller_identity)
+        now = int(time.time())
+        expiry = min(now + TTL_SECONDS, caller_identity["expires_at"])
+        if expiry - now < 10:
+            raise Pending("OIDC lifetime too short")
+        document = {"schema_version": 1, "nonce": secrets.token_hex(32),
+                    "public_key": public_key, "run_id": caller_identity["run_id"],
+                    "expires_at": expiry, "scope": scope}
+        # Never retain the bearer token, only the digest of this exact token.
+        _pending = {"caller": dict(caller_identity), "document": document}
+        return json.loads(canonical(document))
+    finally:
+        _lock.release()
+
+
+def verify(caller_identity, nonce, signature):
+    global _pending
+    require(isinstance(nonce, str) and DIGEST.fullmatch(nonce)
+            and isinstance(signature, str) and SIGNATURE.fullmatch(signature))
+    if not _lock.acquire(blocking=False):
+        raise Busy("Challenge occupied")
+    try:
+        record = _pending
+        require(record is not None and record["caller"] == caller_identity
+                and record["document"]["nonce"] == nonce)
+        # Consume this exact challenge once, including a failed proof. Other
+        # callers cannot consume a challenge that does not belong to them.
+        _pending = None
+        document = record["document"]
+        require(int(time.time()) < document["expires_at"])
+        try:
+            Ed25519PublicKey.from_public_bytes(bytes.fromhex(document["public_key"])).verify(
+                bytes.fromhex(signature), DOMAIN + canonical(document))
+        except InvalidSignature:
+            raise Denied("Invalid key possession proof") from None
+        if _live(caller_identity) != document["scope"]:
+            raise Pending("Qualification epoch changed")
+        require(int(time.time()) < document["expires_at"])
+        return {"schema_version": 1, "scope": document["scope"], "key_possession_verified": True,
+                "human_session_created": False, "browser_qualification": False,
+                "deployment_authorized": False, "promotion_authorized": False}
+    finally:
+        _lock.release()

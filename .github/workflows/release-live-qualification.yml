@@ -30,6 +30,17 @@ jobs:
         id: evidence
         run: python3 scripts/clientflow_live_qualification_evidence.py
 
+      - name: Set up pinned Node.js for the ephemeral runner
+        if: steps.evidence.outputs.observed == 'true'
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "24.21.0"
+          package-manager-cache: false
+
+      - name: Establish and verify the ephemeral machine browser key
+        if: steps.evidence.outputs.observed == 'true'
+        run: node frontend/scripts/machineBrowserIdentity.mjs
+
       - name: Preserve non-authorizing qualification observation
         if: steps.evidence.outputs.observed == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

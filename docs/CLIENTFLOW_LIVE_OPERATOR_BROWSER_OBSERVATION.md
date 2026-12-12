@@ -301,3 +301,27 @@ fully unattended real browser producer. It does not yet authenticate the
 ordinary browser, provision its ephemeral signer, execute UI interactions,
 or authorize promotion. Keep the existing attended runner available as a
 diagnostic path; no manual provisioning is required for the new OIDC observer.
+
+
+## 69F-I253 — unattended ephemeral runner key establishment
+
+The keyless live qualification workflow establishes a fresh Ed25519 key in
+Node's process memory using a distinct canonical GitHub OIDC audience. No PEM,
+user session, stored public key or Render environment variable is provisioned.
+The server selects the actual unique reviewed release exercise, independently
+revalidates the current installed release, deployment and RD/LS boot/credential
+epoch within a bounded read-only transaction, and issues a one-use challenge
+bound to that scope, workflow run, exact OIDC token digest and public key.
+The runner signs the domain-separated challenge; the server consumes it once,
+checks expiry and revalidates the same live epoch before confirming possession.
+Only one pending challenge exists in the process. Restart, expiry, a changed
+release/boot, a mismatched token or invalid proof cannot confer trust.
+The runner's private key remains in the same process, never in an artifact,
+environment variable, browser context or log.
+
+This is key establishment, not an ordinary browser login, authorization to
+perform an operation, or a browser or physical qualification receipt. The
+workflow may report pending without issuing a key confirmation. The existing
+33 gate predicates and the attended operator runner remain unchanged. The
+unattended browser producer still needs explicit scoped authorization of its
+real application interactions and independent verified journal evidence.
