@@ -82,6 +82,19 @@ REVIEW_PINS = (
         "guard_sha256": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
         "unit_sha256": "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
     },
+    # 69F-I212: exact revision-14 retained store, authenticated source
+    # inventory and independently checked guard/unit bytes in both TARs.
+    # Existing automatic root arm, bounded attempts and live gates apply.
+    {
+        "registry_sha256": "e4df06cd6440e0467660fb08866c4e2693cf5b4132ab84f6c6068f599b5c4212",
+        "source_release_id": "clientflow-1.4.13-seq-1263",
+        "target_release_id": "clientflow-1.4.14-seq-1264",
+        "source_bundle_sha256": "b4b3a5cd06cdc7714d619f7886a6562d40604c15ade5bc91f7edaba60be22eab",
+        "target_bundle_sha256": "d4267ea95919b10932ef6f7c5c31dc7ad29e463e2267c3c55d881532b0f89a86",
+        "target_source_commit": "260ddc8a0b57a2a1fe426734aaf72d144f2e1b74",
+        "guard_sha256": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
+        "unit_sha256": "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
+    },
 )
 KEYS = {"registry_sha256", "source_release_id", "target_release_id",
         "source_bundle_sha256", "target_bundle_sha256", "target_source_commit",

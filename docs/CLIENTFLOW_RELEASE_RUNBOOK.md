@@ -2401,3 +2401,33 @@ Observe authenticated actual RD, LS, Shout, browser integrations and
 calendar evidence on the exact new installation; retain all attempt
 bounds and exact rollback/reinstall requirements. No pilot, bypass,
 intermediate deployment or inference of physical success.
+
+### 69F-I213 — exact closed 1264 recovery and local pair registration
+
+PR 607 merged at 88f707d27d10ec8789e150a4eb58a355cd795213; main CI
+48952951403 passed. Render backend dep-dceggcs9v7es73b0k2bg and frontend
+dep-dceggdugekts73bqae00 were live on this source. Backend logged
+DISPLAY_CHAIN_RETIREMENT=COMPLETE and DISPLAY_FLEET_SUCCESSOR=COMPLETE
+with fingerprint e4df06cd6440e0467660fb08866c4e2693cf5b4132ab84f6c6068f599b5c4212.
+I212 read-only operator evidence at 2026-12-12T08:45:54.383710Z
+verified closed revision 14, exactly retained 1255/1263/1264,
+1,298,264,064 available bytes, no DB blockers, authenticated online
+client 3 active on 1263 with high-water 1263 and 18 local records.
+Both approved TARs and version-rooted recovery guard/unit bytes
+matched their original manifests. No live mutation or install occurred.
+
+Register only the exact 1263->1264 recovery exercise. Preserve the
+existing automatic root arm, one exercise, authenticated recovery and
+exact retry gates. Register the isolated local pair from successful
+workflow 48952372345, job 150562386744, artifact 16607427772.
+Report recovered from the successful job log; both manifest/tree
+identities matched the independent archive evidence, and dispatcher
+hash matched the original source manifest. Artifact ZIP digest is
+GitHub metadata, not a separately downloaded ZIP observation.
+Local 1262 and return 1264 require the completed authenticated Server
+1263 rollback/reinstall anchor, fresh local inventory/seals, signer and
+live locks. Extend existing historical and multi-client regressions.
+Ordinary catalog, registry, release source and three-package store
+remain unchanged. No rebuild or pilot. No physical PASS is inferred.
+After green PR/main CI, verify quiescence before backend-only deployment;
+then verify actual authenticated installation and qualification.
