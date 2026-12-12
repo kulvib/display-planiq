@@ -143,6 +143,10 @@ def reserve(session, client_id, *, credential_id, token_version, runtime_commit,
     managed.require_quiescent_release_authority(session, now=now)
     if not may_attempt(session, context, now=now):
         return None
+    # Do not consume the marker lane with another autonomous RD reservation.
+    from .clientflow_livestream_browser_qualification import has_active_job
+    if has_active_job(session, client_id):
+        return None
     naive = utc(now).replace(tzinfo=None)
     if session.exec(select(RemoteDesktopSession.id).where(
         RemoteDesktopSession.client_id == client_id,

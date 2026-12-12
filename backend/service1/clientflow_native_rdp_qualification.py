@@ -176,6 +176,10 @@ def reserve_functional(session, client_id, *, credential_id, token_version, runt
     if (len(rows) >= MAX_ATTEMPTS or any(events(session,row.id,FUNCTIONAL_PROOF) for row,_ in rows)
             or rows and utc(now) < utc(rows[0][0].expires_at) + timedelta(seconds=COOLDOWN_SECONDS)):
         return None
+    # Serialize only autonomous qualification lanes; ordinary RD is unchanged.
+    from .clientflow_livestream_browser_qualification import has_active_job
+    if has_active_job(session, client_id):
+        return None
     stamp = utc(now).replace(tzinfo=None)
     if session.exec(select(RemoteDesktopSession.id).where(
         RemoteDesktopSession.client_id == client_id,

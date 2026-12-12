@@ -160,6 +160,30 @@ def active_probe(session,client_id,*,now):
         RemoteDesktopSession.expires_at > naive).limit(1)).first() is not None
 
 
+def remote_desktop_busy(session, client_id, *, now):
+    return session.exec(select(RemoteDesktopSession.id).where(
+        RemoteDesktopSession.client_id == client_id,
+        RemoteDesktopSession.status.in_(("requested","authorized","connected")),
+        RemoteDesktopSession.expires_at > utc(now).replace(tzinfo=None)).limit(1)).first() is not None
+
+
+def livestream_ready(session, ls_bound, *, now):
+    """Check marker prerequisites before the locked HLS lane spends an attempt.
+
+    This is admission only, not a reservation or evidence. The visual lane
+    independently rechecks every invariant when it actually reserves.
+    """
+    from . import clientflow_livestream_browser_qualification as browser
+    cid = ls_bound["client_id"]
+    if remote_desktop_busy(session, cid, now=now):
+        return False
+    bound = context(session, cid, runtime_commit=ls_bound["runtime_commit"], now=now, execution=True)
+    return (bound is not None
+            and all(bound[k] == ls_bound[k] for k in browser.SHARED_VISUAL_BINDING)
+            and surface_after(session, cid, now=now)
+            and may_attempt(session, bound, now=now, reason=LS_REASON))
+
+
 def reserve(session, client_id, *, credential_id, token_version, runtime_commit, challenge, now):
     managed.lock_system_client(session,client_id)
     bound = context(session,client_id,runtime_commit=runtime_commit,now=now,execution=True)
@@ -170,12 +194,9 @@ def reserve(session, client_id, *, credential_id, token_version, runtime_commit,
     managed.require_quiescent_release_authority(session,now=now)
     if not surface_after(session,client_id,now=now):
         return None
-    naive = utc(now).replace(tzinfo=None)
-    if session.exec(select(RemoteDesktopSession.id).where(
-        RemoteDesktopSession.client_id == client_id,
-        RemoteDesktopSession.status.in_(("requested","authorized","connected")),
-        RemoteDesktopSession.expires_at > naive).limit(1)).first() is not None:
+    if remote_desktop_busy(session, client_id, now=now):
         return None
+    naive = utc(now).replace(tzinfo=None)
     from . import clientflow_livestream_browser_qualification as browser
     from . import livestream_v2 as media
     candidate=browser.visual_candidate(session,client_id,runtime_commit=runtime_commit,now=now)

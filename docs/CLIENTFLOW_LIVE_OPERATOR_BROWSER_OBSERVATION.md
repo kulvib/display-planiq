@@ -421,3 +421,41 @@ This proves only the actual isolated machine surface's two reads and fleet
 search, not ordinary Control Room tabs/automatic refresh, historical order
 recovery, simultaneous native RD and live HLS playback, or promotion. The
 existing 33 predicates and authorization requirements remain unchanged.
+
+
+
+## 69F-I283 — coordinated machine marker admission and bounded closure diagnostics
+
+The 1265 read-only audit recorded three terminal failed HLS jobs, none claimed
+by the browser worker, none with a staged snapshot, and one with a visual
+binding. The first job overlapped a native RD qualification. Exact historical
+closure reasons were not stored. Do not infer the remaining causes from this
+overlap. The three-attempt limit remains unchanged.
+
+Under the existing per-client lock, HLS now checks the visual lane's current
+RD occupancy, exact shared binding, current compositor surface and independent
+marker retry eligibility before creating a generation/viewer/job. Other
+autonomous native RD and file probes defer while the HLS job is active. The
+ordinary user RD, file and livestream routes remain unchanged; ordinary user
+activity is never blocked by this new machine-lane admission check. The visual
+reservation still independently revalidates the binding and all prerequisites.
+No cooldown, lease, explicit-stop rule, proof predicate or attempt cap is
+relaxed.
+
+Failed HLS jobs now retain only a fixed allowlisted `failure_phase` in the
+existing payload; `result` remains null and viewer/claim cleanup is unchanged.
+The fixed phase is also logged without exception strings, credentials, IDs or
+media. Historical failed jobs without the field remain valid. Snapshot
+binding, geometry, publication, asset and sequence checks remain fail-closed.
+This is diagnosis and scheduling, not a new authorization or PASS producer.
+
+Calendar remains bound to actual next-day scheduled sleep/wake/reboot and
+the current installation/credential. The 1265 calendar audit at 18:27 CET
+showed the first eligible sleep on December 12 at 20:00 CET and wake on
+December 13 at 09:00 CET. Do not reset the installation just to qualify it.
+
+The isolated OIDC Chromium journal is supporting evidence only. Ordinary
+Control Room, Releases, historical order receipts and concurrent RD/LS still
+require an independently authenticated full functional producer. This change
+does not satisfy those gates or authorize promotion. Track the remaining work
+in #614 and consolidate the final procedure in #613.
