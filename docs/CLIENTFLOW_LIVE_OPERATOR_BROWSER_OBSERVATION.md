@@ -539,3 +539,20 @@ the identified revision mismatch path, but the exact live revision pair has
 not been independently read. Preserve the active installation and allow the
 actual scheduled sleep/wake/reboot cycle. No forced reboot or simulated
 calendar boundary is required.
+
+
+## 69F-I286-B — exact marker-bound snapshot segment selection
+
+The finite HLS snapshot contract previously selected the last four segments
+before applying the visual challenge sequence floor. When exactly three of
+those segments were post-challenge, an otherwise eligible snapshot could be
+rejected because the fourth was pre-challenge. Select only the published
+contiguous suffix strictly after the marker floor and within the currently
+reported publication start, then retain the last three or four segments.
+Reject a shorter suffix. Full original manifest integrity, current generation,
+asset hashes, visual journal, marker-frame decoding, native geometry,
+bounded job lifetime and independent restored kiosk proof remain required.
+No old frames, longer media retention, additional viewer, retry expansion or
+new release authority is introduced. TS and fMP4 selection and exact asset
+reads are covered by regression tests. This fixes a demonstrated source
+contract defect, not a confirmed cause of every historical failed job.

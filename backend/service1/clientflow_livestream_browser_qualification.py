@@ -127,7 +127,7 @@ def browser_assets(root=ASSET_ROOT):
     return items
 
 
-def manifest_snapshot(raw,generation):
+def manifest_snapshot(raw,generation,*,sequence_floor=None):
     """Select the actual last 3–4 contiguous published segments.
 
     A finite local playlist is constructed from exact durations and files;
@@ -170,8 +170,16 @@ def manifest_snapshot(raw,generation):
             and 3<=len(pairs)<=30 and [p[1] for p in pairs]==list(range(first,first+len(pairs)))
             and len({p[2] for p in pairs})==1 and (init is not None)==(pairs[0][2]=="m4s"),
             "Incomplete or non-contiguous live manifest")
+    # A marker-bound snapshot may contain three eligible segments even
+    # when the fourth-most-recent segment predates the challenge. Never
+    # include that earlier segment merely to fill the four-segment window.
+    if sequence_floor is not None:
+        require(type(sequence_floor) is int and sequence_floor>=0,
+                "Invalid visual sequence floor")
+        pairs = [pair for pair in pairs if pair[1]>sequence_floor]
     selected = pairs[-4:]
-    require(sum(p[3] for p in selected)>=.5,"Insufficient actual media duration")
+    require(3<=len(selected)<=4 and sum(p[3] for p in selected)>=.5,
+            "Insufficient actual post-challenge media duration")
     header = ["#EXTM3U",f"#PLANIQ-GENERATION:{generation}",
               f"#EXT-X-VERSION:{max(7 if init else 3,version or 3)}",
               f"#EXT-X-TARGETDURATION:{target}",f"#EXT-X-MEDIA-SEQUENCE:{selected[0][1]}"]
@@ -186,9 +194,9 @@ def manifest_snapshot(raw,generation):
     return ("\n".join(header)+"\n").encode("ascii"),mapping,[selected[0][1],selected[-1][1]]
 
 
-def snapshot(directory,generation,*,asset_root=ASSET_ROOT):
+def snapshot(directory,generation,*,asset_root=ASSET_ROOT,sequence_floor=None):
     raw = read_regular(directory,"index.m3u8",65536)
-    playlist,mapping,sequence = manifest_snapshot(raw,generation)
+    playlist,mapping,sequence = manifest_snapshot(raw,generation,sequence_floor=sequence_floor)
     items = browser_assets(asset_root)+[asset("index.m3u8",playlist)]
     for name,stored in mapping.items():
         items.append(asset(name,read_regular(directory,stored,MAX_ITEM)))
@@ -452,7 +460,8 @@ def stage_visual_snapshot(session,rd_row,rd_bound,proof,now):
             publication=_livestream_publication(status,[generation],client_id=row.client_id,now=now,
                 completed_at=datetime.fromisoformat(bound["installation_completed_at"]))
         with _phase("snapshot_assets"):
-            snap=snapshot(Path(safe_client_dir(str(row.client_id))),generation.id)
+            snap=snapshot(Path(safe_client_dir(str(row.client_id))),generation.id,
+                sequence_floor=max(marker["sequence_floor"], publication["observed_sequence_range"][0]-1))
         with _phase("snapshot_sequence"):
             first,last=snap["sequence"]
             require(marker["sequence_floor"]<first<=last<=generation.last_sequence

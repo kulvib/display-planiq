@@ -460,3 +460,41 @@ def test_other_machine_lanes_do_not_reserve_during_marker_job(monkeypatch,lane):
         assert file_gate.reserve(session,27,challenge=object(),**args) is None
     else:
         assert rd.reserve_functional(session,27,**args) is None
+
+
+@pytest.mark.parametrize("ext",["ts","m4s"])
+def test_marker_snapshot_selects_three_or_four_strictly_post_challenge_segments(ext):
+    raw=playlist(ext)
+    for floor,expected in [(41,[42,45]),(42,[43,45])]:
+        finite,mapping,sequence=q.manifest_snapshot(raw,GEN,sequence_floor=floor)
+        assert sequence==expected
+        media=[name for name in mapping if name.startswith("segment-")]
+        assert [int(name[8:17]) for name in media]==list(range(expected[0],expected[1]+1))
+        assert f"#EXT-X-MEDIA-SEQUENCE:{expected[0]}".encode() in finite
+        assert all(int(name[8:17])>floor for name in media)
+        assert ("init.mp4" in mapping)==(ext=="m4s")
+        assert finite.endswith(b"#EXT-X-ENDLIST\n")
+    for floor in (43,44,45,46,-1,True,"42"):
+        with pytest.raises(ValueError):
+            q.manifest_snapshot(raw,GEN,sequence_floor=floor)
+
+
+@pytest.mark.parametrize("ext",["ts","m4s"])
+def test_snapshot_reads_and_hashes_only_eligible_assets(tmp_path,monkeypatch,ext):
+    raw=playlist(ext)
+    (tmp_path/"index.m3u8").write_bytes(raw)
+    monkeypatch.setattr(q,"browser_assets",lambda *_:[])
+    for n in range(43,46):
+        (tmp_path/f"g-{GEN}-segment-{n:09d}.{ext}").write_bytes(f"actual-{n}".encode())
+    if ext=="m4s":
+        (tmp_path/f"g-{GEN}-init.mp4").write_bytes(b"init")
+    # Segment 42 is deliberately absent. It must not be read for this job.
+    snap=q.snapshot(tmp_path,GEN,sequence_floor=42)
+    assert snap["sequence"]==[43,45]
+    assert snap["manifest_sha256"]==q.digest(raw)
+    assert snap["assets"][0]==q.asset("index.m3u8",snap["playlist"].encode("ascii"))
+    for name in snap["media"]:
+        assert q.asset(name,(tmp_path/snap["media"][name]).read_bytes()) in snap["assets"]
+    assert not any("000000042" in item["name"] for item in snap["assets"])
+    with pytest.raises(ValueError):
+        q.snapshot(tmp_path,GEN,sequence_floor=43)
