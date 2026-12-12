@@ -559,20 +559,30 @@ def verify_calendar_cycle(presence, plan, credential, *, client_id, now, complet
                     and credential.revoked_at is None and _canonical_boot(credential.id)
                     and sleep["credential_id"] == credential.id
                     and plan["client_id"] == client_id
-                    and sleep["revision"] == calendar["calendar_revision"] == plan["revision"],
-                    "Calendar client, credential or plan binding differs")
+                    and _canonical_boot(sleep["boot_id"])
+                    and all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
+                            for value in (sleep["revision"], calendar["calendar_revision"], plan["revision"])),
+                    "Calendar client, credential or revision format differs")
     off, started, power, runtime = (_calendar_stamp(sleep[k])
         for k in ("boundary_at", "started_at", "power_at", "runtime_at"))
     on, requested, accepted = (_calendar_stamp(cycle[k])
         for k in ("wake_boundary_at", "requested_at", "accepted_at"))
-    # A previous installation/reinstall or credential lifetime is not this
-    # release's physical proof, even if its local journal survived.
-    if off < max(utc(completed_at).timestamp(), utc(credential.created_at).timestamp()):
-        return pending("calendar_prior_installation_or_credential")
     managed.require(off <= started <= power <= runtime < on <= requested <= accepted
                     and started-off <= 180 and runtime-started <= 120
                     and requested-on <= 180 and accepted-requested <= 120
                     and accepted <= utc(now).timestamp(), "Calendar event chronology differs")
+    # A calendar edit legitimately supersedes the last authenticated cycle.
+    # Do not evaluate its historical boundaries against a different plan or
+    # infer success. Both the delivered plan and the cycle must match the
+    # current revision before the exact physical verification can proceed.
+    if calendar["calendar_revision"] != plan["revision"]:
+        return pending("calendar_plan_delivery_pending")
+    if sleep["revision"] != plan["revision"]:
+        return pending("calendar_prior_schedule_revision")
+    # A previous installation/reinstall or credential lifetime is not this
+    # release's physical proof, even if its local journal survived.
+    if off < max(utc(completed_at).timestamp(), utc(credential.created_at).timestamp()):
+        return pending("calendar_prior_installation_or_credential")
     boot = _mapping(calendar.get("qualification_boot"))
     managed.require(set(boot) == {"boot_id", "boot_at"} and _canonical_boot(sleep["boot_id"])
                     and _canonical_boot(boot["boot_id"]) and boot["boot_id"] == presence.status.boot_id,

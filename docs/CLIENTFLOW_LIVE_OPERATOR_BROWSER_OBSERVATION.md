@@ -516,3 +516,26 @@ report. The machine-only OIDC read journal cannot satisfy those predicates.
 An automated principal for actual UI and media exercise must be explicitly
 purpose-bound and reviewed as a distinct authority boundary; it must never
 impersonate a superadmin or manufacture historical human order receipts.
+
+
+## 69F-I286-A — calendar revision transitions remain non-qualifying
+
+The actual Calendar scheduler publishes its current fetched plan revision
+and retains the preceding accepted cycle in its local journal. A legitimate
+calendar edit can therefore temporarily leave a prior-revision cycle or a
+not-yet-delivered plan. The former observer treated any revision difference
+as invalid evidence before checking the installation epoch. The server now
+distinguishes a well-formed authenticated historical cycle from malformed
+identity or chronology: current plan delivery pending and prior schedule
+revision are explicit bounded NOT_OBSERVED reasons. Both still block
+promotion. No historical cycle is accepted across revisions; malformed
+client/credential/revision or impossible chronology still fails, and all
+exact boundary, reboot, uptime and kiosk checks remain necessary for PASS.
+The client scheduler is unchanged.
+
+On December 12 the operator changed Viborg1's sleep from 20:00 to 22:00 CET.
+Render reported calendar_evidence_invalid afterward. This is consistent with
+the identified revision mismatch path, but the exact live revision pair has
+not been independently read. Preserve the active installation and allow the
+actual scheduled sleep/wake/reboot cycle. No forced reboot or simulated
+calendar boundary is required.
