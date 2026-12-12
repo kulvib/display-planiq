@@ -546,3 +546,12 @@ export function rememberLivestreamFrame(video, previous = null, documentRef = do
     return canvas;
   } catch { return previous; }
 }
+
+
+// Preserve the native decoded aspect, even if the bounded canvas is scaled
+// and rounded. Only a successful new capture can replace an older frame.
+export function rememberDesktopLivestreamPresentation(video, previous = null, documentRef = document) {
+  const frame = rememberLivestreamFrame(video, previous?.frame ?? null, documentRef);
+  if (!frame || frame === previous?.frame) return previous;
+  return {frame, aspectRatio: `${video.videoWidth} / ${video.videoHeight}`};
+}

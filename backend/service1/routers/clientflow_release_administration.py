@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from ..audit import add_audit_log, commit_audit_log
-from ..auth import get_current_superadmin_user, verify_password
+from ..auth import get_current_superadmin_user, verify_password, oauth2_scheme
 from ..clientflow_pilot_1245 import _approved_lock, ClientFlowPilot1245Denied
 from ..clientflow_release_readiness import planning_readiness
 from ..clientflow_release_pilot_stage_1246 import staged_pilot_summary, validated_catalog_mode, PilotStageDenied
@@ -849,6 +849,196 @@ def cancel_rollout_draft(
 # the running administration API. Historic router remains offline-test-only.
 managed_router = APIRouter(prefix="/clientflow/release-administration",
                            tags=["clientflow-release-administration"])
+
+
+@managed_router.get("/live-browser-checkpoint/{client_id}")
+async def live_browser_checkpoint(
+    client_id: int,
+    request: Request,
+    response: Response,
+    challenge: str | None = None,
+    user: User = Depends(get_current_superadmin_user),
+    token: str = Depends(oauth2_scheme),
+):
+    """Bounded live observation; optional server integrity envelope."""
+    import os
+    from sqlalchemy import text
+    from sqlalchemy.exc import SQLAlchemyError
+    from starlette.concurrency import run_in_threadpool
+    from ..auth import get_access_token_session_binding, require_active_browser_auth_session_binding
+    from ..db import engine, IS_PRODUCTION
+    from ..clientflow_machine_install import DB_URL
+    from ..rate_limit import enforce_key_rate_limit
+    from .. import clientflow_operator_browser_checkpoint as checkpoint
+    from .native_rdp_tunnel import operator_checkpoint_identity
+
+    _require_actor(request, user)
+    _no_store(response)
+    await run_in_threadpool(enforce_key_rate_limit, bucket="clientflow-live-browser-checkpoint",
+                            key=str(user.id), max_attempts=20, window_seconds=60)
+    runtime = os.environ.get("RENDER_GIT_COMMIT", "")
+    if (not IS_PRODUCTION or engine.dialect.name != "postgresql"
+            or os.environ.get("DATABASE_URL") != DB_URL
+            or not re.fullmatch(r"[a-f0-9]{40}", runtime)):
+        raise HTTPException(503, "Live-kvalifikation er ikke tilgængelig")
+    binding = get_access_token_session_binding(token, user)
+    user_id, version = int(user.id), int(user.token_version or 0)
+
+    def read(relay):
+        with engine.connect() as conn:
+            with conn.begin():
+                conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                conn.execute(text("SET LOCAL statement_timeout = '10s'"))
+                conn.execute(text("SET LOCAL lock_timeout = '2s'"))
+                if conn.execute(text("SHOW transaction_read_only")).scalar_one() != "on":
+                    raise ValueError("Read-only checkpoint transaction required")
+                with Session(bind=conn, autoflush=False) as session:
+                    current = session.get(User, user_id)
+                    if current is None or not current.is_active or not current.is_superadmin:
+                        raise HTTPException(403, "Kun aktiv superadministrator")
+                    verified = require_active_browser_auth_session_binding(session, token=token, user=current)
+                    if verified != binding or int(current.token_version or 0) != version:
+                        raise HTTPException(401, "Sessionen er ændret")
+                    return checkpoint.observe(session, client_id, user_id=user_id,
+                        auth_binding=binding, runtime_commit=runtime,
+                        now=datetime.now(timezone.utc), relay=relay)
+
+    try:
+        # The in-memory relay/control registries are event-loop owned.
+        # The blocking PostgreSQL work runs in a worker; reject replacement
+        # or closure during that observation rather than exporting stale data.
+        relay = operator_checkpoint_identity(client_id, user_id, binding, version)
+        result = await run_in_threadpool(read, relay)
+        if operator_checkpoint_identity(client_id, user_id, binding, version) != relay:
+            raise ValueError("Native relay changed during checkpoint")
+        if challenge is not None:
+            from .. import clientflow_operator_browser_receipt as receipt
+            return receipt.seal(challenge,result)
+        return result
+    except (*checkpoint.DENIED, SQLAlchemyError):
+        raise HTTPException(409, "Live-kvalifikationens aktuelle evidens mangler") from None
+
+
+@managed_router.get("/live-browser-order-receipts/{client_id}")
+def live_browser_order_receipts(client_id: int, request: Request, response: Response,
+    user: User = Depends(get_current_superadmin_user), token: str = Depends(oauth2_scheme)):
+    """Find only this active actor's existing receipts in a read-only snapshot."""
+    import os
+    from sqlalchemy import text
+    from sqlalchemy.exc import SQLAlchemyError
+    from ..auth import get_access_token_session_binding, require_active_browser_auth_session_binding
+    from ..db import IS_PRODUCTION, engine
+    from ..clientflow_machine_install import DB_URL
+    from ..rate_limit import enforce_key_rate_limit
+    from ..clientflow_qualification_installation import resolve
+    from .. import clientflow_operator_browser_receipt as receipt
+    from .. import clientflow_operator_order_receipts as orders
+
+    _require_actor(request,user)
+    _no_store(response)
+    enforce_key_rate_limit(bucket="clientflow-live-browser-order-receipts",
+                           key=str(user.id),max_attempts=6,window_seconds=600)
+    if (not IS_PRODUCTION or engine.dialect.name!="postgresql"
+            or os.environ.get("DATABASE_URL")!=DB_URL
+            or not re.fullmatch(r"[a-f0-9]{40}",os.environ.get("RENDER_GIT_COMMIT",""))):
+        raise HTTPException(503,"Browserkvitteringshistorik er ikke tilgængelig")
+    binding=get_access_token_session_binding(token,user)
+    user_id,version=int(user.id),int(user.token_version or 0)
+    try:
+        if receipt.key_bytes() is None:
+            raise HTTPException(503,"Browserkvitteringshistorik er ikke tilgængelig")
+        with engine.connect() as conn:
+            with conn.begin():
+                conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                conn.execute(text("SET LOCAL statement_timeout = '10s'"))
+                conn.execute(text("SET LOCAL lock_timeout = '2s'"))
+                if conn.execute(text("SHOW transaction_read_only")).scalar_one()!="on":
+                    raise ValueError("Read-only order history required")
+                with Session(bind=conn,autoflush=False) as session:
+                    current=session.get(User,user_id)
+                    if current is None or not current.is_active or not current.is_superadmin:
+                        raise HTTPException(403,"Kun aktiv superadministrator")
+                    verified=require_active_browser_auth_session_binding(session,token=token,user=current)
+                    if verified!=binding or int(current.token_version or 0)!=version:
+                        raise HTTPException(401,"Sessionen er ændret")
+                    resolve(session,client_id)
+                    return orders.discover(session,client_id,user_id,now=datetime.now(timezone.utc))
+    except (*receipt.DENIED,SQLAlchemyError):
+        raise HTTPException(409,"Browserkvitteringshistorik kunne ikke verificeres") from None
+
+
+class LiveBrowserReceiptBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    report: dict
+    signature: str = Field(pattern=r"^[a-f0-9]{128}$")
+
+
+@managed_router.post("/live-browser-receipt/{client_id}")
+async def live_browser_receipt(
+    client_id: int,
+    body: LiveBrowserReceiptBody,
+    request: Request,
+    response: Response,
+    user: User = Depends(get_current_superadmin_user),
+    token: str = Depends(oauth2_scheme),
+):
+    """Record only a separately trusted runner's exact signed observation."""
+    import os
+    from anyio import from_thread
+    from sqlalchemy import text
+    from sqlalchemy.exc import SQLAlchemyError
+    from starlette.concurrency import run_in_threadpool
+    from ..auth import get_access_token_session_binding, require_active_browser_auth_session_binding
+    from ..db import engine, IS_PRODUCTION
+    from ..clientflow_machine_install import DB_URL
+    from ..rate_limit import enforce_key_rate_limit
+    from .. import clientflow_operator_browser_receipt as receipt
+    from .native_rdp_tunnel import operator_checkpoint_identity
+
+    _require_actor(request,user)
+    _no_store(response)
+    await run_in_threadpool(enforce_key_rate_limit,bucket="clientflow-live-browser-receipt",
+                            key=str(user.id),max_attempts=4,window_seconds=600)
+    runtime=os.environ.get("RENDER_GIT_COMMIT","")
+    if (not IS_PRODUCTION or engine.dialect.name!="postgresql"
+            or os.environ.get("DATABASE_URL")!=DB_URL
+            or not re.fullmatch(r"[a-f0-9]{40}",runtime)):
+        raise HTTPException(503,"Betroet browserkvalifikation er ikke tilgængelig")
+    # Bound the nested shape before canonical signature processing.
+    if len(await request.body())>16384:
+        raise HTTPException(413,"Browserkvitteringen er for stor")
+    binding=get_access_token_session_binding(token,user)
+    user_id,version=int(user.id),int(user.token_version or 0)
+
+    def write(relay):
+        with Session(engine) as session:
+            session.execute(text("SET LOCAL statement_timeout = '10s'"))
+            session.execute(text("SET LOCAL lock_timeout = '2s'"))
+            current=session.get(User,user_id)
+            if current is None or not current.is_active or not current.is_superadmin:
+                raise HTTPException(403,"Kun aktiv superadministrator")
+            verified=require_active_browser_auth_session_binding(session,token=token,user=current)
+            if verified!=binding or int(current.token_version or 0)!=version:
+                raise HTTPException(401,"Sessionen er ændret")
+            result=receipt.record(session,client_id,user_id=user_id,auth_binding=binding,
+                runtime_commit=runtime,relay=relay,report=body.report,signature=body.signature,
+                now=datetime.now(timezone.utc))
+            # Flush before the final live relay snapshot, and do not access
+            # the event-loop-owned registry directly from this worker.
+            session.flush()
+            if from_thread.run_sync(operator_checkpoint_identity,client_id,user_id,binding,version)!=relay:
+                raise ValueError("Native relay changed before receipt commit")
+            session.commit()
+            return result
+    try:
+        if receipt.key_bytes() is None:
+            raise HTTPException(503,"Betroet browsernøgle er ikke registreret")
+        relay=operator_checkpoint_identity(client_id,user_id,binding,version)
+        if relay is None:
+            raise ValueError("No current ordinary relay")
+        return await run_in_threadpool(write,relay)
+    except (*receipt.DENIED, SQLAlchemyError):
+        raise HTTPException(409,"Browserkvitteringen kunne ikke verificeres") from None
 
 
 @managed_router.get("")

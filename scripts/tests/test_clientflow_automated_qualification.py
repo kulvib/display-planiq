@@ -30,6 +30,7 @@ def observed(monkeypatch):
         "candidate_count": 1, "rejected_by_stage": {},
         "proofs": [{"kind": "incoming_failed_update", "deployment_id": "test-only"}]})
     monkeypatch.setattr(qualification, "observe_cycles", lambda *a: [])
+    monkeypatch.setattr(qualification.release_admin, "reader", lambda session: None)
     monkeypatch.setattr(qualification, "observe_live_runtime", lambda *a: [
         {"check": name, "state": "PASS", "source": "synthetic_test_only"}
         for name in qualification.LIVE_REQUIRED])
@@ -426,3 +427,122 @@ def test_calendar_is_independent_required_gate_from_authenticated_live_observer(
     assert rows["calendar_scheduled_sleep_wake_reboot"]["state"] == expected
     assert report["promotion_authorized"] is False
     assert report["all_required_checks_passed"] is False
+
+
+
+def test_calendar_pending_reason_propagates_without_fabricated_pass(monkeypatch, observed):
+    live = [{"check": name, "state": "PASS", "source": "synthetic_test_only"}
+            for name in qualification.LIVE_REQUIRED]
+    live[0]["evidence"] = {"calendar_qualification": {
+        "state": "NOT_OBSERVED", "diagnostic": "calendar_prior_installation_or_credential"}}
+    monkeypatch.setattr(qualification, "observe_live_runtime", lambda *a: live)
+    row = next(r for r in run()["checks"] if r["check"] == "calendar_scheduled_sleep_wake_reboot")
+    assert row["state"] == "NOT_OBSERVED"
+    assert row["diagnostic"] == "calendar_prior_installation_or_credential"
+    assert "evidence" not in row
+    live[0]["evidence"]["calendar_qualification"]["diagnostic"] = "private"
+    row = next(r for r in run()["checks"] if r["check"] == "calendar_scheduled_sleep_wake_reboot")
+    assert "diagnostic" not in row
+
+
+def test_release_admin_support_never_promotes_browser_gate(monkeypatch, observed):
+    from types import SimpleNamespace
+    from service1 import clientflow_qualification_installation as installation
+    from service1 import clientflow_file_qualification as files
+    from service1 import clientflow_terminal_qualification as terminal
+    from service1 import clientflow_visual_shout_qualification as visual
+    from service1 import clientflow_shout_qualification as shout
+    from service1 import clientflow_native_rdp_qualification as rd
+    from service1 import clientflow_livestream_browser_qualification as ls
+    policy,_ = observed
+    live = [{"check":name,"state":"PASS","source":"synthetic"} for name in qualification.LIVE_REQUIRED]
+    live[0]["evidence"] = {"boot_id":"test-only"}
+    monkeypatch.setattr(qualification,"observe_live_runtime",lambda *a:live)
+    for module in (files,terminal,visual,shout,rd,ls):
+        monkeypatch.setattr(module,"observe",lambda *a,**k:None)
+    monkeypatch.setattr(qualification.managed,"latest_order",lambda *a:None)
+    from scripts import clientflow_qualification_control_room
+    monkeypatch.setattr(clientflow_qualification_control_room,"observe",lambda *a,**k:None)
+    monkeypatch.setattr(installation,"resolve",lambda *a,**k:
+        (SimpleNamespace(completed_at=datetime(2026,12,2,tzinfo=timezone.utc)),policy))
+    monkeypatch.setattr(qualification.release_admin,"reader",lambda s:lambda: {})
+    proof={"closed_release_projection_verified":True,"browser_ui_verified":False}
+    monkeypatch.setattr(qualification.release_admin,"compare_projection",lambda *a,**k:proof)
+    report=run()
+    row=next(r for r in report["checks"] if r["check"]=="browser_release_administration")
+    assert row["state"]=="NOT_OBSERVED" and row["supporting_evidence"]==proof
+    assert not report["promotion_authorized"]
+
+
+def test_server_media_overlap_never_awards_browser_concurrency(monkeypatch, observed):
+    from service1 import clientflow_native_rdp_qualification as native
+    from service1 import clientflow_qualification_media_overlap as overlap
+    from service1 import clientflow_file_qualification as files
+    from service1 import clientflow_terminal_qualification as terminal
+    from service1 import clientflow_visual_shout_qualification as visual
+    from service1 import clientflow_shout_qualification as shout
+    from service1 import clientflow_livestream_browser_qualification as ls
+    for module in (native,files,terminal,visual,shout,ls):
+        monkeypatch.setattr(module,"observe",lambda *a,**k:None)
+    live=[{"check":name,"state":"PASS","source":"synthetic"} for name in qualification.LIVE_REQUIRED]
+    live[0]["evidence"]={"boot_id":"test-only"}
+    monkeypatch.setattr(qualification,"observe_live_runtime",lambda *a:live)
+    monkeypatch.setattr(native,"observe_functional",lambda *a,**k:{"session_id":"test"})
+    proof={"server_media_publication_during_verified_rdp":True,
+           "tab_visibility_verified":False,"browser_playback_verified":False}
+    monkeypatch.setattr(overlap,"observe",lambda *a,**k:proof)
+    row=next(r for r in run()["checks"] if r["check"]=="livestream_tab_visibility_and_concurrent_remote_desktop")
+    assert row["state"]=="NOT_OBSERVED" and row["supporting_evidence"]==proof
+    assert not run()["promotion_authorized"]
+
+
+def test_control_room_requires_exact_current_signed_browser_values_and_refresh(monkeypatch, observed):
+    from types import SimpleNamespace
+    from service1 import clientflow_qualification_installation as installation
+    from service1 import clientflow_operator_browser_receipt as browser
+    from service1 import clientflow_file_qualification as files
+    from service1 import clientflow_terminal_qualification as terminal
+    from service1 import clientflow_visual_shout_qualification as visual
+    from service1 import clientflow_shout_qualification as shout
+    from service1 import clientflow_native_rdp_qualification as rd
+    from service1 import clientflow_livestream_browser_qualification as ls
+    from scripts import clientflow_qualification_control_room as control
+    policy,_=observed
+    for module in (files,terminal,visual,shout,rd,ls):
+        monkeypatch.setattr(module,"observe",lambda *a,**k:None)
+    live=[{"check":name,"state":"PASS","source":"synthetic"} for name in qualification.LIVE_REQUIRED]
+    live[0]["evidence"]={"boot_id":"boot"}
+    monkeypatch.setattr(qualification,"observe_live_runtime",lambda *a:live)
+    epoch=SimpleNamespace(id="epoch",completed_at=datetime(2026,12,2,tzinfo=timezone.utc))
+    monkeypatch.setattr(qualification.managed,"latest_order",lambda *a:epoch)
+    monkeypatch.setattr(installation,"resolve",lambda *a,**k:(epoch,policy))
+    monkeypatch.setattr(qualification.release_admin,"reader",lambda s:lambda:{})
+    monkeypatch.setattr(qualification.release_admin,"compare_projection",lambda *a,**k:
+        {"closed_release_projection_verified":True})
+    projection=dict.fromkeys(("system_projection_verified","network_projection_verified",
+        "diagnostics_projection_verified","configuration_projection_verified","update_inventory_projection_verified"),True)
+    monkeypatch.setattr(control,"observe",lambda *a,**k:projection)
+    evidence={"deployment_id":"epoch","boot_id":"boot","runtime_commit":"c"*40,
+        "trusted_browser_receipt_verified":True,"control_room_rendered_values_verified":True,
+        "control_room_automatic_refresh_verified":True,
+        "release_administration_rendered_values_verified":True,"browser_order_receipt_verified":False}
+    def state(name):
+        return next(r for r in run()["checks"] if r["check"]==name)["state"]
+    gate="system_network_diagnostics_configuration_updates"
+    for patch in ({"boot_id":"other"},{"deployment_id":"other"},{"runtime_commit":"d"*40},
+                  {"control_room_rendered_values_verified":False},{"control_room_automatic_refresh_verified":False},
+                  {"trusted_browser_receipt_verified":False}):
+        monkeypatch.setattr(browser,"observe",lambda *a,**k:{**evidence,**patch})
+        assert state(gate)=="NOT_OBSERVED"
+    monkeypatch.setattr(browser,"observe",lambda *a,**k:evidence)
+    assert state(gate)=="PASS"
+    assert state("browser_release_administration")=="NOT_OBSERVED"
+    # Even a complete browser receipt must not replace the independently
+    # verified current selected rollback and reinstall cycles.
+    monkeypatch.setattr(browser,"observe",lambda *a,**k:{**evidence,
+        "release_administration_read_only_refresh_verified":True,"browser_order_receipt_verified":True})
+    monkeypatch.setattr(qualification.release_admin,"compare_projection",lambda *a,**k:
+        {"closed_release_projection_verified":True,"installed_version_projection_verified":True})
+    assert state("browser_release_administration")=="NOT_OBSERVED"
+    projection["update_inventory_projection_verified"]=False
+    assert state(gate)=="NOT_OBSERVED"

@@ -1,0 +1,189 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,verifyServerCorrelation,createLiveNetworkObservation,hiddenDuration,expiryWindow,createReleaseWriteGuard}
+  from "../scripts/liveOperatorQualificationContract.mjs";
+const args=["--origin","https://display.example","--api-origin","https://api.example",
+  "--client","3","--commit","a".repeat(40),"--backend-commit","b".repeat(40),"--chrome","/usr/bin/chromium"];
+test("live runner requires explicit exact origins, client, commit and executable",()=>{
+  assert.equal(parseLiveArguments(args).clientId,3);
+  for(const [index,value] of [[1,"http://display.example"],[1,"https://user@display.example"],
+    [1,"https://display.example/other"],[3,"https://api.example?x=y"],[5,"0"],
+    [7,"a".repeat(12)],[9,"b".repeat(12)],[11,"chrome"]]){
+    const bad=[...args];bad[index]=value;assert.throws(()=>parseLiveArguments(bad));
+  }
+  assert.throws(()=>parseLiveArguments([...args,"--client","4"]));
+});
+test("only exact successful fresh API read paths are counted; no foreign client or origin",()=>{
+  const base={url:"https://api.example/api/clients/3/chrome-status?secret=ignored",status:200};
+  assert.equal(exactApiRead(base,"https://api.example",3),"control_room");
+  for(const changes of [{status:403},{fromDiskCache:true},{fromServiceWorker:true},
+    {url:"https://other.example/api/clients/3/chrome-status"},
+    {url:"https://api.example/api/clients/4/chrome-status"}])
+    assert.equal(exactApiRead({...base,...changes},"https://api.example",3),null);
+});
+test("video requires compositor frame advancement and same native geometry",()=>{
+  const first={ready:true,time:10,presentedFrames:20,width:1920,height:1080};
+  const next={...first,time:11,presentedFrames:22};
+  assert.equal(advancingVideo(first,next),true);
+  for(const last of [{...first},{...next,ready:false},{...next,width:0},
+    {...next,width:1280},{...next,presentedFrames:20},{...next,presentedFrames:19},
+    {...next,presentedFrames:undefined},{...next,time:10},null])
+    assert.equal(advancingVideo(first,last),false);
+});
+test("RD observation requires same actual viewer document, bidirectional status and geometry",()=>{
+  const first={connected:true,documentEpoch:123,width:1920,height:1080};
+  assert.equal(sameRdp(first,{...first}),true);
+  for(const last of [{...first,connected:false},{...first,documentEpoch:124},
+    {...first,width:0},null])assert.equal(sameRdp(first,last),false);
+});
+test("incomplete observations cannot emit a complete report or authorize a release",()=>{
+  assert.throws(()=>liveReport({clientId:3,commit:"a".repeat(40),observations:{}}));
+  const keys=["release_administration","rd_connection","livestream_initial_playback",
+    "short_real_tab_switch","hidden_timeout_and_resume","absolute_timeout_and_restart",
+    "rd_connection_preserved","control_room_system","control_room_network",
+    "control_room_configuration","control_room_diagnostics"];
+  const observations=Object.fromEntries(keys.map(k=>[k,true]));
+  const report=liveReport({clientId:3,commit:"a".repeat(40),backendCommit:"b".repeat(40),observations,checkpoints:checkpointFixture()});
+  assert.equal(report.physical_qualification,false);
+  assert.equal(report.server_installation_binding_verified,true);
+  assert.equal(report.trusted_browser_receipt_verified,false);
+  assert.equal(report.promotion_authorized,false);
+  assert.equal(report.deployment_authorized,false);
+  observations.rd_connection=false;
+  assert.throws(()=>liveReport({clientId:3,commit:"a".repeat(40),backendCommit:"b".repeat(40),observations,checkpoints:checkpointFixture()}));
+});
+
+function checkpointFixture(){
+  const base={schema_version:2,client_id:3,runtime_commit:"b".repeat(40),epoch:"c".repeat(64),
+    session:"d".repeat(64),control_room_projection_verified:true,
+    release_administration_projection_verified:true,physical_qualification:false,
+    promotion_authorized:false,deployment_authorized:false};
+  return [0,1,2,3].map(i=>({...base,sampled_at:new Date(1000*i).toISOString(),
+    rd_present:i>0,rd:i?"e".repeat(64):null,media:i===1||i===2?{generation:"f".repeat(64),sequence:i}:null}));
+}
+test("server checkpoint correlation requires same session, epoch, native relay and actual HLS advancement",()=>{
+  const expected={clientId:3,backendCommit:"b".repeat(40)};
+  assert.equal(verifyServerCorrelation(...checkpointFixture(),expected),true);
+  for(const mutate of [
+    a=>a[1].client_id=4,a=>a[2].runtime_commit="a".repeat(40),a=>a[3].epoch="a".repeat(64),
+    a=>a[2].session="a".repeat(64),a=>a[2].rd="a".repeat(64),
+    a=>a[2].media.generation="a".repeat(64),a=>a[2].media.sequence=1,
+    a=>a[2].sampled_at=a[1].sampled_at,a=>a[2].promotion_authorized=true,
+    a=>a[0].rd="e".repeat(64),a=>a[0].rd_present=true,a=>a[1].rd_present=false,
+    a=>a[1].media.raw_token="unexpected",a=>a[1].unknown=true,a=>a[1].schema_version=1,
+    a=>a[1].control_room_projection_verified=false]){
+    const a=checkpointFixture();mutate(a);
+    assert.throws(()=>verifyServerCorrelation(...a,expected));
+  }
+  assert.throws(()=>validateCheckpoint(null,expected));
+});
+
+test("fresh network observation requires a new completed exact request and rejects cached, redirected, failed and foreign responses",()=>{
+  let now=100;
+  const n=createLiveNetworkObservation({apiOrigin:"https://api.example",clientId:3,now:()=>++now});
+  const url="https://api.example/api/clients/3/chrome-status";
+  const request=(id,changes={})=>n.observe("Network.requestWillBeSent",
+    {requestId:id,request:{url,method:"GET",...changes}});
+  const response=(id,changes={})=>n.observe("Network.responseReceived",
+    {requestId:id,response:{url,status:200,...changes}});
+  const finish=id=>n.observe("Network.loadingFinished",{requestId:id});
+  request("old");response("old");
+  assert.equal(n.after("control_room"),false);
+  const mark=n.mark();finish("old");
+  assert.equal(n.after("control_room",mark),false);
+  assert.equal(n.after("control_room"),true);
+  request("fresh");response("fresh");finish("fresh");
+  assert.equal(n.after("control_room",mark),true);
+  assert.deepEqual(n.latestProjectionRequest("control_room",mark),{requestId:"fresh",sequence:2});
+  assert.equal(n.latestProjectionRequest("control_room",n.mark()),null);
+  assert.ok(n.first("control_room").sequence<n.latest("control_room").sequence);
+  const last=n.mark();
+  for(const [id,changes] of [["post",{method:"POST"}],["foreign",{url:url.replace("/3/","/4/")}]]){
+    request(id,changes);response(id);finish(id);
+  }
+  for(const [id,changes] of [["disk",{fromDiskCache:true}],["worker",{fromServiceWorker:true}],
+    ["prefetch",{fromPrefetchCache:true}],["bad",{status:403}],["foreignresponse",{url:url.replace("/3/","/4/")}]]){
+    request(id);response(id,changes);finish(id);
+  }
+  request("cached");response("cached");n.observe("Network.requestServedFromCache",{requestId:"cached"});finish("cached");
+  request("failed");response("failed");n.observe("Network.loadingFailed",{requestId:"failed"});finish("failed");
+  request("redirect");n.observe("Network.requestWillBeSent",{requestId:"redirect",redirectResponse:{status:302},
+    request:{url,method:"GET"}});response("redirect");finish("redirect");
+  assert.equal(n.after("control_room",last),false);
+  const beat="https://api.example/api/livestream-v2/hls/3/viewer-heartbeat";
+  request("beat",{url:beat,method:"POST"});response("beat",{url:beat});finish("beat");
+  assert.equal(n.after("viewer_heartbeat",last),true);
+  assert.equal(n.latestProjectionRequest("viewer_heartbeat",0),null);
+  assert.equal(n.latestProjectionRequest("control_room",last),null);
+  assert.deepEqual(Object.keys(n.first("viewer_heartbeat")).sort(),["completedAt","sequence","startedAt"]);
+});
+test("real hidden interval is bounded, and absolute expiry uses original navigation and heartbeat rather than playback",()=>{
+  assert.deepEqual(hiddenDuration({hideStarted:0,hiddenObserved:100,showStarted:27100,visibleObserved:27300}),
+    {minimum:27000,maximum:27300});
+  assert.throws(()=>hiddenDuration({hideStarted:100,hiddenObserved:0,showStarted:27100,visibleObserved:27300}));
+  assert.deepEqual(expiryWindow(1000,4000),{earliest:181000,latest:187000});
+  assert.throws(()=>expiryWindow(1000,32000));
+  assert.throws(()=>expiryWindow(1000,0));
+});
+
+test("receipt recovery counts only the exact completed watched GET and detects new order POST",()=>{
+  const n=createLiveNetworkObservation({apiOrigin:"https://api.example",clientId:3});
+  const id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const path="https://api.example/api/clientflow/standard-deployments/managed/receipts/"+id;
+  const mark=n.watchOrderReceipt("update",id);
+  function complete(requestId,url,method="GET"){
+    n.observe("Network.requestWillBeSent",{requestId,request:{url,method}});
+    n.observe("Network.responseReceived",{requestId,response:{url,status:200}});
+    n.observe("Network.loadingFinished",{requestId});
+  }
+  complete("foreign",path.replace("api.example","other.example"));
+  complete("wrong",path.replace(id,"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"));
+  complete("wrong-method",path,"POST");
+  assert.equal(n.after("order_receipt",mark),false);
+  complete("real",path);
+  assert.equal(n.after("order_receipt",mark),true);
+  assert.equal(n.orderWriteSeen(),false);
+  const next=n.watchOrderReceipt("server",id);
+  complete("old",path);
+  assert.equal(n.after("order_receipt",next),false);
+  complete("rollback","https://api.example/api/clientflow/release-administration/rollback/clients/3/orders/"+id);
+  assert.equal(n.after("order_receipt",next),true);
+  complete("write","https://api.example/api/clientflow/standard-deployments/managed","POST");
+  assert.equal(n.orderWriteSeen(),true);
+});
+
+test("release namespace writes are blocked before dispatch; only one armed evidence POST",()=>{
+  const config={origin:"https://display.example",apiOrigin:"https://api.example",clientId:3};
+  const guard=createReleaseWriteGuard(config);
+  const admin=config.apiOrigin+"/api/clientflow/release-administration";
+  const evidence=admin+"/live-browser-receipt/3";
+  assert.equal(guard.patterns.length,4);
+  assert.equal(guard.decide(admin,"GET"),true);
+  assert.equal(guard.decide(evidence,"OPTIONS"),true);
+  guard.assertClean();
+  guard.arm();
+  assert.equal(guard.decide(evidence,"POST"),true);
+  guard.assertConsumed();
+  assert.equal(guard.decide(evidence,"POST"),false);
+  assert.throws(()=>guard.assertClean());
+  assert.throws(()=>guard.arm());
+  for(const [url,method,armed] of [
+    [evidence,"POST",false],
+    [evidence+"?other=1","POST",true],
+    [evidence.replace("/3","/4"),"POST",true],
+    [evidence.replace(config.apiOrigin,config.origin),"POST",true],
+    [admin+"/rollback/clients/3/orders","POST",true],
+    [admin+"/retention/clients/3/operation/abandon","POST",true],
+    [config.apiOrigin+"/api/clientflow/standard-deployments/managed","POST",true],
+    [config.origin+"/api/clients/3/clientflow-deployments","POST",true],
+    [admin,"DELETE",true],
+  ]){
+    const isolated=createReleaseWriteGuard(config);
+    if(armed)isolated.arm();
+    assert.equal(isolated.decide(url,method),false);
+    assert.throws(()=>isolated.assertClean());
+  }
+  const failed=createReleaseWriteGuard(config);
+  failed.arm();failed.failed();
+  assert.throws(()=>failed.assertConsumed());
+});

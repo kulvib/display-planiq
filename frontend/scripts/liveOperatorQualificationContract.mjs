@@ -1,0 +1,244 @@
+// Live browser observations are not release authority. Keep this contract
+// independent of Chrome and of user credentials so CI can exercise it.
+import assert from "node:assert/strict";
+
+export function parseLiveArguments(args) {
+  const keys = new Set(["--origin", "--api-origin", "--client", "--commit", "--backend-commit", "--chrome"]);
+  const values = {};
+  assert.equal(args.length, keys.size * 2, "All six arguments are required");
+  for (let i=0;i<args.length;i+=2) {
+    assert.ok(keys.delete(args[i]), "Unknown or duplicate argument");
+    values[args[i].slice(2)] = args[i+1];
+  }
+  function origin(value) {
+    const url = new URL(value);
+    assert.ok(url.protocol==="https:" && !url.username && !url.password &&
+      url.pathname==="/" && !url.search && !url.hash, "Exact HTTPS origin required");
+    return url.origin;
+  }
+  assert.match(values.client,/^[1-9][0-9]{0,9}$/);
+  assert.match(values.commit,/^[a-f0-9]{40}$/);
+  assert.match(values["backend-commit"],/^[a-f0-9]{40}$/);
+  assert.ok(values.chrome.startsWith("/") && !values.chrome.includes("\\0"),
+    "Absolute Chrome executable required");
+  return {origin:origin(values.origin),apiOrigin:origin(values["api-origin"]),
+    clientId:Number(values.client),commit:values.commit,backendCommit:values["backend-commit"],chrome:values.chrome};
+}
+
+// Intercept release-namespace writes before network dispatch, including
+// the same-origin proxy. Only one exact evidence POST may be armed by
+// the trusted runner after its observations have completed.
+export function createReleaseWriteGuard({origin,apiOrigin,clientId}) {
+  const origins=new Set([origin,apiOrigin]);
+  const receiptPath="/api/clientflow/release-administration/live-browser-receipt/"+clientId;
+  let armed=false,used=false,blocked=false;
+  const patterns=[...origins].flatMap(base=>[
+    {urlPattern:base+"/api/clientflow/*",requestStage:"Request"},
+    {urlPattern:base+"/api/clients/*/clientflow-deployments*",requestStage:"Request"},
+  ]);
+  return {patterns,arm(){
+    assert.ok(!armed&&!used&&!blocked,"Receipt admission unavailable");
+    armed=true;
+  },decide(url,method){
+    let u;
+    try{u=new URL(url);}catch{blocked=true;return false;}
+    if(!origins.has(u.origin)||u.username||u.password){blocked=true;return false;}
+    if(["GET","HEAD","OPTIONS"].includes(method))return true;
+    if(armed&&!used&&method==="POST"&&u.origin===apiOrigin&&u.pathname===receiptPath&&
+        !u.search&&!u.hash){
+      used=true;armed=false;return true;
+    }
+    blocked=true;armed=false;return false;
+  },failed(){blocked=true;armed=false;},assertClean(){
+    assert.ok(!blocked,"Unexpected release namespace write or interception failure");
+  },assertConsumed(){
+    assert.ok(used&&!armed&&!blocked,"Exact evidence POST was not admitted");
+  }};
+}
+
+function operationKey(url,method,apiOrigin,clientId) {
+  try {
+    const u=new URL(url);
+    if(u.origin!==apiOrigin || u.username || u.password)return null;
+    const paths=method==="GET"?new Map([
+      ["/api/auth/me","auth"],
+      ["/api/clients/"+clientId+"/chrome-status","control_room"],
+      ["/api/clients/"+clientId+"/livestream-diagnostics","diagnostics"],
+      ["/api/clientflow/release-administration","release_administration"],
+    ]):method==="POST"?new Map([
+      ["/api/livestream-v2/hls/"+clientId+"/viewer-heartbeat","viewer_heartbeat"],
+      ["/api/livestream-v2/hls/"+clientId+"/viewer-leave","viewer_leave"],
+    ]):null;
+    return paths?.get(u.pathname)||null;
+  }catch{return null;}
+}
+function freshResponse(response) {
+  return response?.status===200 && !response.fromDiskCache &&
+    !response.fromServiceWorker && !response.fromPrefetchCache;
+}
+export function exactApiRead(response,apiOrigin,clientId) {
+  return freshResponse(response)?operationKey(response.url,"GET",apiOrigin,clientId):null;
+}
+
+// The CDP transport supplies events, not application success flags. Count
+// only exact request/response pairs which finish after a new request started.
+// No request/response body, headers, raw URLs or credentials are retained.
+export function createLiveNetworkObservation({apiOrigin,clientId,now=()=>performance.now()}) {
+  const pending=new Map(),latest=new Map(),first=new Map(),bodyRequests=new Map();
+  let sequence=0,watchedReceipt=null,orderWriteSeen=false;
+  function keyFor(url,verb){
+    if(watchedReceipt&&verb==="GET"&&url===apiOrigin+watchedReceipt.path)return "order_receipt";
+    return operationKey(url,verb,apiOrigin,clientId);
+  }
+  function observe(method,params) {
+    const id=params?.requestId;
+    if(typeof id!=="string"||!id)return;
+    if(method==="Network.requestWillBeSent"){
+      const old=pending.delete(id);
+      if(old||params.redirectResponse)return;
+      const verb=params.request?.method;
+      try{
+        const u=new URL(params.request?.url);
+        if(u.origin===apiOrigin&&verb==="POST"&&
+          (u.pathname==="/api/clientflow/standard-deployments/managed"||
+           /^\/api\/clientflow\/release-administration\/rollback\/clients\/\d+\/orders$/.test(u.pathname)))
+          orderWriteSeen=true;
+      }catch{ /* not a canonical request */ }
+      const key=keyFor(params.request?.url,verb);
+      if(!key)return;
+      if(pending.size>=256)pending.delete(pending.keys().next().value);
+      pending.set(id,{key,verb,sequence:++sequence,startedAt:now(),responded:false});
+    }else if(method==="Network.requestServedFromCache"||method==="Network.loadingFailed"){
+      pending.delete(id);
+    }else if(method==="Network.responseReceived"){
+      const row=pending.get(id);
+      if(!row)return;
+      if(!freshResponse(params.response)||
+        keyFor(params.response.url,row.verb)!==row.key){
+        pending.delete(id);return;
+      }
+      row.responded=true;
+    }else if(method==="Network.loadingFinished"){
+      const row=pending.get(id);
+      pending.delete(id);
+      if(!row?.responded)return;
+      const receipt={sequence:row.sequence,startedAt:row.startedAt,completedAt:now()};
+      if(!first.has(row.key)||first.get(row.key).sequence>row.sequence)first.set(row.key,receipt);
+      if(!latest.has(row.key)||latest.get(row.key).sequence<row.sequence){
+        latest.set(row.key,receipt);
+        // Keep only a CDP locator for the three exact display projections,
+        // never the body, headers, auth response or write request.
+        if(["control_room","diagnostics","release_administration"].includes(row.key))
+          bodyRequests.set(row.key,{requestId:id,sequence:row.sequence});
+      }
+    }
+  }
+  return {observe,mark:()=>sequence,orderWriteSeen:()=>orderWriteSeen,
+    watchOrderReceipt:(kind,id)=>{
+      assert.ok(["update","server","local"].includes(kind)&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id));
+      watchedReceipt={path:kind==="update"?"/api/clientflow/standard-deployments/managed/receipts/"+id:
+        "/api/clientflow/release-administration/rollback/clients/"+clientId+"/orders/"+id};
+      latest.delete("order_receipt");
+      for(const [request,row] of pending)if(row.key==="order_receipt")pending.delete(request);
+      return sequence;
+    },
+    after:(key,mark=0)=>Boolean(latest.get(key)?.sequence>mark),
+    first:(key)=>first.has(key)?{...first.get(key)}:null,
+    latest:(key)=>latest.has(key)?{...latest.get(key)}:null,
+    latestProjectionRequest:(key,mark)=>bodyRequests.get(key)?.sequence>mark?
+      {...bodyRequests.get(key)}:null};
+}
+
+export function advancingVideo(first,last) {
+  return Boolean(first && last && first.ready && last.ready &&
+    Number.isFinite(first.time) && Number.isFinite(last.time) &&
+    last.time>first.time+0.15 && first.width===last.width && first.height===last.height &&
+    Number.isSafeInteger(first.presentedFrames) && first.presentedFrames>=1 &&
+    Number.isSafeInteger(last.presentedFrames) && last.presentedFrames>first.presentedFrames &&
+    Number.isSafeInteger(last.width) && Number.isSafeInteger(last.height) &&
+    last.width>=16 && last.height>=16 && last.width*last.height<=32*1024*1024);
+}
+
+// Browser activation is not instantaneous. Bound the observed hidden
+// duration on both sides rather than pretending CDP command time equals
+// the actual visibility event. Exact 29/30 and 179/180 remain CI contracts.
+export function hiddenDuration({hideStarted,hiddenObserved,showStarted,visibleObserved}) {
+  assert.ok([hideStarted,hiddenObserved,showStarted,visibleObserved].every(Number.isFinite));
+  assert.ok(hideStarted<=hiddenObserved && hiddenObserved<=showStarted && showStarted<=visibleObserved);
+  return {minimum:showStarted-hiddenObserved,maximum:visibleObserved-hideStarted};
+}
+export function expiryWindow(navigationAt,heartbeatAt) {
+  assert.ok(Number.isFinite(navigationAt)&&Number.isFinite(heartbeatAt)&&
+    navigationAt<=heartbeatAt&&heartbeatAt-navigationAt<=30000,
+    "Viewing period start is insufficiently bounded");
+  return {earliest:navigationAt+180000,latest:heartbeatAt+183000};
+}
+
+export function sameRdp(first,last) {
+  return Boolean(first && last && first.connected===true && last.connected===true &&
+    Number.isFinite(first.documentEpoch) && first.documentEpoch===last.documentEpoch &&
+    first.width===last.width && first.height===last.height &&
+    Number.isSafeInteger(last.width) && Number.isSafeInteger(last.height) &&
+    last.width>=16 && last.height>=16);
+}
+
+const SHA=/^[a-f0-9]{64}$/;
+const CHECKPOINT_KEYS=["schema_version","client_id","runtime_commit","epoch","session",
+  "sampled_at","rd_present","rd","media","control_room_projection_verified",
+  "release_administration_projection_verified","physical_qualification",
+  "promotion_authorized","deployment_authorized"].sort();
+const isDigest=value=>typeof value==="string"&&SHA.test(value);
+export function validateCheckpoint(value,{clientId,backendCommit}) {
+  assert.ok(value&&typeof value==="object"&&!Array.isArray(value));
+  assert.deepEqual(Object.keys(value).sort(),CHECKPOINT_KEYS);
+  assert.ok(value.schema_version===2&&value.client_id===clientId&&
+    value.runtime_commit===backendCommit&&isDigest(value.epoch)&&isDigest(value.session));
+  assert.ok(typeof value.sampled_at==="string"&&Number.isFinite(Date.parse(value.sampled_at)));
+  assert.ok(typeof value.rd_present==="boolean"&&(value.rd===null||isDigest(value.rd)));
+  assert.ok(value.rd_present||value.rd===null);
+  if(value.media!==null){
+    assert.ok(value.rd_present&&value.rd!==null&&value.media&&typeof value.media==="object");
+    assert.deepEqual(Object.keys(value.media).sort(),["generation","sequence"]);
+    assert.ok(isDigest(value.media.generation)&&Number.isSafeInteger(value.media.sequence)&&value.media.sequence>=0);
+  }
+  assert.ok(value.control_room_projection_verified===true&&
+    value.release_administration_projection_verified===true&&
+    value.physical_qualification===false&&value.promotion_authorized===false&&
+    value.deployment_authorized===false);
+  return value;
+}
+export function sameCheckpoint(first,last) {
+  return first.epoch===last.epoch && first.session===last.session &&
+    first.runtime_commit===last.runtime_commit && first.client_id===last.client_id &&
+    Date.parse(first.sampled_at)<Date.parse(last.sampled_at);
+}
+export function verifyServerCorrelation(baseline,first,last,final,expected) {
+  for(const item of [baseline,first,last,final])validateCheckpoint(item,expected);
+  assert.ok(sameCheckpoint(baseline,first)&&sameCheckpoint(first,last)&&sameCheckpoint(last,final),
+    "Installation or ordinary login context changed");
+  assert.ok(!baseline.rd_present&&baseline.rd===null&&
+    first.rd_present&&last.rd_present&&final.rd_present&&
+    first.rd!==null&&first.rd===last.rd&&first.rd===final.rd,
+    "Ordinary native RD relay identity changed");
+  assert.ok(first.media && last.media && first.media.generation===last.media.generation &&
+    first.media.sequence<last.media.sequence,"No actual HLS publication advance during ordinary RD");
+  return true;
+}
+export function liveReport({clientId,commit,backendCommit,observations,checkpoints}) {
+  const required=["release_administration","rd_connection","livestream_initial_playback",
+    "short_real_tab_switch","hidden_timeout_and_resume","absolute_timeout_and_restart",
+    "rd_connection_preserved","control_room_system","control_room_network",
+    "control_room_configuration","control_room_diagnostics"];
+  assert.ok(Number.isSafeInteger(clientId)&&clientId>0);
+  assert.match(commit,/^[a-f0-9]{40}$/);
+  assert.deepEqual(Object.keys(observations).sort(),required.slice().sort());
+  assert.ok(required.every(key=>observations[key]===true));
+  assert.match(backendCommit,/^[a-f0-9]{40}$/);
+  assert.ok(Array.isArray(checkpoints)&&checkpoints.length===4);
+  verifyServerCorrelation(...checkpoints,{clientId,backendCommit});
+  return {schema_version:2,scope:"live_authenticated_operator_browser_observation",
+    client_id:clientId,frontend_commit:commit,backend_commit:backendCommit,observations,
+    server_installation_binding_verified:true,server_rd_hls_correlation_verified:true,
+    trusted_browser_receipt_verified:false,physical_qualification:false,
+    human_attestation_created:false,promotion_authorized:false,deployment_authorized:false};
+}

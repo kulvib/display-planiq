@@ -51,6 +51,7 @@ const inventoryPath=base+"/rollback/clients/9003/inventory";
 const surveyIds=new Set(),unexpected=[];
 const updateOrders=new Map(),rollbackOrders=new Map(),usedSurveys=new Set();
 let updateReads=0,rollbackReads=0;
+const controlRoomReads=new Set();
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[a-f0-9]{12}$/;
 const orderPath="/api/clientflow/standard-deployments/managed";
 const rollbackPath=base+"/rollback/clients/9003/orders";
@@ -167,6 +168,25 @@ const fixture={
         }
         if(m==="GET"&&p.startsWith(inventoryPath+"/")&&surveyIds.has(p.slice(inventoryPath.length+1)))
           return send(res,inventory(p.slice(inventoryPath.length+1)));
+        // Only these exact read-only synthetic Control Room endpoints are
+        // permitted. No production auth, configuration or system command.
+        if(m==="GET"){
+          const reads={
+            "/api/auth/me":{id:808,username:"synthetic-superadmin",role:"superadmin",organization_id:null},
+            "/api/clientflow/releases":{latest_stable:"9.8.6",releases:[]},
+            "/api/clients/9003/clientflow-recovery-gate":{blocked:false},
+            "/api/clientflow/standard-deployments/managed/clients/9003/preview":
+              {available:false,rollback_available:false,reason_code:"policy_closed"},
+            "/api/organizations/":[{id:31,name:"Synthetic A"}],
+            "/api/clients/9003/livestream-diagnostics":{
+              client_id:9003,generation_current:true,media_recent:true,agent_fresh:true,
+              generation_state:"running",producer_state:"running"},
+          };
+          if(Object.hasOwn(reads,p)){
+            controlRoomReads.add(p);
+            return send(res,reads[p]);
+          }
+        }
         unexpected.push(m+" "+p);
         return send(res,{detail:"Fixture endpoint not allowed"},403);
       })().catch(()=>{unexpected.push("invalid fixture request");send(res,{detail:"Fixture refused"},400);});
@@ -181,6 +201,14 @@ const expected=[
   "rollback_live_status_invalidates_review","rollback_local_exact_order_and_receipt_recovery",
   "rollback_server_exact_order_and_receipt_recovery",
   "livestream_fullscreen_native_zoom_fit_scroll_same_video",
+  "desktop_hook_short_visibility_keeps_viewer",
+  "desktop_hook_hidden_timeout_preserves_absolute_period",
+  "desktop_hook_absolute_expiry_frozen_frame_explicit_restart",
+  "control_room_system_updates_current_and_stale_fail_closed",
+  "control_room_network_projection_updates_without_remount",
+  "control_room_configuration_draft_and_current_projection",
+  "control_room_diagnostics_generation_bound_read",
+  "control_room_display_sleep_wake_buttons_pending_and_confirmed",
 ];
 function chrome(){
   for(const name of ["google-chrome","google-chrome-stable","chromium","chromium-browser"]){
@@ -321,6 +349,11 @@ try{
   assert.equal(rollbackOrders.size,2);
   assert.equal(rollbackReads,2);
   assert.equal(usedSurveys.size,2);
+  assert.deepEqual([...controlRoomReads].sort(),[
+    "/api/auth/me","/api/clientflow/releases","/api/clients/9003/clientflow-recovery-gate",
+    "/api/clientflow/standard-deployments/managed/clients/9003/preview",
+    "/api/organizations/","/api/clients/9003/livestream-diagnostics",
+  ].sort(),"Control Room fixture did not exercise the exact read routes");
   assert.ok(surveyIds.size>=3&&surveyIds.size<=5,"Unexpected rollback inventory reuse or polling");
   assert.ok(snapshotCount>=3,"Realtime status was not refetched");
   console.log(JSON.stringify({...report,unexpected_api_calls:0,review_count:reviewCount,release_snapshot_count:snapshotCount,

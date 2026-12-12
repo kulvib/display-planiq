@@ -32,6 +32,10 @@ def main():
     os.environ["WAYLAND_DISPLAY"]=_wayland_display()
     import gi
     gi.require_version("Gtk","4.0")
+    gi.require_version("Gdk","4.0")
+    # Fail before creating a window if the native GTK draw callback cannot
+    # receive a Cairo context. Ubuntu system Python owns both bindings.
+    gi.require_foreign("cairo")
     from gi.repository import Gdk, Gio, GLib, Gtk
 
     app=Gtk.Application(application_id="dk.clientflow.RdpInputQualification",

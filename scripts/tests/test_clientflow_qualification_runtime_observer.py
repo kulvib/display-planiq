@@ -320,3 +320,36 @@ def test_calendar_is_the_33rd_mandatory_gate_not_an_optional_legacy_field():
     report["checks"].pop("calendar_scheduled_sleep_wake_reboot")
     with pytest.raises(ValueError):
         observer.aggregate_counts(report)
+
+
+
+@pytest.mark.parametrize("count", [1, 25, 100, 200])
+def test_calendar_diagnostics_respect_fleet_count_and_required_gate(count):
+    report = fleet_report(count)
+    name = "calendar_scheduled_sleep_wake_reboot"
+    report["checks"][name] = {"pass": 0, "fail": 0, "not_observed": count}
+    report["blockers"] = [name]
+    report["all_required_checks_passed"] = False
+    report["calendar_diagnostics"] = {"calendar_prior_installation_or_credential": count}
+    counts = observer.aggregate_counts(report)
+    assert counts["gate_counts"] == {"pass": 32, "fail": 0, "not_observed": 1}
+    for bad in ({"calendar_prior_installation_or_credential": count+1},
+                {"calendar_evidence_invalid": 1}, {"private": 1},
+                {"calendar_cycle_missing": True},
+                {"calendar_cycle_missing": count, "calendar_boot_grace": 1}):
+        with pytest.raises(ValueError):
+            observer.aggregate_counts({**report, "calendar_diagnostics": bad})
+
+
+def test_calendar_diagnostics_are_allowlisted_and_never_grant_pass():
+    report = sample()
+    row = next(r for r in report["checks"] if r["check"] == "calendar_scheduled_sleep_wake_reboot")
+    row["diagnostic"] = "calendar_prior_installation_or_credential"
+    result = observer.summarize(report, runtime_commit="b"*40, release=report["release"])
+    assert result["calendar_diagnostic"] == row["diagnostic"]
+    assert result["checks"][row["check"]] == "NOT_OBSERVED"
+    assert not result["promotion_authorized"]
+    for bad in ("private", "calendar_evidence_invalid", ["calendar_cycle_missing"]):
+        row["diagnostic"] = bad
+        with pytest.raises(ValueError):
+            observer.summarize(report, runtime_commit="b"*40, release=report["release"])

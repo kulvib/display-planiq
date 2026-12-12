@@ -426,8 +426,9 @@ def record_remote_desktop_event(
     from .clientflow_shout_qualification import PROOF as SHOUT_PROOF
     from .clientflow_native_rdp_qualification import PROOF as NATIVE_RDP_PROOF, FUNCTIONAL_EVENTS, is_functional_probe
     from . import clientflow_visual_shout_qualification as visual
+    from .clientflow_operator_browser_receipt import EVENT as OPERATOR_BROWSER_PROOF
     if (event_name in {qualification.START, qualification.PROOF, SHOUT_PROOF, NATIVE_RDP_PROOF,
-                      visual.START, visual.PROOF} | FUNCTIONAL_EVENTS
+                      visual.START, visual.PROOF, OPERATOR_BROWSER_PROOF} | FUNCTIONAL_EVENTS
             or qualification.is_probe(row) or visual.is_probe(row) or is_functional_probe(row)):
         raise HTTPException(status_code=403, detail="Machine qualification journal is server-owned")
     if not event_name:

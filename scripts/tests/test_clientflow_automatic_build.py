@@ -157,3 +157,25 @@ def test_existing_candidate_attempt_skips_new_build_only_checks(tmp_path, monkey
     assert gate.run() == "BUILD_ALREADY_ATTEMPTED_NO_DISPATCH"
     assert not any("--method" in call for call in calls)
     assert "CLIENTFLOW_BUILD_STAGE=attempt_inventory" in capsys.readouterr().out
+
+
+def test_cairo_host_only_lock_change_preserves_verified_transport_members():
+    from scripts import build_clientflow_runtime_input_transport as builder
+    from scripts import materialize_clientflow_runtime_inputs as materializer
+    from scripts.tests.qualification_registry_fixture import historical_1259_source_bytes
+
+    historical = ROOT / "scripts/tests/fixtures/clientflow_1259_runtime_platform_inputs.lock.json"
+    current = ROOT / "client/release/runtime-platform-inputs.lock.json"
+    assert historical.read_bytes() == historical_1259_source_bytes(
+        "client/release/runtime-platform-inputs.lock.json")
+    old_lock, old_members = builder._load_lock(historical)
+    new_lock, new_members = builder._load_lock(current)
+    # The transport TAR contains only these exact declared artifact bytes,
+    # never the APT host-requirement document. Do not waive lock validation.
+    pin = json.loads((ROOT / "client/release/automatic-build-transport.json").read_bytes())
+    if pin["runtime_inputs_sha256"] == "14c5fee3193b8a8c93559643afa5bf96de910ca64233e483628aafee643021fb":
+        assert old_members == new_members
+        assert materializer._load_lock(historical)[1] == materializer._load_lock(current)[1]
+        assert {k: v for k, v in old_lock.items() if k != "host_requirements"} == {
+            k: v for k, v in new_lock.items() if k != "host_requirements"}
+    assert pin["platform_lock_sha256"] == hashlib.sha256(current.read_bytes()).hexdigest()

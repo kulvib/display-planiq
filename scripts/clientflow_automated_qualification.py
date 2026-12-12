@@ -18,7 +18,10 @@ from scripts.audit_clientflow_managed_retention import collect_database
 from scripts.clientflow_qualification_reentry import observe_cycles
 from scripts.clientflow_qualification_source_ci import matches_source_observation
 from scripts.clientflow_qualification_live_runtime import observe_live_runtime
-from service1.clientflow_qualification_summary import FUNCTIONAL_REQUIRED, MACHINE_REQUIRED
+from scripts import clientflow_qualification_release_administration as release_admin
+from service1.clientflow_qualification_summary import (
+    FUNCTIONAL_REQUIRED, MACHINE_REQUIRED, CALENDAR_DIAGNOSTIC_STATES,
+)
 from service1.clientflow_qualification_summary import LIVE_REQUIRED as LIVE_REQUIRED
 
 SCHEMA_VERSION = 1
@@ -141,7 +144,7 @@ def observe_machine_qualification(session, client_id, *, expected_runtime_commit
     database = collect_database(session, registry, now=now)
     return _observe_client(session, client_id, registry=registry, database=database,
         expected_runtime_commit=expected_runtime_commit, store_verified=store_verified,
-        now=now, source_ci=source_ci)
+        now=now, source_ci=source_ci, release_admin_reader=release_admin.reader(session))
 
 
 def observe_fleet_qualification(session, client_ids, *, expected_runtime_commit,
@@ -163,13 +166,14 @@ def observe_fleet_qualification(session, client_ids, *, expected_runtime_commit,
         return []
     registry = managed.load_registry()
     database = collect_database(session, registry, now=now)
+    read_release_admin = release_admin.reader(session)
     return [_observe_client(session, cid, registry=registry, database=database,
         expected_runtime_commit=expected_runtime_commit, store_verified=store_verified,
-        now=now, source_ci=source_ci) for cid in sorted(client_ids)]
+        now=now, source_ci=source_ci, release_admin_reader=read_release_admin) for cid in sorted(client_ids)]
 
 
 def _observe_client(session, client_id, *, registry, database, expected_runtime_commit,
-                    store_verified, now, source_ci):
+                    store_verified, now, source_ci, release_admin_reader=None):
     managed.require(type(client_id) is int and client_id > 0, "Invalid test client")
     from service1 import clientflow_machine_install as machine
     policy = machine.current_install_policy()
@@ -245,6 +249,18 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                 runtime_commit=expected_runtime_commit,now=now)
         except native_rdp.DENIED:
             rd_failed = True
+    # The independently trusted runner receipt is reverified from the
+    # server-owned journal. Its human login and machine key never authorize
+    # deployment, and its read-only UI observations are not order receipts.
+    from service1 import clientflow_operator_browser_receipt as operator_browser
+    browser_receipt = None
+    browser_receipt_failed = False
+    if live[0].get("evidence", {}).get("boot_id"):
+        try:
+            browser_receipt = operator_browser.observe(session,client_id,
+                runtime_commit=expected_runtime_commit,now=now)
+        except operator_browser.DENIED:
+            browser_receipt_failed = True
     for name in FUNCTIONAL_REQUIRED[1:]:
         if name in {"selected_server_rollback", "selected_local_rollback", "forward_reinstall_after_selected_rollback"}:
             kind = {"selected_server_rollback": "server", "selected_local_rollback": "local"}.get(name)
@@ -330,6 +346,28 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                 checks.append(_entry(name,"FAIL","authenticated_actual_published_media_browser_frames"))
         elif name == "livestream_actual_frames_and_proportions" and publication is not None:
             checks.append(_entry(name,"NOT_OBSERVED","server_media_publication_only",supporting_evidence=publication))
+        elif name == "livestream_tab_visibility_and_concurrent_remote_desktop" and rd_functional is not None:
+            if browser_receipt_failed:
+                checks.append(_entry(name,"FAIL","trusted_live_operator_browser_journal"))
+                continue
+            if (browser_receipt is not None
+                    and browser_receipt["deployment_id"]==rd_functional["deployment_id"]
+                    and browser_receipt["boot_id"]==rd_functional["boot_id"]
+                    and browser_receipt["runtime_commit"]==rd_functional["runtime_commit"]
+                    and all(browser_receipt[k] is True for k in ("trusted_browser_receipt_verified",
+                        "actual_browser_playback_and_tab_visibility_verified","concurrent_ordinary_native_rd_verified"))):
+                checks.append(_entry(name,"PASS","trusted_live_operator_browser_and_functional_rd_journal",
+                                     evidence=browser_receipt))
+                continue
+            from service1 import clientflow_qualification_media_overlap as overlap
+            try:
+                proof = overlap.observe(session, client_id, rd_functional,
+                    runtime_commit=expected_runtime_commit, now=now)
+                checks.append(_entry(name, "NOT_OBSERVED",
+                    "authenticated_concurrent_media_publication_only",
+                    **({"supporting_evidence": proof} if proof else {})))
+            except overlap.DENIED:
+                checks.append(_entry(name, "FAIL", "authenticated_concurrent_media_publication_only"))
         elif name == "calendar_scheduled_sleep_wake_reboot":
             calendar = live[0].get("evidence", {}).get("calendar_qualification", {})
             state = calendar.get("state", "NOT_OBSERVED")
@@ -340,8 +378,43 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                 state = "NOT_OBSERVED"
             if state == "PASS" and not isinstance(proof, dict):
                 state = "NOT_OBSERVED"
+            diagnostic = calendar.get("diagnostic")
+            details = {"evidence": proof} if state == "PASS" else {}
+            if isinstance(diagnostic, str) and CALENDAR_DIAGNOSTIC_STATES.get(diagnostic) == state:
+                details["diagnostic"] = diagnostic
             checks.append(_entry(name, state, "authenticated_calendar_sleep_reboot_and_restored_kiosk",
-                **({"evidence": proof} if state == "PASS" else {})))
+                **details))
+        elif name == "browser_release_administration" and release_admin_reader is not None and (
+                live[0].get("evidence", {}).get("boot_id") and all(
+                    row["state"] == "PASS" for row in checks[:9])):
+            try:
+                from service1.clientflow_qualification_installation import resolve
+                epoch, exact_policy = resolve(session, client_id)
+                managed.require(exact_policy == policy, "Release administration epoch differs")
+                proof = release_admin.compare_projection(release_admin_reader(), policy,
+                    client_id=client_id, completed_at=epoch.completed_at, now=now)
+                same_browser = (proof and browser_receipt and
+                    browser_receipt.get("trusted_browser_receipt_verified") is True
+                    and browser_receipt.get("release_administration_rendered_values_verified") is True
+                    and browser_receipt.get("release_administration_read_only_refresh_verified") is True
+                    and browser_receipt.get("deployment_id")==epoch.id
+                    and browser_receipt.get("boot_id")==live[0]["evidence"]["boot_id"]
+                    and browser_receipt.get("runtime_commit")==expected_runtime_commit)
+                if browser_receipt_failed:
+                    checks.append(_entry(name,"FAIL","trusted_live_operator_browser_journal"))
+                elif (same_browser and browser_receipt.get("browser_order_receipt_verified") is True
+                      and proof.get("closed_release_projection_verified") is True
+                      and proof.get("installed_version_projection_verified") is True
+                      and {row["installation_source"] for row in cycles}=={"server","local"}):
+                    checks.append(_entry(name,"PASS","trusted_browser_historical_receipt_recovery_and_authenticated_current_cycles",
+                        evidence={"projection":proof,"browser":browser_receipt}))
+                else:
+                    support={"projection":proof,"browser":browser_receipt} if same_browser else proof
+                    checks.append(_entry(name, "NOT_OBSERVED",
+                        "authenticated_installation_release_administration_projection_only",
+                        **({"supporting_evidence": support} if support else {})))
+            except release_admin.DENIED:
+                checks.append(_entry(name, "FAIL", "authenticated_installation_release_administration_projection_only"))
         elif name == "system_network_diagnostics_configuration_updates" and all(row["state"]=="PASS" for row in live):
             from scripts.clientflow_qualification_control_room import observe as observe_control_room
             from scripts.clientflow_qualification_live_runtime import DENIED as CONTROL_ROOM_DENIED
@@ -351,8 +424,24 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                                 "Control Room installation missing")
                 proof=observe_control_room(session,client_id,policy,now=now,
                     completed_at=latest.completed_at,boot=live[0]["evidence"]["boot_id"])
-                checks.append(_entry(name,"NOT_OBSERVED","authenticated_control_room_projection_only",
-                    **({"supporting_evidence":proof} if proof else {})))
+                if browser_receipt_failed:
+                    checks.append(_entry(name,"FAIL","trusted_live_operator_browser_journal"))
+                elif (proof and browser_receipt
+                      and browser_receipt.get("deployment_id")==latest.id
+                      and browser_receipt.get("boot_id")==live[0]["evidence"]["boot_id"]
+                      and browser_receipt.get("runtime_commit")==expected_runtime_commit
+                      and all(browser_receipt.get(k) is True for k in (
+                          "trusted_browser_receipt_verified","control_room_rendered_values_verified",
+                          "control_room_automatic_refresh_verified"))
+                      and all(proof.get(k) is True for k in (
+                          "system_projection_verified","network_projection_verified",
+                          "diagnostics_projection_verified","configuration_projection_verified",
+                          "update_inventory_projection_verified"))):
+                    checks.append(_entry(name,"PASS","trusted_live_control_room_rendering_and_current_runtime",
+                        evidence={"projection":proof,"browser":browser_receipt}))
+                else:
+                    checks.append(_entry(name,"NOT_OBSERVED","authenticated_control_room_projection_only",
+                        **({"supporting_evidence":proof} if proof else {})))
             except CONTROL_ROOM_DENIED:
                 checks.append(_entry(name,"FAIL","authenticated_control_room_projection_only"))
         else:

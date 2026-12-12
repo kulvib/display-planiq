@@ -145,3 +145,55 @@ def test_presentation_marker_stays_fixed_until_deliberate_arming_and_pointer():
     assert c.marker==initial
     assert c.motion(*q.LEFT)
     assert c.marker!=initial and c.phase=="click"
+
+
+def test_native_rdp_cairo_host_dependencies_are_canonical(monkeypatch):
+    from clientflow_runtime import platform_prepare as prepare
+
+    repo = Path(__file__).resolve().parents[2]
+    monkeypatch.setattr(prepare, "LOCK_PATH", repo / "client/release/runtime-platform-inputs.lock.json")
+    rows = prepare._requirements()
+    required = {row["package"]: row["minimum_version"] for row in rows}
+    assert required["python3-cairo"] == "1.27.0-2build2"
+    assert required["python3-gi-cairo"] == "3.56.2-1"
+    missing = {"python3-cairo", "python3-gi-cairo"}
+    installed = {name: version for name, version in required.items() if name not in missing}
+    calls = []
+
+    def run(command, *, timeout):
+        calls.append(command)
+        if "install" in command:
+            assert command[-2:] == ["python3-cairo", "python3-gi-cairo"]
+            assert "--no-install-recommends" in command
+            installed.update({name: required[name] for name in missing})
+        return ""
+
+    monkeypatch.setattr(prepare, "_installed_version", installed.get)
+    monkeypatch.setattr(prepare, "_version_at_least", lambda observed, minimum: observed == minimum)
+    monkeypatch.setattr(prepare, "_run", run)
+    prepare._ensure_packages(rows)
+    assert len(calls) == 2 and "update" in calls[0]
+    calls.clear()
+    prepare._ensure_packages(rows)
+    assert not calls
+
+
+def test_native_rdp_surface_rejects_missing_cairo_before_gtk_import(monkeypatch):
+    import types
+    from clientflow_runtime import native_rdp_input_surface as surface
+
+    calls = []
+    def require_foreign(namespace):
+        calls.append(namespace)
+        raise ImportError("No Cairo foreign converter")
+
+    gi = types.SimpleNamespace(require_version=lambda *args: calls.append(args),
+                               require_foreign=require_foreign)
+    monkeypatch.setitem(sys.modules, "gi", gi)
+    monkeypatch.setattr(sys, "argv", ["native-rdp-input", '{"seed":"' + SEED + '"}'])
+    monkeypatch.setattr(surface, "_wayland_display", lambda: "wayland-test")
+    monkeypatch.setenv("GDK_BACKEND", "wayland")
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-test")
+    with pytest.raises(ImportError, match="No Cairo foreign converter"):
+        surface.main()
+    assert calls == [("Gtk", "4.0"), ("Gdk", "4.0"), "cairo"]

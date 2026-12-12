@@ -139,6 +139,9 @@ def test_running_app_exposes_only_managed_release_administration():
     standard = "/api/clientflow/standard-deployments"
     assert {(method, path) for method, path in live if path == admin or path.startswith(admin + "/")} == {
         ("GET", admin),
+        ("GET", admin + "/live-browser-checkpoint/{client_id}"),
+        ("GET", admin + "/live-browser-order-receipts/{client_id}"),
+        ("POST", admin + "/live-browser-receipt/{client_id}"),
         ("GET", admin + "/rotation-inventory"),
         ("POST", admin + "/rotation-inventory"),
         ("GET", admin + "/rotation-inventory/{survey_id}"),
@@ -182,6 +185,25 @@ def test_running_app_exposes_only_managed_release_administration():
     assert not any(path.startswith("/api/clientflow/release-pilot-") for _, path in live)
     assert not any(path.startswith("/api/clientflow/release-pilot-") for path in paths)
     assert paths[admin]["get"]["operationId"].startswith("read_managed_release_administration_")
+    checkpoint = paths[admin + "/live-browser-checkpoint/{client_id}"]
+    assert set(checkpoint) == {"get"}
+    operation = checkpoint["get"]
+    assert operation["operationId"].startswith("live_browser_checkpoint_")
+    assert operation.get("security") and "requestBody" not in operation
+    assert "200" in operation["responses"]
+    assert {(p["name"], p["in"], p["required"]) for p in operation["parameters"]} == {
+        ("client_id", "path", True),
+        ("challenge", "query", False),
+    }
+    history = paths[admin + "/live-browser-order-receipts/{client_id}"]
+    assert set(history)=={"get"} and history["get"].get("security")
+    assert "requestBody" not in history["get"]
+    receipt = paths[admin + "/live-browser-receipt/{client_id}"]
+    assert set(receipt) == {"post"}
+    assert receipt["post"].get("security")
+    schema = _resolve_ref(app.openapi(), _json_schema(receipt["post"]["requestBody"]["content"]))
+    assert set(schema["properties"]) == set(schema["required"]) == {"report", "signature"}
+    assert schema["additionalProperties"] is False
     direct = "/api/clients/{client_id}/clientflow-deployments"
     assert ("GET", direct) in live and ("GET", direct + "/active") in live
     assert ("POST", direct) not in live and "post" not in paths[direct]

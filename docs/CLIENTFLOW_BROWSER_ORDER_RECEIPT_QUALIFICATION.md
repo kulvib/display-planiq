@@ -19,3 +19,39 @@ The fixture cannot contact Render or Viborg1 and cannot grant installation,
 rollback or promotion authority. This is executable synthetic browser
 regression, not live browser or physical acceptance. No backend schema,
 release policy or production data is changed.
+
+
+## 69F-I233 — executable desktop session and Control Room browser regression
+
+Extend the same isolated Chromium suite, keeping all existing release
+order/receipt assertions. Exercise the actual desktop React session hook,
+in-memory decoded-media frame capture and restart overlay at the 29/30 s
+and 179/180 s boundaries using a test-only injected wall clock
+and synthetic visibility events. These are deliberately not claims about
+real browser tab visibility or concurrent live RD. Headless/remote CDP
+tab activation did not yield visibility events in the local probe.
+Verify the actual rendered Control Room information panels under the
+normal AuthProvider and synthetic auth/me, exact bounded read-only
+fixture routes, current and stale update inventory, network transitions,
+configuration draft preservation/reset and generation-bound diagnostics.
+Unexpected routes, mutations and browser exceptions fail CI. The
+existing synthetic release administration suite still verifies exact
+orders, receipts and the closed policy. No production code, credential,
+client, power/configuration state or qualification gate is modified.
+
+
+## 69F-I234 — boundary regression and live evidence separation
+
+The desktop timeout preserves the last successfully decoded native aspect
+ratio rather than reverting to reported display metadata after teardown.
+The canvas remains bounded and local. Test the actual 29/30 and 179/180
+second boundaries, including absolute expiry during a hidden interval.
+The server release administration projection is now observed within the
+existing read-only qualification transaction, at most once per fleet
+observation. Compare the exact closed policy, current installed version and
+post-installation report time; export content-free support only. No
+superadmin session is created or impersonated. The browser gate remains
+NOT_OBSERVED even on matching projection. Live browser UI, real tab
+visibility and simultaneous RD still need an independently reviewed
+authenticated producer. Do not equate synthetic UI regressions, ordinary
+viewer heartbeats or separate physical RD/LS proofs with that producer.

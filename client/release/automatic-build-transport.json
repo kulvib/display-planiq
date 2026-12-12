@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "platform_lock_sha256": "00f91a5bb65845223d5a75e6529f060a8bce8f63134140dd032b3074997d6cad",
+  "platform_lock_sha256": "0d8ac246c6b12f1893cede0579eddae85b9af9e8b255f287569967de3ccf1f6d",
   "runtime_inputs_url": "https://github.com/kulvib/display-planiq/releases/download/runtime-inputs-1251-16bfb850aea148894b6d1cb28a09c7e6e188323c-transport/clientflow-runtime-inputs-python-3.13.14-amd64-1251-16bfb850aea148894b6d1cb28a09c7e6e188323c.tar",
   "runtime_inputs_sha256": "14c5fee3193b8a8c93559643afa5bf96de910ca64233e483628aafee643021fb",
   "verified_build_run_id": 47201797829

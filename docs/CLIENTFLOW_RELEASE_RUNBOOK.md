@@ -2431,3 +2431,146 @@ Ordinary catalog, registry, release source and three-package store
 remain unchanged. No rebuild or pilot. No physical PASS is inferred.
 After green PR/main CI, verify quiescence before backend-only deployment;
 then verify actual authenticated installation and qualification.
+
+
+### 69F-I230 — final functional qualification work branch (not release authority)
+
+Release 1264 on Viborg1 reached 26/33, with 0 FAIL and 7 NOT_OBSERVED
+in the Render observation at 2026-12-12T09:55:52Z. The independently
+verified installation/recovery/Server+local rollback/reinstall chain
+completed. The three native functional RD attempts failed before the
+root mapping receipt; the capture journal reported the missing
+cairo.Context foreign converter on each of them. The canonical Ubuntu
+host lock omitted python3-gi-cairo. Declare both Ubuntu system Cairo
+bindings, require the foreign converter before opening the input surface,
+and exercise the GTK snapshot -> Pycairo Context conversion in the
+existing mandatory Ubuntu host capability gate. Host-free tests cover
+additive installation, idempotency and fail-closed surface startup.
+No attempt reset or actual GTK/RDP functional PASS is inferred.
+
+Keep the remaining functional work on this branch until reviewed as a
+coherent package: native RDP physical exercise, Livestream visibility
+and concurrent RD, authenticated Control Room and release administration
+browser evidence, and Calendar. The Calendar gate must observe a real
+scheduled sleep and wake/reboot after the final installation, with
+restored kiosk and current same-boot evidence. Do not copy earlier
+release or boot proofs. Plan around the natural calendar boundary;
+do not force or silently modify the customer's schedule. No new release,
+deployment, promotion, or widening of release authority is implied.
+
+
+I231 CI 48961086417: Ubuntu 26.04 platform proof and PostgreSQL smoke
+succeeded; backend suite failed 11 historical fixture/transport tests.
+Freeze the original exact 1259 platform lock (SHA-256
+00f91a5bb65845223d5a75e6529f060a8bce8f63134140dd032b3074997d6cad) in the historical fixture; do not modify sealed pins.
+The only current lock change is two additive Ubuntu host packages;
+all runtime/platform/bootstrap artifact declarations are identical.
+The deterministic transport builder writes only locked artifact members,
+not the host requirements. GitHub release metadata confirms the existing
+1251 transport asset digest 14c5fee3193b8a8c93559643afa5bf96de910ca64233e483628aafee643021fb
+and size 222248960. Rebind the exact full current lock digest to that
+unchanged transport. No claim of a new archive download; the canonical
+build still independently checks the entire archive/member bytes.
+Keep the historical hash checks and fail-closed full-lock binding intact.
+
+
+I232: exact CI 48961682542 completed with 10 failing historical tests,
+all at the remaining sealed automatic-build-transport.json pin; host
+and frontend proofs and PostgreSQL smoke succeeded. Compare the entire
+branch diff against the 1259 sealed pin set: only the platform lock
+and automatic transport record changed. Preserve both original files
+as independently pinned historical fixtures, never rewrite the pins.
+Calendar is already a required physical cross-boot verifier. Add
+bounded reason codes through the existing read-only observer, shared
+fleet count contract and periodic runtime log (no new polling).
+Distinguish prior installation/credential, missing cycle, boot grace,
+manual override, pending reboot and invalid evidence without inferring
+PASS or changing power/reboot behavior. Validate reason counts for
+1/25/100/200 clients. Observe only a real scheduled sleep and wake after
+final installation; re-observe same-boot functional checks after reboot.
+No calendar configuration edit, reboot request, attempt reset, release
+or authority change. Remaining authenticated browser producers are
+not completed by this change.
+
+
+I233: exact branch CI 48962451864 and PostgreSQL smoke 48962451866
+passed after I232. Extend the actual rendered isolated Chromium
+qualification fixture with desktop session lifecycle, frozen frame and
+explicit restart, and authenticated-fixture Control Room panels.
+The existing release administration browser order/receipt contract
+remains mandatory. Synthetic fixture scope and physical_acceptance=false
+are unchanged. This establishes executable regression coverage for
+the browser portions; it is not the missing live evidence producer.
+Production browser exercise still requires a reviewed narrowly scoped
+real-client/real-server protocol, no synthetic production principal,
+no unverified order, no borrowed CI PASS. No release identity or
+authority change.
+
+
+I234: exact I233 CI 48963658845 and PostgreSQL smoke 48963658955
+passed. Use 29/30 and 179/180 second desktop boundaries instead of
+the arbitrary 5/20 second cases. Preserve native decoded aspect
+through local frame capture and teardown (no layout redesign, no
+mobile or other-viewer changes). Observe the canonical closed release
+administration server projection once per read-only fleet transaction,
+bound to the actual verified installation epoch. It is supporting
+evidence only; the authenticated HTTP superadmin route, authorization,
+rollback orders and gate requirements remain unchanged. No real
+browser session, overlap proof, new physical PASS or release authority.
+
+
+I235: I234 CI 48964708490, actual Chromium MSE 48964708488 and
+PostgreSQL smoke 48964708486 all passed. Include existing manual
+Sleep/Wake controls in isolated Chromium regression. The current Wake
+contract is display-only, not an automatic kiosk Start or host reboot.
+Add read-only support for the latest two actual operator Display power
+commands after the installation epoch, requiring canonical successful
+completion timestamps, retained attempt count, exact off/on result and
+current on record. All claim fields including claimed_at are cleared on completion; do not infer original
+boot or credential, panel illumination or browser acceptance. Manual
+override cannot supply the scheduled Calendar gate. Never issue power
+orders from the observer, change customer schedule or require a new
+manual acceptance screen. The authenticated live browser producer
+and actual RD/LS concurrent presentation remain unfinished.
+
+
+I236: exact I235 CI 48965658545, Chromium MSE 48965658537 and
+PostgreSQL smoke 48965658567 all passed. Add server-owned optional
+media overlap journal to the existing native functional tunnel.
+Sample authenticated current HLS manifest publication after independently
+counted bidirectional traffic and at actual relay closure. Require exact
+installation, boot, both current credential bindings, unchanged generation
+and a real sequence advance inside that interval. Persist only after the
+independently verified RD proof has committed; no new viewer, capture,
+command or privilege. Reserve the event against public submission.
+The optional read is bounded and does not change ordinary RD or LS.
+Revalidate on observation; missing samples remain unobserved. Publication
+overlap is not real simultaneous browser playback or tab visibility.
+The existing 33 gates and closed authority remain unchanged. No completed
+authenticated operator-browser producer is claimed. Manual Wake remains
+display-only; no calendar or power action is initiated.
+
+
+### 69F-I247 — prepare the next ordinary source candidate 1.4.15 / 1265
+
+Exact I246 head 8022144ab80bb9ba2575e3a4ba8db98a80fc2013 completed
+CI 48979279888, PostgreSQL smoke 48979279911 and real Chromium MSE
+48979279913 successfully. Reviewed source registry active revision 14
+is disabled, with high-water 1264, exactly three retained releases
+1255/1263/1264 and no registered pending qualification edge. The GitHub
+1.4.15 tag prefix has no matching refs. Stage only the next source version
+and sequence; preserve the registry, catalog, approval and security
+policy, lock/transport identity and storage cap. The canonical admission
+still independently verifies the reviewed predecessor, source manifest
+and remote unpublished identity before any build. No unsigned or signed
+artifact, registration, deployment, approval or installation is created
+by this source change. Use the existing main-based general release path
+after reviewed green CI and main CI. Do not reuse the registered 1264
+identity for modified client bytes.
+
+The separate live operator runner key has a tested exclusive provisioning
+and validation CLI (see CLIENTFLOW_LIVE_OPERATOR_BROWSER_OBSERVATION.md).
+The private key remains on the protected dedicated workstation; the
+backend receives only the public key. Ordinary login and independent
+physical qualification remain required. Do not treat successful
+provisioning or CI as one of the 33 physical PASS gates.

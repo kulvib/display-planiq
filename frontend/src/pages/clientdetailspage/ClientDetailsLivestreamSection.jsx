@@ -11,7 +11,7 @@ import { useAuth } from "../../auth/AuthProvider";
 import { apiUrl, authenticatedFetch, authHeaders, getAuthSessionSignal, updateClient } from "../../api";
 import { MOBILE_LIVESTREAM_DURATIONS } from "../../utils/mobileLivestreamTiming.mjs";
 import { isPlayableHlsHealth } from "../../utils/livestreamHealth.mjs";
-import { createLivestreamViewerLease, createLivestreamBrowserTiming, createHlsReserveController, latestManifestSegment, hlsHttpTransportLabel, livestreamLatencyStatus, rememberLivestreamFrame } from "./livestreamBrowserTiming.mjs";
+import { createLivestreamViewerLease, createLivestreamBrowserTiming, createHlsReserveController, latestManifestSegment, hlsHttpTransportLabel, livestreamLatencyStatus, rememberDesktopLivestreamPresentation } from "./livestreamBrowserTiming.mjs";
 import useDesktopLivestreamSession from "./useDesktopLivestreamSession.js";
 import DesktopLivestreamRestartOverlay from "./DesktopLivestreamRestartOverlay.jsx";
 import { useMobileLivestreamSession } from "../../utils/useMobileLivestreamSession";
@@ -818,15 +818,18 @@ export default function ClientDetailsLivestreamSection({
   const presentedVideo = frameObservation?.clientId === clientId &&
     frameObservation?.refreshKey === effectiveRefreshKey && pageVisible && serverReady && mobileViewerActive
     ? frameObservation.value : null;
+  const frozenDesktopPresentation = !isTouchHandset && lastDesktopFrameRef.current?.clientId === clientId
+    ? lastDesktopFrameRef.current : null;
   const livestreamAspectRatio = presentedVideo
     ? `${presentedVideo.width} / ${presentedVideo.height}`
-    : getLivestreamAspectRatio(client);
+    : frozenDesktopPresentation?.aspectRatio || getLivestreamAspectRatio(client);
 
   const resetStreamState = useCallback(() => {
     if (!isTouchHandset) {
       const previous = lastDesktopFrameRef.current?.clientId === clientId
-        ? lastDesktopFrameRef.current.frame : null;
-      lastDesktopFrameRef.current = {clientId,frame:rememberLivestreamFrame(videoRef.current,previous)};
+        ? lastDesktopFrameRef.current : null;
+      const presentation = rememberDesktopLivestreamPresentation(videoRef.current,previous);
+      lastDesktopFrameRef.current = presentation ? {clientId,...presentation} : null;
     }
     transportControllerRef.current?.dispose();
     transportControllerRef.current = null;

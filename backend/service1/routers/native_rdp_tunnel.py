@@ -150,6 +150,44 @@ class NativeRdpTunnel:
             return False
 
 
+def operator_checkpoint_identity(client_id, user_id, auth_binding, user_token_version):
+    """Snapshot only the exact live ordinary relay on the owning event loop.
+
+    No DB, IO, mutation, credential export or browser-originated identifiers.
+    Call on both sides of the independent read-only DB observation.
+    """
+    tid = _CLIENT_TUNNELS.get(client_id)
+    if tid is None:
+        # A control-plane browser may be connected before its binary tunnel
+        # opens. Never mistake that interval for an unused client.
+        if any(active.client_id == client_id for active in BROWSERS.values()):
+            raise ValueError("Native RD control session already exists")
+        return None
+    tunnel = _TUNNELS.get(tid)
+    if tunnel is None or tunnel.client_id != client_id or tunnel.tunnel_id != tid:
+        raise ValueError("Native relay identity differs")
+    if tunnel.machine_job is not None or tunnel.user_id != user_id:
+        raise ValueError("Native relay belongs to a different principal")
+    active = BROWSERS.get(tunnel.session_id)
+    if (active is None or active.client_id != client_id or active.user_id != user_id
+            or active.auth_session_binding != auth_binding
+            or active.user_token_version != user_token_version):
+        raise ValueError("Native relay belongs to a different login")
+    control = CONTROL_AGENTS.get(client_id)
+    if (tunnel.closed.is_set() or not tunnel.ready.is_set() or tunnel.agent is None
+            or not tunnel.observation_attempted or not tunnel.browser_to_agent.frames
+            or not tunnel.agent_to_browser.frames or control is None
+            or control is not tunnel.control_channel
+            or str(control.credential_id) != tunnel.agent_credential_id
+            or control.token_version != tunnel.agent_token_version
+            or active.native_rdp_managed_request_id != tunnel.managed_request_id
+            or not active.native_rdp_managed_ready
+            or active.native_rdp_managed_channel is not control
+            or (active.native_idle is not None and active.native_idle.expired(time.monotonic()))):
+        raise ValueError("Native relay not currently ready")
+    return (tunnel.session_id, tid, tunnel.agent_credential_id, tunnel.agent_token_version)
+
+
 def _traffic_summary(tunnel: NativeRdpTunnel, phase: str) -> None:
     """Periodic bounded diagnostics; no tickets, secrets, packet content or IDs."""
     # Uvicorn configures uvicorn.error at INFO, while other module loggers may
@@ -204,6 +242,25 @@ def _persist_machine_transport(job, details, now):
         db.commit()
 
 
+def _sample_machine_media(job, now):
+    # Optional observation, in an independent read-only session. A denied
+    # sample cannot interrupt the native data tunnel or invalidate RD proof.
+    from .. import clientflow_qualification_media_overlap as overlap
+    try:
+        with Session(engine) as db:
+            return overlap.sample(db, job.bound, now=now)
+    except Exception as exc:
+        logger.info("machine_native_rdp_media_sample_pending reason=%s", type(exc).__name__)
+        return None
+
+
+async def _bounded_machine_media_sample(job, now):
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(_sample_machine_media, job, now), timeout=2.0)
+    except asyncio.TimeoutError:
+        return None
+
+
 async def _observe_transport(tunnel):
     async with tunnel.observation_lock:
         await _observe_transport_locked(tunnel)
@@ -233,6 +290,8 @@ async def _observe_transport_locked(tunnel):
             logger.info("machine_native_rdp_transport_denied reason=%s",type(exc).__name__)
             return
         job.transport_verified = True
+        if not tunnel.closed.is_set():
+            job.media_first = await _bounded_machine_media_sample(job, datetime.now(timezone.utc))
     else:
         await asyncio.to_thread(_persist_transport, tunnel.session_id, tunnel.user_id, data, datetime.now(timezone.utc))
 
@@ -449,6 +508,7 @@ async def _cleanup(tunnel: NativeRdpTunnel) -> None:
         await _observe_transport(tunnel)
         if tunnel.closed.is_set():
             return
+    closed_at = datetime.now(timezone.utc)
     tunnel.closed.set()
     _traffic_summary(tunnel, "closed")
     # Retain the one-client reservation until both close attempts complete.
@@ -466,7 +526,13 @@ async def _cleanup(tunnel: NativeRdpTunnel) -> None:
             if _CLIENT_TUNNELS.get(tunnel.client_id) == tunnel.tunnel_id:
                 _CLIENT_TUNNELS.pop(tunnel.client_id, None)
         if tunnel.machine_job is not None:
-            tunnel.machine_job.transport_closed.set()
+            job = tunnel.machine_job
+            try:
+                job.media_closed_at = closed_at
+                if job.transport_verified and getattr(job, "media_first", None) is not None:
+                    job.media_last = await _bounded_machine_media_sample(job, closed_at)
+            finally:
+                job.transport_closed.set()
 
 
 async def close_native_rdp_session(client_id: int, session_id: str) -> None:

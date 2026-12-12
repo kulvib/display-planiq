@@ -149,8 +149,26 @@ gi.require_version("Gio", "2.0")
 gi.require_version("Gst", "1.0")
 gi.require_version("GstApp", "1.0")
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("Graphene", "1.0")
 gi.require_version("Pango", "1.0")
-from gi.repository import Gio, GLib, Gst, GstApp, Gtk, Pango
+gi.require_foreign("cairo")
+import cairo
+from gi.repository import Gio, GLib, Gst, GstApp, Gtk, Gdk, Graphene, Pango
+
+# Exercise an actual GTK -> Pycairo foreign-struct return. Importing Gtk or
+# cairo alone does not prove that a DrawingArea callback can receive Context.
+# A snapshot does not need a display, window, credential, or input injection.
+bounds = Graphene.Rect()
+bounds.init(0, 0, 8, 8)
+snapshot = Gtk.Snapshot.new()
+context = snapshot.append_cairo(bounds)
+if not isinstance(context, cairo.Context):
+    raise SystemExit("missing_gtk_cairo_context_converter")
+context.set_source_rgb(1, 0, 0)
+context.paint()
+del context
+del snapshot
 Gst.init(None)
 required = (
     "pipewiresrc",

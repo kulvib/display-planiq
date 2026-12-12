@@ -1,0 +1,279 @@
+# 69F-I237 — live operator browser observation
+
+This is a live-browser producer, not another synthetic API fixture. It launches
+a disposable, headed Chromium profile on an attended operator workstation,
+uses the ordinary login (including normal MFA/passkey where supported), and
+observes the actual release administration, RD, Livestream and Control Room
+pages. No synthetic superadmin, service account, token export, acceptance UI,
+new endpoint, release order, configuration mutation or power command is added.
+The normal RD and Livestream pages can create their ordinary viewing sessions;
+closing Chrome retires those sessions through the existing lifecycle.
+
+Run only after review, deployment and the exact installed release have been
+verified independently. Supply the actual HTTPS frontend and API origins, the
+exact client ID, expected deployed frontend and backend SHAs and trusted Chrome executable:
+
+    node frontend/scripts/runLiveOperatorQualification.mjs --origin FRONTEND_HTTPS_ORIGIN --api-origin API_HTTPS_ORIGIN --client CLIENT_ID --commit FRONTEND_FULL_SHA --backend-commit BACKEND_FULL_SHA --chrome ABSOLUTE_CHROME_PATH
+
+The ordinary login is attended; the runner does not collect credentials.
+Once authenticated it drives the browser using loopback CDP. It requires real
+tab visibility, video clock advancement, hidden timeout/resumption, absolute
+expiry and restart, the same connected RD iframe, exact fresh API read paths,
+and actual Control Room and release administration rendering. Timing is real;
+the exact 29/30 and 179/180 boundary contract remains tested separately in CI.
+No screen pixels, cookie, storage, response body, raw API URL or credentials
+are exported. Only the bounded content-free report is printed. The disposable
+profile is removed on normal termination.
+
+This report is explicitly not a trusted server receipt. The initial browser
+observation alone does not verify backend, installation, boot, credential,
+media generation, server-side order/receipt or calendar. The existing
+qualification observer must not award any gate from this report. A reviewed
+server-owned trust and journal binding remains required for fully automatic
+qualification. A normal interactive login is not a manual acceptance screen,
+but this runner is not an unattended release qualification job. Do not change
+release authority or reduce the 33 required gates to use it.
+
+## 69F-I238 — independent live server correlation
+
+A new rate-limited GET under the ordinary release administration router
+requires a real active, non-impersonated superadmin session. A PostgreSQL
+repeatable-read read-only transaction independently verifies the current
+closed installation, RD and Livestream credentials, release administration
+projection and Control Room projection. It selects only the same user's
+current ordinary connected RD session and its exact server-owned relay
+receipt. It observes the actual current HLS publication during that session.
+Raw credential, boot, user-session and generation identifiers are replaced
+with domain-separated digests; only bounded comparison metadata is returned.
+
+The headed browser runner now requires exact backend SHA as well as frontend
+SHA and obtains four checkpoints: before RD, initial concurrent playback,
+after a real short tab switch, and after the full browser sequence. It rejects
+a changed installation, login context, relay, or absent HLS sequence advance.
+No browser-supplied success flags enter the server. No database schema,
+release authorization, qualification gate or ordinary UI has changed.
+The endpoint issues no client commands and creates no durable journal.
+This correlates live observations independently but does not authenticate
+the local CDP runner itself, nor establish an unattended trusted browser
+receipt. The three browser qualification gates still require that trust
+boundary; this report cannot independently award physical PASS.
+
+## 69F-I239 — mounted route and exact active ordinary relay
+
+The checkpoint is registered only on the mounted managed administration
+router, not the historical offline router. Before and after the bounded
+read-only DB transaction the event-loop owner checks the exact active ordinary
+native relay, its parent login binding, token version, current authenticated
+agent control channel and bidirectional traffic. The database read requires
+the receipt for that exact tunnel; an older receipt for the same user or
+client is not sufficient. No new traffic, credentials or durable PASS
+authority is introduced. CI exercises the mounted route and rejects a
+foreign login, credential or closed relay. This is still correlation, not
+a trusted browser-rendering receipt.
+
+## 69F-I240 — completed live reads and actual presented video frames
+
+The live runner now correlates CDP request, response and loading completion
+for exact GET endpoints. A request begun before the relevant observation
+cannot satisfy a later Control Room tab; cached, redirected, failed and
+foreign responses do not count. The normal viewer heartbeat and leave
+POSTs are tracked separately without retaining their bodies or credentials.
+Video progress requires two requestVideoFrameCallback observations with
+increasing presentedFrames and mediaTime from the same visible video element.
+A short hidden interval must not retire the viewer; the long interval must
+retire it and a fresh heartbeat must follow the return. The original absolute
+period is conservatively bracketed by navigation and the first heartbeat
+request, not the first decoded frame; an ambiguous start fails closed.
+The expiry also checks the presence of the frozen-frame canvas, and explicit
+restart requires a new successful heartbeat and presented frames. This does
+not independently authenticate the workstation or establish pixel identity
+for the frozen frame. No 5/20-second requirements, UI changes, release
+authority or physical PASS are introduced. Exact 29/30 and 179/180 tests
+remain the responsibility of the existing deterministic CI contract.
+
+## 69F-I241 — checkpoint boundary and mounted HTTP regression
+
+Schema v2 distinguishes an active native relay whose durable receipt is not
+yet present from an absent relay. A control-plane session without its binary
+tunnel also blocks the baseline; the diagnostic must not displace another
+operator. The exact tunnel receipt is retrieved by its canonical primary key,
+not from a truncated historical event list. The endpoint independently
+verifies PostgreSQL's read-only transaction state. The browser validates the
+exact response field set, types, non-authority flags and the absent baseline.
+Mounted HTTP regression exercises the actual handler with substituted external
+IO: missing login, ordinary user, revoked session, read-write transaction,
+changed relay and non-production context fail closed. These CI tests do not
+substitute for a live authenticated browser result or a physical PASS.
+
+The remaining trust boundary is explicit: ordinary human authentication
+authorizes the observed views, not arbitrary local CDP assertions. The
+automatic observer must not promote a report from this runner until a
+separately reviewed trusted execution mechanism and independently verified
+durable browser receipt exist. No synthetic superadmin or release-authority
+exception is permitted.
+
+## 69F-I243 — trusted runner and durable browser receipt
+
+An optional independently provisioned Ed25519 runner identity closes the
+local report trust gap for the Livestream visibility/concurrent RD gate.
+This is a software execution trust boundary: the dedicated restricted
+workstation account, reviewed runner and its private key must be protected
+from ordinary operator scripts. It is not hardware remote attestation.
+Do not reuse a release-signing key or expose the private key to Chrome.
+The existing ordinary superadmin MFA/passkey login is still required;
+the runner is attended for login, not a manual acceptance form.
+
+The backend is closed by default. Configure only the separately reviewed
+raw 32-byte Ed25519 public key (64 lowercase hex characters) in
+CLIENTFLOW_OPERATOR_BROWSER_PUBLIC_KEY. The runner's private PEM must
+belong to its dedicated non-root OS account, have no group/other access,
+and be supplied via CLIENTFLOW_OPERATOR_BROWSER_SIGNING_KEY_FILE.
+No private key belongs in GitHub or Render. Both frontend/backend must
+be deployed from the exact same reviewed SHA. Without this provisioning
+the existing diagnostic runner remains non-authoritative.
+
+Four exact server observations are MAC-bound to one random challenge
+using a domain-separated server key. The runner signs only after actual
+browser observations complete. The dedicated authenticated POST verifies
+the signature, chronology, current closed installation, current ordinary
+login and exact active RD transport, then consumes the challenge in the
+existing server-only Remote Desktop event journal. Generic agent events
+cannot create this receipt. The automatic observer independently verifies
+the stored signature, MACs, current key, installation, boot, credentials
+and ordinary relay; only in combination with the existing independent
+functional RD proof may it award the Livestream tab/concurrency gate.
+A key change or new installation/boot/runtime invalidates old evidence.
+No new database table, release order, acceptance screen or release authority.
+Control Room and release administration observations remain supporting
+evidence until exact rendered values/live refresh and browser order/receipt
+coverage are completed; no PASS is awarded for those gates here.
+
+## 69F-I244 — exact live administrative rendering and automatic refresh
+
+The runner now reads the three exact completed display GET responses through
+their local CDP locators. Raw display values remain transient in the runner
+and disposable browser; credentials, auth bodies, arbitrary endpoints, raw
+configuration/network values, screenshots and secrets never enter the
+signed receipt. The runner compares actual system/version/update counts,
+network rows, configuration inputs, diagnostics and the live media label
+with those fresh values. A second naturally arriving same-boot status
+report must advance and appear in the rendered System panel. No injected
+clock, synthetic status change or configuration save. The closed release
+screen is compared to the exact catalog and client row, and its normal
+read-only refresh is exercised. The signing key path is removed from the
+Chrome child environment.
+
+The version-2 signed report requires the exact additional administrative
+observation set. The automatic observer now combines its verified
+Control Room rendered-value and automatic-refresh receipt with the
+independently revalidated current installation/boot/server projections.
+The release-administration gate still requires actual browser order/receipt
+coverage; live read-only rendering and refresh cannot substitute for that
+coverage. No order, power action, authority change or physical PASS is
+generated by this source change or its CI.
+
+## 69F-I245 — historical browser order receipt recovery
+
+The authenticated read-only history endpoint locates genuine existing human
+update and selected Server/local rollback receipts for the exact approved
+client and same active non-impersonated superadministrator. It exports only
+the original browser locator fields. Discovery is bounded to 100 events
+anchored to the client; absent receipts remain absent. Machine operations
+are not relabelled human orders. Existing source receipt validators,
+organization, actor, deployment, release, closure and cancellation bindings
+remain authoritative.
+
+In the disposable headed browser only, the runner restores a genuine
+historical pending locator and reloads the ordinary release administration.
+The actual production React panel must issue the exact fresh successful
+receipt GET, render its own reconciliation message and clear that locator.
+No new update or rollback POST is issued. This is a recovery exercise of an
+existing committed order, not a fresh order-submission test. The signature
+covers the exact recovered references (or explicit null for absence).
+The server independently validates those references at admission and when
+observing its journal. The release administration gate requires all three
+recovered references, current rendered values and live refresh, exact
+current installation and independent authenticated Server/local reinstall
+cycles. Existing synthetic Chromium regression still tests new order
+submission and mismatched responses. A missing historical human receipt
+keeps this gate NOT_OBSERVED without preventing the other browser gates.
+No release authority, deployment, user impersonation or new database table.
+
+## 69F-I246 — integration review, write prevention and lifetime fencing
+
+The disposable browser now pauses matching release API requests at CDP's
+request stage, for both the backend origin and the frontend proxy. Reads
+and CORS preflights may continue; every matched write is blocked before
+dispatch, except a single exact receipt POST explicitly armed after the
+observations. Service-worker bypass prevents cached worker responses from
+being accepted as fresh display reads. The guard is checked before and
+after evidence submission. This is runner-side defense in depth, not a
+replacement for ordinary server authorization or a general network sandbox.
+
+Historical order discovery now uses the same bounded PostgreSQL read-only
+repeatable-read transaction policy as the checkpoint route, including
+fresh actor/session validation. The durable receipt verifier requires the
+baseline to follow the installation and precede the actual RD session,
+and all three concurrent samples to lie within that session's lifetime.
+Receipt admission flushes the journal and rechecks the exact in-memory
+relay on its owning event loop immediately before committing. A concurrent
+disconnect that invalidates a sampled interval also fails later journal
+verification. Tests exercise blocked release writes, mounted historical
+HTTP admission and invalid RD lifetimes.
+
+This review does not create an order, change a release identity, deploy,
+provision a key or establish physical PASS. The runner still requires a
+protected, independently provisioned account/key and ordinary attended
+login; historical human receipts may be absent.
+
+
+## 69F-I247 — dedicated key lifecycle and next source identity
+
+The runner and the standalone provisioning CLI share the same strict
+Ed25519 key admission code. The key must be a regular, single-link,
+account-owned 0600 file in a canonical account-owned 0700 directory.
+Symlinks, hardlinks, incorrect ownership or permissions, wrong key type
+and malformed or oversized files fail closed. Key creation is exclusive,
+never replaces a previous key, and verifies the persisted public identity.
+The CLI prints only the raw 32-byte public key as 64 lowercase hex
+characters. Tests use disposable fixture keys and verify signing,
+exclusive creation, unsafe-path rejection and syntax of the actual runner.
+
+Before the first trusted run, use a protected dedicated non-root OS
+account on the qualification workstation, with the reviewed source and
+the required Node/Chromium runtime. Keep its browser debugging endpoint
+local and do not run untrusted code under that account. For example, from
+the reviewed repository root on that workstation:
+
+    umask 077
+    mkdir -p "$HOME/.local/share/planiq-operator-qualification"
+    chmod 700 "$HOME/.local/share/planiq-operator-qualification"
+    KEY_DIR="$(cd "$HOME/.local/share/planiq-operator-qualification" && pwd -P)"
+    node frontend/scripts/provisionLiveOperatorSigningKey.mjs create "$KEY_DIR/runner.pem"
+
+Use the printed PUBLIC hex only for the existing backend environment
+setting CLIENTFLOW_OPERATOR_BROWSER_PUBLIC_KEY. The public value must be
+checked against the output of the CLI with show instead of create. Do not
+put the private PEM in Render, GitHub, a chat, a shared directory or an
+ordinary browser profile. Do not provision on the kiosk under its graphical
+user. Keep the signer separate from all release-signing keys. No key is
+created by CI except disposable test fixtures. A key rotation invalidates
+the old trusted receipts; rerun the live qualification after rotation.
+
+After the planned normal deployment of the reviewed main commit and the
+closed installation on the selected client, invoke the existing headed
+runner from that same dedicated account:
+
+    export CLIENTFLOW_OPERATOR_BROWSER_SIGNING_KEY_FILE="$KEY_DIR/runner.pem"
+    node frontend/scripts/runLiveOperatorQualification.mjs \
+      --origin "$VERIFIED_FRONTEND_ORIGIN" --api-origin "$VERIFIED_API_ORIGIN" \
+      --client "$VERIFIED_CLIENT_ID" --commit "$DEPLOYED_MAIN_SHA" \
+      --backend-commit "$DEPLOYED_MAIN_SHA" --chrome "$ABSOLUTE_CHROME_PATH"
+    unset CLIENTFLOW_OPERATOR_BROWSER_SIGNING_KEY_FILE
+
+All variables in this example must be resolved from the actual deployment,
+not guessed; do not use a disabled Render subdomain. Complete normal
+interactive login in the dedicated browser. This is attended authentication,
+not a manual PASS or a release order. The actual live proof, historical
+order availability, ordinary RD functional exercise and real calendar
+cycle must still be observed. No broadening of the allowed release writes.
