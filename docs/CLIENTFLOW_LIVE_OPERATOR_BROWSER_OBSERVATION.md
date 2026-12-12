@@ -807,3 +807,24 @@ safe failure flags without logging proofs or response data. Unit tests
 cover rejected body completion, status policy, overflow and interruption.
 The exact original CDP failure mechanism still requires CI verification;
 the positive synthetic proof is not a physical PASS or release authority.
+
+## 69F-I292 — current network and measured Status evidence
+
+The existing ordinary Control Room proof matched the active network type,
+interface and address in the real UI to the completed application read,
+but the independent server comparator only checked connection status.
+It now requires all three values to equal the authenticated current
+Status payload, with no fallback to cached Client-row values. Missing,
+blank, non-string, oversized or mismatched values fail closed. No IP,
+interface, network type, URL or new private field is exported in the
+machine browser projection, signed report or qualification evidence.
+The ordinary browser's automatic refresh proof now requires both
+measured diagnostics and client time to advance with presence, rather
+than accepting a lightweight heartbeat as fresh telemetry. The real
+Diagnostics DOM also has to match the observed formatted client time.
+Regression tests cover private network projection mismatches, missing
+and invalid values, and heartbeat-only or partial telemetry advancement.
+This strengthens the existing ordinary-browser and independent server
+proof together; it is not a new machine identity grant, actual RD/LS
+concurrency, or a physical PASS. Existing scoped release and machine
+browser contracts and all authorization boundaries remain unchanged.

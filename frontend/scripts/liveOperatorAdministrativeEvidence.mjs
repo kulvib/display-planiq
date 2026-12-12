@@ -4,6 +4,7 @@
  */
 import assert from "node:assert/strict";
 import {ubuntuInventoryView,firmwareInventoryView,livestreamDiagnosticsView} from "../src/utils/controlRoomPresentation.mjs";
+import {formatDiagnosticDate} from "../src/utils/controlRoomReadValues.mjs";
 
 export const ADMIN_OBSERVATIONS=Object.freeze([
   "release_rendered_catalog_and_client","release_read_only_refresh",
@@ -37,6 +38,8 @@ export function controlProjection(value,clientId){
   for(const name of ["service_clientflow_status","service_browser_guard_status","service_remote_desktop_status"])
     assert.equal(value[name],"active");
   return {boot:domain.boot_id,reportedAt:domain.reported_at,reportedMs:stamp(domain.reported_at),
+    diagnosticsMs:stamp(value.diagnostics_updated_at),clientTimeMs:stamp(value.client_time_utc),
+    clientTimeLabel:formatDiagnosticDate(value.client_time_utc),
     version:value.client_version,ubuntuVersion:value.ubuntu_version,
     ubuntuCount:ubuntu.count,firmwareCount:firmware.count,ubuntuLabel:ubuntu.label,
     networkType:value.active_network_type.trim(),networkIp:value.active_network_ip.trim(),
@@ -44,7 +47,10 @@ export function controlProjection(value,clientId){
     refreshInterval:String(value.browser_refresh_interval_sec),timezone:value.system_timezone};
 }
 export function newerControl(first,last){
-  return first.boot===last.boot&&first.version===last.version&&last.reportedMs>first.reportedMs;
+  // Presence may advance through a lightweight heartbeat alone. Require
+  // fresh measured Status telemetry as well, not merely a new HTTP response.
+  return first.boot===last.boot&&first.version===last.version&&last.reportedMs>first.reportedMs&&
+    last.diagnosticsMs>first.diagnosticsMs&&last.clientTimeMs>first.clientTimeMs;
 }
 export function diagnosticsProjection(value,clientId){
   assert.ok(value&&value.client_id===clientId&&value.generation_current===true&&

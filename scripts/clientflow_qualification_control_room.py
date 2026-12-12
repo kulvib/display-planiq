@@ -12,6 +12,8 @@ from scripts.clientflow_qualification_live_runtime import (
     evaluate_live_runtime, timestamp, utc,
 )
 
+ACTIVE_NETWORK_FIELDS = ("active_network_type", "active_network_interface", "active_network_ip")
+
 SERVICES = {
     "service_clientflow_status": "clientflow-status-agent.service",
     "service_browser_guard_status": "clientflow-browser-guard.service",
@@ -54,6 +56,13 @@ def compare_projection(projected, presence, desired, *, client_id, version, boot
             and projected["system_timezone"]==status["system_timezone"]
             and _stamp(projected["diagnostics_updated_at"])==timestamp(status["diagnostics_updated_at"])
             and _stamp(projected["client_time_utc"])==timestamp(status["client_time_utc"]))
+    # These are the exact three private values rendered in the ordinary
+    # Network panel. Never accept fallback Client-row data as fresh telemetry.
+    # Only content-free outcomes leave this comparison.
+    for field in ACTIVE_NETWORK_FIELDS:
+        value = status.get(field)
+        require(isinstance(value, str) and 0 < len(value) <= 255
+                and bool(value.strip()) and projected.get(field) == value)
     require(all(projected[field]==status["services"][unit]=="active"
                 for field,unit in SERVICES.items()))
     require(desired is not None and projected["kiosk_url"]==desired.kiosk_url

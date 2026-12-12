@@ -12,6 +12,8 @@ def fixture():
     version="1.4.10"
     status={"uptime_seconds":123,"ubuntu_version":"Ubuntu 26.04",
         "network_status":"ok","network_has_connection":True,
+        "active_network_type":"LAN","active_network_interface":"fixture0",
+        "active_network_ip":"192.0.2.1",
         "ntp_enabled":True,"ntp_synchronized":True,"system_timezone":"Europe/Copenhagen",
         "diagnostics_updated_at":stamp,"client_time_utc":stamp,
         "services":{unit:"active" for unit in SERVICES.values()}}
@@ -26,7 +28,8 @@ def fixture():
         "uptime":"123","browser_fullscreen":"fullscreen","presence":{"is_online":True},
         "kiosk_url":desired.kiosk_url,"browser_refresh_interval_sec":900,
         "ubuntu_update_inventory":deepcopy(ubuntu),"firmware":{**firmware,"stale":False},
-        "ubuntu_updates_available":3,"active_network_ip":"192.0.2.1",
+        "ubuntu_updates_available":3,
+        **{field:status[field] for field in ("active_network_type","active_network_interface","active_network_ip")},
         **{field:"active" for field in SERVICES}}
     for key in ("network_status","network_has_connection","ntp_enabled","ntp_synchronized",
                 "system_timezone","diagnostics_updated_at","client_time_utc"):
@@ -48,6 +51,7 @@ def test_exact_projection_returns_only_content_free_support():
     assert proof["realtime_browser_refresh_verified"] is False
     assert proof["ubuntu_update_count"]==3 and proof["firmware_update_count"]==0
     assert "secret" not in repr(proof) and "192.0.2.1" not in repr(proof)
+    assert "fixture0" not in repr(proof) and "LAN" not in repr(proof)
 
 
 @pytest.mark.parametrize("key,value",[
@@ -125,3 +129,18 @@ def test_manual_power_support_is_distinct_from_calendar_and_browser(case):
         assert "private" not in repr(proof)
     else:
         assert proof is None
+
+
+@pytest.mark.parametrize("field", ["active_network_type", "active_network_interface", "active_network_ip"])
+@pytest.mark.parametrize("damage", ["mismatch", "missing_report", "blank_report", "missing_projection", "non_string", "oversize"])
+def test_private_active_network_values_require_current_authenticated_status(field, damage):
+    p,presence,desired,kwargs=fixture()
+    status=presence.status.status_payload
+    if damage=="mismatch": p[field]="different"
+    elif damage=="missing_report": status.pop(field)
+    elif damage=="blank_report": p[field]=status[field]=" "
+    elif damage=="missing_projection": p.pop(field)
+    elif damage=="non_string": p[field]=status[field]=123
+    elif damage=="oversize": p[field]=status[field]="x"*256
+    with pytest.raises(ValueError):
+        compare_projection(p,presence,desired,**kwargs)

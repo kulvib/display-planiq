@@ -271,7 +271,8 @@ async function matchDiagnostics(page,model,media){
   await click(page,"button","Vis driftsoplysninger");
   await matchRendered(page,rowExpression([["ClientFlow version","v"+model.version],
     ["Fuldskærm","Ja"],["Tidszone",model.timezone],["NTP aktiveret","Ja"],
-    ["NTP synkroniseret","Ja"],["Backend sync","active"],["Browser Guard","active"],
+    ["NTP synkroniseret","Ja"],["Klientens UTC-tid",model.clientTimeLabel],
+    ["Backend sync","active"],["Browser Guard","active"],
     ["Fjernskrivebord","active"],["Ubuntu updates",model.ubuntuLabel],
     ["Livestream",media]],"diagnostic"));
 }

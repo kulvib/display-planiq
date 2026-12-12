@@ -6,6 +6,7 @@ import {controlProjection,newerControl,diagnosticsProjection,releaseProjection,s
 function client(){
   return {client_id:3,client_version:"1.4.14",ubuntu_version:"26.04",browser_fullscreen:"fullscreen",
     system_timezone:"Europe/Copenhagen",ntp_enabled:true,ntp_synchronized:true,
+    diagnostics_updated_at:"2026-12-12T11:59:59Z",client_time_utc:"2026-12-12T11:59:59Z",
     network_status:"ok",network_has_connection:true,active_network_type:"LAN",
     active_network_ip:"192.0.2.3",active_network_interface:"fixture0",
     kiosk_url:"https://synthetic.invalid",browser_refresh_interval_sec:900,
@@ -21,11 +22,17 @@ test("current exact administrative data and increasing boot-bound report time",(
   assert.equal(first.firmwareCount,0);
   assert.equal(first.refreshInterval,"900");
   const next=client();next.presence.status.reported_at="2026-12-12T12:00:30Z";
+  assert.equal(newerControl(first,controlProjection(next,3)),false,"Presence heartbeat alone is not telemetry");
+  next.diagnostics_updated_at="2026-12-12T12:00:29Z";
+  assert.equal(newerControl(first,controlProjection(next,3)),false,"Client clock observation must advance too");
+  next.client_time_utc="2026-12-12T12:00:29Z";
   assert.equal(newerControl(first,controlProjection(next,3)),true);
   assert.equal(newerControl(first,first),false);
   next.presence.status.boot_id="other";
   assert.equal(newerControl(first,controlProjection(next,3)),false);
   for(const patch of [{client_id:4},{network_has_connection:false},{ntp_enabled:false},
+    {active_network_ip:""},{active_network_interface:null},{active_network_type:" "},
+    {diagnostics_updated_at:null},{client_time_utc:"invalid"},
     {firmware:{...client().firmware,stale:true}},{ubuntu_update_inventory:{...client().ubuntu_update_inventory,state:"stale"}}])
     assert.throws(()=>controlProjection({...client(),...patch},3));
 });
