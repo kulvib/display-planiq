@@ -489,3 +489,30 @@ ordinary realtime subscription, human-order receipt completeness or
 simultaneous ordinary RD/LS. These are separate remaining integration
 requirements in #614. No gate predicate has been relaxed, no calendar
 deadline is bypassed, and no new client release is created by this change.
+
+
+
+## 69F-I285 — bounded historical order discovery across multi-client batches
+
+The ordinary managed update receipt is anchored only to the first deployment
+in a batch. The previous historical discovery joined only that anchor's client
+and could omit a genuine receipt for another client in the same order. Both
+ordinary locator discovery and readiness diagnostics now select the exact
+client's anchor or structural JSONB target membership before applying the
+existing 100-row bound. SQLite regression coverage uses equivalent JSON
+membership; the PostgreSQL statement is checked for structural containment.
+
+This is candidate selection only. The original verified receipt, immutable
+actor, every deployment reference, target release, historical completion and
+anchor are still independently validated. Invalid, foreign-actor or
+incomplete receipts remain non-qualifying. Rollback candidates remain
+client-anchor scoped. No new order, actor session, receipt, client privilege or
+PASS is minted. A partial human order history on Viborg1 may still be genuinely
+partial; the audit does not establish that the missing receipts exist.
+
+The full ordinary functional browser contract still requires active human
+authorization, an actual ordinary native RD relay and a trusted signed browser
+report. The machine-only OIDC read journal cannot satisfy those predicates.
+An automated principal for actual UI and media exercise must be explicitly
+purpose-bound and reviewed as a distinct authority boundary; it must never
+impersonate a superadmin or manufacture historical human order receipts.
