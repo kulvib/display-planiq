@@ -472,3 +472,25 @@ def test_release_admin_support_never_promotes_browser_gate(monkeypatch, observed
     row=next(r for r in report["checks"] if r["check"]=="browser_release_administration")
     assert row["state"]=="NOT_OBSERVED" and row["supporting_evidence"]==proof
     assert not report["promotion_authorized"]
+
+
+def test_server_media_overlap_never_awards_browser_concurrency(monkeypatch, observed):
+    from service1 import clientflow_native_rdp_qualification as native
+    from service1 import clientflow_qualification_media_overlap as overlap
+    from service1 import clientflow_file_qualification as files
+    from service1 import clientflow_terminal_qualification as terminal
+    from service1 import clientflow_visual_shout_qualification as visual
+    from service1 import clientflow_shout_qualification as shout
+    from service1 import clientflow_livestream_browser_qualification as ls
+    for module in (native,files,terminal,visual,shout,ls):
+        monkeypatch.setattr(module,"observe",lambda *a,**k:None)
+    live=[{"check":name,"state":"PASS","source":"synthetic"} for name in qualification.LIVE_REQUIRED]
+    live[0]["evidence"]={"boot_id":"test-only"}
+    monkeypatch.setattr(qualification,"observe_live_runtime",lambda *a:live)
+    monkeypatch.setattr(native,"observe_functional",lambda *a,**k:{"session_id":"test"})
+    proof={"server_media_publication_during_verified_rdp":True,
+           "tab_visibility_verified":False,"browser_playback_verified":False}
+    monkeypatch.setattr(overlap,"observe",lambda *a,**k:proof)
+    row=next(r for r in run()["checks"] if r["check"]=="livestream_tab_visibility_and_concurrent_remote_desktop")
+    assert row["state"]=="NOT_OBSERVED" and row["supporting_evidence"]==proof
+    assert not run()["promotion_authorized"]

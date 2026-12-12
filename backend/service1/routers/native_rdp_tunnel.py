@@ -204,6 +204,25 @@ def _persist_machine_transport(job, details, now):
         db.commit()
 
 
+def _sample_machine_media(job, now):
+    # Optional observation, in an independent read-only session. A denied
+    # sample cannot interrupt the native data tunnel or invalidate RD proof.
+    from .. import clientflow_qualification_media_overlap as overlap
+    try:
+        with Session(engine) as db:
+            return overlap.sample(db, job.bound, now=now)
+    except Exception as exc:
+        logger.info("machine_native_rdp_media_sample_pending reason=%s", type(exc).__name__)
+        return None
+
+
+async def _bounded_machine_media_sample(job, now):
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(_sample_machine_media, job, now), timeout=2.0)
+    except asyncio.TimeoutError:
+        return None
+
+
 async def _observe_transport(tunnel):
     async with tunnel.observation_lock:
         await _observe_transport_locked(tunnel)
@@ -233,6 +252,8 @@ async def _observe_transport_locked(tunnel):
             logger.info("machine_native_rdp_transport_denied reason=%s",type(exc).__name__)
             return
         job.transport_verified = True
+        if not tunnel.closed.is_set():
+            job.media_first = await _bounded_machine_media_sample(job, datetime.now(timezone.utc))
     else:
         await asyncio.to_thread(_persist_transport, tunnel.session_id, tunnel.user_id, data, datetime.now(timezone.utc))
 
@@ -449,6 +470,7 @@ async def _cleanup(tunnel: NativeRdpTunnel) -> None:
         await _observe_transport(tunnel)
         if tunnel.closed.is_set():
             return
+    closed_at = datetime.now(timezone.utc)
     tunnel.closed.set()
     _traffic_summary(tunnel, "closed")
     # Retain the one-client reservation until both close attempts complete.
@@ -466,7 +488,13 @@ async def _cleanup(tunnel: NativeRdpTunnel) -> None:
             if _CLIENT_TUNNELS.get(tunnel.client_id) == tunnel.tunnel_id:
                 _CLIENT_TUNNELS.pop(tunnel.client_id, None)
         if tunnel.machine_job is not None:
-            tunnel.machine_job.transport_closed.set()
+            job = tunnel.machine_job
+            try:
+                job.media_closed_at = closed_at
+                if job.transport_verified and getattr(job, "media_first", None) is not None:
+                    job.media_last = await _bounded_machine_media_sample(job, closed_at)
+            finally:
+                job.transport_closed.set()
 
 
 async def close_native_rdp_session(client_id: int, session_id: str) -> None:

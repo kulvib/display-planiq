@@ -334,6 +334,16 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                 checks.append(_entry(name,"FAIL","authenticated_actual_published_media_browser_frames"))
         elif name == "livestream_actual_frames_and_proportions" and publication is not None:
             checks.append(_entry(name,"NOT_OBSERVED","server_media_publication_only",supporting_evidence=publication))
+        elif name == "livestream_tab_visibility_and_concurrent_remote_desktop" and rd_functional is not None:
+            from service1 import clientflow_qualification_media_overlap as overlap
+            try:
+                proof = overlap.observe(session, client_id, rd_functional,
+                    runtime_commit=expected_runtime_commit, now=now)
+                checks.append(_entry(name, "NOT_OBSERVED",
+                    "authenticated_concurrent_media_publication_only",
+                    **({"supporting_evidence": proof} if proof else {})))
+            except overlap.DENIED:
+                checks.append(_entry(name, "FAIL", "authenticated_concurrent_media_publication_only"))
         elif name == "calendar_scheduled_sleep_wake_reboot":
             calendar = live[0].get("evidence", {}).get("calendar_qualification", {})
             state = calendar.get("state", "NOT_OBSERVED")

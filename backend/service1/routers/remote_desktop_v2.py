@@ -1383,6 +1383,9 @@ class FunctionalRdpJob:
     check_result: bool = False
     assets: dict | None = None
     asset_delivered: bool = False
+    media_first: dict | None = None
+    media_last: dict | None = None
+    media_closed_at: datetime | None = None
 
     @property
     def client_id(self):
@@ -1489,6 +1492,17 @@ def _persist_functional_qualification(job, result):
             credential_id=job.channel.credential_id, token_version=job.channel.token_version,
             now=datetime.now(timezone.utc))
         session.commit()
+    # Persist optional media overlap only after the independent verified RD
+    # proof is committed. A failed observation cannot undo that proof.
+    if job.media_first is not None and job.media_last is not None:
+        from .. import clientflow_qualification_media_overlap as overlap
+        try:
+            with Session(engine) as session:
+                overlap.record(session, job.session_id, job.bound, job.media_first, job.media_last,
+                               job.media_closed_at, now=datetime.now(timezone.utc))
+                session.commit()
+        except Exception as exc:
+            logger.info("machine_native_rdp_media_overlap_pending reason=%s", type(exc).__name__)
 
 
 async def _run_functional_qualification(channel, runtime_commit):

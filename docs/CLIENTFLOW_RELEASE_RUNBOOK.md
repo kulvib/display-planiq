@@ -2532,3 +2532,20 @@ override cannot supply the scheduled Calendar gate. Never issue power
 orders from the observer, change customer schedule or require a new
 manual acceptance screen. The authenticated live browser producer
 and actual RD/LS concurrent presentation remain unfinished.
+
+
+I236: exact I235 CI 48965658545, Chromium MSE 48965658537 and
+PostgreSQL smoke 48965658567 all passed. Add server-owned optional
+media overlap journal to the existing native functional tunnel.
+Sample authenticated current HLS manifest publication after independently
+counted bidirectional traffic and at actual relay closure. Require exact
+installation, boot, both current credential bindings, unchanged generation
+and a real sequence advance inside that interval. Persist only after the
+independently verified RD proof has committed; no new viewer, capture,
+command or privilege. Reserve the event against public submission.
+The optional read is bounded and does not change ordinary RD or LS.
+Revalidate on observation; missing samples remain unobserved. Publication
+overlap is not real simultaneous browser playback or tab visibility.
+The existing 33 gates and closed authority remain unchanged. No completed
+authenticated operator-browser producer is claimed. Manual Wake remains
+display-only; no calendar or power action is initiated.

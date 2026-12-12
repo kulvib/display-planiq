@@ -101,7 +101,9 @@ FUNCTIONAL_REASON = "clientflow_machine_native_rdp_functional_v1"
 FUNCTIONAL_START = "machine_native_rdp_functional_started"
 FUNCTIONAL_TRANSPORT = "machine_native_rdp_functional_transport"
 FUNCTIONAL_PROOF = "machine_native_rdp_functional_verified"
-FUNCTIONAL_EVENTS = frozenset({FUNCTIONAL_START, FUNCTIONAL_TRANSPORT, FUNCTIONAL_PROOF})
+FUNCTIONAL_MEDIA_OVERLAP = "machine_native_rdp_media_overlap_observed"
+FUNCTIONAL_EVENTS = frozenset({FUNCTIONAL_START, FUNCTIONAL_TRANSPORT, FUNCTIONAL_PROOF,
+                               FUNCTIONAL_MEDIA_OVERLAP})
 FUNCTIONAL_SECONDS = 360
 MAX_ATTEMPTS = 3
 COOLDOWN_SECONDS = 300
