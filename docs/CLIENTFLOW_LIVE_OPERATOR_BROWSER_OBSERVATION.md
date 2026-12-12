@@ -1,0 +1,35 @@
+# 69F-I237 — live operator browser observation
+
+This is a live-browser producer, not another synthetic API fixture. It launches
+a disposable, headed Chromium profile on an attended operator workstation,
+uses the ordinary login (including normal MFA/passkey where supported), and
+observes the actual release administration, RD, Livestream and Control Room
+pages. No synthetic superadmin, service account, token export, acceptance UI,
+new endpoint, release order, configuration mutation or power command is added.
+The normal RD and Livestream pages can create their ordinary viewing sessions;
+closing Chrome retires those sessions through the existing lifecycle.
+
+Run only after review, deployment and the exact installed release have been
+verified independently. Supply the actual HTTPS frontend and API origins, the
+exact client ID, expected deployed frontend SHA and trusted Chrome executable:
+
+    node frontend/scripts/runLiveOperatorQualification.mjs --origin FRONTEND_HTTPS_ORIGIN --api-origin API_HTTPS_ORIGIN --client CLIENT_ID --commit FRONTEND_FULL_SHA --chrome ABSOLUTE_CHROME_PATH
+
+The ordinary login is attended; the runner does not collect credentials.
+Once authenticated it drives the browser using loopback CDP. It requires real
+tab visibility, video clock advancement, hidden timeout/resumption, absolute
+expiry and restart, the same connected RD iframe, exact fresh API read paths,
+and actual Control Room and release administration rendering. Timing is real;
+the exact 29/30 and 179/180 boundary contract remains tested separately in CI.
+No screen pixels, cookie, storage, response body, raw API URL or credentials
+are exported. Only the bounded content-free report is printed. The disposable
+profile is removed on normal termination.
+
+This report is explicitly not a trusted server receipt. The frontend commit
+check does not verify Render backend, client installation, boot, credential,
+media generation, server-side order/receipt or calendar. The existing
+qualification observer must not award any gate from this report. A reviewed
+server-owned trust and journal binding remains required for fully automatic
+qualification. A normal interactive login is not a manual acceptance screen,
+but this runner is not an unattended release qualification job. Do not change
+release authority or reduce the 33 required gates to use it.

@@ -1,0 +1,254 @@
+// Real, headed Chromium, ordinary interactive login, no mock API or injected
+// session. Never read credentials, cookies, browser storage or response bodies.
+// This runner produces actual browser observations, not a trusted server
+// qualification receipt. No update, rollback, configuration or power order.
+import assert from "node:assert/strict";
+import {spawn} from "node:child_process";
+import {mkdtemp,readFile,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {setTimeout as delay} from "node:timers/promises";
+import {performance} from "node:perf_hooks";
+import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport} from "./liveOperatorQualificationContract.mjs";
+
+const args=parseLiveArguments(process.argv.slice(2));
+const observations={};
+let stage="startup",browser=null,profile=null,debugPort=null;
+const peers=new Set();
+
+async function until(fn,ms) {
+  const end=performance.now()+ms;
+  while(performance.now()<end) {
+    const result=await fn();
+    if(result)return result;
+    await delay(200);
+  }
+  throw Error("Observation deadline exceeded");
+}
+async function loopback(path) {
+  const response=await fetch("http://127.0.0.1:"+debugPort+path,{signal:AbortSignal.timeout(2000)});
+  assert.ok(response.ok,"Local debugger unavailable");
+  return response.json();
+}
+async function connect(url) {
+  const target=new URL(url);
+  assert.ok(target.protocol==="ws:" && target.hostname==="127.0.0.1" &&
+    Number(target.port)===debugPort && !target.username && !target.password,
+    "Unexpected debugger address");
+  const ws=new WebSocket(url);
+  peers.add(ws);
+  await new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error("Debugger open timeout")),5000);
+    ws.addEventListener("open",()=>{clearTimeout(timer);resolve();},{once:true});
+    ws.addEventListener("error",()=>{clearTimeout(timer);reject(Error("Debugger failed"));},{once:true});
+  });
+  let sequence=0;
+  const pending=new Map(),reads=new Set();
+  ws.addEventListener("message",event=>{
+    let message;
+    try{message=JSON.parse(event.data);}catch{return;}
+    if(message.method==="Network.responseReceived") {
+      const key=exactApiRead(message.params.response,args.apiOrigin,args.clientId);
+      if(key)reads.add(key);
+    }
+    const waiting=pending.get(message.id);
+    if(waiting) {
+      pending.delete(message.id);
+      clearTimeout(waiting.timer);
+      if(message.error)waiting.reject(Error("Debugger command denied"));
+      else waiting.resolve(message.result);
+    }
+  });
+  ws.addEventListener("close",()=>{
+    for(const waiting of pending.values()){
+      clearTimeout(waiting.timer);waiting.reject(Error("Debugger closed"));
+    }
+    pending.clear();
+  });
+  function send(method,params={}) {
+    return new Promise((resolve,reject)=>{
+      const id=++sequence;
+      const timer=setTimeout(()=>{pending.delete(id);reject(Error("Debugger command timeout"));},5000);
+      pending.set(id,{resolve,reject,timer});
+      try{ws.send(JSON.stringify({id,method,params}));}
+      catch{clearTimeout(timer);pending.delete(id);reject(Error("Debugger send failed"));}
+    });
+  }
+  async function evaluate(expression) {
+    const value=await send("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});
+    if(value.exceptionDetails)throw Error("Browser observation unavailable");
+    return value.result?.value;
+  }
+  return {send,evaluate,reads};
+}
+async function openPage(controller,path) {
+  const target=await controller.send("Target.createTarget",{url:"about:blank"});
+  const info=await until(async()=> (await loopback("/json/list")).find(x=>x.id===target.targetId),5000);
+  const peer=await connect(info.webSocketDebuggerUrl);
+  await peer.send("Page.enable");
+  await peer.send("Network.enable");
+  await peer.send("Network.setCacheDisabled",{cacheDisabled:true});
+  await peer.send("Page.navigate",{url:args.origin+path});
+  return {...peer,id:target.targetId,path};
+}
+async function owned(page) {
+  return page.evaluate("location.origin === "+JSON.stringify(args.origin)+
+    " && location.pathname === "+JSON.stringify(page.path.split("?")[0])+
+    " && location.search === "+JSON.stringify(page.path.includes("?")?"?"+page.path.split("?")[1]:""));
+}
+async function activate(controller,page) {
+  await controller.send("Target.activateTarget",{targetId:page.id});
+  await until(async()=>await page.evaluate("document.visibilityState")==="visible",5000);
+}
+async function requireHidden(page) {
+  await until(async()=>await page.evaluate("document.visibilityState")==="hidden",5000);
+}
+async function read(page,expression) {
+  assert.ok(await owned(page),"Unexpected page identity");
+  return page.evaluate(expression);
+}
+async function click(page,selector,label) {
+  const position=await read(page,`(()=>{const a=[...document.querySelectorAll(${JSON.stringify(selector)})].filter(e=>
+    e.textContent.trim()===${JSON.stringify(label)}&&!e.disabled&&e.getClientRects().length);
+    if(a.length!==1)return null;const el=a[0];el.scrollIntoView({block:"center"});
+    const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+    return el.contains(document.elementFromPoint(x,y))?{x,y}:null;})()`);
+  assert.ok(position,"Exact visible control unavailable");
+  await page.send("Input.dispatchMouseEvent",{type:"mouseMoved",...position});
+  await page.send("Input.dispatchMouseEvent",{type:"mousePressed",...position,button:"left",buttons:1,clickCount:1});
+  await page.send("Input.dispatchMouseEvent",{type:"mouseReleased",...position,button:"left",buttons:0,clickCount:1});
+}
+const videoExpression=`(()=>{const v=document.querySelector("#livestream-video");
+  return v?{ready:v.readyState>=2&&!v.paused&&!v.ended,time:v.currentTime,
+  width:v.videoWidth,height:v.videoHeight}:null;})()`;
+const rdpExpression=`(()=>{try{const f=document.querySelector('iframe[title="ClientFlow Remote Desktop"]');
+  const d=f?.contentDocument,c=d?.getElementById("canvas"),s=d?.getElementById("status");
+  return c&&s?{connected:s.hidden===true,documentEpoch:f.contentWindow.performance.timeOrigin,
+  width:c.width,height:c.height}:null;}catch{return null;}})()`;
+async function videoAdvances(page,ms=12000) {
+  let first=null;
+  return until(async()=>{
+    const sample=await read(page,videoExpression);
+    if(!sample?.ready){first=null;return false;}
+    if(!first){first=sample;return false;}
+    return advancingVideo(first,sample)?sample:false;
+  },ms);
+}
+async function rdpReady(page) {
+  return until(async()=>{const r=await read(page,rdpExpression);return sameRdp(r,r)?r:false;},90000);
+}
+async function overlay(page) {
+  return read(page,`(()=>{const e=document.querySelector('[data-testid="desktop-livestream-restart"]');
+    return Boolean(e&&e.getClientRects().length&&e.textContent.trim()==="Start livestream");})()`);
+}
+async function verifyFrontend(page) {
+  const ok=await read(page,`(async()=>{const r=await fetch("/release.json",{cache:"no-store",redirect:"error"});
+    if(!r.ok)return false;const v=await r.json();return v.product==="PlanIQ Display"&&
+      v.component==="frontend"&&v.commit===${JSON.stringify(args.commit)};})()`);
+  assert.equal(ok,true,"Frontend commit differs");
+}
+async function controlTab(page,tab,content,readKey) {
+  await activate(controller,page);
+  await until(()=>read(page,`[...document.querySelectorAll('[role="tab"]')].some(e=>e.textContent.trim()===${JSON.stringify(tab)})`),10000);
+  await click(page,'[role="tab"]',tab);
+  await until(()=>read(page,`(()=>{const tabs=[...document.querySelectorAll('[role="tab"]')];
+    return tabs.some(e=>e.textContent.trim()===${JSON.stringify(tab)}&&e.getAttribute("aria-selected")==="true")
+      &&document.body.innerText.includes(${JSON.stringify(content)});})()`),15000);
+  await until(()=>page.reads.has(readKey),15000);
+}
+let controller;
+try {
+  profile=await mkdtemp(join(tmpdir(),"planiq-live-operator-"));
+  browser=spawn(args.chrome,["--no-first-run","--no-default-browser-check",
+    "--disable-background-networking","--remote-debugging-address=127.0.0.1",
+    "--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:"ignore"});
+  browser.on("error",()=>{});
+  debugPort=await until(async()=>{
+    if(browser.exitCode!==null)throw Error("Chrome exited");
+    try{const p=Number((await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0]);
+      return Number.isInteger(p)&&p>0&&p<65536?p:false;}catch{return false;}
+  },20000);
+  controller=await connect((await loopback("/json/version")).webSocketDebuggerUrl);
+  stage="ordinary_login";
+  const release=await openPage(controller,"/administration?section=clientflow-releases");
+  console.error("Log ind normalt i det separate Chrome-vindue. Ingen adgangskode eller token læses af værktøjet.");
+  // A normal login can redirect to home. Do not navigate until auth/me
+  // has actually succeeded, then return to the ordinary administration route.
+  await until(()=>release.reads.has("auth"),300000);
+  if(!await owned(release))await release.send("Page.navigate",{url:args.origin+release.path});
+  stage="release_administration";
+  await until(()=>owned(release),30000);
+  await verifyFrontend(release);
+  await until(async()=>release.reads.has("release_administration")&&await read(release,
+    `document.body.innerText.includes("Live-status aktiv")&&
+      document.querySelectorAll('section[aria-label="Opdatering"]').length===1&&
+      document.querySelectorAll('section[aria-label="Rollback"]').length===1`),30000);
+  observations.release_administration=true;
+  stage="rd_connection";
+  const rd=await openPage(controller,"/remote-desktop/"+args.clientId);
+  await until(()=>owned(rd),20000);
+  const initialRd=await rdpReady(rd);
+  observations.rd_connection=true;
+  stage="livestream_initial_playback";
+  const start=performance.now();
+  const client=await openPage(controller,"/clients/"+args.clientId);
+  await until(()=>owned(client),20000);
+  await activate(controller,client);
+  await verifyFrontend(client);
+  await requireHidden(rd);
+  await videoAdvances(client,45000);
+  const firstFrameAt=performance.now();
+  assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed");
+  observations.livestream_initial_playback=true;
+  stage="short_real_tab_switch";
+  await activate(controller,rd);
+  await requireHidden(client);
+  const shortStart=performance.now();
+  await delay(27000);
+  await activate(controller,client);
+  assert.ok(performance.now()-shortStart<30000,"Short switch exceeded boundary");
+  assert.equal(await overlay(client),false);
+  await videoAdvances(client);
+  assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed");
+  observations.short_real_tab_switch=true;
+  stage="hidden_timeout_and_resume";
+  await activate(controller,rd);
+  await requireHidden(client);
+  await delay(32000);
+  await until(async()=>{const v=await read(client,videoExpression);return !v?.ready;},8000);
+  await activate(controller,client);
+  assert.equal(await overlay(client),false,"Absolute timeout occurred before resume");
+  await videoAdvances(client,20000);
+  observations.hidden_timeout_and_resume=true;
+  stage="absolute_timeout_and_restart";
+  await until(()=>overlay(client),Math.max(1,firstFrameAt+185000-performance.now()));
+  assert.ok(performance.now()-start>=180000,"Absolute timeout occurred before navigation + 180s");
+  const stopped=await read(client,videoExpression);
+  assert.ok(!stopped?.ready,"Expired video still playing");
+  assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed");
+  await click(client,'[data-testid="desktop-livestream-restart"]',"Start livestream");
+  await videoAdvances(client,30000);
+  observations.absolute_timeout_and_restart=true;
+  observations.rd_connection_preserved=true;
+  stage="control_room";
+  await controlTab(client,"System","Opdateringer","control_room");
+  observations.control_room_system=true;
+  await controlTab(client,"Netværk","Netværksstatus","control_room");
+  observations.control_room_network=true;
+  await controlTab(client,"Konfiguration","Klientens identitet, kiosk og sikkerhed","control_room");
+  observations.control_room_configuration=true;
+  await controlTab(client,"Diagnostik","Aktuelle fejl og status","diagnostics");
+  observations.control_room_diagnostics=true;
+  await verifyFrontend(client);
+  console.log(JSON.stringify(liveReport({clientId:args.clientId,commit:args.commit,observations})));
+}catch{
+  // Never print CDP errors, HTML, URLs, credentials or application payloads.
+  console.error("LIVE_OPERATOR_BROWSER_NOT_OBSERVED stage="+stage);
+  process.exitCode=1;
+}finally{
+  if(controller)try{await controller.send("Browser.close");}catch{}
+  for(const peer of peers)peer.close();
+  if(browser&&browser.exitCode===null){browser.kill("SIGTERM");await delay(1000);
+    if(browser.exitCode===null)browser.kill("SIGKILL");}
+  if(profile)await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+}
