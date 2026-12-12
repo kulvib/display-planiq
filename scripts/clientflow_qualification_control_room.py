@@ -85,7 +85,8 @@ def compare_projection(projected, presence, desired, *, client_id, version, boot
 def compare_manual_power(rows, presence, *, client_id, completed_at, now):
     """Server-authenticated command completion support, not physical or UI PASS.
 
-    The canonical shared command completion clears the claim credential.
+    The canonical shared command completion clears all claim fields,
+    including claimed_at, but preserves attempt_count.
     Do not infer the command's original boot or credential from current
     presence. Never certify a calendar boundary from a manual action.
     """
@@ -100,9 +101,13 @@ def compare_manual_power(rows, presence, *, client_id, completed_at, now):
                 or row.status != "succeeded"
                 or not isinstance(row.payload, dict) or row.payload.get("state") != expected
                 or not isinstance(row.result, dict) or row.result.get("state") != expected
-                or row.completed_at is None or row.claimed_at is None
+                or row.completed_at is None or row.claimed_at is not None
+                or row.claimed_by_credential_id is not None or row.claim_token_hash is not None
+                or row.lease_expires_at is not None
+                or type(row.attempt_count) is not int or type(row.max_attempts) is not int
+                or not 1 <= row.attempt_count <= row.max_attempts <= 10
                 or row.error_code is not None
-                or not utc(completed_at) <= utc(row.requested_at) <= utc(row.claimed_at)
+                or not utc(completed_at) <= utc(row.requested_at)
                     <= utc(row.completed_at) <= min(utc(row.expires_at), utc(now))):
             return None
     if sleep.id == wake.id or utc(sleep.completed_at) > utc(wake.requested_at):

@@ -81,7 +81,7 @@ def test_wrong_boot_and_stale_inventory_cannot_be_accepted():
 
 @pytest.mark.parametrize("case", ["valid", "failed", "wrong_client", "wrong_domain",
     "wrong_result", "old_install", "missing_actor", "pending", "reversed",
-    "duplicate", "off", "stale_power", "future_power", "no_claim", "one_command"])
+    "duplicate", "off", "stale_power", "future_power", "no_attempt", "uncleared_claim", "one_command"])
 def test_manual_power_support_is_distinct_from_calendar_and_browser(case):
     from datetime import datetime, timedelta, timezone
     from scripts.clientflow_qualification_control_room import compare_manual_power
@@ -91,7 +91,8 @@ def test_manual_power_support_is_distinct_from_calendar_and_browser(case):
             command_type="set_display_power", requested_by_user_id=1,
             status="succeeded", payload={"state":state},result={"state":state,"output":"private"},
             requested_at=now-timedelta(seconds=seconds),
-            claimed_at=now-timedelta(seconds=seconds-1),
+            claimed_at=None, claimed_by_credential_id=None, claim_token_hash=None,
+            lease_expires_at=None, attempt_count=1,max_attempts=3,
             completed_at=now-timedelta(seconds=seconds-2), expires_at=now,
             error_code=None)
     sleep,wake = row("off",60),row("on",20)
@@ -112,7 +113,8 @@ def test_manual_power_support_is_distinct_from_calendar_and_browser(case):
     elif case=="off": display["runtime"]["display_power"]="off"
     elif case=="stale_power": display["display_power"]["updated_at"]=(now-timedelta(seconds=21)).timestamp()
     elif case=="future_power": display["display_power"]["updated_at"]=(now+timedelta(seconds=1)).timestamp()
-    elif case=="no_claim": wake.claimed_at=None
+    elif case=="no_attempt": wake.attempt_count=0
+    elif case=="uncleared_claim": wake.claimed_at=wake.requested_at
     elif case=="one_command": rows.pop()
     proof=compare_manual_power(rows,presence,client_id=42,completed_at=completed_at,now=now)
     if case=="valid":

@@ -2525,8 +2525,8 @@ Sleep/Wake controls in isolated Chromium regression. The current Wake
 contract is display-only, not an automatic kiosk Start or host reboot.
 Add read-only support for the latest two actual operator Display power
 commands after the installation epoch, requiring canonical successful
-claim/complete timestamps, exact off/on result and current on record.
-Claim credentials are cleared on completion; do not infer original
+completion timestamps, retained attempt count, exact off/on result and
+current on record. All claim fields including claimed_at are cleared on completion; do not infer original
 boot or credential, panel illumination or browser acceptance. Manual
 override cannot supply the scheduled Calendar gate. Never issue power
 orders from the observer, change customer schedule or require a new
