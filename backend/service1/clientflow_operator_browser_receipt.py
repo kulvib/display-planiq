@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from sqlmodel import select
 
 from . import clientflow_operator_browser_checkpoint as checkpoint
+from . import clientflow_operator_order_receipts as orders
 from . import clientflow_native_rdp_qualification as rd
 from . import clientflow_livestream_browser_qualification as ls
 from .clientflow_rd_qualification_binding import require, utc
@@ -113,8 +114,8 @@ def unseal(envelope):
 
 def validate_report(report, signature, public_key, *, now):
     require(isinstance(report,dict) and set(report)=={"schema_version","client_id","frontend_commit",
-            "backend_commit","observations","administrative_observations","checkpoints"}
-            and type(report["schema_version"]) is int and report["schema_version"]==2
+            "backend_commit","observations","administrative_observations","order_receipts","checkpoints"}
+            and type(report["schema_version"]) is int and report["schema_version"]==3
             and type(report["client_id"]) is int and report["client_id"]>0
             and isinstance(report["backend_commit"],str) and COMMIT.fullmatch(report["backend_commit"])
             and report["frontend_commit"]==report["backend_commit"]
@@ -129,6 +130,7 @@ def validate_report(report, signature, public_key, *, now):
             "Incomplete trusted runner report")
     # Validate bounded shape before signature processing. Only ASCII fixed
     # fields, hashes, booleans and bounded integers enter canonical JSON.
+    orders.validate_references(report["order_receipts"])
     baseline,first,last,final=[unseal(e) for e in report["checkpoints"]]
     require(len({e["challenge"] for e in report["checkpoints"]})==1,
             "Checkpoint challenge changed")
@@ -151,7 +153,7 @@ def validate_report(report, signature, public_key, *, now):
             and first["media"]["sequence"]<last["media"]["sequence"],
             "Concurrent relay and publication evidence differs")
     Ed25519PublicKey.from_public_bytes(public_key).verify(bytes.fromhex(signature),
-        b"clientflow/operator-browser-report/v2\x00"+canonical(report))
+        b"clientflow/operator-browser-report/v3\x00"+canonical(report))
     return baseline,first,last,final
 
 
@@ -202,6 +204,7 @@ def record(session, client_id, *, user_id, auth_binding, runtime_commit, relay, 
             and row.status in {"authorized","connected"} and row.disconnected_at is None
             and utc(row.expires_at)>utc(now),"Current ordinary session unavailable")
     _verify_transport(session,row,tid,bound,final,now)
+    orders.verify(session,client_id,user_id,report["order_receipts"],now=now)
     identity_id=event_id(report)
     require(session.get(RemoteDesktopSessionEvent,identity_id) is None,
             "Browser challenge already consumed")
@@ -248,6 +251,10 @@ def observe(session, client_id, *, runtime_commit, now):
                 and 0<=(utc(event.created_at)-stamp(final["sampled_at"])).total_seconds()<=45,
                 "Stored browser receipt scope or chronology differs")
         _verify_transport(session,row,details["tunnel_id"],bound,final,now)
+        # Revalidate existing source receipts independently, rather than
+        # trusting the runner's assertion about an order or its outcome.
+        order_verified=orders.verify(session,client_id,row.requested_by_user_id,
+                                     report["order_receipts"],now=now)
         return {"receipt_id":event.id,"runtime_commit":runtime_commit,
                 "deployment_id":bound["deployment_id"],"boot_id":bound["boot_id"],
                 "trusted_browser_receipt_verified":True,
@@ -257,5 +264,5 @@ def observe(session, client_id, *, runtime_commit, now):
                 "control_room_rendered_values_verified":True,"control_room_automatic_refresh_verified":True,
                 "release_administration_rendered_values_verified":True,
                 "release_administration_read_only_refresh_verified":True,
-                "browser_order_receipt_verified":False}
+                "browser_order_receipt_verified":order_verified}
     return None

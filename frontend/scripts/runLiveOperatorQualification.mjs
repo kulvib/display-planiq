@@ -18,7 +18,11 @@ import {controlProjection,newerControl,diagnosticsProjection,releaseProjection,s
   assertAdministrativeObservations} from "./liveOperatorAdministrativeEvidence.mjs";
 
 const args=parseLiveArguments(process.argv.slice(2));
+import {pendingOrderLocator,receiptStorageKey} from "../src/pages/adminpages/clientflowStandardOrders.mjs";
+import {selectedLocator,selectedReceiptKey} from "../src/pages/adminpages/clientflowSelectedRollback.mjs";
+
 const observations={},administrativeObservations={};
+const orderReceipts={update:null,server:null,local:null};
 const signerPath=process.env.CLIENTFLOW_OPERATOR_BROWSER_SIGNING_KEY_FILE;
 const challenge=signerPath?randomBytes(32).toString("hex"):null;
 const envelopes=new Map();
@@ -302,6 +306,40 @@ async function matchFleetRow(page,model){
     return cells.length===4&&cells[0].firstElementChild?.innerText.trim()===expected.name&&
       cells[1].childNodes[0]?.textContent.trim()===expected.version&&cells[3].innerText.trim()==="Ingen aktiv";})()`);
 }
+async function recoverHistoricalReceipts(page){
+  const url=args.apiOrigin+"/api/clientflow/release-administration/live-browser-order-receipts/"+args.clientId;
+  const inventory=await read(page,`(async()=>{const r=await fetch(${JSON.stringify(url)},
+    {credentials:"include",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)});
+    return r.ok?await r.json():null;})()`,17000);
+  assert.ok(inventory&&inventory.client_id===args.clientId&&Number.isSafeInteger(inventory.actor_id)&&
+    inventory.actor_id>0&&inventory.deployment_authorized===false&&inventory.promotion_authorized===false);
+  assert.deepEqual(Object.keys(inventory.locators).sort(),["local","server","update"]);
+  for(const kind of ["update","server","local"]){
+    const value=inventory.locators[kind];
+    if(value===null)continue; // absence is explicitly retained in signed report
+    const key=kind==="update"?receiptStorageKey(inventory.actor_id):selectedReceiptKey(inventory.actor_id);
+    const locator=kind==="update"?pendingOrderLocator(value.request_id,value.target_release_id,value.targets):selectedLocator(value);
+    if(kind==="update")assert.ok(locator.targets.some(row=>row.client_id===args.clientId));
+    else assert.ok(locator.client_id===args.clientId&&locator.installation_source===kind);
+    const mark=page.network.watchOrderReceipt(kind,locator.request_id);
+    // Restore only the authentic historical locator in the disposable
+    // profile, as if a previous response had been lost. Never create an
+    // order, touch the user's normal browser or inject a login.
+    assert.equal(await read(page,`(()=>{const key=${JSON.stringify(key)};
+      if(localStorage.getItem(key)!==null)return false;
+      localStorage.setItem(key,${JSON.stringify(JSON.stringify(locator))});return true;})()`),true);
+    await page.send("Page.reload",{ignoreCache:true});
+    await until(()=>owned(page),20000);
+    await verifyFrontend(page);
+    await until(()=>page.network.after("order_receipt",mark),20000);
+    const message=kind==="update"?"Tidligere kvittering genfundet. Reference: "+locator.request_id:
+      "Rollbackbestillingen er journalført. Følg status i klientoversigten.";
+    await until(()=>read(page,`document.body.innerText.includes(${JSON.stringify(message)})&&
+      localStorage.getItem(${JSON.stringify(key)})===null`),20000);
+    assert.ok(!page.network.orderWriteSeen(),"Unexpected new release order");
+    orderReceipts[kind]=locator.request_id;
+  }
+}
 async function controlTab(page,tab,content,readKey) {
   await activate(controller,page);
   await until(()=>read(page,`[...document.querySelectorAll('[role="tab"]')].some(e=>e.textContent.trim()===${JSON.stringify(tab)})`),10000);
@@ -353,6 +391,10 @@ try {
   await matchFleetRow(release,releaseLast);
   administrativeObservations.release_rendered_catalog_and_client=true;
   administrativeObservations.release_read_only_refresh=true;
+  if(signer){
+    stage="historical_order_receipts";
+    await recoverHistoricalReceipts(release);
+  }
   observations.release_administration=true;
   stage="server_baseline";
   const baseline=await liveCheckpoint(release);
@@ -490,11 +532,14 @@ try {
   if(!signer)console.log(JSON.stringify(diagnostic));
   else{
     stage="trusted_receipt";
-    const report={schema_version:2,client_id:args.clientId,frontend_commit:args.commit,
+    assert.ok(!release.network.orderWriteSeen()&&!rd.network.orderWriteSeen()&&!client.network.orderWriteSeen(),
+      "Unexpected release order during read-only qualification");
+    const report={schema_version:3,client_id:args.clientId,frontend_commit:args.commit,
       backend_commit:args.backendCommit,observations,administrative_observations:administrativeObservations,
+      order_receipts:orderReceipts,
       checkpoints:checkpoints.map(value=>envelopes.get(value))};
     assert.ok(report.checkpoints.every(Boolean),"Missing server-signed checkpoint");
-    const signature=sign(null,Buffer.from("clientflow/operator-browser-report/v2\0"+canonical(report),"ascii"),signer).toString("hex");
+    const signature=sign(null,Buffer.from("clientflow/operator-browser-report/v3\0"+canonical(report),"ascii"),signer).toString("hex");
     const url=args.apiOrigin+"/api/clientflow/release-administration/live-browser-receipt/"+args.clientId;
     const body=JSON.stringify({report,signature});
     const result=await read(client,`(async()=>{const r=await fetch(${JSON.stringify(url)},

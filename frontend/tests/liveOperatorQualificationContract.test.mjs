@@ -125,3 +125,29 @@ test("real hidden interval is bounded, and absolute expiry uses original navigat
   assert.throws(()=>expiryWindow(1000,32000));
   assert.throws(()=>expiryWindow(1000,0));
 });
+
+test("receipt recovery counts only the exact completed watched GET and detects new order POST",()=>{
+  const n=createLiveNetworkObservation({apiOrigin:"https://api.example",clientId:3});
+  const id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const path="https://api.example/api/clientflow/standard-deployments/managed/receipts/"+id;
+  const mark=n.watchOrderReceipt("update",id);
+  function complete(requestId,url,method="GET"){
+    n.observe("Network.requestWillBeSent",{requestId,request:{url,method}});
+    n.observe("Network.responseReceived",{requestId,response:{url,status:200}});
+    n.observe("Network.loadingFinished",{requestId});
+  }
+  complete("foreign",path.replace("api.example","other.example"));
+  complete("wrong",path.replace(id,"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"));
+  complete("wrong-method",path,"POST");
+  assert.equal(n.after("order_receipt",mark),false);
+  complete("real",path);
+  assert.equal(n.after("order_receipt",mark),true);
+  assert.equal(n.orderWriteSeen(),false);
+  const next=n.watchOrderReceipt("server",id);
+  complete("old",path);
+  assert.equal(n.after("order_receipt",next),false);
+  complete("rollback","https://api.example/api/clientflow/release-administration/rollback/clients/3/orders/"+id);
+  assert.equal(n.after("order_receipt",next),true);
+  complete("write","https://api.example/api/clientflow/standard-deployments/managed","POST");
+  assert.equal(n.orderWriteSeen(),true);
+});

@@ -54,7 +54,11 @@ export function exactApiRead(response,apiOrigin,clientId) {
 // No request/response body, headers, raw URLs or credentials are retained.
 export function createLiveNetworkObservation({apiOrigin,clientId,now=()=>performance.now()}) {
   const pending=new Map(),latest=new Map(),first=new Map(),bodyRequests=new Map();
-  let sequence=0;
+  let sequence=0,watchedReceipt=null,orderWriteSeen=false;
+  function keyFor(url,verb){
+    if(watchedReceipt&&verb==="GET"&&url===apiOrigin+watchedReceipt.path)return "order_receipt";
+    return operationKey(url,verb,apiOrigin,clientId);
+  }
   function observe(method,params) {
     const id=params?.requestId;
     if(typeof id!=="string"||!id)return;
@@ -62,7 +66,14 @@ export function createLiveNetworkObservation({apiOrigin,clientId,now=()=>perform
       const old=pending.delete(id);
       if(old||params.redirectResponse)return;
       const verb=params.request?.method;
-      const key=operationKey(params.request?.url,verb,apiOrigin,clientId);
+      try{
+        const u=new URL(params.request?.url);
+        if(u.origin===apiOrigin&&verb==="POST"&&
+          (u.pathname==="/api/clientflow/standard-deployments/managed"||
+           /^\/api\/clientflow\/release-administration\/rollback\/clients\/\d+\/orders$/.test(u.pathname)))
+          orderWriteSeen=true;
+      }catch{ /* not a canonical request */ }
+      const key=keyFor(params.request?.url,verb);
       if(!key)return;
       if(pending.size>=256)pending.delete(pending.keys().next().value);
       pending.set(id,{key,verb,sequence:++sequence,startedAt:now(),responded:false});
@@ -72,7 +83,7 @@ export function createLiveNetworkObservation({apiOrigin,clientId,now=()=>perform
       const row=pending.get(id);
       if(!row)return;
       if(!freshResponse(params.response)||
-        operationKey(params.response.url,row.verb,apiOrigin,clientId)!==row.key){
+        keyFor(params.response.url,row.verb)!==row.key){
         pending.delete(id);return;
       }
       row.responded=true;
@@ -91,7 +102,15 @@ export function createLiveNetworkObservation({apiOrigin,clientId,now=()=>perform
       }
     }
   }
-  return {observe,mark:()=>sequence,
+  return {observe,mark:()=>sequence,orderWriteSeen:()=>orderWriteSeen,
+    watchOrderReceipt:(kind,id)=>{
+      assert.ok(["update","server","local"].includes(kind)&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id));
+      watchedReceipt={path:kind==="update"?"/api/clientflow/standard-deployments/managed/receipts/"+id:
+        "/api/clientflow/release-administration/rollback/clients/"+clientId+"/orders/"+id};
+      latest.delete("order_receipt");
+      for(const [request,row] of pending)if(row.key==="order_receipt")pending.delete(request);
+      return sequence;
+    },
     after:(key,mark=0)=>Boolean(latest.get(key)?.sequence>mark),
     first:(key)=>first.has(key)?{...first.get(key)}:null,
     latest:(key)=>latest.has(key)?{...latest.get(key)}:null,

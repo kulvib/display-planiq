@@ -140,6 +140,7 @@ def test_running_app_exposes_only_managed_release_administration():
     assert {(method, path) for method, path in live if path == admin or path.startswith(admin + "/")} == {
         ("GET", admin),
         ("GET", admin + "/live-browser-checkpoint/{client_id}"),
+        ("GET", admin + "/live-browser-order-receipts/{client_id}"),
         ("POST", admin + "/live-browser-receipt/{client_id}"),
         ("GET", admin + "/rotation-inventory"),
         ("POST", admin + "/rotation-inventory"),
@@ -194,6 +195,9 @@ def test_running_app_exposes_only_managed_release_administration():
         ("client_id", "path", True),
         ("challenge", "query", False),
     }
+    history = paths[admin + "/live-browser-order-receipts/{client_id}"]
+    assert set(history)=={"get"} and history["get"].get("security")
+    assert "requestBody" not in history["get"]
     receipt = paths[admin + "/live-browser-receipt/{client_id}"]
     assert set(receipt) == {"post"}
     assert receipt["post"].get("security")

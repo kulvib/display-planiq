@@ -537,5 +537,12 @@ def test_control_room_requires_exact_current_signed_browser_values_and_refresh(m
     monkeypatch.setattr(browser,"observe",lambda *a,**k:evidence)
     assert state(gate)=="PASS"
     assert state("browser_release_administration")=="NOT_OBSERVED"
+    # Even a complete browser receipt must not replace the independently
+    # verified current selected rollback and reinstall cycles.
+    monkeypatch.setattr(browser,"observe",lambda *a,**k:{**evidence,
+        "release_administration_read_only_refresh_verified":True,"browser_order_receipt_verified":True})
+    monkeypatch.setattr(qualification.release_admin,"compare_projection",lambda *a,**k:
+        {"closed_release_projection_verified":True,"installed_version_projection_verified":True})
+    assert state("browser_release_administration")=="NOT_OBSERVED"
     projection["update_inventory_projection_verified"]=False
     assert state(gate)=="NOT_OBSERVED"

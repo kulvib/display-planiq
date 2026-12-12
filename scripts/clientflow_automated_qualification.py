@@ -393,17 +393,26 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                 managed.require(exact_policy == policy, "Release administration epoch differs")
                 proof = release_admin.compare_projection(release_admin_reader(), policy,
                     client_id=client_id, completed_at=epoch.completed_at, now=now)
-                # Read-only rendered values and refresh remain support for
-                # this gate: actual browser order/receipt is still required.
-                support = ({"projection":proof,"browser":browser_receipt}
-                    if proof and browser_receipt and
-                    browser_receipt.get("release_administration_rendered_values_verified") is True
+                same_browser = (proof and browser_receipt and
+                    browser_receipt.get("trusted_browser_receipt_verified") is True
+                    and browser_receipt.get("release_administration_rendered_values_verified") is True
+                    and browser_receipt.get("release_administration_read_only_refresh_verified") is True
                     and browser_receipt.get("deployment_id")==epoch.id
                     and browser_receipt.get("boot_id")==live[0]["evidence"]["boot_id"]
-                    and browser_receipt.get("runtime_commit")==expected_runtime_commit else proof)
-                checks.append(_entry(name, "NOT_OBSERVED",
-                    "authenticated_installation_release_administration_projection_only",
-                    **({"supporting_evidence": support} if support else {})))
+                    and browser_receipt.get("runtime_commit")==expected_runtime_commit)
+                if browser_receipt_failed:
+                    checks.append(_entry(name,"FAIL","trusted_live_operator_browser_journal"))
+                elif (same_browser and browser_receipt.get("browser_order_receipt_verified") is True
+                      and proof.get("closed_release_projection_verified") is True
+                      and proof.get("installed_version_projection_verified") is True
+                      and {row["installation_source"] for row in cycles}=={"server","local"}):
+                    checks.append(_entry(name,"PASS","trusted_browser_historical_receipt_recovery_and_authenticated_current_cycles",
+                        evidence={"projection":proof,"browser":browser_receipt}))
+                else:
+                    support={"projection":proof,"browser":browser_receipt} if same_browser else proof
+                    checks.append(_entry(name, "NOT_OBSERVED",
+                        "authenticated_installation_release_administration_projection_only",
+                        **({"supporting_evidence": support} if support else {})))
             except release_admin.DENIED:
                 checks.append(_entry(name, "FAIL", "authenticated_installation_release_administration_projection_only"))
         elif name == "system_network_diagnostics_configuration_updates" and all(row["state"]=="PASS" for row in live):

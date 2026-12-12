@@ -919,6 +919,39 @@ async def live_browser_checkpoint(
         raise HTTPException(409, "Live-kvalifikationens aktuelle evidens mangler") from None
 
 
+@managed_router.get("/live-browser-order-receipts/{client_id}")
+def live_browser_order_receipts(client_id: int, request: Request, response: Response,
+    session: Session = Depends(get_session), user: User = Depends(get_current_superadmin_user),
+    token: str = Depends(oauth2_scheme)):
+    """Find only this active actor's existing receipts; no order is submitted."""
+    import os
+    from ..auth import require_active_browser_auth_session_binding
+    from ..db import IS_PRODUCTION, engine
+    from ..clientflow_machine_install import DB_URL
+    from ..rate_limit import enforce_key_rate_limit
+    from ..clientflow_qualification_installation import resolve
+    from .. import clientflow_operator_browser_receipt as receipt
+    from .. import clientflow_operator_order_receipts as orders
+
+    _require_actor(request,user)
+    _no_store(response)
+    enforce_key_rate_limit(bucket="clientflow-live-browser-order-receipts",
+                           key=str(user.id),max_attempts=6,window_seconds=600)
+    if (not IS_PRODUCTION or engine.dialect.name!="postgresql"
+            or os.environ.get("DATABASE_URL")!=DB_URL
+            or not re.fullmatch(r"[a-f0-9]{40}",os.environ.get("RENDER_GIT_COMMIT",""))
+            or receipt.key_bytes() is None):
+        raise HTTPException(503,"Browserkvitteringshistorik er ikke tilgængelig")
+    require_active_browser_auth_session_binding(session,token=token,user=user)
+    try:
+        resolve(session,client_id)
+        return orders.discover(session,client_id,int(user.id),now=datetime.now(timezone.utc))
+    except receipt.DENIED:
+        raise HTTPException(409,"Browserkvitteringshistorik kunne ikke verificeres") from None
+    finally:
+        session.rollback()
+
+
 class LiveBrowserReceiptBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     report: dict
