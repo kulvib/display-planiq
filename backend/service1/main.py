@@ -384,6 +384,8 @@ def observe_machine_qualification_once() -> None:
     import re
     import subprocess
     import sys
+    from . import clientflow_qualification_evidence_snapshot as snapshot
+    snapshot.clear()  # Never serve an older observation after a failed refresh.
     release_logger = logging.getLogger("uvicorn.error")
     script = Path("/opt/display/scripts/clientflow_qualification_runtime_observer.py")
     deployed = os.environ.get("RENDER_GIT_COMMIT", "")
@@ -413,6 +415,15 @@ def observe_machine_qualification_once() -> None:
         counts = aggregate_counts(report)
         if report.get("qualification_counts") != counts:
             return
+        try:
+            snapshot.publish(report, commit=deployed)
+        except (ValueError, TypeError, KeyError):
+            release_logger.info("machine_operator_browser_readiness_unavailable runtime=%s release=%s", deployed, rid)
+        else:
+            readiness = report["operator_browser_readiness"]
+            release_logger.info("machine_operator_browser_readiness runtime=%s release=%s manual_key=%s historical_orders=%s",
+                                deployed, rid, readiness["manual_key"],
+                                ",".join(f"{key}:{readiness['historical_orders'][key]}" for key in sorted(readiness["historical_orders"])))
         gates = counts["gate_counts"]
         release_logger.info("machine_qualification_observation runtime=%s release=%s blockers=%s promotion_authorized=false observed_clients=%s required_gates=%s gates_pass=%s gates_fail=%s gates_not_observed=%s",
                             deployed, rid, ",".join(blockers) or "none",

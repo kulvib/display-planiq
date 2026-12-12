@@ -277,3 +277,27 @@ interactive login in the dedicated browser. This is attended authentication,
 not a manual PASS or a release order. The actual live proof, historical
 order availability, ordinary RD functional exercise and real calendar
 cycle must still be observed. No broadening of the allowed release writes.
+
+
+## 69F-I252 — keyless machine observation boundary
+
+The existing canonical GitHub OIDC verifier now supports a distinct fixed
+audience and workflow identity for read-only qualification evidence. The
+scheduled workflow receives the sanitized output of the existing independent
+runtime observer, only when its main SHA exactly equals the deployed backend.
+No long-lived key, superadministrator account, login cookie, browser session,
+release order or authority is issued. Missing, stale, or mismatched observations
+remain pending; the workflow reports observation, never physical acceptance.
+
+The runtime observer also automatically inventories bounded historical order
+coverage using the existing genuine receipt validators and active human actor
+identity. A complete set must belong to one actor; machine orders or receipts
+from different actors are not combined. Older and non-anchor records may be
+outside the bounded scan. Only aggregate states leave the runtime. These are
+diagnostics and do not alter any of the 33 gates.
+
+This is the machine trust and evidence transport boundary for a subsequent
+fully unattended real browser producer. It does not yet authenticate the
+ordinary browser, provision its ephemeral signer, execute UI interactions,
+or authorize promotion. Keep the existing attended runner available as a
+diagnostic path; no manual provisioning is required for the new OIDC observer.

@@ -194,6 +194,8 @@ def observe_runtime():
                         for report in observe_fleet_qualification(session, clients,
                             expected_runtime_commit=deployed, store_verified=True,
                             now=observed_at, source_ci=ci)]
+                    from service1.clientflow_operator_order_receipts import observe_historical_coverage
+                    browser_readiness = observe_historical_coverage(session, clients, now=observed_at)
                     # A single-client diagnostic remains optional; fleet-wide
                     # authenticated cycle results are included in the aggregate checks.
                     rollback = (observe_rollback(session, next(iter(clients)), policy, registry,
@@ -205,6 +207,8 @@ def observe_runtime():
         report = {"mode": "automatic_machine_qualification_observation",
                 "runtime_commit": deployed, "release_id": policy.target["target_release_id"],
                 "source_commit": policy.target["source_commit"], "observed_client_count": len(reports),
+                "observed_at": observed_at.isoformat(),
+                "operator_browser_readiness": browser_readiness,
                 "checks": {check: {"pass": sum(r["checks"][check] == "PASS" for r in reports),
                                    "fail": sum(r["checks"][check] == "FAIL" for r in reports),
                                    "not_observed": sum(r["checks"][check] == "NOT_OBSERVED" for r in reports)}

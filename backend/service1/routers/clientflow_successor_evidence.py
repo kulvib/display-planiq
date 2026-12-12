@@ -18,6 +18,13 @@ AUDIENCE = "planiq-display-successor-review"
 REPOSITORY = "kulvib/display-planiq"
 REPOSITORY_ID = "1334135139"
 WORKFLOW_REF = REPOSITORY + "/.github/workflows/release-successor-review.yml@refs/heads/main"
+QUALIFICATION_AUDIENCE = "planiq-display-live-qualification-evidence"
+QUALIFICATION_WORKFLOW_REF = REPOSITORY + "/.github/workflows/release-live-qualification.yml@refs/heads/main"
+_SCOPE = {
+    "successor": (AUDIENCE, WORKFLOW_REF, frozenset({"workflow_dispatch", "workflow_run"})),
+    "qualification": (QUALIFICATION_AUDIENCE, QUALIFICATION_WORKFLOW_REF,
+                      frozenset({"workflow_dispatch", "schedule"})),
+}
 SHA = re.compile(r"[0-9a-f]{40}")
 KID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 MAX_TOKEN = 16384
@@ -31,17 +38,18 @@ _key_retry_after = 0.0
 _observe_after = 0.0
 
 
-def _identity(claims):
+def _identity(claims, *, purpose="successor"):
+    audience, workflow_ref, events = _SCOPE[purpose]
     sha = claims.get("sha")
     return (isinstance(sha, str) and SHA.fullmatch(sha)
-            and claims.get("iss") == ISSUER and claims.get("aud") == AUDIENCE
+            and claims.get("iss") == ISSUER and claims.get("aud") == audience
             and claims.get("repository") == REPOSITORY
             and claims.get("repository_id") == REPOSITORY_ID
             and claims.get("ref") == "refs/heads/main"
-            and claims.get("workflow_ref") == WORKFLOW_REF
+            and claims.get("workflow_ref") == workflow_ref
             and claims.get("workflow_sha") == sha
             and claims.get("runner_environment") == "github-hosted"
-            and claims.get("event_name") in {"workflow_dispatch", "workflow_run"}
+            and claims.get("event_name") in events
             and isinstance(claims.get("sub"), str) and bool(claims["sub"])
             and isinstance(claims.get("run_id"), str)
             and re.fullmatch(r"[1-9][0-9]{0,18}", claims["run_id"])
@@ -65,7 +73,8 @@ def _key(kid):
         return matches[0].key
 
 
-def verify_identity(token):
+def verify_identity(token, *, purpose="successor"):
+    audience, _, _ = _SCOPE[purpose]
     if not isinstance(token, str) or not 0 < len(token) <= MAX_TOKEN:
         raise ValueError("Invalid OIDC token")
     header = jwt.get_unverified_header(token)
@@ -74,12 +83,12 @@ def verify_identity(token):
     # Cheap prefilter only. No observation or permission follows from
     # unsigned claims: the signature and all claims are verified below.
     unsigned = jwt.decode(token, options={"verify_signature": False})
-    if not _identity(unsigned):
+    if not _identity(unsigned, purpose=purpose):
         raise ValueError("Unexpected OIDC identity")
     claims = jwt.decode(token, _key(header["kid"]), algorithms=["RS256"],
-                        issuer=ISSUER, audience=AUDIENCE, leeway=5,
+                        issuer=ISSUER, audience=audience, leeway=5,
                         options={"require": ["iss", "aud", "sub", "exp", "iat", "nbf"]})
-    if not _identity(claims):
+    if not _identity(claims, purpose=purpose):
         raise ValueError("Unexpected verified OIDC identity")
     return claims
 
@@ -114,3 +123,26 @@ def successor_evidence(request: Request):
         return JSONResponse(result, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
     finally:
         _observe_lock.release()
+
+
+@router.post("/live-qualification-evidence", include_in_schema=False)
+def live_qualification_evidence(request: Request):
+    """Exact deployed-main, content-free cached observation; no user/session grant."""
+    from .. import clientflow_qualification_evidence_snapshot as snapshot
+
+    commit = os.environ.get("RENDER_GIT_COMMIT", "")
+    if not IS_PRODUCTION or not SHA.fullmatch(commit):
+        raise HTTPException(status_code=404, detail="Unavailable")
+    headers = request.headers.getlist("authorization")
+    if len(headers) != 1 or not headers[0].startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        claims = verify_identity(headers[0][7:], purpose="qualification")
+    except (jwt.PyJWTError, OSError, ValueError, TypeError, KeyError):
+        raise HTTPException(status_code=401, detail="Unauthorized") from None
+    if claims["sha"] != commit:
+        raise HTTPException(status_code=409, detail="Exact main deployment pending")
+    result = snapshot.read(commit)
+    if result is None:
+        raise HTTPException(status_code=409, detail="Fresh qualification observation pending")
+    return JSONResponse(result, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
