@@ -1,0 +1,65 @@
+// Explicit isolated machine surface. It never uses the ordinary auth provider,
+// a user cookie, a generic API transport or any mutation endpoint.
+export const MACHINE_BROWSER_PATH = "/_qualification/live-browser";
+export const MACHINE_FRONTEND_ORIGIN = "https://display.planiq.dk";
+export const MACHINE_READ_URL = "https://api.display.planiq.dk/api/clientflow/internal/live-qualification-runner/read-administration";
+export const ARM_EVENT = "planiq-machine-browser-arm-v1";
+const DIGEST = /^[a-f0-9]{64}$/;
+const COMMIT = /^[a-f0-9]{40}$/;
+const VERSION = /^\d+\.\d+\.\d+$/;
+function require(ok) { if (!ok) throw Error("Invalid isolated browser read"); }
+function keys(value, expected) {
+  require(value && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).sort().join(",") === [...expected].sort().join(","));
+}
+export function validateReadProof(value) {
+  keys(value, ["lease_id","sequence","signature"]);
+  require(typeof value.lease_id === "string" && DIGEST.test(value.lease_id) &&
+    Number.isInteger(value.sequence) && value.sequence >= 1 && value.sequence <= 2 &&
+    typeof value.signature === "string" && /^[a-f0-9]{128}$/.test(value.signature));
+  return {...value};
+}
+export function validateReadProjection(value, sequence) {
+  keys(value, ["schema_version","scope","sequence","sampled_at","projection","browser_qualification",
+    "deployment_authorized","promotion_authorized"]);
+  require(value.schema_version === 1 && value.sequence === sequence &&
+    value.browser_qualification === false && value.deployment_authorized === false && value.promotion_authorized === false &&
+    typeof value.sampled_at === "string" && Number.isFinite(Date.parse(value.sampled_at)));
+  const scope = value.scope;
+  keys(scope, ["runtime_commit","release_id","source_commit","client_id","epoch"]);
+  require(typeof scope.runtime_commit === "string" && COMMIT.test(scope.runtime_commit) &&
+    typeof scope.source_commit === "string" && COMMIT.test(scope.source_commit) &&
+    typeof scope.release_id === "string" && /^clientflow-\d+\.\d+\.\d+-seq-[1-9]\d*$/.test(scope.release_id) &&
+    Number.isSafeInteger(scope.client_id) && scope.client_id > 0 && typeof scope.epoch === "string" && DIGEST.test(scope.epoch));
+  keys(value.projection, ["control","release"]);
+  const {control,release} = value.projection;
+  keys(control, ["client_id","client_version","ubuntu_version","network_status","network_has_connection",
+    "browser_fullscreen","system_timezone","ntp_enabled","ntp_synchronized","browser_refresh_interval_sec",
+    "presence","ubuntu_update_inventory","firmware"]);
+  require(control.client_id === scope.client_id && typeof control.client_version === "string" &&
+    VERSION.test(control.client_version) && typeof control.ubuntu_version === "string" && control.ubuntu_version.length > 0 &&
+    control.network_status === "ok" && control.network_has_connection === true && control.browser_fullscreen === "fullscreen" &&
+    typeof control.system_timezone === "string" && control.system_timezone.length > 0 &&
+    control.ntp_enabled === true && control.ntp_synchronized === true &&
+    Number.isSafeInteger(control.browser_refresh_interval_sec) && control.browser_refresh_interval_sec >= 0);
+  keys(control.presence, ["is_online","system","status"]);
+  keys(control.presence.system, ["is_online"]);
+  keys(control.presence.status, ["reported_at"]);
+  require(control.presence.is_online === true && control.presence.system.is_online === true &&
+    typeof control.presence.status.reported_at === "string" && Number.isFinite(Date.parse(control.presence.status.reported_at)));
+  const ubuntu = control.ubuntu_update_inventory, firmware = control.firmware;
+  keys(ubuntu, ["state","error","update_count"]);
+  keys(firmware, ["supported","error","stale","update_count","update_available"]);
+  require(ubuntu.state === "known" && ubuntu.error === null && Number.isSafeInteger(ubuntu.update_count) && ubuntu.update_count >= 0 &&
+    firmware.supported === true && firmware.error === null && firmware.stale === false &&
+    Number.isSafeInteger(firmware.update_count) && firmware.update_count >= 0 && firmware.update_available === (firmware.update_count > 0));
+  keys(release, ["stable_version","revision","client"]);
+  keys(release.client, ["id","name","reported_version","version_reported_at"]);
+  require(typeof release.stable_version === "string" && VERSION.test(release.stable_version) &&
+    Number.isSafeInteger(release.revision) && release.revision > 0 &&
+    release.client.id === scope.client_id && typeof release.client.name === "string" &&
+    release.client.name.length > 0 && release.client.name.length <= 255 &&
+    release.client.reported_version === control.client_version && typeof release.client.version_reported_at === "string" &&
+    Number.isFinite(Date.parse(release.client.version_reported_at)));
+  return value;
+}

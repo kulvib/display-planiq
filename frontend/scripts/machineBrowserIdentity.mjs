@@ -6,6 +6,7 @@ import {generateKeyPairSync, sign} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import {join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
+import {runMachineBrowserRead} from "./runMachineBrowserRead.mjs";
 
 export const AUDIENCE = "planiq-display-live-qualification-runner";
 export const BASE = "https://api.display.planiq.dk/api/clientflow/internal/live-qualification-runner";
@@ -47,12 +48,16 @@ export function validateChallenge(value, publicKey, expected, now = Math.floor(D
 }
 
 export function validateVerification(value, challenge) {
-  keys(value, ["schema_version", "scope", "key_possession_verified", "human_session_created",
+  keys(value, ["schema_version", "scope", "lease", "key_possession_verified", "human_session_created",
     "browser_qualification", "deployment_authorized", "promotion_authorized"]);
   assert.ok(value.schema_version === 1 && value.key_possession_verified === true &&
     value.human_session_created === false && value.browser_qualification === false &&
     value.deployment_authorized === false && value.promotion_authorized === false);
   assert.deepEqual(value.scope, challenge.scope);
+  keys(value.lease, ["id","expires_at","max_reads"]);
+  const now = Math.floor(Date.now()/1000);
+  assert.ok(DIGEST.test(value.lease.id) && Number.isSafeInteger(value.lease.expires_at) &&
+    value.lease.expires_at > now && value.lease.expires_at <= now + 185 && value.lease.max_reads === 2);
 }
 
 export async function boundedJson(url, options, {pending = false, transport = fetch} = {}) {
@@ -116,7 +121,7 @@ export async function establish({expected, token, request = boundedJson}) {
   const verified = await post("/verify", {nonce:challenge.nonce, signature});
   if (verified === null) return null;
   validateVerification(verified, challenge);
-  return {scope:verified.scope, privateKey};
+  return {scope:verified.scope, lease:verified.lease, privateKey};
 }
 
 async function main(env) {
@@ -129,7 +134,13 @@ async function main(env) {
   const expected = {commit:env.GITHUB_SHA, release:evidence.release_id, source:evidence.source_commit,
     runId:env.GITHUB_RUN_ID};
   const verified = await establish({expected, token:await githubToken(env)});
-  console.log(verified ? "MACHINE_BROWSER_KEY=VERIFIED_NOT_AUTHORIZED" : "MACHINE_BROWSER_KEY=PENDING");
+  if (!verified) {
+    console.log("MACHINE_BROWSER_KEY=PENDING");
+    return;
+  }
+  console.log("MACHINE_BROWSER_KEY=VERIFIED_NOT_AUTHORIZED");
+  const observation = await runMachineBrowserRead({verified, chrome:env.CHROME_PATH});
+  console.log(observation ? "MACHINE_BROWSER_READ=OBSERVED_NOT_QUALIFIED" : "MACHINE_BROWSER_READ=PENDING");
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

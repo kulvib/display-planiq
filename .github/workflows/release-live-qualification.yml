@@ -37,9 +37,14 @@ jobs:
           node-version: "24.21.0"
           package-manager-cache: false
 
-      - name: Establish and verify the ephemeral machine browser key
+      - name: Establish ephemeral key and execute real scoped Chromium reads
         if: steps.evidence.outputs.observed == 'true'
-        run: node frontend/scripts/machineBrowserIdentity.mjs
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CHROME_PATH="$(command -v google-chrome)"
+          test -x "$CHROME_PATH"
+          node frontend/scripts/machineBrowserIdentity.mjs
 
       - name: Preserve non-authorizing qualification observation
         if: steps.evidence.outputs.observed == 'true'

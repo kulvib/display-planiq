@@ -5,6 +5,7 @@ No human user, session cookie, JWT, release grant or PASS is minted. The
 one-use challenge is in memory and invalidated on process restart. Both
 sides of the exchange resolve the actual reviewed physical installation.
 """
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -23,8 +24,12 @@ SIGNATURE = re.compile(r"[a-f0-9]{128}")
 COMMIT = re.compile(r"[a-f0-9]{40}")
 RUN_ID = re.compile(r"[1-9][0-9]{0,18}")
 TTL_SECONDS = 60
+READ_TTL_SECONDS = 180
+MAX_READS = 2
+READ_DOMAIN = b"clientflow/machine-browser-read/v1\x00"
 _lock = threading.Lock()
 _pending = None
+_verified = None
 
 
 class Pending(RuntimeError):
@@ -60,8 +65,9 @@ def caller(claims, token):
             "expires_at": claims["exp"]}
 
 
-def current_scope(commit):
-    """Revalidate the live installation, never accept a caller-selected client."""
+@contextmanager
+def live_scope(commit):
+    """Resolve the actual exercise inside a bounded read-only transaction."""
     from sqlalchemy import text
     from sqlmodel import Session, select
     from .db import engine, IS_PRODUCTION
@@ -112,11 +118,17 @@ def current_scope(commit):
                 if rd_bound is None or ls_bound is None or rd_bound["deployment_id"] != epoch.id:
                     raise Pending("Current graphical identity unavailable")
                 identity = epoch_digest(rd_bound, ls_bound, exact_policy.revision)
-                return {"runtime_commit": commit, "release_id": exact_policy.target["target_release_id"],
-                        "source_commit": exact_policy.target["source_commit"], "client_id": cid,
-                        "epoch": identity}
+                scope = {"runtime_commit": commit, "release_id": exact_policy.target["target_release_id"],
+                         "source_commit": exact_policy.target["source_commit"], "client_id": cid,
+                         "epoch": identity}
+                yield session, exact_policy, epoch, rd_bound, scope, now
     except (ValueError, RuntimeError, OSError, TypeError, KeyError, AttributeError) as exc:
         raise Pending("Live exercise unavailable") from exc
+
+
+def current_scope(commit):
+    with live_scope(commit) as (_, _, _, _, scope, _):
+        return scope
 
 
 def _live(caller_identity):
@@ -125,7 +137,7 @@ def _live(caller_identity):
 
 
 def issue(caller_identity, public_key):
-    global _pending
+    global _pending, _verified
     require(isinstance(public_key, str) and DIGEST.fullmatch(public_key))
     Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_key))
     if not _lock.acquire(blocking=False):
@@ -134,6 +146,9 @@ def issue(caller_identity, public_key):
         now = int(time.time())
         if _pending is not None and _pending["document"]["expires_at"] > now:
             raise Busy("Challenge occupied")
+        if _verified is not None and _verified["lease"]["expires_at"] > now:
+            raise Busy("Verified read lease occupied")
+        _verified = None
         _pending = None
         scope = _live(caller_identity)
         now = int(time.time())
@@ -151,7 +166,7 @@ def issue(caller_identity, public_key):
 
 
 def verify(caller_identity, nonce, signature):
-    global _pending
+    global _pending, _verified
     require(isinstance(nonce, str) and DIGEST.fullmatch(nonce)
             and isinstance(signature, str) and SIGNATURE.fullmatch(signature))
     if not _lock.acquire(blocking=False):
@@ -173,8 +188,60 @@ def verify(caller_identity, nonce, signature):
         if _live(caller_identity) != document["scope"]:
             raise Pending("Qualification epoch changed")
         require(int(time.time()) < document["expires_at"])
-        return {"schema_version": 1, "scope": document["scope"], "key_possession_verified": True,
-                "human_session_created": False, "browser_qualification": False,
+        now = int(time.time())
+        expiry = min(now + READ_TTL_SECONDS, caller_identity["expires_at"])
+        if expiry - now < 30:
+            raise Pending("OIDC lifetime too short for browser reads")
+        lease = {"id": secrets.token_hex(32), "expires_at": expiry, "max_reads": MAX_READS}
+        _verified = {"lease": lease, "scope": document["scope"],
+                     "public_key": document["public_key"], "next_sequence": 1}
+        return {"schema_version": 1, "scope": document["scope"], "lease": dict(lease),
+                "key_possession_verified": True, "human_session_created": False, "browser_qualification": False,
                 "deployment_authorized": False, "promotion_authorized": False}
+    finally:
+        _lock.release()
+
+
+def read_projection(commit, lease_id, sequence, signature):
+    """Only two exact signed reads, no user credential or generic API access.
+
+    Consume the sequence before reading; recheck the complete installation
+    and boot inside the SAME transaction as the real application projections.
+    A denied/stale read never establishes a browser or physical PASS.
+    """
+    global _verified
+    require(isinstance(lease_id, str) and DIGEST.fullmatch(lease_id)
+            and type(sequence) is int and 1 <= sequence <= MAX_READS
+            and isinstance(signature, str) and SIGNATURE.fullmatch(signature))
+    if not _lock.acquire(blocking=False):
+        raise Busy("Read lease occupied")
+    try:
+        record = _verified
+        require(record is not None and record["lease"]["id"] == lease_id
+                and record["scope"]["runtime_commit"] == commit
+                and int(time.time()) < record["lease"]["expires_at"]
+                and record["next_sequence"] == sequence)
+        signed = {"lease": record["lease"], "scope": record["scope"],
+                  "operation": "read_administration", "sequence": sequence}
+        try:
+            Ed25519PublicKey.from_public_bytes(bytes.fromhex(record["public_key"])).verify(
+                bytes.fromhex(signature), READ_DOMAIN + canonical(signed))
+        except InvalidSignature:
+            raise Denied("Invalid read proof") from None
+        record["next_sequence"] += 1
+        # A failed or uncertain live read invalidates all remaining reads.
+        _verified = None
+        from .clientflow_machine_browser_projection import observe
+        with live_scope(commit) as (session, policy, epoch, bound, scope, now):
+            if scope != record["scope"]:
+                raise Pending("Qualification epoch changed")
+            result = observe(session, policy, epoch, bound, scope, now=now)
+        require(int(time.time()) < record["lease"]["expires_at"])
+        if sequence < MAX_READS:
+            _verified = record
+        return {"schema_version": 1, "scope": scope, "sequence": sequence,
+                "sampled_at": now.isoformat(), "projection": result,
+                "browser_qualification": False, "deployment_authorized": False,
+                "promotion_authorized": False}
     finally:
         _lock.release()

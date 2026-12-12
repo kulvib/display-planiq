@@ -7,7 +7,7 @@ const expected = {commit:"a".repeat(40), source:"b".repeat(40),
   release:"clientflow-1.4.15-seq-1265", runId:"123"};
 const scope = {runtime_commit:expected.commit, source_commit:expected.source,
   release_id:expected.release, client_id:3, epoch:"c".repeat(64)};
-const response = {schema_version:1, scope, key_possession_verified:true,
+const response = {schema_version:1, scope, lease:{id:"e".repeat(64),expires_at:Math.floor(Date.now()/1000)+120,max_reads:2}, key_possession_verified:true,
   human_session_created:false, browser_qualification:false, deployment_authorized:false,
   promotion_authorized:false};
 
@@ -35,6 +35,7 @@ test("fresh in-memory key signs the actual server challenge, not a local asserti
   }});
   assert.equal(result.privateKey.type, "private");
   assert.deepEqual(result.scope, scope);
+  assert.deepEqual(result.lease, response.lease);
   assert.deepEqual(calls, [BASE + "/challenge", BASE + "/verify"]);
 });
 

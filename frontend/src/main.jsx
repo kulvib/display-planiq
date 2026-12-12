@@ -8,10 +8,23 @@ import MaintenanceGate from "./auth/MaintenanceGate";
 import { BrowserRouter } from "react-router-dom";
 import theme from "./theme";
 import { AppSnackbarProvider } from "./components/AppSnackbar";
+import { MACHINE_BROWSER_PATH } from "./qualification/machineBrowserReadContract.mjs";
+
+const MachineBrowserReadOnly = React.lazy(() => import("./qualification/MachineBrowserReadOnly.jsx"));
 
 const container = document.getElementById("root");
 const root = createRoot(container);
-root.render(
+const machineSurface = window.location.pathname === MACHINE_BROWSER_PATH && !window.location.search && !window.location.hash;
+root.render(machineSurface ? (
+  <React.StrictMode>
+    <ThemeProvider theme={theme}>
+      <CssBaseline />
+      <React.Suspense fallback={<div role="status">Indlæser kvalifikation</div>}>
+        <MachineBrowserReadOnly />
+      </React.Suspense>
+    </ThemeProvider>
+  </React.StrictMode>
+) : (
   <React.StrictMode>
     <BrowserRouter>
       <ThemeProvider theme={theme}>
@@ -31,4 +44,4 @@ root.render(
       </ThemeProvider>
     </BrowserRouter>
   </React.StrictMode>
-);
+));

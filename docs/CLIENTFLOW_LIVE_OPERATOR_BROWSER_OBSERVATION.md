@@ -325,3 +325,41 @@ workflow may report pending without issuing a key confirmation. The existing
 33 gate predicates and the attended operator runner remain unchanged. The
 unattended browser producer still needs explicit scoped authorization of its
 real application interactions and independent verified journal evidence.
+
+
+## 69F-I254 — actual isolated machine browser read
+
+The ephemeral key establishment issues an in-memory lease permitting exactly
+two sequential, domain-separated Ed25519-signed administration reads within
+180 seconds and never beyond the original verified OIDC expiry. The browser
+receives only a one-use proof, not the key, OIDC token, human session or a
+general-purpose credential. Only the exact production frontend origin is
+accepted, with no user cookie or bearer token. No caller-selected client,
+operation, URL, release or arbitrary API scope is accepted.
+
+Both reads resolve the actual reviewed installed target, boot and RD/LS
+credential epoch in the same bounded read-only transaction as the existing
+ordinary Control Room and Releases projection functions and independent
+comparators. Only an explicit selected-client projection leaves the API:
+no raw kiosk URL, network addresses, MAC, machine identity, credentials,
+other client rows or release history. Changed epoch, replay, expiry, process
+restart and uncertain reads fail closed. No human authority is created.
+
+The scheduled workflow launches disposable sandboxed Chromium, checks the
+actual deployed frontend release metadata, and loads the isolated exact
+qualification path. The path never mounts the human AuthProvider. Real
+browser clicks trigger two signed live HTTPS reads; CDP verifies the exact
+completed noncached network responses and rendered values, including the
+shared production ClientFlowFleetOverview component and its search filter.
+The existing Ubuntu and firmware presentation policy is reused. No mocked
+API, injected ordinary login, raw projection artifact or screenshot is used.
+The normal operator UI, its routes and mutation controls remain unchanged.
+
+This is a real but deliberately restricted browser observation. It is not
+the full ordinary operator Control Room or Releases workflow, historical
+order receipt recovery, automatic refresh lifecycle, concurrent RD/LS
+session, or a physical qualification PASS. The 33 gate predicates and
+promotion authority remain unchanged. The workflow logs
+MACHINE_BROWSER_READ=OBSERVED_NOT_QUALIFIED only after the actual browser
+observations; pending or denied operations cannot become a qualification
+receipt.

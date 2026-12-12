@@ -213,3 +213,25 @@ def runner_verify(body: RunnerProofRequest, request: Request):
 
     caller = _runner_identity(request)
     return _runner_response(lambda: identity.verify(caller, body.nonce, body.signature))
+
+
+class RunnerReadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    lease_id: str = Field(pattern=r"^[a-f0-9]{64}$", min_length=64, max_length=64)
+    sequence: int = Field(ge=1, le=2)
+    signature: str = Field(pattern=r"^[a-f0-9]{128}$", min_length=128, max_length=128)
+
+
+@router.post("/live-qualification-runner/read-administration", include_in_schema=False)
+def runner_read_administration(body: RunnerReadRequest, request: Request):
+    """Browser-bound proof only; no human cookie, bearer or arbitrary client."""
+    from .. import clientflow_machine_browser_identity as identity
+
+    commit = os.environ.get("RENDER_GIT_COMMIT", "")
+    if not IS_PRODUCTION or not SHA.fullmatch(commit):
+        raise HTTPException(status_code=404, detail="Unavailable")
+    if (request.headers.getlist("origin") != ["https://display.planiq.dk"]
+            or request.headers.getlist("authorization") or request.headers.getlist("cookie")):
+        raise HTTPException(status_code=403, detail="Runner origin or credential denied")
+    return _runner_response(lambda: identity.read_projection(
+        commit, body.lease_id, body.sequence, body.signature))

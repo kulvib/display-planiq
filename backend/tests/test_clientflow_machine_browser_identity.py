@@ -19,6 +19,7 @@ SCOPE = {"runtime_commit": HEAD, "source_commit": "b" * 40,
 @pytest.fixture
 def scope(monkeypatch):
     monkeypatch.setattr(identity, "_pending", None)
+    monkeypatch.setattr(identity, "_verified", None)
     monkeypatch.setattr(identity, "current_scope", lambda commit: dict(SCOPE))
     return dict(SCOPE)
 
@@ -49,6 +50,8 @@ def test_key_is_single_use_and_never_grants_human_or_release_authority(scope):
     with pytest.raises(identity.Denied):
         identity.verify({**actor, "token_sha256": "f" * 64}, doc["nonce"], signature(key, doc))
     result = identity.verify(actor, doc["nonce"], signature(key, doc))
+    lease = result.pop("lease")
+    assert lease["max_reads"] == 2 and 0 < lease["expires_at"] - int(time.time()) <= identity.READ_TTL_SECONDS
     assert result == {"schema_version": 1, "scope": scope, "key_possession_verified": True,
                       "human_session_created": False, "browser_qualification": False,
                       "deployment_authorized": False, "promotion_authorized": False}
@@ -121,3 +124,52 @@ def test_dedicated_oidc_scope_only_and_no_caller_selected_client(scope, monkeypa
     proof = endpoint.RunnerProofRequest(nonce=doc["nonce"], signature=signature(key, doc))
     verified = endpoint.runner_verify(proof, request(claims))
     assert json.loads(verified.body)["key_possession_verified"] is True
+
+
+def test_projection_reads_are_signed_sequential_bounded_and_epoch_scoped(scope, monkeypatch):
+    from contextlib import contextmanager
+    from service1 import clientflow_machine_browser_projection as projection
+    from datetime import datetime, timezone
+
+    @contextmanager
+    def live(commit):
+        assert commit == HEAD
+        yield None, None, None, None, dict(scope), datetime.now(timezone.utc)
+
+    monkeypatch.setattr(identity, "live_scope", live)
+    calls = []
+    monkeypatch.setattr(projection, "observe", lambda *args, **kwargs: calls.append(1) or {"read": True})
+    actor = caller()
+    key, public = new_key()
+    doc = identity.issue(actor, public)
+    lease = identity.verify(actor, doc["nonce"], signature(key, doc))["lease"]
+
+    def signed(sequence):
+        return key.sign(identity.READ_DOMAIN + identity.canonical(
+            {"lease": lease, "scope": SCOPE, "operation": "read_administration", "sequence": sequence})).hex()
+
+    with pytest.raises(identity.Denied):
+        identity.read_projection(HEAD, lease["id"], 2, signed(2))
+    with pytest.raises(identity.Denied):
+        identity.read_projection(HEAD, lease["id"], 1, "0" * 128)
+    assert not calls
+    value = identity.read_projection(HEAD, lease["id"], 1, signed(1))
+    assert value["projection"] == {"read": True} and value["browser_qualification"] is False
+    with pytest.raises(identity.Denied):
+        identity.read_projection(HEAD, lease["id"], 1, signed(1))
+    scope["epoch"] = "d" * 64
+    with pytest.raises(identity.Pending):
+        identity.read_projection(HEAD, lease["id"], 2, signed(2))
+    assert calls == [1] and identity._verified is None
+
+
+def test_read_endpoint_rejects_normal_user_and_untrusted_origin(monkeypatch):
+    monkeypatch.setattr(endpoint, "IS_PRODUCTION", True)
+    monkeypatch.setenv("RENDER_GIT_COMMIT", HEAD)
+    body = endpoint.RunnerReadRequest(lease_id="a" * 64, sequence=1, signature="b" * 128)
+    for headers in ([], [(b"origin", b"https://other.example")],
+        [(b"origin", b"https://display.planiq.dk"), (b"cookie", b"refresh_token=test")],
+        [(b"origin", b"https://display.planiq.dk"), (b"authorization", b"Bearer test")]):
+        with pytest.raises(HTTPException) as denied:
+            endpoint.runner_read_administration(body, Request({"type":"http","headers":headers}))
+        assert denied.value.status_code == 403
