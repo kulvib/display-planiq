@@ -32,14 +32,15 @@ def test_ordinary_rd_requires_exact_live_tunnel_and_server_receipt(monkeypatch):
     row = SimpleNamespace(id="sid", client_id=3, requested_by_user_id=7,
                           status="authorized", disconnected_at=None,
                           expires_at=now+timedelta(seconds=30))
-    session = SimpleNamespace(get=lambda *args: row)
+    receipts = {}
+    session = SimpleNamespace(get=lambda model, key:
+        row if model is checkpoint.RemoteDesktopSession and key == "sid" else receipts.get(key))
     identity = ("sid", "receipt", "rd", 1)
-    monkeypatch.setattr(checkpoint, "events", lambda *args: [])
     assert checkpoint.ordinary_rd(session, rd, 7, None, now=now) is None
     assert checkpoint.ordinary_rd(session, rd, 7, identity, now=now) is None
-    monkeypatch.setattr(checkpoint, "events", lambda *args: [SimpleNamespace(id="old")])
+    receipts.update({str(i): SimpleNamespace(id=str(i)) for i in range(10)})
     assert checkpoint.ordinary_rd(session, rd, 7, identity, now=now) is None
-    monkeypatch.setattr(checkpoint, "events", lambda *args: [SimpleNamespace(id="receipt")])
+    receipts["receipt"] = SimpleNamespace(id="receipt")
     monkeypatch.setattr(checkpoint.rd, "verify",
         lambda *args, **kwargs: {"encrypted_bidirectional_transport_observed": True})
     assert checkpoint.ordinary_rd(session, rd, 7, identity, now=now) == checkpoint.digest(
@@ -82,6 +83,10 @@ def test_relay_checkpoint_rejects_foreign_login_client_and_closed_tunnel(monkeyp
     monkeypatch.setattr(relay, "BROWSERS", {"sid":browser})
     monkeypatch.setattr(relay, "CONTROL_AGENTS", {3:control})
     assert relay.operator_checkpoint_identity(4,7,"binding",1) is None
+    monkeypatch.setattr(relay, "_CLIENT_TUNNELS", {})
+    with pytest.raises(ValueError):
+        relay.operator_checkpoint_identity(3,7,"binding",1)
+    monkeypatch.setattr(relay, "_CLIENT_TUNNELS", {3:"tid"})
     assert relay.operator_checkpoint_identity(3,7,"binding",1) == ("sid","tid","credential",2)
     for user,binding,version in [(8,"binding",1),(7,"other",1),(7,"binding",2)]:
         with pytest.raises(ValueError):
@@ -89,3 +94,66 @@ def test_relay_checkpoint_rejects_foreign_login_client_and_closed_tunnel(monkeyp
     tunnel.closed.set()
     with pytest.raises(ValueError):
         relay.operator_checkpoint_identity(3,7,"binding",1)
+
+@pytest.mark.parametrize("case,expected",[
+    ("valid",200), ("no_token",401), ("ordinary",403), ("revoked",401),
+    ("read_write",409), ("relay_changed",409), ("non_production",503),
+])
+def test_mounted_checkpoint_http_admission_and_transaction(case, expected, monkeypatch):
+    """Exercise the actual HTTP handler; substitute only external IO in CI."""
+    from contextlib import nullcontext
+    from fastapi import FastAPI, HTTPException
+    from service1 import auth, db, rate_limit
+    from service1.clientflow_machine_install import DB_URL
+    from service1.routers import clientflow_release_administration as route
+    from service1.routers import native_rdp_tunnel as relay
+    from tests.test_clientflow_release_admin_61a_http import _ASGITestClient
+
+    app = FastAPI()
+    app.include_router(route.managed_router, prefix="/api")
+    actor = SimpleNamespace(id=7, is_superadmin=case!="ordinary",
+                            is_active=True, token_version=1)
+    app.dependency_overrides[auth.get_current_superadmin_user] = lambda: actor
+    monkeypatch.setattr(db, "IS_PRODUCTION", case!="non_production")
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "a"*40)
+    monkeypatch.setattr(rate_limit, "enforce_key_rate_limit", lambda **kwargs: None)
+    monkeypatch.setattr(auth, "get_access_token_session_binding", lambda *args: "b"*64)
+    def revalidate(*args, **kwargs):
+        if case=="revoked":
+            raise HTTPException(401, "Session expired")
+        return "b"*64
+    monkeypatch.setattr(auth, "require_active_browser_auth_session_binding", revalidate)
+    sql = []
+    def execute(statement):
+        sql.append(str(statement))
+        return SimpleNamespace(scalar_one=lambda: "off" if case=="read_write" else "on")
+    connection = SimpleNamespace(begin=lambda: nullcontext(), execute=execute)
+    monkeypatch.setattr(db, "engine", SimpleNamespace(
+        dialect=SimpleNamespace(name="postgresql"),
+        connect=lambda: nullcontext(connection)))
+    session = SimpleNamespace(get=lambda *args: actor)
+    monkeypatch.setattr(route, "Session", lambda **kwargs: nullcontext(session))
+    identities = iter([None, ("sid","tid","cred",1) if case=="relay_changed" else None])
+    monkeypatch.setattr(relay, "operator_checkpoint_identity", lambda *args: next(identities))
+    observed = []
+    def observe(session, client_id, **kwargs):
+        observed.append((client_id, kwargs))
+        return {"physical_qualification": False, "promotion_authorized": False,
+                "deployment_authorized": False}
+    monkeypatch.setattr(checkpoint, "observe", observe)
+    client = _ASGITestClient(app)
+    path = "/api/clientflow/release-administration/live-browser-checkpoint/3"
+    headers = {} if case=="no_token" else {"Authorization":"Bearer test-only-token"}
+    response = client.get(path, headers=headers)
+    assert response.status_code == expected
+    assert bool(observed) == (case in {"valid","relay_changed"})
+    if case=="valid":
+        assert sql == ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+                       "SET LOCAL statement_timeout = '10s'",
+                       "SET LOCAL lock_timeout = '2s'", "SHOW transaction_read_only"]
+        assert observed[0][0] == 3 and observed[0][1]["user_id"] == 7
+        assert observed[0][1]["auth_binding"] == "b"*64
+        assert observed[0][1]["relay"] is None
+        assert set(response.json().values()) == {False}
+    assert client.post(path, headers=headers, json={}).status_code == 405

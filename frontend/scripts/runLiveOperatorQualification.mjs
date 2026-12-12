@@ -221,7 +221,8 @@ try {
   observations.release_administration=true;
   stage="server_baseline";
   const baseline=await liveCheckpoint(release);
-  assert.equal(baseline.rd,null,"Close any previous ordinary RD session before the test");
+  assert.equal(baseline.rd_present,false,"Close any previous ordinary RD session before the test");
+  assert.equal(baseline.rd,null,"Unexpected baseline RD receipt");
   stage="rd_connection";
   const rd=await openPage(controller,"/remote-desktop/"+args.clientId);
   await until(()=>owned(rd),20000);

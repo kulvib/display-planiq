@@ -158,6 +158,10 @@ def operator_checkpoint_identity(client_id, user_id, auth_binding, user_token_ve
     """
     tid = _CLIENT_TUNNELS.get(client_id)
     if tid is None:
+        # A control-plane browser may be connected before its binary tunnel
+        # opens. Never mistake that interval for an unused client.
+        if any(active.client_id == client_id for active in BROWSERS.values()):
+            raise ValueError("Native RD control session already exists")
         return None
     tunnel = _TUNNELS.get(tid)
     if tunnel is None or tunnel.client_id != client_id or tunnel.tunnel_id != tid:

@@ -13,8 +13,7 @@ from . import clientflow_livestream_browser_qualification as ls
 from . import clientflow_qualification_media_overlap as overlap
 from .clientflow_qualification_installation import resolve
 from .clientflow_rd_qualification_binding import require, utc
-from .clientflow_file_qualification import events
-from .remote_desktop_session_models import RemoteDesktopSession
+from .remote_desktop_session_models import RemoteDesktopSession, RemoteDesktopSessionEvent
 
 DENIED = (ValueError, RuntimeError, OSError, TypeError, KeyError, AttributeError)
 
@@ -43,13 +42,13 @@ def ordinary_rd(session, bound, user_id, relay, *, now):
             and row.requested_by_user_id == user_id
             and row.status in ("authorized", "connected") and row.disconnected_at is None
             and utc(row.expires_at) > utc(now), "Live ordinary RD session changed")
-    receipts = events(session, sid, rd.PROOF)
-    # A previous relay receipt must not stand in for the currently live tunnel.
-    # An unrecorded new relay remains pending.
-    matches = [event for event in receipts if event.id == tid]
-    if len(matches) != 1:
+    # The canonical receipt primary key is the tunnel ID (rd.record).
+    # Never select an old receipt or truncate a reconnecting session's
+    # history to its earliest three transport events.
+    receipt = session.get(RemoteDesktopSessionEvent, tid)
+    if receipt is None:
         return None
-    receipt = matches[0]
+    require(receipt.id == tid, "Native relay receipt identity differs")
     proof = rd.verify(row, receipt, bound, now=now)
     require(proof["encrypted_bidirectional_transport_observed"] is True,
             "Ordinary relay observation missing")
@@ -87,11 +86,11 @@ def observe(session, client_id, *, user_id, auth_binding, runtime_commit, now, r
             require(candidate["binding"] == ls_bound, "Livestream credential differs")
             media = {"generation": digest(["operator-media-v1", candidate["generation_id"]]),
                      "sequence": candidate["sequence"]}
-    return {"schema_version": 1, "client_id": client_id, "runtime_commit": runtime_commit,
+    return {"schema_version": 2, "client_id": client_id, "runtime_commit": runtime_commit,
             "epoch": identity,
             "session": digest(["operator-session-v1", auth_binding, identity, user_id]),
             "sampled_at": utc(now).isoformat(),
-            "rd": rd_identity, "media": media,
+            "rd_present": relay is not None, "rd": rd_identity, "media": media,
             "control_room_projection_verified": True,
             "release_administration_projection_verified": True,
             "physical_qualification": False, "promotion_authorized": False,

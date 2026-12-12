@@ -125,16 +125,27 @@ export function sameRdp(first,last) {
 }
 
 const SHA=/^[a-f0-9]{64}$/;
+const CHECKPOINT_KEYS=["schema_version","client_id","runtime_commit","epoch","session",
+  "sampled_at","rd_present","rd","media","control_room_projection_verified",
+  "release_administration_projection_verified","physical_qualification",
+  "promotion_authorized","deployment_authorized"].sort();
+const isDigest=value=>typeof value==="string"&&SHA.test(value);
 export function validateCheckpoint(value,{clientId,backendCommit}) {
-  assert.ok(value && value.schema_version===1 && value.client_id===clientId &&
-    value.runtime_commit===backendCommit && SHA.test(value.epoch) && SHA.test(value.session));
-  assert.ok(typeof value.sampled_at==="string" && Number.isFinite(Date.parse(value.sampled_at)));
-  assert.ok(value.rd===null || SHA.test(value.rd));
-  assert.ok(value.media===null || (value.rd!==null && SHA.test(value.media.generation) &&
-    Number.isSafeInteger(value.media.sequence) && value.media.sequence>=0));
-  assert.ok(value.control_room_projection_verified===true &&
-    value.release_administration_projection_verified===true &&
-    value.physical_qualification===false && value.promotion_authorized===false &&
+  assert.ok(value&&typeof value==="object"&&!Array.isArray(value));
+  assert.deepEqual(Object.keys(value).sort(),CHECKPOINT_KEYS);
+  assert.ok(value.schema_version===2&&value.client_id===clientId&&
+    value.runtime_commit===backendCommit&&isDigest(value.epoch)&&isDigest(value.session));
+  assert.ok(typeof value.sampled_at==="string"&&Number.isFinite(Date.parse(value.sampled_at)));
+  assert.ok(typeof value.rd_present==="boolean"&&(value.rd===null||isDigest(value.rd)));
+  assert.ok(value.rd_present||value.rd===null);
+  if(value.media!==null){
+    assert.ok(value.rd_present&&value.rd!==null&&value.media&&typeof value.media==="object");
+    assert.deepEqual(Object.keys(value.media).sort(),["generation","sequence"]);
+    assert.ok(isDigest(value.media.generation)&&Number.isSafeInteger(value.media.sequence)&&value.media.sequence>=0);
+  }
+  assert.ok(value.control_room_projection_verified===true&&
+    value.release_administration_projection_verified===true&&
+    value.physical_qualification===false&&value.promotion_authorized===false&&
     value.deployment_authorized===false);
   return value;
 }
@@ -147,7 +158,9 @@ export function verifyServerCorrelation(baseline,first,last,final,expected) {
   for(const item of [baseline,first,last,final])validateCheckpoint(item,expected);
   assert.ok(sameCheckpoint(baseline,first)&&sameCheckpoint(first,last)&&sameCheckpoint(last,final),
     "Installation or ordinary login context changed");
-  assert.ok(baseline.rd===null && first.rd!==null && first.rd===last.rd && first.rd===final.rd,
+  assert.ok(!baseline.rd_present&&baseline.rd===null&&
+    first.rd_present&&last.rd_present&&final.rd_present&&
+    first.rd!==null&&first.rd===last.rd&&first.rd===final.rd,
     "Ordinary native RD relay identity changed");
   assert.ok(first.media && last.media && first.media.generation===last.media.generation &&
     first.media.sequence<last.media.sequence,"No actual HLS publication advance during ordinary RD");

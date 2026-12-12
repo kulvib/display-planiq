@@ -90,3 +90,24 @@ not independently authenticate the workstation or establish pixel identity
 for the frozen frame. No 5/20-second requirements, UI changes, release
 authority or physical PASS are introduced. Exact 29/30 and 179/180 tests
 remain the responsibility of the existing deterministic CI contract.
+
+## 69F-I241 — checkpoint boundary and mounted HTTP regression
+
+Schema v2 distinguishes an active native relay whose durable receipt is not
+yet present from an absent relay. A control-plane session without its binary
+tunnel also blocks the baseline; the diagnostic must not displace another
+operator. The exact tunnel receipt is retrieved by its canonical primary key,
+not from a truncated historical event list. The endpoint independently
+verifies PostgreSQL's read-only transaction state. The browser validates the
+exact response field set, types, non-authority flags and the absent baseline.
+Mounted HTTP regression exercises the actual handler with substituted external
+IO: missing login, ordinary user, revoked session, read-write transaction,
+changed relay and non-production context fail closed. These CI tests do not
+substitute for a live authenticated browser result or a physical PASS.
+
+The remaining trust boundary is explicit: ordinary human authentication
+authorizes the observed views, not arbitrary local CDP assertions. The
+automatic observer must not promote a report from this runner until a
+separately reviewed trusted execution mechanism and independently verified
+durable browser receipt exist. No synthetic superadmin or release-authority
+exception is permitted.

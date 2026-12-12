@@ -54,12 +54,12 @@ test("incomplete observations cannot emit a complete report or authorize a relea
 });
 
 function checkpointFixture(){
-  const base={schema_version:1,client_id:3,runtime_commit:"b".repeat(40),epoch:"c".repeat(64),
+  const base={schema_version:2,client_id:3,runtime_commit:"b".repeat(40),epoch:"c".repeat(64),
     session:"d".repeat(64),control_room_projection_verified:true,
     release_administration_projection_verified:true,physical_qualification:false,
     promotion_authorized:false,deployment_authorized:false};
   return [0,1,2,3].map(i=>({...base,sampled_at:new Date(1000*i).toISOString(),
-    rd:i?"e".repeat(64):null,media:i===1||i===2?{generation:"f".repeat(64),sequence:i}:null}));
+    rd_present:i>0,rd:i?"e".repeat(64):null,media:i===1||i===2?{generation:"f".repeat(64),sequence:i}:null}));
 }
 test("server checkpoint correlation requires same session, epoch, native relay and actual HLS advancement",()=>{
   const expected={clientId:3,backendCommit:"b".repeat(40)};
@@ -69,7 +69,9 @@ test("server checkpoint correlation requires same session, epoch, native relay a
     a=>a[2].session="a".repeat(64),a=>a[2].rd="a".repeat(64),
     a=>a[2].media.generation="a".repeat(64),a=>a[2].media.sequence=1,
     a=>a[2].sampled_at=a[1].sampled_at,a=>a[2].promotion_authorized=true,
-    a=>a[0].rd="e".repeat(64),a=>a[1].control_room_projection_verified=false]){
+    a=>a[0].rd="e".repeat(64),a=>a[0].rd_present=true,a=>a[1].rd_present=false,
+    a=>a[1].media.raw_token="unexpected",a=>a[1].unknown=true,a=>a[1].schema_version=1,
+    a=>a[1].control_room_projection_verified=false]){
     const a=checkpointFixture();mutate(a);
     assert.throws(()=>verifyServerCorrelation(...a,expected));
   }

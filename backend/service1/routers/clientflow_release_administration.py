@@ -889,6 +889,8 @@ async def live_browser_checkpoint(
                 conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
                 conn.execute(text("SET LOCAL statement_timeout = '10s'"))
                 conn.execute(text("SET LOCAL lock_timeout = '2s'"))
+                if conn.execute(text("SHOW transaction_read_only")).scalar_one() != "on":
+                    raise ValueError("Read-only checkpoint transaction required")
                 with Session(bind=conn, autoflush=False) as session:
                     current = session.get(User, user_id)
                     if current is None or not current.is_active or not current.is_superadmin:
