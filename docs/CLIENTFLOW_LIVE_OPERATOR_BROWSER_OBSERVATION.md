@@ -277,3 +277,147 @@ interactive login in the dedicated browser. This is attended authentication,
 not a manual PASS or a release order. The actual live proof, historical
 order availability, ordinary RD functional exercise and real calendar
 cycle must still be observed. No broadening of the allowed release writes.
+
+
+## 69F-I252 — keyless machine observation boundary
+
+The existing canonical GitHub OIDC verifier now supports a distinct fixed
+audience and workflow identity for read-only qualification evidence. The
+scheduled workflow receives the sanitized output of the existing independent
+runtime observer, only when its main SHA exactly equals the deployed backend.
+No long-lived key, superadministrator account, login cookie, browser session,
+release order or authority is issued. Missing, stale, or mismatched observations
+remain pending; the workflow reports observation, never physical acceptance.
+
+The runtime observer also automatically inventories bounded historical order
+coverage using the existing genuine receipt validators and active human actor
+identity. A complete set must belong to one actor; machine orders or receipts
+from different actors are not combined. Older and non-anchor records may be
+outside the bounded scan. Only aggregate states leave the runtime. These are
+diagnostics and do not alter any of the 33 gates.
+
+This is the machine trust and evidence transport boundary for a subsequent
+fully unattended real browser producer. It does not yet authenticate the
+ordinary browser, provision its ephemeral signer, execute UI interactions,
+or authorize promotion. Keep the existing attended runner available as a
+diagnostic path; no manual provisioning is required for the new OIDC observer.
+
+
+## 69F-I253 — unattended ephemeral runner key establishment
+
+The keyless live qualification workflow establishes a fresh Ed25519 key in
+Node's process memory using a distinct canonical GitHub OIDC audience. No PEM,
+user session, stored public key or Render environment variable is provisioned.
+The server selects the actual unique reviewed release exercise, independently
+revalidates the current installed release, deployment and RD/LS boot/credential
+epoch within a bounded read-only transaction, and issues a one-use challenge
+bound to that scope, workflow run, exact OIDC token digest and public key.
+The runner signs the domain-separated challenge; the server consumes it once,
+checks expiry and revalidates the same live epoch before confirming possession.
+Only one pending challenge exists in the process. Restart, expiry, a changed
+release/boot, a mismatched token or invalid proof cannot confer trust.
+The runner's private key remains in the same process, never in an artifact,
+environment variable, browser context or log.
+
+This is key establishment, not an ordinary browser login, authorization to
+perform an operation, or a browser or physical qualification receipt. The
+workflow may report pending without issuing a key confirmation. The existing
+33 gate predicates and the attended operator runner remain unchanged. The
+unattended browser producer still needs explicit scoped authorization of its
+real application interactions and independent verified journal evidence.
+
+
+## 69F-I254 — actual isolated machine browser read
+
+The ephemeral key establishment issues an in-memory lease permitting exactly
+two sequential, domain-separated Ed25519-signed administration reads within
+180 seconds and never beyond the original verified OIDC expiry. The browser
+receives only a one-use proof, not the key, OIDC token, human session or a
+general-purpose credential. Only the exact production frontend origin is
+accepted, with no user cookie or bearer token. No caller-selected client,
+operation, URL, release or arbitrary API scope is accepted.
+
+Both reads resolve the actual reviewed installed target, boot and RD/LS
+credential epoch in the same bounded read-only transaction as the existing
+ordinary Control Room and Releases projection functions and independent
+comparators. Only an explicit selected-client projection leaves the API:
+no raw kiosk URL, network addresses, MAC, machine identity, credentials,
+other client rows or release history. Changed epoch, replay, expiry, process
+restart and uncertain reads fail closed. No human authority is created.
+
+The scheduled workflow launches disposable sandboxed Chromium, checks the
+actual deployed frontend release metadata, and loads the isolated exact
+qualification path. The path never mounts the human AuthProvider. Real
+browser clicks trigger two signed live HTTPS reads; CDP verifies the exact
+completed noncached network responses and rendered values, including the
+shared production ClientFlowFleetOverview component and its search filter.
+The existing Ubuntu and firmware presentation policy is reused. No mocked
+API, injected ordinary login, raw projection artifact or screenshot is used.
+The normal operator UI, its routes and mutation controls remain unchanged.
+
+This is a real but deliberately restricted browser observation. It is not
+the full ordinary operator Control Room or Releases workflow, historical
+order receipt recovery, automatic refresh lifecycle, concurrent RD/LS
+session, or a physical qualification PASS. The 33 gate predicates and
+promotion authority remain unchanged. The workflow logs
+MACHINE_BROWSER_READ=OBSERVED_NOT_QUALIFIED only after the actual browser
+observations; pending or denied operations cannot become a qualification
+receipt.
+
+
+## 69F-I255 — long-lived installation and calendar reboot continuation
+
+The existing server-owned native RD, file round-trip, visual Shout / HLS
+marker, and Livestream browser producers now constrain their bounded
+attempt queries by the exact installed deployment, boot and backend runtime
+before applying the 32-row inventory limit. Previously, older boot epochs
+consumed that limit before the current full binding was compared in Python.
+This could permanently stop the existing producers on a long-lived
+installation with repeated real calendar reboots or backend deployments.
+
+The full binding, genuine server start event, proof validators, attempt
+caps, original expiry, cooldown, physical cleanup and independent transport
+requirements remain unchanged. Missing start rows and incomplete current
+epoch bindings are not silently discarded. No history is deleted or
+rewritten; an old boot or backend commit is never counted as a current
+proof. The existing actual calendar sleep/wake/reboot producer and its
+cross-boot verification are unchanged. The change does not require a new
+client payload. These are server-side corrections, not evidence that the
+current physical blockers have been resolved.
+
+
+The existing independent runtime observer also reports a fixed, count-checked
+RD diagnostic derived from the exact current journal: live identity or binding
+pending, no current attempt, active attempt, cooldown, retry eligible, exhausted
+attempt budget, or invalid journal. The safe aggregate is published through the
+existing runtime log and keyless evidence snapshot; no raw client IDs, credential
+values or exception details are exported. This is diagnostic information only,
+never an admission decision or a new PASS.
+
+
+## 69F-I256 — durable isolated browser read receipts
+
+The same verified canonical GitHub OIDC runner that establishes the ephemeral
+key must sign the completed two-read browser report. Each server-side read
+records a SHA256 of the exact JSONResponse body in the in-memory lease.
+Chromium CDP obtains and hashes the actual completed noncached responses; the
+runner signs those ordered digests only after verifying the rendered values,
+real fleet search interaction and refreshed read pair. No private key,
+bearer token, raw projection or screenshot is retained.
+
+Finalization requires the original OIDC token identity, the same ephemeral key,
+a completed unexpired lease, matching server-side response digests and the
+unchanged installed release/boot/credential epoch. A fixed internal endpoint
+records an immutable, separately named server audit receipt in the same
+bounded transaction as the current epoch check; no release order, user
+session, or other write operation is exposed. One existing valid receipt per
+epoch is reused, rather than accumulating one on every scheduled run. The
+independent qualification observer rechecks the signature and current epoch
+and exposes only verified/not-observed/unavailable coverage, separately from
+the canonical 33 gate counts. Receipt expiration or a changed epoch cannot
+be repaired by fabricating a new human or physical observation.
+
+This proves only the actual isolated machine surface's two reads and fleet
+search, not ordinary Control Room tabs/automatic refresh, historical order
+recovery, simultaneous native RD and live HLS playback, or promotion. The
+existing 33 predicates and authorization requirements remain unchanged.

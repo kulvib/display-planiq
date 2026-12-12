@@ -1,0 +1,56 @@
+name: ClientFlow keyless live qualification evidence
+
+"on":
+  schedule:
+    - cron: "13 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: clientflow-keyless-live-qualification-evidence
+  cancel-in-progress: false
+
+jobs:
+  observe:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout exact reviewed workflow source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Observe actual Render qualification evidence without a user credential
+        id: evidence
+        run: python3 scripts/clientflow_live_qualification_evidence.py
+
+      - name: Set up pinned Node.js for the ephemeral runner
+        if: steps.evidence.outputs.observed == 'true'
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "24.21.0"
+          package-manager-cache: false
+
+      - name: Establish ephemeral key and execute real scoped Chromium reads
+        if: steps.evidence.outputs.observed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CHROME_PATH="$(command -v google-chrome)"
+          test -x "$CHROME_PATH"
+          node frontend/scripts/machineBrowserIdentity.mjs
+
+      - name: Preserve non-authorizing qualification observation
+        if: steps.evidence.outputs.observed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clientflow-live-qualification-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/clientflow-live-qualification-evidence.json
+          if-no-files-found: error
+          retention-days: 7

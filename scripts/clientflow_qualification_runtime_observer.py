@@ -21,7 +21,7 @@ from scripts.clientflow_qualification_source_ci import collect_source_ci
 from service1.clientflow_rotation_planning import fingerprint
 from service1.clientflow_qualification_summary import (
     RECOVERY_SCOPE_FIELDS, KIOSK_DIAGNOSTIC_STATES, CALENDAR_GATE,
-    CALENDAR_DIAGNOSTIC_STATES, aggregate_counts, recovery_gate_state,
+    CALENDAR_DIAGNOSTIC_STATES, RD_GATE, RD_DIAGNOSTIC_STATES, aggregate_counts, recovery_gate_state,
 )
 
 
@@ -106,9 +106,15 @@ def summarize(report, *, runtime_commit, release):
     if calendar_diagnostic is not None and (not isinstance(calendar_diagnostic, str)
             or CALENDAR_DIAGNOSTIC_STATES.get(calendar_diagnostic) != calendar["state"]):
         raise ValueError("Invalid calendar diagnostic")
+    rd = next(row for row in rows if row["check"] == RD_GATE)
+    rd_diagnostic = rd.get("diagnostic")
+    if rd_diagnostic is not None and (not isinstance(rd_diagnostic, str)
+            or RD_DIAGNOSTIC_STATES.get(rd_diagnostic) != rd["state"]):
+        raise ValueError("Invalid RD diagnostic")
     return {"release_id": release["target_release_id"], "source_commit": release["source_commit"],
             "checks": {row["check"]: row["state"] for row in rows},
             "kiosk_diagnostic": diagnostic, "calendar_diagnostic": calendar_diagnostic,
+            "rd_diagnostic": rd_diagnostic,
             "recovery_observation": recovery_observation(report, release),
             "blockers": blockers, "all_required_checks_passed": not blockers,
             "promotion_authorized": False, "deployment_authorized": False}
@@ -194,6 +200,18 @@ def observe_runtime():
                         for report in observe_fleet_qualification(session, clients,
                             expected_runtime_commit=deployed, store_verified=True,
                             now=observed_at, source_ci=ci)]
+                    from service1.clientflow_operator_order_receipts import observe_historical_coverage
+                    browser_readiness = observe_historical_coverage(session, clients, now=observed_at)
+                    from service1.clientflow_machine_browser_read_receipt import observe as observe_isolated_read
+                    from service1.clientflow_operator_browser_checkpoint import DENIED
+                    isolated_reads = dict.fromkeys(("verified", "not_observed", "unavailable"), 0)
+                    for cid in clients:
+                        try:
+                            result = observe_isolated_read(session, cid, runtime_commit=deployed, now=observed_at)
+                        except DENIED:
+                            isolated_reads["unavailable"] += 1
+                        else:
+                            isolated_reads["verified" if result is not None else "not_observed"] += 1
                     # A single-client diagnostic remains optional; fleet-wide
                     # authenticated cycle results are included in the aggregate checks.
                     rollback = (observe_rollback(session, next(iter(clients)), policy, registry,
@@ -205,6 +223,9 @@ def observe_runtime():
         report = {"mode": "automatic_machine_qualification_observation",
                 "runtime_commit": deployed, "release_id": policy.target["target_release_id"],
                 "source_commit": policy.target["source_commit"], "observed_client_count": len(reports),
+                "observed_at": observed_at.isoformat(),
+                "operator_browser_readiness": browser_readiness,
+                "isolated_browser_read_receipts": isolated_reads,
                 "checks": {check: {"pass": sum(r["checks"][check] == "PASS" for r in reports),
                                    "fail": sum(r["checks"][check] == "FAIL" for r in reports),
                                    "not_observed": sum(r["checks"][check] == "NOT_OBSERVED" for r in reports)}
@@ -218,6 +239,8 @@ def observe_runtime():
         report["calendar_diagnostics"] = {reason: sum(r["calendar_diagnostic"] == reason for r in reports)
             for reason in sorted(CALENDAR_DIAGNOSTIC_STATES)
             if any(r["calendar_diagnostic"] == reason for r in reports)}
+        report["rd_diagnostics"] = {reason: sum(r["rd_diagnostic"] == reason for r in reports)
+            for reason in sorted(RD_DIAGNOSTIC_STATES) if any(r["rd_diagnostic"] == reason for r in reports)}
         if scope is not None:
             report["qualification_scope"] = scope
         blockers = {b for r in reports for b in r["blockers"]}

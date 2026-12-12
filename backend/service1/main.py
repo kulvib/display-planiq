@@ -384,6 +384,8 @@ def observe_machine_qualification_once() -> None:
     import re
     import subprocess
     import sys
+    from . import clientflow_qualification_evidence_snapshot as snapshot
+    snapshot.clear()  # Never serve an older observation after a failed refresh.
     release_logger = logging.getLogger("uvicorn.error")
     script = Path("/opt/display/scripts/clientflow_qualification_runtime_observer.py")
     deployed = os.environ.get("RENDER_GIT_COMMIT", "")
@@ -413,6 +415,15 @@ def observe_machine_qualification_once() -> None:
         counts = aggregate_counts(report)
         if report.get("qualification_counts") != counts:
             return
+        try:
+            snapshot.publish(report, commit=deployed)
+        except (ValueError, TypeError, KeyError):
+            release_logger.info("machine_operator_browser_readiness_unavailable runtime=%s release=%s", deployed, rid)
+        else:
+            readiness = report["operator_browser_readiness"]
+            release_logger.info("machine_operator_browser_readiness runtime=%s release=%s manual_key=%s historical_orders=%s",
+                                deployed, rid, readiness["manual_key"],
+                                ",".join(f"{key}:{readiness['historical_orders'][key]}" for key in sorted(readiness["historical_orders"])))
         gates = counts["gate_counts"]
         release_logger.info("machine_qualification_observation runtime=%s release=%s blockers=%s promotion_authorized=false observed_clients=%s required_gates=%s gates_pass=%s gates_fail=%s gates_not_observed=%s",
                             deployed, rid, ",".join(blockers) or "none",
@@ -426,6 +437,14 @@ def observe_machine_qualification_once() -> None:
         if calendar_diagnostic:
             release_logger.info("machine_qualification_calendar_diagnostics runtime=%s release=%s reasons=%s",
                                 deployed, rid, ",".join(f"{key}:{calendar_diagnostic[key]}" for key in sorted(calendar_diagnostic)))
+        rd_diagnostic = report.get("rd_diagnostics")
+        if rd_diagnostic:
+            release_logger.info("machine_qualification_rd_diagnostics runtime=%s release=%s reasons=%s",
+                                deployed, rid, ",".join(f"{key}:{rd_diagnostic[key]}" for key in sorted(rd_diagnostic)))
+        reads = report.get("isolated_browser_read_receipts")
+        if reads is not None:
+            release_logger.info("machine_qualification_isolated_browser_reads runtime=%s release=%s verified=%s not_observed=%s unavailable=%s",
+                                deployed, rid, reads["verified"], reads["not_observed"], reads["unavailable"])
         scope = report.get("qualification_scope")
         if scope is not None:
             release_logger.info("machine_qualification_scope runtime=%s release=%s scope=reviewed_release_exercise approved_fleet_count=%s observed_qualification_clients=%s",

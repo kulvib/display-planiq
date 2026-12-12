@@ -111,21 +111,15 @@ def is_probe(row):
 
 
 def attempts(session, context):
-    after = datetime.fromisoformat(context["installation_completed_at"]).replace(tzinfo=None)
-    rows = session.exec(select(RemoteDesktopSession).where(
-        RemoteDesktopSession.client_id == context["client_id"],
-        RemoteDesktopSession.user_agent == REASON,
-        RemoteDesktopSession.requested_by_user_id.is_(None),
-        RemoteDesktopSession.created_at >= after
-    ).order_by(RemoteDesktopSession.created_at.desc(), RemoteDesktopSession.id.desc()).limit(33)).all()
-    require(len(rows) <= 32, "File qualification attempt inventory exceeded")
+    from .clientflow_qualification_epoch_history import rd_attempt_rows, valid_epoch
+    rows = rd_attempt_rows(session, context, reason=REASON, start_kind=START)
     for row in rows:
         starts = events(session, row.id, START)
-        require(is_probe(row) and len(starts) == 1 and server_event(starts[0]),
-                "Invalid machine file attempt")
+        require(is_probe(row) and len(starts) == 1 and server_event(starts[0])
+                and isinstance(starts[0].details, dict)
+                and valid_epoch(starts[0].details.get("binding")), "Invalid machine file attempt")
         if starts[0].details.get("binding") == context:
             yield row, starts[0]
-
 
 def may_attempt(session, context, *, now):
     candidates = list(attempts(session, context))

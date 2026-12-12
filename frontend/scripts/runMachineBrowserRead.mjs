@@ -1,0 +1,265 @@
+// Actual deployed frontend in disposable sandboxed Chromium. The runner
+// supplies only one-use signed proofs; the page performs its own HTTPS reads
+// and renders the shared production fleet component. No injected login,
+// mocked API, private key in the browser, screenshots or raw data artifacts.
+import assert from "node:assert/strict";
+import {spawn} from "node:child_process";
+import {sign, randomBytes, createHash} from "node:crypto";
+import {mkdtemp, readFile, rm, stat} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {isAbsolute, join} from "node:path";
+import {setTimeout as delay} from "node:timers/promises";
+import {performance} from "node:perf_hooks";
+import {ARM_EVENT, MACHINE_BROWSER_PATH, MACHINE_FRONTEND_ORIGIN, MACHINE_READ_URL,
+  validateReadProof, validateReadProjection} from "../src/qualification/machineBrowserReadContract.mjs";
+import {ubuntuInventoryView, firmwareInventoryView} from "../src/utils/controlRoomPresentation.mjs";
+import {fleetVersionStatus} from "../src/pages/adminpages/clientflowReleasePlan.mjs";
+
+const MAX_JSON = 16384;
+const DOMAIN = Buffer.from("clientflow/machine-browser-read/v1\0", "ascii");
+function canonical(value) {
+  if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
+  if (value !== null && typeof value === "object")
+    return "{" + Object.keys(value).sort().map(key => JSON.stringify(key) + ":" + canonical(value[key])).join(",") + "}";
+  return JSON.stringify(value);
+}
+
+export function signedReadProof(verified, sequence) {
+  const {scope, lease, privateKey} = verified;
+  assert.ok(Number.isInteger(sequence) && sequence >= 1 && sequence <= lease.max_reads &&
+    lease.max_reads === 2 && lease.expires_at > Math.floor(Date.now()/1000));
+  const document = {lease, scope, operation:"read_administration", sequence};
+  return validateReadProof({lease_id:lease.id, sequence,
+    signature:sign(null, Buffer.concat([DOMAIN, Buffer.from(canonical(document), "ascii")]), privateKey).toString("hex")});
+}
+
+export function expectedValues(value) {
+  const {control, release} = value.projection;
+  const versionStatus = {standard:"Matcher standard",older:"Ældre version",newer:"Nyere end standard",unknown:"Version ukendt"};
+  return {values:{
+    client_version:control.client_version, ubuntu_version:control.ubuntu_version,
+    ubuntu_inventory:ubuntuInventoryView(control).label, firmware_inventory:firmwareInventoryView(control).label,
+    network:"Forbundet", fullscreen:control.browser_fullscreen, timezone:control.system_timezone,
+    ntp:"Ja", refresh_interval:String(control.browser_refresh_interval_sec),
+    "stable-version":"Standardversion: " + release.stable_version},
+    row:[release.client.name, release.client.reported_version,
+      versionStatus[fleetVersionStatus(release.client,release.stable_version)],"Ingen aktiv"]};
+}
+
+export function verifyReadPair(first, second, scope) {
+  validateReadProjection(first, 1);
+  validateReadProjection(second, 2);
+  assert.deepEqual(first.scope, scope);
+  assert.deepEqual(second.scope, scope);
+  assert.ok(Date.parse(second.sampled_at) > Date.parse(first.sampled_at));
+  assert.equal(first.projection.release.revision, second.projection.release.revision);
+  assert.equal(first.projection.release.stable_version, second.projection.release.stable_version);
+  assert.equal(first.projection.release.client.id, second.projection.release.client.id);
+  return true;
+}
+
+async function until(fn, timeout) {
+  const end = performance.now() + timeout;
+  while (performance.now() < end) {
+    const value = await fn();
+    if (value) return value;
+    await delay(150);
+  }
+  throw Error("Browser observation deadline exceeded");
+}
+
+async function localJson(port, path) {
+  const response = await fetch("http://127.0.0.1:" + port + path,
+    {redirect:"error", signal:AbortSignal.timeout(2000)});
+  assert.equal(response.status, 200);
+  return response.json();
+}
+
+async function connect(debuggerUrl, port) {
+  const address = new URL(debuggerUrl);
+  assert.ok(address.protocol === "ws:" && address.hostname === "127.0.0.1" &&
+    Number(address.port) === port && address.pathname.startsWith("/devtools/page/") &&
+    !address.username && !address.password && !address.search && !address.hash);
+  const ws = new WebSocket(address);
+  await new Promise((resolve,reject) => {
+    const timer = setTimeout(() => reject(Error("Debugger connection timeout")), 5000);
+    ws.addEventListener("open",()=>{clearTimeout(timer);resolve();},{once:true});
+    ws.addEventListener("error",()=>{clearTimeout(timer);reject(Error("Debugger unavailable"));},{once:true});
+  });
+  const commands = new Map(), reads = new Map();
+  let next = 0, invalid = false;
+  ws.addEventListener("message", event => {
+    let value;
+    try { value = JSON.parse(event.data); } catch { invalid = true; return; }
+    const p = value.params;
+    if (value.method === "Network.requestWillBeSent" && p?.request?.url === MACHINE_READ_URL &&
+        p.request.method === "POST") {
+      if (p.redirectResponse || reads.has(p.requestId) || reads.size >= 2) invalid = true;
+      else reads.set(p.requestId,{id:p.requestId,status:null,finished:false});
+    } else if (p && reads.has(p.requestId)) {
+      const row = reads.get(p.requestId);
+      if (value.method === "Network.responseReceived") {
+        const response = p.response;
+        if (response.url !== MACHINE_READ_URL || response.fromDiskCache || response.fromServiceWorker ||
+            response.fromPrefetchCache) invalid = true;
+        row.status = response.status;
+      } else if (value.method === "Network.loadingFinished") row.finished = true;
+      else if (value.method === "Network.loadingFailed" || value.method === "Network.requestServedFromCache") invalid = true;
+    }
+    const command = commands.get(value.id);
+    if (command) {
+      commands.delete(value.id);clearTimeout(command.timer);
+      if (value.error) command.reject(Error("Debugger command failed"));
+      else command.resolve(value.result);
+    }
+  });
+  ws.addEventListener("close",()=> {
+    for (const command of commands.values()) {
+      clearTimeout(command.timer);command.reject(Error("Debugger closed"));
+    }
+    commands.clear();
+  });
+  function send(method, params={}, timeout=5000) {
+    return new Promise((resolve,reject)=>{
+      const id = ++next;
+      const timer = setTimeout(()=>{commands.delete(id);reject(Error("Debugger timeout"));},timeout);
+      commands.set(id,{resolve,reject,timer});
+      try { ws.send(JSON.stringify({id,method,params})); }
+      catch { clearTimeout(timer);commands.delete(id);reject(Error("Debugger send failed")); }
+    });
+  }
+  async function evaluate(expression, timeout=5000) {
+    const value = await send("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true},timeout);
+    assert.ok(!value.exceptionDetails);
+    return value.result?.value;
+  }
+  async function response(sequence) {
+    const row = await until(()=>{
+      assert.ok(!invalid,"Invalid browser network observation");
+      return [...reads.values()][sequence-1]?.finished && [...reads.values()][sequence-1];
+    },35000);
+    if ([409,429].includes(row.status)) return null;
+    assert.equal(row.status,200);
+    const data = await send("Network.getResponseBody",{requestId:row.id});
+    const buffer = Buffer.from(data.body, data.base64Encoded ? "base64" : "utf8");
+    assert.ok(buffer.length > 0 && buffer.length <= MAX_JSON);
+    return {value:validateReadProjection(JSON.parse(buffer.toString("utf8")),sequence),
+      sha256:createHash("sha256").update(buffer).digest("hex")};
+  }
+  return {send,evaluate,response,close:()=>ws.close()};
+}
+
+async function click(peer, selector) {
+  const position = await peer.evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});
+    if(!e||e.disabled||!e.getClientRects().length)return null;e.scrollIntoView({block:"center"});
+    const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+    return e.contains(document.elementFromPoint(x,y))?{x,y}:null;})()`);
+  assert.ok(position,"Visible browser control unavailable");
+  await peer.send("Input.dispatchMouseEvent",{type:"mouseMoved",...position});
+  await peer.send("Input.dispatchMouseEvent",{type:"mousePressed",...position,button:"left",buttons:1,clickCount:1});
+  await peer.send("Input.dispatchMouseEvent",{type:"mouseReleased",...position,button:"left",buttons:0,clickCount:1});
+}
+
+const SURFACE = '[data-testid="machine-browser-surface"]';
+const BUTTON = '[data-testid="machine-browser-refresh"]';
+const TABLE = 'table[aria-label="ClientFlow klientoversigt"] tbody';
+const OWNED = `location.origin===${JSON.stringify(MACHINE_FRONTEND_ORIGIN)}&&location.pathname===${JSON.stringify(MACHINE_BROWSER_PATH)}&&!location.search&&!location.hash`;
+async function rendered(peer,value) {
+  const expected = expectedValues(value);
+  await until(async()=>await peer.evaluate(`(()=>{if(!(${OWNED}))return false;
+    const root=document.querySelector(${JSON.stringify(SURFACE)});
+    return root?.dataset.phase==="observed"&&Number(root.dataset.sequence)===${value.sequence};})()`),15000);
+  const actual = await peer.evaluate(`(()=>{const result={values:{},row:[]};
+    for(const key of ${JSON.stringify(Object.keys(expected.values))}){
+      const e=document.querySelector('[data-testid="machine-'+key+'"]');
+      if(!e||!e.getClientRects().length)return null;result.values[key]=e.innerText.trim();}
+    const rows=document.querySelectorAll(${JSON.stringify(TABLE + " tr")});
+    if(rows.length!==1||rows[0].cells.length!==4)return null;
+    result.row=[...rows[0].cells].map((e,i)=>i===1?e.innerText.trim().split("\\n")[0]:e.innerText.trim());
+    return result;})()`);
+  assert.deepEqual(actual,expected,"Rendered projection differs");
+}
+
+async function filterFleet(peer,value) {
+  const selector='input[type="text"]';
+  const count=await peer.evaluate(`document.querySelectorAll(${JSON.stringify(selector)}).length`);
+  assert.equal(count,1);
+  await click(peer,selector);
+  await peer.send("Input.insertText",{text:"qualification-no-match-"+randomBytes(8).toString("hex")});
+  await until(()=>peer.evaluate(`document.querySelector(${JSON.stringify(TABLE)})?.innerText.includes("Ingen klienter matcher visningen.")`),5000);
+  await peer.send("Input.dispatchKeyEvent",{type:"rawKeyDown",key:"a",code:"KeyA",modifiers:2,windowsVirtualKeyCode:65});
+  await peer.send("Input.dispatchKeyEvent",{type:"keyUp",key:"a",code:"KeyA",modifiers:2,windowsVirtualKeyCode:65});
+  await peer.send("Input.insertText",{text:value.projection.release.client.name});
+  await until(()=>peer.evaluate(`(()=>{const row=document.querySelector(${JSON.stringify(TABLE+" tr")});
+    return row?.cells?.length===4&&row.cells[0].innerText.trim()===${JSON.stringify(value.projection.release.client.name)};})()`),5000);
+  await rendered(peer,value);
+}
+
+async function read(peer,verified,sequence) {
+  assert.ok(await peer.evaluate(OWNED));
+  const proof = signedReadProof(verified,sequence);
+  await peer.evaluate(`window.dispatchEvent(new CustomEvent(${JSON.stringify(ARM_EVENT)},{detail:${JSON.stringify(proof)}}))`);
+  await until(()=>peer.evaluate(`document.querySelector(${JSON.stringify(BUTTON)})?.disabled===false`),5000);
+  await click(peer,BUTTON);
+  const observed = await peer.response(sequence);
+  if (!observed) return null;
+  assert.deepEqual(observed.value.scope,verified.scope);
+  await rendered(peer,observed.value);
+  return observed;
+}
+
+export async function runMachineBrowserRead({verified,chrome}) {
+  assert.ok(typeof chrome === "string" && isAbsolute(chrome) && (await stat(chrome)).isFile());
+  // Avoid starting with a lease that cannot cover a fresh browser session.
+  if (verified.lease.expires_at - Math.floor(Date.now()/1000) < 70) return false;
+  const profile = await mkdtemp(join(tmpdir(),"planiq-machine-browser-"));
+  let child,peer;
+  try {
+    const env = Object.fromEntries(["PATH","HOME","LANG","LC_ALL","TMPDIR"].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
+    child = spawn(chrome,["--headless=new","--no-first-run","--no-default-browser-check",
+      "--disable-background-networking","--remote-debugging-address=127.0.0.1","--remote-debugging-port=0",
+      "--window-size=1280,900","--user-data-dir="+profile,"about:blank"],{env,stdio:"ignore"});
+    let failed = false;
+    child.on("error",()=>{failed=true;});
+    const port = await until(async()=>{
+      assert.ok(!failed && child.exitCode===null,"Chromium unavailable");
+      try {
+        const p=Number((await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0]);
+        return Number.isInteger(p)&&p>0&&p<65536?p:false;
+      } catch { return false; }
+    },20000);
+    const target = await until(async()=>{
+      try { return (await localJson(port,"/json/list")).find(v=>v.type==="page"&&v.url==="about:blank"); }
+      catch { return false; }
+    },5000);
+    peer = await connect(target.webSocketDebuggerUrl,port);
+    await peer.send("Page.enable");
+    await peer.send("Network.enable");
+    await peer.send("Network.setCacheDisabled",{cacheDisabled:true});
+    await peer.send("Network.setBypassServiceWorker",{bypass:true});
+    await peer.send("Page.navigate",{url:MACHINE_FRONTEND_ORIGIN+MACHINE_BROWSER_PATH});
+    await until(async()=>{try{return await peer.evaluate(OWNED);}catch{return false;}},15000);
+    // Exact deployed frontend identity, not a local fixture build.
+    const exact = await peer.evaluate(`(async()=>{const r=await fetch("/release.json",{cache:"no-store",credentials:"omit",redirect:"error"});
+      if(!r.ok)return false;const v=await r.json();return v.product==="PlanIQ Display"&&v.component==="frontend"&&
+      v.commit===${JSON.stringify(verified.scope.runtime_commit)};})()`,10000);
+    if (!exact) return false;
+    await until(()=>peer.evaluate(`Boolean(document.querySelector(${JSON.stringify(SURFACE)}))`),15000);
+    const first = await read(peer,verified,1);
+    if (!first) return false;
+    await filterFleet(peer,first.value);
+    await delay(1100);
+    const second = await read(peer,verified,2);
+    if (!second) return false;
+    verifyReadPair(first.value,second.value,verified.scope);
+    return {response_sha256:[first.sha256,second.sha256],rendered_read_pair:true,fleet_search_round_trip:true};
+  } finally {
+    peer?.close();
+    if (child && child.exitCode===null) {
+      child.kill("SIGTERM");
+      for(let i=0;i<20&&child.exitCode===null;i++) await delay(100);
+      if(child.exitCode===null) child.kill("SIGKILL");
+    }
+    await rm(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+  }
+}

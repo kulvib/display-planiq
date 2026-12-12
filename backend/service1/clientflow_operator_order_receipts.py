@@ -158,3 +158,72 @@ def discover(session,client_id,actor_id,*,now):
             break
     return {"client_id":client_id,"actor_id":actor_id,"locators":result,
             "deployment_authorized":False,"promotion_authorized":False}
+
+
+def historical_coverage(session, client_id, active_actor_ids, *, now):
+    """Diagnostic only: verify bounded, actual same-client historical receipts.
+
+    Keep the human actor binding. Never issue or recover an actor's session.
+    Multi-client non-anchor and older records may lie outside this scope.
+    """
+    from .routers.clientflow_standard_deployments import MANAGED_ORDER_RECEIPT
+    from . import clientflow_managed_rollback_preparation as prep
+
+    client = session.get(Client, client_id)
+    if client is None or client.deleted_at is not None or client.status != "approved":
+        return "unavailable"
+    rows = session.exec(select(ClientFlowDeploymentEvent)
+        .join(ClientFlowDeployment, ClientFlowDeployment.id == ClientFlowDeploymentEvent.deployment_id)
+        .where(ClientFlowDeployment.client_id == client_id,
+               ClientFlowDeploymentEvent.event_type.in_((MANAGED_ORDER_RECEIPT, prep.REQUESTED)))
+        .order_by(ClientFlowDeploymentEvent.received_at.desc(), ClientFlowDeploymentEvent.id.desc())
+        .limit(MAX_HISTORY + 1)).all()
+    verified = {}
+    for row in rows[:MAX_HISTORY]:
+        try:
+            if row.event_type == MANAGED_ORDER_RECEIPT:
+                actor = row.payload["actor_user_id"]
+                kind = "update"
+            elif row.event_type == prep.REQUESTED:
+                doc = row.payload["request"]
+                actor, kind = doc["actor_user_id"], doc["installation_source"]
+                if kind not in ("server", "local"):
+                    continue
+            else:
+                continue
+            if type(actor) is not int or actor not in active_actor_ids:
+                continue
+            if kind == "update":
+                update_locator(session, row, client_id, actor, now)
+            else:
+                rollback_locator(session, row, client, actor, kind, now)
+            verified.setdefault(actor, set()).add(kind)
+            if verified[actor] == set(KINDS):
+                return "complete_same_active_actor"
+        except (ValueError, RuntimeError, OSError, TypeError, KeyError, AttributeError):
+            continue
+    if len(rows) > MAX_HISTORY:
+        return "bounded_incomplete"
+    return "partial_verified_in_scope" if verified else "no_verified_receipt_in_scope"
+
+
+def observe_historical_coverage(session, client_ids, *, now):
+    from .models import User
+    from . import clientflow_operator_browser_receipt as browser
+    from .clientflow_qualification_evidence_snapshot import HISTORY_STATES, validate_browser_readiness
+
+    counts = dict.fromkeys(HISTORY_STATES, 0)
+    try:
+        key_state = "configured" if browser.key_bytes() is not None else "missing"
+    except ValueError:
+        key_state = "invalid"
+    actors = session.exec(select(User.id).where(User.role == "superadmin", User.is_active.is_(True))
+        .order_by(User.id).limit(1001)).all() if client_ids else []
+    if len(actors) > 1000:
+        counts["unavailable"] = len(client_ids)
+    else:
+        active = set(actors)
+        for cid in sorted(client_ids):
+            counts[historical_coverage(session, cid, active, now=now)] += 1
+    return validate_browser_readiness(
+        {"manual_key": key_state, "historical_orders": counts}, len(client_ids))

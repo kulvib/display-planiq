@@ -243,12 +243,15 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
     from service1 import clientflow_native_rdp_qualification as native_rdp
     rd_functional = None
     rd_failed = False
+    rd_diagnostics = {"diagnostic": "rd_live_identity_pending"}
     if live[0].get("evidence", {}).get("boot_id"):
         try:
+            rd_diagnostics = {}
             rd_functional = native_rdp.observe_functional(session,client_id,
-                runtime_commit=expected_runtime_commit,now=now)
+                runtime_commit=expected_runtime_commit,now=now,diagnostics=rd_diagnostics)
         except native_rdp.DENIED:
             rd_failed = True
+            rd_diagnostics = {"diagnostic": "rd_journal_invalid"}
     # The independently trusted runner receipt is reverified from the
     # server-owned journal. Its human login and machine key never authorize
     # deployment, and its read-only UI observations are not order receipts.
@@ -446,6 +449,12 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                 checks.append(_entry(name,"FAIL","authenticated_control_room_projection_only"))
         else:
             checks.append(_entry(name, "NOT_OBSERVED", "no_authenticated_functional_producer"))
+    # A diagnostic never changes the independently evaluated gate state.
+    from service1.clientflow_qualification_summary import RD_GATE, RD_DIAGNOSTIC_STATES
+    rd_row = next(row for row in checks if row["check"] == RD_GATE)
+    rd_reason = rd_diagnostics.get("diagnostic")
+    if rd_reason in RD_DIAGNOSTIC_STATES and RD_DIAGNOSTIC_STATES[rd_reason] == rd_row["state"]:
+        rd_row["diagnostic"] = rd_reason
     managed.require(tuple(row["check"] for row in checks) == MACHINE_REQUIRED + FUNCTIONAL_REQUIRED,
                     "Machine qualification coverage differs")
     blockers = [row["check"] for row in checks if row["state"] != "PASS"]

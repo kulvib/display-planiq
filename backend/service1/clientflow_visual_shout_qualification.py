@@ -114,22 +114,16 @@ def surface_after(session, client_id, *, now, after=None):
 
 
 def attempts(session, bound, *, reason=REASON):
-    require(reason in REASONS,"Invalid visual qualification purpose")
-    after = datetime.fromisoformat(bound["installation_completed_at"]).replace(tzinfo=None)
-    rows = session.exec(select(RemoteDesktopSession).where(
-        RemoteDesktopSession.client_id == bound["client_id"],
-        RemoteDesktopSession.user_agent == reason,
-        RemoteDesktopSession.requested_by_user_id.is_(None),
-        RemoteDesktopSession.created_at >= after
-    ).order_by(RemoteDesktopSession.created_at.desc(),RemoteDesktopSession.id.desc()).limit(33)).all()
-    require(len(rows) <= 32,"Visual qualification attempt inventory exceeded")
+    from .clientflow_qualification_epoch_history import rd_attempt_rows, valid_epoch
+    require(reason in REASONS, "Invalid visual qualification purpose")
+    rows = rd_attempt_rows(session, bound, reason=reason, start_kind=START)
     for row in rows:
         starts = events(session,row.id,START)
-        require(is_probe(row) and len(starts) == 1 and server_event(starts[0]),
-                "Invalid visual challenge journal")
+        require(is_probe(row) and len(starts) == 1 and server_event(starts[0])
+                and isinstance(starts[0].details, dict)
+                and valid_epoch(starts[0].details.get("binding")), "Invalid visual challenge journal")
         if starts[0].details.get("binding") == bound:
-            yield row,starts[0]
-
+            yield row, starts[0]
 
 def _closed_attempt_history(session,rows,bound,*,now,reason):
     """Prior local overlay success is not a successful HLS playback receipt."""
