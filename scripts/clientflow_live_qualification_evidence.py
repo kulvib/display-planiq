@@ -72,7 +72,7 @@ def validate(result, head):
                 "observed_client_count", "checks", "blockers", "all_required_checks_passed",
                 "promotion_authorized", "deployment_authorized", "qualification_counts",
                 "operator_browser_readiness"}
-    optional = {"release_recovery", "qualification_scope", "kiosk_diagnostics", "calendar_diagnostics"}
+    optional = {"release_recovery", "qualification_scope", "kiosk_diagnostics", "calendar_diagnostics", "rd_diagnostics"}
     require(required <= set(result) <= required | optional)
     require(result.get("mode") == "read_only_oidc_qualification_evidence"
             and result.get("runtime_commit") == head

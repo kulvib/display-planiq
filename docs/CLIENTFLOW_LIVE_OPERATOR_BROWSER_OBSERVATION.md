@@ -363,3 +363,33 @@ promotion authority remain unchanged. The workflow logs
 MACHINE_BROWSER_READ=OBSERVED_NOT_QUALIFIED only after the actual browser
 observations; pending or denied operations cannot become a qualification
 receipt.
+
+
+## 69F-I255 — long-lived installation and calendar reboot continuation
+
+The existing server-owned native RD, file round-trip, visual Shout / HLS
+marker, and Livestream browser producers now constrain their bounded
+attempt queries by the exact installed deployment, boot and backend runtime
+before applying the 32-row inventory limit. Previously, older boot epochs
+consumed that limit before the current full binding was compared in Python.
+This could permanently stop the existing producers on a long-lived
+installation with repeated real calendar reboots or backend deployments.
+
+The full binding, genuine server start event, proof validators, attempt
+caps, original expiry, cooldown, physical cleanup and independent transport
+requirements remain unchanged. Missing start rows and incomplete current
+epoch bindings are not silently discarded. No history is deleted or
+rewritten; an old boot or backend commit is never counted as a current
+proof. The existing actual calendar sleep/wake/reboot producer and its
+cross-boot verification are unchanged. The change does not require a new
+client payload. These are server-side corrections, not evidence that the
+current physical blockers have been resolved.
+
+
+The existing independent runtime observer also reports a fixed, count-checked
+RD diagnostic derived from the exact current journal: live identity or binding
+pending, no current attempt, active attempt, cooldown, retry eligible, exhausted
+attempt budget, or invalid journal. The safe aggregate is published through the
+existing runtime log and keyless evidence snapshot; no raw client IDs, credential
+values or exception details are exported. This is diagnostic information only,
+never an admission decision or a new PASS.

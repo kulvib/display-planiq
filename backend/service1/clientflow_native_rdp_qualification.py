@@ -139,24 +139,18 @@ def functional_context(session, client_id, *, runtime_commit, now, execution=Fal
 
 def _functional_attempts(session, bound):
     from .clientflow_file_qualification import events, server_event
-    after = utc(datetime.fromisoformat(bound["installation_completed_at"])).replace(tzinfo=None)
-    rows = session.exec(select(RemoteDesktopSession).where(
-        RemoteDesktopSession.client_id == bound["client_id"],
-        RemoteDesktopSession.requested_by_user_id.is_(None),
-        RemoteDesktopSession.user_agent == FUNCTIONAL_REASON,
-        RemoteDesktopSession.created_at >= after
-    ).order_by(RemoteDesktopSession.created_at.desc(), RemoteDesktopSession.id.desc()).limit(33)).all()
-    require(len(rows) <= 32, "Functional RDP journal bound exceeded")
+    from .clientflow_qualification_epoch_history import rd_attempt_rows, valid_epoch
+    rows = rd_attempt_rows(session, bound, reason=FUNCTIONAL_REASON, start_kind=FUNCTIONAL_START)
     result = []
     for row in rows:
         starts = events(session, row.id, FUNCTIONAL_START)
         require(is_functional_probe(row) and len(starts) == 1 and server_event(starts[0])
-                and isinstance(starts[0].details, dict), "Invalid functional RDP order")
+                and isinstance(starts[0].details, dict)
+                and valid_epoch(starts[0].details.get("binding")), "Invalid functional RDP order")
         if starts[0].details.get("binding") == bound:
             result.append((row, starts[0]))
     require(len(result) <= MAX_ATTEMPTS, "Functional RDP attempt bound exceeded")
     return result
-
 
 def active_functional_probe(session, client_id, *, now):
     return session.exec(select(RemoteDesktopSession.id).where(
@@ -348,13 +342,17 @@ def record_functional_success(session,sid,bound,result,*,credential_id,token_ver
     session.add(proof)
 
 
-def observe_functional(session,client_id,*,runtime_commit,now):
+def observe_functional(session,client_id,*,runtime_commit,now,diagnostics=None):
     from .clientflow_file_qualification import events
     bound=functional_context(session,client_id,runtime_commit=runtime_commit,now=now)
     if bound is None:
+        if diagnostics is not None:
+            diagnostics["diagnostic"] = "rd_current_binding_pending"
         return None
     rows=_functional_attempts(session,bound)
     if not rows:
+        if diagnostics is not None:
+            diagnostics["diagnostic"] = "rd_no_current_attempt"
         return None
     row,start=rows[0]
     for older,_ in rows[1:]:
@@ -363,6 +361,16 @@ def observe_functional(session,client_id,*,runtime_commit,now):
                 "Ambiguous functional RDP attempt history")
     proofs=events(session,row.id,FUNCTIONAL_PROOF)
     if not proofs:
+        if diagnostics is not None:
+            if row.status in {"authorized", "connected"} and utc(now) < utc(row.expires_at):
+                reason = "rd_attempt_active"
+            elif len(rows) >= MAX_ATTEMPTS:
+                reason = "rd_attempts_exhausted"
+            elif utc(now) < utc(row.expires_at) + timedelta(seconds=COOLDOWN_SECONDS):
+                reason = "rd_attempt_cooldown"
+            else:
+                reason = "rd_retry_eligible"
+            diagnostics["diagnostic"] = reason
         return None
     transports=events(session,row.id,FUNCTIONAL_TRANSPORT)
     require(len(proofs)==len(transports)==1,"Ambiguous functional RDP journal")

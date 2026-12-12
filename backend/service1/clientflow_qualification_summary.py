@@ -95,6 +95,27 @@ def calendar_diagnostic_counts(value, *, count, row):
     return value
 
 
+RD_GATE = "remote_desktop_connect_and_login"
+RD_DIAGNOSTIC_STATES = {
+    **dict.fromkeys(("rd_live_identity_pending", "rd_current_binding_pending",
+        "rd_no_current_attempt", "rd_attempt_active", "rd_attempts_exhausted",
+        "rd_attempt_cooldown", "rd_retry_eligible"), "NOT_OBSERVED"),
+    "rd_journal_invalid": "FAIL",
+}
+
+
+def rd_diagnostic_counts(value, *, count, row):
+    """Retry-state observations only; never upgrade or excuse a gate."""
+    if (not isinstance(value, dict) or not set(value) <= set(RD_DIAGNOSTIC_STATES)
+            or any(type(n) is not int or not 0 < n <= count for n in value.values())):
+        raise ValueError("Invalid RD diagnostic counts")
+    for state, key in (("NOT_OBSERVED", "not_observed"), ("FAIL", "fail")):
+        if sum(n for reason, n in value.items()
+               if RD_DIAGNOSTIC_STATES[reason] == state) > row[key]:
+            raise ValueError("RD diagnostic state/count differs")
+    return value
+
+
 def recovery_gate_state(count, row, scope):
     """Release-level proof; individual missing exercises are not cloned PASSes.
 
@@ -167,6 +188,8 @@ def aggregate_counts(report):
     if "calendar_diagnostics" in report:
         calendar_diagnostic_counts(report["calendar_diagnostics"], count=count,
                                    row=checks[CALENDAR_GATE])
+    if "rd_diagnostics" in report:
+        rd_diagnostic_counts(report["rd_diagnostics"], count=count, row=checks[RD_GATE])
     if (report["blockers"] != sorted(blockers)
             or report["all_required_checks_passed"] is not
                 (count > 0 and gates["pass"] == len(expected))):

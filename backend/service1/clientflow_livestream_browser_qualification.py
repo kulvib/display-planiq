@@ -248,16 +248,19 @@ def capture_geometry(status,generation,now):
 
 
 def _jobs(session,bound):
+    from .clientflow_qualification_epoch_history import epoch_predicate, valid_epoch, MAX_HISTORY
     after = datetime.fromisoformat(bound["installation_completed_at"]).replace(tzinfo=None)
     rows = session.exec(select(LivestreamV2Command).where(
         LivestreamV2Command.client_id==bound["client_id"],LivestreamV2Command.command_type==COMMAND,
-        LivestreamV2Command.created_at>=after
-    ).order_by(LivestreamV2Command.created_at.desc(),LivestreamV2Command.id.desc()).limit(33)).all()
-    require(len(rows)<=32,"Browser qualification journal bound exceeded")
-    rows = [row for row in rows if isinstance(row.payload,dict) and row.payload.get("binding")==bound]
+        LivestreamV2Command.created_at>=after, epoch_predicate(LivestreamV2Command.payload, bound)
+    ).order_by(LivestreamV2Command.created_at.desc(),LivestreamV2Command.id.desc()).limit(MAX_HISTORY+1)).all()
+    require(len(rows)<=MAX_HISTORY,"Current browser qualification epoch history exceeded")
+    for row in rows:
+        require(isinstance(row.payload,dict) and valid_epoch(row.payload.get("binding")),
+                "Invalid browser qualification attempt")
+    rows = [row for row in rows if row.payload.get("binding")==bound]
     require(len(rows)<=MAX_ATTEMPTS,"Browser qualification attempt bound exceeded")
     return rows
-
 
 def _viewer(session,row):
     viewers = session.exec(select(LivestreamV2Viewer).where(
