@@ -69,6 +69,16 @@
         "required_python": "/usr/bin/python3"
       },
       {
+        "package": "python3-cairo",
+        "minimum_version": "1.27.0-2build2",
+        "required_python": "/usr/bin/python3"
+      },
+      {
+        "package": "python3-gi-cairo",
+        "minimum_version": "3.56.2-1",
+        "required_python": "/usr/bin/python3"
+      },
+      {
         "package": "dbus",
         "minimum_version": "1.16.2-2ubuntu4",
         "required_binaries": [

@@ -2431,3 +2431,29 @@ Ordinary catalog, registry, release source and three-package store
 remain unchanged. No rebuild or pilot. No physical PASS is inferred.
 After green PR/main CI, verify quiescence before backend-only deployment;
 then verify actual authenticated installation and qualification.
+
+
+### 69F-I230 — final functional qualification work branch (not release authority)
+
+Release 1264 on Viborg1 reached 26/33, with 0 FAIL and 7 NOT_OBSERVED
+in the Render observation at 2026-12-12T09:55:52Z. The independently
+verified installation/recovery/Server+local rollback/reinstall chain
+completed. The three native functional RD attempts failed before the
+root mapping receipt; the capture journal reported the missing
+cairo.Context foreign converter on each of them. The canonical Ubuntu
+host lock omitted python3-gi-cairo. Declare both Ubuntu system Cairo
+bindings, require the foreign converter before opening the input surface,
+and exercise the GTK snapshot -> Pycairo Context conversion in the
+existing mandatory Ubuntu host capability gate. Host-free tests cover
+additive installation, idempotency and fail-closed surface startup.
+No attempt reset or actual GTK/RDP functional PASS is inferred.
+
+Keep the remaining functional work on this branch until reviewed as a
+coherent package: native RDP physical exercise, Livestream visibility
+and concurrent RD, authenticated Control Room and release administration
+browser evidence, and Calendar. The Calendar gate must observe a real
+scheduled sleep and wake/reboot after the final installation, with
+restored kiosk and current same-boot evidence. Do not copy earlier
+release or boot proofs. Plan around the natural calendar boundary;
+do not force or silently modify the customer's schedule. No new release,
+deployment, promotion, or widening of release authority is implied.
