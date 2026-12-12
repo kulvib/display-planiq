@@ -420,7 +420,7 @@ def test_marker_admission_precedes_hls_attempt(monkeypatch, blocked):
 
 
 def test_failed_job_records_fixed_phase_without_fabricating_result(monkeypatch,caplog):
-    row=SimpleNamespace(payload={"binding":{"runtime_commit":"a"*40}},
+    row=SimpleNamespace(id=str(uuid.uuid4()),payload={"binding":{"runtime_commit":"a"*40}},
         state=q.WAITING,result=None,claim_token_digest="private",lease_expires_at=None)
     viewer=SimpleNamespace(ended_at=None,end_reason=None)
     saved=[]
@@ -498,3 +498,200 @@ def test_snapshot_reads_and_hashes_only_eligible_assets(tmp_path,monkeypatch,ext
     assert not any("000000042" in item["name"] for item in snap["assets"])
     with pytest.raises(ValueError):
         q.snapshot(tmp_path,GEN,sequence_floor=43)
+
+
+@pytest.fixture
+def immutable_media(tmp_path,monkeypatch):
+    (tmp_path/"index.m3u8").write_bytes(playlist())
+    monkeypatch.setattr(q,"browser_assets",lambda *_:[])
+    for n in range(43,46):
+        (tmp_path/f"g-{GEN}-segment-{n:09d}.ts").write_bytes(f"actual-{n}".encode())
+    media={}
+    snap=q.snapshot(tmp_path,GEN,sequence_floor=42,collect=media)
+    return snap,media
+
+
+def test_snapshot_cache_survives_rotation_without_rereading_or_disk_retention(tmp_path,immutable_media):
+    snap,media=immutable_media
+    clock=[100.]
+    cache=q.SnapshotMediaCache(clock=lambda:clock[0])
+    jid=str(uuid.uuid4())
+    cache.store(jid,GEN,snap,media,ttl=30)
+    assert cache.available(jid,GEN,snap)
+    for name,path in snap["media"].items():
+        (tmp_path/path).unlink()
+        assert cache.read(jid,GEN,snap,name)==media[name]
+    # The cache owns a copy of the mapping, not a mutable caller alias.
+    original=dict(media)
+    media.clear()
+    assert all(cache.read(jid,GEN,snap,name)==raw for name,raw in original.items())
+    cache.discard("unrelated")
+    assert cache.available(jid,GEN,snap)
+    clock[0]=130
+    assert not cache.available(jid,GEN,snap)
+    with pytest.raises(ValueError):
+        cache.read(jid,GEN,snap,next(iter(original)))
+
+
+@pytest.mark.parametrize("damage",["wrong_job","wrong_generation","wrong_manifest","wrong_digest","unlisted"])
+def test_snapshot_cache_never_serves_another_job_or_changed_descriptor(immutable_media,damage):
+    from copy import deepcopy
+    snap,media=immutable_media
+    cache=q.SnapshotMediaCache(clock=lambda:100.)
+    jid=str(uuid.uuid4())
+    cache.store(jid,GEN,snap,media,ttl=30)
+    other=deepcopy(snap)
+    target=jid
+    generation=GEN
+    name=next(iter(media))
+    if damage=="wrong_job": target=str(uuid.uuid4())
+    if damage=="wrong_generation": generation=str(uuid.uuid4())
+    if damage=="wrong_manifest": other["manifest_sha256"]="0"*64
+    if damage=="wrong_digest": other["assets"][-1]["sha256"]="0"*64
+    if damage=="unlisted": name="secret"
+    with pytest.raises(ValueError):
+        cache.read(target,generation,other,name)
+    assert cache.available(jid,GEN,snap)
+
+
+@pytest.mark.parametrize("damage",["extra","missing","changed","ttl","expired","other_active"])
+def test_snapshot_cache_rejects_bad_or_second_media_set(immutable_media,damage):
+    snap,media=immutable_media
+    cache=q.SnapshotMediaCache(clock=lambda:100.)
+    jid=str(uuid.uuid4())
+    ttl=30
+    if damage=="extra": media["secret"]=b"x"
+    if damage=="missing": media.pop(next(iter(media)))
+    if damage=="changed": media[next(iter(media))]=b"wrong"
+    if damage=="ttl": ttl=31
+    if damage=="expired": ttl=0
+    if damage=="other_active":
+        cache.store(str(uuid.uuid4()),GEN,snap,media,ttl=30)
+    with pytest.raises(ValueError):
+        cache.store(jid,GEN,snap,media,ttl=ttl)
+    assert not cache.available(jid,GEN,snap)
+
+
+def test_claim_cache_marker_never_falls_back_to_live_files_after_restart(monkeypatch,immutable_media):
+    snap,media=immutable_media
+    cache=q.SnapshotMediaCache(clock=lambda:100.)
+    monkeypatch.setattr(q,"_snapshot_media",cache)
+    row=SimpleNamespace(id=str(uuid.uuid4()),payload={"generation_id":GEN,"snapshot":snap})
+    assert q._snapshot_available(row)  # legacy job, exact filesystem contract
+    row.payload["snapshot_memory"]=True
+    assert not q._snapshot_available(row)
+    cache.store(row.id,GEN,snap,media,ttl=10)
+    assert q._snapshot_available(row)
+    cache.discard(row.id)
+    assert not q._snapshot_available(row)
+
+
+def test_snapshot_total_bound_is_enforced_before_each_read(tmp_path,monkeypatch):
+    (tmp_path/"index.m3u8").write_bytes(playlist())
+    monkeypatch.setattr(q,"browser_assets",lambda *_:[])
+    for n in range(43,46):
+        (tmp_path/f"g-{GEN}-segment-{n:09d}.ts").write_bytes(b"x"*100)
+    finite,_,_=q.manifest_snapshot(playlist(),GEN,sequence_floor=42)
+    monkeypatch.setattr(q,"MAX_TOTAL",len(finite)+250)
+    collect={}
+    with pytest.raises(ValueError):
+        q.snapshot(tmp_path,GEN,sequence_floor=42,collect=collect)
+    assert collect=={}
+
+
+@pytest.fixture
+def immutable_running_job(monkeypatch,immutable_media):
+    from service1 import livestream_v2 as ls
+    now=datetime.now(timezone.utc)
+    snap,media=immutable_media
+    row,_,_=fixture()
+    bound={"client_id":27,"credential_id":"credential","token_version":1,
+           "runtime_commit":"a"*40}
+    row.payload.update(binding=bound,snapshot=snap,snapshot_memory=True)
+    row.client_id=27
+    row.command_type=q.COMMAND
+    row.state=q.RUNNING
+    row.created_at=now-timedelta(seconds=5)
+    row.lease_expires_at=now+timedelta(seconds=30)
+    claim="claim-token"
+    row.claim_token_digest=q.digest(claim.encode("ascii"))
+    credential=SimpleNamespace(id="credential",client_id=27,token_version=1,revoked_at=None)
+    generation=SimpleNamespace(id=GEN,state="running",created_at=now-timedelta(seconds=30))
+    geometry={"generation_id":GEN,"width":2560,"height":1080,
+              "changes":0,"observed_at":now.timestamp()}
+    status=SimpleNamespace(status_payload={"capture_geometry":geometry})
+    viewer=SimpleNamespace(ended_at=None,end_reason=None)
+    saved=[]
+    db=SimpleNamespace(refresh=lambda *_:None,add=saved.append,
+        exec=lambda *_:SimpleNamespace(one_or_none=lambda:status,all=lambda:[row]))
+    cache=q.SnapshotMediaCache(clock=lambda:100.)
+    cache.store(row.id,GEN,snap,media,ttl=30)
+    monkeypatch.setattr(q,"_snapshot_media",cache)
+    monkeypatch.setattr(q.managed,"lock_system_client",lambda *_:None)
+    monkeypatch.setattr(q,"context",lambda *a,**kw:bound)
+    monkeypatch.setattr(q,"_viewer",lambda *_:viewer)
+    monkeypatch.setattr(q,"verify_visual_binding",lambda *a,**kw:None)
+    monkeypatch.setattr(ls,"current_generation",lambda *_:generation)
+    monkeypatch.setattr(ls,"explicit_stop_latched",lambda *_:False)
+    monkeypatch.setattr(ls,"active_viewer_count",lambda *_:1)
+    return db,row,credential,claim,now,cache,media,viewer,status,generation
+
+
+@pytest.mark.parametrize("damage",[None,"claim","credential","expired","generation",
+    "geometry","viewer","stop","other_viewer","retired"])
+def test_real_running_asset_boundary_preserves_all_authority_and_exact_media(
+        monkeypatch,immutable_running_job,damage):
+    from service1 import livestream_v2 as ls
+    db,row,credential,claim,now,cache,media,viewer,status,generation=immutable_running_job
+    def forbidden(*args,**kwargs):
+        pytest.fail("A memory-staged job must never reopen rotating HLS files")
+    monkeypatch.setattr(q,"read_regular",forbidden)
+    if damage=="claim": claim="wrong"
+    if damage=="credential": credential.id="other"
+    if damage=="expired": row.lease_expires_at=now
+    if damage=="generation": generation.id=str(uuid.uuid4())
+    if damage=="geometry": status.status_payload["capture_geometry"]["width"]=1280
+    if damage=="viewer": viewer.ended_at=now
+    if damage=="stop": monkeypatch.setattr(ls,"explicit_stop_latched",lambda *_:True)
+    if damage=="other_viewer": monkeypatch.setattr(ls,"active_viewer_count",lambda *_:2)
+    if damage=="retired": cache.discard(row.id)
+    name=next(iter(media))
+    if damage:
+        with pytest.raises(ValueError):
+            q.read_asset(db,row,credential,claim,name,now)
+    else:
+        assert q.read_asset(db,row,credential,claim,name,now)==media[name]
+        with pytest.raises(ValueError):
+            q.read_asset(db,row,credential,claim,"unlisted",now)
+
+
+@pytest.mark.parametrize("retired",[False,True])
+def test_actual_claim_closes_missing_staging_without_issuing_token(immutable_running_job,retired):
+    db,row,credential,_,now,cache,_,viewer,_,_=immutable_running_job
+    row.state=q.READY
+    row.claim_token_digest=None
+    row.lease_expires_at=None
+    row.attempts=0
+    if retired:
+        cache.discard(row.id)
+    offer=q.claim(db,credential,now)
+    if retired:
+        assert offer is None and row.state==q.FAILED
+        assert row.payload["failure_phase"]=="snapshot_retired"
+        assert row.claim_token_digest is None and row.attempts==0 and row.result is None
+        assert viewer.ended_at==row.completed_at
+    else:
+        assert offer["header"]==q._header(row)
+        assert row.state==q.RUNNING and row.attempts==1
+        assert row.claim_token_digest==q.digest(offer["claim_token"].encode("ascii"))
+        assert row.lease_expires_at is not None
+        assert viewer.ended_at is None
+
+
+def test_actual_failure_closure_discards_cached_screen_bytes(immutable_running_job):
+    db,row,_,_,now,cache,_,viewer,_,_=immutable_running_job
+    assert q._snapshot_available(row)
+    q.close(db,row,now,reason="worker_failed")
+    assert row.state==q.FAILED and viewer.ended_at==row.completed_at
+    assert row.claim_token_digest is None and row.result is None
+    assert not q._snapshot_available(row)

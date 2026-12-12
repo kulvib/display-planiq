@@ -16,6 +16,8 @@ from pathlib import Path
 import re
 import secrets
 import stat
+import threading
+import time
 import uuid
 
 from sqlmodel import select
@@ -44,6 +46,9 @@ MAX_ATTEMPTS = 3
 JOB_SECONDS = 180
 CLAIM_SECONDS = 60
 COOLDOWN_SECONDS = 300
+# A single process-local snapshot for the existing single-machine lane.
+# Never extend the ordinary HLS reader grace or write additional media files.
+SNAPSHOT_CACHE_SECONDS = 30
 CAPABILITY = "browser_playback_marker_probe"
 DENIED = (ValueError,RuntimeError,OSError,TypeError,KeyError,AttributeError)
 PENDING_PHASES = frozenset({
@@ -52,11 +57,11 @@ PENDING_PHASES = frozenset({
     "job_history", "locked_browser_assets", "generation_start",
     "visual_admission", "active_binding", "active_generation",
     "active_geometry", "snapshot_binding", "snapshot_geometry",
-    "snapshot_publication", "snapshot_assets", "snapshot_sequence",
+    "snapshot_publication", "snapshot_assets", "snapshot_sequence", "snapshot_cache",
 })
 FAILURE_PHASES = PENDING_PHASES | frozenset({
     "unclassified", "worker_failed", "scope_removed", "job_deadline",
-    "claim_expired", "viewer_ended", "viewer_not_exclusive",
+    "claim_expired", "viewer_ended", "viewer_not_exclusive", "snapshot_retired",
 })
 
 
@@ -127,6 +132,82 @@ def browser_assets(root=ASSET_ROOT):
     return items
 
 
+class SnapshotMediaCache:
+    """One exact, bounded, ephemeral media set; no authority or persistence.
+
+    The caller already holds the client lock and verifies the actual marker,
+    generation, credential, viewer and installation. This cache only keeps
+    the immutable bytes read during that verification. A process restart,
+    transaction rollback or timeout cannot create evidence: an unavailable
+    cache is a failed attempt. No ordinary HLS read can access this object.
+    """
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._entry = None
+
+    @staticmethod
+    def key(job_id, generation, snap):
+        return (job_id, generation, snap["manifest_sha256"],
+                tuple((item["name"], item["size"], item["sha256"]) for item in snap["assets"]))
+
+    def _prune_locked(self):
+        if self._entry is not None and self._clock() >= self._entry[1]:
+            self._entry = None
+
+    def prune(self):
+        with self._lock:
+            self._prune_locked()
+
+    def store(self, job_id, generation, snap, media, *, ttl):
+        require(type(ttl) in (int,float) and math.isfinite(ttl)
+                and 0 < ttl <= SNAPSHOT_CACHE_SECONDS,
+                "Invalid snapshot retention")
+        descriptors = {item["name"]: item for item in snap["assets"]}
+        require(isinstance(media,dict) and media and set(media)==set(snap["media"])
+                and len(descriptors)==len(snap["assets"])
+                and len(media)<=5 and all(isinstance(raw,bytes) for raw in media.values())
+                and sum(len(raw) for raw in media.values())<=MAX_TOTAL
+                and all(asset(name,raw)==descriptors.get(name) for name,raw in media.items()),
+                "Exact immutable snapshot media differs")
+        key = self.key(job_id,generation,snap)
+        with self._lock:
+            self._prune_locked()
+            require(self._entry is None, "Another immutable snapshot is active")
+            self._entry = (key,self._clock()+ttl,dict(media))
+
+    def available(self, job_id, generation, snap):
+        key = self.key(job_id,generation,snap)
+        with self._lock:
+            self._prune_locked()
+            return self._entry is not None and self._entry[0]==key
+
+    def read(self, job_id, generation, snap, name):
+        key = self.key(job_id,generation,snap)
+        with self._lock:
+            self._prune_locked()
+            require(self._entry is not None and self._entry[0]==key
+                    and name in self._entry[2], "Exact immutable snapshot retired")
+            return self._entry[2][name]
+
+    def discard(self, job_id):
+        with self._lock:
+            self._prune_locked()
+            if self._entry is not None and self._entry[0][0]==job_id:
+                self._entry = None
+
+
+_snapshot_media = SnapshotMediaCache()
+
+
+def _snapshot_available(row):
+    # Old jobs staged before this backend upgrade retain the previous exact
+    # filesystem read contract. New jobs never fall back to rotated bytes.
+    return ("snapshot_memory" not in row.payload or
+            (row.payload["snapshot_memory"] is True and _snapshot_media.available(
+                row.id,row.payload["generation_id"],row.payload["snapshot"])))
+
+
 def manifest_snapshot(raw,generation,*,sequence_floor=None):
     """Select the actual last 3–4 contiguous published segments.
 
@@ -194,13 +275,23 @@ def manifest_snapshot(raw,generation,*,sequence_floor=None):
     return ("\n".join(header)+"\n").encode("ascii"),mapping,[selected[0][1],selected[-1][1]]
 
 
-def snapshot(directory,generation,*,asset_root=ASSET_ROOT,sequence_floor=None):
+def snapshot(directory,generation,*,asset_root=ASSET_ROOT,sequence_floor=None,collect=None):
     raw = read_regular(directory,"index.m3u8",65536)
     playlist,mapping,sequence = manifest_snapshot(raw,generation,sequence_floor=sequence_floor)
     items = browser_assets(asset_root)+[asset("index.m3u8",playlist)]
+    total=sum(item["size"] for item in items)
+    require(total<=MAX_TOTAL,"Browser media total exceeds bound")
+    media={}
     for name,stored in mapping.items():
-        items.append(asset(name,read_regular(directory,stored,MAX_ITEM)))
-    require(sum(item["size"] for item in items)<=MAX_TOTAL,"Browser media total exceeds bound")
+        remaining=min(MAX_ITEM,MAX_TOTAL-total)
+        require(remaining>0,"Browser media total exceeds bound")
+        raw_media=read_regular(directory,stored,remaining)
+        items.append(asset(name,raw_media))
+        total+=len(raw_media)
+        if collect is not None:
+            media[name]=raw_media
+    if collect is not None:
+        collect.update(media)
     return {"assets":items,"playlist":playlist.decode("ascii"),"media":mapping,
         "sequence":sequence,"manifest_sha256":digest(raw)}
 
@@ -305,6 +396,9 @@ def close(session,row,now,*,success=False,result=None,reason="worker_failed"):
     row.lease_expires_at = None
     row.completed_at = row.updated_at = utc(now).replace(tzinfo=None)
     session.add(row)
+    # A rollback after close may invalidate the staging copy early; it can
+    # never grant evidence or allow a later job to read another job's media.
+    _snapshot_media.discard(row.id)
 
 
 def _deadline(row):
@@ -430,8 +524,9 @@ def _visual_row(session,client_id,sid):
 def stage_visual_snapshot(session,rd_row,rd_bound,proof,now):
     """Stage only existing published media after an authenticated overlay receipt.
 
-    No extra media store or longer HLS retention. Rotation or missing marker is
-    an ordinary bounded qualification failure, never a transport success.
+    No persistent media store or longer HLS retention. Keep only the exact
+    selected bytes in one bounded process-local copy while the existing
+    agent claims and downloads its assets. A missing marker still fails.
     """
     from . import livestream_v2 as media
     from .routers.livestream_media import safe_client_dir
@@ -460,17 +555,23 @@ def stage_visual_snapshot(session,rd_row,rd_bound,proof,now):
             publication=_livestream_publication(status,[generation],client_id=row.client_id,now=now,
                 completed_at=datetime.fromisoformat(bound["installation_completed_at"]))
         with _phase("snapshot_assets"):
+            immutable_media={}
             snap=snapshot(Path(safe_client_dir(str(row.client_id))),generation.id,
-                sequence_floor=max(marker["sequence_floor"], publication["observed_sequence_range"][0]-1))
+                sequence_floor=max(marker["sequence_floor"], publication["observed_sequence_range"][0]-1),
+                collect=immutable_media)
         with _phase("snapshot_sequence"):
             first,last=snap["sequence"]
             require(marker["sequence_floor"]<first<=last<=generation.last_sequence
                     and publication["observed_sequence_range"][0]<=first,
                     "Visual snapshot predates challenge")
+        with _phase("snapshot_cache"):
+            _snapshot_media.store(row.id,generation.id,snap,immutable_media,
+                ttl=min(SNAPSHOT_CACHE_SECONDS,(_deadline(row)-utc(now)).total_seconds()))
     except DENIED as exc:
         close(session,row,now,reason=pending_phase(exc))
         return
-    row.payload={**row.payload,"snapshot":snap,"visual_snapshot_at":utc(now).isoformat()}
+    row.payload={**row.payload,"snapshot":snap,"snapshot_memory":True,
+                 "visual_snapshot_at":utc(now).isoformat()}
     row.state=READY
     row.updated_at=utc(now).replace(tzinfo=None)
     session.add(row)
@@ -577,6 +678,9 @@ def claim(session,credential,now):
             "Qualification viewer no longer exclusive")
     _require_job_geometry(session,row,generation,now)
     verify_visual_binding(session,row,now=now,completed_at=now)
+    if not _snapshot_available(row):
+        close(session,row,now,reason="snapshot_retired")
+        return None
     raw=secrets.token_urlsafe(32)
     row.claim_token_digest=digest(raw.encode("ascii"))
     row.lease_expires_at=min(_deadline(row),utc(now)+timedelta(seconds=CLAIM_SECONDS)).replace(tzinfo=None)
@@ -599,6 +703,9 @@ def read_asset(session,row,credential,claim_token,name,now,*,asset_root=ASSET_RO
         raw=snap["playlist"].encode("ascii")
     elif name in {"hls.js","frame.mjs","proof.mjs"}:
         raw=read_regular(asset_root,name,2*1024*1024)
+    elif "snapshot_memory" in row.payload:
+        require(row.payload["snapshot_memory"] is True,"Invalid immutable snapshot marker")
+        raw=_snapshot_media.read(row.id,row.payload["generation_id"],snap,name)
     else:
         raw=read_regular(Path(safe_client_dir(str(row.client_id))),snap["media"][name],MAX_ITEM)
     require(asset(name,raw)==descriptor,"Browser qualification media rotated or changed")
@@ -654,6 +761,7 @@ def observe(session,client_id,*,runtime_commit,now):
 
 
 def tick(session,*,runtime_commit,now):
+    _snapshot_media.prune()
     from . import livestream_v2 as ls
     from .clientflow_machine_install import current_install_policy
     from .clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
@@ -681,6 +789,9 @@ def tick(session,*,runtime_commit,now):
             return
         if row.state==RUNNING and (row.lease_expires_at is None or utc(now)>=utc(row.lease_expires_at)):
             close(session,row,now,reason="claim_expired")
+            return
+        if row.state==READY and not _snapshot_available(row):
+            close(session,row,now,reason="snapshot_retired")
             return
         try:
             with _phase("active_binding"):

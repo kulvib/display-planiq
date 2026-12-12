@@ -683,3 +683,37 @@ authority remain unchanged. The injected copy component is explicitly
 bound in the ordinary row implementation, with regression coverage
 ensuring the restricted machine does not supply it. The global JSX
 guard is unchanged. No test is skipped or replaced by a physical PASS.
+
+
+## 69F-I290 — exact bounded Livestream snapshot delivery
+
+Source audit: the marker-stage verifier hashes the real, generation-scoped
+segments, then the agent claims and fetches them through separate HTTP
+requests. Ordinary HLS publication may rotate those files between these
+requests. This is a real race in the delivery contract; it is not evidence
+that the three earlier unclaimed physical jobs failed for that reason.
+
+The marker-stage transaction now collects exactly the selected immutable
+media bytes while hashing them, applying the existing aggregate byte
+bound before each read. A single process-local copy is eligible for
+reads for at most 30 seconds (and never past the job deadline). Expired
+bytes are discarded on the next cache access or existing qualification
+tick; normal completion discards immediately. No disk or database
+media storage, no increased ordinary HLS retention, and no new endpoint,
+client capability, credential, or permission. The copy is tied to exact
+job/generation/manifest/asset descriptors, accessible only through the
+existing authenticated running-job asset boundary. Static assets remain
+locked and individually verified. A new job cannot fall back to current
+rotating files if its cache is unavailable. An expired READY copy closes
+with a fixed diagnostic, and close/tick remove the copy. A process restart
+fails closed; legacy staged jobs retain their existing exact-file
+contract. The ordinary HLS reader and browser session are unchanged.
+
+Regression cases exercise actual file deletion after staging, expiry,
+wrong job/generation/descriptor, unlisted data, aggregate byte bounds,
+single-cache admission, actual claim closure, the running-job asset
+boundary with wrong credential/token/generation/geometry/viewer and
+explicit stop, and legacy compatibility. This does not claim
+physical marker playback, ordinary operator playback, concurrent RD/LS,
+or a new PASS. The same independent compositor, decoded-frame, geometry,
+cleanup and current installation verifiers remain mandatory.
