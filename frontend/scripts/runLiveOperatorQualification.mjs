@@ -1,5 +1,6 @@
 // Real, headed Chromium, ordinary interactive login, no mock API or injected
-// session. Never read credentials, cookies, browser storage or response bodies.
+// session. Never read credentials, cookies, browser storage or raw API bodies.
+// Only the purpose-built content-free checkpoint response is read.
 // This runner produces actual browser observations, not a trusted server
 // qualification receipt. No update, rollback, configuration or power order.
 import assert from "node:assert/strict";
@@ -9,7 +10,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {performance} from "node:perf_hooks";
-import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport} from "./liveOperatorQualificationContract.mjs";
+import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint} from "./liveOperatorQualificationContract.mjs";
 
 const args=parseLiveArguments(process.argv.slice(2));
 const observations={};
@@ -147,6 +148,21 @@ async function verifyFrontend(page) {
       v.component==="frontend"&&v.commit===${JSON.stringify(args.commit)};})()`);
   assert.equal(ok,true,"Frontend commit differs");
 }
+async function checkpoint(page) {
+  const url=args.apiOrigin+"/api/clientflow/release-administration/live-browser-checkpoint/"+args.clientId;
+  const value=await read(page,`(async()=>{const r=await fetch(${JSON.stringify(url)},
+    {credentials:"include",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)});
+    if(!r.ok)return null;return r.json();})()`);
+  return value===null?null:validateCheckpoint(value,args);
+}
+async function liveCheckpoint(page,needsMedia=false) {
+  return until(async()=>{
+    const result=await checkpoint(page);
+    if(result&&(!needsMedia||(result.rd&&result.media)))return result;
+    await delay(3000);
+    return false;
+  },30000);
+}
 async function controlTab(page,tab,content,readKey) {
   await activate(controller,page);
   await until(()=>read(page,`[...document.querySelectorAll('[role="tab"]')].some(e=>e.textContent.trim()===${JSON.stringify(tab)})`),10000);
@@ -184,6 +200,9 @@ try {
       document.querySelectorAll('section[aria-label="Opdatering"]').length===1&&
       document.querySelectorAll('section[aria-label="Rollback"]').length===1`),30000);
   observations.release_administration=true;
+  stage="server_baseline";
+  const baseline=await liveCheckpoint(release);
+  assert.equal(baseline.rd,null,"Close any previous ordinary RD session before the test");
   stage="rd_connection";
   const rd=await openPage(controller,"/remote-desktop/"+args.clientId);
   await until(()=>owned(rd),20000);
@@ -200,6 +219,9 @@ try {
   const firstFrameAt=performance.now();
   assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed");
   observations.livestream_initial_playback=true;
+  stage="server_first_overlap";
+  const first=await liveCheckpoint(client,true);
+  assert.ok(sameCheckpoint(baseline,first),"Server epoch changed");
   stage="short_real_tab_switch";
   await activate(controller,rd);
   await requireHidden(client);
@@ -211,6 +233,10 @@ try {
   await videoAdvances(client);
   assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed");
   observations.short_real_tab_switch=true;
+  stage="server_second_overlap";
+  const last=await liveCheckpoint(client,true);
+  assert.ok(sameCheckpoint(first,last)&&first.rd===last.rd&&first.media.generation===last.media.generation&&
+    first.media.sequence<last.media.sequence,"No matching server-side concurrent publication");
   stage="hidden_timeout_and_resume";
   await activate(controller,rd);
   await requireHidden(client);
@@ -240,7 +266,10 @@ try {
   await controlTab(client,"Diagnostik","Aktuelle fejl og status","diagnostics");
   observations.control_room_diagnostics=true;
   await verifyFrontend(client);
-  console.log(JSON.stringify(liveReport({clientId:args.clientId,commit:args.commit,observations})));
+  stage="server_final";
+  const final=await liveCheckpoint(client);
+  console.log(JSON.stringify(liveReport({clientId:args.clientId,commit:args.commit,backendCommit:args.backendCommit,
+    observations,checkpoints:[baseline,first,last,final]})));
 }catch{
   // Never print CDP errors, HTML, URLs, credentials or application payloads.
   console.error("LIVE_OPERATOR_BROWSER_NOT_OBSERVED stage="+stage);

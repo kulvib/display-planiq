@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from ..audit import add_audit_log, commit_audit_log
-from ..auth import get_current_superadmin_user, verify_password
+from ..auth import get_current_superadmin_user, verify_password, oauth2_scheme
 from ..clientflow_pilot_1245 import _approved_lock, ClientFlowPilot1245Denied
 from ..clientflow_release_readiness import planning_readiness
 from ..clientflow_release_pilot_stage_1246 import staged_pilot_summary, validated_catalog_mode, PilotStageDenied
@@ -560,6 +560,52 @@ def _managed_standard_status(session, catalog):
             "compatibility": managed.compatibility_projection(policy), "revision": policy.revision,
             "max_clients": managed.MAX_ORDER_CLIENTS, "max_concurrent": managed.MAX_CONCURRENT_DEPLOYMENTS},
         "waves": []}
+
+
+@router.get("/live-browser-checkpoint/{client_id}")
+def live_browser_checkpoint(
+    client_id: int,
+    request: Request,
+    response: Response,
+    user: User = Depends(get_current_superadmin_user),
+    token: str = Depends(oauth2_scheme),
+):
+    """Bounded live observation; no write, command or acceptance endpoint."""
+    import os
+    from sqlalchemy import text
+    from sqlalchemy.exc import SQLAlchemyError
+    from ..auth import require_active_browser_auth_session_binding
+    from ..db import engine, IS_PRODUCTION
+    from ..clientflow_machine_install import DB_URL
+    from ..rate_limit import enforce_key_rate_limit
+    from .. import clientflow_operator_browser_checkpoint as checkpoint
+
+    _require_actor(request, user)
+    _no_store(response)
+    enforce_key_rate_limit(bucket="clientflow-live-browser-checkpoint", key=str(user.id),
+                           max_attempts=20, window_seconds=60)
+    runtime = os.environ.get("RENDER_GIT_COMMIT", "")
+    if (not IS_PRODUCTION or engine.dialect.name != "postgresql"
+            or os.environ.get("DATABASE_URL") != DB_URL
+            or not re.fullmatch(r"[a-f0-9]{40}", runtime)):
+        raise HTTPException(503, "Live-kvalifikation er ikke tilgængelig")
+    try:
+        with engine.connect() as conn:
+            with conn.begin():
+                conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                conn.execute(text("SET LOCAL statement_timeout = '10s'"))
+                conn.execute(text("SET LOCAL lock_timeout = '2s'"))
+                with Session(bind=conn, autoflush=False) as session:
+                    current = session.get(User, user.id)
+                    if current is None or not current.is_active or not current.is_superadmin:
+                        raise HTTPException(403, "Kun aktiv superadministrator")
+                    binding = require_active_browser_auth_session_binding(
+                        session, token=token, user=current)
+                    return checkpoint.observe(session, client_id, user_id=current.id,
+                        auth_binding=binding, runtime_commit=runtime,
+                        now=datetime.now(timezone.utc))
+    except (*checkpoint.DENIED, SQLAlchemyError):
+        raise HTTPException(409, "Live-kvalifikationens aktuelle evidens mangler") from None
 
 
 @router.get("")
