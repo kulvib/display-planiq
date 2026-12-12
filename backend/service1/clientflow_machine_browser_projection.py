@@ -10,7 +10,10 @@ from fastapi.encoders import jsonable_encoder
 from .client_domain_models import DisplayDesiredConfiguration
 from .client_presence import load_client_with_presence_rows
 from .routers.clients import _project_control_room_hot_read
-from scripts.clientflow_qualification_control_room import compare_projection as compare_control
+from .clientflow_rd_qualification_binding import utc
+from scripts.clientflow_qualification_control_room import (
+    compare_projection as compare_control, SERVICES, _stamp,
+)
 from scripts.clientflow_qualification_release_administration import reader, compare_projection as compare_release
 
 
@@ -51,7 +54,12 @@ def observe(session, policy, epoch, bound, scope, *, now):
               "ntp_synchronized": projected["ntp_synchronized"],
               "browser_refresh_interval_sec": projected["browser_refresh_interval_sec"],
               "presence": {"is_online": True, "system": {"is_online": True},
-                           "status": {"reported_at": projected["presence"]["status"]["reported_at"]}},
+                           "status": {"reported_at": projected["presence"]["status"]["reported_at"],
+                                      "status_reported_at": utc(presence.status.status_reported_at).isoformat()}},
+              "diagnostics": {"uptime": projected["uptime"],
+                              "updated_at": _stamp(projected["diagnostics_updated_at"]).isoformat(),
+                              "client_time_utc": _stamp(projected["client_time_utc"]).isoformat(),
+                              "services": {field: projected[field] for field in SERVICES}},
               "ubuntu_update_inventory": {k: ubuntu[k] for k in ("state", "error", "update_count")},
               "firmware": {k: firmware[k] for k in ("supported", "error", "stale", "update_count", "update_available")}}
     fleet = {"stable_version": release["stable_version"],

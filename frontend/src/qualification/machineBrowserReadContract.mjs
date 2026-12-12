@@ -4,6 +4,7 @@ export const MACHINE_BROWSER_PATH = "/_qualification/live-browser";
 export const MACHINE_FRONTEND_ORIGIN = "https://display.planiq.dk";
 export const MACHINE_READ_URL = "https://api.display.planiq.dk/api/clientflow/internal/live-qualification-runner/read-administration";
 export const ARM_EVENT = "planiq-machine-browser-arm-v1";
+export const AUTO_REFRESH_MS = 20_000;
 const DIGEST = /^[a-f0-9]{64}$/;
 const COMMIT = /^[a-f0-9]{40}$/;
 const VERSION = /^\d+\.\d+\.\d+$/;
@@ -22,7 +23,7 @@ export function validateReadProof(value) {
 export function validateReadProjection(value, sequence) {
   keys(value, ["schema_version","scope","sequence","sampled_at","projection","browser_qualification",
     "deployment_authorized","promotion_authorized"]);
-  require(value.schema_version === 1 && value.sequence === sequence &&
+  require(value.schema_version === 2 && value.sequence === sequence &&
     value.browser_qualification === false && value.deployment_authorized === false && value.promotion_authorized === false &&
     typeof value.sampled_at === "string" && Number.isFinite(Date.parse(value.sampled_at)));
   const scope = value.scope;
@@ -35,7 +36,7 @@ export function validateReadProjection(value, sequence) {
   const {control,release} = value.projection;
   keys(control, ["client_id","client_version","ubuntu_version","network_status","network_has_connection",
     "browser_fullscreen","system_timezone","ntp_enabled","ntp_synchronized","browser_refresh_interval_sec",
-    "presence","ubuntu_update_inventory","firmware"]);
+    "presence","diagnostics","ubuntu_update_inventory","firmware"]);
   require(control.client_id === scope.client_id && typeof control.client_version === "string" &&
     VERSION.test(control.client_version) && typeof control.ubuntu_version === "string" && control.ubuntu_version.length > 0 &&
     control.network_status === "ok" && control.network_has_connection === true && control.browser_fullscreen === "fullscreen" &&
@@ -44,9 +45,20 @@ export function validateReadProjection(value, sequence) {
     Number.isSafeInteger(control.browser_refresh_interval_sec) && control.browser_refresh_interval_sec >= 0);
   keys(control.presence, ["is_online","system","status"]);
   keys(control.presence.system, ["is_online"]);
-  keys(control.presence.status, ["reported_at"]);
+  keys(control.presence.status, ["reported_at","status_reported_at"]);
   require(control.presence.is_online === true && control.presence.system.is_online === true &&
     typeof control.presence.status.reported_at === "string" && Number.isFinite(Date.parse(control.presence.status.reported_at)));
+  const statusStamp = control.presence.status.status_reported_at;
+  require(typeof statusStamp === "string" && /(?:Z|[+-]\d\d:\d\d)$/.test(statusStamp) &&
+    Number.isFinite(Date.parse(statusStamp)) && Date.parse(statusStamp) <= Date.parse(value.sampled_at));
+  const diagnostics = control.diagnostics;
+  keys(diagnostics, ["uptime","updated_at","client_time_utc","services"]);
+  keys(diagnostics.services, ["service_clientflow_status","service_browser_guard_status",
+    "service_remote_terminal_status","service_remote_desktop_status"]);
+  require(typeof diagnostics.uptime === "string" && /^\d+$/.test(diagnostics.uptime) &&
+    [diagnostics.updated_at,diagnostics.client_time_utc].every(stamp =>
+      typeof stamp === "string" && /(?:Z|[+-]\d\d:\d\d)$/.test(stamp) && Number.isFinite(Date.parse(stamp))) &&
+    Object.values(diagnostics.services).every(state => state === "active"));
   const ubuntu = control.ubuntu_update_inventory, firmware = control.firmware;
   keys(ubuntu, ["state","error","update_count"]);
   keys(firmware, ["supported","error","stale","update_count","update_available"]);

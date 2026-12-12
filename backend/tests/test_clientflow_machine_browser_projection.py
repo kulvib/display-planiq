@@ -15,13 +15,15 @@ EPOCH = SimpleNamespace(completed_at=NOW)
 @pytest.fixture
 def actual(monkeypatch):
     client = SimpleNamespace(id=3, status="approved", deleted_at=None)
-    presence = object()
+    presence = SimpleNamespace(status=SimpleNamespace(status_reported_at=NOW))
     rows = object()
     control = {
         "client_version": "1.4.15", "ubuntu_version": "26.04", "network_status": "ok",
         "network_has_connection": True, "browser_fullscreen": "fullscreen",
         "system_timezone": "Europe/Copenhagen", "ntp_enabled": True, "ntp_synchronized": True,
         "browser_refresh_interval_sec": 60, "presence": {"status": {"reported_at": NOW}},
+        "uptime": "120", "diagnostics_updated_at": NOW, "client_time_utc": NOW,
+        **{field: "active" for field in projection.SERVICES},
         "ubuntu_update_inventory": {"state": "known", "error": None, "update_count": 0, "private": "do-not-export"},
         "firmware": {"supported": True, "error": None, "stale": False, "update_count": 0, "update_available": False},
         "kiosk_url": "private-url", "active_network_ip": "private-ip", "machine_id": "private-machine",
@@ -61,6 +63,8 @@ def test_scope_and_privacy_of_actual_application_projection(actual):
     assert result["control"]["client_version"] == control["client_version"]
     assert result["release"]["stable_version"] == release["stable_version"]
     assert result["control"]["ubuntu_update_inventory"]["update_count"] == 0
+    assert result["control"]["presence"]["status"]["status_reported_at"] == NOW.isoformat()
+    assert result["control"]["diagnostics"]["services"] == {field:"active" for field in projection.SERVICES}
     for private in ("private-", "other-client", "do-not-export", "kiosk_url", "machine_id"):
         assert private not in str(result)
 

@@ -9,12 +9,16 @@ const scope={runtime_commit:"a".repeat(40),source_commit:"b".repeat(40),release_
   client_id:3,epoch:"c".repeat(64)};
 const lease={id:"d".repeat(64),expires_at:Math.floor(Date.now()/1000)+120,max_reads:2};
 function sample(sequence=1) {
-  return {schema_version:1,scope:{...scope},sequence,sampled_at:"2026-12-12T12:00:0"+sequence+"Z",
+  return {schema_version:2,scope:{...scope},sequence,sampled_at:sequence===1?"2026-12-12T12:00:01Z":"2026-12-12T12:00:22Z",
     browser_qualification:false,deployment_authorized:false,promotion_authorized:false,
     projection:{control:{client_id:3,client_version:"1.4.15",ubuntu_version:"26.04",network_status:"ok",
       network_has_connection:true,browser_fullscreen:"fullscreen",system_timezone:"Europe/Copenhagen",
       ntp_enabled:true,ntp_synchronized:true,browser_refresh_interval_sec:60,
-      presence:{is_online:true,system:{is_online:true},status:{reported_at:"2026-12-12T12:00:00Z"}},
+      presence:{is_online:true,system:{is_online:true},status:{reported_at:"2026-12-12T12:00:00Z",
+        status_reported_at:sequence===1?"2026-12-12T12:00:00Z":"2026-12-12T12:00:15Z"}},
+      diagnostics:{uptime:"120",updated_at:"2026-12-12T12:00:00Z",client_time_utc:"2026-12-12T12:00:00Z",
+        services:{service_clientflow_status:"active",service_browser_guard_status:"active",
+          service_remote_terminal_status:"active",service_remote_desktop_status:"active"}},
       ubuntu_update_inventory:{state:"known",error:null,update_count:0},
       firmware:{supported:true,error:null,stale:false,update_count:0,update_available:false}},
     release:{stable_version:"1.4.14",revision:9,client:{id:3,name:"test",reported_version:"1.4.15",
@@ -40,7 +44,12 @@ test("restricted projection uses actual update and fleet presentation policy",()
   assert.equal(expected.values.ubuntu_inventory,"Ingen opdateringer");
   assert.equal(expected.values.firmware_inventory,"0 firmwareopdateringer (lokal metadata)");
   assert.deepEqual(expected.row,["test","1.4.15","Nyere end standard","Ingen aktiv"]);
+  assert.equal(expected.values.service_browser_guard_status,"Aktiv");
   assert.ok(verifyReadPair(value,sample(2),scope));
+  const stale=sample(2);stale.projection.control.presence.status.status_reported_at=value.projection.control.presence.status.status_reported_at;
+  assert.throws(()=>verifyReadPair(value,stale,scope));
+  const stopped=sample();stopped.projection.control.diagnostics.services.service_browser_guard_status="inactive";
+  assert.throws(()=>validateReadProjection(stopped,1));
   const bad=sample(2);bad.scope.epoch="e".repeat(64);
   assert.throws(()=>verifyReadPair(value,bad,scope));
   assert.throws(()=>verifyReadPair(value,{...sample(2),sampled_at:value.sampled_at},scope));

@@ -10,9 +10,9 @@ import {tmpdir} from "node:os";
 import {isAbsolute, join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {performance} from "node:perf_hooks";
-import {ARM_EVENT, MACHINE_BROWSER_PATH, MACHINE_FRONTEND_ORIGIN, MACHINE_READ_URL,
+import {ARM_EVENT, AUTO_REFRESH_MS, MACHINE_BROWSER_PATH, MACHINE_FRONTEND_ORIGIN, MACHINE_READ_URL,
   validateReadProof, validateReadProjection} from "../src/qualification/machineBrowserReadContract.mjs";
-import {ubuntuInventoryView, firmwareInventoryView} from "../src/utils/controlRoomPresentation.mjs";
+import {ubuntuInventoryView, firmwareInventoryView, diagnosticServiceLevel} from "../src/utils/controlRoomPresentation.mjs";
 import {fleetVersionStatus} from "../src/pages/adminpages/clientflowReleasePlan.mjs";
 
 const MAX_JSON = 16384;
@@ -41,6 +41,11 @@ export function expectedValues(value) {
     ubuntu_inventory:ubuntuInventoryView(control).label, firmware_inventory:firmwareInventoryView(control).label,
     network:"Forbundet", fullscreen:control.browser_fullscreen, timezone:control.system_timezone,
     ntp:"Ja", refresh_interval:String(control.browser_refresh_interval_sec),
+    status_reported_at:control.presence.status.status_reported_at,
+    uptime:control.diagnostics.uptime, diagnostics_updated_at:control.diagnostics.updated_at,
+    client_time_utc:control.diagnostics.client_time_utc,
+    ...Object.fromEntries(Object.entries(control.diagnostics.services).map(([field,state])=>
+      [field,diagnosticServiceLevel(state)==="ok"?"Aktiv":"Ikke verificeret"])),
     "stable-version":"Standardversion: " + release.stable_version},
     row:[release.client.name, release.client.reported_version,
       versionStatus[fleetVersionStatus(release.client,release.stable_version)],"Ingen aktiv"]};
@@ -51,7 +56,9 @@ export function verifyReadPair(first, second, scope) {
   validateReadProjection(second, 2);
   assert.deepEqual(first.scope, scope);
   assert.deepEqual(second.scope, scope);
-  assert.ok(Date.parse(second.sampled_at) > Date.parse(first.sampled_at));
+  assert.ok(Date.parse(second.sampled_at)-Date.parse(first.sampled_at) >= AUTO_REFRESH_MS);
+  assert.ok(Date.parse(second.projection.control.presence.status.status_reported_at) >
+    Date.parse(first.projection.control.presence.status.status_reported_at));
   assert.equal(first.projection.release.revision, second.projection.release.revision);
   assert.equal(first.projection.release.stable_version, second.projection.release.stable_version);
   assert.equal(first.projection.release.client.id, second.projection.release.client.id);
@@ -137,7 +144,7 @@ async function connect(debuggerUrl, port) {
     const row = await until(()=>{
       assert.ok(!invalid,"Invalid browser network observation");
       return [...reads.values()][sequence-1]?.finished && [...reads.values()][sequence-1];
-    },35000);
+    },sequence===2?60000:35000);
     if ([409,429].includes(row.status)) return null;
     assert.equal(row.status,200);
     const data = await send("Network.getResponseBody",{requestId:row.id});
@@ -199,19 +206,27 @@ async function read(peer,verified,sequence) {
   assert.ok(await peer.evaluate(OWNED));
   const proof = signedReadProof(verified,sequence);
   await peer.evaluate(`window.dispatchEvent(new CustomEvent(${JSON.stringify(ARM_EVENT)},{detail:${JSON.stringify(proof)}}))`);
-  await until(()=>peer.evaluate(`document.querySelector(${JSON.stringify(BUTTON)})?.disabled===false`),5000);
-  await click(peer,BUTTON);
+  if (sequence===1) {
+    await until(()=>peer.evaluate(`document.querySelector(${JSON.stringify(BUTTON)})?.disabled===false`),5000);
+    await click(peer,BUTTON);
+  } else {
+    await until(()=>peer.evaluate(`document.querySelector(${JSON.stringify(SURFACE)})?.dataset.phase==="refresh_scheduled"&&
+      document.querySelector(${JSON.stringify(BUTTON)})?.disabled===true&&document.visibilityState==="visible"`),5000);
+    // No click or injected network request for the refresh.
+  }
   const observed = await peer.response(sequence);
   if (!observed) return null;
   assert.deepEqual(observed.value.scope,verified.scope);
   await rendered(peer,observed.value);
+  assert.equal(await peer.evaluate(`document.querySelector(${JSON.stringify(SURFACE)})?.dataset.readMode`),
+    sequence===1?"manual":"automatic");
   return observed;
 }
 
 export async function runMachineBrowserRead({verified,chrome}) {
   assert.ok(typeof chrome === "string" && isAbsolute(chrome) && (await stat(chrome)).isFile());
   // Avoid starting with a lease that cannot cover a fresh browser session.
-  if (verified.lease.expires_at - Math.floor(Date.now()/1000) < 70) return false;
+  if (verified.lease.expires_at - Math.floor(Date.now()/1000) < 120) return false;
   const profile = await mkdtemp(join(tmpdir(),"planiq-machine-browser-"));
   let child,peer;
   try {
@@ -248,11 +263,11 @@ export async function runMachineBrowserRead({verified,chrome}) {
     const first = await read(peer,verified,1);
     if (!first) return false;
     await filterFleet(peer,first.value);
-    await delay(1100);
     const second = await read(peer,verified,2);
     if (!second) return false;
     verifyReadPair(first.value,second.value,verified.scope);
-    return {response_sha256:[first.sha256,second.sha256],rendered_read_pair:true,fleet_search_round_trip:true};
+    return {response_sha256:[first.sha256,second.sha256],rendered_read_pair:true,fleet_search_round_trip:true,
+      automatic_refresh_verified:true};
   } finally {
     peer?.close();
     if (child && child.exitCode===null) {

@@ -18,7 +18,9 @@ from .models import AuditLog
 
 ACTION = "clientflow_machine_browser_isolated_read_v1"
 ENTITY = "clientflow_qualification_browser"
-DOMAIN = b"clientflow/machine-browser-read-receipt/v1\x00"
+DOMAIN = b"clientflow/machine-browser-read-receipt/v1\x00"  # historical journal only
+DOMAIN_V2 = b"clientflow/machine-browser-read-receipt/v2\x00"
+MIN_AUTO_REFRESH_SECONDS = 20
 SCOPE_KEYS = {"runtime_commit", "source_commit", "release_id", "client_id", "epoch"}
 REPORT_KEYS = {"schema_version", "scope", "run_id", "lease_sha256", "response_sha256",
                "rendered_read_pair", "fleet_search_round_trip"}
@@ -29,8 +31,11 @@ def matches(pattern, value):
 
 
 def validate_report(report, signature, public_key):
-    require(isinstance(report, dict) and set(report) == REPORT_KEYS
-            and type(report["schema_version"]) is int and report["schema_version"] == 1
+    require(isinstance(report, dict) and type(report.get("schema_version")) is int
+            and report["schema_version"] in (1, 2))
+    version = report["schema_version"]
+    require(set(report) == (REPORT_KEYS if version == 1 else REPORT_KEYS | {"automatic_refresh_verified"})
+            and (version == 1 or report["automatic_refresh_verified"] is True)
             and isinstance(report["scope"], dict) and set(report["scope"]) == SCOPE_KEYS
             and matches(RUN_ID, report["run_id"]) and matches(DIGEST, report["lease_sha256"])
             and isinstance(report["response_sha256"], list) and len(report["response_sha256"]) == 2
@@ -46,7 +51,7 @@ def validate_report(report, signature, public_key):
             and re.fullmatch(r"clientflow-[0-9]+\.[0-9]+\.[0-9]+-seq-[1-9][0-9]*", scope["release_id"]))
     try:
         Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_key)).verify(
-            bytes.fromhex(signature), DOMAIN + canonical(report))
+            bytes.fromhex(signature), (DOMAIN if version == 1 else DOMAIN_V2) + canonical(report))
     except InvalidSignature:
         require(False)
 
@@ -58,12 +63,38 @@ def _stamp(value):
     return utc(stamp)
 
 
+def _status_stamp(row):
+    from .client_presence import PRESENCE_TIMEOUT_SECONDS
+    observed = _stamp(row["sampled_at"])
+    reported = _stamp(row["status_reported_at"])
+    require(0 <= (observed-reported).total_seconds() <= PRESENCE_TIMEOUT_SECONDS)
+    return reported
+
+
+def read_metadata(response, digest):
+    """Server-owned timestamps from the same exact response, not browser input."""
+    entry = {"sha256": digest, "sampled_at": response["sampled_at"],
+             "status_reported_at": response["projection"]["control"]["presence"]["status"]["status_reported_at"]}
+    require(matches(DIGEST, digest))
+    _status_stamp(entry)
+    return entry
+
+
+def advances_read(first, last):
+    return ((_stamp(last["sampled_at"])-_stamp(first["sampled_at"])).total_seconds()
+            >= MIN_AUTO_REFRESH_SECONDS and _status_stamp(last) > _status_stamp(first))
+
+
 def _validate_reads(reads, report, *, now):
+    v2 = report["schema_version"] == 2
+    fields = {"sha256", "sampled_at"} | ({"status_reported_at"} if v2 else set())
     require(isinstance(reads, list) and len(reads) == 2
-            and all(isinstance(row, dict) and set(row) == {"sha256", "sampled_at"} for row in reads)
+            and all(isinstance(row, dict) and set(row) == fields for row in reads)
             and [row["sha256"] for row in reads] == report["response_sha256"])
     first, last = [_stamp(row["sampled_at"]) for row in reads]
     require(first < last <= utc(now) and (utc(now)-first).total_seconds() <= 180)
+    if v2:
+        require(advances_read(*reads))
 
 
 def _rows(session, scope):
@@ -94,7 +125,8 @@ def verify_row(row, scope, *, now):
     return {"isolated_browser_read_receipt_verified": True,
             "rendered_read_pair": True, "fleet_search_round_trip": True,
             "browser_qualification": False, "physical_qualification": False,
-            "promotion_authorized": False, "deployment_authorized": False}
+            "promotion_authorized": False, "deployment_authorized": False,
+            **({"isolated_automatic_refresh_verified": True} if value["report"]["schema_version"] == 2 else {})}
 
 
 def record(session, scope, report, signature, public_key, reads, *, now):

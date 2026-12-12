@@ -70,3 +70,31 @@ def test_invalid_receipts_never_write(database,damage):
     with pytest.raises(Denied):
         record(database,SCOPE,report,sig,pub,reads,now=NOW)
     assert database.exec(select(AuditLog)).all()==[]
+
+
+@pytest.mark.parametrize("damage", [None,"same_status","too_early","future_status","flag"])
+def test_v2_requires_new_durable_sample_and_keeps_authority_closed(database,damage):
+    from service1.clientflow_machine_browser_read_receipt import DOMAIN_V2
+    key=Ed25519PrivateKey.generate()
+    report,_,_,_=sample()
+    report.update(schema_version=2,automatic_refresh_verified=damage!="flag")
+    first=NOW-timedelta(seconds=25)
+    last=first+timedelta(seconds=1 if damage=="too_early" else 21)
+    reads=[{"sha256":report["response_sha256"][0],"sampled_at":first.isoformat(),
+            "status_reported_at":first.isoformat()},
+           {"sha256":report["response_sha256"][1],"sampled_at":last.isoformat(),
+            "status_reported_at":(first if damage=="same_status" else
+                last+timedelta(seconds=1) if damage=="future_status" else last).isoformat()}]
+    sig=key.sign(DOMAIN_V2+canonical(report)).hex()
+    pub=key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+    if damage:
+        with pytest.raises(Denied):
+            record(database,SCOPE,report,sig,pub,reads,now=NOW)
+        assert database.exec(select(AuditLog)).all()==[]
+    else:
+        result=record(database,SCOPE,report,sig,pub,reads,now=NOW)
+        database.commit()
+        assert result["isolated_automatic_refresh_verified"] is True
+        assert result["browser_qualification"] is result["physical_qualification"] is False
+        assert result["promotion_authorized"] is result["deployment_authorized"] is False
+        assert verify_row(database.exec(select(AuditLog)).one(),SCOPE,now=NOW)==result

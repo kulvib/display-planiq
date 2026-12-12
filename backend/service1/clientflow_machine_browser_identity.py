@@ -241,15 +241,19 @@ def read_projection(commit, lease_id, sequence, signature):
                 raise Pending("Qualification epoch changed")
             result = observe(session, policy, epoch, bound, scope, now=now)
         require(int(time.time()) < record["lease"]["expires_at"])
-        response = {"schema_version": 1, "scope": scope, "sequence": sequence,
+        response = {"schema_version": 2, "scope": scope, "sequence": sequence,
                     "sampled_at": now.isoformat(), "projection": result,
                     "browser_qualification": False, "deployment_authorized": False,
                     "promotion_authorized": False}
         # Hash the exact JSONResponse bytes, not a separately reconstructed
         # JavaScript object. The runner obtains these bytes from Chromium CDP.
         from fastapi.responses import JSONResponse
-        record["reads"].append({"sha256": hashlib.sha256(JSONResponse(response).body).hexdigest(),
-                                "sampled_at": response["sampled_at"]})
+        from . import clientflow_machine_browser_read_receipt as receipt
+        entry = receipt.read_metadata(response,
+            hashlib.sha256(JSONResponse(response).body).hexdigest())
+        if sequence == 2 and not receipt.advances_read(record["reads"][0], entry):
+            raise Pending("Fresh automatic status observation unavailable")
+        record["reads"].append(entry)
         _verified = record
         return response
     finally:
@@ -273,6 +277,7 @@ def finalize(caller_identity, report, signature):
                 and record["next_sequence"] == MAX_READS + 1
                 and len(record["reads"]) == MAX_READS
                 and int(time.time()) < record["lease"]["expires_at"])
+        require(report.get("schema_version") == 2)
         receipt.validate_report(report, signature, record["public_key"])
         require(report["scope"] == record["scope"]
                 and report["run_id"] == caller_identity["run_id"]
@@ -283,9 +288,11 @@ def finalize(caller_identity, report, signature):
         with live_scope(caller_identity["runtime_commit"], journal=True) as (session, _, _, _, scope, now):
             if scope != record["scope"] or int(time.time()) >= record["lease"]["expires_at"]:
                 raise Pending("Qualification epoch or lease changed")
-            receipt.record(session, scope, report, signature, record["public_key"],
-                           record["reads"], now=now)
-        return {"schema_version": 1, "isolated_browser_read_receipt_verified": True,
+            result = receipt.record(session, scope, report, signature, record["public_key"],
+                                    record["reads"], now=now)
+            require(result.get("isolated_automatic_refresh_verified") is True)
+        return {"schema_version": 2, "isolated_browser_read_receipt_verified": True,
+                "isolated_automatic_refresh_verified": True,
                 "browser_qualification": False, "physical_qualification": False,
                 "deployment_authorized": False, "promotion_authorized": False}
     finally:

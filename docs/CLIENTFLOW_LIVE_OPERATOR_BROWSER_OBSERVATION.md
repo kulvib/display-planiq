@@ -459,3 +459,33 @@ Control Room, Releases, historical order receipts and concurrent RD/LS still
 require an independently authenticated full functional producer. This change
 does not satisfy those gates or authorize promotion. Track the remaining work
 in #614 and consolidate the final procedure in #613.
+
+
+## 69F-I284 — actual automatic refresh in the keyless browser lane (v2)
+
+The canonical OIDC runner remains an isolated, read-only machine principal.
+It still receives exactly two one-use signed reads, with no user cookie or
+general API credential. The first is initiated by the real Chromium click.
+The second is consumed by a visible mounted React page after a 20-second
+automatic refresh interval; a hidden/unmounted page cancels that scheduled
+read. The runner must not click or issue an injected network request for
+the second read. The page renders the additional content-free diagnostic
+service states, uptime, UTC time and diagnostic/status timestamps from the
+verified production projection. It uses existing production presentation
+functions; no ordinary operator UI or layout has changed.
+
+The server independently records the exact response digests and durable
+Status-agent observation times, requires the second sample to advance by at
+least 20 seconds and the durable Status observation to be strictly newer,
+and refuses stale or early refreshes. HTTP pending does not become a PASS.
+The lease lifetime and two-read cap remain unchanged. The v2 signature has
+a distinct domain and covers the automatic refresh assertion; finalization
+requires the actual original OIDC caller, exact epoch and server-observed
+response digests. Older v1 journals remain independently readable and
+cannot become v2 automatic-refresh evidence.
+
+The receipt is still explicitly non-authorizing and does not prove the
+ordinary realtime subscription, human-order receipt completeness or
+simultaneous ordinary RD/LS. These are separate remaining integration
+requirements in #614. No gate predicate has been relaxed, no calendar
+deadline is bypassed, and no new client release is created by this change.

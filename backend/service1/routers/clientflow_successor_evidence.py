@@ -249,13 +249,14 @@ class RunnerReceiptScope(BaseModel):
 
 class RunnerReceiptReport(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    schema_version: int = Field(ge=1, le=1)
+    schema_version: int = Field(ge=2, le=2)
     scope: RunnerReceiptScope
     run_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$", max_length=19)
     lease_sha256: str = Field(pattern=r"^[a-f0-9]{64}$", min_length=64, max_length=64)
     response_sha256: list[Annotated[str, Field(pattern=r"^[a-f0-9]{64}$", min_length=64, max_length=64)]] = Field(min_length=2, max_length=2)
     rendered_read_pair: bool
     fleet_search_round_trip: bool
+    automatic_refresh_verified: bool
 
 
 class RunnerReceiptRequest(BaseModel):
