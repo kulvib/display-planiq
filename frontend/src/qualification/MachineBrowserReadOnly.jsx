@@ -5,7 +5,7 @@ import {ReleaseCatalogSummary, ReleaseActionStatus, ReleaseFleetAccordion, Relea
 import {releaseOperationHistory} from "../pages/adminpages/clientflowDeploymentHistory.mjs";
 import {restrictedControlRows} from "../utils/controlRoomReadValues.mjs";
 import {ControlRoomDiagnosticRow, BrowserRefreshIntervalField} from "../pages/clientdetailspage/ControlRoomReadPrimitives";
-import { ARM_EVENT, AUTO_REFRESH_MS, MACHINE_FRONTEND_ORIGIN, MACHINE_READ_URL, validateReadProof, validateReadProjection } from "./machineBrowserReadContract.mjs";
+import { ARM_EVENT, AUTO_REFRESH_MS, MACHINE_FRONTEND_ORIGIN, MACHINE_READ_URL, validateReadProof, validateReadProjection, finishRejectedRead } from "./machineBrowserReadContract.mjs";
 
 // A separate read-only machine surface; ordinary Control Room and Releases
 // remain unchanged. The real production fleet component and inventory
@@ -41,7 +41,8 @@ export default function MachineBrowserReadOnly() {
         body:JSON.stringify(proof), credentials:"omit", cache:"no-store", redirect:"error",
         signal:AbortSignal.any([controller.signal, AbortSignal.timeout(30000)])});
       if (!response.ok) {
-        setPhase([409,429].includes(response.status) ? "pending" : "denied");
+        const rejectedPhase = await finishRejectedRead(response);
+        if (!controller.signal.aborted) setPhase(rejectedPhase);
         return;
       }
       const value = validateReadProjection(await response.json(), proof.sequence);

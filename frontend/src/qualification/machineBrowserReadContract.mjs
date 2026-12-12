@@ -7,6 +7,28 @@ export const MACHINE_FRONTEND_ORIGIN = "https://display.planiq.dk";
 export const MACHINE_READ_URL = "https://api.display.planiq.dk/api/clientflow/internal/live-qualification-runner/read-administration";
 export const ARM_EVENT = "planiq-machine-browser-arm-v1";
 export const AUTO_REFRESH_MS = 20_000;
+
+// Consume a non-success response without retaining or rendering its body.
+// A pending status is accepted only after the bounded HTTP body completes.
+export async function finishRejectedRead(response) {
+  if (response.ok) throw Error("Expected rejected browser read");
+  if (response.body) {
+    const reader = response.body.getReader();
+    let size = 0;
+    try {
+      for (;;) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > 16384) {
+          await reader.cancel();
+          throw Error("Rejected browser read exceeds limit");
+        }
+      }
+    } finally { reader.releaseLock(); }
+  }
+  return [409,429].includes(response.status) ? "pending" : "denied";
+}
 const DIGEST = /^[a-f0-9]{64}$/;
 const COMMIT = /^[a-f0-9]{40}$/;
 const VERSION = /^\d+\.\d+\.\d+$/;

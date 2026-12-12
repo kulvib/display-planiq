@@ -57,7 +57,7 @@ export function verifyReadPair(first, second, scope) {
   assert.deepEqual(second.scope, scope);
   assert.ok(Date.parse(second.sampled_at)-Date.parse(first.sampled_at) >= AUTO_REFRESH_MS);
   assert.ok(Date.parse(second.projection.control.presence.status.status_reported_at) >
-    Date.parse(first.projection.control.presence.status.status_reported_at));
+    Date.parse(first.projection.control.presence.status.status_reported_at),"Browser status timestamp did not advance");
   assert.equal(first.projection.release.revision, second.projection.release.revision);
   assert.equal(first.projection.release.stable_version, second.projection.release.stable_version);
   assert.equal(first.projection.release.client.id, second.projection.release.client.id);
@@ -147,29 +147,31 @@ export async function connectMachineBrowser(debuggerUrl, port, onEvent) {
     ws.addEventListener("error",()=>{clearTimeout(timer);reject(Error("Debugger unavailable"));},{once:true});
   });
   const commands = new Map(), reads = new Map();
-  let next = 0, invalid = false;
+  let next = 0, invalid = null;
+  const invalidate = reason => { if (!invalid) invalid = reason; };
   ws.addEventListener("message", event => {
     let value;
-    try { value = JSON.parse(event.data); } catch { invalid = true; return; }
+    try { value = JSON.parse(event.data); } catch { invalidate("malformed CDP message"); return; }
     if (onEvent && value.method) {
       // The isolated executable CI harness may observe generic CDP events.
       // The live runner never supplies a handler or intercepts requests.
-      try { onEvent(value,send); } catch { invalid = true; }
+      try { onEvent(value,send); } catch { invalidate("CDP event observer failed"); }
     }
     const p = value.params;
     if (value.method === "Network.requestWillBeSent" && p?.request?.url === MACHINE_READ_URL &&
         p.request.method === "POST") {
-      if (p.redirectResponse || reads.has(p.requestId) || reads.size >= 2) invalid = true;
+      if (p.redirectResponse || reads.has(p.requestId) || reads.size >= 2) invalidate("redirect, duplicate or excess read");
       else reads.set(p.requestId,{id:p.requestId,status:null,finished:false});
     } else if (p && reads.has(p.requestId)) {
       const row = reads.get(p.requestId);
       if (value.method === "Network.responseReceived") {
         const response = p.response;
         if (response.url !== MACHINE_READ_URL || response.fromDiskCache || response.fromServiceWorker ||
-            response.fromPrefetchCache) invalid = true;
+            response.fromPrefetchCache) invalidate("unexpected response URL or cached response");
         row.status = response.status;
       } else if (value.method === "Network.loadingFinished") row.finished = true;
-      else if (value.method === "Network.loadingFailed" || value.method === "Network.requestServedFromCache") invalid = true;
+      else if (value.method === "Network.loadingFailed") invalidate("loadingFailed; status="+row.status+"; canceled="+Boolean(p.canceled)+"; blocked="+Boolean(p.blockedReason)+"; cors="+Boolean(p.corsErrorStatus));
+      else if (value.method === "Network.requestServedFromCache") invalidate("request served from cache");
     }
     const command = commands.get(value.id);
     if (command) {
@@ -200,7 +202,7 @@ export async function connectMachineBrowser(debuggerUrl, port, onEvent) {
   }
   async function response(sequence) {
     const row = await until(()=>{
-      assert.ok(!invalid,"Invalid browser network observation");
+      assert.ok(!invalid,"Invalid browser network observation: "+invalid);
       return [...reads.values()][sequence-1]?.finished && [...reads.values()][sequence-1];
     },sequence===2?60000:35000);
     if ([409,429].includes(row.status)) return null;
@@ -216,7 +218,13 @@ export async function connectMachineBrowser(debuggerUrl, port, onEvent) {
       [...reads.values()].every(row=>row.status===200&&row.finished),
       "Unexpected browser read inventory");
   }
-  return {send,evaluate,response,assertCompletedReads,close:()=>ws.close()};
+  function assertPendingReads(sequence) {
+    const rows=[...reads.values()];
+    assert.ok(!invalid && rows.length===sequence && rows.every((row,index)=>row.finished &&
+      (index===sequence-1 ? [409,429].includes(row.status) : row.status===200)),
+      "Unexpected pending browser read inventory");
+  }
+  return {send,evaluate,response,assertCompletedReads,assertPendingReads,close:()=>ws.close()};
 }
 
 async function click(peer, selector) {
@@ -335,8 +343,16 @@ async function read(peer,verified,sequence) {
     // No click or injected network request for the refresh.
   }
   const observed = await peer.response(sequence);
-  if (!observed) return null;
-  assert.deepEqual(observed.value.scope,verified.scope);
+  if (!observed) {
+    await until(()=>peer.evaluate(`(()=>{const root=document.querySelector(${JSON.stringify(SURFACE)});
+      return root?.dataset.phase==="pending"&&Number(root.dataset.sequence)===0&&
+        document.querySelector(${JSON.stringify(BUTTON)})?.disabled===true&&
+        !root.querySelector(\'[data-testid="machine-control-surface"]\')&&
+        !root.querySelector(\'[data-testid="machine-release-surface"]\');})()`),5000);
+    peer.assertPendingReads(sequence);
+    return null;
+  }
+  assert.deepEqual(observed.value.scope,verified.scope,"Browser response scope differs");
   await until(()=>peer.evaluate(`document.querySelector(${JSON.stringify(SURFACE)})?.dataset.phase==="observed"&&
     Number(document.querySelector(${JSON.stringify(SURFACE)})?.dataset.sequence)===${sequence}`),15000);
   await expand(peer,FLEET_TOGGLE);

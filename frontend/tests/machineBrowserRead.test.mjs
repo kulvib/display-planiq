@@ -4,7 +4,7 @@ import {generateKeyPairSync, verify} from "node:crypto";
 import {createServer} from "node:http";
 import {canonical} from "../scripts/machineBrowserIdentity.mjs";
 import {signedReadProof, expectedValues, verifyReadPair, expectedHistory, waitForMachineBrowserTarget} from "../scripts/runMachineBrowserRead.mjs";
-import {validateReadProof, validateReadProjection, MACHINE_READ_URL} from "../src/qualification/machineBrowserReadContract.mjs";
+import {validateReadProof, validateReadProjection, MACHINE_READ_URL, finishRejectedRead} from "../src/qualification/machineBrowserReadContract.mjs";
 
 import {scope,sample} from "./fixtures/machineBrowserFixture.mjs";
 
@@ -136,4 +136,24 @@ test("Chromium discovery has a bounded missing-target deadline",async t=>{
   const port=await localProbeServer(t,(_req,res)=>{res.writeHead(200);res.end("[]");});
   await assert.rejects(waitForMachineBrowserTarget(port,()=>true,{timeoutMs:400,requestTimeoutMs:100}),
     /Chromium target discovery deadline exceeded/);
+});
+
+test("rejected browser read consumes bounded body and preserves exact status policy",async()=>{
+  for(const [status,phase] of [[409,"pending"],[429,"pending"],[403,"denied"],[500,"denied"]]){
+    const response=new Response('{"detail":"not evidence"}',{status});
+    assert.equal(await finishRejectedRead(response),phase);
+    assert.equal(response.bodyUsed,true);
+  }
+  assert.equal(await finishRejectedRead(new Response(null,{status:409})),"pending");
+  await assert.rejects(finishRejectedRead(new Response("success")),/Expected rejected browser read/);
+});
+
+test("rejected browser read fails closed on oversized or interrupted body",async()=>{
+  let canceled=false;
+  const stream=new ReadableStream({start(controller){controller.enqueue(new Uint8Array(16385));},
+    cancel(){canceled=true;}});
+  await assert.rejects(finishRejectedRead(new Response(stream,{status:409})),/exceeds limit/);
+  assert.equal(canceled,true);
+  const interrupted=new ReadableStream({start(controller){controller.error(Error("interrupted"));}});
+  await assert.rejects(finishRejectedRead(new Response(interrupted,{status:429})),/interrupted/);
 });

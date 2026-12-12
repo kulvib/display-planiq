@@ -785,3 +785,25 @@ errors on failure. Loopback regression tests cover transient timeout,
 HTTP failure, exited process and missing-target deadline. All existing
 browser, security, physical gate and calendar requirements remain.
 New CI and physical qualification remain separate.
+
+## 69F-I291-D — rejected read completion and negative browser proof
+
+CI run 49025603948 proved the positive Chromium scenario (including
+both actual signed reads, automatic refresh and full rendered history).
+The following pending HTTP 409 scenario failed in network observation
+after one fixture read; the prior log did not record the exact CDP
+invalidation event. Inspection found a concrete contract mismatch:
+the page returned immediately from a non-success fetch without consuming
+its body, while the independent driver required loadingFinished.
+Non-success bodies are now drained with a 16 KiB bound and never
+retained or rendered; interrupted or oversized bodies fail closed.
+A completed pending read must additionally prove pending DOM state,
+no visible projection, disabled manual button and the exact finished
+request inventory, with no new evidence accepted. CI covers first-read
+409/429 and second-read 409, plus exact wrong-scope and stale-status
+assertions rather than accepting arbitrary assertion errors. The driver
+now reports the first network invalidation category, HTTP status and
+safe failure flags without logging proofs or response data. Unit tests
+cover rejected body completion, status policy, overflow and interruption.
+The exact original CDP failure mechanism still requires CI verification;
+the positive synthetic proof is not a physical PASS or release authority.

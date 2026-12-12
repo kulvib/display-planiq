@@ -70,7 +70,8 @@ function fixture(mode,verified,publicKey){
       reads.push(sequence);
       if(sequence===1)firstRequestAt=performance.now();
       else secondRequestAt=performance.now();
-      if(mode==="pending")return json(409,{detail:"synthetic pending"},cors);
+      if(mode==="pending"||mode==="rate_limited"||(mode==="pending_second"&&sequence===2))
+        return json(mode==="rate_limited"?429:409,{detail:"synthetic pending"},cors);
       const now=Date.now();
       if(sequence===1)firstStatus=new Date(now-1000).toISOString();
       const statusAt=mode==="stale"&&sequence===2?firstStatus:new Date(now-1000).toISOString();
@@ -158,7 +159,8 @@ async function scenario(mode){
     stage="browser interaction";
     console.log("MACHINE_BROWSER_FIXTURE_CONNECTED="+mode);
     if(mode==="wrong_scope"||mode==="stale"){
-      await assert.rejects(exerciseMachineBrowser(peer,verified),error=>error.code==="ERR_ASSERTION");
+      const expected=mode==="wrong_scope"?"Browser response scope differs":"Browser status timestamp did not advance";
+      await assert.rejects(exerciseMachineBrowser(peer,verified),error=>error.code==="ERR_ASSERTION"&&error.message.includes(expected));
     }else{
       const result=await exerciseMachineBrowser(peer,verified);
       if(mode==="success"){
@@ -172,8 +174,8 @@ async function scenario(mode){
     stage="evidence inventory";
     await Promise.all([...server.pending]);
     assert.deepEqual(server.errors,[],"Fixture/CDP runtime error");
-    assert.deepEqual(server.reads,mode==="wrong_commit"?[]:mode==="success"||mode==="stale"?[1,2]:[1]);
-    if(mode==="success"||mode==="stale")
+    assert.deepEqual(server.reads,mode==="wrong_commit"?[]:["success","stale","pending_second"].includes(mode)?[1,2]:[1]);
+    if(["success","stale","pending_second"].includes(mode))
       assert.ok(server.interval()>=AUTO_REFRESH_MS,"Second actual browser request was not automatic-timer bounded");
     // All reads are synthetic; no production credential, report signer,
     // release receipt write or physical acceptance is present.
@@ -191,5 +193,5 @@ async function scenario(mode){
     await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:200});
   }
 }
-for(const mode of ["success","pending","wrong_scope","stale","wrong_commit"])await scenario(mode);
+for(const mode of ["success","pending","rate_limited","pending_second","wrong_scope","stale","wrong_commit"])await scenario(mode);
 console.log("MACHINE_BROWSER_PRODUCTION_BUILD_FIXTURE=PASS (synthetic only; physical qualification=false)");
