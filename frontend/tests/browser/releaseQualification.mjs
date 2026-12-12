@@ -14,6 +14,7 @@ import useDesktopLivestreamSession from "../../src/pages/clientdetailspage/useDe
 import DesktopLivestreamRestartOverlay from "../../src/pages/clientdetailspage/DesktopLivestreamRestartOverlay.jsx";
 import {rememberLivestreamFrame} from "../../src/pages/clientdetailspage/livestreamBrowserTiming.mjs";
 import ClientDetailsInfoSection from "../../src/pages/clientdetailspage/ClientDetailsInfoSection.jsx";
+import ClientDetailsActionsSection from "../../src/pages/clientdetailspage/ClientDetailsActionsSection.jsx";
 import {AuthProvider,useAuth} from "../../src/auth/AuthProvider.jsx";
 import {MemoryRouter} from "react-router-dom";
 
@@ -340,6 +341,58 @@ function ControlRoomFixture(){
   return React.createElement(MemoryRouter,null,
     React.createElement(AuthProvider,null,React.createElement(ControlRoomPanels)));
 }
+// Synthetic action callback deliberately never sends a real power command.
+// Keep the actual rendered buttons, their permission and pending-state logic.
+const powerRequests=[];
+let powerPatch=null;
+function PowerPanels(){
+  const {user,loading}=useAuth();
+  const [state,setState]=React.useState({clientState:"normal",displayPower:"on",
+    chromeRunning:true,browserRequested:true,clientOnline:true,pendingChromeAction:"none"});
+  React.useEffect(()=>{
+    powerPatch=patch=>setState(previous=>({...previous,...patch}));
+    return ()=>{powerPatch=null;};
+  },[]);
+  if(loading||user?.role!=="superadmin")return null;
+  return React.createElement(ClientDetailsActionsSection,{
+    clientId:9003,clientStatus:"approved",controlRoom:true,...state,
+    handleClientAction:async action=>{
+      powerRequests.push(action);
+      setState(previous=>({...previous,pendingChromeAction:action}));
+    },
+    handleOpenTerminal:()=>{},handleOpenRemoteDesktop:()=>{},
+  });
+}
+function PowerFixture(){
+  return React.createElement(MemoryRouter,null,
+    React.createElement(AuthProvider,null,React.createElement(PowerPanels)));
+}
+async function proveDisplayPower(){
+  powerRequests.length=0;
+  render(PowerFixture);
+  const off=()=>button("Sluk skærm"),on=()=>button("Tænd skærm");
+  await until(()=>powerPatch&&off()&&!off().disabled&&on()?.disabled,
+    "Awake display did not allow only Sleep");
+  off().click();
+  await until(()=>powerRequests.length===1&&off()?.disabled&&on()?.disabled,
+    "Pending Sleep did not fence competing power actions");
+  powerPatch({displayPower:"off",clientState:"sleep",chromeRunning:false,
+    browserRequested:false,pendingChromeAction:"none",liveStep:"display_sleep_complete"});
+  await until(()=>off()?.disabled&&on()&&!on().disabled,
+    "Confirmed Sleep did not enable Wake");
+  on().click();
+  await until(()=>powerRequests.length===2&&on()?.disabled&&off()?.disabled,
+    "Pending Wake did not fence competing power actions");
+  powerPatch({displayPower:"on",clientState:"normal",pendingChromeAction:"none",
+    liveStep:"display_wake_complete",chromeRunning:false,browserRequested:false});
+  await until(()=>off()&&!off().disabled&&on()?.disabled,
+    "Confirmed Wake did not restore awake controls");
+  require(powerRequests.join(",")==="sleep,wakeup","Display-only commands differed");
+  powerPatch({clientOnline:false});
+  await until(()=>off()?.disabled&&on()?.disabled,"Offline client allowed power action");
+  require(powerRequests.length===2,"State projection itself issued a power command");
+  mark("control_room_display_sleep_wake_buttons_pending_and_confirmed");
+}
 async function proveControlRoom(){
   render(ControlRoomFixture);
   const tab=label=>findText('[role="tab"]',new RegExp("^"+label+"$"),rootNode);
@@ -577,6 +630,7 @@ async function run(){
   await proveLivestreamZoom();
   await proveDesktopSession();
   await proveControlRoom();
+  await proveDisplayPower();
   root.unmount();
   clearAuthToken();
   result.dataset.state="passed";

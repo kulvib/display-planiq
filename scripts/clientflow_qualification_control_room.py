@@ -4,7 +4,8 @@ Server-side support for functional qualification, never browser acceptance.
 No synthetic principal, new API, writes, credentials or sensitive values in
 the evidence. The caller owns the read-only, repeatable-read transaction.
 """
-from service1.client_domain_models import DisplayDesiredConfiguration
+from sqlmodel import select
+from service1.client_domain_models import ClientCommand, DisplayDesiredConfiguration
 from service1.client_presence import load_client_with_presence_rows
 from service1.routers.clients import _project_control_room_hot_read
 from scripts.clientflow_qualification_live_runtime import (
@@ -81,6 +82,63 @@ def compare_projection(projected, presence, desired, *, client_id, version, boot
             "browser_ui_verified":False,"realtime_browser_refresh_verified":False}
 
 
+def compare_manual_power(rows, presence, *, client_id, completed_at, now):
+    """Server-authenticated command completion support, not physical or UI PASS.
+
+    The canonical shared command completion clears the claim credential.
+    Do not infer the command's original boot or credential from current
+    presence. Never certify a calendar boundary from a manual action.
+    """
+    if len(rows) != 2:
+        return None
+    wake, sleep = rows
+    for row, expected in ((sleep, "off"), (wake, "on")):
+        if (row.client_id != client_id or row.domain != "display"
+                or row.command_type != "set_display_power"
+                or type(row.requested_by_user_id) is not int
+                or row.requested_by_user_id <= 0
+                or row.status != "succeeded"
+                or not isinstance(row.payload, dict) or row.payload.get("state") != expected
+                or not isinstance(row.result, dict) or row.result.get("state") != expected
+                or row.completed_at is None or row.claimed_at is None
+                or row.error_code is not None
+                or not utc(completed_at) <= utc(row.requested_at) <= utc(row.claimed_at)
+                    <= utc(row.completed_at) <= min(utc(row.expires_at), utc(now))):
+            return None
+    if sleep.id == wake.id or utc(sleep.completed_at) > utc(wake.requested_at):
+        return None
+    display = presence.display.status_payload
+    power, runtime = display.get("display_power"), display.get("runtime")
+    if not isinstance(power, dict) or not isinstance(runtime, dict):
+        return None
+    if power.get("state") != "on" or runtime.get("display_power") != "on":
+        return None
+    stamp = power.get("updated_at")
+    # Local power record is a separate observation; it must be from the
+    # installation epoch and not older than the Wake request.
+    if type(stamp) not in (int, float):
+        return None
+    from math import isfinite
+    if not isfinite(stamp) or not utc(wake.requested_at).timestamp() <= stamp <= utc(now).timestamp():
+        return None
+    return {"manual_sleep_command_completed": True, "manual_wake_command_completed": True,
+            "current_display_on_observed": True, "command_boot_binding_verified": False,
+            "physical_panel_verified": False, "browser_ui_verified": False,
+            "calendar_cycle_verified": False}
+
+
+def observe_manual_power(session, client_id, presence, *, completed_at, now):
+    # Read the newest two commands, including pending and failed ones. Never
+    # search backwards for convenient successes or issue another power order.
+    rows = session.exec(select(ClientCommand).where(
+        ClientCommand.client_id == client_id, ClientCommand.domain == "display",
+        ClientCommand.command_type == "set_display_power",
+        ClientCommand.requested_at >= utc(completed_at).replace(tzinfo=None),
+    ).order_by(ClientCommand.requested_at.desc(), ClientCommand.id.desc()).limit(2)).all()
+    return compare_manual_power(rows, presence, client_id=client_id,
+                                completed_at=completed_at, now=now)
+
+
 def observe(session, client_id, policy, *, now, completed_at, boot):
     client,presence,rows=load_client_with_presence_rows(session,client_id,now=now)
     require(client is not None and client.id==client_id
@@ -94,5 +152,9 @@ def observe(session, client_id, policy, *, now, completed_at, boot):
     # This function is the same projection invoked after normal authorization
     # by GET /clients/{id}/chrome-status. No HTTP principal is fabricated.
     projected=_project_control_room_hot_read(session,client,presence,rows)
-    return compare_projection(projected,presence,desired,client_id=client_id,
+    proof = compare_projection(projected,presence,desired,client_id=client_id,
                               version=policy.target["target_version"],boot=boot)
+    manual = observe_manual_power(session, client_id, presence, completed_at=completed_at, now=now)
+    if manual is not None:
+        proof["manual_display_power_support"] = manual
+    return proof

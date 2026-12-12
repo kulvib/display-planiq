@@ -208,6 +208,7 @@ const expected=[
   "control_room_network_projection_updates_without_remount",
   "control_room_configuration_draft_and_current_projection",
   "control_room_diagnostics_generation_bound_read",
+  "control_room_display_sleep_wake_buttons_pending_and_confirmed",
 ];
 function chrome(){
   for(const name of ["google-chrome","google-chrome-stable","chromium","chromium-browser"]){

@@ -77,3 +77,49 @@ def test_wrong_boot_and_stale_inventory_cannot_be_accepted():
     p["ubuntu_update_inventory"]["state"]="stale"
     with pytest.raises(ValueError):
         compare_projection(p,presence,desired,**kwargs)
+
+
+@pytest.mark.parametrize("case", ["valid", "failed", "wrong_client", "wrong_domain",
+    "wrong_result", "old_install", "missing_actor", "pending", "reversed",
+    "duplicate", "off", "stale_power", "future_power", "no_claim", "one_command"])
+def test_manual_power_support_is_distinct_from_calendar_and_browser(case):
+    from datetime import datetime, timedelta, timezone
+    from scripts.clientflow_qualification_control_room import compare_manual_power
+    now = datetime(2026,12,12,12,tzinfo=timezone.utc)
+    def row(state, seconds):
+        return SimpleNamespace(id=state, client_id=42, domain="display",
+            command_type="set_display_power", requested_by_user_id=1,
+            status="succeeded", payload={"state":state},result={"state":state,"output":"private"},
+            requested_at=now-timedelta(seconds=seconds),
+            claimed_at=now-timedelta(seconds=seconds-1),
+            completed_at=now-timedelta(seconds=seconds-2), expires_at=now,
+            error_code=None)
+    sleep,wake = row("off",60),row("on",20)
+    display={"display_power":{"state":"on","updated_at":(now-timedelta(seconds=19)).timestamp()},
+        "runtime":{"display_power":"on"}}
+    presence=SimpleNamespace(display=SimpleNamespace(status_payload=display))
+    completed_at=now-timedelta(minutes=2)
+    rows=[wake,sleep]
+    if case=="failed": wake.status="failed"
+    elif case=="wrong_client": wake.client_id=43
+    elif case=="wrong_domain": wake.domain="system"
+    elif case=="wrong_result": wake.result["state"]="off"
+    elif case=="old_install": completed_at=now-timedelta(seconds=30)
+    elif case=="missing_actor": wake.requested_by_user_id=None
+    elif case=="pending": wake.status="queued"
+    elif case=="reversed": rows.reverse()
+    elif case=="duplicate": wake.id=sleep.id
+    elif case=="off": display["runtime"]["display_power"]="off"
+    elif case=="stale_power": display["display_power"]["updated_at"]=(now-timedelta(seconds=21)).timestamp()
+    elif case=="future_power": display["display_power"]["updated_at"]=(now+timedelta(seconds=1)).timestamp()
+    elif case=="no_claim": wake.claimed_at=None
+    elif case=="one_command": rows.pop()
+    proof=compare_manual_power(rows,presence,client_id=42,completed_at=completed_at,now=now)
+    if case=="valid":
+        assert proof["manual_sleep_command_completed"] and proof["manual_wake_command_completed"]
+        assert proof["current_display_on_observed"]
+        assert all(proof[k] is False for k in ("calendar_cycle_verified","browser_ui_verified",
+            "physical_panel_verified","command_boot_binding_verified"))
+        assert "private" not in repr(proof)
+    else:
+        assert proof is None

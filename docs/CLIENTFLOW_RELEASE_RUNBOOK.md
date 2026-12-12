@@ -2517,3 +2517,18 @@ bound to the actual verified installation epoch. It is supporting
 evidence only; the authenticated HTTP superadmin route, authorization,
 rollback orders and gate requirements remain unchanged. No real
 browser session, overlap proof, new physical PASS or release authority.
+
+
+I235: I234 CI 48964708490, actual Chromium MSE 48964708488 and
+PostgreSQL smoke 48964708486 all passed. Include existing manual
+Sleep/Wake controls in isolated Chromium regression. The current Wake
+contract is display-only, not an automatic kiosk Start or host reboot.
+Add read-only support for the latest two actual operator Display power
+commands after the installation epoch, requiring canonical successful
+claim/complete timestamps, exact off/on result and current on record.
+Claim credentials are cleared on completion; do not infer original
+boot or credential, panel illumination or browser acceptance. Manual
+override cannot supply the scheduled Calendar gate. Never issue power
+orders from the observer, change customer schedule or require a new
+manual acceptance screen. The authenticated live browser producer
+and actual RD/LS concurrent presentation remain unfinished.
