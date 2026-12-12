@@ -494,3 +494,48 @@ def test_server_media_overlap_never_awards_browser_concurrency(monkeypatch, obse
     row=next(r for r in run()["checks"] if r["check"]=="livestream_tab_visibility_and_concurrent_remote_desktop")
     assert row["state"]=="NOT_OBSERVED" and row["supporting_evidence"]==proof
     assert not run()["promotion_authorized"]
+
+
+def test_control_room_requires_exact_current_signed_browser_values_and_refresh(monkeypatch, observed):
+    from types import SimpleNamespace
+    from service1 import clientflow_qualification_installation as installation
+    from service1 import clientflow_operator_browser_receipt as browser
+    from service1 import clientflow_file_qualification as files
+    from service1 import clientflow_terminal_qualification as terminal
+    from service1 import clientflow_visual_shout_qualification as visual
+    from service1 import clientflow_shout_qualification as shout
+    from service1 import clientflow_native_rdp_qualification as rd
+    from service1 import clientflow_livestream_browser_qualification as ls
+    from scripts import clientflow_qualification_control_room as control
+    policy,_=observed
+    for module in (files,terminal,visual,shout,rd,ls):
+        monkeypatch.setattr(module,"observe",lambda *a,**k:None)
+    live=[{"check":name,"state":"PASS","source":"synthetic"} for name in qualification.LIVE_REQUIRED]
+    live[0]["evidence"]={"boot_id":"boot"}
+    monkeypatch.setattr(qualification,"observe_live_runtime",lambda *a:live)
+    epoch=SimpleNamespace(id="epoch",completed_at=datetime(2026,12,2,tzinfo=timezone.utc))
+    monkeypatch.setattr(qualification.managed,"latest_order",lambda *a:epoch)
+    monkeypatch.setattr(installation,"resolve",lambda *a,**k:(epoch,policy))
+    monkeypatch.setattr(qualification.release_admin,"reader",lambda s:lambda:{})
+    monkeypatch.setattr(qualification.release_admin,"compare_projection",lambda *a,**k:
+        {"closed_release_projection_verified":True})
+    projection=dict.fromkeys(("system_projection_verified","network_projection_verified",
+        "diagnostics_projection_verified","configuration_projection_verified","update_inventory_projection_verified"),True)
+    monkeypatch.setattr(control,"observe",lambda *a,**k:projection)
+    evidence={"deployment_id":"epoch","boot_id":"boot","runtime_commit":"c"*40,
+        "trusted_browser_receipt_verified":True,"control_room_rendered_values_verified":True,
+        "control_room_automatic_refresh_verified":True,
+        "release_administration_rendered_values_verified":True,"browser_order_receipt_verified":False}
+    def state(name):
+        return next(r for r in run()["checks"] if r["check"]==name)["state"]
+    gate="system_network_diagnostics_configuration_updates"
+    for patch in ({"boot_id":"other"},{"deployment_id":"other"},{"runtime_commit":"d"*40},
+                  {"control_room_rendered_values_verified":False},{"control_room_automatic_refresh_verified":False},
+                  {"trusted_browser_receipt_verified":False}):
+        monkeypatch.setattr(browser,"observe",lambda *a,**k:{**evidence,**patch})
+        assert state(gate)=="NOT_OBSERVED"
+    monkeypatch.setattr(browser,"observe",lambda *a,**k:evidence)
+    assert state(gate)=="PASS"
+    assert state("browser_release_administration")=="NOT_OBSERVED"
+    projection["update_inventory_projection_verified"]=False
+    assert state(gate)=="NOT_OBSERVED"

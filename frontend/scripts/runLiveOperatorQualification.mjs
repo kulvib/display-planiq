@@ -1,8 +1,8 @@
 // Real, headed Chromium, ordinary interactive login, no mock API or injected
-// session. Never read credentials, cookies, browser storage or raw API bodies.
-// Only the purpose-built content-free checkpoint response is read.
-// This runner produces actual browser observations, not a trusted server
-// qualification receipt. No update, rollback, configuration or power order.
+// session. Never read credentials, cookies or browser storage. Only the
+// three exact completed display GETs and content-free checkpoints are read;
+// display data stays in memory and never enters a signed report or log.
+// No update, rollback, configuration or power order.
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {mkdtemp,readFile,rm,open} from "node:fs/promises";
@@ -14,8 +14,11 @@ import {setTimeout as delay} from "node:timers/promises";
 import {performance} from "node:perf_hooks";
 import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,expiryWindow} from "./liveOperatorQualificationContract.mjs";
 
+import {controlProjection,newerControl,diagnosticsProjection,releaseProjection,sameRelease,
+  assertAdministrativeObservations} from "./liveOperatorAdministrativeEvidence.mjs";
+
 const args=parseLiveArguments(process.argv.slice(2));
-const observations={};
+const observations={},administrativeObservations={};
 const signerPath=process.env.CLIENTFLOW_OPERATOR_BROWSER_SIGNING_KEY_FILE;
 const challenge=signerPath?randomBytes(32).toString("hex"):null;
 const envelopes=new Map();
@@ -132,7 +135,7 @@ async function read(page,expression,timeout=5000) {
 }
 async function click(page,selector,label) {
   const position=await read(page,`(()=>{const a=[...document.querySelectorAll(${JSON.stringify(selector)})].filter(e=>
-    e.textContent.trim()===${JSON.stringify(label)}&&!e.disabled&&e.getClientRects().length);
+    (${JSON.stringify(label)}===null||e.textContent.trim()===${JSON.stringify(label)})&&!e.disabled&&e.getClientRects().length);
     if(a.length!==1)return null;const el=a[0];el.scrollIntoView({block:"center"});
     const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
     return el.contains(document.elementFromPoint(x,y))?{x,y}:null;})()`);
@@ -214,6 +217,91 @@ async function liveCheckpoint(page,needsMedia=false) {
     return false;
   },30000);
 }
+// Retrieve only the exact completed browser GET, not a second API fetch.
+// The locator is a local CDP request ID; no auth or write bodies are read.
+async function freshProjection(page,key,mark) {
+  const locator=await until(()=>page.network.latestProjectionRequest(key,mark),18000);
+  const response=await page.send("Network.getResponseBody",{requestId:locator.requestId});
+  assert.ok(typeof response.body==="string"&&response.body.length<=2*1024*1024);
+  const raw=response.base64Encoded?Buffer.from(response.body,"base64").toString("utf8"):response.body;
+  return {sequence:locator.sequence,value:JSON.parse(raw)};
+}
+async function matchRendered(page,expression) {
+  await until(()=>read(page,expression),12000);
+}
+function rowExpression(pairs,kind="ordinary") {
+  return `(()=>{const visible=e=>Boolean(e&&e.getClientRects().length&&getComputedStyle(e).visibility==="visible");
+    const text=e=>e?.innerText?.trim()||"";
+    const labels=[...document.querySelectorAll(".control-room-data-panel .MuiTypography-root")];
+    const pairs=${JSON.stringify(pairs)},kind=${JSON.stringify(kind)};
+    return pairs.every(([label,value])=>labels.some(e=>{
+      if(!visible(e)||text(e).toLocaleLowerCase("da-DK")!==label.toLocaleLowerCase("da-DK"))return false;
+      const candidate=kind==="diagnostic"?e.parentElement?.parentElement?.nextElementSibling:e.nextElementSibling;
+      return visible(candidate)&&text(candidate)===value;
+    }));})()`;
+}
+async function matchSystem(page,model) {
+  const raw=JSON.stringify(model.reportedAt);
+  await matchRendered(page,`(()=>{const raw=${raw};const date=new Date(/(?:Z|[+-]\\d\\d:?\\d\\d)$/i.test(raw)?raw:raw+"Z");
+    const expected=new Intl.DateTimeFormat("da-DK",{timeZone:"Europe/Copenhagen",day:"2-digit",
+      month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false}).format(date);
+    return ${rowExpression([["Forbindelse","Online"],["Installeret version",model.version],
+      ["Installeret Ubuntu",model.ubuntuVersion],["Tilgængelige pakker",String(model.ubuntuCount)],
+      ["Tilgængelige opdateringer",String(model.firmwareCount)]])}&&
+      [...document.querySelectorAll(".control-room-data-panel .MuiTypography-root")].some(e=>
+        e.getClientRects().length&&e.innerText.trim().toLocaleLowerCase("da-DK")==="sidst set"&&
+        e.nextElementSibling?.innerText.trim()===expected);})()`);
+}
+async function matchNetwork(page,model){
+  await matchRendered(page,rowExpression([["Forbindelse",model.networkType],
+    ["IP-adresse",model.networkIp],["Interface",model.networkInterface]]));
+}
+async function matchConfig(page,model){
+  await matchRendered(page,`(()=>{const field=label=>{const labels=[...document.querySelectorAll("label[for]")].filter(
+    e=>e.getClientRects().length&&e.innerText.trim()===label);
+    if(labels.length!==1)return null;return document.getElementById(labels[0].htmlFor);};
+    return field("Kiosk URL")?.value===${JSON.stringify(model.kioskUrl)}&&
+      field("Automatisk browser refresh (sek.)")?.value===${JSON.stringify(model.refreshInterval)};})()`);
+}
+async function matchDiagnostics(page,model,media){
+  await click(page,"button","Vis driftsoplysninger");
+  await matchRendered(page,rowExpression([["ClientFlow version","v"+model.version],
+    ["Fuldskærm","Ja"],["Tidszone",model.timezone],["NTP aktiveret","Ja"],
+    ["NTP synkroniseret","Ja"],["Backend sync","active"],["Browser Guard","active"],
+    ["Fjernskrivebord","active"],["Ubuntu updates",model.ubuntuLabel],
+    ["Livestream",media]],"diagnostic"));
+}
+async function matchRelease(page,model){
+  await matchRendered(page,`(()=>{const expected=${JSON.stringify(model)};
+    const t=document.body.innerText;
+    return t.includes("Live-status aktiv")&&t.includes("Standardversion: "+expected.stable)&&
+      t.includes("Klientoversigt ("+expected.count+")")&&
+      document.querySelectorAll('section[aria-label="Opdatering"]').length===1&&
+      document.querySelectorAll('section[aria-label="Rollback"]').length===1;})()`);
+}
+async function matchFleetRow(page,model){
+  const label="Klientoversigt ("+model.count+")";
+  await click(page,'[role="button"],button',label);
+  const inputLabel="Søg klient, organisation eller version";
+  const position=await until(()=>read(page,`(()=>{const labels=[...document.querySelectorAll("label[for]")].filter(
+    e=>e.getClientRects().length&&e.innerText.trim()===${JSON.stringify(inputLabel)});
+    if(labels.length!==1)return null;
+    const input=document.getElementById(labels[0].htmlFor);
+    if(!input||input.value!=="")return null;
+    input.scrollIntoView({block:"center"});const r=input.getBoundingClientRect();
+    const x=r.left+r.width/2,y=r.top+r.height/2;
+    return document.elementFromPoint(x,y)===input?{x,y}:null;})()`),12000);
+  await page.send("Input.dispatchMouseEvent",{type:"mousePressed",...position,button:"left",buttons:1,clickCount:1});
+  await page.send("Input.dispatchMouseEvent",{type:"mouseReleased",...position,button:"left",buttons:0,clickCount:1});
+  await page.send("Input.insertText",{text:model.search});
+  await matchRendered(page,`(()=>{const expected=${JSON.stringify(model)};
+    const rows=[...document.querySelectorAll('table[aria-label="ClientFlow klientoversigt"] tbody tr')]
+      .filter(e=>e.getClientRects().length);
+    if(rows.length!==1)return false;
+    const cells=rows[0].querySelectorAll("td");
+    return cells.length===4&&cells[0].firstElementChild?.innerText.trim()===expected.name&&
+      cells[1].childNodes[0]?.textContent.trim()===expected.version&&cells[3].innerText.trim()==="Ingen aktiv";})()`);
+}
 async function controlTab(page,tab,content,readKey) {
   await activate(controller,page);
   await until(()=>read(page,`[...document.querySelectorAll('[role="tab"]')].some(e=>e.textContent.trim()===${JSON.stringify(tab)})`),10000);
@@ -222,7 +310,7 @@ async function controlTab(page,tab,content,readKey) {
   await until(()=>read(page,`(()=>{const tabs=[...document.querySelectorAll('[role="tab"]')];
     return tabs.some(e=>e.textContent.trim()===${JSON.stringify(tab)}&&e.getAttribute("aria-selected")==="true")
       &&document.body.innerText.includes(${JSON.stringify(content)});})()`),15000);
-  await until(()=>page.network.after(readKey,mark),15000);
+  return freshProjection(page,readKey,mark);
 }
 let controller;
 try {
@@ -231,9 +319,11 @@ try {
     signer=await loadSigner(signerPath);
   }
   profile=await mkdtemp(join(tmpdir(),"planiq-live-operator-"));
+  const chromeEnvironment={...process.env};
+  delete chromeEnvironment.CLIENTFLOW_OPERATOR_BROWSER_SIGNING_KEY_FILE;
   browser=spawn(args.chrome,["--no-first-run","--no-default-browser-check",
     "--disable-background-networking","--remote-debugging-address=127.0.0.1",
-    "--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:"ignore"});
+    "--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:"ignore",env:chromeEnvironment});
   browser.on("error",()=>{});
   debugPort=await until(async()=>{
     if(browser.exitCode!==null)throw Error("Chrome exited");
@@ -251,11 +341,18 @@ try {
   await release.send("Page.navigate",{url:args.origin+release.path});
   stage="release_administration";
   await until(()=>owned(release),30000);
+  await activate(controller,release);
   await verifyFrontend(release);
-  await until(async()=>release.network.after("release_administration",releaseMark)&&await read(release,
-    `document.body.innerText.includes("Live-status aktiv")&&
-      document.querySelectorAll('section[aria-label="Opdatering"]').length===1&&
-      document.querySelectorAll('section[aria-label="Rollback"]').length===1`),30000);
+  const releaseFirst=releaseProjection((await freshProjection(release,"release_administration",releaseMark)).value,args.clientId);
+  await matchRelease(release,releaseFirst);
+  const refreshMark=release.network.mark();
+  await click(release,'button[aria-label="Opdater ClientFlow releaseadministration"]',null);
+  const releaseLast=releaseProjection((await freshProjection(release,"release_administration",refreshMark)).value,args.clientId);
+  assert.ok(sameRelease(releaseFirst,releaseLast),"Release policy or inventory changed during read-only verification");
+  await matchRelease(release,releaseLast);
+  await matchFleetRow(release,releaseLast);
+  administrativeObservations.release_rendered_catalog_and_client=true;
+  administrativeObservations.release_read_only_refresh=true;
   observations.release_administration=true;
   stage="server_baseline";
   const baseline=await liveCheckpoint(release);
@@ -353,14 +450,37 @@ try {
   observations.absolute_timeout_and_restart=true;
   observations.rd_connection_preserved=true;
   stage="control_room";
-  await controlTab(client,"System","Opdateringer","control_room");
+  const firstSystem=controlProjection((await controlTab(client,"System","Opdateringer","control_room")).value,args.clientId);
+  await matchSystem(client,firstSystem);
+  let refreshMarkSystem=client.network.mark();
+  const nextSystem=await until(async()=>{
+    const result=await freshProjection(client,"control_room",refreshMarkSystem);
+    refreshMarkSystem=result.sequence;
+    const model=controlProjection(result.value,args.clientId);
+    assert.ok(model.boot===firstSystem.boot&&model.version===firstSystem.version,"Client epoch changed");
+    return newerControl(firstSystem,model)?model:false;
+  },70000);
+  await matchSystem(client,nextSystem);
+  administrativeObservations.control_system_and_update_values=true;
+  administrativeObservations.control_automatic_refresh=true;
   observations.control_room_system=true;
-  await controlTab(client,"Netværk","Netværksstatus","control_room");
+  const network=controlProjection((await controlTab(client,"Netværk","Aktiv forbindelse","control_room")).value,args.clientId);
+  await matchNetwork(client,network);
+  administrativeObservations.control_network_values=true;
   observations.control_room_network=true;
-  await controlTab(client,"Konfiguration","Klientens identitet, kiosk og sikkerhed","control_room");
+  const config=controlProjection((await controlTab(client,"Konfiguration","Klientens identitet, kiosk og sikkerhed","control_room")).value,args.clientId);
+  await matchConfig(client,config);
+  administrativeObservations.control_configuration_values=true;
   observations.control_room_configuration=true;
-  await controlTab(client,"Diagnostik","Aktuelle fejl og status","diagnostics");
+  const diagnosticMark=client.network.mark();
+  const media=diagnosticsProjection((await controlTab(client,"Diagnostik","Aktuelle fejl og status","diagnostics")).value,args.clientId);
+  const diag=controlProjection((await freshProjection(client,"control_room",diagnosticMark)).value,args.clientId);
+  for(const model of [network,config,diag])
+    assert.ok(model.boot===firstSystem.boot&&model.version===firstSystem.version,"Client epoch changed");
+  await matchDiagnostics(client,diag,media);
+  administrativeObservations.control_diagnostics_values=true;
   observations.control_room_diagnostics=true;
+  assertAdministrativeObservations(administrativeObservations);
   await verifyFrontend(client);
   stage="server_final";
   const final=await liveCheckpoint(client);
@@ -370,10 +490,11 @@ try {
   if(!signer)console.log(JSON.stringify(diagnostic));
   else{
     stage="trusted_receipt";
-    const report={schema_version:1,client_id:args.clientId,frontend_commit:args.commit,
-      backend_commit:args.backendCommit,observations,checkpoints:checkpoints.map(value=>envelopes.get(value))};
+    const report={schema_version:2,client_id:args.clientId,frontend_commit:args.commit,
+      backend_commit:args.backendCommit,observations,administrative_observations:administrativeObservations,
+      checkpoints:checkpoints.map(value=>envelopes.get(value))};
     assert.ok(report.checkpoints.every(Boolean),"Missing server-signed checkpoint");
-    const signature=sign(null,Buffer.from("clientflow/operator-browser-report/v1\0"+canonical(report),"ascii"),signer).toString("hex");
+    const signature=sign(null,Buffer.from("clientflow/operator-browser-report/v2\0"+canonical(report),"ascii"),signer).toString("hex");
     const url=args.apiOrigin+"/api/clientflow/release-administration/live-browser-receipt/"+args.clientId;
     const body=JSON.stringify({report,signature});
     const result=await read(client,`(async()=>{const r=await fetch(${JSON.stringify(url)},

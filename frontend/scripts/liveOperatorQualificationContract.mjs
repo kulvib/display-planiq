@@ -53,7 +53,7 @@ export function exactApiRead(response,apiOrigin,clientId) {
 // only exact request/response pairs which finish after a new request started.
 // No request/response body, headers, raw URLs or credentials are retained.
 export function createLiveNetworkObservation({apiOrigin,clientId,now=()=>performance.now()}) {
-  const pending=new Map(),latest=new Map(),first=new Map();
+  const pending=new Map(),latest=new Map(),first=new Map(),bodyRequests=new Map();
   let sequence=0;
   function observe(method,params) {
     const id=params?.requestId;
@@ -82,13 +82,21 @@ export function createLiveNetworkObservation({apiOrigin,clientId,now=()=>perform
       if(!row?.responded)return;
       const receipt={sequence:row.sequence,startedAt:row.startedAt,completedAt:now()};
       if(!first.has(row.key)||first.get(row.key).sequence>row.sequence)first.set(row.key,receipt);
-      if(!latest.has(row.key)||latest.get(row.key).sequence<row.sequence)latest.set(row.key,receipt);
+      if(!latest.has(row.key)||latest.get(row.key).sequence<row.sequence){
+        latest.set(row.key,receipt);
+        // Keep only a CDP locator for the three exact display projections,
+        // never the body, headers, auth response or write request.
+        if(["control_room","diagnostics","release_administration"].includes(row.key))
+          bodyRequests.set(row.key,{requestId:id,sequence:row.sequence});
+      }
     }
   }
   return {observe,mark:()=>sequence,
     after:(key,mark=0)=>Boolean(latest.get(key)?.sequence>mark),
     first:(key)=>first.has(key)?{...first.get(key)}:null,
-    latest:(key)=>latest.has(key)?{...latest.get(key)}:null};
+    latest:(key)=>latest.has(key)?{...latest.get(key)}:null,
+    latestProjectionRequest:(key,mark)=>bodyRequests.get(key)?.sequence>mark?
+      {...bodyRequests.get(key)}:null};
 }
 
 export function advancingVideo(first,last) {

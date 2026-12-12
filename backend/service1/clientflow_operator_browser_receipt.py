@@ -39,6 +39,9 @@ OBSERVATIONS = frozenset({"release_administration","rd_connection","livestream_i
     "short_real_tab_switch","hidden_timeout_and_resume","absolute_timeout_and_restart",
     "rd_connection_preserved","control_room_system","control_room_network",
     "control_room_configuration","control_room_diagnostics"})
+ADMIN_OBSERVATIONS = frozenset({"release_rendered_catalog_and_client","release_read_only_refresh",
+    "control_system_and_update_values","control_network_values","control_configuration_values",
+    "control_diagnostics_values","control_automatic_refresh"})
 MAX_SECONDS = 600
 
 
@@ -110,13 +113,16 @@ def unseal(envelope):
 
 def validate_report(report, signature, public_key, *, now):
     require(isinstance(report,dict) and set(report)=={"schema_version","client_id","frontend_commit",
-            "backend_commit","observations","checkpoints"}
-            and type(report["schema_version"]) is int and report["schema_version"]==1
+            "backend_commit","observations","administrative_observations","checkpoints"}
+            and type(report["schema_version"]) is int and report["schema_version"]==2
             and type(report["client_id"]) is int and report["client_id"]>0
             and isinstance(report["backend_commit"],str) and COMMIT.fullmatch(report["backend_commit"])
             and report["frontend_commit"]==report["backend_commit"]
             and isinstance(report["observations"],dict) and set(report["observations"])==OBSERVATIONS
             and all(v is True for v in report["observations"].values())
+            and isinstance(report["administrative_observations"],dict)
+            and set(report["administrative_observations"])==ADMIN_OBSERVATIONS
+            and all(v is True for v in report["administrative_observations"].values())
             and isinstance(report["checkpoints"],list) and len(report["checkpoints"])==4
             and isinstance(signature,str) and SIGNATURE.fullmatch(signature)
             and isinstance(public_key,bytes) and len(public_key)==32,
@@ -145,7 +151,7 @@ def validate_report(report, signature, public_key, *, now):
             and first["media"]["sequence"]<last["media"]["sequence"],
             "Concurrent relay and publication evidence differs")
     Ed25519PublicKey.from_public_bytes(public_key).verify(bytes.fromhex(signature),
-        b"clientflow/operator-browser-report/v1\x00"+canonical(report))
+        b"clientflow/operator-browser-report/v2\x00"+canonical(report))
     return baseline,first,last,final
 
 
@@ -248,5 +254,8 @@ def observe(session, client_id, *, runtime_commit, now):
                 "actual_browser_playback_and_tab_visibility_verified":True,
                 "concurrent_ordinary_native_rd_verified":True,
                 "control_room_browser_observed":True,"release_administration_browser_observed":True,
+                "control_room_rendered_values_verified":True,"control_room_automatic_refresh_verified":True,
+                "release_administration_rendered_values_verified":True,
+                "release_administration_read_only_refresh_verified":True,
                 "browser_order_receipt_verified":False}
     return None

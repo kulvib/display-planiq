@@ -94,6 +94,8 @@ test("fresh network observation requires a new completed exact request and rejec
   assert.equal(n.after("control_room"),true);
   request("fresh");response("fresh");finish("fresh");
   assert.equal(n.after("control_room",mark),true);
+  assert.deepEqual(n.latestProjectionRequest("control_room",mark),{requestId:"fresh",sequence:2});
+  assert.equal(n.latestProjectionRequest("control_room",n.mark()),null);
   assert.ok(n.first("control_room").sequence<n.latest("control_room").sequence);
   const last=n.mark();
   for(const [id,changes] of [["post",{method:"POST"}],["foreign",{url:url.replace("/3/","/4/")}]]){
@@ -111,6 +113,8 @@ test("fresh network observation requires a new completed exact request and rejec
   const beat="https://api.example/api/livestream-v2/hls/3/viewer-heartbeat";
   request("beat",{url:beat,method:"POST"});response("beat",{url:beat});finish("beat");
   assert.equal(n.after("viewer_heartbeat",last),true);
+  assert.equal(n.latestProjectionRequest("viewer_heartbeat",0),null);
+  assert.equal(n.latestProjectionRequest("control_room",last),null);
   assert.deepEqual(Object.keys(n.first("viewer_heartbeat")).sort(),["completedAt","sequence","startedAt"]);
 });
 test("real hidden interval is bounded, and absolute expiry uses original navigation and heartbeat rather than playback",()=>{

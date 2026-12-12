@@ -255,7 +255,7 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
     from service1 import clientflow_operator_browser_receipt as operator_browser
     browser_receipt = None
     browser_receipt_failed = False
-    if rd_functional is not None:
+    if live[0].get("evidence", {}).get("boot_id"):
         try:
             browser_receipt = operator_browser.observe(session,client_id,
                 runtime_commit=expected_runtime_commit,now=now)
@@ -393,9 +393,17 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                 managed.require(exact_policy == policy, "Release administration epoch differs")
                 proof = release_admin.compare_projection(release_admin_reader(), policy,
                     client_id=client_id, completed_at=epoch.completed_at, now=now)
+                # Read-only rendered values and refresh remain support for
+                # this gate: actual browser order/receipt is still required.
+                support = ({"projection":proof,"browser":browser_receipt}
+                    if proof and browser_receipt and
+                    browser_receipt.get("release_administration_rendered_values_verified") is True
+                    and browser_receipt.get("deployment_id")==epoch.id
+                    and browser_receipt.get("boot_id")==live[0]["evidence"]["boot_id"]
+                    and browser_receipt.get("runtime_commit")==expected_runtime_commit else proof)
                 checks.append(_entry(name, "NOT_OBSERVED",
                     "authenticated_installation_release_administration_projection_only",
-                    **({"supporting_evidence": proof} if proof else {})))
+                    **({"supporting_evidence": support} if support else {})))
             except release_admin.DENIED:
                 checks.append(_entry(name, "FAIL", "authenticated_installation_release_administration_projection_only"))
         elif name == "system_network_diagnostics_configuration_updates" and all(row["state"]=="PASS" for row in live):
@@ -407,8 +415,24 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                                 "Control Room installation missing")
                 proof=observe_control_room(session,client_id,policy,now=now,
                     completed_at=latest.completed_at,boot=live[0]["evidence"]["boot_id"])
-                checks.append(_entry(name,"NOT_OBSERVED","authenticated_control_room_projection_only",
-                    **({"supporting_evidence":proof} if proof else {})))
+                if browser_receipt_failed:
+                    checks.append(_entry(name,"FAIL","trusted_live_operator_browser_journal"))
+                elif (proof and browser_receipt
+                      and browser_receipt.get("deployment_id")==latest.id
+                      and browser_receipt.get("boot_id")==live[0]["evidence"]["boot_id"]
+                      and browser_receipt.get("runtime_commit")==expected_runtime_commit
+                      and all(browser_receipt.get(k) is True for k in (
+                          "trusted_browser_receipt_verified","control_room_rendered_values_verified",
+                          "control_room_automatic_refresh_verified"))
+                      and all(proof.get(k) is True for k in (
+                          "system_projection_verified","network_projection_verified",
+                          "diagnostics_projection_verified","configuration_projection_verified",
+                          "update_inventory_projection_verified"))):
+                    checks.append(_entry(name,"PASS","trusted_live_control_room_rendering_and_current_runtime",
+                        evidence={"projection":proof,"browser":browser_receipt}))
+                else:
+                    checks.append(_entry(name,"NOT_OBSERVED","authenticated_control_room_projection_only",
+                        **({"supporting_evidence":proof} if proof else {})))
             except CONTROL_ROOM_DENIED:
                 checks.append(_entry(name,"FAIL","authenticated_control_room_projection_only"))
         else:

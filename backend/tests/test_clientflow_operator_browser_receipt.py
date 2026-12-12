@@ -21,13 +21,15 @@ def setup_report(monkeypatch):
                "control_room_projection_verified":True,"release_administration_projection_verified":True,
                "physical_qualification":False,"promotion_authorized":False,"deployment_authorized":False}
         checkpoints.append(receipt.seal("f"*64,value))
-    report={"schema_version":1,"client_id":3,"frontend_commit":"a"*40,"backend_commit":"a"*40,
-            "observations":dict.fromkeys(receipt.OBSERVATIONS,True),"checkpoints":checkpoints}
+    report={"schema_version":2,"client_id":3,"frontend_commit":"a"*40,"backend_commit":"a"*40,
+            "observations":dict.fromkeys(receipt.OBSERVATIONS,True),
+            "administrative_observations":dict.fromkeys(receipt.ADMIN_OBSERVATIONS,True),
+            "checkpoints":checkpoints}
     return private,public,report,start+timedelta(seconds=210)
 
 
 def sign(private,report):
-    return private.sign(b"clientflow/operator-browser-report/v1\x00"+receipt.canonical(report)).hex()
+    return private.sign(b"clientflow/operator-browser-report/v2\x00"+receipt.canonical(report)).hex()
 
 
 def test_exact_signature_and_server_checkpoints(monkeypatch):
@@ -36,6 +38,10 @@ def test_exact_signature_and_server_checkpoints(monkeypatch):
     assert receipt.event_id(report)==receipt.event_id(report)
     for mutate in (
         lambda r:r["observations"].update(short_real_tab_switch=False),
+        lambda r:r.update(schema_version=1),
+        lambda r:r["administrative_observations"].update(control_automatic_refresh=False),
+        lambda r:r["administrative_observations"].update(browser_order_receipt_verified=True),
+        lambda r:r["administrative_observations"].pop("control_network_values"),
         lambda r:r.update(frontend_commit="c"*40),
         lambda r:r["checkpoints"][1]["checkpoint"].update(rd="f"*64),
         lambda r:r["checkpoints"][2].update(challenge="0"*64),
