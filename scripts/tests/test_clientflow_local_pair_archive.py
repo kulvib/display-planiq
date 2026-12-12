@@ -126,3 +126,26 @@ def test_general_local_archive_workflow_is_non_authorizing_and_credential_separa
     assert "--download" not in steps[2]["run"]
     assert "--output" in steps[2]["run"]
     assert steps[3]["with"]["if-no-files-found"] == "error"
+
+
+def test_recovery_components_are_exact_and_tampering_denied(tmp_path):
+    import hashlib
+    plan = review.scope("clientflow-1.4.15-seq-1265")
+    assert plan["previous_id"] == "clientflow-1.4.14-seq-1264"
+    assert plan["local_targets"] == ["clientflow-1.4.13-seq-1263"]
+    expected = review.recovery_component_expectations(plan, read_git=lambda commit, path: (ROOT / path).read_bytes())
+    assert set(expected) == {plan["source_id"], plan["previous_id"]}
+    assert all(set(values) == set(review.RECOVERY_COMPONENTS.values()) for values in expected.values())
+    with pytest.raises(ValueError, match="original Git component"):
+        review.recovery_component_expectations(plan, read_git=lambda *args: b"tampered")
+    component = tmp_path / "client-runtime/libexec/qualification-health-guard.py"
+    component.parent.mkdir(parents=True)
+    component.write_bytes(b"fixture")
+    proof = {"libexec/qualification-health-guard.py": hashlib.sha256(b"fixture").hexdigest()}
+    review.verify_recovery_components(tmp_path, proof)
+    component.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="Approved recovery component"):
+        review.verify_recovery_components(tmp_path, proof)
+    component.unlink()
+    with pytest.raises(ValueError, match="Approved recovery component"):
+        review.verify_recovery_components(tmp_path, proof)

@@ -55,6 +55,7 @@ def test_pinned_local_pair_is_not_ordinary_authority():
     ("clientflow-1.4.12-seq-1262", 1260),
     ("clientflow-1.4.13-seq-1263", 1261),
     ("clientflow-1.4.14-seq-1264", 1262),
+    ("clientflow-1.4.15-seq-1265", 1263),
 ])
 def test_local_history_is_valid_without_creation_or_live_signing(cid, target_id, local_sequence):
     entry, edges = policies(target_id)
@@ -140,6 +141,7 @@ def test_closed_local_rollback_remains_reinstall_ready_with_new_creation_closed(
     ("clientflow-1.4.12-seq-1262", 3),
     ("clientflow-1.4.13-seq-1263", 4),
     ("clientflow-1.4.14-seq-1264", 5),
+    ("clientflow-1.4.15-seq-1265", 6),
 ])
 def test_new_closed_successor_has_no_inherited_local_pair_review(monkeypatch, target_id, prior_pins):
     _, historical = policies()
@@ -162,6 +164,7 @@ def test_new_closed_successor_has_no_inherited_local_pair_review(monkeypatch, ta
     ("clientflow-1.4.12-seq-1262", 1260, 1261),
     ("clientflow-1.4.13-seq-1263", 1261, 1262),
     ("clientflow-1.4.14-seq-1264", 1262, 1263),
+    ("clientflow-1.4.15-seq-1265", 1263, 1264),
 ])
 def test_exact_reviewed_previous_and_local_pair(target_id, local_seq, server_seq):
     entry, edges = policies(target_id)
@@ -194,6 +197,7 @@ def test_wrong_server_anchor_previous_is_denied_before_other_evidence(monkeypatc
     ("clientflow-1.4.12-seq-1262", 1260, 1261),
     ("clientflow-1.4.13-seq-1263", 1261, 1262),
     ("clientflow-1.4.14-seq-1264", 1262, 1263),
+    ("clientflow-1.4.15-seq-1265", 1263, 1264),
 ])
 @pytest.mark.parametrize("cid", [3, 42, 100, 1000])
 @pytest.mark.parametrize("reviewed_previous", [True, False])
