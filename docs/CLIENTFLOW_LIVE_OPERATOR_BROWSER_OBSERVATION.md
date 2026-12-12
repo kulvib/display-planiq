@@ -666,3 +666,20 @@ independent operator verifier; no PASS is awarded from the restricted
 machine presentation. RD/LS concurrent playback and actual media
 qualification remain independent. Regression checks retain the
 ordinary rendering and read-only constraints.
+
+
+### 69F-I289-B — complete failed-CI source-contract closure
+
+CI 49019830385 failed five tests after the shared Control Room refactor:
+two backend source contracts for browser-refresh configuration, frontend
+fullscreen and independent global liveness source contracts, and the
+repository-wide JSX binding guard for the injected copy component.
+5668 Python tests and 602 frontend tests passed; PostgreSQL smoke and
+Ubuntu 26.04 executable proofs passed. The source contracts now follow
+the actual ordinary consumer and shared implementation. The single
+kiosk/refresh desired-state write, authorization, allowed interval,
+fullscreen values, independent network diagnostics and canonical online
+authority remain unchanged. The injected copy component is explicitly
+bound in the ordinary row implementation, with regression coverage
+ensuring the restricted machine does not supply it. The global JSX
+guard is unchanged. No test is skipped or replaced by a physical PASS.

@@ -261,3 +261,12 @@ test("shared read values keep unknown/offline status distinct from a healthy rep
   assert.equal(formatDiagnosticDate("invalid"),"ukendt");
   assert.equal(criticalServiceRows({}).find(row=>row.label==="Backend sync").value,undefined);
 });
+
+
+test("shared diagnostic copy control is explicitly bound and remains ordinary-only",()=>{
+  assert.match(readPrimitives,/CopyControl: copyControl/);
+  assert.match(readPrimitives,/const CopyControl = copyControl;/);
+  assert.match(readPrimitives,/row\.copy && CopyControl \? <CopyControl value=\{value\}/);
+  assert.match(diagnostics,/<ControlRoomDiagnosticRow[^>]*CopyControl=\{CopyButton\}/);
+  assert.doesNotMatch(machineRead,/CopyControl=/);
+});

@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { browserFullscreenLabel, normalizeBrowserFullscreen, visibleBrowserFullscreen } from "../src/utils/browserFullscreen.mjs";
+import {fullscreenDiagnosticRow} from "../src/utils/controlRoomReadValues.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const read = (name) => fs.readFileSync(path.join(here, "..", name), "utf8");
@@ -29,7 +30,19 @@ test("fullscreen is visible in the local GUI, Control Room and detail UI", () =>
   const hot = read("src/pages/clientdetailspage/ClientDetailsPage.jsx");
   assert.match(gui, /"Fuldskærm", "browser_fullscreen"/);
   assert.match(list, /visibleBrowserFullscreen\(/);
-  assert.match(details, /label: "Fuldskærm"/);
+  const shared = read("src/utils/controlRoomReadValues.mjs");
+  const machine = read("src/qualification/MachineBrowserReadOnly.jsx");
+  assert.match(details, /from "..\/..\/utils\/controlRoomReadValues\.mjs"/);
+  assert.match(details, /fullscreenDiagnosticRow\(client\)/);
+  assert.match(shared, /label: "Fuldskærm"/);
+  assert.match(shared, /mark\("fullscreen",fullscreenDiagnosticRow\(client\)\)/);
+  assert.match(machine, /restrictedControlRows\(control\)/);
+  assert.deepEqual(fullscreenDiagnosticRow({browser_fullscreen:"fullscreen"}),
+    {label:"Fuldskærm",value:"Ja",level:"ok"});
+  assert.deepEqual(fullscreenDiagnosticRow({browser_fullscreen:"windowed"}),
+    {label:"Fuldskærm",value:"Nej",level:"warn"});
+  assert.deepEqual(fullscreenDiagnosticRow({}),
+    {label:"Fuldskærm",value:"Ukendt",level:"neutral"});
   assert.match(hot, /setLiveBrowserFullscreen\(data\?\.browser_fullscreen/);
 });
 

@@ -26,7 +26,10 @@ export function DiagnosticStatusDot({level}) {
     );
 }
 
-export function ControlRoomDiagnosticRow({row, level="neutral", CopyControl}) {
+export function ControlRoomDiagnosticRow({row, level="neutral", CopyControl: copyControl}) {
+    // The ordinary caller supplies the copy component; the machine caller
+    // has no copy control. Keep the JSX binding explicit and locally scoped.
+    const CopyControl = copyControl;
     const color = levelColors[level] || levelColors.neutral;
     const value = formatDiagnosticValue(row.value, row.fallback || "ukendt");
 
