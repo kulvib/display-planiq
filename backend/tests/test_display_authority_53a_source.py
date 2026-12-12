@@ -124,7 +124,13 @@ def test_display_runtime_is_google_chrome_wayland_only_with_exact_reset_boundary
 def test_frontend_has_single_transaction_kiosk_and_display_refresh_write():
     frontend = read("frontend/src/pages/clientdetailspage/ClientDetailsInfoSection.jsx")
     assert "browser_refresh_interval_sec" in frontend
-    assert "Automatisk browser refresh (sek.)" in frontend
+    shared = read("frontend/src/pages/clientdetailspage/ControlRoomReadPrimitives.jsx")
+    assert 'from "./ControlRoomReadPrimitives"' in frontend
+    assert '<BrowserRefreshIntervalField value={form.browser_refresh_interval_sec}' in frontend
+    assert 'onChange={setField("browser_refresh_interval_sec")}' in frontend
+    assert 'disabled={saving} editable={canEditBrowserMaintenance}' in frontend
+    assert 'label="Automatisk browser refresh (sek.)"' in shared
+    assert 'value={value} onChange={onChange} disabled={disabled || !editable}' in shared
     assert "isCanonicalKioskUrl" in frontend
     assert 'raw.length > 2048' in frontend
     assert '["localhost", "127.0.0.1"].includes(parsed.hostname.toLowerCase())' in frontend

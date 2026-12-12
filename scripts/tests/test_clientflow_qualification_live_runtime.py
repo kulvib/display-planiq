@@ -521,7 +521,9 @@ def calendar_cycle_sample():
 
 @pytest.mark.parametrize("change", ["valid", "missing", "same_boot", "override",
     "old_installation", "preinstallation_fetch", "old_credential", "wrong_client", "wrong_credential", "revoked",
-    "wrong_plan", "stale", "malformed", "nan", "wrong_boundary", "wrong_uptime",
+    "wrong_plan", "prior_revision", "invalid_revision", "prior_revision_wrong_credential",
+    "prior_revision_bad_chronology", "prior_revision_wrong_client",
+    "stale", "malformed", "nan", "wrong_boundary", "wrong_uptime",
     "wrong_boot", "late_boot", "manual_reboot", "reboot_error", "power_off",
     "calendar_inactive", "sleep", "boot_grace"])
 def test_calendar_physical_gate_independently_rechecks_exact_schedule_and_boot(calendar_cycle_sample, change):
@@ -545,6 +547,12 @@ def test_calendar_physical_gate_independently_rechecks_exact_schedule_and_boot(c
     if change == "wrong_credential": sleep["credential_id"] = BOOT
     if change == "revoked": credential.revoked_at = now
     if change == "wrong_plan": plan["revision"] = "b"*64
+    if change.startswith("prior_revision"):
+        plan["revision"] = calendar["calendar_revision"] = "b"*64
+    if change == "invalid_revision": sleep["revision"] = "invalid"
+    if change == "prior_revision_wrong_credential": sleep["credential_id"] = BOOT
+    if change == "prior_revision_wrong_client": sleep["client_id"] = 38
+    if change == "prior_revision_bad_chronology": cycle["accepted_at"] = cycle["requested_at"]-1
     if change == "stale": calendar["updated_at"] -= 300
     if change == "malformed": cycle["arbitrary"] = True
     if change == "nan": cycle["accepted_at"] = float("nan")
@@ -569,12 +577,14 @@ def test_calendar_physical_gate_independently_rechecks_exact_schedule_and_boot(c
         assert proof["kiosk_restored_verified"] is True
         assert credential.id not in json.dumps(proof)
         assert not diagnostic
-    elif change in {"missing", "same_boot", "override", "old_installation", "old_credential", "sleep", "boot_grace"}:
+    elif change in {"missing", "same_boot", "override", "old_installation", "old_credential", "sleep", "boot_grace",
+                    "wrong_plan", "prior_revision"}:
         assert verify() is None
         reasons = {"missing": "calendar_cycle_missing", "same_boot": "calendar_reboot_not_yet_observed",
             "override": "calendar_manual_override", "old_installation": "calendar_prior_installation_or_credential",
             "old_credential": "calendar_prior_installation_or_credential", "sleep": "calendar_scheduled_off",
-            "boot_grace": "calendar_boot_grace"}
+            "boot_grace": "calendar_boot_grace", "wrong_plan": "calendar_plan_delivery_pending",
+            "prior_revision": "calendar_prior_schedule_revision"}
         assert diagnostic == {"diagnostic": reasons[change]}
     else:
         with pytest.raises(ValueError):
@@ -590,6 +600,8 @@ def test_calendar_physical_gate_independently_rechecks_exact_schedule_and_boot(c
     ("no_cycle", "NOT_OBSERVED", "calendar_cycle_missing"),
     ("no_credential", "NOT_OBSERVED", "calendar_credential_missing"),
     ("previous_install", "NOT_OBSERVED", "calendar_prior_installation_or_credential"),
+    ("plan_delivery_pending", "NOT_OBSERVED", "calendar_plan_delivery_pending"),
+    ("previous_revision", "NOT_OBSERVED", "calendar_prior_schedule_revision"),
     ("invalid", "FAIL", "calendar_evidence_invalid"),
 ])
 def test_calendar_observer_reports_bounded_phase_without_new_orders(
@@ -611,6 +623,10 @@ def test_calendar_observer_reports_bounded_phase_without_new_orders(
         credential = None
     elif case == "previous_install":
         completed = datetime.fromtimestamp(calendar["qualification_cycle"]["sleep"]["runtime_at"]+1, timezone.utc)
+    elif case == "plan_delivery_pending":
+        plan["revision"] = "b"*64
+    elif case == "previous_revision":
+        plan["revision"] = calendar["calendar_revision"] = "b"*64
     elif case == "invalid":
         calendar["qualification_cycle"]["unexpected"] = "private"
     session = SimpleNamespace(exec=lambda *a: SimpleNamespace(one_or_none=lambda: credential))
@@ -620,3 +636,42 @@ def test_calendar_observer_reports_bounded_phase_without_new_orders(
     assert result.get("diagnostic") == reason
     assert ("evidence" in result) is (state == "PASS")
     assert "private" not in json.dumps(result)
+
+
+
+def test_new_calendar_cycle_must_match_changed_schedule_before_pass(calendar_cycle_sample):
+    presence, plan, credential, now, completed = calendar_cycle_sample
+    calendar = presence.display.status_payload["calendar"]
+    cycle = calendar["qualification_cycle"]
+    sleep = cycle["sleep"]
+    plan["revision"] = calendar["calendar_revision"] = "b"*64
+    plan["seasons"]["fixture"]["2026-12-10"]["offTime"] = "22:00"
+
+    def verify():
+        diagnostic = {}
+        proof = live.verify_calendar_cycle(presence, plan, credential, client_id=37,
+            now=now, completed_at=completed, diagnostics=diagnostic)
+        return proof, diagnostic
+
+    assert verify() == (None, {"diagnostic": "calendar_prior_schedule_revision"})
+    # Replacing a revision string alone cannot supply new scheduled evidence.
+    sleep["revision"] = plan["revision"]
+    with pytest.raises(ValueError):
+        verify()
+    # A genuinely matching new sleep cycle can be evaluated normally.
+    for field in ("boundary_at", "started_at", "power_at", "runtime_at"):
+        sleep[field] += 7200
+    proof, diagnostic = verify()
+    assert proof["scheduled_sleep_verified"] is True
+    assert proof["calendar_reboot_verified"] is True
+    assert proof["schedule_revision"] == plan["revision"]
+    assert not diagnostic
+
+
+def test_calendar_revision_pending_reasons_are_bounded_and_non_authorizing():
+    from service1.clientflow_qualification_summary import calendar_diagnostic_counts
+    reasons = {"calendar_plan_delivery_pending": 1, "calendar_prior_schedule_revision": 1}
+    assert calendar_diagnostic_counts(reasons, count=2,
+        row={"not_observed": 2, "fail": 0}) == reasons
+    with pytest.raises(ValueError):
+        calendar_diagnostic_counts(reasons, count=2, row={"not_observed": 1, "fail": 1})

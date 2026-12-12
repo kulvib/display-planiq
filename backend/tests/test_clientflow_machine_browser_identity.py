@@ -126,6 +126,15 @@ def test_dedicated_oidc_scope_only_and_no_caller_selected_client(scope, monkeypa
     assert json.loads(verified.body)["key_possession_verified"] is True
 
 
+def projection_fixture(now, **values):
+    from service1.clientflow_machine_browser_projection import history_digest, release_surface_digest
+    history={"updates":[],"rollbacks":[]}
+    release={"history":history,"history_sha256":history_digest(history),"client":{"id":3}}
+    release["surface_sha256"]=release_surface_digest(release)
+    return {**values, "control": {"presence": {"status": {"status_reported_at": now.isoformat()}}},
+            "release":release}
+
+
 def test_projection_reads_are_signed_sequential_bounded_and_epoch_scoped(scope, monkeypatch):
     from contextlib import contextmanager
     from service1 import clientflow_machine_browser_projection as projection
@@ -138,7 +147,7 @@ def test_projection_reads_are_signed_sequential_bounded_and_epoch_scoped(scope, 
 
     monkeypatch.setattr(identity, "live_scope", live)
     calls = []
-    monkeypatch.setattr(projection, "observe", lambda *args, **kwargs: calls.append(1) or {"read": True})
+    monkeypatch.setattr(projection, "observe", lambda *args, **kwargs: calls.append(1) or projection_fixture(kwargs["now"], read=True))
     actor = caller()
     key, public = new_key()
     doc = identity.issue(actor, public)
@@ -154,7 +163,7 @@ def test_projection_reads_are_signed_sequential_bounded_and_epoch_scoped(scope, 
         identity.read_projection(HEAD, lease["id"], 1, "0" * 128)
     assert not calls
     value = identity.read_projection(HEAD, lease["id"], 1, signed(1))
-    assert value["projection"] == {"read": True} and value["browser_qualification"] is False
+    assert value["projection"]["read"] is True and value["schema_version"] == 4 and value["browser_qualification"] is False
     with pytest.raises(identity.Denied):
         identity.read_projection(HEAD, lease["id"], 1, signed(1))
     scope["epoch"] = "d" * 64
@@ -183,7 +192,7 @@ def test_final_receipt_binds_actual_server_responses_and_original_oidc(scope, mo
     from service1 import clientflow_machine_browser_projection as projection
     from service1 import clientflow_machine_browser_read_receipt as receipt
 
-    stamps = iter([datetime.now(timezone.utc)-timedelta(seconds=2),
+    stamps = iter([datetime.now(timezone.utc)-timedelta(seconds=23),
                    datetime.now(timezone.utc)-timedelta(seconds=1),
                    datetime.now(timezone.utc)])
     @contextmanager
@@ -192,9 +201,14 @@ def test_final_receipt_binds_actual_server_responses_and_original_oidc(scope, mo
         yield None, None, None, None, dict(scope), next(stamps)
 
     monkeypatch.setattr(identity, "live_scope", live)
-    monkeypatch.setattr(projection, "observe", lambda *args, **kwargs: {"name": "Ærlig øvelse"})
+    monkeypatch.setattr(projection, "observe", lambda *args, **kwargs: projection_fixture(kwargs["now"], name="Ærlig øvelse"))
     recorded = []
-    monkeypatch.setattr(receipt, "record", lambda *args, **kwargs: recorded.append((args, kwargs)))
+    monkeypatch.setattr(projection,"observe_release_surface",lambda *a,**k:projection_fixture(kwargs_now())["release"])
+    def kwargs_now():
+        return datetime.now(timezone.utc)
+    monkeypatch.setattr(receipt, "record", lambda *args, **kwargs: recorded.append((args, kwargs)) or
+                        {"isolated_automatic_refresh_verified": True,"machine_order_history_rendered_verified":True,
+                         "machine_release_surface_rendered_verified":True})
     actor = caller()
     key, public = new_key()
     doc = identity.issue(actor, public)
@@ -206,13 +220,15 @@ def test_final_receipt_binds_actual_server_responses_and_original_oidc(scope, mo
         return identity.read_projection(HEAD,lease["id"],sequence,proof)
 
     first = read(1)
-    report = {"schema_version":1,"scope":dict(scope),"run_id":actor["run_id"],
+    report = {"schema_version":4,"scope":dict(scope),"run_id":actor["run_id"],
               "lease_sha256":sha256(lease["id"].encode("ascii")).hexdigest(),
               "response_sha256":[sha256(JSONResponse(first).body).hexdigest(),"f"*64],
-              "rendered_read_pair":True,"fleet_search_round_trip":True}
+              "rendered_read_pair":True,"fleet_search_round_trip":True,"automatic_refresh_verified":True,
+              "machine_history_rendered":True,"machine_history_sha256":first["projection"]["release"]["history_sha256"],
+              "release_surface_rendered":True,"release_surface_sha256":first["projection"]["release"]["surface_sha256"]}
 
     def finalize(value=report, who=actor):
-        sig = key.sign(receipt.DOMAIN+identity.canonical(value)).hex()
+        sig = key.sign(receipt.DOMAIN_V4+identity.canonical(value)).hex()
         return identity.finalize(who,value,sig)
 
     with pytest.raises(identity.Denied):
@@ -228,9 +244,45 @@ def test_final_receipt_binds_actual_server_responses_and_original_oidc(scope, mo
     assert not recorded
     result = finalize()
     assert result["isolated_browser_read_receipt_verified"] is True
+    assert result["isolated_automatic_refresh_verified"] is True
+    assert result["machine_order_history_rendered_verified"] is True
+    assert result["machine_release_surface_rendered_verified"] is True
     assert result["browser_qualification"] is result["physical_qualification"] is False
     assert result["promotion_authorized"] is result["deployment_authorized"] is False
     assert len(recorded)==1 and recorded[0][0][2]==report
     with pytest.raises(identity.Denied):
         finalize()
+    assert identity._verified is None
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_second_read_requires_elapsed_time_and_new_durable_status(scope, monkeypatch, fresh):
+    from contextlib import contextmanager
+    from datetime import datetime, timezone, timedelta
+    from service1 import clientflow_machine_browser_projection as projection
+
+    start = datetime.now(timezone.utc)-timedelta(seconds=25)
+    end = start+timedelta(seconds=21 if not fresh else 1)
+    times = iter((start,end))
+
+    @contextmanager
+    def live(commit):
+        yield None, None, None, None, dict(scope), next(times)
+
+    monkeypatch.setattr(identity,"live_scope",live)
+    monkeypatch.setattr(projection,"observe",lambda *a,**kw:
+        projection_fixture(kw["now"] if fresh else start))
+    actor=caller()
+    key,public=new_key()
+    doc=identity.issue(actor,public)
+    lease=identity.verify(actor,doc["nonce"],signature(key,doc))["lease"]
+
+    def read(sequence):
+        signed={"lease":lease,"scope":scope,"operation":"read_administration","sequence":sequence}
+        return identity.read_projection(HEAD,lease["id"],sequence,
+            key.sign(identity.READ_DOMAIN+identity.canonical(signed)).hex())
+
+    read(1)
+    with pytest.raises(identity.Pending):
+        read(2)
     assert identity._verified is None

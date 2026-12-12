@@ -412,10 +412,25 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                     checks.append(_entry(name,"PASS","trusted_browser_historical_receipt_recovery_and_authenticated_current_cycles",
                         evidence={"projection":proof,"browser":browser_receipt}))
                 else:
-                    support={"projection":proof,"browser":browser_receipt} if same_browser else proof
-                    checks.append(_entry(name, "NOT_OBSERVED",
-                        "authenticated_installation_release_administration_projection_only",
-                        **({"supporting_evidence": support} if support else {})))
+                    # Independent reviewed machine exercise: do not infer
+                    # ordinary human login or human order-receipt recovery.
+                    machine_proof = None
+                    if proof and {row["installation_source"] for row in cycles} == {"server","local"}:
+                        from service1 import clientflow_machine_browser_read_receipt as machine_browser
+                        machine_receipt = machine_browser.observe(session, client_id,
+                            runtime_commit=expected_runtime_commit, now=now)
+                        machine_proof = release_admin.machine_browser_proof(machine_receipt, proof, cycles,
+                            client_id=client_id, epoch=epoch, policy=policy,
+                            boot=live[0]["evidence"]["boot_id"], runtime_commit=expected_runtime_commit)
+                    if machine_proof is not None:
+                        checks.append(_entry(name, "PASS",
+                            "authenticated_machine_release_surface_and_closed_order_journal",
+                            evidence=machine_proof))
+                    else:
+                        support={"projection":proof,"browser":browser_receipt} if same_browser else proof
+                        checks.append(_entry(name, "NOT_OBSERVED",
+                            "authenticated_installation_release_administration_projection_only",
+                            **({"supporting_evidence": support} if support else {})))
             except release_admin.DENIED:
                 checks.append(_entry(name, "FAIL", "authenticated_installation_release_administration_projection_only"))
         elif name == "system_network_diagnostics_configuration_updates" and all(row["state"]=="PASS" for row in live):

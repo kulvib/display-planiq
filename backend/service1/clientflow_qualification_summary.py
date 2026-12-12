@@ -77,7 +77,7 @@ CALENDAR_DIAGNOSTIC_STATES = {
         "calendar_status_missing", "calendar_cycle_missing", "calendar_credential_missing",
         "calendar_boot_grace", "calendar_manual_override",
         "calendar_prior_installation_or_credential", "calendar_reboot_not_yet_observed",
-        "calendar_scheduled_off",
+        "calendar_scheduled_off", "calendar_plan_delivery_pending", "calendar_prior_schedule_revision",
     ), "NOT_OBSERVED"),
     "calendar_evidence_invalid": "FAIL",
 }

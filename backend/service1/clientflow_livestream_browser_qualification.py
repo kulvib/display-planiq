@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -49,6 +50,13 @@ PENDING_PHASES = frozenset({
     "installation_identity", "exercise_scope", "live_same_boot",
     "live_configuration", "display_sleep", "livestream_credential", "quiescence",
     "job_history", "locked_browser_assets", "generation_start",
+    "visual_admission", "active_binding", "active_generation",
+    "active_geometry", "snapshot_binding", "snapshot_geometry",
+    "snapshot_publication", "snapshot_assets", "snapshot_sequence",
+})
+FAILURE_PHASES = PENDING_PHASES | frozenset({
+    "unclassified", "worker_failed", "scope_removed", "job_deadline",
+    "claim_expired", "viewer_ended", "viewer_not_exclusive",
 })
 
 
@@ -119,7 +127,7 @@ def browser_assets(root=ASSET_ROOT):
     return items
 
 
-def manifest_snapshot(raw,generation):
+def manifest_snapshot(raw,generation,*,sequence_floor=None):
     """Select the actual last 3–4 contiguous published segments.
 
     A finite local playlist is constructed from exact durations and files;
@@ -162,8 +170,16 @@ def manifest_snapshot(raw,generation):
             and 3<=len(pairs)<=30 and [p[1] for p in pairs]==list(range(first,first+len(pairs)))
             and len({p[2] for p in pairs})==1 and (init is not None)==(pairs[0][2]=="m4s"),
             "Incomplete or non-contiguous live manifest")
+    # A marker-bound snapshot may contain three eligible segments even
+    # when the fourth-most-recent segment predates the challenge. Never
+    # include that earlier segment merely to fill the four-segment window.
+    if sequence_floor is not None:
+        require(type(sequence_floor) is int and sequence_floor>=0,
+                "Invalid visual sequence floor")
+        pairs = [pair for pair in pairs if pair[1]>sequence_floor]
     selected = pairs[-4:]
-    require(sum(p[3] for p in selected)>=.5,"Insufficient actual media duration")
+    require(3<=len(selected)<=4 and sum(p[3] for p in selected)>=.5,
+            "Insufficient actual post-challenge media duration")
     header = ["#EXTM3U",f"#PLANIQ-GENERATION:{generation}",
               f"#EXT-X-VERSION:{max(7 if init else 3,version or 3)}",
               f"#EXT-X-TARGETDURATION:{target}",f"#EXT-X-MEDIA-SEQUENCE:{selected[0][1]}"]
@@ -178,9 +194,9 @@ def manifest_snapshot(raw,generation):
     return ("\n".join(header)+"\n").encode("ascii"),mapping,[selected[0][1],selected[-1][1]]
 
 
-def snapshot(directory,generation,*,asset_root=ASSET_ROOT):
+def snapshot(directory,generation,*,asset_root=ASSET_ROOT,sequence_floor=None):
     raw = read_regular(directory,"index.m3u8",65536)
-    playlist,mapping,sequence = manifest_snapshot(raw,generation)
+    playlist,mapping,sequence = manifest_snapshot(raw,generation,sequence_floor=sequence_floor)
     items = browser_assets(asset_root)+[asset("index.m3u8",playlist)]
     for name,stored in mapping.items():
         items.append(asset(name,read_regular(directory,stored,MAX_ITEM)))
@@ -271,7 +287,8 @@ def _viewer(session,row):
     return viewers[0]
 
 
-def close(session,row,now,*,success=False,result=None):
+def close(session,row,now,*,success=False,result=None,reason="worker_failed"):
+    require(reason in FAILURE_PHASES, "Invalid browser qualification closure reason")
     viewer = _viewer(session,row)
     require(not success or viewer.ended_at is None,"Qualification viewer already ended")
     if viewer.ended_at is None:
@@ -280,6 +297,10 @@ def close(session,row,now,*,success=False,result=None):
         session.add(viewer)
     row.state = VERIFIED if success else FAILED
     row.result = result if success else None
+    if not success:
+        row.payload = {**row.payload, "failure_phase": reason}
+        logging.getLogger("uvicorn.error").info(
+            "machine_browser_qualification_closed phase=%s", reason)
     row.claim_token_digest = None
     row.lease_expires_at = None
     row.completed_at = row.updated_at = utc(now).replace(tzinfo=None)
@@ -342,6 +363,14 @@ def validate_result(row,result):
 # This lane owns the exact HLS generation and the single machine viewer.
 SHARED_VISUAL_BINDING = ("client_id","deployment_id","release_id","bundle_sha256",
                          "runtime_commit","boot_id","installation_completed_at")
+
+
+def has_active_job(session, client_id):
+    """Read under the shared client lock before reserving another machine lane."""
+    return session.exec(select(LivestreamV2Command.id).where(
+        LivestreamV2Command.client_id == client_id,
+        LivestreamV2Command.command_type == COMMAND,
+        LivestreamV2Command.state.in_(ACTIVE)).limit(1)).first() is not None
 
 
 def visual_candidate(session,client_id,*,runtime_commit,now):
@@ -411,29 +440,35 @@ def stage_visual_snapshot(session,rd_row,rd_bound,proof,now):
     if row is None:
         return
     try:
-        bound=context(session,row.client_id,runtime_commit=rd_bound["runtime_commit"],now=now,execution=True)
-        generation=media.current_generation(session,row.client_id)
-        marker=row.payload["visual"]
-        require(bound==row.payload["binding"] and all(bound[k]==rd_bound[k] for k in SHARED_VISUAL_BINDING)
-                and marker["challenge_sha256"]==proof["challenge_sha256"]
-                and utc(row.created_at)<=utc(rd_row.created_at)<=utc(now)<_deadline(row)
-                and generation is not None and generation.id==row.payload["generation_id"]
-                and generation.state=="running" and not media.explicit_stop_latched(session,row.client_id)
-                and _viewer(session,row).ended_at is None and media.active_viewer_count(session,row.client_id)==1,
-                "Visual snapshot scope changed")
-        status=session.exec(select(LivestreamV2AgentStatus).where(
-            LivestreamV2AgentStatus.client_id==row.client_id)).one_or_none()
-        require(capture_geometry(status,generation,now)==row.payload["geometry"],
-                "Visual snapshot geometry changed")
-        publication=_livestream_publication(status,[generation],client_id=row.client_id,now=now,
-            completed_at=datetime.fromisoformat(bound["installation_completed_at"]))
-        snap=snapshot(Path(safe_client_dir(str(row.client_id))),generation.id)
-        first,last=snap["sequence"]
-        require(marker["sequence_floor"]<first<=last<=generation.last_sequence
-                and publication["observed_sequence_range"][0]<=first,
-                "Visual snapshot predates challenge")
-    except DENIED:
-        close(session,row,now)
+        with _phase("snapshot_binding"):
+            bound=context(session,row.client_id,runtime_commit=rd_bound["runtime_commit"],now=now,execution=True)
+            generation=media.current_generation(session,row.client_id)
+            marker=row.payload["visual"]
+            require(bound==row.payload["binding"] and all(bound[k]==rd_bound[k] for k in SHARED_VISUAL_BINDING)
+                    and marker["challenge_sha256"]==proof["challenge_sha256"]
+                    and utc(row.created_at)<=utc(rd_row.created_at)<=utc(now)<_deadline(row)
+                    and generation is not None and generation.id==row.payload["generation_id"]
+                    and generation.state=="running" and not media.explicit_stop_latched(session,row.client_id)
+                    and _viewer(session,row).ended_at is None and media.active_viewer_count(session,row.client_id)==1,
+                    "Visual snapshot scope changed")
+        with _phase("snapshot_geometry"):
+            status=session.exec(select(LivestreamV2AgentStatus).where(
+                LivestreamV2AgentStatus.client_id==row.client_id)).one_or_none()
+            require(capture_geometry(status,generation,now)==row.payload["geometry"],
+                    "Visual snapshot geometry changed")
+        with _phase("snapshot_publication"):
+            publication=_livestream_publication(status,[generation],client_id=row.client_id,now=now,
+                completed_at=datetime.fromisoformat(bound["installation_completed_at"]))
+        with _phase("snapshot_assets"):
+            snap=snapshot(Path(safe_client_dir(str(row.client_id))),generation.id,
+                sequence_floor=max(marker["sequence_floor"], publication["observed_sequence_range"][0]-1))
+        with _phase("snapshot_sequence"):
+            first,last=snap["sequence"]
+            require(marker["sequence_floor"]<first<=last<=generation.last_sequence
+                    and publication["observed_sequence_range"][0]<=first,
+                    "Visual snapshot predates challenge")
+    except DENIED as exc:
+        close(session,row,now,reason=pending_phase(exc))
         return
     row.payload={**row.payload,"snapshot":snap,"visual_snapshot_at":utc(now).isoformat()}
     row.state=READY
@@ -638,33 +673,42 @@ def tick(session,*,runtime_commit,now):
         if row.state not in ACTIVE:
             return
         # Cleanup is still available if the release/boot/credential changed.
-        if row.client_id not in selected or utc(now)>=_deadline(row) or (
-                row.state==RUNNING and utc(now)>=utc(row.lease_expires_at)):
-            close(session,row,now)
+        if row.client_id not in selected:
+            close(session,row,now,reason="scope_removed")
+            return
+        if utc(now)>=_deadline(row):
+            close(session,row,now,reason="job_deadline")
+            return
+        if row.state==RUNNING and (row.lease_expires_at is None or utc(now)>=utc(row.lease_expires_at)):
+            close(session,row,now,reason="claim_expired")
             return
         try:
-            bound=context(session,row.client_id,runtime_commit=runtime_commit,now=now,execution=True)
-            generation=ls.current_generation(session,row.client_id)
-            require(bound==row.payload["binding"] and generation is not None
-                    and generation.id==row.payload["generation_id"]
-                    and generation.state in {"starting","running"}
-                    and not ls.explicit_stop_latched(session,row.client_id),"Browser job scope changed")
+            with _phase("active_binding"):
+                bound=context(session,row.client_id,runtime_commit=runtime_commit,now=now,execution=True)
+                require(bound==row.payload["binding"],"Browser job scope changed")
+            with _phase("active_generation"):
+                generation=ls.current_generation(session,row.client_id)
+                require(generation is not None and generation.id==row.payload["generation_id"]
+                        and generation.state in {"starting","running"}
+                        and not ls.explicit_stop_latched(session,row.client_id),"Browser job generation changed")
+                if row.state in {READY,RUNNING}:
+                    require(generation.state=="running","Browser qualification generation stopped running")
             if row.state in {READY,RUNNING}:
-                require(generation.state=="running","Browser qualification generation stopped running")
-                _require_job_geometry(session,row,generation,now)
-        except DENIED:
-            close(session,row,now)
+                with _phase("active_geometry"):
+                    _require_job_geometry(session,row,generation,now)
+        except DENIED as exc:
+            close(session,row,now,reason=pending_phase(exc))
             return
         viewer=_viewer(session,row)
         if viewer.ended_at is not None:
-            close(session,row,now)
+            close(session,row,now,reason="viewer_ended")
             return
         viewer.last_seen_at=utc(now).replace(tzinfo=None)
         session.add(viewer)
         # The authenticated graphical coordinator stages the snapshot only
         # after an exact nonce-bound Shout receipt. No arbitrary playback job.
         if ls.active_viewer_count(session,row.client_id)!=1:
-            close(session,row,now)
+            close(session,row,now,reason="viewer_not_exclusive")
         return
     if len(selected)!=1:
         return
@@ -688,6 +732,12 @@ def tick(session,*,runtime_commit,now):
     generation=ls.current_generation(session,cid)
     if generation is not None and generation.state not in {"starting","running"}:
         return
+    # The marker lane has its own cooldown and a shared RD session inventory.
+    # Do not consume a finite HLS attempt until that lane can admit a marker.
+    from . import clientflow_visual_shout_qualification as visual
+    with _phase("visual_admission"):
+        if not visual.livestream_ready(session, bound, now=now):
+            return
     with _phase("locked_browser_assets"):
         browser_assets()  # missing assets must not start any capture
     if generation is None:

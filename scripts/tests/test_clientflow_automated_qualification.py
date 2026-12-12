@@ -36,6 +36,8 @@ def observed(monkeypatch):
         for name in qualification.LIVE_REQUIRED])
     from service1 import clientflow_native_rdp_qualification as native
     monkeypatch.setattr(native,"observe_functional",lambda *a,**k:None)
+    from service1 import clientflow_machine_browser_read_receipt as machine_browser
+    monkeypatch.setattr(machine_browser,"observe",lambda *a,**k:None)
     return policy, database
 
 
@@ -546,3 +548,60 @@ def test_control_room_requires_exact_current_signed_browser_values_and_refresh(m
     assert state("browser_release_administration")=="NOT_OBSERVED"
     projection["update_inventory_projection_verified"]=False
     assert state(gate)=="NOT_OBSERVED"
+
+
+def test_machine_release_browser_requires_exact_shared_surface_and_both_physical_cycles(monkeypatch, observed):
+    from types import SimpleNamespace
+    from service1 import clientflow_qualification_installation as installation
+    from service1 import clientflow_operator_browser_receipt as human
+    from service1 import clientflow_machine_browser_read_receipt as machine
+    from service1 import clientflow_file_qualification as files
+    from service1 import clientflow_terminal_qualification as terminal
+    from service1 import clientflow_visual_shout_qualification as visual
+    from service1 import clientflow_shout_qualification as shout
+    from service1 import clientflow_native_rdp_qualification as rd
+    from service1 import clientflow_livestream_browser_qualification as ls
+    from scripts import clientflow_qualification_control_room as control
+    policy,_=observed
+    for module in (files,terminal,visual,shout,rd,ls,human):
+        monkeypatch.setattr(module,"observe",lambda *a,**k:None)
+    live=[{"check":name,"state":"PASS","source":"synthetic"} for name in qualification.LIVE_REQUIRED]
+    live[0]["evidence"]={"boot_id":"boot"}
+    monkeypatch.setattr(qualification,"observe_live_runtime",lambda *a:live)
+    epoch=SimpleNamespace(id="epoch",completed_at=datetime(2026,12,2,tzinfo=timezone.utc))
+    monkeypatch.setattr(qualification.managed,"latest_order",lambda *a:epoch)
+    monkeypatch.setattr(installation,"resolve",lambda *a,**k:(epoch,policy))
+    monkeypatch.setattr(qualification.release_admin,"reader",lambda s:lambda:{})
+    monkeypatch.setattr(control,"observe",lambda *a,**k:None)
+    projection={"closed_release_projection_verified":True,"installed_version_projection_verified":True,
+        "current_client_id":3,"revision":policy.revision,"target_release_id":policy.target["target_release_id"]}
+    monkeypatch.setattr(qualification.release_admin,"compare_projection",lambda *a,**k:projection)
+    cycles=[{"installation_source":"server"},{"installation_source":"local"}]
+    monkeypatch.setattr(qualification,"observe_cycles",lambda *a:cycles)
+    receipt={"client_id":3,"deployment_id":"epoch","boot_id":"boot","runtime_commit":"c"*40,
+        "release_id":policy.target["target_release_id"],"source_commit":policy.target["source_commit"],
+        "revision":policy.revision,
+        **dict.fromkeys(("isolated_browser_read_receipt_verified","rendered_read_pair",
+          "fleet_search_round_trip","isolated_automatic_refresh_verified",
+          "machine_order_history_rendered_verified","machine_release_surface_rendered_verified"),True),
+        **dict.fromkeys(("browser_qualification","physical_qualification","promotion_authorized",
+                         "deployment_authorized"),False)}
+    def gate():
+        result=run()
+        assert result["promotion_authorized"] is False
+        return next(r for r in result["checks"] if r["check"]=="browser_release_administration")
+    for patch in ({"client_id":4},{"boot_id":"old"},{"deployment_id":"old"},{"runtime_commit":"d"*40},
+                  {"release_id":"other"},{"source_commit":"d"*40},{"revision":-1},
+                  {"machine_release_surface_rendered_verified":False},
+                  {"machine_order_history_rendered_verified":False},{"isolated_automatic_refresh_verified":False},
+                  {"promotion_authorized":True}):
+        monkeypatch.setattr(machine,"observe",lambda *a,**k:{**receipt,**patch})
+        assert gate()["state"]=="NOT_OBSERVED"
+    monkeypatch.setattr(machine,"observe",lambda *a,**k:receipt)
+    assert gate()["state"]=="PASS"
+    assert gate()["evidence"]["human_order_receipt_used"] is False
+    cycles.pop()
+    assert gate()["state"]=="NOT_OBSERVED"
+    cycles.append({"installation_source":"local"})
+    projection["installed_version_projection_verified"]=False
+    assert gate()["state"]=="NOT_OBSERVED"

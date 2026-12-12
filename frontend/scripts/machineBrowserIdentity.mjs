@@ -126,21 +126,31 @@ export async function establish({expected, token, request = boundedJson}) {
 
 export async function finalizeRead({verified, observation, token, runId, request = boundedJson}) {
   assert.ok(observation?.rendered_read_pair === true && observation.fleet_search_round_trip === true &&
+    observation.automatic_refresh_verified === true && observation.machine_history_rendered === true &&
+    observation.release_surface_rendered === true && typeof observation.release_surface_sha256 === "string" &&
+    DIGEST.test(observation.release_surface_sha256) &&
+    typeof observation.machine_history_sha256 === "string" && DIGEST.test(observation.machine_history_sha256) &&
     Array.isArray(observation.response_sha256) && observation.response_sha256.length === 2 &&
     observation.response_sha256.every(value => typeof value === "string" && DIGEST.test(value)) &&
     observation.response_sha256[0] !== observation.response_sha256[1] && RUN.test(runId));
-  const report = {schema_version:1,scope:verified.scope,run_id:runId,
+  const report = {schema_version:4,scope:verified.scope,run_id:runId,
     lease_sha256:createHash("sha256").update(verified.lease.id,"ascii").digest("hex"),
-    response_sha256:observation.response_sha256,rendered_read_pair:true,fleet_search_round_trip:true};
-  const signature = sign(null,Buffer.from("clientflow/machine-browser-read-receipt/v1\0"+canonical(report),"ascii"),
+    response_sha256:observation.response_sha256,rendered_read_pair:true,fleet_search_round_trip:true,
+    automatic_refresh_verified:true,machine_history_rendered:true,
+    machine_history_sha256:observation.machine_history_sha256,
+    release_surface_rendered:true,release_surface_sha256:observation.release_surface_sha256};
+  const signature = sign(null,Buffer.from("clientflow/machine-browser-read-receipt/v4\0"+canonical(report),"ascii"),
     verified.privateKey).toString("hex");
   const result = await request(BASE+"/read-receipt",{method:"POST",
     headers:{Authorization:"Bearer "+token,Accept:"application/json","Content-Type":"application/json"},
     body:JSON.stringify({report,signature})},{pending:true});
   if (result === null) return false;
-  keys(result,["schema_version","isolated_browser_read_receipt_verified","browser_qualification",
+  keys(result,["schema_version","isolated_browser_read_receipt_verified","isolated_automatic_refresh_verified",
+    "machine_order_history_rendered_verified","machine_release_surface_rendered_verified","browser_qualification",
     "physical_qualification","deployment_authorized","promotion_authorized"]);
-  assert.ok(result.schema_version === 1 && result.isolated_browser_read_receipt_verified === true &&
+  assert.ok(result.schema_version === 4 && result.isolated_browser_read_receipt_verified === true &&
+    result.machine_release_surface_rendered_verified === true &&
+    result.isolated_automatic_refresh_verified === true && result.machine_order_history_rendered_verified === true &&
     result.browser_qualification === false && result.physical_qualification === false &&
     result.deployment_authorized === false && result.promotion_authorized === false);
   return true;
@@ -164,7 +174,7 @@ async function main(env) {
   console.log("MACHINE_BROWSER_KEY=VERIFIED_NOT_AUTHORIZED");
   const observation = await runMachineBrowserRead({verified, chrome:env.CHROME_PATH});
   const stored = observation && await finalizeRead({verified,observation,token,runId:expected.runId});
-  console.log(stored ? "MACHINE_BROWSER_READ=JOURNAL_VERIFIED_NOT_QUALIFIED" : "MACHINE_BROWSER_READ=PENDING");
+  console.log(stored ? "MACHINE_BROWSER_READ=SHARED_RELEASE_SURFACE_JOURNAL_VERIFIED_NOT_AUTHORIZED" : "MACHINE_BROWSER_READ=PENDING");
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

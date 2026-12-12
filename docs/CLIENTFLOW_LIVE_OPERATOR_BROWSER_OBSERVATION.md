@@ -421,3 +421,265 @@ This proves only the actual isolated machine surface's two reads and fleet
 search, not ordinary Control Room tabs/automatic refresh, historical order
 recovery, simultaneous native RD and live HLS playback, or promotion. The
 existing 33 predicates and authorization requirements remain unchanged.
+
+
+
+## 69F-I283 — coordinated machine marker admission and bounded closure diagnostics
+
+The 1265 read-only audit recorded three terminal failed HLS jobs, none claimed
+by the browser worker, none with a staged snapshot, and one with a visual
+binding. The first job overlapped a native RD qualification. Exact historical
+closure reasons were not stored. Do not infer the remaining causes from this
+overlap. The three-attempt limit remains unchanged.
+
+Under the existing per-client lock, HLS now checks the visual lane's current
+RD occupancy, exact shared binding, current compositor surface and independent
+marker retry eligibility before creating a generation/viewer/job. Other
+autonomous native RD and file probes defer while the HLS job is active. The
+ordinary user RD, file and livestream routes remain unchanged; ordinary user
+activity is never blocked by this new machine-lane admission check. The visual
+reservation still independently revalidates the binding and all prerequisites.
+No cooldown, lease, explicit-stop rule, proof predicate or attempt cap is
+relaxed.
+
+Failed HLS jobs now retain only a fixed allowlisted `failure_phase` in the
+existing payload; `result` remains null and viewer/claim cleanup is unchanged.
+The fixed phase is also logged without exception strings, credentials, IDs or
+media. Historical failed jobs without the field remain valid. Snapshot
+binding, geometry, publication, asset and sequence checks remain fail-closed.
+This is diagnosis and scheduling, not a new authorization or PASS producer.
+
+Calendar remains bound to actual next-day scheduled sleep/wake/reboot and
+the current installation/credential. The 1265 calendar audit at 18:27 CET
+showed the first eligible sleep on December 12 at 20:00 CET and wake on
+December 13 at 09:00 CET. Do not reset the installation just to qualify it.
+
+The isolated OIDC Chromium journal is supporting evidence only. Ordinary
+Control Room, Releases, historical order receipts and concurrent RD/LS still
+require an independently authenticated full functional producer. This change
+does not satisfy those gates or authorize promotion. Track the remaining work
+in #614 and consolidate the final procedure in #613.
+
+
+## 69F-I284 — actual automatic refresh in the keyless browser lane (v2)
+
+The canonical OIDC runner remains an isolated, read-only machine principal.
+It still receives exactly two one-use signed reads, with no user cookie or
+general API credential. The first is initiated by the real Chromium click.
+The second is consumed by a visible mounted React page after a 20-second
+automatic refresh interval; a hidden/unmounted page cancels that scheduled
+read. The runner must not click or issue an injected network request for
+the second read. The page renders the additional content-free diagnostic
+service states, uptime, UTC time and diagnostic/status timestamps from the
+verified production projection. It uses existing production presentation
+functions; no ordinary operator UI or layout has changed.
+
+The server independently records the exact response digests and durable
+Status-agent observation times, requires the second sample to advance by at
+least 20 seconds and the durable Status observation to be strictly newer,
+and refuses stale or early refreshes. HTTP pending does not become a PASS.
+The lease lifetime and two-read cap remain unchanged. The v2 signature has
+a distinct domain and covers the automatic refresh assertion; finalization
+requires the actual original OIDC caller, exact epoch and server-observed
+response digests. Older v1 journals remain independently readable and
+cannot become v2 automatic-refresh evidence.
+
+The receipt is still explicitly non-authorizing and does not prove the
+ordinary realtime subscription, human-order receipt completeness or
+simultaneous ordinary RD/LS. These are separate remaining integration
+requirements in #614. No gate predicate has been relaxed, no calendar
+deadline is bypassed, and no new client release is created by this change.
+
+
+
+## 69F-I285 — bounded historical order discovery across multi-client batches
+
+The ordinary managed update receipt is anchored only to the first deployment
+in a batch. The previous historical discovery joined only that anchor's client
+and could omit a genuine receipt for another client in the same order. Both
+ordinary locator discovery and readiness diagnostics now select the exact
+client's anchor or structural JSONB target membership before applying the
+existing 100-row bound. SQLite regression coverage uses equivalent JSON
+membership; the PostgreSQL statement is checked for structural containment.
+
+This is candidate selection only. The original verified receipt, immutable
+actor, every deployment reference, target release, historical completion and
+anchor are still independently validated. Invalid, foreign-actor or
+incomplete receipts remain non-qualifying. Rollback candidates remain
+client-anchor scoped. No new order, actor session, receipt, client privilege or
+PASS is minted. A partial human order history on Viborg1 may still be genuinely
+partial; the audit does not establish that the missing receipts exist.
+
+The full ordinary functional browser contract still requires active human
+authorization, an actual ordinary native RD relay and a trusted signed browser
+report. The machine-only OIDC read journal cannot satisfy those predicates.
+An automated principal for actual UI and media exercise must be explicitly
+purpose-bound and reviewed as a distinct authority boundary; it must never
+impersonate a superadmin or manufacture historical human order receipts.
+
+
+## 69F-I286-A — calendar revision transitions remain non-qualifying
+
+The actual Calendar scheduler publishes its current fetched plan revision
+and retains the preceding accepted cycle in its local journal. A legitimate
+calendar edit can therefore temporarily leave a prior-revision cycle or a
+not-yet-delivered plan. The former observer treated any revision difference
+as invalid evidence before checking the installation epoch. The server now
+distinguishes a well-formed authenticated historical cycle from malformed
+identity or chronology: current plan delivery pending and prior schedule
+revision are explicit bounded NOT_OBSERVED reasons. Both still block
+promotion. No historical cycle is accepted across revisions; malformed
+client/credential/revision or impossible chronology still fails, and all
+exact boundary, reboot, uptime and kiosk checks remain necessary for PASS.
+The client scheduler is unchanged.
+
+On December 12 the operator changed Viborg1's sleep from 20:00 to 22:00 CET.
+Render reported calendar_evidence_invalid afterward. This is consistent with
+the identified revision mismatch path, but the exact live revision pair has
+not been independently read. Preserve the active installation and allow the
+actual scheduled sleep/wake/reboot cycle. No forced reboot or simulated
+calendar boundary is required.
+
+
+## 69F-I286-B — exact marker-bound snapshot segment selection
+
+The finite HLS snapshot contract previously selected the last four segments
+before applying the visual challenge sequence floor. When exactly three of
+those segments were post-challenge, an otherwise eligible snapshot could be
+rejected because the fourth was pre-challenge. Select only the published
+contiguous suffix strictly after the marker floor and within the currently
+reported publication start, then retain the last three or four segments.
+Reject a shorter suffix. Full original manifest integrity, current generation,
+asset hashes, visual journal, marker-frame decoding, native geometry,
+bounded job lifetime and independent restored kiosk proof remain required.
+No old frames, longer media retention, additional viewer, retry expansion or
+new release authority is introduced. TS and fMP4 selection and exact asset
+reads are covered by regression tests. This fixes a demonstrated source
+contract defect, not a confirmed cause of every historical failed job.
+
+
+## 69F-I287 — actual machine order history in shared Releases browser UI
+
+The automated runner must not depend on invented historical human orders.
+Machine orders retain distinct authority. The exact current successful
+installation, verified Server rollback/return and Local rollback/return
+are independently revalidated with existing machine-install and
+selected-reinstall verifiers. Three successful logical deployments form
+one exact chain, including the verified recovery-retry link where present.
+Both rollback documents carry validated machine authority and authenticated
+closed physical outcomes. Only the selected client's ordinary history
+presentation fields are exposed; no credentials, signed grants, or raw
+approval documents leave the server.
+
+The v3 OIDC browser read surface renders the shared production
+ClientFlowOperationHistory component (ordinary Releases layout unchanged).
+Actual Chromium opens and closes each details control, observes every
+deployment/rollback ID, version, terminal outcome and Server/Local
+source, and repeats after automatic refresh. It signs both exact HTTPS
+response digests and the machine-history digest. The server requires the
+same verified history on both reads, again inside finalization, and
+independently when observing the persisted receipt. Earlier v1/v2
+journals remain verifiable as supporting evidence only.
+
+This completes the machine-order-history browser lane, not the complete
+ordinary release-administration gate. The actual shared Control Room,
+concurrent native RD/LS browser exercise and purpose-bound full functional
+receipt remain outstanding. No human receipt is reclassified, no new
+order authority is created, and all 33 promotion predicates are unchanged.
+No physical PASS is inferred from this journal. Track integration in
+#614 and final procedure in #613.
+
+
+## 69F-I288 — purpose-bound shared Releases browser verification
+
+The machine-authorized path remains distinct from the attended operator
+receipt. The closed release projection must have complete client,
+deployment, rollback and recovery inventories, no active order or pending
+recovery, a verified history, and the exact installed client. Only aggregate
+counts, the selected client, and the independently verified logical
+install/Server/Local cycle history reach the machine browser.
+
+The runner exercises shared Releases presentation components: catalog,
+active inventory, fleet search, collapsed history, history pagination and
+each actual operation's details. The second signed HTTPS read is
+automatic and requires advancing authenticated status. v4 binds the stable
+surface digest to both response digests and the same machine history.
+Finalization and independent observation revalidate that surface. Earlier
+v1-v3 receipts cannot satisfy the machine release gate. Receipts stay
+immutable, one per exact surface, bounded to 32 per installation/boot/
+runtime epoch; changed surfaces require fresh observation.
+
+The release-administration gate now distinguishes the existing ordinary
+human receipt from the reviewed machine exercise with exact v4 shared
+presentation and both independently verified rollback/forward-reinstall
+cycles. The machine route does not test a human login or initiate new
+orders. The receipt alone is not a physical PASS or authorization. No
+human receipt is reclassified. Other gates, ordinary superadmin
+authorization and release permission remain unchanged. Actual live
+observation, not CI or the existence of this code, determines PASS.
+
+
+### 69F-I288-B — shared read-surface regression closure
+
+CI run 49017442902 passed 5657 tests but failed the existing Python
+source gate for event-driven operator history: the assertion still
+expected ClientFlowDeploymentHistory to be directly mounted by
+ClientFlowReleaseAdministration. The history is now mounted via the
+shared ReleaseActionStatus and ReleaseHistoryAccordion components.
+The source gate follows both actual consumers and retains the
+bounded superadmin endpoint, on-demand client history, event-driven
+realtime refresh and no periodic database reads. No test is skipped.
+
+A second source-contract audit identified that the machine release
+surface required an empty pending rollback inventory but did not
+validate the accompanying rollback_queue before rendering it as verified.
+The ordinary activeRollbackHistory path also validates queue completeness,
+authorization=false, boolean delivery state, a positive safe-integer
+observation timestamp and exact entries. The machine path now requires
+the equivalent verified empty queue. Missing, incomplete, malformed or
+nonempty queues are rejected; both valid delivery modes remain supported.
+No authorization or raw queue contents are exported. Regression cases
+cover the malformed and valid empty-queue variants. This does not claim
+physical observation or complete ordinary-browser equivalence.
+
+
+## 69F-I289-A — shared Control Room read presentation
+
+Extract the actual ordinary diagnostic row/status dot and browser refresh
+configuration field as pure shared components, preserving ordinary labels,
+layout, copy controls and permission-controlled inputs. Share actual date,
+uptime, network, version, fullscreen and critical-service presentation.
+The scoped machine surface uses these production primitives rather than a
+separate list of simulated green strings. Chromium compares visible row
+values, diagnostic levels and the disabled numeric configuration input
+against the two exact authenticated HTTPS projections. The selected
+public fields include separate NTP enabled/synchronized, actual service
+state, package counts and formatted timestamps. No private IP, MAC,
+kiosk URL or arbitrary client data is exported to the machine runner.
+No new database polling, login, order or configuration mutation is added.
+
+This is a shared read-presentation implementation, not the complete
+Control Room gate. The original full operator evidence additionally
+requires actual network type/address/interface, kiosk URL and actual
+current Livestream diagnostics. Those requirements remain in the
+independent operator verifier; no PASS is awarded from the restricted
+machine presentation. RD/LS concurrent playback and actual media
+qualification remain independent. Regression checks retain the
+ordinary rendering and read-only constraints.
+
+
+### 69F-I289-B — complete failed-CI source-contract closure
+
+CI 49019830385 failed five tests after the shared Control Room refactor:
+two backend source contracts for browser-refresh configuration, frontend
+fullscreen and independent global liveness source contracts, and the
+repository-wide JSX binding guard for the injected copy component.
+5668 Python tests and 602 frontend tests passed; PostgreSQL smoke and
+Ubuntu 26.04 executable proofs passed. The source contracts now follow
+the actual ordinary consumer and shared implementation. The single
+kiosk/refresh desired-state write, authorization, allowed interval,
+fullscreen values, independent network diagnostics and canonical online
+authority remain unchanged. The injected copy component is explicitly
+bound in the ordinary row implementation, with regression coverage
+ensuring the restricted machine does not supply it. The global JSX
+guard is unchanged. No test is skipped or replaced by a physical PASS.

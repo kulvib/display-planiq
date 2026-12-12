@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import {criticalServiceDefinitions} from "../src/utils/controlRoomReadValues.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -49,23 +50,29 @@ test("kiosk URL accepts a bare hostname and validates it as HTTPS", () => {
 
 test("diagnostic labels point to canonical units instead of obsolete agents", () => {
   const info = read("src/pages/clientdetailspage/ClientDetailsInfoSection.jsx");
-  assert.match(info, /Browser Guard/);
-  assert.match(info, /clientflow-browser-guard\.service/);
-  assert.match(info, /clientflow-terminal-agent\.service/);
-  assert.match(info, /clientflow-root-terminal-broker\.socket/);
+  const shared = read("src/utils/controlRoomReadValues.mjs");
+  const actual = info + "\n" + shared;
+  assert.match(info, /sharedCriticalServiceRows\(client\)/);
+  assert.match(actual, /Browser Guard/);
+  assert.match(actual, /clientflow-browser-guard\.service/);
+  assert.match(actual, /clientflow-terminal-agent\.service/);
+  assert.match(actual, /clientflow-root-terminal-broker\.socket/);
   assert.match(info, /clientflow-remote-desktop-agent\.service/);
   assert.match(info, /clientflow-livestream-producer\.service/);
   assert.match(info, /clientflow-system-broker\.socket/);
-  assert.doesNotMatch(info, /clientflow_browser_guard\.service/);
-  assert.doesNotMatch(info, /clientflow_ubuntu_update\.service/);
-  assert.doesNotMatch(info, /clientflow_local_reboot_reporter\.service/);
-  assert.doesNotMatch(info, /clientflow_local_shutdown_reporter\.service/);
+  assert.doesNotMatch(actual, /clientflow_browser_guard\.service/);
+  assert.doesNotMatch(actual, /clientflow_ubuntu_update\.service/);
+  assert.doesNotMatch(actual, /clientflow_local_reboot_reporter\.service/);
+  assert.doesNotMatch(actual, /clientflow_local_shutdown_reporter\.service/);
 });
 
 test("every ClientFlow systemd unit named by diagnostics exists in the canonical payload", () => {
   const info = read("src/pages/clientdetailspage/ClientDetailsInfoSection.jsx");
-  const referencedUnits = [...info.matchAll(/unit: "(clientflow[^"]+\.(?:service|socket|timer|target))"/g)]
-    .map((match) => match[1]);
+  const referencedUnits = [
+    ...criticalServiceDefinitions.map(([, ,unit])=>unit),
+    ...[...info.matchAll(/unit: "(clientflow[^"]+\.(?:service|socket|timer|target))"/g)].map(match=>match[1]),
+  ];
+  assert.ok(criticalServiceDefinitions.length >= 6);
   assert.ok(referencedUnits.length > 0);
 
   const systemdRoot = path.join(REPO_ROOT, "client", "systemd");
@@ -77,8 +84,12 @@ test("every ClientFlow systemd unit named by diagnostics exists in the canonical
 test("Browser Guard refresh policy is dynamically editable under Display configuration", () => {
   const info = read("src/pages/clientdetailspage/ClientDetailsInfoSection.jsx");
   assert.match(info, /browser_refresh_interval_sec/);
-  assert.match(info, /Automatisk browser refresh \(sek\.\)/);
-  assert.match(info, /0 = slået fra\. Ellers 60–86400 sekunder\./);
+  const shared=read("src/pages/clientdetailspage/ControlRoomReadPrimitives.jsx");
+  assert.match(info, /<BrowserRefreshIntervalField value=\{form\.browser_refresh_interval_sec\}/);
+  assert.match(info, /editable=\{canEditBrowserMaintenance\}/);
+  assert.match(shared, /Automatisk browser refresh \(sek\.\)/);
+  assert.match(shared, /0 = slået fra\. Ellers 60–86400 sekunder\./);
+  assert.match(shared, /disabled=\{disabled \|\| !editable\}/);
   assert.match(info, /return \{ kiosk_url: kioskUrl, browser_refresh_interval_sec: refreshSeconds \}/);
   assert.match(info, /apiUpdateClient\(client\.id, payload\)/);
 });

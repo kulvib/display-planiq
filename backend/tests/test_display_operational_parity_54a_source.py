@@ -58,7 +58,14 @@ def test_browser_guard_uses_dynamic_display_configuration_and_loopback_devtools(
     assert "clientflow-browser-guard.service" in target
     assert '"service_browser_guard_status": "clientflow-browser-guard.service"' in backend
     assert 'browser_refresh_interval_sec' in frontend
-    assert '0 = slået fra. Ellers 60–86400 sekunder.' in frontend
+    shared = read("frontend/src/pages/clientdetailspage/ControlRoomReadPrimitives.jsx")
+    machine = read("frontend/src/qualification/MachineBrowserReadOnly.jsx")
+    assert '<BrowserRefreshIntervalField value={form.browser_refresh_interval_sec}' in frontend
+    assert 'editable={canEditBrowserMaintenance}' in frontend
+    assert '0 = slået fra. Ellers 60–86400 sekunder.' in shared
+    assert 'inputProps={{min:0,max:86400,step:1,' in shared
+    assert 'disabled={disabled || !editable}' in shared
+    assert '<BrowserRefreshIntervalField value={String(control.browser_refresh_interval_sec)} disabled proofKey="refresh_interval"/>' in machine
 
     # Hide-only mode must not consent, scan arbitrary DOM or override JS APIs.
     assert 'VERSION = "1.7.0"' in guard

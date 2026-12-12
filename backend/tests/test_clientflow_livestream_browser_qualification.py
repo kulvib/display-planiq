@@ -387,3 +387,114 @@ def test_exact_visual_binding_rejects_wrong_purpose_generation_floor_and_install
     rd_bound["boot_id"]="different"
     with pytest.raises(ValueError):
         q.verify_visual_binding(db,row,now=now,completed_at=now)
+
+
+
+@pytest.mark.parametrize("blocked", ["busy","missing_binding","different_epoch","surface","cooldown",None])
+def test_marker_admission_precedes_hls_attempt(monkeypatch, blocked):
+    from service1 import clientflow_visual_shout_qualification as visual
+    bound={key:"same" for key in q.SHARED_VISUAL_BINDING}
+    bound["client_id"]=27
+    now=datetime.now(timezone.utc)
+    calls=[]
+    monkeypatch.setattr(visual,"remote_desktop_busy",lambda *a,**k:blocked=="busy")
+    def context(*a,**k):
+        calls.append("context")
+        if blocked=="missing_binding":
+            return None
+        return {**bound,"boot_id":"other"} if blocked=="different_epoch" else dict(bound)
+    monkeypatch.setattr(visual,"context",context)
+    monkeypatch.setattr(visual,"surface_after",lambda *a,**k:blocked!="surface")
+    def may_attempt(*a,**k):
+        assert k["reason"]==visual.LS_REASON
+        calls.append("marker_budget")
+        return blocked!="cooldown"
+    monkeypatch.setattr(visual,"may_attempt",may_attempt)
+    assert visual.livestream_ready(None,bound,now=now) is (blocked is None)
+    if blocked=="busy":
+        assert not calls
+    elif blocked in ("missing_binding","different_epoch","surface"):
+        assert calls==["context"]
+    else:
+        assert calls==["context","marker_budget"]
+
+
+def test_failed_job_records_fixed_phase_without_fabricating_result(monkeypatch,caplog):
+    row=SimpleNamespace(payload={"binding":{"runtime_commit":"a"*40}},
+        state=q.WAITING,result=None,claim_token_digest="private",lease_expires_at=None)
+    viewer=SimpleNamespace(ended_at=None,end_reason=None)
+    saved=[]
+    monkeypatch.setattr(q,"_viewer",lambda *_:viewer)
+    session=SimpleNamespace(add=saved.append)
+    now=datetime.now(timezone.utc)
+    with pytest.raises(ValueError):
+        q.close(session,row,now,reason="private exception")
+    assert not saved and viewer.ended_at is None
+    with caplog.at_level("INFO",logger="uvicorn.error"):
+        q.close(session,row,now,reason="snapshot_sequence")
+    assert row.state==q.FAILED and row.result is None
+    assert row.payload["failure_phase"]=="snapshot_sequence"
+    assert row.claim_token_digest is None and row.lease_expires_at is None
+    assert viewer.end_reason=="qualification_closed"
+    assert viewer.ended_at==row.completed_at
+    assert "phase=snapshot_sequence" in caplog.text
+    assert "private" not in caplog.text
+
+
+@pytest.mark.parametrize("lane",["file","rd"])
+def test_other_machine_lanes_do_not_reserve_during_marker_job(monkeypatch,lane):
+    from service1 import clientflow_file_qualification as file_gate
+    from service1 import clientflow_native_rdp_qualification as rd
+    bound={"client_id":27,"credential_id":"credential","token_version":1}
+    now=datetime.now(timezone.utc)
+    monkeypatch.setattr(q.managed,"lock_system_client",lambda *_:None)
+    monkeypatch.setattr(q.managed,"require_quiescent_release_authority",lambda *a,**k:None)
+    monkeypatch.setattr(q,"has_active_job",lambda session,cid:cid==27)
+    monkeypatch.setattr(file_gate,"binding",lambda *a,**k:bound)
+    monkeypatch.setattr(file_gate,"may_attempt",lambda *a,**k:True)
+    monkeypatch.setattr(rd,"functional_context",lambda *a,**k:bound)
+    monkeypatch.setattr(rd,"_functional_attempts",lambda *a:[])
+    session=object()  # Any attempted reservation/DB query fails this test.
+    args=dict(credential_id="credential",token_version=1,runtime_commit="a"*40,now=now)
+    if lane=="file":
+        assert file_gate.reserve(session,27,challenge=object(),**args) is None
+    else:
+        assert rd.reserve_functional(session,27,**args) is None
+
+
+@pytest.mark.parametrize("ext",["ts","m4s"])
+def test_marker_snapshot_selects_three_or_four_strictly_post_challenge_segments(ext):
+    raw=playlist(ext)
+    for floor,expected in [(41,[42,45]),(42,[43,45])]:
+        finite,mapping,sequence=q.manifest_snapshot(raw,GEN,sequence_floor=floor)
+        assert sequence==expected
+        media=[name for name in mapping if name.startswith("segment-")]
+        assert [int(name[8:17]) for name in media]==list(range(expected[0],expected[1]+1))
+        assert f"#EXT-X-MEDIA-SEQUENCE:{expected[0]}".encode() in finite
+        assert all(int(name[8:17])>floor for name in media)
+        assert ("init.mp4" in mapping)==(ext=="m4s")
+        assert finite.endswith(b"#EXT-X-ENDLIST\n")
+    for floor in (43,44,45,46,-1,True,"42"):
+        with pytest.raises(ValueError):
+            q.manifest_snapshot(raw,GEN,sequence_floor=floor)
+
+
+@pytest.mark.parametrize("ext",["ts","m4s"])
+def test_snapshot_reads_and_hashes_only_eligible_assets(tmp_path,monkeypatch,ext):
+    raw=playlist(ext)
+    (tmp_path/"index.m3u8").write_bytes(raw)
+    monkeypatch.setattr(q,"browser_assets",lambda *_:[])
+    for n in range(43,46):
+        (tmp_path/f"g-{GEN}-segment-{n:09d}.{ext}").write_bytes(f"actual-{n}".encode())
+    if ext=="m4s":
+        (tmp_path/f"g-{GEN}-init.mp4").write_bytes(b"init")
+    # Segment 42 is deliberately absent. It must not be read for this job.
+    snap=q.snapshot(tmp_path,GEN,sequence_floor=42)
+    assert snap["sequence"]==[43,45]
+    assert snap["manifest_sha256"]==q.digest(raw)
+    assert snap["assets"][0]==q.asset("index.m3u8",snap["playlist"].encode("ascii"))
+    for name in snap["media"]:
+        assert q.asset(name,(tmp_path/snap["media"][name]).read_bytes()) in snap["assets"]
+    assert not any("000000042" in item["name"] for item in snap["assets"])
+    with pytest.raises(ValueError):
+        q.snapshot(tmp_path,GEN,sequence_floor=43)
