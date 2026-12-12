@@ -160,10 +160,10 @@ export default function ClientFlowDeploymentHistory({ rows = [], showClient = tr
 export function ClientFlowOperationHistory({rows}) {
   if (!rows.length) return <Typography color="text.secondary">Ingen afsluttede handlinger registreret.</Typography>;
   return <Stack spacing={1.5}>
-    {rows.map(row=>row.type==="update" ? <Box key={row.key}>
+    {rows.map(row=>row.type==="update" ? <Box key={row.key} data-operation-key={row.key}>
       <Typography variant="caption" color="text.secondary">Opdatering</Typography>
       <ClientFlowDeploymentHistory rows={[row.item]} compact />
-    </Box> : <Box key={row.key} sx={{borderBottom:1,borderColor:"divider",pb:1}}>
+    </Box> : <Box key={row.key} data-operation-key={row.key} sx={{borderBottom:1,borderColor:"divider",pb:1}}>
       <Typography variant="caption" color="text.secondary">Rollback</Typography>
       <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center">
         <Typography fontWeight={750}>{row.item.client_name || "Klient #"+row.item.client_id} · {row.sourceVersion} → {row.targetVersion}</Typography>

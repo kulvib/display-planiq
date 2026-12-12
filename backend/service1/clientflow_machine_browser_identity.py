@@ -241,7 +241,7 @@ def read_projection(commit, lease_id, sequence, signature):
                 raise Pending("Qualification epoch changed")
             result = observe(session, policy, epoch, bound, scope, now=now)
         require(int(time.time()) < record["lease"]["expires_at"])
-        response = {"schema_version": 2, "scope": scope, "sequence": sequence,
+        response = {"schema_version": 3, "scope": scope, "sequence": sequence,
                     "sampled_at": now.isoformat(), "projection": result,
                     "browser_qualification": False, "deployment_authorized": False,
                     "promotion_authorized": False}
@@ -251,7 +251,8 @@ def read_projection(commit, lease_id, sequence, signature):
         from . import clientflow_machine_browser_read_receipt as receipt
         entry = receipt.read_metadata(response,
             hashlib.sha256(JSONResponse(response).body).hexdigest())
-        if sequence == 2 and not receipt.advances_read(record["reads"][0], entry):
+        if sequence == 2 and (not receipt.advances_read(record["reads"][0], entry)
+                              or record["reads"][0]["history_sha256"] != entry["history_sha256"]):
             raise Pending("Fresh automatic status observation unavailable")
         record["reads"].append(entry)
         _verified = record
@@ -277,7 +278,7 @@ def finalize(caller_identity, report, signature):
                 and record["next_sequence"] == MAX_READS + 1
                 and len(record["reads"]) == MAX_READS
                 and int(time.time()) < record["lease"]["expires_at"])
-        require(report.get("schema_version") == 2)
+        require(report.get("schema_version") == 3)
         receipt.validate_report(report, signature, record["public_key"])
         require(report["scope"] == record["scope"]
                 and report["run_id"] == caller_identity["run_id"]
@@ -285,14 +286,18 @@ def finalize(caller_identity, report, signature):
                 and report["response_sha256"] == [read["sha256"] for read in record["reads"]])
         # Consume before persistence. Ambiguous writes cannot be repeated.
         _verified = None
-        with live_scope(caller_identity["runtime_commit"], journal=True) as (session, _, _, _, scope, now):
+        with live_scope(caller_identity["runtime_commit"], journal=True) as (session, policy, epoch, _, scope, now):
             if scope != record["scope"] or int(time.time()) >= record["lease"]["expires_at"]:
                 raise Pending("Qualification epoch or lease changed")
+            from .clientflow_machine_browser_projection import observe_history, history_digest
+            require(history_digest(observe_history(session, policy, epoch, scope, now=now))
+                    == report["machine_history_sha256"])
             result = receipt.record(session, scope, report, signature, record["public_key"],
                                     record["reads"], now=now)
-            require(result.get("isolated_automatic_refresh_verified") is True)
-        return {"schema_version": 2, "isolated_browser_read_receipt_verified": True,
-                "isolated_automatic_refresh_verified": True,
+            require(result.get("isolated_automatic_refresh_verified") is True
+                    and result.get("machine_order_history_rendered_verified") is True)
+        return {"schema_version": 3, "isolated_browser_read_receipt_verified": True,
+                "isolated_automatic_refresh_verified": True, "machine_order_history_rendered_verified": True,
                 "browser_qualification": False, "physical_qualification": False,
                 "deployment_authorized": False, "promotion_authorized": False}
     finally:

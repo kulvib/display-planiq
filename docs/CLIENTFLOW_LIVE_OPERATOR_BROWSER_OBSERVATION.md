@@ -556,3 +556,35 @@ No old frames, longer media retention, additional viewer, retry expansion or
 new release authority is introduced. TS and fMP4 selection and exact asset
 reads are covered by regression tests. This fixes a demonstrated source
 contract defect, not a confirmed cause of every historical failed job.
+
+
+## 69F-I287 — actual machine order history in shared Releases browser UI
+
+The automated runner must not depend on invented historical human orders.
+Machine orders retain distinct authority. The exact current successful
+installation, verified Server rollback/return and Local rollback/return
+are independently revalidated with existing machine-install and
+selected-reinstall verifiers. Three successful logical deployments form
+one exact chain, including the verified recovery-retry link where present.
+Both rollback documents carry validated machine authority and authenticated
+closed physical outcomes. Only the selected client's ordinary history
+presentation fields are exposed; no credentials, signed grants, or raw
+approval documents leave the server.
+
+The v3 OIDC browser read surface renders the shared production
+ClientFlowOperationHistory component (ordinary Releases layout unchanged).
+Actual Chromium opens and closes each details control, observes every
+deployment/rollback ID, version, terminal outcome and Server/Local
+source, and repeats after automatic refresh. It signs both exact HTTPS
+response digests and the machine-history digest. The server requires the
+same verified history on both reads, again inside finalization, and
+independently when observing the persisted receipt. Earlier v1/v2
+journals remain verifiable as supporting evidence only.
+
+This completes the machine-order-history browser lane, not the complete
+ordinary release-administration gate. The actual shared Control Room,
+concurrent native RD/LS browser exercise and purpose-bound full functional
+receipt remain outstanding. No human receipt is reclassified, no new
+order authority is created, and all 33 promotion predicates are unchanged.
+No physical PASS is inferred from this journal. Track integration in
+#614 and final procedure in #613.

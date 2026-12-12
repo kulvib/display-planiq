@@ -5,6 +5,8 @@ comparators. Return only the explicitly allowed display fields, not another
 client, a credential, raw runtime payload, kiosk URL, MAC or IP address.
 No user is fabricated and no release/physical PASS is generated.
 """
+import hashlib
+
 from fastapi.encoders import jsonable_encoder
 
 from .client_domain_models import DisplayDesiredConfiguration
@@ -20,6 +22,85 @@ from scripts.clientflow_qualification_release_administration import reader, comp
 def require(ok):
     if not ok:
         raise ValueError("Verified machine browser projection unavailable")
+
+
+def history_digest(history):
+    from .clientflow_machine_browser_identity import canonical
+    return hashlib.sha256(canonical(history)).hexdigest()
+
+
+def observe_history(session, policy, epoch, scope, *, now):
+    """Actual authenticated machine install, Server rollback/return, Local rollback/return."""
+    from . import clientflow_managed_rollout as managed
+    from . import clientflow_machine_install as machine
+    from . import clientflow_machine_rollback as rollback
+    from . import clientflow_managed_rollback_preparation as prep
+    from . import clientflow_managed_rollback_closure as closure
+    from .clientflow_rollback_archive_reference import load_reference
+    from .models import Client
+    from scripts.clientflow_qualification_reentry import observe_cycles
+
+    cid = scope["client_id"]
+    target, version = policy.target["target_release_id"], policy.target["target_version"]
+    client = session.get(Client, cid)
+    require(client is not None and client.id == cid and client.deleted_at is None
+            and client.status == "approved" and isinstance(client.name, str)
+            and 0 < len(client.name) <= 255)
+    require(policy.enabled is False and scope["release_id"] == target
+            and scope["source_commit"] == policy.target["source_commit"])
+    current = machine.observe_existing_attempt(session, target_id=target, client_id=cid)
+    require(current is not None and current["state"] == "already_attempted"
+            and current["deployment_state"] == "succeeded" and current["deployment_id"] == epoch.id)
+    rows = machine.installation_rows(session, target_id=target, client_id=cid)
+    require(len(rows) == 3 and rows[-1].id == epoch.id and len({row.id for row in rows}) == 3)
+    updates = []
+    for index, row in enumerate(rows):
+        binding = machine.bound_order(session, row)
+        require(binding is not None and binding["authority"] ==
+                (machine.AUTHORITY if index == 0 else machine.REINSTALL_AUTHORITY)
+                and row.client_id == cid and row.requested_by_user_id is None
+                and row.state == "succeeded" and row.target_release_id == target
+                and row.target_version == version and row.observed_release_id == target
+                and row.completed_at is not None
+                and utc(row.requested_at) <= utc(row.completed_at) <= utc(now)
+                and utc(row.state_updated_at) <= utc(now))
+        updates.append({"id": row.id, "client_id": cid, "client_name": client.name,
+                        "target_release_id": target, "target_version": version,
+                        "state": row.state, "observed_release_id": row.observed_release_id,
+                        "requested_at": utc(row.requested_at).isoformat(),
+                        "completed_at": utc(row.completed_at).isoformat(),
+                        "state_updated_at": utc(row.state_updated_at).isoformat()})
+
+    archive = next((row for row in load_reference(managed.load_registry())["verified"]
+                    if row["snapshot"] == policy.target), None)
+    require(archive is not None)
+    cycles = observe_cycles(session, cid, policy, archive)
+    require(len(cycles) == 2 and {row["installation_source"] for row in cycles} == {"server", "local"})
+    by_source = {row["installation_source"]: row for row in cycles}
+    rollbacks = []
+    for index, kind in enumerate(("server", "local")):
+        proof = by_source[kind]
+        require(proof["original_deployment_id"] == rows[index].id
+                and proof["reinstall_deployment_id"] == rows[index+1].id)
+        operation, body = prep._get(session, cid, proof["rollback_operation_id"])
+        doc = body["request"]
+        require(rollback.is_machine(doc))
+        rollback.validate_document(doc)
+        marker = closure._closed_marker(session, operation, body)
+        require(operation.id == proof["rollback_operation_id"]
+                and operation.deployment_id == rows[index].id
+                and doc["actor_user_id"] is None and doc["client_id"] == cid
+                and doc["installation_source"] == kind and doc["source"]["target_release_id"] == target
+                and marker is not None and utc(rows[index].completed_at) <= utc(marker.received_at)
+                <= utc(rows[index+1].requested_at))
+        restored = marker.payload["installation"]["snapshot"]["target_release_id"]
+        require(restored == doc["target"]["target_release_id"])
+        rollbacks.append({"operation_id": operation.id, "client_id": cid, "client_name": client.name,
+                          "source_release_id": target, "target_release_id": restored,
+                          "installation_source": kind, "state": "succeeded",
+                          "observed_release_id": restored,
+                          "completed_at": utc(marker.received_at).isoformat()})
+    return {"updates": updates, "rollbacks": rollbacks}
 
 
 def observe(session, policy, epoch, bound, scope, *, now):
@@ -62,7 +143,10 @@ def observe(session, policy, epoch, bound, scope, *, now):
                               "services": {field: projected[field] for field in SERVICES}},
               "ubuntu_update_inventory": {k: ubuntu[k] for k in ("state", "error", "update_count")},
               "firmware": {k: firmware[k] for k in ("supported", "error", "stale", "update_count", "update_available")}}
-    fleet = {"stable_version": release["stable_version"],
+    history = observe_history(session, policy, epoch, scope, now=now)
+    require(all(item["client_name"] == row["name"] for item in history["updates"] + history["rollbacks"]))
+    fleet = {"history": history, "history_sha256": history_digest(history),
+             "stable_version": release["stable_version"],
              "revision": release["revision"],
              "client": {k: row[k] for k in ("id", "name", "reported_version", "version_reported_at")}}
     return jsonable_encoder({"control": public, "release": fleet})

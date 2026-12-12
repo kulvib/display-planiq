@@ -1,5 +1,7 @@
 // Explicit isolated machine surface. It never uses the ordinary auth provider,
 // a user cookie, a generic API transport or any mutation endpoint.
+import {validateDeploymentHistory, releaseOperationHistory} from "../pages/adminpages/clientflowDeploymentHistory.mjs";
+
 export const MACHINE_BROWSER_PATH = "/_qualification/live-browser";
 export const MACHINE_FRONTEND_ORIGIN = "https://display.planiq.dk";
 export const MACHINE_READ_URL = "https://api.display.planiq.dk/api/clientflow/internal/live-qualification-runner/read-administration";
@@ -23,7 +25,7 @@ export function validateReadProof(value) {
 export function validateReadProjection(value, sequence) {
   keys(value, ["schema_version","scope","sequence","sampled_at","projection","browser_qualification",
     "deployment_authorized","promotion_authorized"]);
-  require(value.schema_version === 2 && value.sequence === sequence &&
+  require(value.schema_version === 3 && value.sequence === sequence &&
     value.browser_qualification === false && value.deployment_authorized === false && value.promotion_authorized === false &&
     typeof value.sampled_at === "string" && Number.isFinite(Date.parse(value.sampled_at)));
   const scope = value.scope;
@@ -65,7 +67,7 @@ export function validateReadProjection(value, sequence) {
   require(ubuntu.state === "known" && ubuntu.error === null && Number.isSafeInteger(ubuntu.update_count) && ubuntu.update_count >= 0 &&
     firmware.supported === true && firmware.error === null && firmware.stale === false &&
     Number.isSafeInteger(firmware.update_count) && firmware.update_count >= 0 && firmware.update_available === (firmware.update_count > 0));
-  keys(release, ["stable_version","revision","client"]);
+  keys(release, ["stable_version","revision","client","history","history_sha256"]);
   keys(release.client, ["id","name","reported_version","version_reported_at"]);
   require(typeof release.stable_version === "string" && VERSION.test(release.stable_version) &&
     Number.isSafeInteger(release.revision) && release.revision > 0 &&
@@ -73,5 +75,42 @@ export function validateReadProjection(value, sequence) {
     release.client.name.length > 0 && release.client.name.length <= 255 &&
     release.client.reported_version === control.client_version && typeof release.client.version_reported_at === "string" &&
     Number.isFinite(Date.parse(release.client.version_reported_at)));
+  validateMachineHistory(release,scope,value.sampled_at);
   return value;
+}
+
+
+// Verify exact selected-client history and use the ordinary UI model.
+export function validateMachineHistory(release, scope, sampledAt) {
+  require(typeof release.history_sha256 === "string" && DIGEST.test(release.history_sha256));
+  const history=release.history;
+  keys(history, ["updates","rollbacks"]);
+  require(Array.isArray(history.updates) && history.updates.length === 3 &&
+    Array.isArray(history.rollbacks) && history.rollbacks.length === 2);
+  const stamp = value => {
+    require(typeof value === "string" && /(?:Z|[+-]\d\d:\d\d)$/.test(value) && Number.isFinite(Date.parse(value)));
+    return Date.parse(value);
+  };
+  const shared = item => item.client_id === scope.client_id && item.client_name === release.client.name &&
+    item.state === "succeeded" && stamp(item.completed_at) <= stamp(sampledAt);
+  validateDeploymentHistory(history.updates,{limit:3});
+  for (const item of history.updates) {
+    keys(item, ["id","client_id","client_name","target_release_id","target_version","state",
+      "observed_release_id","requested_at","completed_at","state_updated_at"]);
+    require(shared(item) && item.target_release_id === scope.release_id &&
+      item.observed_release_id === scope.release_id && item.target_version === release.client.reported_version &&
+      stamp(item.requested_at) <= stamp(item.completed_at) && stamp(item.state_updated_at) <= stamp(sampledAt));
+  }
+  for (const [index,item] of history.rollbacks.entries()) {
+    keys(item, ["operation_id","client_id","client_name","source_release_id","target_release_id",
+      "installation_source","state","observed_release_id","completed_at"]);
+    require(shared(item) && item.source_release_id === scope.release_id &&
+      item.observed_release_id === item.target_release_id && item.installation_source === ["server","local"][index] &&
+      stamp(history.updates[index].completed_at) <= stamp(item.completed_at) &&
+      stamp(item.completed_at) <= stamp(history.updates[index+1].requested_at));
+  }
+  const model=releaseOperationHistory(history.updates,history.rollbacks,true);
+  require(model.rollbackVerified && model.rows.length === 5 &&
+    new Set(model.rows.map(row=>row.key)).size === 5);
+  return model.rows;
 }

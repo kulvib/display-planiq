@@ -79,8 +79,9 @@ test("final receipt signs the actual two response digests and never requests aut
   const {publicKey,privateKey}=generateKeyPairSync("ed25519");
   const verified={scope,lease:response.lease,privateKey};
   const observation={response_sha256:["a".repeat(64),"b".repeat(64)],rendered_read_pair:true,fleet_search_round_trip:true,
-    automatic_refresh_verified:true};
-  const result={schema_version:2,isolated_browser_read_receipt_verified:true,isolated_automatic_refresh_verified:true,browser_qualification:false,
+    automatic_refresh_verified:true,machine_history_rendered:true,machine_history_sha256:"f".repeat(64)};
+  const result={schema_version:3,isolated_browser_read_receipt_verified:true,isolated_automatic_refresh_verified:true,
+    machine_order_history_rendered_verified:true,browser_qualification:false,
     physical_qualification:false,deployment_authorized:false,promotion_authorized:false};
   const args={verified,observation,token:"short-token",runId:"123"};
   assert.equal(await finalizeRead({...args,request:async (url,opts)=>{
@@ -90,13 +91,16 @@ test("final receipt signs the actual two response digests and never requests aut
     assert.deepEqual(report.scope,scope);
     assert.deepEqual(report.response_sha256,observation.response_sha256);
     assert.equal(report.automatic_refresh_verified,true);
+    assert.equal(report.machine_history_rendered,true);
+    assert.equal(report.machine_history_sha256,observation.machine_history_sha256);
     assert.equal(report.lease_sha256,createHash("sha256").update(verified.lease.id,"ascii").digest("hex"));
-    assert.ok(verify(null,Buffer.from("clientflow/machine-browser-read-receipt/v2\0"+canonical(report),"ascii"),
+    assert.ok(verify(null,Buffer.from("clientflow/machine-browser-read-receipt/v3\0"+canonical(report),"ascii"),
       publicKey,Buffer.from(signature,"hex")));
     return result;
   }}),true);
   assert.equal(await finalizeRead({...args,request:async()=>null}),false);
   await assert.rejects(finalizeRead({...args,request:async()=>({...result,physical_qualification:true})}));
   await assert.rejects(finalizeRead({...args,observation:{...observation,automatic_refresh_verified:false}}));
+  await assert.rejects(finalizeRead({...args,observation:{...observation,machine_history_rendered:false}}));
   await assert.rejects(finalizeRead({...args,observation:{...observation,response_sha256:["a".repeat(64)]}}));
 });

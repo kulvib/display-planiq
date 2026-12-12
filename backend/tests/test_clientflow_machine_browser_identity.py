@@ -127,7 +127,10 @@ def test_dedicated_oidc_scope_only_and_no_caller_selected_client(scope, monkeypa
 
 
 def projection_fixture(now, **values):
-    return {**values, "control": {"presence": {"status": {"status_reported_at": now.isoformat()}}}}
+    from service1.clientflow_machine_browser_projection import history_digest
+    history={"updates":[],"rollbacks":[]}
+    return {**values, "control": {"presence": {"status": {"status_reported_at": now.isoformat()}}},
+            "release":{"history":history,"history_sha256":history_digest(history)}}
 
 
 def test_projection_reads_are_signed_sequential_bounded_and_epoch_scoped(scope, monkeypatch):
@@ -158,7 +161,7 @@ def test_projection_reads_are_signed_sequential_bounded_and_epoch_scoped(scope, 
         identity.read_projection(HEAD, lease["id"], 1, "0" * 128)
     assert not calls
     value = identity.read_projection(HEAD, lease["id"], 1, signed(1))
-    assert value["projection"]["read"] is True and value["schema_version"] == 2 and value["browser_qualification"] is False
+    assert value["projection"]["read"] is True and value["schema_version"] == 3 and value["browser_qualification"] is False
     with pytest.raises(identity.Denied):
         identity.read_projection(HEAD, lease["id"], 1, signed(1))
     scope["epoch"] = "d" * 64
@@ -198,8 +201,9 @@ def test_final_receipt_binds_actual_server_responses_and_original_oidc(scope, mo
     monkeypatch.setattr(identity, "live_scope", live)
     monkeypatch.setattr(projection, "observe", lambda *args, **kwargs: projection_fixture(kwargs["now"], name="Ærlig øvelse"))
     recorded = []
+    monkeypatch.setattr(projection,"observe_history",lambda *a,**k:{"updates":[],"rollbacks":[]})
     monkeypatch.setattr(receipt, "record", lambda *args, **kwargs: recorded.append((args, kwargs)) or
-                        {"isolated_automatic_refresh_verified": True})
+                        {"isolated_automatic_refresh_verified": True,"machine_order_history_rendered_verified":True})
     actor = caller()
     key, public = new_key()
     doc = identity.issue(actor, public)
@@ -211,13 +215,14 @@ def test_final_receipt_binds_actual_server_responses_and_original_oidc(scope, mo
         return identity.read_projection(HEAD,lease["id"],sequence,proof)
 
     first = read(1)
-    report = {"schema_version":2,"scope":dict(scope),"run_id":actor["run_id"],
+    report = {"schema_version":3,"scope":dict(scope),"run_id":actor["run_id"],
               "lease_sha256":sha256(lease["id"].encode("ascii")).hexdigest(),
               "response_sha256":[sha256(JSONResponse(first).body).hexdigest(),"f"*64],
-              "rendered_read_pair":True,"fleet_search_round_trip":True,"automatic_refresh_verified":True}
+              "rendered_read_pair":True,"fleet_search_round_trip":True,"automatic_refresh_verified":True,
+              "machine_history_rendered":True,"machine_history_sha256":first["projection"]["release"]["history_sha256"]}
 
     def finalize(value=report, who=actor):
-        sig = key.sign(receipt.DOMAIN_V2+identity.canonical(value)).hex()
+        sig = key.sign(receipt.DOMAIN_V3+identity.canonical(value)).hex()
         return identity.finalize(who,value,sig)
 
     with pytest.raises(identity.Denied):
@@ -234,6 +239,7 @@ def test_final_receipt_binds_actual_server_responses_and_original_oidc(scope, mo
     result = finalize()
     assert result["isolated_browser_read_receipt_verified"] is True
     assert result["isolated_automatic_refresh_verified"] is True
+    assert result["machine_order_history_rendered_verified"] is True
     assert result["browser_qualification"] is result["physical_qualification"] is False
     assert result["promotion_authorized"] is result["deployment_authorized"] is False
     assert len(recorded)==1 and recorded[0][0][2]==report

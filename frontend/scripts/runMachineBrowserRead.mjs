@@ -11,7 +11,7 @@ import {isAbsolute, join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {performance} from "node:perf_hooks";
 import {ARM_EVENT, AUTO_REFRESH_MS, MACHINE_BROWSER_PATH, MACHINE_FRONTEND_ORIGIN, MACHINE_READ_URL,
-  validateReadProof, validateReadProjection} from "../src/qualification/machineBrowserReadContract.mjs";
+  validateReadProof, validateReadProjection, validateMachineHistory} from "../src/qualification/machineBrowserReadContract.mjs";
 import {ubuntuInventoryView, firmwareInventoryView, diagnosticServiceLevel} from "../src/utils/controlRoomPresentation.mjs";
 import {fleetVersionStatus} from "../src/pages/adminpages/clientflowReleasePlan.mjs";
 
@@ -62,6 +62,8 @@ export function verifyReadPair(first, second, scope) {
   assert.equal(first.projection.release.revision, second.projection.release.revision);
   assert.equal(first.projection.release.stable_version, second.projection.release.stable_version);
   assert.equal(first.projection.release.client.id, second.projection.release.client.id);
+  assert.equal(first.projection.release.history_sha256,second.projection.release.history_sha256);
+  assert.deepEqual(first.projection.release.history,second.projection.release.history);
   return true;
 }
 
@@ -187,6 +189,39 @@ async function rendered(peer,value) {
   assert.deepEqual(actual,expected,"Rendered projection differs");
 }
 
+const HISTORY = '[data-testid="machine-order-history"]';
+
+export function expectedHistory(value) {
+  const rows=validateMachineHistory(value.projection.release,value.scope,value.sampled_at);
+  return rows.map(row=>({
+    key:row.key,
+    labels:row.type==="update" ? ["Opdatering","ClientFlow "+row.item.target_version,
+      "Gennemført","Rapporteret version: "+row.item.target_version] :
+      ["Rollback",row.sourceVersion+" → "+row.targetVersion,"Gennemført",
+        "Kilde: "+(row.item.installation_source==="server"?"Server":"Lokal klient"),
+        "Verificeret version: "+row.targetVersion],
+    detail:row.type==="update" ? "Deployment-ID: "+row.item.id : "Rollback-ID: "+row.item.operation_id,
+  }));
+}
+
+async function historyRoundTrip(peer,value) {
+  const expected=expectedHistory(value);
+  const actual=await peer.evaluate(`[...document.querySelectorAll(${JSON.stringify(HISTORY+" [data-operation-key]")})].map(e=>e.dataset.operationKey)`);
+  assert.deepEqual(actual,expected.map(row=>row.key),"Rendered operation inventory differs");
+  for (const row of expected) {
+    const selector=HISTORY+' [data-operation-key="'+row.key+'"]';
+    const summary=selector+" details > summary";
+    const text=await peer.evaluate(`document.querySelector(${JSON.stringify(selector)})?.innerText`);
+    assert.ok(typeof text==="string"&&row.labels.every(label=>text.includes(label)));
+    assert.equal(await peer.evaluate(`document.querySelector(${JSON.stringify(selector+" details")})?.open`),false);
+    await click(peer,summary);
+    await until(()=>peer.evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector+" details")});
+      return e?.open===true&&e.innerText.includes(${JSON.stringify(row.detail)});})()`),5000);
+    await click(peer,summary);
+    await until(()=>peer.evaluate(`document.querySelector(${JSON.stringify(selector+" details")})?.open===false`),5000);
+  }
+}
+
 async function filterFleet(peer,value) {
   const selector='input[type="text"]';
   const count=await peer.evaluate(`document.querySelectorAll(${JSON.stringify(selector)}).length`);
@@ -263,11 +298,14 @@ export async function runMachineBrowserRead({verified,chrome}) {
     const first = await read(peer,verified,1);
     if (!first) return false;
     await filterFleet(peer,first.value);
+    await historyRoundTrip(peer,first.value);
     const second = await read(peer,verified,2);
     if (!second) return false;
     verifyReadPair(first.value,second.value,verified.scope);
+    await historyRoundTrip(peer,second.value);
     return {response_sha256:[first.sha256,second.sha256],rendered_read_pair:true,fleet_search_round_trip:true,
-      automatic_refresh_verified:true};
+      automatic_refresh_verified:true,machine_history_rendered:true,
+      machine_history_sha256:second.value.projection.release.history_sha256};
   } finally {
     peer?.close();
     if (child && child.exitCode===null) {

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Box, Button, Paper, Stack, Typography } from "@mui/material";
 import ClientFlowFleetOverview from "../pages/adminpages/ClientFlowFleetOverview";
+import {ClientFlowOperationHistory} from "../pages/adminpages/ClientFlowDeploymentHistory";
+import {releaseOperationHistory} from "../pages/adminpages/clientflowDeploymentHistory.mjs";
 import { ubuntuInventoryView, firmwareInventoryView, diagnosticServiceLevel } from "../utils/controlRoomPresentation.mjs";
 import { ARM_EVENT, AUTO_REFRESH_MS, MACHINE_FRONTEND_ORIGIN, MACHINE_READ_URL, validateReadProof, validateReadProjection } from "./machineBrowserReadContract.mjs";
 
@@ -150,6 +152,10 @@ export default function MachineBrowserReadOnly() {
         <Typography data-testid="machine-stable-version">Standardversion: {release.stable_version}</Typography>
         <ClientFlowFleetOverview clients={[release.client]} stableVersion={release.stable_version}
           activeRows={[]} activeComplete={true} managedPolicy={null} />
+        <Paper data-testid="machine-order-history" sx={{p:2}}>
+          <Typography variant="h6">Autentificerede maskinordrer · afsluttede handlinger</Typography>
+          <ClientFlowOperationHistory rows={releaseOperationHistory(release.history.updates, release.history.rollbacks, true).rows}/>
+        </Paper>
       </>}
     </Stack>
   </Box>;

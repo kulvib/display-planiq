@@ -52,6 +52,8 @@ def actual(monkeypatch):
 
     monkeypatch.setattr(projection, "compare_control", compare_control)
     monkeypatch.setattr(projection, "compare_release", compare_release)
+    history = {"updates": [{"client_name": "selected"}], "rollbacks": []}
+    monkeypatch.setattr(projection, "observe_history", lambda *a, **k: history)
     return SimpleNamespace(get=lambda *args: None), control, release, calls
 
 
@@ -62,6 +64,7 @@ def test_scope_and_privacy_of_actual_application_projection(actual):
     assert result["control"]["client_id"] == result["release"]["client"]["id"] == 3
     assert result["control"]["client_version"] == control["client_version"]
     assert result["release"]["stable_version"] == release["stable_version"]
+    assert result["release"]["history_sha256"] == projection.history_digest(result["release"]["history"])
     assert result["control"]["ubuntu_update_inventory"]["update_count"] == 0
     assert result["control"]["presence"]["status"]["status_reported_at"] == NOW.isoformat()
     assert result["control"]["diagnostics"]["services"] == {field:"active" for field in projection.SERVICES}
@@ -78,3 +81,68 @@ def test_missing_or_unverified_projection_denies_read(actual, monkeypatch):
     release["available_clients"] = [row for row in release["available_clients"] if row["id"] != 3]
     with pytest.raises(ValueError):
         projection.observe(session, POLICY, EPOCH, BOUND, SCOPE, now=NOW)
+
+
+@pytest.mark.parametrize("damage", [None,"foreign_actor","wrong_authority","wrong_cycle_link","wrong_rollback_actor","wrong_restored","wrong_epoch"])
+def test_exact_machine_history_projects_both_real_cycles_without_human_receipts(monkeypatch,damage):
+    from service1 import clientflow_managed_rollout as managed
+    from service1 import clientflow_machine_install as machine
+    from service1 import clientflow_machine_rollback as rollback
+    from service1 import clientflow_managed_rollback_preparation as prep
+    from service1 import clientflow_managed_rollback_closure as closure
+    from service1 import clientflow_rollback_archive_reference as archive
+    from scripts import clientflow_qualification_reentry as reentry
+    from datetime import timedelta
+    target="clientflow-1.4.15-seq-1265"
+    scope={**SCOPE,"release_id":target,"source_commit":"b"*40}
+    policy=SimpleNamespace(enabled=False,target={"target_release_id":target,
+        "target_version":"1.4.15","source_commit":"b"*40})
+    base=NOW-timedelta(minutes=20)
+    rows=[SimpleNamespace(id=f"install-{i}",client_id=3,requested_by_user_id=None,
+        state="succeeded",target_release_id=target,target_version="1.4.15",
+        observed_release_id=target,requested_at=base+timedelta(minutes=5*i),
+        completed_at=base+timedelta(minutes=5*i+1),
+        state_updated_at=base+timedelta(minutes=5*i+1)) for i in range(3)]
+    cycles=[{"installation_source":kind,"original_deployment_id":rows[i].id,
+        "reinstall_deployment_id":rows[i+1].id,"rollback_operation_id":f"rollback-{kind}"}
+        for i,kind in enumerate(("server","local"))]
+    docs={}
+    for i,kind in enumerate(("server","local")):
+        rid=f"rollback-{kind}"
+        previous=f"clientflow-1.4.{14-i}-seq-{1264-i}"
+        docs[rid]=(SimpleNamespace(id=rid,deployment_id=rows[i].id),
+            {"request":{"actor_user_id":None,"client_id":3,"installation_source":kind,
+            "source":{"target_release_id":target},"target":{"target_release_id":previous}}},
+            SimpleNamespace(received_at=base+timedelta(minutes=5*i+2),
+                payload={"installation":{"snapshot":{"target_release_id":previous}}}))
+    epoch=rows[-1]
+    if damage=="foreign_actor": rows[1].requested_by_user_id=7
+    if damage=="wrong_cycle_link": cycles[1]["original_deployment_id"]=rows[0].id
+    if damage=="wrong_rollback_actor": docs["rollback-local"][1]["request"]["actor_user_id"]=7
+    if damage=="wrong_restored": docs["rollback-local"][2].payload["installation"]["snapshot"]["target_release_id"]=target
+    if damage=="wrong_epoch": epoch=rows[1]
+    monkeypatch.setattr(machine,"observe_existing_attempt",lambda *a,**k:
+        {"state":"already_attempted","deployment_state":"succeeded","deployment_id":rows[-1].id})
+    monkeypatch.setattr(machine,"installation_rows",lambda *a,**k:rows)
+    monkeypatch.setattr(machine,"bound_order",lambda session,row:
+        {"authority":"wrong" if damage=="wrong_authority" else
+            machine.AUTHORITY if row is rows[0] else machine.REINSTALL_AUTHORITY})
+    monkeypatch.setattr(managed,"load_registry",lambda:{})
+    monkeypatch.setattr(archive,"load_reference",lambda _:
+        {"verified":[{"snapshot":policy.target}]})
+    monkeypatch.setattr(reentry,"observe_cycles",lambda *a:cycles)
+    monkeypatch.setattr(prep,"_get",lambda session,cid,rid:docs[rid][:2])
+    monkeypatch.setattr(closure,"_closed_marker",lambda session,row,body:docs[row.id][2])
+    monkeypatch.setattr(rollback,"is_machine",lambda _:True)
+    monkeypatch.setattr(rollback,"validate_document",lambda _:None)
+    session=SimpleNamespace(get=lambda *a:SimpleNamespace(id=3,status="approved",deleted_at=None,name="Viborg1"))
+    if damage:
+        with pytest.raises(ValueError):
+            projection.observe_history(session,policy,epoch,scope,now=NOW)
+    else:
+        history=projection.observe_history(session,policy,epoch,scope,now=NOW)
+        assert [x["id"] for x in history["updates"]]==[x.id for x in rows]
+        assert [x["installation_source"] for x in history["rollbacks"]]==["server","local"]
+        assert all(x["state"]=="succeeded" for x in history["updates"]+history["rollbacks"])
+        assert "actor_user_id" not in str(history) and "credential" not in str(history)
+        assert len(projection.history_digest(history))==64
