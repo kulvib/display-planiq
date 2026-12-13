@@ -893,3 +893,22 @@ journal (JOURNAL_VERIFIED_NOT_QUALIFIED); it is not an ordinary receipt or
 an extra PASS. The third RD attempt on 1265 exhausted its retry budget at
 08:26 UTC; normal kiosk restoration was confirmed physically by the user.
 The observed count remains 27/33; current installation is preserved.
+
+## 69F-I297 — ordinary browser cookie transport and integrated preflight
+
+The production API configuration keeps ordinary data GETs on the direct API
+origin but deliberately performs login/refresh through the frontend's
+same-origin /api/auth rewrite. The access cookie is HttpOnly, host-only,
+and path /. The ordinary runner's three evidence requests previously used
+the direct API origin without the application's in-memory Authorization
+header. This cannot reliably carry the frontend cookie. Use the existing
+same-origin /api compatibility rewrite for only checkpoint, historical
+receipt inventory and the single signed evidence POST, with same-origin
+fetch mode/credentials and no redirects. Do not read, forward or copy a
+credential or alter authentication. The write guard still blocks both
+origins and admits exactly one armed POST, now only at the frontend origin
+and exact client receipt path. Production data observation remains pinned
+to the direct API origin. Regression coverage includes different origins,
+foreign/wrong paths and unarmed/repeated writes. The actual configured
+rewrite and authenticated browser execution must be verified live; source
+and CI are not physical proof.

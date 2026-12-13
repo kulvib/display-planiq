@@ -25,12 +25,23 @@ export function parseLiveArguments(args) {
     clientId:Number(values.client),commit:values.commit,backendCommit:values["backend-commit"],chrome:values.chrome};
 }
 
+// The normal login/refresh is same-origin and the HttpOnly access cookie
+// is host-only. Evidence-only fetches have no in-memory bearer token. Use
+// the existing frontend /api rewrite, never copy or export credentials.
+export function liveOperatorEvidenceUrl({origin,clientId},operation) {
+  assert.ok(["checkpoint","order-receipts","receipt"].includes(operation)&&
+    Number.isSafeInteger(clientId)&&clientId>0);
+  const base=new URL(origin);
+  assert.ok(base.protocol==="https:"&&base.origin===origin&&!base.username&&!base.password);
+  return origin+"/api/clientflow/release-administration/live-browser-"+operation+"/"+clientId;
+}
+
 // Intercept release-namespace writes before network dispatch, including
 // the same-origin proxy. Only one exact evidence POST may be armed by
 // the trusted runner after its observations have completed.
 export function createReleaseWriteGuard({origin,apiOrigin,clientId}) {
   const origins=new Set([origin,apiOrigin]);
-  const receiptPath="/api/clientflow/release-administration/live-browser-receipt/"+clientId;
+  const receiptUrl=liveOperatorEvidenceUrl({origin,clientId},"receipt");
   let armed=false,used=false,blocked=false;
   const patterns=[...origins].flatMap(base=>[
     {urlPattern:base+"/api/clientflow/*",requestStage:"Request"},
@@ -44,8 +55,8 @@ export function createReleaseWriteGuard({origin,apiOrigin,clientId}) {
     try{u=new URL(url);}catch{blocked=true;return false;}
     if(!origins.has(u.origin)||u.username||u.password){blocked=true;return false;}
     if(["GET","HEAD","OPTIONS"].includes(method))return true;
-    if(armed&&!used&&method==="POST"&&u.origin===apiOrigin&&u.pathname===receiptPath&&
-        !u.search&&!u.hash){
+    if(armed&&!used&&method==="POST"&&u.href===receiptUrl&&
+        url===receiptUrl&&!u.search&&!u.hash){
       used=true;armed=false;return true;
     }
     blocked=true;armed=false;return false;

@@ -13,7 +13,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {performance} from "node:perf_hooks";
-import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement} from "./liveOperatorQualificationContract.mjs";
+import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl} from "./liveOperatorQualificationContract.mjs";
 
 import {controlProjection,newerControl,diagnosticsProjection,releaseProjection,sameRelease,
   assertAdministrativeObservations} from "./liveOperatorAdministrativeEvidence.mjs";
@@ -197,10 +197,10 @@ async function verifyFrontend(page) {
   assert.equal(ok,true,"Frontend commit differs");
 }
 async function checkpoint(page) {
-  const url=args.apiOrigin+"/api/clientflow/release-administration/live-browser-checkpoint/"+args.clientId+
+  const url=liveOperatorEvidenceUrl(args,"checkpoint")+
     (challenge?"?challenge="+challenge:"");
   const value=await read(page,`(async()=>{const r=await fetch(${JSON.stringify(url)},
-    {credentials:"include",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)});
+    {credentials:"same-origin",mode:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)});
     if(!r.ok)return null;return r.json();})()`,17000);
   if(value===null)return null;
   if(!challenge)return validateCheckpoint(value,args);
@@ -309,9 +309,9 @@ async function matchFleetRow(page,model){
       cells[1].childNodes[0]?.textContent.trim()===expected.version&&cells[3].innerText.trim()==="Ingen aktiv";})()`);
 }
 async function recoverHistoricalReceipts(page){
-  const url=args.apiOrigin+"/api/clientflow/release-administration/live-browser-order-receipts/"+args.clientId;
+  const url=liveOperatorEvidenceUrl(args,"order-receipts");
   const inventory=await read(page,`(async()=>{const r=await fetch(${JSON.stringify(url)},
-    {credentials:"include",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)});
+    {credentials:"same-origin",mode:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)});
     return r.ok?await r.json():null;})()`,17000);
   assert.ok(inventory&&inventory.client_id===args.clientId&&Number.isSafeInteger(inventory.actor_id)&&
     inventory.actor_id>0&&inventory.deployment_authorized===false&&inventory.promotion_authorized===false);
@@ -562,11 +562,11 @@ try {
       checkpoints:checkpoints.map(value=>envelopes.get(value))};
     assert.ok(report.checkpoints.every(Boolean),"Missing server-signed checkpoint");
     const signature=sign(null,Buffer.from("clientflow/operator-browser-report/v3\0"+canonical(report),"ascii"),signer).toString("hex");
-    const url=args.apiOrigin+"/api/clientflow/release-administration/live-browser-receipt/"+args.clientId;
+    const url=liveOperatorEvidenceUrl(args,"receipt");
     const body=JSON.stringify({report,signature});
     client.guard.arm();
     const result=await read(client,`(async()=>{const r=await fetch(${JSON.stringify(url)},
-      {method:"POST",credentials:"include",cache:"no-store",redirect:"error",headers:{"Content-Type":"application/json"},
+      {method:"POST",credentials:"same-origin",mode:"same-origin",cache:"no-store",redirect:"error",headers:{"Content-Type":"application/json"},
        body:${JSON.stringify(body)},signal:AbortSignal.timeout(15000)});
       return r.ok?await r.json():null;})()`,17000);
     assert.ok(result?.trusted_browser_receipt_verified===true&&result.physical_qualification===false&&

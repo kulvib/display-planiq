@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,verifyServerCorrelation,createLiveNetworkObservation,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement}
+import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,verifyServerCorrelation,createLiveNetworkObservation,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl}
   from "../scripts/liveOperatorQualificationContract.mjs";
 const args=["--origin","https://display.example","--api-origin","https://api.example",
   "--client","3","--commit","a".repeat(40),"--backend-commit","b".repeat(40),"--chrome","/usr/bin/chromium"];
@@ -156,7 +156,7 @@ test("release namespace writes are blocked before dispatch; only one armed evide
   const config={origin:"https://display.example",apiOrigin:"https://api.example",clientId:3};
   const guard=createReleaseWriteGuard(config);
   const admin=config.apiOrigin+"/api/clientflow/release-administration";
-  const evidence=admin+"/live-browser-receipt/3";
+  const evidence=config.origin+"/api/clientflow/release-administration/live-browser-receipt/3";
   assert.equal(guard.patterns.length,4);
   assert.equal(guard.decide(admin,"GET"),true);
   assert.equal(guard.decide(evidence,"OPTIONS"),true);
@@ -171,7 +171,9 @@ test("release namespace writes are blocked before dispatch; only one armed evide
     [evidence,"POST",false],
     [evidence+"?other=1","POST",true],
     [evidence.replace("/3","/4"),"POST",true],
-    [evidence.replace(config.apiOrigin,config.origin),"POST",true],
+    [evidence.replace(config.origin,config.apiOrigin),"POST",true],
+    [evidence.replace(config.origin,"https://other.example"),"POST",true],
+    [evidence,"PATCH",true],
     [admin+"/rollback/clients/3/orders","POST",true],
     [admin+"/retention/clients/3/operation/abandon","POST",true],
     [config.apiOrigin+"/api/clientflow/standard-deployments/managed","POST",true],
@@ -247,4 +249,26 @@ test("desktop lifecycle evidence binds warm switch, timeout, resume and explicit
   assert.throws(()=>requireViewerHeartbeat(n.viewerRequestsSince(rejected)));
   for(let i=0;i<129;i++)request("heartbeat",restarted,"desktop_visible:5",183000+i);
   assert.throws(()=>n.viewerRequestsSince());
+});
+
+
+test("cookie-backed qualification uses only exact same-origin evidence routes; production reads remain direct",()=>{
+  const config={origin:"https://display.example",apiOrigin:"https://api.example",clientId:3};
+  for(const operation of ["checkpoint","order-receipts","receipt"]){
+    assert.equal(liveOperatorEvidenceUrl(config,operation),
+      config.origin+"/api/clientflow/release-administration/live-browser-"+operation+"/3");
+  }
+  for(const operation of ["../receipt","update","receipt?x=1",null])
+    assert.throws(()=>liveOperatorEvidenceUrl(config,operation));
+  for(const origin of ["http://display.example","https://user@display.example","https://display.example/path"])
+    assert.throws(()=>liveOperatorEvidenceUrl({...config,origin},"receipt"));
+  assert.throws(()=>liveOperatorEvidenceUrl({...config,clientId:0},"receipt"));
+  const direct={url:config.apiOrigin+"/api/clients/3/chrome-status",status:200};
+  assert.equal(exactApiRead(direct,config.apiOrigin,3),"control_room");
+  assert.equal(exactApiRead({...direct,url:direct.url.replace(config.apiOrigin,config.origin)},config.apiOrigin,3),null);
+  const same={...config,apiOrigin:config.origin};
+  const guard=createReleaseWriteGuard(same);
+  guard.arm();
+  assert.equal(guard.decide(liveOperatorEvidenceUrl(same,"receipt"),"POST"),true);
+  guard.assertConsumed();
 });
