@@ -1317,3 +1317,41 @@ functional input challenge remains unchanged. This lane must not be
 activated for the old worker. Add lifecycle and malformed trace tests
 and protect the server journal. No changes to the 33 gate predicates,
 no physical PASS, no merge or deployment. Complete new CI required.
+
+## 69F-I315-B — actual coordinated Livestream browser surface and timing fixture
+
+I315-A is fully green on 1741cb32: CI 49108101502, PostgreSQL
+49108101473 and Chrome maintenance 49108101535. Render 12:15:20 UTC
+still observes 27/33 on main dc529172, release 1265.
+
+Add the dedicated, non-public local-only Livestream entry to the exact
+native browser build and archive. It reuses the actual desktop viewing
+hook, one-use viewer lease, Hls.js reserve and visibility recovery,
+decoded frame observer, retained native-aspect frame and existing
+Restart overlay. Browser requests are restricted to the fixed
+credential-free local viewer adapter and exact v3 viewer media path.
+The adapter returns only the exact viewer ID and current generation.
+No direct backend URL, bearer, ordinary session, arbitrary source,
+new browser privilege or PASS. No separate timers approximating the
+production 30s and 180s model.
+
+Mandatory CI uses the real built entry, actual Chromium, two real tabs,
+an independently recorded local viewer request journal and a rolling
+HLS playlist from FFmpeg-generated synthetic moving media. It verifies
+advancing presented frames, warm switch without changing viewer,
+long hidden retirement and fresh child in the original root, the
+absolute unscaled 180s viewing boundary, frozen last frame, actual
+restart button click and a new root. Synthetic HTTP fixture only:
+the other tab is intentionally not an RDP session, and no physical,
+concurrent RD, production network or server authorization is claimed.
+The isolated RDP startup fixture continues to exercise the exact
+same combined archive.
+
+The production adapter is not yet attached to the worker or agent.
+The existing functional worker closes the relay shortly after its
+physical input challenge; a coordinated exercise must explicitly
+own the longer relay and independently preserve root lease cleanup.
+Connect bounded local requests to the reviewed server viewer lane,
+coordinate the Status read window and verify the actual real RD
+session before admitting the final gates. No activation of a partial
+producer, gate changes, merge, deployment or new physical PASS.

@@ -412,6 +412,16 @@ jobs:
           node scripts/buildNativeRdpQualification.mjs "$RUNNER_TEMP/native-rdp-browser"
           python3 ../scripts/build_native_rdp_qualification_archive.py --root "$RUNNER_TEMP/native-rdp-browser" --output "$RUNNER_TEMP/native-rdp-qualification.tar"
 
+      - name: Execute actual coordinated Livestream browser lifecycle
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CHROME_PATH="$(command -v google-chrome)"
+          test -x "$CHROME_PATH"
+          command -v ffmpeg
+          node scripts/runCoordinatedLivestreamIntegration.mjs "$RUNNER_TEMP/native-rdp-browser"
+
       - name: Set up Python for the real native RDP browser-worker integration
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:

@@ -10,7 +10,7 @@ import tarfile
 
 MAX_ARCHIVE=24*1024*1024
 MAX_FILES=32
-REQUIRED=frozenset({"qualification.html","native-rdp/viewer.html","native-rdp/viewer.js",
+REQUIRED=frozenset({"qualification.html","coordinated-livestream.html","native-rdp/viewer.html","native-rdp/viewer.js",
     "native-rdp/viewport-fit.js","native-rdp/transport-probe.js","native-rdp/https-port.js",
     "native-rdp/sdl-freerdp.js","native-rdp/sdl-freerdp.wasm"})
 PINNED={
