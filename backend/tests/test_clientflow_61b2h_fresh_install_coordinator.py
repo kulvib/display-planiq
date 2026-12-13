@@ -207,5 +207,6 @@ def test_canonical_release_build_blocks_reused_identity():
     gate = 'python scripts/clientflow_61b2g_release_source_gate.py --repo-root "$GITHUB_WORKSPACE"'
     assert gate in workflow
     assert workflow.index('Require successful canonical CI') < workflow.index(gate)
-    assert workflow.index(gate) < workflow.index('Fetch exact runtime-input transport')
+    assert workflow.index(gate) < workflow.index('python scripts/clientflow_build_transport.py')
+    assert workflow.index('python scripts/clientflow_build_transport.py') < workflow.index('python scripts/materialize_clientflow_runtime_inputs.py')
     assert gate + ' --source-only' not in workflow

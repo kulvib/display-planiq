@@ -234,3 +234,17 @@ binding together only after review, including Chrome dependency and shared
 browser-profile upgrade/downgrade compatibility; the ordinary staged release
 identity and green main CI remain independently mandatory. This change does
 not itself adopt Chrome 159 or grant a build/approval/deployment permission.
+
+### I304 — release workflow contract regression
+
+I303 actual Chrome workflow 49092641208 (job 151012422926) verified the
+same 159.0.8154.58-1 candidate and reported
+CHROME_CANONICAL_TRANSPORT_RECONSTRUCTION=PASS at 09:27:09 UTC.
+Canonical CI 49092641234 failed two backend contract tests (job
+151012423107, 09:30:47 UTC) because they matched the obsolete display name
+of the renamed transport step. I304 asserts ordering of the executable
+transport command and the unchanged materializer relative to the actual
+source/admission checks instead of depending on the display label. No
+release workflow or authority change. All other I303 jobs were green.
+Replacement full CI remains required. No new physical qualification or
+Chrome adoption is inferred from this evidence.

@@ -214,7 +214,8 @@ def test_workflows_run_same_strict_handoff_gate_before_attestation_and_manual_ap
     approve = (ROOT / '.github/workflows/release-approve.yml').read_text()
     assert build.count('python scripts/verify_clientflow_candidate_handoff.py') == 2
     assert build.count('--source-preflight-only') == 1
-    assert build.index('Require exact candidate handoff source policy before building') < build.index('Fetch exact runtime-input transport')
+    assert build.index('Require exact candidate handoff source policy before building') < build.index('python scripts/clientflow_build_transport.py')
+    assert build.index('--source-preflight-only') < build.index('python scripts/clientflow_build_transport.py') < build.index('python scripts/materialize_clientflow_runtime_inputs.py')
     assert build.index('--source-preflight-only') < build.index('Build unapproved candidate from exact source and epoch')
     assert approve.count('/usr/bin/python3 scripts/verify_clientflow_candidate_handoff.py') == 1
     assert build.index('Verify complete unapproved candidate handoff') < build.index('Attest reproducible candidate provenance')
