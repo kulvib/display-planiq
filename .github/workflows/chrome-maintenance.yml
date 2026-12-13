@@ -11,6 +11,8 @@ name: ClientFlow Chrome maintenance observation
       - ".github/workflows/release-build.yml"
       - "client/release/automatic-build-transport.json"
       - "client/release/runtime-platform-inputs.lock.json"
+      - "client/runtime/clientflow_runtime/chrome_profile_storage.py"
+      - "client/runtime/clientflow_runtime/display_runtime.py"
   workflow_dispatch:
     inputs:
       prepare_transport:
@@ -59,6 +61,28 @@ jobs:
         run: |
           set -euo pipefail
           REVIEW="$RUNNER_TEMP/chrome-review"
+          # Always verify the actual committed recipe as well, even when
+          # signed stable already equals the proposed source lock.
+          readarray -t LOCKED < <(python - <<'PY'
+          import json
+          from pathlib import Path
+          row = json.loads(Path("client/release/automatic-build-transport.json").read_bytes())
+          if row["schema_version"] == 2:
+              print(row["base_runtime_inputs_url"])
+              print(row["runtime_inputs_sha256"])
+          PY
+          )
+          if [[ "${#LOCKED[@]}" -ne 0 ]]; then
+            test "${#LOCKED[@]}" -eq 2
+            python scripts/clientflow_build_transport.py \
+              --repository "$GITHUB_REPOSITORY" \
+              --url "${LOCKED[0]}" --expected-sha256 "${LOCKED[1]}" \
+              --output "$RUNNER_TEMP/source-reviewed-transport.tar"
+            python scripts/materialize_clientflow_runtime_inputs.py \
+              --archive "$RUNNER_TEMP/source-reviewed-transport.tar" \
+              --output-dir "$RUNNER_TEMP/source-reviewed-materialized"
+            echo "CHROME_SOURCE_LOCK_TRANSPORT=PASS" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
           if [[ -f "$REVIEW/candidate-automatic-build-transport.json" ]]; then
             readarray -t INPUTS < <(python - "$REVIEW/candidate-automatic-build-transport.json" <<'PY'
           import json

@@ -248,3 +248,31 @@ source/admission checks instead of depending on the display label. No
 release workflow or authority change. All other I303 jobs were green.
 Replacement full CI remains required. No new physical qualification or
 Chrome adoption is inferred from this evidence.
+
+### I305 — source-reviewed Chrome candidate and version-fenced browser storage
+
+I304 all eight CI jobs green, including Chrome run 49093216094, job
+151014203358, actual canonical reconstruction PASS 09:33:10 UTC. The exact
+proposed lock (4d874a97750adf42caea26ef3339b6598092cde0ee3215959d376c4568190f68)
+and binding (cf5f38bb00bb4136484a0cdb21b57ab9c3ffbd372c045bfca094b2790daee620)
+are paired on the review branch, not main or an approved release. The PR
+workflow independently reconstructs and materializes this committed recipe.
+Existing 152.0.7977.82-1 uses the legacy profile/XDG paths so predecessor
+releases can roll back without consuming newer Chrome data. Every other
+exact Debian version uses a separate owner-only profile and XDG subtree;
+no automatic copying, migration or deletion of previous-version state.
+The first launch for a new version uses a new profile (site sessions,
+cookies and caches may need to initialize again). On rollback the old
+version sees its own existing state. Explicit reset affects only the
+active version's profile as before. No automatic deletion of older
+profile trees is introduced; disk use and retention of inactive profile
+data must be assessed separately from the three-release archive limit.
+The runtime checks installed dpkg identity against the active release
+lock before profile selection and verifies actual running executable
+inode and local CDP Chrome version before navigation; local runtime
+status only records a running version tied to the observed process.
+No physical compatibility claim from mocked tests. Validate real kiosk
+URL/consent/content, actual running version, RD/LS, cursor 5s, calendar,
+refresh and both rollback sources on the next ordinary release cycle.
+No new release identity, approval, installation or deployment is created
+by this source-review pin. Do not change any approved historical lock.

@@ -2669,3 +2669,21 @@ actual running browser version and profile compatibility across the planned
 upgrade and both Server/Local downgrade cycles before admitting a newer
 Chrome pin. The fixed shared browser-profile may contain newer-version
 state; a safe migration/rollback policy must be verified, not assumed.
+
+### 69F-I305 — browser version isolation across release rollback
+
+The exact signaturally verified Chrome 159 candidate lock and schema-2
+transport recipe are paired on the review branch using I304's actual
+reconstruction evidence. This is source review only. Existing 152 uses
+its original profile and XDG paths, so older release code can still open
+its own unmodified state. New Chrome versions get private separate
+profile and XDG directories keyed by exact Debian version. No implicit
+cookie acceptance, migration or deletion of previous profile state.
+A first visit may need new site authentication; verify the exact kiosk
+content, running browser identity, refresh, cursor, graphical services,
+calendar and both rollback sources in the physical regression. Inactive
+profile storage is not automatically removed; assess disk separately
+from the release archive retention policy. The committed recipe is
+reconstructed and materialized on PR CI even when it matches upstream.
+The release runtime still requires actual approved source and existing
+release gates; source candidate selection is not physical PASS.
