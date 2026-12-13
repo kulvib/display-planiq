@@ -1060,3 +1060,20 @@ the synthetic fixture, expose the private fields on the hosted OIDC route,
 or change any gate until the independent authenticated producers exist.
 No change to the 33-gate consumer, release authority, client, deployment,
 retry bounds or physical PASS.
+
+## 69F-I311-B — preserve the kiosk URL source regression after extraction
+
+I311 CI 49101734522 frontend job 151041186038 reported 626 passed,
+1 failed, 0 skipped. The sole observed frontend failure was
+`clientflowReadinessUiContract.test.mjs`: it still expected the unchanged
+HTTPS helper copy inside ClientDetailsInfoSection after extraction into
+ControlRoomReadPrimitives.KioskUrlField. The existing hostname
+normalization assertion remains in the ordinary form source; follow the
+actual shared component for the helper copy and additionally verify the
+ordinary field value/change/permission binding, native label, disabled
+state, loopback HTTP restriction copy and read-only copy. All seven
+focused source assertions were checked against the exact pinned source
+before publishing. No production code, runtime contract or gate changes.
+The original frontend job stopped before the new Chromium integration;
+the backend was still running when inspected. Complete replacement CI,
+including the mandatory local Control Room Chromium fixture, is pending.

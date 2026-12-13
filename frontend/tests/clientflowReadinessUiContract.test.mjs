@@ -45,7 +45,14 @@ test("optional kiosk lockdown is a confirmed superadmin desired-state action", (
 test("kiosk URL accepts a bare hostname and validates it as HTTPS", () => {
   const info = read("src/pages/clientdetailspage/ClientDetailsInfoSection.jsx");
   assert.match(info, /raw\.includes\(":\/\/"\) \? raw : `https:\/\/\$\{raw\}`/);
-  assert.match(info, /Domæne uden scheme normaliseres til HTTPS/);
+  const shared = read("src/pages/clientdetailspage/ControlRoomReadPrimitives.jsx");
+  assert.match(info, /<KioskUrlField value=\{form\.kiosk_url\} onChange=\{setField\("kiosk_url"\)\} disabled=\{saving\} editable=\{canEditKioskUrlAndLocality\}/);
+  const field = shared.slice(shared.indexOf("export function KioskUrlField("));
+  assert.match(field, /label="Kiosk URL"/);
+  assert.match(field, /disabled=\{disabled\|\|!editable\}/);
+  assert.match(field, /Domæne uden scheme normaliseres til HTTPS/);
+  assert.match(field, /HTTP er kun tilladt til localhost eller 127\.0\.0\.1/);
+  assert.match(field, /Du har kun læseadgang til kiosk URL/);
 });
 
 test("diagnostic labels point to canonical units instead of obsolete agents", () => {
