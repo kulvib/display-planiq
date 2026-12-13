@@ -3,6 +3,11 @@ name: ClientFlow Chrome maintenance observation
 "on":
   schedule:
     - cron: "37 6 * * *"
+  pull_request:
+    paths:
+      - ".github/workflows/chrome-maintenance.yml"
+      - "scripts/clientflow_chrome_maintenance.py"
+      - "client/release/runtime-platform-inputs.lock.json"
   workflow_dispatch:
     inputs:
       prepare_transport:
@@ -19,34 +24,35 @@ concurrency:
 
 jobs:
   observe:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Verify signed stable package and prepare review evidence
         shell: bash
         env:
           PREPARE_TRANSPORT: ${{ inputs.prepare_transport }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           args=()
           if [[ "$PREPARE_TRANSPORT" == "true" ]]; then args+=(--prepare-transport); fi
           python3 scripts/clientflow_chrome_maintenance.py \
-            --source-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/chrome-review" "${args[@]}"
+            --source-commit "$SOURCE_SHA" --output "$RUNNER_TEMP/chrome-review" "${args[@]}"
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
           cat "$RUNNER_TEMP/chrome-review/chrome-maintenance.json" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Preserve verified observation and optional candidate transport
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: clientflow-chrome-maintenance-${{ github.sha }}
+          name: clientflow-chrome-maintenance-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/chrome-review/
           if-no-files-found: error
           retention-days: 7

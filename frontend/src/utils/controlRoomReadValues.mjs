@@ -140,3 +140,22 @@ export function restrictedControlRows(control) {
   }
   return rows;
 }
+
+
+// The local package/lock match is not an upstream version or running binary proof.
+export function chromePackageView(client) {
+  const row=client?.chrome_package;
+  const valid=value=>typeof value==="string"&&/^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}-[1-9][0-9]{0,5}$/.test(value);
+  const installed=valid(row?.installed_version)?row.installed_version:"Ukendt";
+  const target=valid(row?.active_lock_version)?row.active_lock_version:"Ukendt";
+  const result={installed,target,label:"Ikke verificeret",level:"warn"};
+  if(row?.schema_version!==1)return result;
+  if(row.state==="stale"||client?.presence?.status?.is_online!==true)
+    return {...result,label:"Senest rapporteret · ikke aktuel"};
+  if(installed==="Ukendt"||target==="Ukendt")return result;
+  if(row.state==="matches_active_lock"&&installed===target)
+    return {...result,label:"Matcher aktiv release",level:"ok"};
+  if(row.state==="differs_from_active_lock"&&installed!==target)
+    return {...result,label:"Afviger fra aktiv release",level:"error"};
+  return result;
+}

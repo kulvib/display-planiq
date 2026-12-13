@@ -480,6 +480,7 @@ class ClientRead(ClientBase):
     kiosk_url: Optional[str] = None
     browser_refresh_interval_sec: Optional[int] = 900
     ubuntu_version: Optional[str] = None
+    chrome_package: Optional[dict[str, Any]] = None
     uptime: Optional[str] = None
     created_at: Optional[datetime] = None
     approval_ready_at: Optional[datetime] = None

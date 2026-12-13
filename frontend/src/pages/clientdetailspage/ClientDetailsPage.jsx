@@ -342,6 +342,7 @@ const UPDATE_LIVE_FIELDS = [
   "client_version_patch",
   "client_version_updated_at",
   "ubuntu_version",
+  "chrome_package",
   "pending_reboot",
   "pending_shutdown",
   "pending_os_update",

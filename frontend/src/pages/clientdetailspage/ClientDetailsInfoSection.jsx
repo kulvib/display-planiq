@@ -45,7 +45,7 @@ import { summarizeServiceLevels } from "../../utils/serviceHealthSummary.mjs";
 import { ubuntuInventoryView, ubuntuInstallAllowed, firmwareInventoryView, diagnosticServiceLevel, livestreamDiagnosticsView } from "../../utils/controlRoomPresentation.mjs";
 import { calendarRebootView } from "./calendarRebootStatus.mjs";
 import ClientFlowHistoryOnDemand from "./ClientFlowHistoryOnDemand";
-import {formatDateTime, formatUptime, normalizeNetworkStatus, networkStatusLevel, hasDiagnosticValue, formatDiagnosticValue, formatDiagnosticBoolean, formatDiagnosticDate, clientVersionLabel, fullscreenDiagnosticRow, criticalServiceRows as sharedCriticalServiceRows} from "../../utils/controlRoomReadValues.mjs";
+import {formatDateTime, formatUptime, normalizeNetworkStatus, networkStatusLevel, hasDiagnosticValue, formatDiagnosticValue, formatDiagnosticBoolean, formatDiagnosticDate, clientVersionLabel, fullscreenDiagnosticRow, chromePackageView, criticalServiceRows as sharedCriticalServiceRows} from "../../utils/controlRoomReadValues.mjs";
 import {ControlRoomDiagnosticRow, DiagnosticStatusDot, BrowserRefreshIntervalField, NetworkConnectionHeading} from "./ControlRoomReadPrimitives";
 
 const UKEDAGE = ["Søndag", "Mandag", "Tirsdag", "Onsdag", "Torsdag", "Fredag", "Lørdag"];
@@ -1875,6 +1875,7 @@ function FirmwareUpdateControl({ client, clientOnline, showSnackbar, onStarted, 
 
 function SystemPanel({ client, uptime, lastSeen, clientOnline, showSnackbar, onUbuntuUpdateStarted, onDiagnosticsRefresh, clientflowDeployment, onClientflowDeploymentChange }) {
   const [refreshRevision, setRefreshRevision] = React.useState(0);
+  const chrome = chromePackageView(client);
   return (
     <Grid container spacing={2}>
       <Grid
@@ -1947,6 +1948,13 @@ function SystemPanel({ client, uptime, lastSeen, clientOnline, showSnackbar, onU
               deployment={clientflowDeployment}
               onDeploymentChange={onClientflowDeploymentChange}
             />
+            <Box sx={{ border: "1px solid " + BORDER, borderRadius: 2, p: 1.5 }}>
+              <Typography variant="body2" fontWeight={800}>Google Chrome</Typography>
+              <InfoRow label="Installeret pakke" value={chrome.installed} />
+              <InfoRow label="Aktiv release-lock" value={chrome.target} />
+              <InfoRow label="Pakkestatus" value={chrome.label} color={chrome.level === "ok" ? "#22c55e" : chrome.level === "error" ? "#f87171" : "#fbbf24"} />
+              <Typography variant="caption" sx={{ color: MUTED }}>Opdateres via ClientFlow. Ikke en kontrol af nyeste Chrome-version eller kørende browserproces.</Typography>
+            </Box>
             <UbuntuUpdateControl
               client={client}
               clientOnline={clientOnline}
@@ -2934,6 +2942,9 @@ function DiagnosticsPanel({ client, onRefresh }) {
         { label: "State", value: client?.state, status: true },
         { label: "ClientFlow version", value: clientVersionLabel(client) },
         { label: "Ubuntu version", value: client?.ubuntu_version },
+        { label: "Chrome-pakke", value: chromePackageView(client).installed },
+        { label: "Chrome release-lock", value: chromePackageView(client).target },
+        { label: "Chrome pakkestatus", value: chromePackageView(client).label, level: chromePackageView(client).level },
         { label: "Oppetid", value: formatUptime(client?.uptime) },
         { label: "Sidst set", value: formatDiagnosticDate(client?.presence?.status?.reported_at) },
       ],

@@ -112,3 +112,19 @@ test("detail tab uses parent hot-read wake without new transport or background p
   assert.match(runner,/freshProjection\(page,readKey,mark,25000\)/);
   assert.match(runner,/nextSystem&&performance\.now\(\)<=refreshDeadline/);
 });
+
+
+
+test("Chrome package status shows active lock match, drift or stale without update authority", async()=>{
+  const {chromePackageView}=await import("../src/utils/controlRoomReadValues.mjs");
+  const version="152.0.7977.82-1";
+  const client={presence:{status:{is_online:true}},chrome_package:{schema_version:1,
+    installed_version:version,active_lock_version:version,state:"matches_active_lock"}};
+  assert.equal(chromePackageView(client).level,"ok");
+  assert.equal(chromePackageView({...client,chrome_package:{...client.chrome_package,state:"stale"}}).level,"warn");
+  assert.equal(chromePackageView({...client,presence:{status:{is_online:false}}}).level,"warn");
+  const drift={...client.chrome_package,installed_version:"153.0.1.1-1",state:"differs_from_active_lock"};
+  assert.equal(chromePackageView({...client,chrome_package:drift}).level,"error");
+  assert.equal(chromePackageView({...client,chrome_package:{...drift,state:"matches_active_lock"}}).level,"warn");
+  assert.equal(chromePackageView({}).level,"warn");
+});

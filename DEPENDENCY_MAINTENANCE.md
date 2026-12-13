@@ -159,3 +159,20 @@ I299 removes the unused import without suppressing lint or weakening tests,
 and adds fixture-based positive/negative observation and no-authority tests.
 The full replacement CI must complete green; fixture results cannot establish
 a live signed upstream observation. Track closure in #614 and #613.
+
+### I300 — installed Chrome inventory in Control Room
+
+The existing Status agent now reports one bounded read-only dpkg-query sample
+and the exact local active release's Chrome platform-lock version. The backend
+sanitizes only the three schema fields and derives matching, differing, unknown
+or stale from durable Status time (120s maximum, 5s future tolerance) and online
+identity. The ordinary full detail and hot-read carry this projection, with no
+new database field, endpoint or polling timer. System/Updates and Diagnostics
+show installed package and active lock. This is deliberately not a measurement
+of the running browser process or the latest upstream version, and grants no
+update command. An old agent, unavailable package or invalid/stale sample never
+shows green. The read-only same-repository PR workflow now exercises the actual
+signed upstream discovery before merge, on exact PR HEAD, no secrets or write
+permission. The daily main-only workflow remains unchanged in authority.
+Actual upstream observation and automated canonical candidate handoff remain
+open until independently verified; physical telemetry testing is required.
