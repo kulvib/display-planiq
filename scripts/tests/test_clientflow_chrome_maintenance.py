@@ -162,3 +162,58 @@ def test_candidate_observation_verifies_bytes_before_proposing_lock(monkeypatch,
         chrome.observe(failed, source_commit="a"*40)
     assert not list(failed.iterdir())
     assert lock.read_bytes() == original
+
+
+
+def test_candidate_transport_is_bound_to_exact_reviewed_base_and_new_lock(monkeypatch, tmp_path):
+    import json
+    current = chrome.package_entry(chrome.records(metadata())[0])
+    raw = metadata("153.0.1.1-1")
+    candidate = chrome.package_entry(chrome.records(raw)[0])
+    lock = tmp_path / "lock.json"
+    lock.write_text(json.dumps({"schema_version": 1, "architecture": "amd64",
+                                "platform_artifacts": [current]}))
+    digest = hashlib.sha256(lock.read_bytes()).hexdigest()
+    transport = tmp_path / "transport.json"
+    transport.write_text(json.dumps({"schema_version": 1, "platform_lock_sha256": digest,
+                                     "runtime_inputs_url": "https://example.test/base.tar",
+                                     "runtime_inputs_sha256": "b"*64}))
+    monkeypatch.setattr(chrome, "LOCK", lock)
+    monkeypatch.setattr(chrome, "TRANSPORT", transport)
+    monkeypatch.setattr(chrome, "signed_release", lambda work: b"verified-release-fixture")
+    monkeypatch.setattr(chrome, "release_index", lambda payload, now:
+                        ("main/binary-amd64/Packages", len(raw), hashlib.sha256(raw).hexdigest()))
+    monkeypatch.setattr(chrome, "read_url", lambda url, maximum: raw)
+    monkeypatch.setattr(chrome, "_fetch_exact", lambda *args, **kwargs: None)
+    monkeypatch.setattr(chrome, "verify_deb", lambda *args: None)
+    calls = []
+
+    def fetch(url, sha, output):
+        assert (url, sha) == ("https://example.test/base.tar", "b"*64)
+        output.write_bytes(b"fixture")
+        calls.append("base")
+
+    def build(*, base_archive, lock_path, platform_urls, output):
+        assert base_archive.read_bytes() == b"fixture"
+        assert json.loads(lock_path.read_text())["platform_artifacts"] == [candidate]
+        assert platform_urls == {candidate["file"]: chrome.BASE + "pool/main/g/" +
+                                 chrome.PACKAGE + "/" + candidate["file"]}
+        output.write_bytes(b"candidate")
+        calls.append("build")
+        return 9, hashlib.sha256(b"candidate").hexdigest()
+
+    monkeypatch.setattr(chrome, "fetch", fetch)
+    monkeypatch.setattr(chrome, "prepare_transport", build)
+    out = tmp_path / "review"
+    report = chrome.observe(out, source_commit="a"*40, build_candidate_transport=True)
+    assert calls == ["base", "build"]
+    assert report["candidate_transport"]["lock_sha256"] == hashlib.sha256(
+        (out / "candidate-platform-lock.json").read_bytes()).hexdigest()
+    assert report["candidate_transport"]["sha256"] == hashlib.sha256(
+        (out / "candidate-runtime-inputs.tar").read_bytes()).hexdigest()
+    assert report["release_authorized"] is False
+    assert hashlib.sha256(lock.read_bytes()).hexdigest() == digest
+    transport.write_text(json.dumps({"schema_version": 1, "platform_lock_sha256": "0"*64}))
+    with pytest.raises(ValueError, match="not bound"):
+        chrome.observe(tmp_path / "rejected", source_commit="a"*40, build_candidate_transport=True)
+    assert calls == ["base", "build"]

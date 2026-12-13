@@ -2625,3 +2625,29 @@ telemetry and live verification are completed, they remain open in #614/#613.
 The daily observation's matching result is not a security guarantee or a
 physical PASS. Preserve the exact observation and candidate provenance before
 the seven-day workflow artifact expires.
+
+### 69F-I302 — session-wide kiosk pointer inactivity
+
+The existing Browser Guard hides the cursor only in the main document by
+CSS. That cannot cover native browser chrome, cross-origin frames, the
+local status GUI or GNOME desktop. The managed kiosk cursor extension uses
+GNOME Shell 49/50 Mutter cursor visibility inhibition and compositor idle
+measurement, scoped to clientflow-kiosk and fenced by its presence in the
+active release. The required inactivity threshold is **5000 ms (5 seconds)**
+for both compositor and Browser Guard. The compositor checks every 250 ms
+and pairs exactly one visibility inhibition with its release on real
+activity. On disable, invalid observation, or rollback to an older release
+without the extension, release it. Do not change cfadmin, input handling,
+sleep/wake, RDP or media policies; no X11 tools, cursor warping, downloaded
+third-party extensions or forced Shell/GDM restart. Platform preparation
+copies fixed release-owned files to the system extension directory; existing
+kiosk session policy reconciles only this UUID. An existing Shell may need
+the next controlled login before discovery; configuration is not active
+runtime or physical proof. API reference:
+https://gjs.guide/extensions/upgrading/gnome-shell-49.html (Meta.CursorTracker).
+Verify GNOME version and actual extension state, then physical cursor
+visibility on kiosk, embedded page, local GUI, after refresh, RD/LS use,
+sleep/wake, login and rollback. Record actual idle timing and restore normal
+kiosk. Do not declare the exact cause of Viborg1's reported cursor observation
+without physical evidence. Browser Guard CSS remains a fallback, not global
+cursor authority. No new gate count or release exception.

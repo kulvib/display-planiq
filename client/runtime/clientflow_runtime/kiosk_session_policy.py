@@ -228,6 +228,23 @@ def _apply_gsettings(
         if result.stdout.strip() != expected:
             raise KioskSessionPolicyError(f"GNOME kiosk baseline drift: {schema}/{key}")
 
+    # A previous release does not own this feature. Scope reconciliation to
+    # the active release and this already-verified local kiosk session.
+    marker = Path("/opt/clientflow/active/client-runtime/libexec/kiosk-cursor-extension/metadata.json")
+    if marker.is_file():
+        from clientflow_runtime.display_platform_prepare import (
+            DisplayPlatformPreparationError,
+            reconcile_cursor_extension_settings,
+        )
+        try:
+            reconcile_cursor_extension_settings(
+                lambda args: _gsettings_checked(_user_command(
+                    record, [str(GSETTINGS), *args], use_setpriv=use_setpriv
+                )).stdout
+            )
+        except DisplayPlatformPreparationError as exc:
+            raise KioskSessionPolicyError(str(exc)) from exc
+
 
 def _apply_audio(record: pwd.struct_passwd, *, use_setpriv: bool = False) -> None:
     if not WPCTL.is_file() or not os.access(WPCTL, os.X_OK):

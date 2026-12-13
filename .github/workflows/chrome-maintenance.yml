@@ -37,7 +37,7 @@ jobs:
       - name: Verify signed stable package and prepare review evidence
         shell: bash
         env:
-          PREPARE_TRANSPORT: ${{ inputs.prepare_transport }}
+          PREPARE_TRANSPORT: ${{ github.event_name == 'pull_request' || inputs.prepare_transport }}
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
@@ -49,7 +49,7 @@ jobs:
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
           cat "$RUNNER_TEMP/chrome-review/chrome-maintenance.json" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Preserve verified observation and optional candidate transport
+      - name: Preserve verified observation and review candidate transport
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: clientflow-chrome-maintenance-${{ github.event.pull_request.head.sha || github.sha }}

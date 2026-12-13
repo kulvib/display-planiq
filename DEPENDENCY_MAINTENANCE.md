@@ -192,3 +192,21 @@ Fixture tests cover unused expiry, expired/revoked signer, missing good
 signature and mismatched signer. Source: https://github.com/gpg/gnupg/blob/master/doc/DETAILS
 (KEYEXPIRED and EXPKEYSIG). Live verification must still pass; no package
 or authority is admitted on a failure. No lock or client changes.
+
+### I302 — reviewed candidate transport preflight
+
+Live same-repository PR run 49090494531, job 151005652072, 2026-12-13
+09:03:57 UTC, verified Google's actual signature and reported candidate
+159.0.8154.58-1 (amd64, 151925020 bytes, SHA256
+5ab9d93f3a84a2b1d9b5f40ef0561a5f67a242c073988054654f97ba2fa98e9a).
+Locked package remains 152.0.7977.82-1. The unrelated/unspecified expired
+key diagnostic was observed; the actual signer passed. Same-repository PR
+observation now automatically requests the existing reproducible transport
+builder for a newer verified package, using the exact current descriptor,
+without changing the authoritative lock, staging a release or publishing a
+release asset. Daily main observations remain lightweight; manual dispatch
+may opt in to transport preparation. Tests assert base-lock binding and
+new-lock/transport digest binding and no release authority. A successful
+transport is a review artifact only. The canonical successor lock and
+transport publication still require coordinated admission and green CI;
+do not install Chrome 159 or claim physical PASS from discovery.

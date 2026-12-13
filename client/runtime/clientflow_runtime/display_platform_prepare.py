@@ -1,6 +1,7 @@
 """Root-owned preparation for the canonical Display/Google Chrome platform contract."""
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -23,6 +24,9 @@ LOGIND_KIOSK_DROPIN = Path("/etc/systemd/logind.conf.d/90-clientflow-kiosk.conf"
 POLKIT_KIOSK_RULE = Path("/etc/polkit-1/rules.d/90-clientflow-kiosk.rules")
 FIREFOX_POLICY_PATH = Path("/etc/firefox/policies/policies.json")
 CFADMIN_USER = "cfadmin"
+CURSOR_EXTENSION_UUID = "clientflow-kiosk-cursor@planiq"
+CURSOR_EXTENSION_ROOT = Path("/usr/share/gnome-shell/extensions")
+CURSOR_EXTENSION_RELATIVE = Path("client-runtime/libexec/kiosk-cursor-extension")
 SLEEP_TARGETS = ("sleep.target", "suspend.target", "hibernate.target", "hybrid-sleep.target")
 KIOSK_DISABLED_AUTOSTARTS = (
     "update-notifier.desktop",
@@ -468,6 +472,66 @@ def _gsettings_commands() -> Iterable[tuple[str, str, str]]:
     )
 
 
+def _install_cursor_extension(release_root: Path, extension_root: Path | None = None) -> None:
+    """Materialize fixed release-owned code in the system extension directory."""
+    source = release_root / CURSOR_EXTENSION_RELATIVE
+    root = extension_root if extension_root is not None else CURSOR_EXTENSION_ROOT
+    if root.is_symlink() or not root.is_dir():
+        raise DisplayPlatformPreparationError("GNOME extension root is unavailable")
+    info = root.stat()
+    if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise DisplayPlatformPreparationError("GNOME extension root is not trusted")
+    if source.is_symlink() or not source.is_dir():
+        raise DisplayPlatformPreparationError("Release-owned cursor extension missing")
+    target = root / CURSOR_EXTENSION_UUID
+    target.mkdir(mode=0o755, exist_ok=True)
+    if target.is_symlink() or not target.is_dir() or target.stat().st_uid != os.geteuid() or target.stat().st_mode & 0o022:
+        raise DisplayPlatformPreparationError("Untrusted kiosk cursor extension directory")
+    data = {}
+    for name in ("metadata.json", "extension.js"):
+        path = source / name
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_size > 32768
+                or info.st_uid != os.geteuid() or info.st_mode & 0o022):
+            raise DisplayPlatformPreparationError("Invalid release-owned cursor extension")
+        data[name] = path.read_text(encoding="utf-8")
+    metadata = json.loads(data["metadata.json"])
+    if metadata.get("uuid") != CURSOR_EXTENSION_UUID or metadata.get("shell-version") != ["49", "50"]:
+        raise DisplayPlatformPreparationError("Unexpected kiosk cursor extension metadata")
+    for name, value in data.items():
+        dest = target / name
+        if dest.is_symlink() or (dest.exists() and not dest.is_file()):
+            raise DisplayPlatformPreparationError("Unexpected cursor extension file")
+        if not dest.is_file() or dest.read_text(encoding="utf-8") != value:
+            _atomic_write_text(dest, value)
+
+
+def _extension_inventory(raw: str) -> list[str]:
+    value = raw.strip()
+    if value.startswith("@as "):
+        value = value[4:].strip()
+    try:
+        entries = ast.literal_eval(value)
+    except (ValueError, SyntaxError) as exc:
+        raise DisplayPlatformPreparationError("Invalid GNOME extension inventory") from exc
+    if not isinstance(entries, list) or not all(isinstance(item, str) for item in entries):
+        raise DisplayPlatformPreparationError("Invalid GNOME extension inventory")
+    return entries
+
+
+def reconcile_cursor_extension_settings(command) -> None:
+    """Only add/remove our UUID; do not enable all other disabled extensions."""
+    for key, enabled in (("enabled-extensions", True), ("disabled-extensions", False)):
+        before = _extension_inventory(command(["get", "org.gnome.shell", key]))
+        desired = [item for item in before if item != CURSOR_EXTENSION_UUID]
+        if enabled:
+            desired.append(CURSOR_EXTENSION_UUID)
+        if before != desired:
+            command(["set", "org.gnome.shell", key, repr(desired)])
+        if _extension_inventory(command(["get", "org.gnome.shell", key])) != desired:
+            raise DisplayPlatformPreparationError("Kiosk cursor extension setting not applied")
+
+
 def _prepare_gnome_settings(kiosk_user: str, home: Path) -> None:
     for binary in ("/usr/sbin/runuser", "/usr/bin/dbus-run-session", "/usr/bin/gsettings"):
         if not Path(binary).exists():
@@ -491,6 +555,10 @@ def _prepare_gnome_settings(kiosk_user: str, home: Path) -> None:
             ],
             timeout=30,
         )
+    if kiosk_user == "clientflow-kiosk":
+        base = ["/usr/sbin/runuser", "-u", kiosk_user, "--", "env", f"HOME={home}",
+                "/usr/bin/dbus-run-session", "--", "/usr/bin/gsettings"]
+        reconcile_cursor_extension_settings(lambda args: _run([*base, *args], timeout=30))
 
 
 def _prepare_user_popup_autostarts(home: Path, *, uid: int, gid: int) -> None:
@@ -782,6 +850,8 @@ def prepare() -> None:
     # installer itself. The configuration becomes authoritative on the next
     # controlled reboot, while the current approved kiosk session can complete
     # activation and runtime health checks without self-termination.
+    if kiosk_user == "clientflow-kiosk":
+        _install_cursor_extension(release_root)
     _prepare_graphical_kiosk(kiosk_user)
     _prepare_system_kiosk_policy()
 
