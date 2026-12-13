@@ -179,13 +179,26 @@ def reserve_functional(session, client_id, *, credential_id, token_version, runt
             "Functional RDP control credential differs")
     managed.require_quiescent_release_authority(session, now=now)
     rows = _functional_attempts(session, bound)
-    if (len(rows) >= MAX_ATTEMPTS or any(events(session,row.id,FUNCTIONAL_PROOF) for row,_ in rows)
+    if (len(rows) >= MAX_ATTEMPTS
             or rows and utc(now) < utc(rows[0][0].expires_at) + timedelta(seconds=COOLDOWN_SECONDS)):
         return None
     # Serialize only autonomous qualification lanes; ordinary RD is unchanged.
-    from .clientflow_livestream_browser_qualification import has_active_job
-    if has_active_job(session, client_id):
+    from . import clientflow_livestream_browser_qualification as marker
+    if marker.has_active_job(session, client_id):
         return None
+    if any(events(session,row.id,COORDINATED_BROWSER_PROOF) for row,_ in rows):
+        return None
+    # A previous independent RD success is retained. A bounded retry is only
+    # worthwhile when the independently decoded current media marker is ready.
+    if any(events(session,row.id,FUNCTIONAL_PROOF) for row,_ in rows):
+        prior=observe_functional(session,client_id,runtime_commit=runtime_commit,now=now)
+        require(prior is not None,"Previous functional RD proof differs")
+        media=marker.observe(session,client_id,runtime_commit=runtime_commit,now=now)
+        if (not media or media.get("actual_browser_frames_verified") is not True
+                or media.get("expected_content_verified") is not True
+                or media.get("deployment_id")!=bound["deployment_id"]
+                or media.get("boot_id")!=bound["boot_id"]):
+            return None
     stamp = utc(now).replace(tzinfo=None)
     if session.exec(select(RemoteDesktopSession.id).where(
         RemoteDesktopSession.client_id == client_id,
@@ -392,24 +405,31 @@ def observe_functional(session,client_id,*,runtime_commit,now,diagnostics=None):
         if diagnostics is not None:
             diagnostics["diagnostic"] = "rd_no_current_attempt"
         return None
-    row,start=rows[0]
-    for older,_ in rows[1:]:
-        require(not events(session,older.id,FUNCTIONAL_PROOF)
-                and utc(older.expires_at)+timedelta(seconds=COOLDOWN_SECONDS)<=utc(row.created_at),
-                "Ambiguous functional RDP attempt history")
-    proofs=events(session,row.id,FUNCTIONAL_PROOF)
-    if not proofs:
-        if diagnostics is not None:
-            if row.status in {"authorized", "connected"} and utc(now) < utc(row.expires_at):
-                reason = "rd_attempt_active"
-            elif len(rows) >= MAX_ATTEMPTS:
-                reason = "rd_attempts_exhausted"
-            elif utc(now) < utc(row.expires_at) + timedelta(seconds=COOLDOWN_SECONDS):
-                reason = "rd_attempt_cooldown"
-            else:
-                reason = "rd_retry_eligible"
-            diagnostics["diagnostic"] = reason
-        return None
-    transports=events(session,row.id,FUNCTIONAL_TRANSPORT)
-    require(len(proofs)==len(transports)==1,"Ambiguous functional RDP journal")
-    return verify_functional(row,start,transports[0],proofs[0],bound,now=now)
+    newest=rows[0][0]
+    selected=None
+    for index,(row,start) in enumerate(rows):
+        if index:
+            newer=rows[index-1][0]
+            require(utc(row.expires_at)+timedelta(seconds=COOLDOWN_SECONDS)<=utc(newer.created_at)
+                    and not events(session,row.id,COORDINATED_BROWSER_PROOF),
+                    "Ambiguous functional RDP attempt history")
+        proofs=events(session,row.id,FUNCTIONAL_PROOF)
+        if proofs:
+            transports=events(session,row.id,FUNCTIONAL_TRANSPORT)
+            require(len(proofs)==len(transports)==1,"Ambiguous functional RDP journal")
+            verified=verify_functional(row,start,transports[0],proofs[0],bound,now=now)
+            if selected is None:
+                selected=verified
+    if selected is not None:
+        return selected
+    if diagnostics is not None:
+        if newest.status in {"authorized", "connected"} and utc(now) < utc(newest.expires_at):
+            reason = "rd_attempt_active"
+        elif len(rows) >= MAX_ATTEMPTS:
+            reason = "rd_attempts_exhausted"
+        elif utc(now) < utc(newest.expires_at) + timedelta(seconds=COOLDOWN_SECONDS):
+            reason = "rd_attempt_cooldown"
+        else:
+            reason = "rd_retry_eligible"
+        diagnostics["diagnostic"] = reason
+    return None

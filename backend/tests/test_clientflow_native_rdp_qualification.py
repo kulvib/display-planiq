@@ -320,3 +320,28 @@ def test_cleanup_receipt_authority_never_reopens_active_grant(monkeypatch):
         router.CONTROL_AGENTS.clear()
         assert not job.completion_owned()
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("damage",["none","cooldown","older_coordinated","older_corrupt"])
+def test_failed_new_coordinated_attempt_preserves_independent_older_rd_proof(monkeypatch,damage):
+    from service1 import clientflow_file_qualification as files
+    now,bound,older,start,transport,proof=functional_fixture()
+    newer=deepcopy(older)
+    newer.id=str(uuid.uuid4())
+    newer.status="failed"
+    newer.created_at=older.expires_at+timedelta(seconds=q.COOLDOWN_SECONDS)
+    newer.expires_at=newer.created_at+timedelta(seconds=q.FUNCTIONAL_SECONDS)
+    now=newer.expires_at+timedelta(seconds=1)
+    if damage=="cooldown": newer.created_at-=timedelta(seconds=1)
+    if damage=="older_corrupt": proof.details["result"]["cleaned"]["cleanup"]="unknown"
+    monkeypatch.setattr(q,"functional_context",lambda *a,**k:bound)
+    monkeypatch.setattr(q,"_functional_attempts",lambda *a,**k:[(newer,None),(older,start)])
+    journal={(older.id,q.FUNCTIONAL_PROOF):[proof],(older.id,q.FUNCTIONAL_TRANSPORT):[transport],
+        (older.id,q.COORDINATED_BROWSER_PROOF):[object()] if damage=="older_coordinated" else []}
+    monkeypatch.setattr(files,"events",lambda session,sid,kind:journal.get((sid,kind),[]))
+    if damage=="none":
+        result=q.observe_functional(None,older.client_id,runtime_commit=bound["runtime_commit"],now=now)
+        assert result["session_id"]==older.id and result["physical_cleanup_verified"]
+    else:
+        with pytest.raises(ValueError):
+            q.observe_functional(None,older.client_id,runtime_commit=bound["runtime_commit"],now=now)

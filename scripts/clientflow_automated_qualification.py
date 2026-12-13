@@ -362,8 +362,18 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                 checks.append(_entry(name,"PASS","trusted_live_operator_browser_and_functional_rd_journal",
                                      evidence=browser_receipt))
                 continue
+            from service1 import clientflow_coordinated_viewer as coordinated
             from service1 import clientflow_qualification_media_overlap as overlap
             try:
+                local=coordinated.observe_browser_receipt(session,client_id,rd_functional,
+                    runtime_commit=expected_runtime_commit,now=now)
+                if local is not None:
+                    # An isolated machine exercise is not the independent
+                    # ordinary operator UI receipt required by this gate.
+                    checks.append(_entry(name,"NOT_OBSERVED",
+                        "authenticated_coordinated_machine_browser_and_rd_journal",
+                        supporting_evidence=local))
+                    continue
                 proof = overlap.observe(session, client_id, rd_functional,
                     runtime_commit=expected_runtime_commit, now=now)
                 checks.append(_entry(name, "NOT_OBSERVED",
