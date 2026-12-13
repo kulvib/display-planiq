@@ -108,6 +108,19 @@ REVIEW_PINS = (
         "guard_sha256": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
         "unit_sha256": "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
     },
+    # 69F-I317: closed revision 16, exact 1265/1266 original components.
+    # Archive CI must independently verify both extracted component sets.
+    # No live execution authority is granted by this static review.
+    {
+        "registry_sha256": "d95d87f146db88b6bac8c85160881926d254334d3bfaca1efdd2c3e14b5329ce",
+        "source_release_id": "clientflow-1.4.15-seq-1265",
+        "target_release_id": "clientflow-1.4.16-seq-1266",
+        "source_bundle_sha256": "507c54172fad669001adf78945cf5f7ec5f516c7d718dc30249a080e82919736",
+        "target_bundle_sha256": "b5c1a91f14e5214ca9cf2f9a3e0856d27b2606dcff6bedc9fd8183a47333246c",
+        "target_source_commit": "b793a0fa502e589ca786cbda4c19efb308e40cfb",
+        "guard_sha256": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
+        "unit_sha256": "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
+    },
 )
 KEYS = {"registry_sha256", "source_release_id", "target_release_id",
         "source_bundle_sha256", "target_bundle_sha256", "target_source_commit",

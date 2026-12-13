@@ -2696,3 +2696,19 @@ from the release archive retention policy. The committed recipe is
 reconstructed and materialized on PR CI even when it matches upstream.
 The release runtime still requires actual approved source and existing
 release gates; source candidate selection is not physical PASS.
+
+### 69F-I317 — exact 1266 recovery and local pair registration
+
+PR 619 merged to 610b576c69626d641dd36f79f3e0d0df60d6d942; main CI
+49145538561 passed. Closed revision 16 retains 1255/1265/1266.
+Local pair audit 49141032965, job 151165749151, artifact 16687915372,
+ZIP SHA256 2549532b7922637c406e583b1aeae53ac481d20470e4c20b74e7d39f051ce04c, independently downloaded and checked against artifact metadata and job report.
+Register 1265 -> 1266 recovery and 1266 -> 1264 -> 1266 local pair,
+with 1265 the exact Server predecessor. Both original Git guard/unit
+components match pinned source digests. Require archive CI to verify
+actual extracted component bytes and emit APPROVED_RECOVERY_COMPONENTS=PASS_NOT_AUTHORIZED:2 before merge.
+Preserve closed registry, all existing live authority and retention gates;
+no client rebuild, physical PASS, rotation or promotion is implied.
+Green main CI precedes one coordinated deployment. Actual client local
+inventory and protected retention dependencies must be verified, not pruned
+from the reported count alone. CI optimization PR 618 remains separate.
