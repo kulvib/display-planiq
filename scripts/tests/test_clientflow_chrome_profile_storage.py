@@ -69,6 +69,22 @@ def test_version_scoped_paths_never_follow_symlinks_or_modify_legacy(tmp_path):
     assert list(outside.iterdir()) == []
 
 
+@pytest.mark.parametrize("root_kind", ["missing", "shared", "symlink"])
+def test_profile_storage_rejects_untrusted_service_root(tmp_path, root_kind):
+    state = tmp_path / "state"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if root_kind == "shared":
+        state.mkdir()
+        state.chmod(0o770)
+    elif root_kind == "symlink":
+        state.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(RuntimeError, match="Unsafe Chrome profile directory"):
+        chrome.ensure_private_directory(state, state / "chrome-xdg" / "config")
+    assert not (state / "chrome-xdg").exists()
+    assert list(outside.iterdir()) == []
+
+
 def test_running_version_requires_exact_executable_and_cdp_product(tmp_path, monkeypatch):
     binary = tmp_path / "chrome"
     binary.write_bytes(b"executable fixture")

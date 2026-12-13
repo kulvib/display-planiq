@@ -111,6 +111,10 @@ def test_gnome_first_login_and_release_upgrade_markers_are_materialized(tmp_path
 
 def test_chrome_first_run_uses_service_owned_xdg_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     state = tmp_path / "state"
+    # systemd creates the service-owned StateDirectory before ExecStart.
+    # Model its real 0750 mode; do not bypass the production path guard.
+    state.mkdir(mode=0o750)
+    state.chmod(0o750)
     profile = state / "browser-profile"
     xdg_root = state / "chrome-xdg"
     monkeypatch.setattr(display_runtime, "STATE_DIR", state)
@@ -138,6 +142,8 @@ def test_chrome_first_run_uses_service_owned_xdg_state(tmp_path: Path, monkeypat
     assert environment["XDG_CONFIG_HOME"] == str(xdg_root / "config")
     assert environment["XDG_CACHE_HOME"] == str(xdg_root / "cache")
     assert environment["XDG_DATA_HOME"] == str(xdg_root / "data")
+    assert state.stat().st_mode & 0o777 == 0o750
+    assert xdg_root.stat().st_mode & 0o777 == 0o700
     for name in ("config", "cache", "data"):
         path = xdg_root / name
         assert path.is_dir()

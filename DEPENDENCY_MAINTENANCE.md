@@ -290,3 +290,19 @@ an unrelated profile-preparation argument. It also checks that running
 version verification precedes navigation. No runtime authorization or
 protection is relaxed. Full replacement CI and physical upgrade/rollback
 remain required; this correction is not a physical PASS.
+
+### I307 — model the real systemd state directory in first-run regression
+
+I306 CI 49096730017, backend job 151025352422: 1 failed, 5735 passed,
+2 skipped. The other seven previous failures are resolved; frontend,
+all four Ubuntu jobs, PostgreSQL and Chrome-maintenance passed. The
+remaining first-run fixture used __new__ and omitted the existing
+service-owned StateDirectory. Production systemd explicitly creates it
+with mode 0750. The fixture now creates that exact root and checks that
+it is preserved, with XDG root/children private at 0700. Added negative
+regression cases for a missing, group-writable or symlink state root.
+The unchanged directory guard was exercised in an isolated extracted
+Python reproduction: all three unsafe roots rejected and the 0750 root
+with 0700 XDG children accepted. This is not a full repository pytest
+run or physical proof. No runtime code, permissions or release authority
+changed; require complete replacement CI before proceeding.
