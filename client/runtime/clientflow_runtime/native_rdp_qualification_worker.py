@@ -536,8 +536,33 @@ COORDINATED_PLAYBACK_EXPRESSION="""new Promise(resolve=>{
     }
     v.requestVideoFrameCallback(check);
 })"""
+
 COORDINATED_STATE_EXPRESSION="""(()=>{const e=document.querySelector('[data-testid="coordinated-livestream"]');
   return e?{phase:e.dataset.phase,id:e.dataset.viewerId,generation:e.dataset.generationId}:null;})()"""
+COORDINATED_DIAGNOSTIC_EXPRESSION="""(()=>{
+    const e=document.querySelector('[data-testid="coordinated-livestream"]');
+    const v=document.getElementById("coordinated-video");
+    return {phase:e?.dataset.phase||"missing",visible:document.visibilityState==="visible",
+        isolated:window.crossOriginIsolated===true,video:!!v,
+        h264:typeof MediaSource!=="undefined"&&MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"'),
+        media_error:v?.error?.code||0,ready_state:v?.readyState??0,
+        has_generation:!!e?.dataset.generationId};
+})()"""
+
+
+def coordinated_diagnostic(value):
+    """Fixed bounded diagnostic fields, never page text or media identities."""
+    if not isinstance(value,dict):
+        value={}
+    phase=value.get("phase")
+    result={"phase":phase if isinstance(phase,str) and phase in {
+        "missing","waiting","playing","failed","inactive","expired"} else "unknown"}
+    for key in ("visible","isolated","video","h264","has_generation"):
+        result[key]=value.get(key) if type(value.get(key)) is bool else None
+    for key in ("media_error","ready_state"):
+        item=value.get(key)
+        result[key]=item if type(item) is int and 0<=item<=4 else None
+    return result
 COORDINATED_RESTART_EXPRESSION="""(()=>{const b=document.querySelector('[data-testid="desktop-livestream-restart"]');
     const c=document.querySelector("canvas[aria-hidden=true]"),v=document.getElementById("coordinated-video");
     if(!b||b.disabled||b.innerText.trim()!=="Start livestream"||!c||!v||!v.paused||v.getAttribute("src"))return null;
@@ -631,8 +656,17 @@ async def coordinated_browser_exercise(rd,*,profile,rd_url,rd_identity,viewer_ur
     async def playing(peer,previous=None):
         async def sample():
             return coordinated_playing(await evaluate(peer,COORDINATED_STATE_EXPRESSION),previous)
-        value=await until(sample,22)
-        geometry=await evaluate(peer,COORDINATED_PLAYBACK_EXPRESSION,await_promise=True)
+        try:
+            value=await until(sample,22)
+            geometry=await evaluate(peer,COORDINATED_PLAYBACK_EXPRESSION,await_promise=True)
+        except (ValueError,RuntimeError,asyncio.TimeoutError):
+            try:
+                diagnostic=coordinated_diagnostic(await evaluate(peer,COORDINATED_DIAGNOSTIC_EXPRESSION))
+            except Exception:
+                diagnostic=coordinated_diagnostic(None)
+            print("CLIENTFLOW_NATIVE_RDP_COORDINATED_PLAYBACK_PENDING="+
+                  json.dumps(diagnostic,sort_keys=True,separators=(",",":")),file=sys.stderr,flush=True)
+            raise
         require(isinstance(geometry,dict) and set(geometry)=={"width","height"}
                 and all(type(v) is int and 16<=v<=8192 for v in geometry.values())
                 and abs(geometry["width"]*physical[1]-geometry["height"]*physical[0])
@@ -670,6 +704,18 @@ async def coordinated_browser_exercise(rd,*,profile,rd_url,rd_identity,viewer_ur
                 require(not nav.get("errorText") and not nav.get("isDownload")
                         and nav["frameId"]==before["frame"]["id"] and nav.get("loaderId"))
                 ls_identity=(nav["frameId"],nav["loaderId"],_url_identity(ls_url))
+                # Probe actual codec and isolation support before waiting for
+                # playback. Browser startup alone proves neither.
+                async def capability():
+                    value=coordinated_diagnostic(await evaluate(ls,COORDINATED_DIAGNOSTIC_EXPRESSION))
+                    if value["video"] is True:
+                        return value
+                    return None
+                capabilities=await until(capability,5)
+                if not all(capabilities[key] is True for key in ("visible","isolated","h264")):
+                    print("CLIENTFLOW_NATIVE_RDP_COORDINATED_CAPABILITY_PENDING="+
+                          json.dumps(capabilities,sort_keys=True,separators=(",",":")),file=sys.stderr,flush=True)
+                    raise ValueError("Coordinated browser lacks required media capability")
                 (root,generation),geometry=await playing(ls)
                 require(_frame(await rpc(ls,"Page.getFrameTree"))==ls_identity
                         and coordinated_root(root)==root.rsplit("-",1)[1])

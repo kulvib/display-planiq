@@ -579,6 +579,10 @@ def test_coordinated_loopback_http_adapter_real_requests():
         assert status==200 and headers["Content-Type"]=="video/mp2t" and raw==b"actual-media-bytes"
         assert calls==[heartbeat,{"operation":"media","viewer_id":identity,
                                   "name":f"g-{SID}-segment-000000001.ts"}]
+        status,headers,raw=request("GET",f"/coordinated/media/{identity}/index.m3u8")
+        assert status==200 and headers["Content-Type"]=="application/vnd.apple.mpegurl"
+        assert headers["Cross-Origin-Resource-Policy"]=="same-origin" and raw==b"actual-media-bytes"
+        assert calls[-1]=={"operation":"media","viewer_id":identity,"name":"index.m3u8"}
         for method,path,value,headers in (
             ("POST","/coordinated/viewer",heartbeat,{"Origin":"https://other.invalid"}),
             ("POST","/coordinated/viewer",heartbeat,{"Authorization":"Bearer forbidden"}),
@@ -592,7 +596,7 @@ def test_coordinated_loopback_http_adapter_real_requests():
         ):
             status,_,_=request(method,path,value,headers)
             assert status in {403,404,503}
-        assert len(calls)==2
+        assert len(calls)==3
         leave={"operation":"leave","viewer_id":identity,"source":"desktop_absolute_timeout"}
         status,_,raw=request("POST","/coordinated/viewer",leave)
         assert status==200 and json.loads(raw)=={"viewer_id":identity,"retired":True}
@@ -745,3 +749,14 @@ def test_split_agent_rejects_media_before_independent_input_completion():
             forward.cancel()
             await asyncio.gather(forward,return_exceptions=True)
     asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+def test_coordinated_browser_diagnostics_are_fixed_content_free_and_bounded():
+    observed={"phase":"waiting","visible":True,"isolated":True,"video":True,
+              "h264":False,"media_error":4,"ready_state":0,"has_generation":False,
+              "url":"private","generation":"private","viewer":"private"}
+    assert worker.coordinated_diagnostic(observed)=={
+        "phase":"waiting","visible":True,"isolated":True,"video":True,
+        "h264":False,"media_error":4,"ready_state":0,"has_generation":False}
+    assert worker.coordinated_diagnostic({"phase":"private","media_error":99,
+        "ready_state":True,"visible":"private"})==worker.coordinated_diagnostic(None)

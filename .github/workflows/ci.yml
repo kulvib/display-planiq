@@ -456,6 +456,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          export CHROME_PATH="$(command -v google-chrome)"
+          test -x "$CHROME_PATH"
+          command -v ffmpeg
           python scripts/prove_clientflow_native_rdp_browser_start.py --archive "$RUNNER_TEMP/native-rdp-qualification.tar" --coordinated
 
       - name: Execute isolated local Control Room worker and retirement proof

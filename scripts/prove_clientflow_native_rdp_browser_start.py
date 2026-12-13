@@ -111,6 +111,25 @@ def ci_browser(_production_path):
     raise RuntimeError("No trusted hosted CI Chromium executable")
 
 
+def ci_media_browser():
+    """Use exactly the same hosted-CI Chrome launcher as the passing JS proof."""
+    if os.environ.get("GITHUB_ACTIONS")!="true":
+        raise RuntimeError("Hosted CI browser selection is test-only")
+    raw=os.environ.get("CHROME_PATH","")
+    found=shutil.which("google-chrome")
+    if not raw or not Path(raw).is_absolute() or raw!=found:
+        raise RuntimeError("Exact coordinated CI Chrome launcher unavailable")
+    binary=Path(raw).resolve(strict=True)
+    meta=binary.stat()
+    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid not in {0,os.getuid()}
+            or meta.st_mode&0o002 or not os.access(binary,os.X_OK)):
+        raise RuntimeError("Untrusted coordinated CI Chrome launcher")
+    print("COORDINATED_CI_BROWSER=google-chrome (same launcher as JavaScript proof)",flush=True)
+    # Preserve the launcher path used by the passing JS integration; do not
+    # substitute another Chromium build or bypass the launcher wrapper.
+    return Path(raw)
+
+
 async def prove(raw):
     digest=hashlib.sha256(raw).hexdigest()
     bodies=assets.validate_archive(raw,size=len(raw),sha256=digest)
@@ -167,10 +186,19 @@ class CoordinatedFixture:
         self.lock=threading.Lock()
         self.leases={}
         self.events=[]
+        self.counts=dict.fromkeys(("heartbeat","leave","manifest","segment","denied"),0)
         self.started=None
         self.closed=False
 
     def request(self,value):
+        try:
+            return self._request(value)
+        except Exception:
+            with self.lock:
+                self.counts["denied"]+=1
+            raise
+
+    def _request(self,value):
         with self.lock:
             assert not self.closed
             operation=value["operation"]
@@ -192,12 +220,14 @@ class CoordinatedFixture:
                         lease["source"]=source
                         self.events.append((viewer,source,now))
                 result={"viewer_id":viewer,"generation_id":self.generation,"generation_state":"running"}
+                self.counts["heartbeat"]+=1
             elif operation=="leave":
                 lease=self.leases[viewer]
                 if not lease["ended"]:
                     lease["ended"]=True
                     self.events.append((viewer,value["source"],now))
                 result={"viewer_id":viewer,"retired":True}
+                self.counts["leave"]+=1
             else:
                 assert operation=="media" and self.started is not None
                 if self.leases[viewer]["ended"]:
@@ -209,10 +239,13 @@ class CoordinatedFixture:
                            "#EXT-X-MEDIA-SEQUENCE:"+str(base)]
                     for n in range(base,base+8):
                         lines.extend(("#EXTINF:1.0,",f"g-{self.generation}-segment-{n:09d}.ts"))
+                    self.counts["manifest"]+=1
                     return ("\n".join(lines)+"\n").encode("ascii"),"application/vnd.apple.mpegurl"
                 match=re.fullmatch("g-"+re.escape(self.generation)+r"-(segment-[0-9]{9}\.ts)",name)
                 assert match is not None
-                return (self.folder/match[1]).read_bytes(),"video/mp2t"
+                raw=(self.folder/match[1]).read_bytes()
+                self.counts["segment"]+=1
+                return raw,"video/mp2t"
             return json.dumps(result,separators=(",",":")).encode("ascii"),"application/json"
 
     async def close(self):
@@ -255,13 +288,14 @@ async def prove_coordinated(raw):
         source=(320,180)
         tree=("CI_ONLY_RD_STAND_IN",)
         try:
-            process=subprocess.Popen([str(ci_browser(None)),"--no-sandbox","--headless=new",
+            process=subprocess.Popen([str(ci_media_browser()),"--no-sandbox","--headless=new",
                 "--disable-dev-shm-usage","--disable-background-networking","--disable-component-update",
                 "--disable-sync","--no-first-run","--no-default-browser-check","--no-proxy-server",
                 "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
                 "--remote-debugging-address=127.0.0.1","--remote-debugging-port=0","--window-size=1280,900",
                 f"--user-data-dir={profile}","about:blank"],stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True,
+                env={k:os.environ[k] for k in ("PATH","HOME","LANG","LC_ALL","TMPDIR") if k in os.environ})
             socket_url=await worker.wait_cdp(process,profile,"about:blank",startup_timeout=90)
             async with worker.connect(socket_url,open_timeout=2,close_timeout=1,max_size=65536) as rd:
                 identity=await worker.navigate_owned_page(rd,page_url)
@@ -282,6 +316,7 @@ async def prove_coordinated(raw):
                         rd_url=page_url,rd_identity=identity,viewer_url=viewer_url,rd_source=source,
                         rd_tree=tree,physical=source,retire_viewer=fixture.close)
                 assert len(observed_geometry)==3 and fixture.closed
+                assert all(fixture.counts[k]>0 for k in ("heartbeat","leave","manifest","segment"))
                 assert result["video_geometry"]=={"width":320,"height":180}
                 assert result["generations"]==[fixture.generation]*3
                 root,child,restart=(result[k] for k in ("root","child","restart"))
@@ -305,6 +340,9 @@ async def prove_coordinated(raw):
             thread.join(timeout=3)
             server.server_close()
             assert not thread.is_alive()
+            # Fixed aggregate fixture counters only; never export URLs,
+            # viewer IDs, media bytes, browser console content or credentials.
+            print("COORDINATED_CI_HTTP="+json.dumps(fixture.counts,sort_keys=True),flush=True)
     print("COORDINATED_REAL_PYTHON_WORKER=PASS (synthetic HLS and RD stand-in only; physical qualification=false)")
 
 
