@@ -89,3 +89,24 @@ test('WiFi recovery audit is read-only and never dumps unfiltered logs', () => {
   assert.match(WIFI_RECOVERY_AUDIT_COMMAND, /re\.compile/);
   assert.doesNotMatch(WIFI_RECOVERY_AUDIT_COMMAND, /(?:--show-secrets|show-password|connection up|connection down|device disconnect|radio wifi)/);
 });
+
+
+test('WiFi staging preserves literal leading/trailing spaces, tabs and backslashes', () => {
+  const lines = WIFI_STAGE_PROFILE_COMMAND.split('\n');
+  const reads = ['ssid', 'psk'].map(name => {
+    const line = lines.find(value => value.endsWith(' ' + name + ' </dev/tty'));
+    assert.ok(line, 'missing interactive read for ' + name);
+    return line.replace(' </dev/tty', '');
+  });
+  const escaping = lines.filter(value => /^escaped_(ssid|psk)=/.test(value));
+  const result = spawnSync('bash', ['-euc', [
+    ...reads,
+    ...escaping,
+    "printf '%s\\n' \"$escaped_ssid\" \"$escaped_psk\"",
+  ].join('\n')], {
+    input: '  test\\s\t \n  abc\\def  \n',
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '\\s\\stest\\\\s\\t\\s\n\\s\\sabc\\\\def\\s\\s\n');
+});

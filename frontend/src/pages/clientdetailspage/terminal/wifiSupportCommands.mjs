@@ -70,7 +70,7 @@ if [[ -z "$iface" ]] || ! nmcli -t -f DEVICE,TYPE device status | grep -Fxq "$if
   echo 'FEJL: Vælg et eksisterende WiFi-interface.'
   exit 1
 fi
-read -r -p 'WiFi-SSID (netværksnavn): ' ssid </dev/tty
+IFS= read -r -p 'WiFi-SSID (netværksnavn): ' ssid </dev/tty
 if [[ -z "$ssid" || "$ssid" == *$'\\r'* || "$ssid" == *$'\\n'* ]] || (( \${#ssid} > 32 )); then
   echo 'FEJL: SSID skal være 1–32 bytes og uden linjeskift.'
   exit 1
@@ -83,7 +83,7 @@ case "$security" in
   2) key_mgmt='sae' ;;
   *) echo 'FEJL: Vælg 1 eller 2.'; exit 1 ;;
 esac
-read -r -s -p 'WiFi-adgangskode (vises ikke): ' psk </dev/tty
+IFS= read -r -s -p 'WiFi-adgangskode (vises ikke): ' psk </dev/tty
 printf '\\n'
 if [[ "$psk" == *$'\\r'* || "$psk" == *$'\\n'* ]]; then
   unset psk
@@ -136,6 +136,11 @@ fi
 # GLib keyfile strings use backslash escapes. Never interpolate raw newlines.
 escaped_ssid="\${ssid//\\\\/\\\\\\\\}"
 escaped_psk="\${psk//\\\\/\\\\\\\\}"
+# Escape whitespace after backslashes so GLib does not trim keyfile values.
+escaped_ssid="\${escaped_ssid// /\\\\s}"
+escaped_psk="\${escaped_psk// /\\\\s}"
+escaped_ssid="\${escaped_ssid//$'\\t'/\\\\t}"
+escaped_psk="\${escaped_psk//$'\\t'/\\\\t}"
 {
   printf '%s\\n' '[connection]'
   printf 'id=%s\\n' "$profile"
