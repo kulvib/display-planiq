@@ -183,6 +183,9 @@ async def bridge(wire,peer,forward_task,root_reader,root_writer,order,*,coordina
                 if media_task is not None:
                     await media_task
                 request=coordinated_value(value["value"])
+                # Production uses split completion. No media operation may
+                # compete with the finite physical input challenge.
+                require(not separate_completion or completed_input is not None)
                 sequence=value["id"]
                 media_task=asyncio.create_task(serve_media(sequence,request))
             else:

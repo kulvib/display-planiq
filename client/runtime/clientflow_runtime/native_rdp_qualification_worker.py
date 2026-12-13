@@ -511,8 +511,8 @@ async def source_geometry(ws,page_url,viewer_url,*,identity):
     raise RuntimeError("Stable complete RDP canvas not available")
 
 
-# Two real tabs in the same disposable Chrome. This exercise must be called
-# before mapping the finite physical input challenge. No root lease extension.
+# Two real tabs in the same disposable Chrome, after independently verified
+# physical input completion. No root lease extension.
 COORDINATED_BROWSER_SECONDS=215
 # Keep time for lane closure, browser retirement and sending root finish.
 COORDINATED_RETIRE_RESERVE=30
@@ -590,7 +590,7 @@ async def coordinated_browser_exercise(rd,*,profile,rd_url,rd_identity,viewer_ur
 
     Returns compact local observations only, not a physical PASS or authority.
     The caller must already have admitted the authenticated server viewer lane
-    and must close it before the native functional input challenge and result.
+    after independent input completion and must close it before the result.
     """
     parsed=urlsplit(rd_url)
     require(parsed.scheme=="http" and parsed.hostname=="localhost" and parsed.port

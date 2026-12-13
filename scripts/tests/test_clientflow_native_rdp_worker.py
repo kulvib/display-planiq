@@ -724,3 +724,24 @@ def test_coordinated_browser_admission_reserves_retirement_time():
     assert worker.coordinated_budget(1000,1000-threshold)
     assert not worker.coordinated_budget(1000,1000-threshold+0.001)
     assert not worker.coordinated_budget(1000,1001)
+
+
+def test_split_agent_rejects_media_before_independent_input_completion():
+    async def run():
+        class Local:
+            async def recv(self):
+                return {"type":"coordinated_request","id":1,"value":{"operation":"admit"}}
+        class Peer:
+            def __aiter__(self): return self
+            async def __anext__(self): await asyncio.Future()
+        calls=[]
+        forward=asyncio.create_task(asyncio.sleep(100))
+        try:
+            with pytest.raises(ValueError):
+                await agent.bridge(Local(),Peer(),forward,None,None,order(),
+                    coordinated=lambda value:calls.append(value),separate_completion=True)
+            assert not calls
+        finally:
+            forward.cancel()
+            await asyncio.gather(forward,return_exceptions=True)
+    asyncio.run(asyncio.wait_for(run(),timeout=5))

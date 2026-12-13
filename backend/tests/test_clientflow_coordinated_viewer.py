@@ -169,10 +169,18 @@ def test_agent_route_dispatch_never_returns_internal_binding(monkeypatch):
     monkeypatch.setattr(lane,"read_live_media",lambda *args,**kw:(b"exact","video/mp2t"))
     assert broker._coordinated_agent_operation(3,SID,"request","grant","token",
         {"operation":"media","viewer_id":ROOT,"name":"segment.ts"})==(b"exact","video/mp2t")
+    retired=[]
+    def unavailable(*a,**k):
+        raise ValueError("Current media lane not eligible")
+    monkeypatch.setattr(lane,"current_lane",unavailable)
+    monkeypatch.setattr(lane,"close",lambda session,cid,sid,**kw:retired.append((cid,sid)))
+    raw,mime=broker._coordinated_agent_operation(3,SID,"request","grant","token",{"operation":"close"})
+    assert json.loads(raw)=={"closed":True} and mime=="application/json"
+    assert retired==[(3,SID)] and committed==[True,True,True]
     job.owned=lambda:False
     with pytest.raises(ValueError):
         broker._coordinated_agent_operation(3,SID,"request","grant","token",{"operation":"admit"})
-    assert committed==[True,True]
+    assert committed==[True,True,True]
 
 
 @pytest.mark.parametrize("damage",["none","foreign_generation","foreign_root","short","long","absolute","geometry","forged_actor"])

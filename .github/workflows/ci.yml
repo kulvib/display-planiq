@@ -452,6 +452,12 @@ jobs:
           python -m pip check
           python scripts/prove_clientflow_native_rdp_browser_start.py --archive "$RUNNER_TEMP/native-rdp-qualification.tar"
 
+      - name: Execute exact coordinated Python browser-worker lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/prove_clientflow_native_rdp_browser_start.py --archive "$RUNNER_TEMP/native-rdp-qualification.tar" --coordinated
+
       - name: Execute isolated local Control Room worker and retirement proof
         shell: bash
         run: |

@@ -1480,7 +1480,10 @@ def _coordinated_agent_operation(client_id, session_id, request_id, grant, token
             lane.admit(session, job, now=now)
             result = {"admitted": True}
         elif operation == "close":
-            lane.current_lane(session, job, now=now)
+            # The exact authenticated job owns only its own viewer identities.
+            # Cleanup must not require current media eligibility or exclusive
+            # viewing: a foreign viewer or changed media binding is precisely
+            # when its old lane must be retired. Admission/read stay fenced.
             lane.close(session, client_id, session_id, now=now)
             result = {"closed": True}
         elif operation == "heartbeat":
