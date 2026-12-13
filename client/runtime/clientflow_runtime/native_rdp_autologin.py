@@ -210,10 +210,10 @@ async def complete_machine_native_rdp_input(reader,writer,*,session_id,request_i
     message={"type":"qualification_complete","session_id":session_id,
              "request_id":request_id,"sequence":2}
     try:
-        writer.write(json.dumps(message,separators=(",",":")).encode("ascii")+b"\\n")
+        writer.write(json.dumps(message,separators=(",",":")).encode("ascii")+b"\n")
         await asyncio.wait_for(writer.drain(),timeout=3)
         frame=await asyncio.wait_for(reader.readline(),timeout=12)
-        if not frame or len(frame)>MAX_REPLY or not frame.endswith(b"\\n"):
+        if not frame or len(frame)>MAX_REPLY or not frame.endswith(b"\n"):
             raise AutologinUnavailable("RDP_INPUT_COMPLETION_UNVERIFIED")
         receipt=json.loads(frame.decode("ascii"))
         expected={**message,"type":"qualification_completed","seed_sha256":digest}

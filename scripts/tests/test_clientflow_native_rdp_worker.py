@@ -691,3 +691,29 @@ def test_worker_split_input_completion_requires_mapped_root():
         with pytest.raises(ValueError):
             await local.complete_input()
     asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+def test_split_input_completion_root_socket_uses_exact_newline_framing():
+    import hashlib
+    import json
+    from clientflow_runtime import native_rdp_autologin as autologin
+    seed="a"*64
+    expected={"type":"qualification_complete","session_id":SID,"request_id":RID,"sequence":2}
+    receipt={**expected,"type":"qualification_completed",
+             "seed_sha256":hashlib.sha256(seed.encode("ascii")).hexdigest()}
+    class Writer:
+        def get_extra_info(self,name):
+            assert name=="socket"
+            return self
+        def getsockopt(self,*args):
+            import struct
+            return struct.pack("3i",1,0,0)
+        def write(self,raw):
+            assert raw.endswith(b"\n") and raw.count(b"\n")==1
+            assert json.loads(raw)==expected
+        async def drain(self): pass
+    class Reader:
+        async def readline(self):
+            return json.dumps(receipt).encode("ascii")+b"\n"
+    assert asyncio.run(autologin.complete_machine_native_rdp_input(Reader(),Writer(),
+        session_id=SID,request_id=RID,seed=seed))==receipt
