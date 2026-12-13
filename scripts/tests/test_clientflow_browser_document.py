@@ -756,3 +756,41 @@ def test_owned_native_rdp_sequence_never_returns_partial_proof(monkeypatch, fail
     elif failure=="transport":
         expected=expected[:-1]
     assert calls==expected
+
+
+@pytest.mark.parametrize("failure", ["missing_arm_pixels", "changed_arm_geometry"])
+def test_pointer_motion_cannot_precede_independent_armed_checkpoint(failure):
+    import asyncio
+    from clientflow_runtime import native_rdp_browser_exercise as exercise
+    from clientflow_runtime.native_rdp_input_challenge import markers, pointer_arm_marker
+
+    seed = "a" * 64
+    geometry = {"left": 0, "top": 0, "width": 640, "height": 360}
+    calls = []
+    driver = exercise.Exercise(None, page_url="http://127.0.0.1:1234/fixture",
+        viewer_url="http://127.0.0.1:1234/native-rdp/viewer.html", source=(640, 360))
+
+    async def see(marker, **kwargs):
+        calls.append(("see", marker))
+        if marker == pointer_arm_marker(seed):
+            if failure == "missing_arm_pixels":
+                raise ValueError("Armed checkpoint absent")
+            return {}, {**geometry, "left": 1}
+        assert marker == markers(seed)[0]
+        return {}, geometry
+
+    async def mouse(kind, point, **kwargs):
+        calls.append((kind, point))
+
+    driver.see = see
+    driver.mouse = mouse
+    with pytest.raises(ValueError):
+        asyncio.run(driver.input(seed))
+    assert driver.phase == "input_pointer_armed_pixels"
+    assert calls == [
+        ("see", markers(seed)[0]),
+        ("mouseMoved", (320, 180)),
+        ("mousePressed", (320, 180)),
+        ("mouseReleased", (320, 180)),
+        ("see", pointer_arm_marker(seed)),
+    ]

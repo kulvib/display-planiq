@@ -160,7 +160,8 @@ def test_fixed_native_browser_input_driver_fails_closed(monkeypatch, failure):
         "viewport_width":640,"viewport_height":360,"unoccluded":True,"fullscreen":False}
     calls=[]
     observed=[]
-    expected=driver.markers("a"*64)
+    phases=driver.markers("a"*64)
+    expected=(phases[0],driver.pointer_arm_marker("a"*64),*phases[1:])
     async def rpc(socket,ident,method,params=None):
         if method=="Page.getFrameTree":
             changed=failure=="initial_navigation" or (
@@ -184,7 +185,7 @@ def test_fixed_native_browser_input_driver_fails_closed(monkeypatch, failure):
         if failure=="wrong_marker":
             raise ValueError("wrong marker")
         index=len(observed)
-        assert kwargs["marker"]==expected[max(0,index-1)]
+        assert kwargs["marker"]==expected[index]
         observed.append(index)
         current={**geometry,"left":101 if index and failure=="moved_canvas" else 100}
         return {},current,kwargs["expected_tree"]
@@ -198,7 +199,7 @@ def test_fixed_native_browser_input_driver_fails_closed(monkeypatch, failure):
         assert not calls
     else:
         # Navigation after the first actual event aborts immediately.
-        # Changed geometry on the repeated initial marker aborts after
+        # Changed geometry on the independent armed marker aborts after
         # neutral arming, before the real leftward pointer challenge.
         assert len(calls)==(3 if failure=="moved_canvas" else 1)
         assert calls[0][0]=="Input.dispatchMouseEvent"

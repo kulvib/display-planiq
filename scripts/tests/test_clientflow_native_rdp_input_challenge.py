@@ -28,7 +28,8 @@ def test_ordered_local_input_receives_one_distinct_marker_per_step():
     assert not c.motion(.25,.5)
     assert not c.click_press(.5,.5,1)
     assert not c.click_release(.5,.5,1)
-    assert c.marker==seen[0]
+    assert c.marker==q.pointer_arm_marker(SEED)
+    assert c.phase=="pointer"
     assert c.motion(.25,.5)
     seen.append(c.marker)
     assert c.phase=="click"
@@ -142,7 +143,8 @@ def test_presentation_marker_stays_fixed_until_deliberate_arming_and_pointer():
     assert not c.motion(*q.LEFT)
     assert not c.click_press(*q.ARM,1)
     assert not c.click_release(*q.ARM,1)
-    assert c.marker==initial
+    assert c.marker==q.pointer_arm_marker(SEED)
+    assert c.phase=="pointer"
     assert c.motion(*q.LEFT)
     assert c.marker!=initial and c.phase=="click"
 
@@ -197,3 +199,52 @@ def test_native_rdp_surface_rejects_missing_cairo_before_gtk_import(monkeypatch)
     with pytest.raises(ImportError, match="No Cairo foreign converter"):
         surface.main()
     assert calls == [("Gtk", "4.0"), ("Gdk", "4.0"), "cairo"]
+
+
+def test_arm_checkpoint_is_distinct_bound_and_revoked_on_leave_or_new_press():
+    for seed in ("a" * 64, "b" * 64, "0" * 64):
+        initial = q.markers(seed)
+        armed = q.pointer_arm_marker(seed)
+        assert armed not in initial
+        assert len(armed) == 24 and 6 <= armed.count("1") <= 18
+        c = q.InputChallenge(seed)
+        assert not c.click_release(*q.ARM, 1)
+        assert c.marker == initial[0]
+        c.click_press(*q.ARM, 1)
+        assert not c.click_release(*q.RIGHT, 1)
+        assert c.marker == initial[0]
+        c.click_press(*q.ARM, 1)
+        assert not c.click_release(*q.ARM, 1)
+        assert c.marker == armed and c.phase == "pointer"
+        c.leave()
+        assert c.marker == initial[0] and not c.motion(*q.LEFT)
+        c.click_press(*q.ARM, 1)
+        c.click_release(*q.ARM, 1)
+        assert c.marker == armed
+        c.click_press(*q.RIGHT, 1)
+        assert c.marker == initial[0] and not c.motion(*q.LEFT)
+        c.click_press(*q.ARM, 1)
+        c.click_release(*q.ARM, 1)
+        assert c.motion(*q.LEFT)
+        assert c.marker == initial[1] and c.phase == "click"
+    assert q.pointer_arm_marker("a" * 64) != q.pointer_arm_marker("b" * 64)
+
+
+def test_surface_cancellation_revokes_armed_marker_without_positive_input_guard():
+    from clientflow_runtime import native_rdp_input_surface as surface
+
+    challenge = q.InputChallenge(SEED)
+    initial = challenge.marker
+    redraws = []
+    redraw = lambda: redraws.append(challenge.marker)
+    surface._cancel_input(challenge, redraw)
+    assert redraws == []
+    challenge.click_press(*q.ARM, 1)
+    challenge.click_release(*q.ARM, 1)
+    assert challenge.marker == q.pointer_arm_marker(SEED)
+    surface._cancel_input(challenge, redraw)
+    assert redraws == [initial]
+    assert challenge.marker == initial
+    assert not challenge.motion(*q.LEFT)
+    surface._cancel_input(challenge, redraw)
+    assert redraws == [initial]

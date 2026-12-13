@@ -21,6 +21,14 @@ READY = "CLIENTFLOW_RDP_INPUT_MAPPED_V1"
 COMPLETE = "CLIENTFLOW_RDP_INPUT_COMPLETED_V1"
 
 
+def _cancel_input(challenge, redraw):
+    """Revocation never requires a focused or ready surface."""
+    before = challenge.marker
+    challenge.leave()
+    if challenge.marker != before:
+        redraw()
+
+
 def main():
     if len(sys.argv)!=2 or len(sys.argv[1])>160:
         raise ValueError("Invalid input challenge payload")
@@ -87,10 +95,14 @@ def main():
             nonlocal final_at
             if not ready or not focused_surface() or time.monotonic()-started>=HARD_SECONDS:
                 return False
-            if action(*args):
+            before = challenge.marker
+            advanced = action(*args)
+            # Arming, cancellation and phase changes all require a redraw.
+            # Only actual completion starts the final hold timer.
+            if challenge.marker != before:
                 area.queue_draw()
-                if challenge.phase=="complete":
-                    final_at=time.monotonic()
+            if advanced and challenge.phase == "complete":
+                final_at=time.monotonic()
             return True
 
         def xy(x,y):
@@ -98,7 +110,8 @@ def main():
 
         motion=Gtk.EventControllerMotion()
         motion.connect("motion",lambda _c,x,y:guarded(challenge.motion,*xy(x,y)))
-        motion.connect("leave",lambda _c:challenge.leave())
+        # Revocation must never pass through the positive-input guard.
+        motion.connect("leave",lambda _c:_cancel_input(challenge, area.queue_draw))
         area.add_controller(motion)
 
         click=Gtk.GestureClick()
