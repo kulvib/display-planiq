@@ -1175,3 +1175,43 @@ to this worker over a dedicated authenticated local socket, install and
 enable the isolated service through the reviewed release lifecycle, and
 bind the result/retirement to the server journal before any gate can
 consume it. Composite RD/LS actual exercise remains outstanding.
+
+## 69F-I313-C — connect worker, local socket, Status scheduling and server receipt
+
+I313-B is fully green on d73508bf: CI 49104194369, PostgreSQL
+49104194373 and Chrome maintenance 49104194411; 5769 Python passed,
+2 skipped, 20 subtests, 628 frontend passed. Both actual Chromium
+fixtures completed, including LOCAL_CONTROL_ROOM_REAL_WORKER=PASS
+(synthetic only). Render 11:31:59 UTC remains main dc529172, 1265,
+27/33 and no promotion authority.
+
+Install a dedicated no-login Control Room browser service and root-owned
+Status-group socket through the ordinary release payload/target and
+health contract; worker has PrivateNetwork, no domain credentials,
+no host state/home/devices, bounded resources, and service cgroup cleanup.
+The Status agent advertises capability only with the installed trusted
+socket and trusted Chrome; after a successful durable Status checkpoint
+it can schedule one nonblocking job at most every 480s, preserving the
+normal 15s heartbeat/60s measured checkpoint. Server remains authoritative
+for selected exact reviewed scope, lease and three-attempt budget. The
+agent alone fetches authenticated projections and exact archive. The
+local bounded wire has fixed message types, UID checks, private data
+without bearer or lease, and exact result/EOF before the agent submits
+a supporting result. No new human identity or generic remote authority.
+The existing real worker Chromium CI proof now traverses the actual
+agent/worker wire over an isolated socket pair, including pending refresh
+and retirement. No production sandbox override.
+
+Server result route rechecks the Status credential and exact current
+scope under the existing lock, verifies one completed advancing read
+pair, unexpired lease, exact image asset digest, strict content-free
+result, and rejects duplicate receipt. Journal contains no private
+values or raw lease. It is supporting evidence, NOT an independent
+physical or browser gate: server corroborates its own read chronology
+and assets, not a human ordinary session or raw pixels. No 33-gate
+consumer change. The previous completed-read-pair limit is retained;
+a failed post-read browser attempt does not automatically clear it.
+Live installation/activation, actual media diagnostics, full
+independent gate admission and combined RD/LS tab exercise still
+require integration and physical successor evidence. New CI not yet
+verified.

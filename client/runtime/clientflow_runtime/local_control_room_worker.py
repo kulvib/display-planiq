@@ -1,6 +1,6 @@
 """Credential-free local Control Room browser execution core.
 
-Only call from the future dedicated socket-activated, private-network worker.
+Only call from the dedicated socket-activated, private-network worker.
 The asynchronous caller supplies the next exact server projection, not a
 credential, lease, arbitrary URL or script. No physical gate authority.
 """
@@ -10,10 +10,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import pwd
+import socket
+import struct
 import subprocess
 import tempfile
 import threading
 import time
+import sys
 
 from websockets.legacy.client import connect
 
@@ -21,6 +25,9 @@ from .browser_document import _rpc, _frame, _url_identity
 from .livestream_browser_worker import CHROME, resource_ready, trusted_chrome
 from .local_control_room_assets import ENTRY, OBSERVER, MAX_FILES, MAX_ARCHIVE, asset_name, require
 from .native_rdp_qualification_worker import wait_cdp, retire
+from .native_rdp_qualification_wire import Wire
+from .socket_activation import activated_socket
+from .local_control_room_wire import validate_job, decode_projection, validate_result
 
 READ_PATH = "/control-projection.json"
 MAX_PROJECTION = 16384
@@ -247,3 +254,59 @@ async def run_browser(assets, first, read_second, *, deadline, startup_timeout=3
     return {"rendered_first": True, "rendered_second": True, "measured_pair": True,
             "cleanup_verified": True, "browser_qualification": False, "physical_qualification": False,
             "deployment_authorized": False, "promotion_authorized": False}
+
+
+async def serve_job(wire, *, startup_timeout=35):
+    header = validate_job(await wire.expect("local_control_job",
+        ("asset_size", "asset_sha256", "deadline"), timeout=5))
+    async with asyncio.timeout_at(header["deadline"]):
+        raw = await asyncio.wait_for(wire.reader.readexactly(header["asset_size"]), timeout=15)
+        from .local_control_room_assets import validate_archive
+        assets = validate_archive(raw, size=header["asset_size"], sha256=header["asset_sha256"])
+        del raw
+        first = decode_projection(await asyncio.wait_for(wire.recv(), timeout=5), 1)
+        encode_projection(first, 1)
+
+        async def read_second():
+            await wire.send({"type": "read_second"})
+            value = await asyncio.wait_for(wire.recv(), timeout=7)
+            if value == {"type": "pending"}:
+                return None
+            last = decode_projection(value, 2)
+            encode_projection(last, 2)
+            return last
+
+        result = validate_result(await run_browser(assets, first, read_second,
+            deadline=header["deadline"], startup_timeout=startup_timeout))
+        await wire.send({"type": "local_control_result", "result": result})
+
+
+async def accept_job(server):
+    server.setblocking(False)
+    connection, _ = await asyncio.wait_for(asyncio.get_running_loop().sock_accept(server), timeout=10)
+    try:
+        uid = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+        require(uid == pwd.getpwnam("clientflow-status").pw_uid and uid != 0)
+        reader, writer = await asyncio.open_connection(sock=connection)
+    except BaseException:
+        connection.close()
+        raise
+    wire = Wire(reader, writer)
+    try:
+        await serve_job(wire)
+    finally:
+        await wire.close()
+
+
+def main():
+    with activated_socket() as server:
+        try:
+            asyncio.run(accept_job(server))
+        except Exception:
+            print("CLIENTFLOW_LOCAL_CONTROL_WORKER=FAILED", file=sys.stderr, flush=True)
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

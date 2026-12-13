@@ -24,10 +24,11 @@ class NoRedirect(HTTPRedirectHandler):
         raise ValueError("Local qualification redirect denied")
 
 
-def read_projection(transport, sequence, lease=None):
+def read_projection(transport, sequence, lease=None, *, timeout=15):
     credential = transport.credential
-    if (credential.domain != Domain.STATUS or credential.backend_url.rstrip("/") != "https://api.display.planiq.dk"
-            or type(credential.client_id) is not int or credential.client_id <= 0
+    if (type(timeout) is not int or not 1 <= timeout <= 15
+            or credential.domain != Domain.STATUS or credential.backend_url.rstrip("/") != "https://api.display.planiq.dk"
+            or type(credential.client_id) is not int or not 0 < credential.client_id <= 2147483647
             or type(sequence) is not int or sequence not in (1, 2)
             or (sequence == 1 and lease is not None)
             or (sequence == 2 and (not isinstance(lease, str) or not DIGEST.fullmatch(lease)))):
@@ -41,7 +42,7 @@ def read_projection(transport, sequence, lease=None):
     request = Request(url, data=body, method="POST", headers={"Authorization": "Bearer " + transport.access_token(),
         "Accept": "application/json", "Content-Type": "application/json", "Cache-Control": "no-store"})
     try:
-        with opener.open(request, timeout=15) as response:
+        with opener.open(request, timeout=timeout) as response:
             if response.status != 200 or response.geturl() != url or response.headers.get_content_type() != "application/json":
                 raise ValueError("Local qualification response denied")
             raw = response.read(MAX_RESPONSE + 1)
@@ -65,7 +66,7 @@ def read_projection(transport, sequence, lease=None):
     return value["lease"], projection
 
 
-def read_assets(transport, lease, runtime_commit):
+def read_assets(transport, lease, runtime_commit, *, raw_archive=False):
     """Fetch only the exact current backend build for the active read lease."""
     from .local_control_room_assets import MAX_ARCHIVE, validate_archive
 
@@ -101,4 +102,42 @@ def read_assets(transport, lease, runtime_commit):
         if exc.code == 409:
             raise Pending("Local qualification pending") from None
         raise RuntimeError("Local qualification asset denied") from None
-    return validate_archive(raw, size=int(lengths[0]), sha256=digests[0])
+    validated = validate_archive(raw, size=int(lengths[0]), sha256=digests[0])
+    return (raw, digests[0]) if raw_archive else validated
+
+
+def report_result(transport, lease, asset_sha256, result):
+    from .local_control_room_wire import validate_result
+
+    credential = transport.credential
+    if (credential.domain != Domain.STATUS or credential.backend_url.rstrip("/") != "https://api.display.planiq.dk"
+            or type(credential.client_id) is not int or not 0 < credential.client_id <= 2147483647
+            or not isinstance(lease, str) or not DIGEST.fullmatch(lease)
+            or not isinstance(asset_sha256, str) or not DIGEST.fullmatch(asset_sha256)):
+        raise ValueError("Local qualification result request denied")
+    context = ssl.create_default_context(cafile=credential.tls_ca_file)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context), NoRedirect())
+    url = (credential.backend_url.rstrip("/") +
+           f"/api/status-agent/clients/{credential.client_id}/qualification/control-room/result")
+    body = json.dumps({"lease": lease, "asset_sha256": asset_sha256,
+                       "result": validate_result(result)}, separators=(",", ":")).encode("ascii")
+    request = Request(url, data=body, method="POST",
+        headers={"Authorization": "Bearer " + transport.access_token(),
+                 "Accept": "application/json", "Content-Type": "application/json", "Cache-Control": "no-store"})
+    try:
+        with opener.open(request, timeout=10) as response:
+            if (response.status != 200 or response.geturl() != url
+                    or response.headers.get_content_type() != "application/json"):
+                raise ValueError("Local qualification result response denied")
+            raw = response.read(1025)
+    except HTTPError:
+        raise RuntimeError("Local qualification result denied") from None
+    if len(raw) > 1024:
+        raise ValueError("Local qualification result response exceeds bound")
+    value = json.loads(raw)
+    if (not isinstance(value, dict) or set(value) != {"recorded", "browser_qualification",
+            "physical_qualification", "deployment_authorized", "promotion_authorized"}
+            or value["recorded"] is not True
+            or any(value[k] is not False for k in value if k != "recorded")):
+        raise ValueError("Local qualification result acknowledgement differs")

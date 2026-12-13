@@ -442,6 +442,20 @@ def local_control_room_assets(client_id: int, body: LocalControlAssetsBody,
     return local.http_assets(client_id, authorization, body.lease)
 
 
+class LocalControlResultBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    lease: str = Field(pattern=r"^[a-f0-9]{64}$", min_length=64, max_length=64)
+    asset_sha256: str = Field(pattern=r"^[a-f0-9]{64}$", min_length=64, max_length=64)
+    result: dict[str, bool] = Field(min_length=8, max_length=8)
+
+
+@router.post("/status-agent/clients/{client_id}/qualification/control-room/result", include_in_schema=False)
+def local_control_room_result(client_id: int, body: LocalControlResultBody,
+                              authorization: str | None = Header(default=None)):
+    from .. import clientflow_local_control_room_transport as local
+    return local.http_result(client_id, authorization, body.lease, body.asset_sha256, body.result)
+
+
 @router.put("/status-agent/clients/{client_id}/status")
 def status_agent_status(client_id: int, body: StatusBody, authorization: str | None = Header(default=None)):
     return _status("status", client_id, body, authorization)

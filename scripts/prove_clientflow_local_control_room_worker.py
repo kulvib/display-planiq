@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import subprocess
+import socket
 import sys
 import time
 from unittest.mock import patch
@@ -13,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"client/runtime"))
 from clientflow_runtime import local_control_room_assets as assets
 from clientflow_runtime import local_control_room_worker as worker
+from clientflow_runtime.local_control_room_agent import exchange
+from clientflow_runtime.native_rdp_qualification_wire import Wire
 from prove_clientflow_native_rdp_browser_start import ci_browser
 
 
@@ -42,7 +45,8 @@ def sample(sequence):
 
 
 async def prove(raw):
-    package = assets.validate_archive(raw, size=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+    digest = hashlib.sha256(raw).hexdigest()
+    assets.validate_archive(raw, size=len(raw), sha256=digest)
     calls = []
     processes = []
     real_spawn = subprocess.Popen
@@ -58,9 +62,27 @@ async def prove(raw):
         processes.append(process)
         return process
 
+    left, right = socket.socketpair()
+    agent = Wire(*(await asyncio.open_connection(sock=left)))
+    browser = Wire(*(await asyncio.open_connection(sock=right)))
+
+    async def serve():
+        try:
+            await worker.serve_job(browser, startup_timeout=90)
+        finally:
+            await browser.close()
+
     with patch.object(worker, "trusted_chrome", ci_browser), patch.object(worker.subprocess, "Popen", spawn):
-        result = await worker.run_browser(package, sample(1), read_second,
-                                          deadline=time.monotonic()+150, startup_timeout=90)
+        task = asyncio.create_task(serve())
+        try:
+            result = await exchange(agent, raw, digest, sample(1), read_second,
+                                    deadline=time.monotonic()+150)
+            await task
+        finally:
+            await agent.close()
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
     assert result == {"rendered_first": True, "rendered_second": True, "measured_pair": True,
                       "cleanup_verified": True, "browser_qualification": False, "physical_qualification": False,
                       "deployment_authorized": False, "promotion_authorized": False}

@@ -23,6 +23,7 @@ from .power_lifecycle import PowerLifecycleError, collect_completed_local_power_
 from .status import boot_id as status_boot_id, report_status
 from .update_maintenance import public_snapshot as update_maintenance_snapshot
 from .release_public_status import public_snapshot as clientflow_release_snapshot
+from .local_control_room_agent import CAPABILITY as LOCAL_CONTROL_CAPABILITY, capability as local_control_capability, Scheduler as LocalControlScheduler
 
 ACTIVE_SYSTEMD_ROOT = Path("/opt/clientflow/active/client-runtime/systemd")
 SYS_CLASS_NET = Path("/sys/class/net")
@@ -347,6 +348,7 @@ def collect_host_status() -> dict[str, Any]:
         "architecture": platform.machine(),
         "ubuntu_version": _ubuntu_version(),
         "chrome_package": _chrome_package_status(),
+        LOCAL_CONTROL_CAPABILITY: local_control_capability(),
         "uptime_seconds": _uptime(),
         "load_average": list(load),
         "memory_total_bytes": memory.get("MemTotal"),
@@ -441,6 +443,7 @@ def main() -> int:
     logger = configure_logging("clientflow.status")
     credential = DomainCredential.load(Domain.STATUS)
     transport = DomainTransport(credential)
+    local_control = LocalControlScheduler(transport)
     attempt = 0
     last_full_at = 0.0
     last_digest: str | None = None
@@ -466,6 +469,9 @@ def main() -> int:
                     timeout=15,
                 )
             record_backend_sync_success(client_id=credential.client_id)
+            # Never block the normal 15s heartbeat on the local browser.
+            if full_checkpoint and payload.get(LOCAL_CONTROL_CAPABILITY) == 1:
+                local_control.maybe_start()
             attempt = 0
             time.sleep(SHARED_DOMAIN_STATUS_REPORT_INTERVAL_SECONDS)
         except KeyboardInterrupt:

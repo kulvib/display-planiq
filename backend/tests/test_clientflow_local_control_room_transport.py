@@ -205,3 +205,45 @@ def test_mounted_asset_route_requires_live_selected_status_lease(monkeypatch, st
     else:
         assert "archive" not in calls
         assert "X-ClientFlow-Asset-SHA256" not in response.headers
+
+
+def test_worker_result_requires_completed_current_lease_exact_asset_and_no_duplicate(journal, monkeypatch):
+    from service1 import audit, clientflow_local_control_room_assets as assets
+
+    result = {**{k: True for k in local.RESULT_TRUE}, **{k: False for k in local.RESULT_FALSE}}
+    lease = local.deliver(None, sample(1), 1, None, now=NOW)["lease"]
+    current = NOW + timedelta(seconds=60)
+    records = []
+
+    class Session:
+        duplicate = False
+        def exec(self, statement):
+            return SimpleNamespace(first=lambda: 1 if self.duplicate else None)
+        def flush(self):
+            pass
+
+    session = Session()
+    monkeypatch.setattr(assets, "read_archive", lambda: (b"fixture", "e"*64))
+    def add(db, **kwargs):
+        records.append(kwargs)
+        return SimpleNamespace(created_at=None)
+    monkeypatch.setattr(audit, "add_audit_log", add)
+    with pytest.raises(identity.Denied):
+        local.accept_worker_result(session, SCOPE, lease, "e"*64, result, now=current)
+    local.deliver(None, sample(2, current), 2, lease, now=current)
+    for wrong in ("foreign", "expired", "asset", "flags", "duplicate"):
+        session.duplicate = wrong == "duplicate"
+        with pytest.raises(identity.Denied):
+            local.accept_worker_result(session, SCOPE, "f"*64 if wrong == "foreign" else lease,
+                "f"*64 if wrong == "asset" else "e"*64,
+                {**result, "physical_qualification": True} if wrong == "flags" else result,
+                now=NOW+timedelta(seconds=180) if wrong == "expired" else current)
+    session.duplicate = False
+    local.accept_worker_result(session, SCOPE, lease, "e"*64, result, now=current)
+    assert len(records) == 1
+    assert records[0]["action"] == local.RESULT_ACTION
+    details = records[0]["details"]
+    assert details["lease_sha256"] == local.lease_digest(lease)
+    assert details["browser_qualification"] is False
+    assert details["physical_qualification"] is False
+    assert "private-value" not in json.dumps(details) and lease not in json.dumps(details)

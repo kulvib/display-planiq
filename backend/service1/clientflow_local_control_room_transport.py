@@ -265,3 +265,79 @@ def http_assets(client_id, authorization, lease):
         "Cache-Control": "no-store", "Pragma": "no-cache",
         "X-Content-Type-Options": "nosniff", "X-ClientFlow-Asset-SHA256": sha256,
         "X-ClientFlow-Runtime-Commit": commit})
+
+
+RESULT_ACTION = "clientflow_local_control_room_worker_result_v1"
+RESULT_TRUE = {"rendered_first", "rendered_second", "measured_pair", "cleanup_verified"}
+RESULT_FALSE = {"browser_qualification", "physical_qualification", "deployment_authorized", "promotion_authorized"}
+
+
+def validate_worker_result(result):
+    require(isinstance(result, dict) and set(result) == RESULT_TRUE | RESULT_FALSE
+            and all(result[k] is True for k in RESULT_TRUE)
+            and all(result[k] is False for k in RESULT_FALSE))
+    return dict(result)
+
+
+def accept_worker_result(session, scope, lease, asset_sha256, result, *, now):
+    """Corroborated supporting evidence only, not a gate or human receipt."""
+    from .audit import add_audit_log
+    from .clientflow_local_control_room_assets import read_archive
+
+    validate_worker_result(result)
+    key = lease_digest(lease)
+    require(isinstance(asset_sha256, str) and DIGEST.fullmatch(asset_sha256))
+    rows = journal_rows(session, scope)
+    issued, completed = history(rows, scope, now)
+    require(key in issued and key in completed
+            and utc(now) < stamp(issued[key]["sampled_at"]) + timedelta(seconds=LEASE_SECONDS))
+    matches = [row.details for row in rows
+               if row.details["stage"] == "read_pair" and row.details["lease_sha256"] == key]
+    require(len(matches) == 1)
+    existing = session.exec(select(AuditLog.id).where(
+        AuditLog.action == RESULT_ACTION, AuditLog.entity_type == ENTITY,
+        AuditLog.entity_id == scope["client_id"],
+        AuditLog.details["scope"]["epoch"].as_string() == scope["epoch"]).limit(1)).first()
+    require(existing is None)
+    _, actual_digest = read_archive()
+    require(secrets.compare_digest(asset_sha256, actual_digest))
+    row = add_audit_log(session, action=RESULT_ACTION, entity_type=ENTITY,
+        entity_id=scope["client_id"], details={"scope": scope, "lease_sha256": key,
+        "asset_sha256": actual_digest, "first": matches[0]["first"], "last": matches[0]["last"],
+        "result": result, "browser_qualification": False, "physical_qualification": False,
+        "deployment_authorized": False, "promotion_authorized": False})
+    row.created_at = utc(now).replace(tzinfo=None)
+    session.flush()
+
+
+def http_result(client_id, authorization, lease, asset_sha256, result):
+    from .db import IS_PRODUCTION, engine
+
+    commit = os.environ.get("RENDER_GIT_COMMIT", "")
+    if not IS_PRODUCTION or not identity.COMMIT.fullmatch(commit):
+        raise HTTPException(404, "Unavailable")
+    try:
+        require(type(client_id) is int and 0 < client_id <= 2147483647)
+        lease_digest(lease)
+        validate_worker_result(result)
+        require(isinstance(asset_sha256, str) and DIGEST.fullmatch(asset_sha256))
+        with Session(engine) as session:
+            require_shared_agent_context(session, authorization, client_id=client_id, domain="status")
+        with identity.live_scope(commit, journal=True) as (session, policy, _, bound, scope, now):
+            try:
+                require(scope["client_id"] == client_id)
+                actor = require_shared_agent_context(session, authorization, client_id=client_id, domain="status")
+                response = private_projection(session, policy, bound, scope, actor.credential, now=now, sequence=1)
+                accept_worker_result(session, response["scope"], lease, asset_sha256, result, now=now)
+            except identity.Denied:
+                raise HTTPException(403, "Local qualification denied") from None
+    except HTTPException:
+        raise
+    except identity.Pending:
+        raise HTTPException(409, "Local qualification pending") from None
+    except identity.Denied:
+        raise HTTPException(403, "Local qualification denied") from None
+    except Exception:
+        raise HTTPException(503, "Local qualification unavailable") from None
+    return JSONResponse({"recorded": True, **{k: False for k in RESULT_FALSE}},
+                        headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
