@@ -193,7 +193,7 @@ def test_mounted_asset_route_requires_live_selected_status_lease(monkeypatch, st
     app = FastAPI()
     app.include_router(router, prefix="/api")
     response = _ASGITestClient(app).post("/api/status-agent/clients/3/qualification/control-room/assets",
-        headers={"Authorization": "Bearer fixture"}, json_body={"lease": lease})
+        headers={"Authorization": "Bearer fixture"}, json={"lease": lease})
     assert response.status_code == expected
     assert "auth" in calls
     if stage == "valid":

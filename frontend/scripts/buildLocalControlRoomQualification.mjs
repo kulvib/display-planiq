@@ -13,6 +13,12 @@ export async function buildLocalControlRoom(output){
   await mkdir(dest,{recursive:false});
   await build({configFile:false,root,publicDir:false,plugins:[react()],
     build:{outDir:dest,emptyOutDir:false,manifest:false,rollupOptions:{input:join(root,"qualification-control-room.html")}}});
+  // Independent fixed CDP observer: never loaded by the React document.
+  // Single IIFE, no imports, evaluated only inside the owned isolated world.
+  await build({configFile:false,root,publicDir:false,
+    build:{outDir:join(dest,"assets"),emptyOutDir:false,manifest:false,
+      lib:{entry:join(root,"src/qualification/localControlRoomDomObservation.mjs"),
+        name:"ClientFlowLocalObservation",formats:["iife"],fileName:()=>"local-control-observer.js"}}});
   return dest;
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){

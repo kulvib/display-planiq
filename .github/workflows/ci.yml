@@ -428,6 +428,12 @@ jobs:
           python -m pip check
           python scripts/prove_clientflow_native_rdp_browser_start.py --archive "$RUNNER_TEMP/native-rdp-qualification.tar"
 
+      - name: Execute isolated local Control Room worker and retirement proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/prove_clientflow_local_control_room_worker.py --archive "$RUNNER_TEMP/local-control-room-qualification.tar"
+
       - name: Execute isolated rendered ClientFlow browser qualification
         working-directory: frontend
         run: node scripts/runReleaseBrowserQualification.mjs

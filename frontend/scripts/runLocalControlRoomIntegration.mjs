@@ -76,6 +76,18 @@ async function scenario(dist,stale){
     const nav=await peer.send("Page.navigate",{url});
     assert.ok(!nav.errorText);
     const surface='[data-testid="local-control-surface"]';
+    const tree=await peer.send("Page.getFrameTree");
+    const world=await peer.send("Page.createIsolatedWorld",{frameId:tree.frameTree.frame.id,
+      worldName:"clientflow-local-control-ci-observer"});
+    assert.ok(Number.isInteger(world.executionContextId)&&world.executionContextId>0);
+    const observer=await readFile(join(dist,"assets/local-control-observer.js"),"utf8");
+    async function observedByWorker(value){
+      const result=await peer.send("Runtime.evaluate",{contextId:world.executionContextId,
+        expression:`(()=>{${observer}\nreturn ClientFlowLocalObservation.observe(${JSON.stringify(value)},${JSON.stringify(url)});})()`,
+        returnByValue:true,silent:true});
+      assert.ok(!result.exceptionDetails);
+      return result.result.value;
+    }
     async function rendered(sequence){
       await until(()=>peer.evaluate(`document.querySelector(${JSON.stringify(surface)})?.dataset.phase==="observed"&&
         Number(document.querySelector(${JSON.stringify(surface)})?.dataset.sequence)===${sequence}`));
@@ -96,6 +108,9 @@ async function scenario(dist,stale){
         return result;})()`);
       assert.deepEqual(observed,{values:expected,private:Object.fromEntries(Object.entries(value.private_fields).filter(([k])=>k!=="kiosk_url")),
         kiosk:value.private_fields.kiosk_url,refresh:String(value.control.browser_refresh_interval_sec)});
+      assert.equal(await observedByWorker(value),true);
+      assert.equal(await observedByWorker({...value,private_fields:{...value.private_fields,
+        active_network_ip:"192.0.2.99"}}),false);
     }
     await rendered(1);
     assert.equal(reads.length,1);

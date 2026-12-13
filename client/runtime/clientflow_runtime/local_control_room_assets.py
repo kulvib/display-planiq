@@ -7,6 +7,7 @@ import tarfile
 MAX_ARCHIVE = 4 * 1024 * 1024
 MAX_FILES = 32
 ENTRY = "qualification-control-room.html"
+OBSERVER = "assets/local-control-observer.js"
 
 
 def require(ok):
@@ -38,5 +39,6 @@ def validate_archive(raw, *, size, sha256):
                 data = stream.read(member.size + 1)
             require(len(data) == member.size)
             result[member.name] = data
-    require(ENTRY in result and any(n.startswith("assets/") and n.endswith(".js") for n in result))
+    require(ENTRY in result and OBSERVER in result
+            and any(n != OBSERVER and n.startswith("assets/") and n.endswith(".js") for n in result))
     return result

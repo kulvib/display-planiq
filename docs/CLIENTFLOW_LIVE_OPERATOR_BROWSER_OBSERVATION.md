@@ -1140,3 +1140,38 @@ DOM/cleanup proof, release operation or gate consumer change yet.
 The isolated worker and independent authenticated browser result remain
 the next required integration; no physical PASS claimed. Complete new
 CI is required.
+
+## 69F-I313-B — mounted HTTP regression and isolated actual worker core
+
+I313-A CI 49103337835 backend job 151046223887 completed 5761 passed,
+6 failed, 2 skipped, 20 subtests. All six failed before route execution:
+the existing ASGI test client's post method accepts json, not json_body.
+Use its actual signature and retain every authorization scenario.
+Frontend, all four Ubuntu jobs, PostgreSQL and Chrome maintenance passed.
+
+Build a separate fixed self-contained DOM observer from the same
+presentation functions. The observer is not a script of the page and is
+never served by the worker's HTTP server. The isolated CDP world compares
+the independently supplied exact projection to unique actual DOM rows,
+status levels, private network fields and disabled native inputs; only a
+boolean leaves the evaluation. The archive requires that fixed observer
+and the actual React application. The existing real Chromium integration
+also exercises the isolated observer, including rejection of a wrong
+private value.
+
+Add the credential-free Python worker core: one fresh trusted non-root
+Chrome, fixed local document, bounded in-memory loopback server, exact
+first and second projections, monotonic read budget, actual CDP checks
+for both renders, advancing pair validation, and verified CDP/process/
+profile/HTTP retirement before returning content-free supporting results.
+The second projection is provided by an asynchronous bounded caller
+adapter; no URL, bearer, lease or user authority goes to Chrome.
+Production sandbox/namespace and service invocation are intentionally
+not yet wired. CI adds an actual Chromium execution of the worker core
+with synthetic projections from the separately built archive. It is not
+a physical gate proof. No capability advertisement or 33-gate consumer
+change. The next integration must connect the existing agent transport
+to this worker over a dedicated authenticated local socket, install and
+enable the isolated service through the reviewed release lifecycle, and
+bind the result/retirement to the server journal before any gate can
+consume it. Composite RD/LS actual exercise remains outstanding.
