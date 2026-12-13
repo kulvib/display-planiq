@@ -13,7 +13,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {performance} from "node:perf_hooks";
-import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,expiryWindow,createReleaseWriteGuard} from "./liveOperatorQualificationContract.mjs";
+import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement} from "./liveOperatorQualificationContract.mjs";
 
 import {controlProjection,newerControl,diagnosticsProjection,releaseProjection,sameRelease,
   assertAdministrativeObservations} from "./liveOperatorAdministrativeEvidence.mjs";
@@ -113,7 +113,7 @@ async function openPage(controller,path) {
   const info=await until(async()=> (await loopback("/json/list")).find(x=>x.id===target.targetId),5000);
   const peer=await connect(info.webSocketDebuggerUrl);
   await peer.send("Page.enable");
-  await peer.send("Network.enable");
+  await peer.send("Network.enable",{maxPostDataSize:512});
   await peer.send("Network.setCacheDisabled",{cacheDisabled:true});
   await peer.send("Network.setBypassServiceWorker",{bypass:true});
   await peer.send("Fetch.enable",{patterns:peer.guard.patterns});
@@ -416,6 +416,7 @@ try {
   await requireHidden(rd);
   await videoAdvances(client,45000);
   await until(()=>client.network.after("viewer_heartbeat"),15000);
+  const initialViewer=requireViewerHeartbeat(client.network.viewerRequestsSince());
   const deadline=expiryWindow(client.navigationAt,client.network.first("viewer_heartbeat").startedAt);
   assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed");
   observations.livestream_initial_playback=true;
@@ -436,7 +437,9 @@ try {
   assert.ok(short.minimum>=27000&&short.maximum<30000,"Short switch exceeded boundary");
   assert.equal(await overlay(client),false);
   await videoAdvances(client);
-  assert.ok(!client.network.after("viewer_leave",shortMark),"Short switch retired a viewer");
+  await until(()=>client.network.viewerRequestsSince(shortMark).some(row=>row.completedAt!==null&&
+    row.key==="viewer_heartbeat"&&row.viewer?.source.startsWith("desktop_visible:")),10000);
+  requireViewerHeartbeat(client.network.viewerRequestsSince(shortMark),{previous:initialViewer,mode:"warm"});
   assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed");
   observations.short_real_tab_switch=true;
   stage="server_second_overlap";
@@ -451,9 +454,10 @@ try {
   const longHiddenObserved=performance.now();
   await delay(32000);
   await until(async()=>{const v=await read(client,videoExpression);
-    return !v?.ready&&client.network.after("viewer_leave",longMark);},10000);
-  assert.ok(client.network.latest("viewer_leave").startedAt>=longHideStarted+30000,
-    "Viewer retired before the hidden timeout");
+    return !v?.ready&&client.network.viewerRequestsSince(longMark).some(row=>row.completedAt!==null&&
+      row.key==="viewer_leave"&&row.viewer?.source==="desktop_hidden_timeout");},10000);
+  requireViewerRetirement(client.network.viewerRequestsSince(longMark),initialViewer,
+    "desktop_hidden_timeout",longHideStarted+30000,performance.now());
   const resumeMark=client.network.mark();
   const longShowStarted=performance.now();
   await activate(controller,client);
@@ -463,6 +467,8 @@ try {
   assert.equal(await overlay(client),false,"Absolute timeout occurred before resume");
   await videoAdvances(client,20000);
   await until(()=>client.network.after("viewer_heartbeat",resumeMark),10000);
+  const resumedViewer=requireViewerHeartbeat(client.network.viewerRequestsSince(resumeMark),
+    {previous:initialViewer,mode:"resume"});
   observations.hidden_timeout_and_resume=true;
   stage="absolute_timeout_and_restart";
   // The actual application start is bracketed by navigation and the first
@@ -481,7 +487,10 @@ try {
     expiredAt<=deadline.latest,"Absolute expiry not bounded by original viewing period");
   const stopped=await read(client,videoExpression);
   assert.ok(!stopped?.ready,"Expired video still playing");
-  await until(()=>client.network.after("viewer_leave",expiryMark),10000);
+  await until(()=>client.network.viewerRequestsSince(expiryMark).some(row=>row.completedAt!==null&&
+    row.key==="viewer_leave"&&row.viewer?.source==="desktop_absolute_timeout"),10000);
+  requireViewerRetirement(client.network.viewerRequestsSince(expiryMark),resumedViewer,
+    "desktop_absolute_timeout",deadline.earliest,deadline.latest);
   assert.ok(await read(client,`(()=>{const e=document.querySelector('[data-testid="desktop-livestream-restart"]');
     const canvases=[...e.parentElement.children].filter(c=>c.tagName==="CANVAS"&&c.getAttribute("aria-hidden")==="true");
     return canvases.some(c=>c.width>=16&&c.height>=16&&c.getClientRects().length>0);})()`),
@@ -492,6 +501,8 @@ try {
   await videoAdvances(client,30000);
   await until(()=>client.network.after("viewer_heartbeat",restartMark),10000);
   assert.equal(await overlay(client),false);
+  requireViewerHeartbeat(client.network.viewerRequestsSince(restartMark),{previous:resumedViewer,mode:"restart"});
+  assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed during restart");
   observations.absolute_timeout_and_restart=true;
   observations.rd_connection_preserved=true;
   stage="control_room";

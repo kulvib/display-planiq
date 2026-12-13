@@ -854,3 +854,23 @@ race is not asserted to be the exclusive cause of the physical failures;
 actual execution on a qualified successor is required. Calendar and
 actual Livestream playback were independently PASS in the 08:14 UTC
 1265 observation (27/33, 0 FAIL, 6 NOT_OBSERVED).
+
+## 69F-I295 — ordinary browser viewer identity and transition evidence
+
+The existing trusted ordinary runner checked completed heartbeat/leave URLs
+but did not bind those requests to the actual desktop viewing period or
+require the exact reason for retirement. The bounded in-memory CDP journal
+now retains only the two allowlisted fields of exact viewer lifecycle POSTs,
+not headers, login data, media capability response bodies or raw request
+bodies. Warm hide/show must keep one viewer and observe both presence
+transitions; hidden timeout must retire that viewer for the exact reason
+and resume with a new lease under the original period. Absolute timeout must
+retire the resumed viewer inside the original expiry bracket; the explicit
+button must create a different root period and preserve the ordinary RD
+viewer. Failed, malformed or ambiguous observations cannot certify these
+steps. The runner still requires actual advancing presented video frames,
+server correlation, authenticated Control Room and Releases, signed receipt,
+and all existing independent physical gates. No protocol, timeout, UI layout,
+release authority or PASS criteria are relaxed. New regression coverage
+exercises the full sequence and rejects mismatched identity, wrong reason,
+missing/failed completion and overflow. This is not a physical PASS.

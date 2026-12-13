@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,verifyServerCorrelation,createLiveNetworkObservation,hiddenDuration,expiryWindow,createReleaseWriteGuard}
+import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,verifyServerCorrelation,createLiveNetworkObservation,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement}
   from "../scripts/liveOperatorQualificationContract.mjs";
 const args=["--origin","https://display.example","--api-origin","https://api.example",
   "--client","3","--commit","a".repeat(40),"--backend-commit","b".repeat(40),"--chrome","/usr/bin/chromium"];
@@ -186,4 +186,65 @@ test("release namespace writes are blocked before dispatch; only one armed evide
   const failed=createReleaseWriteGuard(config);
   failed.arm();failed.failed();
   assert.throws(()=>failed.assertConsumed());
+});
+
+
+test("desktop lifecycle evidence binds warm switch, timeout, resume and explicit restart to exact leases",()=>{
+  let now=0;
+  const n=createLiveNetworkObservation({apiOrigin:"https://api.example",clientId:3,now:()=>now});
+  const group="a".repeat(32),nextGroup="b".repeat(32);
+  const initial="cf-viewer-v3-"+group+"-"+group;
+  const resumed="cf-viewer-v3-"+group+"-"+"c".repeat(32);
+  const restarted="cf-viewer-v3-"+nextGroup+"-"+nextGroup;
+  let seq=0;
+  function request(key,id,source,at,{status=200,extra={}}={}){
+    now=at;
+    const url="https://api.example/api/livestream-v2/hls/3/viewer-"+key;
+    const requestId=String(++seq);
+    n.observe("Network.requestWillBeSent",{requestId,request:{url,method:"POST",
+      postData:JSON.stringify({viewer_id:id,source,...extra})}});
+    n.observe("Network.responseReceived",{requestId,response:{url,status}});
+    n.observe("Network.loadingFinished",{requestId});
+  }
+  request("heartbeat",initial,"desktop_visible:1",10);
+  const first=requireViewerHeartbeat(n.viewerRequestsSince());
+  assert.equal(first.id,initial);
+  const short=n.mark();
+  request("heartbeat",initial,"desktop_hidden:2",100);
+  request("heartbeat",initial,"desktop_visible:3",27100);
+  const warm=n.viewerRequestsSince(short);
+  assert.equal(requireViewerHeartbeat(warm,{previous:first,mode:"warm"}).id,initial);
+  assert.throws(()=>requireViewerHeartbeat(warm.slice(1),{previous:first,mode:"warm"}));
+  assert.throws(()=>requireViewerHeartbeat([...warm,{...warm[0],key:"viewer_leave"}],{previous:first,mode:"warm"}));
+  const hidden=n.mark();
+  request("heartbeat",initial,"desktop_hidden:4",30000);
+  request("leave",initial,"desktop_hidden_timeout",60000);
+  const retirement=n.viewerRequestsSince(hidden);
+  assert.equal(requireViewerRetirement(retirement,first,"desktop_hidden_timeout",60000,62000).startedAt,60000);
+  assert.throws(()=>requireViewerRetirement(retirement,first,"desktop_absolute_timeout",60000,62000));
+  assert.throws(()=>requireViewerRetirement(retirement,first,"desktop_hidden_timeout",60001,62000));
+  assert.throws(()=>requireViewerRetirement(retirement.map(r=>({...r,completedAt:null})),first,"desktop_hidden_timeout",60000,62000));
+  const resume=n.mark();
+  request("leave",initial,"client_details_livestream_late_heartbeat",62001);
+  request("heartbeat",resumed,"desktop_visible:5",62002);
+  const second=requireViewerHeartbeat(n.viewerRequestsSince(resume),{previous:first,mode:"resume"});
+  assert.equal(second.id,resumed);
+  assert.throws(()=>requireViewerHeartbeat(n.viewerRequestsSince(resume),{previous:first,mode:"restart"}));
+  const expiry=n.mark();
+  request("leave",resumed,"desktop_absolute_timeout",180010);
+  requireViewerRetirement(n.viewerRequestsSince(expiry),second,"desktop_absolute_timeout",180000,183010);
+  const restart=n.mark();
+  request("heartbeat",restarted,"desktop_visible:5",182000);
+  assert.equal(requireViewerHeartbeat(n.viewerRequestsSince(restart),{previous:second,mode:"restart"}).id,restarted);
+  assert.throws(()=>requireViewerHeartbeat(n.viewerRequestsSince(restart),{previous:second,mode:"resume"}));
+  const invalid=n.mark();
+  request("heartbeat",restarted,"desktop_visible:5",182001,{extra:{secret:"never retain"}});
+  assert.equal(n.viewerRequestsSince(invalid)[0].viewer,null);
+  assert.throws(()=>requireViewerHeartbeat(n.viewerRequestsSince(invalid)));
+  const rejected=n.mark();
+  request("heartbeat",restarted,"desktop_visible:5",182002,{status:403});
+  assert.equal(n.viewerRequestsSince(rejected)[0].completedAt,null);
+  assert.throws(()=>requireViewerHeartbeat(n.viewerRequestsSince(rejected)));
+  for(let i=0;i<129;i++)request("heartbeat",restarted,"desktop_visible:5",183000+i);
+  assert.throws(()=>n.viewerRequestsSince());
 });

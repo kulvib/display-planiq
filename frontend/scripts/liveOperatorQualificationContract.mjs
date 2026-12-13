@@ -83,8 +83,64 @@ export function exactApiRead(response,apiOrigin,clientId) {
 // The CDP transport supplies events, not application success flags. Count
 // only exact request/response pairs which finish after a new request started.
 // No request/response body, headers, raw URLs or credentials are retained.
+// Only allowlisted lifecycle request fields are retained in memory.
+// Never read heartbeat response bodies, which contain media capabilities.
+function viewerRequest(key,request) {
+  if(typeof request?.postData!=="string"||request.postData.length>512)return null;
+  let value;
+  try{value=JSON.parse(request.postData);}catch{return null;}
+  if(!value||Object.keys(value).sort().join(",")!=="source,viewer_id"||
+      typeof value.viewer_id!=="string"||typeof value.source!=="string")return null;
+  const id=/^cf-viewer-v3-([a-f0-9]{32})-([a-f0-9]{32})$/.exec(value.viewer_id);
+  if(!id)return null;
+  if(key==="viewer_heartbeat"&&!/^desktop_(visible|hidden):[0-9]{1,10}$/.test(value.source))return null;
+  if(key==="viewer_leave"&&!/^(desktop_(absolute_timeout|hidden_timeout|inactive)|client_details_livestream_(leave|late_heartbeat|pagehide|beforeunload|unmount))$/.test(value.source))return null;
+  return {id:value.viewer_id,group:id[1],root:id[1]===id[2],source:value.source};
+}
+
+export function requireViewerHeartbeat(rows,{previous=null,mode="initial"}={}) {
+  assert.ok(Array.isArray(rows)&&rows.every(r=>r.viewer!==null),"Viewer request identity missing");
+  assert.ok(["initial","warm","resume","restart"].includes(mode));
+  const relevant=rows.filter(r=>!(previous&&["resume","restart"].includes(mode)&&
+    r.key==="viewer_leave"&&r.viewer.id===previous.id&&r.viewer.source==="client_details_livestream_late_heartbeat"));
+  const beat=relevant.find(r=>r.key==="viewer_heartbeat"&&r.completedAt!==null&&
+    r.viewer.source.startsWith("desktop_visible:"));
+  assert.ok(beat,"Completed visible desktop viewer heartbeat missing");
+  const viewer=beat.viewer;
+  assert.ok(relevant.every(r=>r.key==="viewer_heartbeat"&&r.viewer.id===viewer.id),
+    "Unexpected viewer retirement or identity change");
+  if(mode==="initial")assert.ok(previous===null&&viewer.root,"Initial viewing root missing");
+  if(mode==="warm"){
+    assert.ok(previous&&viewer.id===previous.id,"Warm switch replaced viewer");
+    const hidden=relevant.find(r=>r.completedAt!==null&&r.viewer.source.startsWith("desktop_hidden:"));
+    assert.ok(hidden&&relevant.some(r=>r.sequence>hidden.sequence&&r.completedAt!==null&&
+      r.viewer.source.startsWith("desktop_visible:")),"Completed hidden/visible transition missing");
+  }
+  if(mode==="resume")assert.ok(previous&&viewer.id!==previous.id&&viewer.group===previous.group&&!viewer.root,
+    "Resume did not create a new lease within the original viewing period");
+  if(mode==="restart")assert.ok(previous&&viewer.root&&viewer.group!==previous.group,
+    "Explicit restart did not create a fresh viewing period");
+  return viewer;
+}
+
+export function requireViewerRetirement(rows,viewer,reason,earliest,latest) {
+  assert.ok(["desktop_hidden_timeout","desktop_absolute_timeout"].includes(reason)&&
+    Number.isFinite(earliest)&&Number.isFinite(latest)&&earliest<=latest);
+  assert.ok(rows.every(r=>r.viewer&&r.viewer.id===viewer.id),"Unexpected viewer identity during retirement");
+  const leaves=rows.filter(r=>r.key==="viewer_leave"&&r.viewer.source===reason);
+  assert.ok(leaves.length===1&&leaves[0].completedAt!==null&&
+    leaves[0].startedAt>=earliest&&leaves[0].startedAt<=latest,"Exact timed viewer retirement missing");
+  const terminal=leaves[0];
+  assert.ok(rows.every(r=>r.key==="viewer_heartbeat"?r.sequence<terminal.sequence:
+    r===terminal||(r.sequence>terminal.sequence&&r.viewer.source==="client_details_livestream_late_heartbeat")),
+    "Unexpected viewer request around retirement");
+  return terminal;
+}
+
 export function createLiveNetworkObservation({apiOrigin,clientId,now=()=>performance.now()}) {
   const pending=new Map(),latest=new Map(),first=new Map(),bodyRequests=new Map();
+  const viewerJournal=[];
+  let viewerOverflow=false;
   let sequence=0,watchedReceipt=null,orderWriteSeen=false;
   function keyFor(url,verb){
     if(watchedReceipt&&verb==="GET"&&url===apiOrigin+watchedReceipt.path)return "order_receipt";
@@ -107,7 +163,16 @@ export function createLiveNetworkObservation({apiOrigin,clientId,now=()=>perform
       const key=keyFor(params.request?.url,verb);
       if(!key)return;
       if(pending.size>=256)pending.delete(pending.keys().next().value);
-      pending.set(id,{key,verb,sequence:++sequence,startedAt:now(),responded:false});
+      const row={key,verb,sequence:++sequence,startedAt:now(),responded:false};
+      if(key==="viewer_heartbeat"||key==="viewer_leave"){
+        if(viewerJournal.length>=128)viewerOverflow=true;
+        else{
+          row.viewerEvent={key,sequence:row.sequence,startedAt:row.startedAt,
+            completedAt:null,viewer:viewerRequest(key,params.request)};
+          viewerJournal.push(row.viewerEvent);
+        }
+      }
+      pending.set(id,row);
     }else if(method==="Network.requestServedFromCache"||method==="Network.loadingFailed"){
       pending.delete(id);
     }else if(method==="Network.responseReceived"){
@@ -123,6 +188,7 @@ export function createLiveNetworkObservation({apiOrigin,clientId,now=()=>perform
       pending.delete(id);
       if(!row?.responded)return;
       const receipt={sequence:row.sequence,startedAt:row.startedAt,completedAt:now()};
+      if(row.viewerEvent)row.viewerEvent.completedAt=receipt.completedAt;
       if(!first.has(row.key)||first.get(row.key).sequence>row.sequence)first.set(row.key,receipt);
       if(!latest.has(row.key)||latest.get(row.key).sequence<row.sequence){
         latest.set(row.key,receipt);
@@ -134,6 +200,10 @@ export function createLiveNetworkObservation({apiOrigin,clientId,now=()=>perform
     }
   }
   return {observe,mark:()=>sequence,orderWriteSeen:()=>orderWriteSeen,
+    viewerRequestsSince(mark=0){
+      assert.ok(!viewerOverflow&&Number.isSafeInteger(mark)&&mark>=0,"Viewer observation inventory exceeded");
+      return viewerJournal.filter(row=>row.sequence>mark).map(row=>({...row,viewer:row.viewer?{...row.viewer}:null}));
+    },
     watchOrderReceipt:(kind,id)=>{
       assert.ok(["update","server","local"].includes(kind)&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id));
       watchedReceipt={path:kind==="update"?"/api/clientflow/standard-deployments/managed/receipts/"+id:
