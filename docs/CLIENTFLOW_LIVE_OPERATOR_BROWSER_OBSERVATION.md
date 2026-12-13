@@ -1242,3 +1242,39 @@ independent gate admission are still outstanding; no merge or physical PASS
 is claimed. New complete CI remains pending. The 130-file draft must receive
 final cumulative integration review before merge, followed by main CI and
 one authorized physical successor cycle.
+
+## 69F-I314-B — exact projection receipts and durable independent revalidation
+
+I314-A CI 49105969951, PostgreSQL 49105969939 and Chrome maintenance
+49105969930 completed success on cd9c4d1a. Render 11:50:35 UTC remains
+27/33 on main dc529172, 1265. The scheduled qualification task completed
+without changing HEAD before I314-B work began.
+
+Bind each server-owned read journal entry to the SHA256 of the entire
+exact canonical projection. The credential-free worker calculates both
+projection digests only after actual DOM comparison, advancing pair and
+cleanup; the Status agent cross-checks the exact data it delivered, and
+the authenticated server result verifies both hashes against the original
+read pair and exact browser package. The v3 local epoch separates the
+strengthened receipt contract; no previous weaker receipt is reclassified.
+No raw projection or lease is retained in the journal. Both existing
+browser results still explicitly disclaim gate and release authority.
+
+A completed read pair followed by a failed browser or lost receipt no
+longer permanently blocks the epoch. A new read is allowed only after the
+original full 180s deadline plus 300s cooldown, within the same three
+attempt budget, and only absent any accepted worker receipt. No reset.
+Historical journal validation independently enforces chronology/cooldown.
+Result submission no longer requires starting another live generation
+once both exact measured reads have completed. Read-only observation
+reconstructs the current installation/credential/configuration epoch,
+revalidates the durable result, both read rows, exact asset and actual
+server generation history after it has stopped. The Control Room gate
+can expose this as supporting evidence, not a PASS branch. The current
+ordinary receipt predicate remains unchanged; no fabricated equivalence.
+
+Outstanding: implement the coordinated real RD/live browser session and
+schedule the local Control Room read pair inside its verified running
+window, actual short/long visibility and 180s/restart, independently
+corroborated gate admission, final cumulative review. No worker was
+physically executed here; no merge/deployment or new physical PASS.

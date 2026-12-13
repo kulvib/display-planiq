@@ -446,7 +446,7 @@ class LocalControlResultBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     lease: str = Field(pattern=r"^[a-f0-9]{64}$", min_length=64, max_length=64)
     asset_sha256: str = Field(pattern=r"^[a-f0-9]{64}$", min_length=64, max_length=64)
-    result: dict[str, bool] = Field(min_length=8, max_length=8)
+    result: dict[str, bool | str] = Field(min_length=10, max_length=10)
 
 
 @router.post("/status-agent/clients/{client_id}/qualification/control-room/result", include_in_schema=False)

@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT/"client/runtime"))
 from clientflow_runtime import local_control_room_assets as assets
 from clientflow_runtime import local_control_room_worker as worker
 from clientflow_runtime.local_control_room_agent import exchange
+from clientflow_runtime.local_control_room_wire import projection_digest
 from clientflow_runtime.native_rdp_qualification_wire import Wire
 from prove_clientflow_native_rdp_browser_start import ci_browser
 
@@ -89,7 +90,9 @@ async def prove(raw):
             await asyncio.gather(task, return_exceptions=True)
     assert result == {"rendered_first": True, "rendered_second": True, "measured_pair": True,
                       "cleanup_verified": True, "browser_qualification": False, "physical_qualification": False,
-                      "deployment_authorized": False, "promotion_authorized": False}
+                      "deployment_authorized": False, "promotion_authorized": False,
+                      "first_projection_sha256": projection_digest(sample(1)),
+                      "last_projection_sha256": projection_digest(sample(2))}
     assert len(calls) == 2 and calls[1]-calls[0] >= 4
     assert len(processes) == 1 and processes[0].poll() is not None
     print("LOCAL_CONTROL_ROOM_REAL_WORKER=PASS (synthetic only; physical qualification=false)")

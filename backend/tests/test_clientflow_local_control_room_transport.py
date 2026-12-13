@@ -29,6 +29,7 @@ def sample(sequence, now=NOW, measured=None):
 def journal(monkeypatch):
     rows = []
     monkeypatch.setattr(local, "journal_rows", lambda session, scope: list(reversed(rows)))
+    monkeypatch.setattr(local, "result_rows", lambda session, scope: [])
     def record(session, scope, key, first, *, now, last=None):
         value = {"scope": scope, "lease_sha256": key, "stage": "issued" if last is None else "read_pair",
                  "first": first, "browser_qualification": False, "physical_qualification": False,
@@ -217,9 +218,11 @@ def test_mounted_asset_route_requires_live_selected_status_lease(monkeypatch, st
 def test_worker_result_requires_completed_current_lease_exact_asset_and_no_duplicate(journal, monkeypatch):
     from service1 import audit, clientflow_local_control_room_assets as assets
 
-    result = {**{k: True for k in local.RESULT_TRUE}, **{k: False for k in local.RESULT_FALSE}}
-    lease = local.deliver(None, sample(1), 1, None, now=NOW)["lease"]
     current = NOW + timedelta(seconds=60)
+    result = {**{k: True for k in local.RESULT_TRUE}, **{k: False for k in local.RESULT_FALSE},
+              "first_projection_sha256": local.digest(sample(1)),
+              "last_projection_sha256": local.digest(sample(2, current))}
+    lease = local.deliver(None, sample(1), 1, None, now=NOW)["lease"]
     records = []
 
     class Session:
@@ -238,12 +241,13 @@ def test_worker_result_requires_completed_current_lease_exact_asset_and_no_dupli
     with pytest.raises(identity.Denied):
         local.accept_worker_result(session, SCOPE, lease, "e"*64, result, now=current)
     local.deliver(None, sample(2, current), 2, lease, now=current)
-    for wrong in ("foreign", "expired", "asset", "flags", "duplicate"):
+    for wrong in ("foreign", "expired", "asset", "flags", "duplicate", "projection"):
         session.duplicate = wrong == "duplicate"
         with pytest.raises(identity.Denied):
             local.accept_worker_result(session, SCOPE, "f"*64 if wrong == "foreign" else lease,
                 "f"*64 if wrong == "asset" else "e"*64,
-                {**result, "physical_qualification": True} if wrong == "flags" else result,
+                {**result, "physical_qualification": True} if wrong == "flags" else
+                {**result, "last_projection_sha256": "f"*64} if wrong == "projection" else result,
                 now=NOW+timedelta(seconds=180) if wrong == "expired" else current)
     session.duplicate = False
     local.accept_worker_result(session, SCOPE, lease, "e"*64, result, now=current)
@@ -290,3 +294,74 @@ def test_media_projection_uses_same_read_and_independent_publication(monkeypatch
     raw["last_sequence"] = 5
     with pytest.raises(identity.Pending):
         local.verified_media(session, {}, SCOPE, now=NOW)
+
+
+def test_completed_read_without_result_can_retry_only_within_original_budget(journal, monkeypatch):
+    lease = local.deliver(None, sample(1), 1, None, now=NOW)["lease"]
+    at = NOW + timedelta(seconds=60)
+    local.deliver(None, sample(2, at), 2, lease, now=at)
+    with pytest.raises(identity.Pending):
+        local.deliver(None, sample(1, at), 1, None, now=at)
+    retry = NOW + timedelta(seconds=480)
+    lease2 = local.deliver(None, sample(1, retry), 1, None, now=retry)["lease"]
+    end = retry + timedelta(seconds=60)
+    local.deliver(None, sample(2, end), 2, lease2, now=end)
+    monkeypatch.setattr(local, "result_rows", lambda *a: [object()])
+    at = NOW + timedelta(seconds=960)
+    with pytest.raises(identity.Pending):
+        local.deliver(None, sample(1, at), 1, None, now=at)
+    monkeypatch.setattr(local, "result_rows", lambda *a: [])
+    local.deliver(None, sample(1, at), 1, None, now=at)
+    with pytest.raises(identity.Pending):
+        at = NOW + timedelta(seconds=1440)
+        local.deliver(None, sample(1, at), 1, None, now=at)
+
+
+def test_durable_worker_receipt_reverified_after_media_stops(journal):
+    from copy import deepcopy
+    from service1.livestream_v2_models import LivestreamV2Generation
+
+    first = sample(1)
+    end = NOW + timedelta(seconds=60)
+    last = sample(2, end)
+    lease = local.deliver(None, first, 1, None, now=NOW)["lease"]
+    local.deliver(None, last, 2, lease, now=end)
+    current = NOW + timedelta(seconds=100)
+    result = {**{k: True for k in local.RESULT_TRUE}, **{k: False for k in local.RESULT_FALSE},
+              "first_projection_sha256": local.digest(first), "last_projection_sha256": local.digest(last)}
+    details = {"scope": SCOPE, "lease_sha256": local.lease_digest(lease), "asset_sha256": "e"*64,
+               "first": journal[-1].details["first"], "last": journal[-1].details["last"],
+               "result": result, **{k: False for k in local.RESULT_FALSE}}
+    row = SimpleNamespace(action=local.RESULT_ACTION, entity_type=local.ENTITY, entity_id=3,
+                          status="success", actor_user_id=None, actor_username=None, actor_role=None,
+                          actor_organization_id=None, created_at=end+timedelta(seconds=5), details=details)
+    generation = SimpleNamespace(id=first["media"]["generation_id"], client_id=3, state="stopped",
+        error_code=None, created_at=NOW-timedelta(seconds=5), started_at=NOW-timedelta(seconds=3),
+        last_manifest_at=end, last_upload_at=end, last_sequence=2,
+        stopped_at=end+timedelta(seconds=1), superseded_at=None)
+    def get(model, key):
+        assert model is LivestreamV2Generation and key == generation.id
+        return generation
+    session = SimpleNamespace(get=get)
+    def verify(value=row):
+        return local.verify_result_row(session, value, SCOPE, now=current,
+                                      completed_at=NOW-timedelta(seconds=10), asset_sha256="e"*64)
+    proof = verify()
+    assert proof["media_history_reverified"] is True and proof["exact_projection_digests_verified"] is True
+    assert proof["physical_qualification"] is False
+    for field in ("first_projection_sha256", "last_projection_sha256"):
+        wrong = deepcopy(row)
+        wrong.details["result"][field] = "f"*64
+        with pytest.raises(identity.Denied):
+            verify(wrong)
+    wrong = deepcopy(row)
+    wrong.details["scope"] = {**SCOPE, "epoch": "f"*64}
+    with pytest.raises(identity.Denied):
+        verify(wrong)
+    generation.last_sequence = 1
+    with pytest.raises(identity.Denied):
+        verify()
+    generation.last_sequence = 2
+    generation.stopped_at = NOW
+    with pytest.raises(identity.Denied):
+        verify()

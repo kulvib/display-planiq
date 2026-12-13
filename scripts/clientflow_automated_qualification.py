@@ -458,8 +458,21 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                     checks.append(_entry(name,"PASS","trusted_live_control_room_rendering_and_current_runtime",
                         evidence={"projection":proof,"browser":browser_receipt}))
                 else:
+                    # Revalidate the independent local result after its
+                    # browser and media session have retired. It remains
+                    # supporting evidence until the final coordinated gate
+                    # contract is integrated; no flag-only PASS.
+                    from service1 import clientflow_local_control_room_transport as local_control
+                    local_browser = None
+                    if proof:
+                        try:
+                            local_browser = local_control.observe(session, client_id,
+                                runtime_commit=expected_runtime_commit, now=now)
+                        except (ValueError, RuntimeError, OSError, TypeError, KeyError, AttributeError):
+                            pass
+                    support = {"projection":proof,"local_browser":local_browser} if local_browser else proof
                     checks.append(_entry(name,"NOT_OBSERVED","authenticated_control_room_projection_only",
-                        **({"supporting_evidence":proof} if proof else {})))
+                        **({"supporting_evidence":support} if support else {})))
             except CONTROL_ROOM_DENIED:
                 checks.append(_entry(name,"FAIL","authenticated_control_room_projection_only"))
         else:

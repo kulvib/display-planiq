@@ -14,7 +14,7 @@ import time
 
 from .local_control_room_assets import validate_archive, require
 from .local_control_room_transport import Pending, read_assets, read_projection, report_result
-from .local_control_room_wire import CAPABILITY, SOCKET, MAX_PROJECTION, validate_job, validate_result
+from .local_control_room_wire import CAPABILITY, SOCKET, MAX_PROJECTION, projection_digest, validate_job, validate_result
 from .native_rdp_qualification_wire import Wire, trusted_socket
 
 INTERVAL_SECONDS = 480
@@ -51,6 +51,8 @@ async def exchange(wire, raw, digest, first, read_second, *, deadline):
         await wire.send(payload(first))
         attempts = 0
         delivered = False
+        first_digest = projection_digest(first)
+        last_digest = None
         while True:
             message = await wire.recv()
             if message == {"type": "read_second"}:
@@ -61,12 +63,15 @@ async def exchange(wire, raw, digest, first, read_second, *, deadline):
                     await wire.send({"type": "pending"})
                 else:
                     require(last["scope"] == first["scope"] and last["sequence"] == 2)
+                    last_digest = projection_digest(last)
                     await wire.send(payload(last))
                     delivered = True
                 continue
             require(delivered and isinstance(message, dict) and
                     set(message) == {"type", "result"} and message["type"] == "local_control_result")
             result = validate_result(message["result"])
+            require(result["first_projection_sha256"] == first_digest
+                    and result["last_projection_sha256"] == last_digest)
             # Worker sends the final content-free result after browser cleanup;
             # accept no additional data and require local wire retirement.
             require(await asyncio.wait_for(wire.reader.read(1), timeout=3) == b"")

@@ -27,7 +27,7 @@ from .local_control_room_assets import ENTRY, OBSERVER, MAX_FILES, MAX_ARCHIVE, 
 from .native_rdp_qualification_worker import wait_cdp, retire
 from .native_rdp_qualification_wire import Wire
 from .socket_activation import activated_socket
-from .local_control_room_wire import validate_job, decode_projection, validate_result
+from .local_control_room_wire import validate_job, decode_projection, projection_digest, validate_result
 
 READ_PATH = "/control-projection.json"
 MAX_PROJECTION = 16384
@@ -256,7 +256,9 @@ async def run_browser(assets, first, read_second, *, deadline, startup_timeout=3
         require(not thread.is_alive())
     return {"rendered_first": True, "rendered_second": True, "measured_pair": True,
             "cleanup_verified": True, "browser_qualification": False, "physical_qualification": False,
-            "deployment_authorized": False, "promotion_authorized": False}
+            "deployment_authorized": False, "promotion_authorized": False,
+            "first_projection_sha256": projection_digest(json.loads(reads.first)),
+            "last_projection_sha256": projection_digest(json.loads(reads.last))}
 
 
 async def serve_job(wire, *, startup_timeout=35):

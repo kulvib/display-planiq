@@ -1,4 +1,5 @@
 """Fixed local Control Room wire contract. No credential, URL or lease."""
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -12,6 +13,12 @@ CAPABILITY = "local_control_room_browser_probe"
 MAX_PROJECTION = 16384
 TRUE_FIELDS = {"rendered_first", "rendered_second", "measured_pair", "cleanup_verified"}
 FALSE_FIELDS = {"browser_qualification", "physical_qualification", "deployment_authorized", "promotion_authorized"}
+DIGEST_FIELDS = {"first_projection_sha256", "last_projection_sha256"}
+
+
+def projection_digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=True, allow_nan=False).encode("ascii")).hexdigest()
 
 
 def validate_job(value):
@@ -41,7 +48,8 @@ def decode_projection(raw, sequence):
 
 
 def validate_result(value):
-    require(isinstance(value, dict) and set(value) == TRUE_FIELDS | FALSE_FIELDS
+    require(isinstance(value, dict) and set(value) == TRUE_FIELDS | FALSE_FIELDS | DIGEST_FIELDS
             and all(value[k] is True for k in TRUE_FIELDS)
-            and all(value[k] is False for k in FALSE_FIELDS))
+            and all(value[k] is False for k in FALSE_FIELDS)
+            and all(isinstance(value[k], str) and re.fullmatch(r"[a-f0-9]{64}", value[k]) for k in DIGEST_FIELDS))
     return value

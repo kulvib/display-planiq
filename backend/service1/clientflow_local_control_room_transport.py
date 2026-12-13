@@ -69,6 +69,26 @@ def metadata(response):
                     for k in ("last_manifest_at", "last_upload_at"))
             and 0 <= (observed-stamp(media["agent_reported_at"])).total_seconds() <= 120)
     value["media"] = {k: media[k] for k in ("generation_id", "sequence", "last_manifest_at", "last_upload_at")}
+    value["projection_sha256"] = digest(response)
+    validate_metadata(value)
+    return value
+
+
+def validate_metadata(value):
+    require(isinstance(value, dict) and set(value) == {"sampled_at", "status_at", "diagnostics_at",
+            "client_time_at", "media", "projection_sha256"}
+            and isinstance(value["projection_sha256"], str) and DIGEST.fullmatch(value["projection_sha256"]))
+    from .client_presence import PRESENCE_TIMEOUT_SECONDS
+    observed = stamp(value["sampled_at"])
+    require(all(0 <= (observed-stamp(value[k])).total_seconds() <= PRESENCE_TIMEOUT_SECONDS
+                for k in ("status_at", "diagnostics_at", "client_time_at")))
+    media = value["media"]
+    require(isinstance(media, dict) and set(media) == {"generation_id", "sequence", "last_manifest_at", "last_upload_at"}
+            and isinstance(media["generation_id"], str) and 0 < len(media["generation_id"]) <= 128
+            and type(media["sequence"]) is int and media["sequence"] >= 0
+            and stamp(media["last_manifest_at"]) <= stamp(media["last_upload_at"])
+            and all(0 <= (observed-stamp(media[k])).total_seconds() <= 45
+                    for k in ("last_manifest_at", "last_upload_at")))
     return value
 
 
@@ -110,9 +130,7 @@ def verified_media(session, bound, scope, *, now):
         raise identity.Pending("Live media diagnostics not corroborated") from exc
 
 
-def private_projection(session, policy, bound, scope, credential, *, now, sequence):
-    public, raw, desired, rows = projection.verified_control_projection(
-        session, policy, bound, scope, now=now)
+def scope_for_status(bound, scope, credential, desired, rows):
     status = rows.get((scope["client_id"], "status"))
     require(status is not None and status.credential_id == credential.id
             and status.boot_id == bound["boot_id"]
@@ -123,8 +141,14 @@ def private_projection(session, policy, bound, scope, credential, *, now, sequen
     capability = status.status_payload.get(CAPABILITY)
     if type(capability) is not int or capability != 1:
         raise identity.Pending("Local browser capability unavailable")
-    local_scope = {**scope, "epoch": digest(["local-control-room-v2", scope["epoch"],
-                                           credential.id, credential.token_version, desired.revision])}
+    return {**scope, "epoch": digest(["local-control-room-v3", scope["epoch"],
+                                      credential.id, credential.token_version, desired.revision])}
+
+
+def private_projection(session, policy, bound, scope, credential, *, now, sequence):
+    public, raw, desired, rows = projection.verified_control_projection(
+        session, policy, bound, scope, now=now)
+    local_scope = scope_for_status(bound, scope, credential, desired, rows)
     fields = {k: raw[k] for k in ("active_network_type", "active_network_ip",
                                   "active_network_interface", "kiosk_url")}
     require(all(isinstance(v, str) and bool(v.strip()) and len(v) <= (2048 if k == "kiosk_url" else 255)
@@ -171,18 +195,23 @@ def history(rows, scope, now):
         require(isinstance(key, str) and DIGEST.fullmatch(key))
         common = {"scope", "lease_sha256", "stage", "first", "browser_qualification",
                   "physical_qualification", "deployment_authorized", "promotion_authorized"}
+        validate_metadata(value["first"])
         if value["stage"] == "issued":
             require(set(value) == common and key not in issued
-                    and stamp(value["first"]["sampled_at"]) == utc(row.created_at))
+                    and stamp(value["first"]["sampled_at"]) == utc(row.created_at)
+                    and (not issued or utc(row.created_at) >=
+                         max(stamp(v["sampled_at"]) for v in issued.values()) +
+                         timedelta(seconds=LEASE_SECONDS + COOLDOWN_SECONDS)))
             issued[key] = value["first"]
         else:
+            validate_metadata(value["last"])
             require(value["stage"] == "read_pair" and set(value) == common | {"last"}
                     and key in issued and key not in completed and value["first"] == issued[key]
                     and advances(value["first"], value["last"])
                     and stamp(value["last"]["sampled_at"]) == utc(row.created_at)
                     and utc(row.created_at) < stamp(value["first"]["sampled_at"]) + timedelta(seconds=LEASE_SECONDS))
             completed.add(key)
-    require(len(issued) <= MAX_ATTEMPTS and len(completed) <= 1)
+    require(len(issued) <= MAX_ATTEMPTS and len(completed) <= len(issued))
     return issued, completed
 
 
@@ -206,7 +235,7 @@ def deliver(session, response, sequence, lease, *, now):
     issued, completed = history(journal_rows(session, scope), scope, now)
     if sequence == 1:
         require(lease is None)
-        if completed or len(issued) >= MAX_ATTEMPTS:
+        if len(issued) >= MAX_ATTEMPTS or (completed and result_rows(session, scope)):
             raise identity.Pending("Local read attempts unavailable")
         if issued:
             newest = max(stamp(v["sampled_at"]) for v in issued.values())
@@ -316,13 +345,32 @@ def http_assets(client_id, authorization, lease):
 RESULT_ACTION = "clientflow_local_control_room_worker_result_v1"
 RESULT_TRUE = {"rendered_first", "rendered_second", "measured_pair", "cleanup_verified"}
 RESULT_FALSE = {"browser_qualification", "physical_qualification", "deployment_authorized", "promotion_authorized"}
+RESULT_DIGESTS = {"first_projection_sha256", "last_projection_sha256"}
 
 
 def validate_worker_result(result):
-    require(isinstance(result, dict) and set(result) == RESULT_TRUE | RESULT_FALSE
+    require(isinstance(result, dict) and set(result) == RESULT_TRUE | RESULT_FALSE | RESULT_DIGESTS
             and all(result[k] is True for k in RESULT_TRUE)
-            and all(result[k] is False for k in RESULT_FALSE))
+            and all(result[k] is False for k in RESULT_FALSE)
+            and all(isinstance(result[k], str) and DIGEST.fullmatch(result[k]) for k in RESULT_DIGESTS))
     return dict(result)
+
+
+def result_rows(session, scope):
+    return session.exec(select(AuditLog).where(
+        AuditLog.action == RESULT_ACTION, AuditLog.entity_type == ENTITY,
+        AuditLog.entity_id == scope["client_id"],
+        AuditLog.details["scope"]["epoch"].as_string() == scope["epoch"]
+    ).order_by(AuditLog.id.desc()).limit(2)).all()
+
+
+def verify_result_pair(result, first, last):
+    validate_worker_result(result)
+    validate_metadata(first)
+    validate_metadata(last)
+    require(advances(first, last)
+            and secrets.compare_digest(result["first_projection_sha256"], first["projection_sha256"])
+            and secrets.compare_digest(result["last_projection_sha256"], last["projection_sha256"]))
 
 
 def accept_worker_result(session, scope, lease, asset_sha256, result, *, now):
@@ -340,6 +388,8 @@ def accept_worker_result(session, scope, lease, asset_sha256, result, *, now):
     matches = [row.details for row in rows
                if row.details["stage"] == "read_pair" and row.details["lease_sha256"] == key]
     require(len(matches) == 1)
+    verify_result_pair(result, matches[0]["first"], matches[0]["last"])
+    require(stamp(matches[0]["last"]["sampled_at"]) <= utc(now))
     existing = session.exec(select(AuditLog.id).where(
         AuditLog.action == RESULT_ACTION, AuditLog.entity_type == ENTITY,
         AuditLog.entity_id == scope["client_id"],
@@ -373,8 +423,13 @@ def http_result(client_id, authorization, lease, asset_sha256, result):
             try:
                 require(scope["client_id"] == client_id)
                 actor = require_shared_agent_context(session, authorization, client_id=client_id, domain="status")
-                response = private_projection(session, policy, bound, scope, actor.credential, now=now, sequence=1)
-                accept_worker_result(session, response["scope"], lease, asset_sha256, result, now=now)
+                # The browser has already retired. Media may legitimately
+                # stop after its second verified read; do not demand a new
+                # live generation to accept the completed, bounded receipt.
+                _, _, desired, rows = projection.verified_control_projection(
+                    session, policy, bound, scope, now=now)
+                local_scope = scope_for_status(bound, scope, actor.credential, desired, rows)
+                accept_worker_result(session, local_scope, lease, asset_sha256, result, now=now)
             except identity.Denied:
                 raise HTTPException(403, "Local qualification denied") from None
     except HTTPException:
@@ -387,3 +442,92 @@ def http_result(client_id, authorization, lease, asset_sha256, result):
         raise HTTPException(503, "Local qualification unavailable") from None
     return JSONResponse({"recorded": True, **{k: False for k in RESULT_FALSE}},
                         headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+
+
+def verify_result_row(session, row, scope, *, now, completed_at, asset_sha256):
+    """Independently re-read the server-owned read pair and media history."""
+    from .livestream_v2_models import LivestreamV2Generation
+
+    value = row.details
+    require(row.action == RESULT_ACTION and row.entity_type == ENTITY
+            and row.entity_id == scope["client_id"] and row.status == "success"
+            and row.actor_user_id is None and row.actor_username is None
+            and row.actor_role is None and row.actor_organization_id is None
+            and isinstance(value, dict) and set(value) == {"scope", "lease_sha256", "asset_sha256",
+                    "first", "last", "result", *RESULT_FALSE}
+            and value["scope"] == scope and all(value[k] is False for k in RESULT_FALSE)
+            and isinstance(value["lease_sha256"], str) and DIGEST.fullmatch(value["lease_sha256"])
+            and isinstance(value["asset_sha256"], str)
+            and secrets.compare_digest(value["asset_sha256"], asset_sha256))
+    rows = journal_rows(session, scope)
+    issued, completed = history(rows, scope, now)
+    key = value["lease_sha256"]
+    require(key in issued and key in completed and value["first"] == issued[key])
+    pair = [r.details for r in rows if r.details["stage"] == "read_pair"
+            and r.details["lease_sha256"] == key]
+    require(len(pair) == 1 and pair[0]["first"] == value["first"] and pair[0]["last"] == value["last"])
+    first, last = value["first"], value["last"]
+    verify_result_pair(value["result"], first, last)
+    require(utc(completed_at) <= stamp(first["sampled_at"]) < stamp(last["sampled_at"])
+            <= utc(row.created_at) <= utc(now)
+            and utc(row.created_at) < stamp(first["sampled_at"]) + timedelta(seconds=LEASE_SECONDS))
+    # Publication may be retired now. Require its durable server generation
+    # to corroborate both already sampled manifest checkpoints.
+    a, b = first["media"], last["media"]
+    generation = session.get(LivestreamV2Generation, a["generation_id"])
+    if generation is None:
+        return None
+    require(generation.id == a["generation_id"] == b["generation_id"]
+            and generation.client_id == scope["client_id"]
+            and generation.state in {"running", "stopping", "stopped", "superseded"}
+            and generation.error_code is None
+            and utc(completed_at) <= utc(generation.created_at) <= utc(generation.started_at)
+            <= stamp(a["last_manifest_at"]) <= stamp(b["last_manifest_at"])
+            <= utc(generation.last_manifest_at) <= utc(generation.last_upload_at) <= utc(now)
+            and stamp(b["last_upload_at"]) <= utc(generation.last_upload_at)
+            and type(generation.last_sequence) is int and generation.last_sequence >= b["sequence"]
+            and all(t is None or stamp(last["sampled_at"]) <= utc(t) <= utc(now)
+                    for t in (generation.stopped_at, generation.superseded_at)))
+    return {"local_control_read_pair_reverified": True, "local_control_worker_result_reverified": True,
+            "exact_projection_digests_verified": True, "media_history_reverified": True,
+            "client_id": scope["client_id"], "release_id": scope["release_id"],
+            "runtime_commit": scope["runtime_commit"], **{k: False for k in RESULT_FALSE}}
+
+
+def observe(session, client_id, *, runtime_commit, now):
+    """Read-only current-epoch supporting evidence, no snapshot recursion."""
+    from . import clientflow_native_rdp_qualification as rd
+    from . import clientflow_livestream_browser_qualification as ls
+    from .client_domain_models import ClientDomainCredential
+    from .clientflow_qualification_installation import resolve
+    from .clientflow_operator_browser_checkpoint import epoch_digest
+    from .clientflow_local_control_room_assets import read_archive
+
+    rd_bound = rd.context(session, client_id, runtime_commit=runtime_commit, now=now)
+    ls_bound = ls.context(session, client_id, runtime_commit=runtime_commit, now=now)
+    if rd_bound is None or ls_bound is None:
+        return None
+    epoch, policy = resolve(session, client_id)
+    require(rd_bound["deployment_id"] == epoch.id and policy.enabled is False)
+    scope = {"runtime_commit": runtime_commit, "release_id": policy.target["target_release_id"],
+             "source_commit": policy.target["source_commit"], "client_id": client_id,
+             "epoch": epoch_digest(rd_bound, ls_bound, policy.revision)}
+    _, _, desired, status_rows = projection.verified_control_projection(
+        session, policy, rd_bound, scope, now=now)
+    status = status_rows.get((client_id, "status"))
+    if status is None or not isinstance(status.status_payload, dict) or status.status_payload.get(CAPABILITY) != 1:
+        return None
+    credential = session.get(ClientDomainCredential, status.credential_id)
+    require(credential is not None)
+    local_scope = scope_for_status(rd_bound, scope, credential, desired, status_rows)
+    rows = result_rows(session, local_scope)
+    require(len(rows) <= 1)
+    if not rows:
+        return None
+    _, sha = read_archive()
+    verified = verify_result_row(session, rows[0], local_scope, now=now,
+                                 completed_at=epoch.completed_at, asset_sha256=sha)
+    if verified is not None:
+        verified.update(deployment_id=epoch.id, boot_id=rd_bound["boot_id"], revision=policy.revision,
+                        source_commit=scope["source_commit"])
+    return verified
