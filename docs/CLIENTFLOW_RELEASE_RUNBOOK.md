@@ -2604,3 +2604,24 @@ audit now validates a registered recovery pin against original Git
 source and approved extracted archive bytes without changing runtime
 authority. Existing fresh inventory, store, authenticated root arm,
 bounded attempts, locks and signer requirements are unchanged.
+
+### 69F-I298/I299 — Chrome platform maintenance admission
+
+The single release authority for Chrome is the reviewed ClientFlow platform
+lock, not client-side Google APT or unattended upgrades. See
+[Dependency maintenance: Chrome](../DEPENDENCY_MAINTENANCE.md#clientflow-chrome-maintenance-69f-i298)
+for the signed discovery workflow, exact candidate checks, physical baseline,
+failure handling, required regression and open implementation items. The
+workflow may produce a proposed lock and optional transport-only artifact;
+neither grants build, publication, deployment or promotion authority.
+Do not install directly on a client or enable a competing package source.
+For a verified newer Chrome candidate, the reviewed lock, canonical transport
+descriptor, staged successor identity, archive and existing green PR/main CI
+and reproducible release-build chain must agree before general release
+admission. Verify actual installed and running browser version and complete
+the broad physical 33-gate qualification including refresh and rollback.
+No pilot or separate retention exception. Until the automatic handoff, fleet
+telemetry and live verification are completed, they remain open in #614/#613.
+The daily observation's matching result is not a security guarantee or a
+physical PASS. Preserve the exact observation and candidate provenance before
+the seven-day workflow artifact expires.

@@ -102,3 +102,60 @@ or invalid upstream result is a failed observation, never evidence of currency.
 The daily observation does not yet expose a new frontend fleet Chrome status;
 client telemetry and the candidate-to-canonical-release handoff remain separate
 work. No key or third-party apt repository is installed on clients.
+
+### Operational evidence and review checklist (I298 / I299)
+
+Physical baseline, 2026-12-13 09:43 CET, Viborg1 (client 3),
+ClientFlow 1.4.15/1265: Browser Guard active; configured page reload 900s;
+Google Chrome package 152.0.7977.82-1 installed, matching the reviewed lock.
+APT policy showed only /var/lib/dpkg/status at priority 100; Ubuntu periodic
+updates and unattended upgrades enabled, with Ubuntu security origins, not
+Google. This is consistent with the intentional Google repository opt-out,
+not proof that the browser is current upstream. Do not repair it by enabling
+Google APT or by installing a standalone .deb on the client.
+
+- Daily scheduled observation at 06:37 UTC (GitHub scheduling may be delayed),
+  main only, read-only repository permission. Manual invocation may opt in
+  to preparing the reproducible transport, without release authority.
+- Retrieve the workflow artifact (retention seven days) before review.
+  Preserve exact main SHA, current lock SHA, signed Release/index SHA,
+  primary signing fingerprint, observed version, package size/hash and run ID
+  in the release evidence. Missing artifact or failed verification is
+  UNKNOWN/FAIL, never "up to date". CURRENT_LOCK_MATCHES_SIGNED_STABLE is
+  only an observed package match; VERIFIED_CANDIDATE_REQUIRES_REVIEW is
+  not release approval or physical qualification.
+- Review key rotation explicitly against Google's published authority; never
+  accept an unknown replacement fingerprint from the same untrusted response.
+  A stale/invalid signature, missing package, downgrade, changed bytes under
+  the same version, or unreachable repository blocks candidate admission.
+  Inspect the failed job and re-run after the verified cause is remedied.
+- For a newer verified version use the proposed lock and optional candidate
+  transport; review the new Chrome release/security notes. Coordinate the
+  canonical runtime lock, transport descriptor, staged successor identity,
+  exact transport publication and two-build reproducibility according to
+  [the release runbook](docs/CLIENTFLOW_RELEASE_RUNBOOK.md). Do not point
+  production at an expiring workflow artifact or change the current lock
+  without the matching verified canonical transport.
+- Required regression coverage includes actual installed package and running
+  browser version, configured automatic page reload including disabled and
+  fullscreen behavior, exact URL including query/fragment, kiosk lockdown,
+  graphical RD/LS with actual frames and 30/180-second lifetime, terminal,
+  files, Shout, calendar, Control Room, Releases, install/reinstall and both
+  Server and Local rollback. A new Chrome pin must be verified on a real
+  successor including controlled process replacement, restoration and rollback.
+  All existing 33 gates remain mandatory; these checks do not add a gate
+  or transport authority. Up to 100 clients; no pilots; max three server
+  releases and active plus two previous permanently retained client releases.
+- Not yet complete: authenticated fleet telemetry comparing observed Chrome
+  and reviewed target, visible update status, automated candidate-to-canonical
+  release handoff, first real signed upstream workflow execution and complete
+  physical successor qualification. Do not label these PASS until observed.
+
+CI incident: I298 commit b3b67468495e1fabda0c86858a578ef184e03926,
+CI run 49089098079 backend job 151001302023 at 08:49:14 UTC, failed
+Static Python checks (Ruff F401, unused importlib.util in the new test).
+Frontend, all four Ubuntu jobs and PostgreSQL smoke run 49089098099 passed.
+I299 removes the unused import without suppressing lint or weakening tests,
+and adds fixture-based positive/negative observation and no-authority tests.
+The full replacement CI must complete green; fixture results cannot establish
+a live signed upstream observation. Track closure in #614 and #613.

@@ -1,6 +1,5 @@
 import gzip
 import hashlib
-import importlib.util
 from datetime import datetime, timezone
 from pathlib import Path
 import sys
@@ -77,3 +76,83 @@ def test_deb_identity_mismatch(monkeypatch, tmp_path):
     monkeypatch.setattr(chrome, "run", lambda args: b"google-chrome-beta\n")
     with pytest.raises(ValueError):
         chrome.verify_deb(tmp_path / current["file"], current)
+
+
+def test_daily_observation_does_not_change_reviewed_lock_or_grant_authority(monkeypatch, tmp_path):
+    raw = metadata()
+    current = chrome.package_entry(chrome.records(raw)[0])
+    lock = tmp_path / "lock.json"
+    import json
+    lock.write_text(json.dumps({"schema_version": 1, "architecture": "amd64",
+                                "platform_artifacts": [current]}))
+    original = lock.read_bytes()
+    monkeypatch.setattr(chrome, "LOCK", lock)
+    monkeypatch.setattr(chrome, "signed_release", lambda work: b"verified-release-fixture")
+    digest = hashlib.sha256(raw).hexdigest()
+    monkeypatch.setattr(chrome, "release_index", lambda payload, now: ("main/binary-amd64/Packages", len(raw), digest))
+    monkeypatch.setattr(chrome, "read_url", lambda url, maximum: raw)
+
+    def unexpected_download(*args, **kwargs):
+        pytest.fail("Matching lock must not fetch a package or transport")
+
+    monkeypatch.setattr(chrome, "_fetch_exact", unexpected_download)
+    monkeypatch.setattr(chrome, "fetch", unexpected_download)
+    output = tmp_path / "report"
+    result = chrome.observe(output, source_commit="a"*40, build_candidate_transport=True)
+    assert result["state"] == "CURRENT_LOCK_MATCHES_SIGNED_STABLE"
+    assert result["source_commit"] == "a"*40
+    assert result["lock_sha256"] == hashlib.sha256(original).hexdigest()
+    assert all(result[field] is False for field in
+               ("release_authorized", "deployment_authorized", "physical_qualification"))
+    assert lock.read_bytes() == original
+    assert sorted(p.name for p in output.iterdir()) == ["chrome-maintenance.json"]
+    assert json.loads((output / "chrome-maintenance.json").read_text()) == result
+
+
+def test_candidate_observation_verifies_bytes_before_proposing_lock(monkeypatch, tmp_path):
+    import json
+    current = chrome.package_entry(chrome.records(metadata())[0])
+    raw = metadata("153.0.1.1-1")
+    candidate = chrome.package_entry(chrome.records(raw)[0])
+    lock = tmp_path / "lock.json"
+    lock.write_text(json.dumps({"schema_version": 1, "architecture": "amd64",
+                                "platform_artifacts": [current]}))
+    original = lock.read_bytes()
+    monkeypatch.setattr(chrome, "LOCK", lock)
+    monkeypatch.setattr(chrome, "signed_release", lambda work: b"verified-release-fixture")
+    monkeypatch.setattr(chrome, "release_index", lambda payload, now:
+                        ("main/binary-amd64/Packages", len(raw), hashlib.sha256(raw).hexdigest()))
+    monkeypatch.setattr(chrome, "read_url", lambda url, maximum: raw)
+    calls = []
+
+    def download(url, target, *, expected_size, expected_sha256):
+        assert url == chrome.BASE + "pool/main/g/" + chrome.PACKAGE + "/" + candidate["file"]
+        assert target.name == candidate["file"]
+        assert (expected_size, expected_sha256) == (candidate["size"], candidate["sha256"])
+        calls.append("download")
+
+    def verify_deb(path, row):
+        assert row == candidate
+        assert path.name == candidate["file"]
+        calls.append("verify")
+
+    monkeypatch.setattr(chrome, "_fetch_exact", download)
+    monkeypatch.setattr(chrome, "verify_deb", verify_deb)
+    result = chrome.observe(tmp_path / "candidate", source_commit="a"*40)
+    assert calls == ["download", "verify"]
+    assert result["state"] == "VERIFIED_CANDIDATE_REQUIRES_REVIEW"
+    assert result["candidate"] == candidate
+    assert result["deployment_authorized"] is False
+    assert result["release_authorized"] is False
+    assert json.loads((tmp_path / "candidate/candidate-platform-lock.json").read_text())["platform_artifacts"] == [candidate]
+    assert lock.read_bytes() == original
+
+    def reject(path, row):
+        raise ValueError("Invalid package")
+
+    monkeypatch.setattr(chrome, "verify_deb", reject)
+    failed = tmp_path / "failed"
+    with pytest.raises(ValueError, match="Invalid package"):
+        chrome.observe(failed, source_commit="a"*40)
+    assert not list(failed.iterdir())
+    assert lock.read_bytes() == original
