@@ -33,11 +33,13 @@ from .native_rdp_browser_exercise import exercise_native_functional, EXERCISE_PH
 from .native_rdp_browser_observation import _tree,_clip,EXPRESSION,OBSERVATION_PHASES
 from .native_rdp_input_challenge import FINAL_SECONDS,FUNCTIONAL_SECONDS
 from .native_rdp_qualification_assets import validate_archive
-from .native_rdp_qualification_wire import Wire,require,validate_header
+from .native_rdp_qualification_wire import (Wire,require,validate_header,MAX_MEDIA,
+                                             coordinated_value,coordinated_mime,_pairs,_constant)
 from .socket_activation import activated_socket
 
 
-def page_server(bodies):
+def page_server(bodies,coordinated=None):
+    slots=threading.BoundedSemaphore(4)
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             super().setup()
@@ -45,9 +47,51 @@ def page_server(bodies):
         def log_message(self,*_args):
             pass
         def do_GET(self):
-            self.serve_body(True)
+            if self.path.startswith("/coordinated/"):
+                self.serve_coordinated("GET")
+            else:
+                self.serve_body(True)
+        def do_POST(self):
+            self.serve_coordinated("POST")
         def do_HEAD(self):
             self.serve_body(False)
+        def serve_coordinated(self,method):
+            if (coordinated is None or self.headers.get("Host")!=f"localhost:{self.server.server_port}"
+                    or self.headers.get("Transfer-Encoding") or self.headers.get("Authorization")
+                    or self.headers.get("Cookie") or not slots.acquire(blocking=False)):
+                self.send_error(403)
+                return
+            try:
+                if method=="POST":
+                    require(self.path=="/coordinated/viewer"
+                            and self.headers.get("Origin")==f"http://localhost:{self.server.server_port}"
+                            and self.headers.get("Content-Type")=="application/json")
+                    length=self.headers.get("Content-Length","")
+                    require(length.isascii() and length.isdecimal() and len(length)<=4 and 0<int(length)<=1024)
+                    value=json.loads(self.rfile.read(int(length)),object_pairs_hook=_pairs,parse_constant=_constant)
+                    require(value.get("operation") in {"heartbeat","leave"} if isinstance(value,dict) else False)
+                else:
+                    require(self.headers.get("Content-Length","0")=="0")
+                    match=re.fullmatch(r"/coordinated/media/(cf-viewer-v3-[a-f0-9]{32}-[a-f0-9]{32})/([a-zA-Z0-9.-]{1,128})",self.path)
+                    require(match is not None)
+                    value={"operation":"media","viewer_id":match[1],"name":match[2]}
+                value=coordinated_value(value)
+                raw,mime=coordinated(value)
+                require(mime==coordinated_mime(value) and type(raw) is bytes and
+                        0<len(raw)<=(MAX_MEDIA if method=="GET" else 1024))
+            except Exception:
+                self.send_error(503)
+                return
+            finally:
+                slots.release()
+            self.send_response(200)
+            self.send_header("Content-Type",mime)
+            self.send_header("Content-Length",str(len(raw)))
+            self.send_header("Cache-Control","no-store")
+            self.send_header("Cross-Origin-Resource-Policy","same-origin")
+            self.send_header("X-Content-Type-Options","nosniff")
+            self.end_headers()
+            self.wfile.write(raw)
         def serve_body(self,body):
             if (self.headers.get("Host")!=f"localhost:{self.server.server_port}"
                     or self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length","0")!="0"
@@ -71,7 +115,7 @@ def page_server(bodies):
             self.send_header("Content-Security-Policy",
                 "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline' 'self'; "
                 "img-src 'self' data:; frame-src 'self'; frame-ancestors 'self'; "
-                "worker-src 'self' blob:; base-uri 'none'; connect-src 'self' "+self.server.ws_origin)
+                "worker-src 'self' blob:; media-src 'self' blob:; base-uri 'none'; connect-src 'self' "+self.server.ws_origin)
             self.end_headers()
             if body:
                 self.wfile.write(value)
@@ -125,6 +169,10 @@ class LocalBrowser:
         self.completed=False
         self.uplink_lock=asyncio.Lock()
         self.first_packet=False
+        self.coordinated_active=False
+        self.coordinated_lock=asyncio.Lock()
+        self.coordinated_sequence=0
+        self.coordinated_pending=None
 
     @property
     def control_path(self):
@@ -144,9 +192,61 @@ class LocalBrowser:
             await self.wire.send(frame)
             return True
 
+    async def coordinated(self,value):
+        value=coordinated_value(value)
+        async with self.coordinated_lock:
+            operation=value["operation"]
+            require(self.connected.is_set() and not self.completed and not self.failed.is_set()
+                    and self.coordinated_pending is None
+                    and (not self.coordinated_active if operation=="admit" else self.coordinated_active))
+            self.coordinated_sequence+=1
+            ident=self.coordinated_sequence
+            future=asyncio.get_running_loop().create_future()
+            self.coordinated_pending={"id":ident,"future":future,"value":value,"raw":bytearray()}
+            try:
+                await self.wire.send({"type":"coordinated_request","id":ident,"value":value})
+                result=await asyncio.wait_for(asyncio.shield(future),timeout=7)
+            except BaseException:
+                # A timed out or cancelled exchange cannot be reused.
+                self.failed.set()
+                raise
+            finally:
+                self.coordinated_pending=None
+                if not future.done():
+                    future.cancel()
+            require(result is not None)
+            raw,mime=result
+            if operation in {"admit","close"}:
+                expected={"admitted":True} if operation=="admit" else {"closed":True}
+                require(json.loads(raw,object_pairs_hook=_pairs,parse_constant=_constant)==expected)
+                self.coordinated_active=operation=="admit"
+            return raw,mime
+
+    def coordinated_reply(self,frame):
+        pending=self.coordinated_pending
+        require(pending is not None and not pending["future"].done())
+        if isinstance(frame,tuple):
+            require(len(frame)==2 and frame[0]==b"M" and type(frame[1]) is bytes
+                    and "size" in pending and len(pending["raw"])+len(frame[1])<=pending["size"])
+            pending["raw"].extend(frame[1])
+            if len(pending["raw"])==pending["size"]:
+                pending["future"].set_result((bytes(pending["raw"]),pending["mime"]))
+        else:
+            require(type(frame.get("id")) is int and frame["id"]==pending["id"] and "size" not in pending)
+            if frame.get("type")=="coordinated_error":
+                require(set(frame)=={"type","id"})
+                pending["future"].set_result(None)
+                return
+            require(set(frame)=={"type","id","size","mime"} and frame["type"]=="coordinated_response"
+                    and type(frame["size"]) is int and 0<frame["size"]<=(
+                        MAX_MEDIA if pending["value"]["operation"]=="media" else 1024)
+                    and frame["mime"]==coordinated_mime(pending["value"]))
+            pending.update(size=frame["size"],mime=frame["mime"])
+
     async def publish_result(self,result):
         async with self.uplink_lock:
-            require(not self.completed and not self.failed.is_set())
+            require(not self.completed and not self.failed.is_set()
+                    and not self.coordinated_active and self.coordinated_pending is None)
             self.completed=True
             await self.wire.send({"type":"result","browser":result})
         startup_phase("result_sent")
@@ -202,6 +302,9 @@ class LocalBrowser:
                             # deliver more data to the retiring browser.
                             if not self.completed:
                                 await ws.send(frame)
+                        elif isinstance(frame,tuple) or (isinstance(frame,dict) and
+                                frame.get("type") in {"coordinated_response","coordinated_error"}):
+                            self.coordinated_reply(frame)
                         elif isinstance(frame,dict) and set(frame)=={"type","deadline"} and frame["type"]=="mapped":
                             require(not self.mapped.done() and type(frame["deadline"]) in (int,float)
                                     and 0<frame["deadline"]-time.monotonic()<=FUNCTIONAL_SECONDS)
@@ -427,7 +530,17 @@ async def run_browser(wire,header,assets,*,startup_timeout=35):
     require(width*height<=32*1024*1024)
     local=LocalBrowser(wire,header,assets)
     bodies={"/"+key:value for key,value in assets.items()}
-    server=page_server(bodies)
+    loop=asyncio.get_running_loop()
+
+    def coordinated_http(value):
+        request=asyncio.run_coroutine_threadsafe(local.coordinated(value),loop)
+        try:
+            return request.result(timeout=8)
+        except BaseException:
+            request.cancel()
+            raise
+
+    server=page_server(bodies,coordinated_http)
     origin=f"http://localhost:{server.server_port}"
     thread=None
     try:

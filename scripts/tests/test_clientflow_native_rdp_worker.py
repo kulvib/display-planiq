@@ -411,7 +411,8 @@ def test_coordinated_request_fixed_origin_order_and_bounded_media(monkeypatch):
             return Response(b"media")
     monkeypatch.setattr(agent,"HTTPSHandler",lambda **kw:None)
     monkeypatch.setattr(agent,"build_opener",lambda *args:Opener())
-    value={"operation":"media","viewer_id":"cf-viewer-v3-"+"a"*32+"-"+"a"*32,"name":"index.m3u8"}
+    value={"operation":"media","viewer_id":"cf-viewer-v3-"+"a"*32+"-"+"a"*32,
+           "name":"g-"+SID+"-segment-000000001.ts"}
     assert agent.coordinated_request(transport,ctx,order(),value)==(b"media","video/mp2t")
     for bad in (dict(value,name="../private"),dict(value,url="https://other.invalid"),
                 dict(value,viewer_id="other"),{"operation":"arbitrary"}):
@@ -421,3 +422,109 @@ def test_coordinated_request_fixed_origin_order_and_bounded_media(monkeypatch):
     Response.headers["Content-Length"]=str(8*1024*1024+1)
     with pytest.raises(ValueError):
         agent.coordinated_request(transport,ctx,order(),value)
+
+
+def test_coordinated_media_wire_is_separate_from_rdp_frames():
+    async def run():
+        done=asyncio.Event()
+        async def handler(reader,writer):
+            w=wire.Wire(reader,writer)
+            assert await w.recv()==b"rdp"
+            assert await w.recv()==(b"M",b"media")
+            assert await w.recv()=={"type":"ready"}
+            await w.close()
+            done.set()
+        async with await asyncio.start_server(handler,"127.0.0.1",0) as server:
+            reader,writer=await asyncio.open_connection("127.0.0.1",server.sockets[0].getsockname()[1])
+            w=wire.Wire(reader,writer)
+            await w.send(b"rdp")
+            await w.send_media(b"media")
+            await w.send({"type":"ready"})
+            await done.wait()
+            await w.close()
+    asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+def test_coordinated_adapter_requires_admission_and_correlates_chunked_responses():
+    import json
+    async def run():
+        sent=asyncio.Queue()
+        class LocalWire:
+            async def send(self,value): await sent.put(value)
+        local=worker.LocalBrowser(LocalWire(),{}, {})
+        local.connected.set()
+        identity="cf-viewer-v3-"+"a"*32+"-"+"a"*32
+        media={"operation":"media","viewer_id":identity,"name":"g-"+SID+"-segment-000000001.ts"}
+        with pytest.raises(ValueError):
+            await local.coordinated(media)
+        async def exchange(value,raw,mime,ident):
+            pending=asyncio.create_task(local.coordinated(value))
+            assert await sent.get()=={"type":"coordinated_request","id":ident,"value":value}
+            with pytest.raises(ValueError):
+                local.coordinated_reply({"type":"coordinated_response","id":ident+1,"size":len(raw),"mime":mime})
+            local.coordinated_reply({"type":"coordinated_response","id":ident,"size":len(raw),"mime":mime})
+            local.coordinated_reply((b"M",raw[:1]))
+            if len(raw)>1:
+                assert not pending.done()
+                local.coordinated_reply((b"M",raw[1:]))
+            return await pending
+        assert await exchange({"operation":"admit"},b'{"admitted":true}',"application/json",1)
+        assert local.coordinated_active
+        assert await exchange(media,b"media","video/mp2t",2)==(b"media","video/mp2t")
+        with pytest.raises(ValueError):
+            await local.publish_result({})
+        assert await exchange({"operation":"close"},b'{"closed":true}',"application/json",3)
+        assert not local.coordinated_active and local.coordinated_pending is None
+        await local.publish_result({"actual":True})
+        assert await sent.get()=={"type":"result","browser":{"actual":True}}
+    asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+def test_coordinated_media_operation_allowlist():
+    root="cf-viewer-v3-"+"a"*32+"-"+"a"*32
+    for name in ("index.m3u8","g-"+SID+"-segment-000000001.ts","g-"+SID+"-segment-000000002.m4s",
+                 "g-"+SID+"-init.mp4"):
+        value={"operation":"media","viewer_id":root,"name":name}
+        assert wire.coordinated_value(value)==value
+    for name in ("../index.m3u8","https://example.invalid/a.ts","g-"+SID+"-segment-000000001xts"):
+        with pytest.raises(ValueError):
+            wire.coordinated_value({"operation":"media","viewer_id":root,"name":name})
+    with pytest.raises(ValueError):
+        wire.coordinated_value({"operation":"leave","viewer_id":root,"source":"other"})
+
+
+def test_coordinated_agent_bridge_keeps_media_off_rdp_relay(monkeypatch):
+    async def run():
+        incoming=asyncio.Queue()
+        sent=[]
+        chunks=[]
+        relay=[]
+        class Local:
+            async def recv(self): return await incoming.get()
+            async def send(self,value):
+                sent.append(value)
+                if isinstance(value,dict) and value.get("type")=="mapped":
+                    await incoming.put({"type":"result","browser":{"actual":True}})
+            async def send_media(self,raw):
+                chunks.append(raw)
+                await incoming.put(b"rdp")
+                await incoming.put({"type":"begin"})
+        class Peer:
+            def __aiter__(self): return self
+            async def __anext__(self): await asyncio.Future()
+            async def send(self,value): relay.append(value)
+        async def begin(*a,**k): return {"root":True}
+        monkeypatch.setattr(agent,"begin_machine_native_rdp_input",begin)
+        value={"operation":"admit"}
+        await incoming.put({"type":"coordinated_request","id":1,"value":value})
+        forward=asyncio.create_task(asyncio.sleep(100))
+        try:
+            mapped,browser=await agent.bridge(Local(),Peer(),forward,None,None,order(),
+                coordinated=lambda actual:(b'{"admitted":true}',"application/json"))
+            assert mapped=={"root":True} and browser=={"actual":True}
+            assert chunks==[b'{"admitted":true}'] and relay==[b"rdp"]
+            assert sent[0]=={"type":"coordinated_response","id":1,"size":17,"mime":"application/json"}
+        finally:
+            forward.cancel()
+            await asyncio.gather(forward,return_exceptions=True)
+    asyncio.run(asyncio.wait_for(run(),timeout=5))

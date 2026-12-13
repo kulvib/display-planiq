@@ -21,6 +21,8 @@ SOCKET=Path("/run/clientflow/native-rdp-qualification.sock")
 CAPABILITY="native_rdp_functional_probe"
 MAX_JSON=8192
 MAX_FRAME=65536
+MAX_MEDIA=8*1024*1024
+MEDIA_MIMES=frozenset({"application/json","application/vnd.apple.mpegurl","video/mp2t","video/mp4"})
 UUID=re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 TOKEN=re.compile(r"[A-Za-z0-9_-]{43}")
 DIGEST=re.compile(r"[a-f0-9]{64}")
@@ -89,6 +91,38 @@ def _constant(_value):
     raise ValueError("Nonfinite local qualification JSON")
 
 
+def coordinated_value(value):
+    require(isinstance(value,dict))
+    operation=value.get("operation")
+    if operation in ("admit","close"):
+        expected={"operation"}
+    elif operation in ("heartbeat","leave"):
+        expected={"operation","viewer_id","source"}
+    elif operation=="media":
+        expected={"operation","viewer_id","name"}
+    else:
+        raise ValueError("Invalid coordinated operation")
+    require(set(value)==expected and all(isinstance(v,str) and 0<len(v)<=128 for v in value.values()))
+    if "viewer_id" in value:
+        require(re.fullmatch(r"cf-viewer-v3-[a-f0-9]{32}-[a-f0-9]{32}",value["viewer_id"]) is not None)
+    if operation=="heartbeat":
+        require(re.fullmatch(r"desktop_(visible|hidden):[0-9]{1,9}",value["source"]) is not None)
+    elif operation=="leave":
+        require(value["source"] in {"desktop_hidden_timeout","desktop_absolute_timeout","qualification_closed"})
+    elif operation=="media":
+        require(value["name"]=="index.m3u8" or re.fullmatch(
+            r"g-[a-f0-9-]{36}-(?:segment-[0-9]{9}\.(?:ts|m4s)|init\.mp4)",value["name"]) is not None)
+    return value
+
+
+def coordinated_mime(value):
+    if value["operation"]!="media":
+        return "application/json"
+    name=value["name"]
+    return ("application/vnd.apple.mpegurl" if name=="index.m3u8" else
+            "video/mp2t" if name.endswith(".ts") else "video/mp4")
+
+
 class Wire:
     def __init__(self,reader,writer):
         self.reader=reader
@@ -108,14 +142,22 @@ class Wire:
             self.writer.write(kind+struct.pack("!I",len(raw))+raw)
             await asyncio.wait_for(self.writer.drain(),timeout=8)
 
+    async def send_media(self,raw):
+        require(type(raw) is bytes and 0<len(raw)<=MAX_FRAME)
+        async with self.lock:
+            self.writer.write(b"M"+struct.pack("!I",len(raw))+raw)
+            await asyncio.wait_for(self.writer.drain(),timeout=8)
+
     async def recv(self):
         header=await self.reader.readexactly(5)
         kind=header[:1]
         size=struct.unpack("!I",header[1:])[0]
-        require(kind in {b"J",b"B"} and 0<size<=(MAX_JSON if kind==b"J" else MAX_FRAME))
+        require(kind in {b"J",b"B",b"M"} and 0<size<=(MAX_JSON if kind==b"J" else MAX_FRAME))
         raw=await self.reader.readexactly(size)
         if kind==b"B":
             return raw
+        if kind==b"M":
+            return (kind,raw)
         value=json.loads(raw,object_pairs_hook=_pairs,parse_constant=_constant)
         require(isinstance(value,dict))
         return value

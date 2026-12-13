@@ -27,7 +27,8 @@ from .native_rdp_https_peer import NativeHttpsAgentPeer,make_agent_https_request
 from .native_rdp_input_challenge import FUNCTIONAL_SECONDS
 from .native_rdp_qualification_assets import validate_archive
 from .native_rdp_qualification_wire import (CAPABILITY,SOCKET,Wire,capability,canonical_uuid,
-                                           validate_header,require,trusted_socket,TOKEN)
+                                           validate_header,require,trusted_socket,TOKEN,MAX_MEDIA,MAX_FRAME,
+                                           coordinated_value,coordinated_mime)
 
 
 @dataclass
@@ -86,22 +87,8 @@ def coordinated_request(transport, ssl_context, order, value):
     require(parsed.scheme == "https" and parsed.hostname and not parsed.username
             and not parsed.password and not parsed.path and not parsed.query and not parsed.fragment
             and ssl_context is not None and ssl_context.check_hostname)
-    require(isinstance(value, dict))
-    operation = value.get("operation")
-    if operation in ("admit", "close"):
-        expected = {"operation"}
-    elif operation in ("heartbeat", "leave"):
-        expected = {"operation", "viewer_id", "source"}
-    elif operation == "media":
-        expected = {"operation", "viewer_id", "name"}
-    else:
-        raise ValueError("Invalid coordinated operation")
-    require(set(value) == expected and all(isinstance(v,str) and 0<len(v)<=128 for v in value.values()))
-    if "viewer_id" in value:
-        require(re.fullmatch(r"cf-viewer-v3-[a-f0-9]{32}-[a-f0-9]{32}", value["viewer_id"]) is not None)
-    if operation == "media":
-        require(value["name"] == "index.m3u8" or re.fullmatch(
-            r"g-[a-f0-9-]{36}-(?:segment-[0-9]{9}\\.(?:ts|m4s)|init\\.mp4)",value["name"]) is not None)
+    value = coordinated_value(value)
+    operation = value["operation"]
     body = json.dumps(value, separators=(",",":"), ensure_ascii=True).encode("ascii")
     require(len(body)<=1024)
     cid = transport.credential.client_id
@@ -110,13 +97,12 @@ def coordinated_request(transport, ssl_context, order, value):
         "X-ClientFlow-Qualification":order["browser_grant"],
         "X-ClientFlow-Request":order["request_id"],"Cache-Control":"no-store","Content-Type":"application/json"}
     opener = build_opener(HTTPSHandler(context=ssl_context),NoRedirect())
-    limit = 8*1024*1024 if operation == "media" else 1024
-    allowed = ({"application/vnd.apple.mpegurl","video/mp2t","video/mp4"}
-               if operation == "media" else {"application/json"})
+    limit = MAX_MEDIA if operation == "media" else 1024
+    expected_mime = coordinated_mime(value)
     with opener.open(Request(origin+path,data=body,headers=headers,method="POST"),timeout=6) as response:
         mime = response.headers.get("Content-Type")
         size = response.headers.get("Content-Length","")
-        require(response.status == 200 and mime in allowed and size.isascii() and size.isdecimal()
+        require(response.status == 200 and mime == expected_mime and size.isascii() and size.isdecimal()
                 and len(size)<=9 and 0<int(size)<=limit)
         raw = response.read(int(size)+1)
     require(len(raw)==int(size))
@@ -142,9 +128,23 @@ def machine_peer(transport,ssl_context,order):
         ping_interval=15,ping_timeout=15)
 
 
-async def bridge(wire,peer,forward_task,root_reader,root_writer,order):
+async def bridge(wire,peer,forward_task,root_reader,root_writer,order,*,coordinated=None):
     sid,rid,seed=(order[k] for k in ("session_id","request_id","seed"))
     mapped_task=None
+    media_task=None
+    sequence=0
+
+    async def serve_media(ident,value):
+        try:
+            raw,mime=await asyncio.to_thread(coordinated,value)
+            require(type(raw) is bytes and 0<len(raw)<=(MAX_MEDIA if value["operation"]=="media" else 1024)
+                    and mime==coordinated_mime(value))
+        except Exception:
+            await wire.send({"type":"coordinated_error","id":ident})
+            return
+        await wire.send({"type":"coordinated_response","id":ident,"size":len(raw),"mime":mime})
+        for offset in range(0,len(raw),MAX_FRAME):
+            await wire.send_media(raw[offset:offset+MAX_FRAME])
 
     async def map_surface():
         try:
@@ -159,7 +159,7 @@ async def bridge(wire,peer,forward_task,root_reader,root_writer,order):
             raise
 
     async def uplink():
-        nonlocal mapped_task
+        nonlocal mapped_task,media_task,sequence
         while True:
             value=await wire.recv()
             if isinstance(value,bytes):
@@ -167,7 +167,18 @@ async def bridge(wire,peer,forward_task,root_reader,root_writer,order):
             elif value=={"type":"begin"}:
                 require(mapped_task is None and not forward_task.done())
                 mapped_task=asyncio.create_task(map_surface())
+            elif isinstance(value,dict) and value.get("type")=="coordinated_request":
+                require(coordinated is not None and set(value)=={"type","id","value"}
+                        and type(value["id"]) is int and value["id"]==sequence+1
+                        and not forward_task.done())
+                if media_task is not None:
+                    await media_task
+                request=coordinated_value(value["value"])
+                sequence=value["id"]
+                media_task=asyncio.create_task(serve_media(sequence,request))
             else:
+                if media_task is not None:
+                    await media_task
                 require(isinstance(value,dict) and set(value)=={"type","browser"}
                         and value["type"]=="result" and mapped_task is not None and mapped_task.done()
                         and isinstance(value["browser"],dict))
@@ -185,7 +196,7 @@ async def bridge(wire,peer,forward_task,root_reader,root_writer,order):
         require(done=={up} and not forward_task.done())
         return up.result()
     finally:
-        tasks=[up,down]+([mapped_task] if mapped_task is not None else [])
+        tasks=[up,down]+([mapped_task] if mapped_task is not None else [])+([media_task] if media_task is not None else [])
         for task in tasks:
             if not task.done():
                 task.cancel()
@@ -237,7 +248,8 @@ async def run_job(transport,ssl_context,job):
                             ssl_context=ssl_context,functional=True))
                         await wire.send({"type":"ready"})
                         job.phase="functional_exercise"
-                        mapped,browser=await bridge(wire,peer,forward_task,root_reader,root_writer,order)
+                        mapped,browser=await bridge(wire,peer,forward_task,root_reader,root_writer,order,
+                            coordinated=lambda value:coordinated_request(transport,ssl_context,order,value))
                 finally:
                     if forward_task is not None:
                         forward_task.cancel()
