@@ -946,3 +946,19 @@ The machine release surface, three independent RD gates, ordinary
 concurrency and Control Room must be verified on the exact next live
 runtime; no physical gate change, release authority, deployment or PASS
 is claimed by this commit.
+
+## 69F-I308-B — retain actual HTTP response headers in ASGI tests
+
+I308 CI 49098451322 backend job 151030813516 failed all eight
+historical admission scenarios (5732 passed, 2 skipped); each failed
+only because the existing dependency-free ASGI response wrapper had
+no headers attribute. HTTP status and actor-scoping assertions before
+that access succeeded. Frontend, all four Ubuntu jobs, PostgreSQL and
+Chrome maintenance were green. Preserve every admission assertion;
+carry the actual ASGI response.start header list into Starlette's
+case-insensitive Headers, preserving duplicate values. Add a mounted
+HTTP fixture proving success headers, case-insensitive lookup, duplicate
+preservation and absence on denial. A local isolated FastAPI/ASGI
+reproduction passed these four checks; the complete repository suite
+still requires replacement CI. No production code, gate, authorization,
+release, Render or client change in this repair.

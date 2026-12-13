@@ -13,7 +13,8 @@ from typing import Any
 import pytest
 
 pytest.importorskip("sqlmodel")
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
+from starlette.datastructures import Headers
 from sqlalchemy import event
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, Session, create_engine, select
@@ -42,9 +43,10 @@ RELEASE_ID = "clientflow-1.3.44-seq-1245"
 
 # Match the repository's dependency-free ASGI HTTP integration test pattern.
 class _ASGIResponse:
-    def __init__(self, status_code: int, body: bytes):
+    def __init__(self, status_code: int, body: bytes, raw_headers: list[tuple[bytes, bytes]]):
         self.status_code = status_code
         self._body = body
+        self.headers = Headers(raw=list(raw_headers))
 
     @property
     def text(self) -> str:
@@ -120,7 +122,7 @@ class _ASGITestClient:
                 for message in messages
                 if message["type"] == "http.response.body"
             )
-            return _ASGIResponse(int(starts[0]["status"]), response_body)
+            return _ASGIResponse(int(starts[0]["status"]), response_body, starts[0]["headers"])
 
         return asyncio.run(invoke())
 
@@ -145,6 +147,32 @@ class _ASGITestClient:
     ) -> _ASGIResponse:
         return self.request("PUT", path, headers=headers, json_body=json)
 
+
+
+def test_asgi_client_preserves_actual_response_headers():
+    from fastapi import HTTPException
+
+    app = FastAPI()
+
+    @app.get("/header-contract")
+    def endpoint(response: Response, deny: bool = False):
+        if deny:
+            raise HTTPException(403, "Denied")
+        response.headers["X-Test-Admission"] = "verified"
+        response.headers.append("X-Test-Repeated", "first")
+        response.headers.append("X-Test-Repeated", "second")
+        return {"ok": True}
+
+    client = _ASGITestClient(app)
+    accepted = client.get("/header-contract")
+    assert accepted.status_code == 200 and accepted.json() == {"ok": True}
+    assert accepted.headers["X-Test-Admission"] == "verified"
+    assert accepted.headers["x-test-admission"] == "verified"
+    assert accepted.headers.getlist("X-Test-Repeated") == ["first", "second"]
+    denied = client.get("/header-contract?deny=true")
+    assert denied.status_code == 403
+    assert "X-Test-Admission" not in denied.headers
+    assert denied.headers.getlist("X-Test-Repeated") == []
 
 
 @pytest.fixture()
