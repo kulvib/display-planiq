@@ -163,7 +163,7 @@ def observe_release_surface(session, policy, epoch, scope, *, now, projected=Non
     return fleet
 
 
-def observe(session, policy, epoch, bound, scope, *, now):
+def verified_control_projection(session, policy, bound, scope, *, now):
     cid = scope["client_id"]
     client, presence, rows = load_client_with_presence_rows(session, cid, now=now)
     require(client is not None and client.id == cid and client.deleted_at is None
@@ -173,7 +173,7 @@ def observe(session, policy, epoch, bound, scope, *, now):
     control = compare_control(projected, presence, desired, client_id=cid,
         version=policy.target["target_version"], boot=bound["boot_id"])
     require(control is not None)
-    fleet = observe_release_surface(session, policy, epoch, scope, now=now)
+    # The caller selects the explicit public or private projection below.
     # Do not expose the full fleet, raw release history or source credential.
     # A browser can verify the actual selected-client fleet row and inventory
     # labels; these restricted reads are not the complete operator UI.
@@ -197,4 +197,10 @@ def observe(session, policy, epoch, bound, scope, *, now):
                               "services": {field: projected[field] for field in SERVICES}},
               "ubuntu_update_inventory": {k: ubuntu[k] for k in ("state", "error", "update_count")},
               "firmware": {k: firmware[k] for k in ("supported", "error", "stale", "update_count", "update_available")}}
+    return jsonable_encoder(public), projected, desired, rows
+
+
+def observe(session, policy, epoch, bound, scope, *, now):
+    public, _, _, _ = verified_control_projection(session, policy, bound, scope, now=now)
+    fleet = observe_release_surface(session, policy, epoch, scope, now=now)
     return jsonable_encoder({"control": public, "release": fleet})

@@ -1077,3 +1077,39 @@ before publishing. No production code, runtime contract or gate changes.
 The original frontend job stopped before the new Chromium integration;
 the backend was still running when inspected. Complete replacement CI,
 including the mandatory local Control Room Chromium fixture, is pending.
+
+## 69F-I312 — authenticated selected-client Control Room transport
+
+I311-B workflows 49102026609, 49102026599 and 49102026601 all passed,
+including 627 frontend tests and actual separate Chromium fixture. Render
+11:07:16 UTC still reports 27/33 on main dc529172, release 1265.
+
+The normal Status agent's measured durable checkpoint interval is 60s
+(not its 15s presence ping). Keep the local view's 20s timer, but allow
+only explicitly pending second reads to wait for advancing measured
+telemetry, bounded by 90s and 16 attempts; invalid or denied responses
+still fail closed. No ordinary UI or public OIDC refresh change.
+
+Add a separate Status-domain-authenticated, exact reviewed client read
+endpoint. It is dormant until the installed client reports the specific
+local browser capability. Each call verifies the actual live reviewed
+scope and current credential again in the existing production transaction
+and client lock. The private projection is constructed from the same
+independently compared ordinary hot read, never the hosted OIDC surface.
+The exact local epoch includes the Status credential/version and desired
+configuration revision. Server issues a random one-use lease, stores
+only its digest and content-free timestamps, allows at most three
+attempts per epoch with cooldown and a 180s deadline, then records only
+an advancing measured read pair in a separate audit journal. No raw
+private projection, human principal, browser PASS or deployment authority
+is persisted. The local browser never receives an agent bearer token.
+Client-side transport adapter uses the existing Status domain credential
+and exact HTTPS backend with redirects denied; no automatic invocation
+until the isolated live browser worker and cleanup protocol are connected.
+
+This is the transport and read-pair journal, NOT the browser proof journal:
+the next slice must bind actual worker/DOM results and cleanup to this
+exact lease, add the capability only when that worker is installed and
+verified, and independently observe live media diagnostics. Concurrent
+RD/LS still requires its own real browser exercise. The existing 33-gate
+consumer is unchanged; no gate PASS is derived from these reads.

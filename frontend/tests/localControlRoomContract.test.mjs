@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {sample} from "./fixtures/machineBrowserFixture.mjs";
-import {localControlOrigin,validateLocalControlProjection,verifyLocalControlPair,readLocalControlProjection} from "../src/qualification/localControlRoomContract.mjs";
+import {localControlOrigin,validateLocalControlProjection,verifyLocalControlPair,readLocalControlProjection,readLocalControlRefresh,LocalControlPending} from "../src/qualification/localControlRoomContract.mjs";
 import {validateReadProjection} from "../src/qualification/machineBrowserReadContract.mjs";
 
 const loc=new URL("http://localhost:12345/qualification-control-room.html");
@@ -54,4 +54,23 @@ test("local reads are bounded, credential-free, same-origin and deny extra or fo
   await assert.rejects(readLocalControlProjection(1,{locationRef:new URL("https://display.planiq.dk/qualification-control-room.html"),
     transport:async()=>{called=true;return reply(local());}}));
   assert.equal(called,false);
+});
+
+
+test("automatic refresh waits only for bounded pending measured data, never for auth or invalid data",async()=>{
+  let reads=0,waits=0;
+  const result=await readLocalControlRefresh({read:async(sequence,{signal})=>{
+    assert.equal(sequence,2);assert.ok(signal instanceof AbortSignal);
+    if(++reads<3)throw new LocalControlPending();
+    return local(2);
+  },wait:async(ms)=>{assert.equal(ms,5000);waits++;}});
+  assert.equal(result.sequence,2);assert.equal(reads,3);assert.equal(waits,2);
+  reads=0;waits=0;
+  await assert.rejects(readLocalControlRefresh({read:async()=>{reads++;throw new Error("Denied");},
+    wait:async()=>{waits++;}}),/Denied/);
+  assert.equal(reads,1);assert.equal(waits,0);
+  reads=0;waits=0;
+  await assert.rejects(readLocalControlRefresh({read:async()=>{reads++;throw new LocalControlPending();},
+    wait:async()=>{waits++;}}),LocalControlPending);
+  assert.equal(reads,16);assert.equal(waits,15);
 });

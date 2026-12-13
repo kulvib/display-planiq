@@ -5,7 +5,7 @@ import {Box,Grid,Stack,Typography} from "@mui/material";
 import {ControlRoomDiagnosticRow,BrowserRefreshIntervalField,ActiveNetworkFields,KioskUrlField,NetworkConnectionHeading}
   from "../pages/clientdetailspage/ControlRoomReadPrimitives";
 import {restrictedControlRows} from "../utils/controlRoomReadValues.mjs";
-import {localControlOrigin,readLocalControlProjection,verifyLocalControlPair,LOCAL_CONTROL_REFRESH_MS} from "./localControlRoomContract.mjs";
+import {localControlOrigin,readLocalControlProjection,readLocalControlRefresh,verifyLocalControlPair,LOCAL_CONTROL_REFRESH_MS} from "./localControlRoomContract.mjs";
 
 function LocalControlRoom(){
   const [state,setState]=useState({phase:"waiting",sample:null});
@@ -28,7 +28,7 @@ function LocalControlRoom(){
         timer=setTimeout(async()=>{
           try{
             if(retired||document.visibilityState!=="visible")throw Error("Local refresh unavailable");
-            const last=await readLocalControlProjection(2,{signal:controller.signal});
+            const last=await readLocalControlRefresh({signal:controller.signal});
             if(retired)return;
             verifyLocalControlPair(first,last);
             setState({phase:"observed",sample:last});

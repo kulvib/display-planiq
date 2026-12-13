@@ -7,7 +7,7 @@ import time
 
 from fastapi import APIRouter, Header, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 
 from ..db import engine
@@ -414,6 +414,20 @@ def display_agent_presence(client_id: int, authorization: str | None = Header(de
 @router.post("/system-agent/clients/{client_id}/presence")
 def system_agent_presence(client_id: int, authorization: str | None = Header(default=None)):
     return _agent_presence("system", client_id, authorization)
+
+
+class LocalControlReadBody(BaseModel):
+    # No extra projection selectors, user identity or release instructions.
+    model_config = ConfigDict(extra="forbid", strict=True)
+    sequence: int = Field(ge=1, le=2)
+    lease: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$", min_length=64, max_length=64)
+
+
+@router.post("/status-agent/clients/{client_id}/qualification/control-room/read", include_in_schema=False)
+def local_control_room_read(client_id: int, body: LocalControlReadBody,
+                            authorization: str | None = Header(default=None)):
+    from .. import clientflow_local_control_room_transport as local
+    return local.http_read(client_id, authorization, body.sequence, body.lease)
 
 
 @router.put("/status-agent/clients/{client_id}/status")

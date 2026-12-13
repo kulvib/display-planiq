@@ -49,12 +49,18 @@ export function verifyLocalControlPair(first,last){
     stamp(last.control.diagnostics.client_time_utc)>stamp(first.control.diagnostics.client_time_utc));
   return true;
 }
+export class LocalControlPending extends Error {}
+
 export async function readLocalControlProjection(sequence,{locationRef=location,transport=fetch,signal}={}){
   require(localControlOrigin(locationRef));
   const address=locationRef.origin+LOCAL_CONTROL_READ;
   const response=await transport(address,{method:"GET",credentials:"omit",cache:"no-store",
     redirect:"error",mode:"same-origin",headers:{Accept:"application/json"},
     signal:signal?AbortSignal.any([signal,AbortSignal.timeout(10000)]):AbortSignal.timeout(10000)});
+  if(sequence===2&&response.status===409&&response.url===address){
+    await response.body?.cancel();
+    throw new LocalControlPending("Fresh measured telemetry pending");
+  }
   if(response.status!==200||response.url!==address||
       !/^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type")||"")||!response.body){
     await response.body?.cancel();
@@ -72,4 +78,23 @@ export async function readLocalControlProjection(sequence,{locationRef=location,
     text+=decoder.decode();
   }finally{await reader.cancel();reader.releaseLock();}
   return validateLocalControlProjection(JSON.parse(text),sequence);
+}
+
+
+// Normal presence pings are 15s, but measured durable Status checkpoints
+// are normally 60s. Keep the 20s automatic refresh trigger; a pending
+// second read may wait, boundedly, for independently advanced telemetry.
+export async function readLocalControlRefresh({signal,read=readLocalControlProjection,
+  wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
+  const limit=AbortSignal.timeout(90000);
+  const bounded=signal?AbortSignal.any([signal,limit]):limit;
+  for(let attempt=0;attempt<16;attempt++){
+    bounded.throwIfAborted();
+    try{return await read(2,{signal:bounded});}
+    catch(error){
+      if(!(error instanceof LocalControlPending)||attempt===15)throw error;
+    }
+    await wait(5000);
+  }
+  throw Error("Measured refresh unavailable");
 }

@@ -1,0 +1,218 @@
+"""Selected-client private read transport; NOT browser or release proof.
+
+Only the current authenticated Status domain of the reviewed physical
+exercise may read its own compared projection, after advertising the
+dedicated local browser capability. No hosted OIDC or ordinary user token.
+Durable journal stores only lease digest and chronology, never private values.
+"""
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import os
+import re
+import secrets
+
+from fastapi import HTTPException
+from fastapi.responses import JSONResponse
+from sqlmodel import Session, select
+
+from . import clientflow_machine_browser_identity as identity
+from . import clientflow_machine_browser_projection as projection
+from .clientflow_operator_browser_checkpoint import digest
+from .clientflow_rd_qualification_binding import utc
+from .models import AuditLog
+from .shared_domain import require_shared_agent_context
+
+CAPABILITY = "local_control_room_browser_probe"
+ACTION = "clientflow_local_control_room_read_v1"
+ENTITY = "clientflow_qualification_browser"
+LEASE_SECONDS = 180
+MIN_REFRESH_SECONDS = 20
+COOLDOWN_SECONDS = 300
+MAX_ATTEMPTS = 3
+MAX_BYTES = 16384
+DIGEST = re.compile(r"[a-f0-9]{64}")
+
+
+def require(ok):
+    if not ok:
+        raise identity.Denied("Local Control Room read denied")
+
+
+def stamp(value):
+    require(isinstance(value, str) and len(value) <= 64)
+    parsed = datetime.fromisoformat(value)
+    require(parsed.tzinfo is not None)
+    return utc(parsed)
+
+
+def metadata(response):
+    control = response["control"]
+    value = {"sampled_at": response["sampled_at"],
+             "status_at": control["presence"]["status"]["status_reported_at"],
+             "diagnostics_at": control["diagnostics"]["updated_at"],
+             "client_time_at": control["diagnostics"]["client_time_utc"]}
+    from .client_presence import PRESENCE_TIMEOUT_SECONDS
+    observed = stamp(value["sampled_at"])
+    require(all(0 <= (observed-stamp(value[k])).total_seconds() <= PRESENCE_TIMEOUT_SECONDS
+                for k in ("status_at", "diagnostics_at", "client_time_at")))
+    return value
+
+
+def advances(first, last):
+    return ((stamp(last["sampled_at"])-stamp(first["sampled_at"])).total_seconds() >= MIN_REFRESH_SECONDS
+            and all(stamp(last[k]) > stamp(first[k])
+                    for k in ("status_at", "diagnostics_at", "client_time_at")))
+
+
+def private_projection(session, policy, bound, scope, credential, *, now, sequence):
+    public, raw, desired, rows = projection.verified_control_projection(
+        session, policy, bound, scope, now=now)
+    status = rows.get((scope["client_id"], "status"))
+    require(status is not None and status.credential_id == credential.id
+            and status.boot_id == bound["boot_id"]
+            and credential.domain == "status" and credential.client_id == scope["client_id"]
+            and credential.revoked_at is None and type(credential.token_version) is int
+            and isinstance(status.status_payload, dict) and desired is not None
+            and type(desired.revision) is int and desired.revision > 0)
+    capability = status.status_payload.get(CAPABILITY)
+    if type(capability) is not int or capability != 1:
+        raise identity.Pending("Local browser capability unavailable")
+    local_scope = {**scope, "epoch": digest(["local-control-room-v1", scope["epoch"],
+                                           credential.id, credential.token_version, desired.revision])}
+    fields = {k: raw[k] for k in ("active_network_type", "active_network_ip",
+                                  "active_network_interface", "kiosk_url")}
+    require(all(isinstance(v, str) and bool(v.strip()) and len(v) <= (2048 if k == "kiosk_url" else 255)
+                for k, v in fields.items()))
+    result = {"schema_version": 1, "scope": local_scope, "sequence": sequence,
+              "sampled_at": utc(now).isoformat(), "control": public, "private_fields": fields,
+              "browser_qualification": False, "physical_qualification": False,
+              "deployment_authorized": False, "promotion_authorized": False}
+    require(len(json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8")) <= MAX_BYTES)
+    metadata(result)
+    return result
+
+
+def lease_digest(lease):
+    require(isinstance(lease, str) and DIGEST.fullmatch(lease))
+    return hashlib.sha256(lease.encode("ascii")).hexdigest()
+
+
+def journal_rows(session, scope):
+    return session.exec(select(AuditLog).where(
+        AuditLog.action == ACTION, AuditLog.entity_type == ENTITY,
+        AuditLog.entity_id == scope["client_id"],
+        AuditLog.details["scope"]["epoch"].as_string() == scope["epoch"]
+    ).order_by(AuditLog.id.desc()).limit(MAX_ATTEMPTS * 2 + 1)).all()
+
+
+def history(rows, scope, now):
+    require(len(rows) <= MAX_ATTEMPTS * 2)
+    issued, completed = {}, set()
+    for row in reversed(rows):
+        value = row.details
+        require(row.action == ACTION and row.entity_type == ENTITY
+                and row.entity_id == scope["client_id"] and row.status == "success"
+                and row.actor_user_id is None and row.actor_username is None
+                and row.actor_role is None and row.actor_organization_id is None
+                and isinstance(value, dict) and value.get("scope") == scope
+                and value.get("browser_qualification") is False
+                and value.get("physical_qualification") is False
+                and value.get("promotion_authorized") is False
+                and value.get("deployment_authorized") is False
+                and utc(row.created_at) <= utc(now))
+        key = value["lease_sha256"]
+        require(isinstance(key, str) and DIGEST.fullmatch(key))
+        common = {"scope", "lease_sha256", "stage", "first", "browser_qualification",
+                  "physical_qualification", "deployment_authorized", "promotion_authorized"}
+        if value["stage"] == "issued":
+            require(set(value) == common and key not in issued
+                    and stamp(value["first"]["sampled_at"]) == utc(row.created_at))
+            issued[key] = value["first"]
+        else:
+            require(value["stage"] == "read_pair" and set(value) == common | {"last"}
+                    and key in issued and key not in completed and value["first"] == issued[key]
+                    and advances(value["first"], value["last"])
+                    and stamp(value["last"]["sampled_at"]) == utc(row.created_at)
+                    and utc(row.created_at) < stamp(value["first"]["sampled_at"]) + timedelta(seconds=LEASE_SECONDS))
+            completed.add(key)
+    require(len(issued) <= MAX_ATTEMPTS and len(completed) <= 1)
+    return issued, completed
+
+
+def record(session, scope, key, first, *, now, last=None):
+    from .audit import add_audit_log
+    value = {"scope": scope, "lease_sha256": key, "stage": "issued" if last is None else "read_pair",
+             "first": first, "browser_qualification": False, "physical_qualification": False,
+             "deployment_authorized": False, "promotion_authorized": False}
+    if last is not None:
+        value["last"] = last
+    row = add_audit_log(session, action=ACTION, entity_type=ENTITY,
+                        entity_id=scope["client_id"], details=value)
+    row.created_at = utc(now).replace(tzinfo=None)
+    session.flush()
+
+
+def deliver(session, response, sequence, lease, *, now):
+    """Call only with the production reviewed client lock held."""
+    require(type(sequence) is int and sequence in (1, 2) and response["sequence"] == sequence)
+    scope, current = response["scope"], metadata(response)
+    issued, completed = history(journal_rows(session, scope), scope, now)
+    if sequence == 1:
+        require(lease is None)
+        if completed or len(issued) >= MAX_ATTEMPTS:
+            raise identity.Pending("Local read attempts unavailable")
+        if issued:
+            newest = max(stamp(v["sampled_at"]) for v in issued.values())
+            if utc(now) < newest + timedelta(seconds=LEASE_SECONDS + COOLDOWN_SECONDS):
+                raise identity.Pending("Local read cooldown")
+        lease = secrets.token_hex(32)
+        record(session, scope, lease_digest(lease), current, now=now)
+    else:
+        key = lease_digest(lease)
+        require(key in issued and key not in completed)
+        first = issued[key]
+        require(utc(now) < stamp(first["sampled_at"]) + timedelta(seconds=LEASE_SECONDS))
+        if not advances(first, current):
+            raise identity.Pending("Fresh measured telemetry pending")
+        record(session, scope, key, first, now=now, last=current)
+    return {"lease": lease, "projection": response}
+
+
+def read(client_id, authorization, sequence, lease, *, commit):
+    from .db import engine
+    # Reject foreign credentials before the more expensive reviewed scope
+    # resolution, then revalidate inside the exact locked transaction.
+    with Session(engine) as session:
+        require_shared_agent_context(session, authorization, client_id=client_id, domain="status")
+    with identity.live_scope(commit, journal=True) as (session, policy, _, bound, scope, now):
+        require(scope["client_id"] == client_id)
+        actor = require_shared_agent_context(session, authorization, client_id=client_id, domain="status")
+        response = private_projection(session, policy, bound, scope, actor.credential,
+                                      now=now, sequence=sequence)
+        return deliver(session, response, sequence, lease, now=now)
+
+
+def http_read(client_id, authorization, sequence, lease):
+    from .db import IS_PRODUCTION
+    commit = os.environ.get("RENDER_GIT_COMMIT", "")
+    if not IS_PRODUCTION or not identity.COMMIT.fullmatch(commit):
+        raise HTTPException(404, "Unavailable")
+    try:
+        # Validate input before any database operation.
+        require(type(client_id) is int and 0 < client_id <= 2147483647
+                and type(sequence) is int and sequence in (1, 2))
+        if sequence == 1:
+            require(lease is None)
+        else:
+            lease_digest(lease)
+        result = read(client_id, authorization, sequence, lease, commit=commit)
+    except HTTPException:
+        raise
+    except identity.Pending:
+        raise HTTPException(409, "Local qualification pending") from None
+    except identity.Denied:
+        raise HTTPException(403, "Local qualification denied") from None
+    except Exception:
+        raise HTTPException(503, "Local qualification unavailable") from None
+    return JSONResponse(result, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
