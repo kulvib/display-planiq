@@ -228,3 +228,23 @@ def test_arm_checkpoint_is_distinct_bound_and_revoked_on_leave_or_new_press():
         assert c.motion(*q.LEFT)
         assert c.marker == initial[1] and c.phase == "click"
     assert q.pointer_arm_marker("a" * 64) != q.pointer_arm_marker("b" * 64)
+
+
+def test_surface_cancellation_revokes_armed_marker_without_positive_input_guard():
+    from clientflow_runtime import native_rdp_input_surface as surface
+
+    challenge = q.InputChallenge(SEED)
+    initial = challenge.marker
+    redraws = []
+    redraw = lambda: redraws.append(challenge.marker)
+    surface._cancel_input(challenge, redraw)
+    assert redraws == []
+    challenge.click_press(*q.ARM, 1)
+    challenge.click_release(*q.ARM, 1)
+    assert challenge.marker == q.pointer_arm_marker(SEED)
+    surface._cancel_input(challenge, redraw)
+    assert redraws == [initial]
+    assert challenge.marker == initial
+    assert not challenge.motion(*q.LEFT)
+    surface._cancel_input(challenge, redraw)
+    assert redraws == [initial]
