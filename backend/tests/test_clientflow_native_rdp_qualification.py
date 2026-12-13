@@ -276,3 +276,47 @@ def test_split_input_completion_is_independently_bound_to_root_cleanup(damage):
     else:
         with pytest.raises(ValueError):
             q.verify_functional(row,start,transport,proof,bound,now=now)
+
+
+@pytest.mark.parametrize("damage",["none","late_transport","late_receipt","wrong_disconnected","early_receipt"])
+def test_retired_transport_allows_only_bounded_cleanup_receipt(damage):
+    now,bound,row,start,transport,proof=functional_fixture()
+    retired=row.expires_at-timedelta(seconds=10)
+    proof.created_at=retired+timedelta(seconds=30)
+    now=proof.created_at
+    if damage=="late_transport": retired=row.expires_at+timedelta(seconds=1)
+    if damage=="late_receipt": proof.created_at=now=retired+timedelta(seconds=q.CLEANUP_RECEIPT_SECONDS+1)
+    if damage=="early_receipt": proof.created_at=now=retired-timedelta(seconds=1)
+    row.disconnected_at=retired
+    proof.details["transport_retired_at"]=q.utc(retired).isoformat()
+    if damage=="wrong_disconnected": row.disconnected_at=retired-timedelta(seconds=1)
+    if damage=="none":
+        assert q.verify_functional(row,start,transport,proof,bound,now=now)["physical_cleanup_verified"]
+    else:
+        with pytest.raises(ValueError):
+            q.verify_functional(row,start,transport,proof,bound,now=now)
+
+
+def test_cleanup_receipt_authority_never_reopens_active_grant(monkeypatch):
+    import asyncio
+    import time
+    from service1.routers import remote_desktop_v2 as router
+    async def run():
+        now=time.monotonic()
+        channel=SimpleNamespace(client_id=3,credential_id="credential",token_version=1)
+        job=router.FunctionalRdpJob(channel,str(uuid.uuid4()),str(uuid.uuid4()),
+            {"client_id":3,"credential_id":"credential","token_version":1},"a"*64,now-1)
+        monkeypatch.setattr(router,"FUNCTIONAL_QUALIFICATION_JOBS",{job.session_id:job})
+        monkeypatch.setattr(router,"CONTROL_AGENTS",{3:channel})
+        job.transport_verified=True
+        job.transport_retired_at=datetime.now(timezone.utc)
+        job.transport_retired_mono=now-2
+        assert not job.completion_owned()
+        job.transport_closed.set()
+        assert job.completion_owned() and not job.owned() and not job.matches_grant("C"*43)
+        job.transport_retired_mono=now
+        assert not job.completion_owned()
+        job.transport_retired_mono=now-2
+        router.CONTROL_AGENTS.clear()
+        assert not job.completion_owned()
+    asyncio.run(run())

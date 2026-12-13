@@ -225,7 +225,7 @@ async def run_job(transport,ssl_context,job):
     header=validate_header({"type":"job","client_id":cid,"session_id":sid,"request_id":rid,
         "seed":seed,"physical_display":order["physical_display"],"asset_size":order["asset_size"],
         "asset_sha256":order["asset_sha256"],"deadline":deadline})
-    async with asyncio.timeout_at(deadline):
+    async with asyncio.timeout_at(deadline) as active_timeout:
         job.phase="assets"
         raw=await asyncio.wait_for(asyncio.to_thread(fetch_assets,transport,ssl_context,order),timeout=30)
         validate_archive(raw,size=header["asset_size"],sha256=header["asset_sha256"])
@@ -273,6 +273,10 @@ async def run_job(transport,ssl_context,job):
                 await wire.send({"type":"stop"})
                 await wire.expect("browser_closed",timeout=12)
                 job.phase="root_cleanup"
+                # Only after the relay and disposable browser are retired.
+                # This reschedules receipt collection, never physical access.
+                require(time.monotonic()<deadline)
+                active_timeout.reschedule(time.monotonic()+130)
                 cleaned=await finish_managed_native_rdp_login(root_reader,root_writer,
                     session_id=sid,request_id=rid,sequence=3,qualification_seed=seed)
                 return {"mapped":mapped,"browser":browser,"input_completed":completed_input,"cleaned":cleaned}

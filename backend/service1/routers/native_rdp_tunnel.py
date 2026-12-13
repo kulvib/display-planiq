@@ -532,6 +532,10 @@ async def _cleanup(tunnel: NativeRdpTunnel) -> None:
                 if job.transport_verified and getattr(job, "media_first", None) is not None:
                     job.media_last = await _bounded_machine_media_sample(job, closed_at)
             finally:
+                # The receipt window starts only after both close attempts and
+                # removal of the exact relay from the in-memory registry.
+                job.transport_retired_at=datetime.now(timezone.utc)
+                job.transport_retired_mono=time.monotonic()
                 job.transport_closed.set()
 
 

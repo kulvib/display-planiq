@@ -30,6 +30,6 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 MemoryMax=1536M
 CPUQuota=200%
 TasksMax=256
-RuntimeMaxSec=260
+RuntimeMaxSec=360
 TimeoutStopSec=5
 KillMode=control-group

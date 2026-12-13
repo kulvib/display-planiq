@@ -717,3 +717,10 @@ def test_split_input_completion_root_socket_uses_exact_newline_framing():
             return json.dumps(receipt).encode("ascii")+b"\n"
     assert asyncio.run(autologin.complete_machine_native_rdp_input(Reader(),Writer(),
         session_id=SID,request_id=RID,seed=seed))==receipt
+
+
+def test_coordinated_browser_admission_reserves_retirement_time():
+    threshold=worker.COORDINATED_BROWSER_SECONDS+worker.COORDINATED_RETIRE_RESERVE
+    assert worker.coordinated_budget(1000,1000-threshold)
+    assert not worker.coordinated_budget(1000,1000-threshold+0.001)
+    assert not worker.coordinated_budget(1000,1001)

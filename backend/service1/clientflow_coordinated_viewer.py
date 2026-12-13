@@ -264,7 +264,11 @@ def heartbeat(session, job, viewer_id, source, *, now):
         principal=principal(job.session_id), viewer_id=viewer_id, source=source)
     require(row.principal_key == principal_key(job.session_id) and row.ended_at is None
             and row.source == source, "Production viewer heartbeat differs")
-    if transition:
+    generation_id=generation.id if generation else None
+    prior=next((event.details for event in reversed(history)
+                if event.event_type==TRANSITION and event.details.get("operation")=="heartbeat"
+                and event.details.get("viewer_id")==viewer_id),None)
+    if transition or prior is None or prior["generation_id"]!=generation_id:
         append(session, job.session_id, TRANSITION, {"operation": "heartbeat", "viewer_id": viewer_id,
             "source": source, "generation_id": generation.id if generation else None},
             history, now=now)
@@ -432,3 +436,59 @@ def verify_browser_receipt(value, rows, *, sid, binding, now):
         require(type(value[field]) is int and low<=value[field]<=high,"Browser lifecycle timing differs")
     return {"browser_receipt_matches_server":True,"physical_qualification":False,
             "promotion_authorized":False,"deployment_authorized":False}
+
+
+def record_browser_receipt(session, sid, bound, value, *, now):
+    """Persist only after the independent RD proof and owned viewer trace."""
+    from .clientflow_qualification_media_overlap import journal as rd_journal, SHARED
+    managed.lock_system_client(session,bound["client_id"])
+    require(rd.functional_context(session,bound["client_id"],runtime_commit=bound["runtime_commit"],
+                now=now,execution=True)==bound,"Current RDP binding differs")
+    transport,proof=rd_journal(session,sid,bound,now=now)
+    rows=journal(session,sid)
+    require(bool(rows) and not events(session,sid,rd.COORDINATED_BROWSER_PROOF),
+            "Missing or duplicate coordinated browser evidence")
+    binding=rows[0].details["binding"]
+    require(binding["rd"]==bound and binding["tunnel_id"]==transport.id
+            and all(binding["livestream"][k]==bound[k] for k in SHARED)
+            and utc(transport.created_at)<=utc(rows[0].created_at)<=utc(rows[-1].created_at)
+                <=utc(proof.created_at),"Coordinated evidence outside authenticated RD interval")
+    current=marker.context(session,bound["client_id"],runtime_commit=bound["runtime_commit"],now=now)
+    require(current==binding["livestream"],"Current Livestream binding differs")
+    verify_browser_receipt(value,rows,sid=sid,binding=binding,now=now)
+    session.add(RemoteDesktopSessionEvent(id=str(uuid.uuid4()),remote_desktop_session_id=sid,
+        event_type=rd.COORDINATED_BROWSER_PROOF,created_at=utc(now).replace(tzinfo=None),
+        details={"binding":binding,"rd_proof_id":proof.id,"receipt":value}))
+
+
+def observe_browser_receipt(session, client_id, functional, *, runtime_commit, now):
+    """Read-only revalidation; never promotes a release by itself."""
+    from .clientflow_qualification_media_overlap import journal as rd_journal, SHARED
+    sid=functional.get("session_id")
+    if not rd._uuid(sid):
+        return None
+    receipts=events(session,sid,rd.COORDINATED_BROWSER_PROOF)
+    if not receipts:
+        return None
+    require(len(receipts)==1,"Ambiguous coordinated browser evidence")
+    bound=rd.functional_context(session,client_id,runtime_commit=runtime_commit,now=now)
+    if bound is None:
+        return None
+    transport,proof=rd_journal(session,sid,bound,now=now)
+    row=receipts[0]
+    value=row.details
+    require(server_event(row) and row.remote_desktop_session_id==sid
+            and row.event_type==rd.COORDINATED_BROWSER_PROOF
+            and utc(proof.created_at)<=utc(row.created_at)<=utc(now)
+            and isinstance(value,dict) and set(value)=={"binding","rd_proof_id","receipt"}
+            and value["rd_proof_id"]==proof.id,"Invalid coordinated browser journal")
+    binding=value["binding"]
+    require(binding["rd"]==bound and binding["tunnel_id"]==transport.id
+            and all(binding["livestream"][k]==bound[k] for k in SHARED),"Coordinated binding differs")
+    current=marker.context(session,client_id,runtime_commit=runtime_commit,now=now)
+    if current!=binding["livestream"]:
+        return None
+    rows=journal(session,sid)
+    require(bool(rows) and utc(transport.created_at)<=utc(rows[0].created_at)
+            <=utc(rows[-1].created_at)<=utc(proof.created_at),"Coordinated chronology differs")
+    return verify_browser_receipt(value["receipt"],rows,sid=sid,binding=binding,now=now)

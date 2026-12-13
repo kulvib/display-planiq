@@ -1386,6 +1386,8 @@ class FunctionalRdpJob:
     media_first: dict | None = None
     media_last: dict | None = None
     media_closed_at: datetime | None = None
+    transport_retired_at: datetime | None = None
+    transport_retired_mono: float | None = None
 
     @property
     def client_id(self):
@@ -1398,6 +1400,19 @@ class FunctionalRdpJob:
                 and self.bound["client_id"] == self.client_id
                 and self.bound["credential_id"] == self.channel.credential_id
                 and self.bound["token_version"] == self.channel.token_version)
+
+    def completion_owned(self):
+        # Receipt-only authority. Never use this for assets, relays or media.
+        retired=self.transport_retired_mono
+        return (not self.failed and self.transport_verified and self.transport_closed.is_set()
+                and self.transport_retired_at is not None and retired is not None
+                and retired<=self.deadline
+                and retired<=time.monotonic()<=retired+functional_qualification.CLEANUP_RECEIPT_SECONDS
+                and FUNCTIONAL_QUALIFICATION_JOBS.get(self.session_id) is self
+                and CONTROL_AGENTS.get(self.client_id) is self.channel
+                and self.bound["client_id"]==self.client_id
+                and self.bound["credential_id"]==self.channel.credential_id
+                and self.bound["token_version"]==self.channel.token_version)
 
     def valid(self):
         if not self.owned():
@@ -1545,7 +1560,7 @@ def _receive_functional_qualification(channel, message):
         return False
     sid = message.get("session_id")
     job = FUNCTIONAL_QUALIFICATION_JOBS.get(sid) if isinstance(sid, str) else None
-    if job is None or job.channel is not channel or not job.owned():
+    if job is None or job.channel is not channel or not (job.owned() or job.completion_owned()):
         return True
     if job.reply_received:
         job.failed = True
@@ -1586,11 +1601,33 @@ def _reserve_functional_qualification(channel, runtime_commit):
 
 
 def _persist_functional_qualification(job, result):
+    # Split the optional coordinated observation from the independent RD proof.
+    if not job.completion_owned() or not isinstance(result,dict):
+        raise ValueError("Functional completion authority unavailable")
+    result=dict(result)
+    if not isinstance(result.get("browser"),dict):
+        raise ValueError("Missing functional browser result")
+    browser=dict(result["browser"])
+    coordinated=browser.pop("coordinated",None)
+    result["browser"]=browser
     with Session(engine) as session:
         functional_qualification.record_functional_success(session, job.session_id, job.bound, result,
             credential_id=job.channel.credential_id, token_version=job.channel.token_version,
-            now=datetime.now(timezone.utc))
+            now=datetime.now(timezone.utc),transport_retired_at=job.transport_retired_at)
+        if not job.completion_owned():
+            raise ValueError("Functional completion authority retired")
         session.commit()
+    if coordinated is not None:
+        from .. import clientflow_coordinated_viewer as lane
+        try:
+            with Session(engine) as session:
+                lane.record_browser_receipt(session,job.session_id,job.bound,coordinated,
+                                            now=datetime.now(timezone.utc))
+                if not job.completion_owned():
+                    raise ValueError("Coordinated completion authority retired")
+                session.commit()
+        except Exception as exc:
+            logger.info("machine_coordinated_browser_pending reason=%s",type(exc).__name__)
     # Persist optional media overlap only after the independent verified RD
     # proof is committed. A failed observation cannot undo that proof.
     if job.media_first is not None and job.media_last is not None:
@@ -1630,16 +1667,24 @@ async def _run_functional_qualification(channel, runtime_commit):
         await asyncio.wait_for(_send_agent(channel, {"type": "native_rdp_functional_start",
             **payload, **asset_metadata, "browser_grant": grant}), timeout=5)
         del grant
-        reply = await asyncio.wait_for(job.reply.get(), timeout=max(0,job.deadline-time.monotonic()))
-        if reply.get("type") != "native_rdp_functional_result" or not job.owned():
+        try:
+            reply = await asyncio.wait_for(job.reply.get(),timeout=max(0,job.deadline-time.monotonic()))
+        except asyncio.TimeoutError:
+            if not job.completion_owned():
+                return
+            reply = await asyncio.wait_for(job.reply.get(),timeout=max(0,
+                job.transport_retired_mono+functional_qualification.CLEANUP_RECEIPT_SECONDS-time.monotonic()))
+        if reply.get("type") != "native_rdp_functional_result" or not (job.owned() or job.completion_owned()):
             phase=reply.get("phase")
             if isinstance(phase,str) and phase in FUNCTIONAL_FAILURE_PHASES:
                 logger.info("machine_native_rdp_functional_pending client_id=%s phase=%s",
                             channel.client_id,phase)
             return
-        await asyncio.wait_for(job.transport_closed.wait(), timeout=min(12,max(0,job.deadline-time.monotonic())))
-        if (not job.transport_verified or not job.owned()
-                or not await asyncio.to_thread(_functional_binding_valid,job) or not job.owned()):
+        if not job.transport_closed.is_set():
+            await asyncio.wait_for(job.transport_closed.wait(),timeout=min(12,max(0,job.deadline-time.monotonic())))
+        if (not job.completion_owned()
+                or not await asyncio.to_thread(_remote_desktop_agent_channel_valid,job.channel)
+                or not job.completion_owned()):
             return
         await asyncio.to_thread(_persist_functional_qualification, job, reply["result"])
         logger.info("machine_native_rdp_functional_verified client_id=%s",channel.client_id)

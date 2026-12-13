@@ -136,7 +136,7 @@ STARTUP_PHASES=frozenset({"chrome_launch","debugger_ready","page_navigated","con
     "browser_key","envelope_delivered","rdp_open","relay_ready","first_rdp_bytes",
     "source_geometry","root_mapped","exercise_complete","result_sent","stop_received",
     "cdp_closed","browser_retired","profile_removed","relay_closed","http_closed","browser_closed_sent",
-    "control_closed","rdp_closed","control_failed","rdp_failed","worker_failed"})
+    "control_closed","rdp_closed","control_failed","rdp_failed","worker_failed","coordinated_pending"})
 
 
 def startup_phase(phase):
@@ -514,6 +514,12 @@ async def source_geometry(ws,page_url,viewer_url,*,identity):
 # Two real tabs in the same disposable Chrome. This exercise must be called
 # before mapping the finite physical input challenge. No root lease extension.
 COORDINATED_BROWSER_SECONDS=215
+# Keep time for lane closure, browser retirement and sending root finish.
+COORDINATED_RETIRE_RESERVE=30
+
+
+def coordinated_budget(deadline,now):
+    return deadline-now >= COORDINATED_BROWSER_SECONDS+COORDINATED_RETIRE_RESERVE
 COORDINATED_PLAYBACK_EXPRESSION="""new Promise(resolve=>{
     const v=document.getElementById("coordinated-video");
     if(!v||document.visibilityState!=="visible"||v.paused||!v.videoWidth||!v.videoHeight||
@@ -579,7 +585,7 @@ def coordinated_root(viewer):
     return viewer.rsplit("-",1)[0].split("-")[-1]
 
 
-async def coordinated_browser_exercise(rd,*,profile,rd_url,rd_identity,viewer_url,rd_source,rd_tree,physical):
+async def coordinated_browser_exercise(rd,*,profile,rd_url,rd_identity,viewer_url,rd_source,rd_tree,physical,retire_viewer):
     """Observe actual CDP tab switches, decoded video and restart in owned Chrome.
 
     Returns compact local observations only, not a physical PASS or authority.
@@ -705,6 +711,9 @@ async def coordinated_browser_exercise(rd,*,profile,rd_url,rd_identity,viewer_ur
                 require(coordinated_root(restart)!=coordinated_root(root)
                         and coordinated_root(restart)==restart.rsplit("-",1)[1] and restart_geometry==geometry
                         and _frame(await rpc(ls,"Page.getFrameTree"))==ls_identity)
+                # Retire the machine viewer before hiding the restarted tab.
+                # Otherwise the browser emits an extra hidden transition.
+                await retire_viewer()
                 await activate(rd,rd_id,ls)
                 await rd_geometry()
                 return {"root":root,"child":child,"restart":restart,
@@ -820,6 +829,23 @@ async def run_browser(wire,header,assets,*,startup_timeout=35):
                         startup_phase("exercise_complete")
                         await asyncio.sleep(FINAL_SECONDS)
                         await local.complete_input()
+                        if coordinated_budget(header["deadline"],time.monotonic()):
+                            async def retire_viewer():
+                                if local.coordinated_active:
+                                    await local.coordinated({"operation":"close"})
+                            try:
+                                await local.coordinated({"operation":"admit"})
+                                receipt=await local.wait(coordinated_browser_exercise(ws,
+                                    profile=profile,rd_url=page_url,rd_identity=identity,
+                                    viewer_url=viewer_url,rd_source=source,rd_tree=tree,physical=physical,
+                                    retire_viewer=retire_viewer),COORDINATED_BROWSER_SECONDS+2)
+                                result["coordinated"]=receipt
+                            except (Exception,asyncio.TimeoutError):
+                                # A missing optional media observation does not fabricate a
+                                # receipt. Broken RD or uncertain cleanup still fail closed.
+                                startup_phase("coordinated_pending")
+                            finally:
+                                await retire_viewer()
                         await local.publish_result(result)
                         await local.wait(local.stopped.wait(),12)
                     startup_phase("cdp_closed")

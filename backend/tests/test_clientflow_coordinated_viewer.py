@@ -202,3 +202,21 @@ def test_browser_receipt_is_correlated_but_not_physical_authority(damage):
     else:
         with pytest.raises(ValueError):
             lane.verify_browser_receipt(value,rows,sid=SID,binding=binding,now=at(200))
+
+
+def test_generation_publication_is_journaled_without_faking_visibility(monkeypatch):
+    generation=str(uuid.uuid4())
+    history=trace()[:2]
+    prior=viewer(source="desktop_visible:1")
+    prior.principal_key=lane.principal_key(SID)
+    job=SimpleNamespace(client_id=3,session_id=SID)
+    appended=[]
+    monkeypatch.setattr(lane,"current_lane",lambda *a,**k:(BINDING,history))
+    monkeypatch.setattr(lane,"viewer_rows",lambda *a,**k:[prior])
+    monkeypatch.setattr(lane.media,"viewer_heartbeat",lambda *a,**k:
+        (prior,SimpleNamespace(id=generation,state="running"),None))
+    monkeypatch.setattr(lane,"append",lambda session,sid,kind,value,rows,**k:appended.append(value))
+    value=lane.heartbeat(None,job,ROOT,"desktop_visible:1",now=at(2))
+    assert value["generation_id"]==generation
+    assert appended==[{"operation":"heartbeat","viewer_id":ROOT,
+                       "source":"desktop_visible:1","generation_id":generation}]
