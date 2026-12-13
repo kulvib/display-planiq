@@ -210,3 +210,27 @@ new-lock/transport digest binding and no release authority. A successful
 transport is a review artifact only. The canonical successor lock and
 transport publication still require coordinated admission and green CI;
 do not install Chrome 159 or claim physical PASS from discovery.
+
+### I303 — canonical transport reconstruction without additional publication
+
+Actual I302 observation run 49091630692 (job 151009244346, 09:16:10 UTC)
+verified candidate 159.0.8154.58-1 and produced reproducible transport
+233021440 bytes, SHA256 aed5aadad812375f9907c56dac7acb2dc240487410d3595d0938177f6b91c31a,
+proposed lock SHA256 4d874a97750adf42caea26ef3339b6598092cde0ee3215959d376c4568190f68.
+All eight I302 CI jobs succeeded. The committed active lock remains unchanged.
+The Chrome observer now emits a paired schema-2 proposed automatic-build
+transport binding whenever it has a verified transport and actual workflow
+run ID. It binds the new lock, exact existing reusable base URL/hash, final
+transport hash/size, observation source and run ID. It grants no authority.
+The canonical automatic dispatcher understands the same source-reviewed
+binding; canonical preflight regenerates from the immutable base plus the
+exact lock's Google package URL and checks the final size/SHA256, then uses
+the existing materializer and independent build gates. Legacy schema-1
+published transports remain supported. No PR artifact download or extra
+transport publication is required by the canonical build. The PR workflow
+exercises this exact reconstruction against the proposal and compares actual
+TAR bytes, without installing or publishing. Adopt the proposed lock and
+binding together only after review, including Chrome dependency and shared
+browser-profile upgrade/downgrade compatibility; the ordinary staged release
+identity and green main CI remain independently mandatory. This change does
+not itself adopt Chrome 159 or grant a build/approval/deployment permission.

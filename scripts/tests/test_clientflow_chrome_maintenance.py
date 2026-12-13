@@ -176,8 +176,8 @@ def test_candidate_transport_is_bound_to_exact_reviewed_base_and_new_lock(monkey
     digest = hashlib.sha256(lock.read_bytes()).hexdigest()
     transport = tmp_path / "transport.json"
     transport.write_text(json.dumps({"schema_version": 1, "platform_lock_sha256": digest,
-                                     "runtime_inputs_url": "https://example.test/base.tar",
-                                     "runtime_inputs_sha256": "b"*64}))
+                                     "runtime_inputs_url": "https://github.com/kulvib/display-planiq/releases/download/runtime-inputs-1-" + "a"*40 + "-transport/clientflow-runtime-inputs-python-3.13.14-amd64-1-" + "a"*40 + ".tar",
+                                     "runtime_inputs_sha256": "b"*64, "verified_build_run_id": 1}))
     monkeypatch.setattr(chrome, "LOCK", lock)
     monkeypatch.setattr(chrome, "TRANSPORT", transport)
     monkeypatch.setattr(chrome, "signed_release", lambda work: b"verified-release-fixture")
@@ -189,7 +189,7 @@ def test_candidate_transport_is_bound_to_exact_reviewed_base_and_new_lock(monkey
     calls = []
 
     def fetch(url, sha, output):
-        assert (url, sha) == ("https://example.test/base.tar", "b"*64)
+        assert (url, sha) == (json.loads(transport.read_bytes())["runtime_inputs_url"], "b"*64)
         output.write_bytes(b"fixture")
         calls.append("base")
 
@@ -205,15 +205,21 @@ def test_candidate_transport_is_bound_to_exact_reviewed_base_and_new_lock(monkey
     monkeypatch.setattr(chrome, "fetch", fetch)
     monkeypatch.setattr(chrome, "prepare_transport", build)
     out = tmp_path / "review"
-    report = chrome.observe(out, source_commit="a"*40, build_candidate_transport=True)
+    report = chrome.observe(out, source_commit="a"*40, build_candidate_transport=True, observation_run_id=123)
     assert calls == ["base", "build"]
     assert report["candidate_transport"]["lock_sha256"] == hashlib.sha256(
         (out / "candidate-platform-lock.json").read_bytes()).hexdigest()
     assert report["candidate_transport"]["sha256"] == hashlib.sha256(
         (out / "candidate-runtime-inputs.tar").read_bytes()).hexdigest()
     assert report["release_authorized"] is False
+    recipe_path = out / "candidate-automatic-build-transport.json"
+    recipe = json.loads(recipe_path.read_bytes())
+    assert recipe["review_observation_run_id"] == 123
+    assert recipe["review_source_commit"] == "a"*40
+    assert recipe["runtime_inputs_sha256"] == report["candidate_transport"]["sha256"]
+    assert report["candidate_transport"]["review_binding_sha256"] == hashlib.sha256(recipe_path.read_bytes()).hexdigest()
     assert hashlib.sha256(lock.read_bytes()).hexdigest() == digest
     transport.write_text(json.dumps({"schema_version": 1, "platform_lock_sha256": "0"*64}))
-    with pytest.raises(ValueError, match="not bound"):
+    with pytest.raises(ValueError, match="transport_lock_changed"):
         chrome.observe(tmp_path / "rejected", source_commit="a"*40, build_candidate_transport=True)
     assert calls == ["base", "build"]

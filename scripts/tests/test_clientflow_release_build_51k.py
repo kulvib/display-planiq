@@ -175,6 +175,8 @@ def test_release_build_workflow_is_manual_ci_gated_reproducible_and_non_publishi
     assert 'test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"' in source
     assert "matrix:" in source and "replica: [a, b]" in source
     assert "verify_clientflow_reproducible_builds.py" in source
+    assert "scripts/clientflow_build_transport.py" in source
+    assert "scripts/materialize_clientflow_runtime_inputs.py" in source
     assert "candidate-runtime:" in source
     assert "runs-on: ubuntu-26.04" in source
     assert "verify_clientflow_release_candidate_runtime.py" in source

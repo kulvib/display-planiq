@@ -2651,3 +2651,21 @@ sleep/wake, login and rollback. Record actual idle timing and restore normal
 kiosk. Do not declare the exact cause of Viborg1's reported cursor observation
 without physical evidence. Browser Guard CSS remains a fallback, not global
 cursor authority. No new gate count or release exception.
+
+### 69F-I303 — source-reviewed transport recipe handoff
+
+The existing immutable schema-1 transport remains supported. A newer Chrome
+candidate may instead be admitted by a reviewed schema-2 transport recipe
+paired with the exact platform lock in the same source commit. The Chrome
+workflow produces the proposed pair and a read-only actual reconstruction
+proof; it never commits the pair itself. Canonical build preflight derives
+the exact Google package URL from the locked Chrome row, fetches the
+existing pinned reusable transport, independently regenerates and verifies
+the final TAR size/hash, and then applies the unchanged materializer and
+two independent release builds. The automatic dispatcher requires exact
+green main CI, source identity and existing release gates before dispatch.
+No reliance on expiring PR artifacts or alternate approval path. Review
+actual running browser version and profile compatibility across the planned
+upgrade and both Server/Local downgrade cycles before admitting a newer
+Chrome pin. The fixed shared browser-profile may contain newer-version
+state; a safe migration/rollback policy must be verified, not assumed.

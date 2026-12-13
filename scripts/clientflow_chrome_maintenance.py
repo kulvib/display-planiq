@@ -23,6 +23,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from prepare_clientflow_runtime_input_transport import _fetch_exact, prepare_transport
 from fetch_clientflow_runtime_inputs import fetch
+from clientflow_build_transport import read_binding, candidate_binding
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "client/release/runtime-platform-inputs.lock.json"
@@ -252,7 +253,7 @@ def write_json(path, value):
         handle.write("\n")
 
 
-def observe(output, *, source_commit, build_candidate_transport=False):
+def observe(output, *, source_commit, build_candidate_transport=False, observation_run_id=None):
     if not re.fullmatch(r"[0-9a-f]{40}", source_commit):
         raise ValueError("Exact source commit required")
     lock_bytes = LOCK.read_bytes()
@@ -283,15 +284,22 @@ def observe(output, *, source_commit, build_candidate_transport=False):
             write_json(proposed_path, proposed)
             report.update(state="VERIFIED_CANDIDATE_REQUIRES_REVIEW", candidate=candidate, package_url=url)
             if build_candidate_transport:
-                transport = json.loads(TRANSPORT.read_bytes())
-                if transport.get("schema_version") != 1 or transport.get("platform_lock_sha256") != lock_sha:
-                    raise ValueError("Existing transport is not bound to current lock")
+                transport = read_binding(LOCK, TRANSPORT, "kulvib/display-planiq")
                 base = work / "base.tar"
-                fetch(transport["runtime_inputs_url"], transport["runtime_inputs_sha256"], base)
+                fetch(transport["base_url"], transport["base_sha256"], base)
                 size, sha = prepare_transport(base_archive=base, lock_path=proposed_path,
                     platform_urls={candidate["file"]: url}, output=output / "candidate-runtime-inputs.tar")
                 report.update(candidate_transport={"size": size, "sha256": sha,
                     "lock_sha256": hashlib.sha256(proposed_path.read_bytes()).hexdigest()})
+                if observation_run_id is not None:
+                    recipe = candidate_binding(proposed_path, transport, size, sha,
+                                               source_commit, observation_run_id)
+                    recipe_path = output / "candidate-automatic-build-transport.json"
+                    write_json(recipe_path, recipe)
+                    # Verify the generated document with the canonical consumer.
+                    read_binding(proposed_path, recipe_path, "kulvib/display-planiq")
+                    report["candidate_transport"]["review_binding_sha256"] = hashlib.sha256(
+                        recipe_path.read_bytes()).hexdigest()
     write_json(output / "chrome-maintenance.json", report)
     return report
 
@@ -301,9 +309,11 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--prepare-transport", action="store_true")
+    parser.add_argument("--observation-run-id", type=int)
     args = parser.parse_args()
     report = observe(args.output, source_commit=args.source_commit,
-                     build_candidate_transport=args.prepare_transport)
+                     build_candidate_transport=args.prepare_transport,
+                     observation_run_id=args.observation_run_id)
     print("CHROME_MAINTENANCE=" + report["state"])
     print(json.dumps(report, sort_keys=True))
     return 0

@@ -7,6 +7,9 @@ name: ClientFlow Chrome maintenance observation
     paths:
       - ".github/workflows/chrome-maintenance.yml"
       - "scripts/clientflow_chrome_maintenance.py"
+      - "scripts/clientflow_build_transport.py"
+      - ".github/workflows/release-build.yml"
+      - "client/release/automatic-build-transport.json"
       - "client/release/runtime-platform-inputs.lock.json"
   workflow_dispatch:
     inputs:
@@ -26,7 +29,7 @@ jobs:
   observe:
     if: github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - name: Checkout exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -45,9 +48,45 @@ jobs:
           args=()
           if [[ "$PREPARE_TRANSPORT" == "true" ]]; then args+=(--prepare-transport); fi
           python3 scripts/clientflow_chrome_maintenance.py \
-            --source-commit "$SOURCE_SHA" --output "$RUNNER_TEMP/chrome-review" "${args[@]}"
+            --source-commit "$SOURCE_SHA" --observation-run-id "$GITHUB_RUN_ID" \
+            --output "$RUNNER_TEMP/chrome-review" "${args[@]}"
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
           cat "$RUNNER_TEMP/chrome-review/chrome-maintenance.json" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Exercise canonical reviewed transport reconstruction before admission
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          REVIEW="$RUNNER_TEMP/chrome-review"
+          if [[ -f "$REVIEW/candidate-automatic-build-transport.json" ]]; then
+            readarray -t INPUTS < <(python - "$REVIEW/candidate-automatic-build-transport.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          record = json.loads(Path(sys.argv[1]).read_bytes())
+          print(record["base_runtime_inputs_url"])
+          print(record["runtime_inputs_sha256"])
+          PY
+            )
+            test "${#INPUTS[@]}" -eq 2
+            python scripts/clientflow_build_transport.py \
+              --repository "$GITHUB_REPOSITORY" \
+              --lock "$REVIEW/candidate-platform-lock.json" \
+              --binding "$REVIEW/candidate-automatic-build-transport.json" \
+              --url "${INPUTS[0]}" --expected-sha256 "${INPUTS[1]}" \
+              --output "$RUNNER_TEMP/reconstructed-candidate.tar"
+            cmp "$REVIEW/candidate-runtime-inputs.tar" "$RUNNER_TEMP/reconstructed-candidate.tar"
+            echo "CHROME_CANONICAL_TRANSPORT_RECONSTRUCTION=PASS" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            python - "$REVIEW/chrome-maintenance.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          assert json.loads(Path(sys.argv[1]).read_bytes())["state"] == "CURRENT_LOCK_MATCHES_SIGNED_STABLE"
+          PY
+            echo "CHROME_CANONICAL_TRANSPORT_RECONSTRUCTION=NOT_NEEDED" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Preserve verified observation and review candidate transport
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

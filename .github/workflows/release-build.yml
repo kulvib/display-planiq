@@ -9,7 +9,7 @@ run-name: ClientFlow build ${{ inputs.automatic_release_id || inputs.expected_so
         required: true
         type: string
       runtime_inputs_url:
-        description: Public HTTPS URL for the canonical runtime-input transport tar
+        description: Exact HTTPS transport URL (reviewed base URL for a regeneration recipe)
         required: true
         type: string
       runtime_inputs_sha256:
@@ -109,12 +109,13 @@ jobs:
           --expected-source-sha "$EXPECTED_SOURCE_SHA"
           --verify-unpublished-repository "$GITHUB_REPOSITORY"
 
-      - name: Fetch exact runtime-input transport
+      - name: Fetch or reconstruct exact reviewed runtime-input transport
         env:
           RUNTIME_INPUTS_URL: ${{ inputs.runtime_inputs_url }}
           RUNTIME_INPUTS_SHA256: ${{ inputs.runtime_inputs_sha256 }}
         run: >-
-          python scripts/fetch_clientflow_runtime_inputs.py
+          python scripts/clientflow_build_transport.py
+          --repository "$GITHUB_REPOSITORY"
           --url "$RUNTIME_INPUTS_URL"
           --expected-sha256 "$RUNTIME_INPUTS_SHA256"
           --output "$RUNNER_TEMP/runtime-inputs.tar"
