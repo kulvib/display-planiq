@@ -51,10 +51,16 @@ def test_signed_index_and_freshness():
 
 
 def test_signature_primary_and_hash_policy():
-    line = f"[GNUPG:] VALIDSIG {'A'*40} 2026-12-13 1797145200 0 4 0 1 8 01 {chrome.FINGERPRINT}\n"
+    good = f"[GNUPG:] GOODSIG {'A'*16} Google signing key\n"
+    valid = f"[GNUPG:] VALIDSIG {'A'*40} 2026-12-13 1797145200 0 4 0 1 8 01 {chrome.FINGERPRINT}\n"
+    line = good + valid
     chrome.validate_signature_status(line.encode())
+    chrome.validate_signature_status(("[GNUPG:] KEYEXPIRED 123\n" + line).encode())
     for bad in [line.replace(chrome.FINGERPRINT, "B"*40), line.replace(" 8 01 ", " 2 01 "),
-                line+"[GNUPG:] EXPKEYSIG bad\n", line+line, "[GNUPG:] GOODSIG x\n"]:
+                line+"[GNUPG:] EXPKEYSIG bad\n", line+line, good, valid,
+                line.replace("A"*16+" Google", "B"*16+" Google"),
+                line+"[GNUPG:] REVKEYSIG bad\n", line+"[GNUPG:] SIGEXPIRED\n",
+                line+"[GNUPG:] ERROR verify 1\n"]:
         with pytest.raises(ValueError):
             chrome.validate_signature_status(bad.encode())
 

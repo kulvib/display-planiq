@@ -176,3 +176,19 @@ signed upstream discovery before merge, on exact PR HEAD, no secrets or write
 permission. The daily main-only workflow remains unchanged in authority.
 Actual upstream observation and automated canonical candidate handoff remain
 open until independently verified; physical telemetry testing is required.
+
+### I301 — actual signed repository verification boundary
+
+The first same-repository PR live observation (run 49090280475, job
+151004966886, 2026-12-13 09:01:45 UTC) failed in validate_signature_status
+*after* successful gpgv execution. The original exception did not identify
+the rejected status token; the precise upstream token is not proven.
+GnuPG's documented KEYEXPIRED token may refer to an unused subkey; it is
+not evidence of an expired actual signer. Require one correlated GOODSIG
+and VALIDSIG, reviewed primary fingerprint, strong hash and successful
+process exit. Reject EXPKEYSIG, EXPSIG, REVKEYSIG, BADSIG, ERROR and other
+explicit invalid-signature states, reporting only fixed rejected codes.
+Fixture tests cover unused expiry, expired/revoked signer, missing good
+signature and mismatched signer. Source: https://github.com/gpg/gnupg/blob/master/doc/DETAILS
+(KEYEXPIRED and EXPKEYSIG). Live verification must still pass; no package
+or authority is admitted on a failure. No lock or client changes.

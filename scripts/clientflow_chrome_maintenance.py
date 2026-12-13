@@ -98,17 +98,30 @@ def signed_release(work):
 def validate_signature_status(raw):
     lines = [line.split() for line in raw.decode("ascii", errors="strict").splitlines()
              if line.startswith("[GNUPG:] ")]
+    # GnuPG doc/DETAILS: KEYEXPIRED can describe an unused expired subkey.
+    # EXPKEYSIG identifies expiration of the actual signing key. Require
+    # successful gpgv (run() checks exit status), one GOODSIG and one VALIDSIG
+    # for the same signer, with the reviewed primary and strong digest.
     bad = {"BADSIG", "ERRSIG", "EXPSIG", "EXPKEYSIG", "REVKEYSIG", "NO_PUBKEY",
-           "KEYEXPIRED", "SIGEXPIRED", "NODATA", "FAILURE"}
-    if any(len(line) < 2 or line[1] in bad for line in lines):
-        raise ValueError("Invalid Google repository signature")
-    # VALIDSIG includes the signing fingerprint and, for a signing subkey,
-    # its primary fingerprint as the final field. Require SHA-256 or stronger.
+           "SIGEXPIRED", "NODATA", "FAILURE", "ERROR", "UNEXPECTED"}
+    if any(len(line) < 2 for line in lines):
+        raise ValueError("Malformed GnuPG status")
+    codes = {line[1] for line in lines}
+    rejected = sorted(codes & bad)
+    if rejected:
+        raise ValueError("Invalid Google repository signature: " + ",".join(rejected))
     valid = [line for line in lines if line[1] == "VALIDSIG"]
+    good = [line for line in lines if line[1] == "GOODSIG"]
     if (len(valid) != 1 or len(valid[0]) not in (11, 12)
+            or len(good) != 1 or len(good[0]) < 3
+            or not re.fullmatch(r"[A-F0-9]{40}", valid[0][2])
+            or not re.fullmatch(r"(?:[A-F0-9]{16}|[A-F0-9]{40})", good[0][2])
+            or not valid[0][2].endswith(good[0][2])
             or (valid[0][-1] if len(valid[0]) == 12 else valid[0][2]) != FINGERPRINT
             or valid[0][9] not in {"8", "9", "10"}):
-        raise ValueError("Untrusted Google repository signature")
+        raise ValueError("Untrusted Google repository signature: missing or mismatched good/valid signer")
+    if "KEYEXPIRED" in codes:
+        print("CHROME_SIGNER_DIAGNOSTIC=unused_or_unspecified_expired_key; actual signer verified")
 
 
 def records(data):
