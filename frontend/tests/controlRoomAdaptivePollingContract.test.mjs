@@ -95,3 +95,20 @@ test("lockdown transitions use the shared active polling cadence and stable drif
   assert.match(details, /setLiveDetailHotFields\(\(prev\) => \(\{ \.\.\.prev, \.\.\.nextDetailHotFields \}\)\)/);
   assert.match(details, /<ClientDetailsInfoSection\s+client=\{liveClient\}/);
 });
+
+
+test("detail tab uses parent hot-read wake without new transport or background polling",()=>{
+  const details=read("src/pages/clientdetailspage/ClientDetailsPage.jsx");
+  const tabs=read("src/pages/clientdetailspage/ClientDetailsInfoSection.jsx");
+  const runner=read("scripts/runLiveOperatorQualification.mjs");
+  assert.match(details,/requestVisibleControlRoomRead\(isPageVisible\(\), hotPollWakeRef, hotPollRealtimeResyncRef\)/);
+  assert.match(details,/onDetailTabRead=\{requestDetailTabRead\}/);
+  const tabChange=tabs.slice(tabs.indexOf("onChange={(_event, value) => {\n            if (value === currentTab)"),tabs.indexOf("variant={isMobile ? \"scrollable\" : \"standard\"}"));
+  assert.match(tabChange,/if \(value !== "calendar"\) onDetailTabRead\?\.\(\)/);
+  assert.doesNotMatch(tabChange,/fetch\(|apiClient|setInterval|setTimeout/);
+  assert.match(details,/if \(hotPollRealtimeResyncRef\.current\) \{\s+hotPollRealtimeResyncRef\.current = false;\s+continue;/);
+  assert.match(runner,/refreshDeadline=performance\.now\(\)\+70000/);
+  assert.match(runner,/refreshDeadline-performance\.now\(\)/);
+  assert.match(runner,/freshProjection\(page,readKey,mark,25000\)/);
+  assert.match(runner,/nextSystem&&performance\.now\(\)<=refreshDeadline/);
+});

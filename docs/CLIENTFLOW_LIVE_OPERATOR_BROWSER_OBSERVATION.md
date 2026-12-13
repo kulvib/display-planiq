@@ -874,3 +874,22 @@ and all existing independent physical gates. No protocol, timeout, UI layout,
 release authority or PASS criteria are relaxed. New regression coverage
 exercises the full sequence and rejects mismatched identity, wrong reason,
 missing/failed completion and overflow. This is not a physical PASS.
+
+## 69F-I296 — Control Room tab freshness and automatic read deadline
+
+Source review found that the ordinary live runner waits at most 18s for a
+new read while stable Control Room reconciliation is 60s. In addition,
+selecting a data tab did not wake the parent hot-read loop. Reuse the
+existing visible poll's wake/one-follow-up latch on explicit data-tab
+selection, never a parallel fetch, timer, hidden request or calendar action.
+The ordinary runner's per-tab budget is bounded at 25s, and automatic
+measured refresh has one shared 70s deadline, not nested 18s waits. The
+existing exact same-boot advancing measured status and DOM comparison remain
+mandatory; no manual refresh is used to prove automatic refresh. Regression
+contracts exercise coalescing, hidden scope, route wiring and timeout budget.
+No change to the 5s/60s reconciliation or 100-client fleet polling policy.
+The 08:23 UTC keyless workflow 49086790291 recorded a genuine scoped read
+journal (JOURNAL_VERIFIED_NOT_QUALIFIED); it is not an ordinary receipt or
+an extra PASS. The third RD attempt on 1265 exhausted its retry budget at
+08:26 UTC; normal kiosk restoration was confirmed physically by the user.
+The observed count remains 27/33; current installation is preserved.

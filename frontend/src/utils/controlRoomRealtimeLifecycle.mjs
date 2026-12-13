@@ -102,3 +102,18 @@ export function bindVisibleRealtime({ document, authSignal, run }) {
     stop();
   };
 }
+
+// One visible, explicitly selected detail tab requests a fresh authoritative
+// hot read. Wake the existing sleeper, or coalesce one follow-up when a
+// request is already in flight; never start a parallel fetch or timer.
+export function requestVisibleControlRoomRead(visible, wakeRef, resyncRef) {
+  if (!visible) return false;
+  const wake = wakeRef.current;
+  if (typeof wake === "function") {
+    resyncRef.current = false;
+    wake();
+  } else {
+    resyncRef.current = true;
+  }
+  return true;
+}

@@ -223,8 +223,9 @@ async function liveCheckpoint(page,needsMedia=false) {
 }
 // Retrieve only the exact completed browser GET, not a second API fetch.
 // The locator is a local CDP request ID; no auth or write bodies are read.
-async function freshProjection(page,key,mark) {
-  const locator=await until(()=>page.network.latestProjectionRequest(key,mark),18000);
+async function freshProjection(page,key,mark,waitMs=18000) {
+  assert.ok(Number.isFinite(waitMs)&&waitMs>0&&waitMs<=70000,"Invalid read observation budget");
+  const locator=await until(()=>page.network.latestProjectionRequest(key,mark),waitMs);
   const response=await page.send("Network.getResponseBody",{requestId:locator.requestId});
   assert.ok(typeof response.body==="string"&&response.body.length<=2*1024*1024);
   const raw=response.base64Encoded?Buffer.from(response.body,"base64").toString("utf8"):response.body;
@@ -350,7 +351,7 @@ async function controlTab(page,tab,content,readKey) {
   await until(()=>read(page,`(()=>{const tabs=[...document.querySelectorAll('[role="tab"]')];
     return tabs.some(e=>e.textContent.trim()===${JSON.stringify(tab)}&&e.getAttribute("aria-selected")==="true")
       &&document.body.innerText.includes(${JSON.stringify(content)});})()`),15000);
-  return freshProjection(page,readKey,mark);
+  return freshProjection(page,readKey,mark,25000);
 }
 let controller;
 try {
@@ -509,13 +510,19 @@ try {
   const firstSystem=controlProjection((await controlTab(client,"System","Opdateringer","control_room")).value,args.clientId);
   await matchSystem(client,firstSystem);
   let refreshMarkSystem=client.network.mark();
-  const nextSystem=await until(async()=>{
-    const result=await freshProjection(client,"control_room",refreshMarkSystem);
+  // Stable fallback is 60s. The automatic proof has one total deadline,
+  // not a shorter per-read deadline nested inside a longer retry loop.
+  const refreshDeadline=performance.now()+70000;
+  let nextSystem=null;
+  while(performance.now()<refreshDeadline){
+    const result=await freshProjection(client,"control_room",refreshMarkSystem,
+      refreshDeadline-performance.now());
     refreshMarkSystem=result.sequence;
     const model=controlProjection(result.value,args.clientId);
     assert.ok(model.boot===firstSystem.boot&&model.version===firstSystem.version,"Client epoch changed");
-    return newerControl(firstSystem,model)?model:false;
-  },70000);
+    if(newerControl(firstSystem,model)){nextSystem=model;break;}
+  }
+  assert.ok(nextSystem&&performance.now()<=refreshDeadline,"Automatic measured refresh deadline exceeded");
   await matchSystem(client,nextSystem);
   administrativeObservations.control_system_and_update_values=true;
   administrativeObservations.control_automatic_refresh=true;
@@ -530,7 +537,7 @@ try {
   observations.control_room_configuration=true;
   const diagnosticMark=client.network.mark();
   const media=diagnosticsProjection((await controlTab(client,"Diagnostik","Aktuelle fejl og status","diagnostics")).value,args.clientId);
-  const diag=controlProjection((await freshProjection(client,"control_room",diagnosticMark)).value,args.clientId);
+  const diag=controlProjection((await freshProjection(client,"control_room",diagnosticMark,25000)).value,args.clientId);
   for(const model of [network,config,diag])
     assert.ok(model.boot===firstSystem.boot&&model.version===firstSystem.version,"Client epoch changed");
   await matchDiagnostics(client,diag,media);

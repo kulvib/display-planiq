@@ -3243,6 +3243,7 @@ export default function ClientDetailsInfoSection({
   showSnackbar,
   onUbuntuUpdateStarted,
   onDiagnosticsRefresh,
+  onDetailTabRead,
   onConfigSaved,
   handleClientAction,
   clientflowDeployment,
@@ -3276,9 +3277,9 @@ export default function ClientDetailsInfoSection({
   const currentTab = tabs.some((tab) => tab.value === activeTab) ? activeTab : "calendar";
 
   // Configuration and Diagnostics no longer start parallel full-client polling.
-  // Their live values arrive on the parent /chrome-status poll, which is 1s
-  // during active transitions and 5s while stable. Manual refresh remains
-  // available for an explicit full re-read.
+  // The parent owns /chrome-status (5s active, 60s stable plus realtime).
+  // Selecting a different data tab wakes that same read; no child polling.
+  // Manual refresh remains available for an explicit full re-read.
 
   return (
     <Box sx={{ color: TEXT }}>
@@ -3293,7 +3294,11 @@ export default function ClientDetailsInfoSection({
       >
         <Tabs
           value={currentTab}
-          onChange={(_event, value) => setActiveTab(value)}
+          onChange={(_event, value) => {
+            if (value === currentTab) return;
+            setActiveTab(value);
+            if (value !== "calendar") onDetailTabRead?.();
+          }}
           variant={isMobile ? "scrollable" : "standard"}
           scrollButtons={isMobile ? "auto" : false}
           allowScrollButtonsMobile
