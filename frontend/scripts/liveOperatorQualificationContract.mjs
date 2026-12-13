@@ -36,6 +36,50 @@ export function liveOperatorEvidenceUrl({origin,clientId},operation) {
   return origin+"/api/clientflow/release-administration/live-browser-"+operation+"/"+clientId;
 }
 
+// Admission metadata is not a credential and cannot authorize any action.
+// Match the actual server-registered key to the locally loaded private key
+// before recovering history or opening ordinary RD/Livestream sessions.
+export function requireTrustedHistoryAdmission(value,keyId,commit) {
+  assert.ok(/^[a-f0-9]{64}$/.test(keyId)&&/^[a-f0-9]{40}$/.test(commit));
+  assert.ok(value?.status===200&&value.keyId===keyId&&value.runtime===commit&&
+    value.inventory&&typeof value.inventory==="object"&&!Array.isArray(value.inventory),
+    "Trusted browser admission unavailable or key/runtime differs");
+  return value.inventory;
+}
+
+// Only current-evidence pending is retryable. Authentication, missing
+// provisioned trust, throttling and unexpected transport errors fail closed.
+export function checkpointResponsePending(value) {
+  assert.ok(value&&Number.isInteger(value.status),"Checkpoint response unavailable");
+  if(value.status===409&&value.value===null)return true;
+  assert.ok(value.status===200&&value.value&&typeof value.value==="object",
+    "Checkpoint admission denied");
+  return false;
+}
+
+export function checkpointReady(value,phase,expected=null) {
+  assert.ok(["baseline","overlap","final"].includes(phase));
+  if(value===null)return false;
+  if(phase==="baseline"){
+    assert.ok(expected===null&&!value.rd_present&&value.rd===null,
+      "Close any previous ordinary RD session before the test");
+    return true;
+  }
+  assert.ok(expected&&sameCheckpoint(expected,value),"Server epoch changed");
+  // A control session can exist before its independently journalled relay.
+  // Never accept it as a connected checkpoint or replace an earlier relay.
+  if(!value.rd_present||value.rd===null)return false;
+  if(expected.rd!==null)assert.equal(value.rd,expected.rd,"Ordinary relay changed");
+  if(phase==="overlap"){
+    if(!value.media)return false;
+    if(expected.media){
+      assert.equal(value.media.generation,expected.media.generation,"Media generation changed");
+      if(value.media.sequence<=expected.media.sequence)return false;
+    }
+  }
+  return true;
+}
+
 // Intercept release-namespace writes before network dispatch, including
 // the same-origin proxy. Only one exact evidence POST may be armed by
 // the trusted runner after its observations have completed.

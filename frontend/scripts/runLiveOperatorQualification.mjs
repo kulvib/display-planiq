@@ -7,13 +7,13 @@
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {mkdtemp,readFile,rm} from "node:fs/promises";
-import {randomBytes,sign} from "node:crypto";
-import {loadSigner,requireDedicatedAccount} from "./liveOperatorSigningKey.mjs";
+import {randomBytes,sign,createHash} from "node:crypto";
+import {loadSigner,requireDedicatedAccount,publicKeyHex} from "./liveOperatorSigningKey.mjs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {performance} from "node:perf_hooks";
-import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl} from "./liveOperatorQualificationContract.mjs";
+import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl,requireTrustedHistoryAdmission,checkpointReady,checkpointResponsePending} from "./liveOperatorQualificationContract.mjs";
 
 import {controlProjection,newerControl,diagnosticsProjection,releaseProjection,sameRelease,
   assertAdministrativeObservations} from "./liveOperatorAdministrativeEvidence.mjs";
@@ -201,22 +201,23 @@ async function checkpoint(page) {
     (challenge?"?challenge="+challenge:"");
   const value=await read(page,`(async()=>{const r=await fetch(${JSON.stringify(url)},
     {credentials:"same-origin",mode:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)});
-    if(!r.ok)return null;return r.json();})()`,17000);
-  if(value===null)return null;
-  if(!challenge)return validateCheckpoint(value,args);
-  assert.ok(value&&Object.keys(value).sort().join(",")==="challenge,checkpoint,mac"&&
-    value.challenge===challenge&&/^[a-f0-9]{64}$/.test(value.mac));
-  const result=validateCheckpoint(value.checkpoint,args);
+    return {status:r.status,value:r.status===200?await r.json():null};})()`,17000);
+  if(checkpointResponsePending(value))return null;
+  const body=value.value;
+  if(!challenge)return validateCheckpoint(body,args);
+  assert.ok(body&&Object.keys(body).sort().join(",")==="challenge,checkpoint,mac"&&
+    body.challenge===challenge&&/^[a-f0-9]{64}$/.test(body.mac));
+  const result=validateCheckpoint(body.checkpoint,args);
   // Only keep the selected observations (bounded; old retry envelopes are
   // discarded). No access token, cookie, media body or private key in CDP.
   if(envelopes.size>=32)envelopes.delete(envelopes.keys().next().value);
-  envelopes.set(result,value);
+  envelopes.set(result,body);
   return result;
 }
-async function liveCheckpoint(page,needsMedia=false) {
+async function liveCheckpoint(page,phase,expected=null) {
   return until(async()=>{
     const result=await checkpoint(page);
-    if(result&&(!needsMedia||(result.rd&&result.media)))return result;
+    if(checkpointReady(result,phase,expected))return result;
     await delay(3000);
     return false;
   },30000);
@@ -310,9 +311,12 @@ async function matchFleetRow(page,model){
 }
 async function recoverHistoricalReceipts(page){
   const url=liveOperatorEvidenceUrl(args,"order-receipts");
-  const inventory=await read(page,`(async()=>{const r=await fetch(${JSON.stringify(url)},
+  const admission=await read(page,`(async()=>{const r=await fetch(${JSON.stringify(url)},
     {credentials:"same-origin",mode:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)});
-    return r.ok?await r.json():null;})()`,17000);
+    return {status:r.status,keyId:r.headers.get("X-ClientFlow-Operator-Key-Id"),
+      runtime:r.headers.get("X-ClientFlow-Runtime-Commit"),inventory:r.status===200?await r.json():null};})()`,17000);
+  const localKeyId=createHash("sha256").update(Buffer.from(publicKeyHex(signer),"hex")).digest("hex");
+  const inventory=requireTrustedHistoryAdmission(admission,localKeyId,args.backendCommit);
   assert.ok(inventory&&inventory.client_id===args.clientId&&Number.isSafeInteger(inventory.actor_id)&&
     inventory.actor_id>0&&inventory.deployment_authorized===false&&inventory.promotion_authorized===false);
   assert.deepEqual(Object.keys(inventory.locators).sort(),["local","server","update"]);
@@ -401,7 +405,7 @@ try {
   }
   observations.release_administration=true;
   stage="server_baseline";
-  const baseline=await liveCheckpoint(release);
+  const baseline=await liveCheckpoint(release,"baseline");
   assert.equal(baseline.rd_present,false,"Close any previous ordinary RD session before the test");
   assert.equal(baseline.rd,null,"Unexpected baseline RD receipt");
   stage="rd_connection";
@@ -422,7 +426,7 @@ try {
   assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed");
   observations.livestream_initial_playback=true;
   stage="server_first_overlap";
-  const first=await liveCheckpoint(client,true);
+  const first=await liveCheckpoint(client,"overlap",baseline);
   assert.ok(sameCheckpoint(baseline,first),"Server epoch changed");
   stage="short_real_tab_switch";
   const shortMark=client.network.mark();
@@ -444,7 +448,7 @@ try {
   assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed");
   observations.short_real_tab_switch=true;
   stage="server_second_overlap";
-  const last=await liveCheckpoint(client,true);
+  const last=await liveCheckpoint(client,"overlap",first);
   assert.ok(sameCheckpoint(first,last)&&first.rd===last.rd&&first.media.generation===last.media.generation&&
     first.media.sequence<last.media.sequence,"No matching server-side concurrent publication");
   stage="hidden_timeout_and_resume";
@@ -547,7 +551,7 @@ try {
   for(const page of [release,rd,client])page.guard.assertClean();
   await verifyFrontend(client);
   stage="server_final";
-  const final=await liveCheckpoint(client);
+  const final=await liveCheckpoint(client,"final",last);
   const checkpoints=[baseline,first,last,final];
   const diagnostic=liveReport({clientId:args.clientId,commit:args.commit,backendCommit:args.backendCommit,
     observations,checkpoints});

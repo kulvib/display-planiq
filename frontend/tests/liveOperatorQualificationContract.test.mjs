@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,verifyServerCorrelation,createLiveNetworkObservation,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl}
+import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,verifyServerCorrelation,createLiveNetworkObservation,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl,requireTrustedHistoryAdmission,checkpointResponsePending,checkpointReady}
   from "../scripts/liveOperatorQualificationContract.mjs";
 const args=["--origin","https://display.example","--api-origin","https://api.example",
   "--client","3","--commit","a".repeat(40),"--backend-commit","b".repeat(40),"--chrome","/usr/bin/chromium"];
@@ -271,4 +271,33 @@ test("cookie-backed qualification uses only exact same-origin evidence routes; p
   guard.arm();
   assert.equal(guard.decide(liveOperatorEvidenceUrl(same,"receipt"),"POST"),true);
   guard.assertConsumed();
+});
+
+test("trusted runner must match the admitted backend and configured key before physical interaction",()=>{
+  const keyId="a".repeat(64),commit="b".repeat(40);
+  const inventory={client_id:3};
+  const admitted={status:200,keyId,runtime:commit,inventory};
+  assert.equal(requireTrustedHistoryAdmission(admitted,keyId,commit),inventory);
+  for(const changes of [{status:401},{status:403},{status:503},{keyId:null},
+    {keyId:"c".repeat(64)},{runtime:"d".repeat(40)},{inventory:null}]){
+    assert.throws(()=>requireTrustedHistoryAdmission({...admitted,...changes},keyId,commit));
+  }
+});
+test("checkpoint admission retries only pending evidence, and requires exact live relay at every concurrent checkpoint",()=>{
+  assert.equal(checkpointResponsePending({status:409,value:null}),true);
+  assert.equal(checkpointResponsePending({status:200,value:{}}),false);
+  for(const status of [401,403,429,500,503])assert.throws(()=>checkpointResponsePending({status,value:null}));
+  assert.throws(()=>checkpointResponsePending({status:200,value:null}));
+  const [baseline,first,last,final]=checkpointFixture();
+  assert.equal(checkpointReady(null,"baseline"),false);
+  assert.equal(checkpointReady(baseline,"baseline"),true);
+  assert.throws(()=>checkpointReady(first,"baseline"));
+  assert.equal(checkpointReady(first,"overlap",baseline),true);
+  assert.equal(checkpointReady({...last,rd:null,media:null},"overlap",first),false);
+  assert.equal(checkpointReady({...last,media:first.media},"overlap",first),false);
+  assert.equal(checkpointReady(last,"overlap",first),true);
+  assert.equal(checkpointReady({...final,rd:null,media:null},"final",last),false);
+  assert.throws(()=>checkpointReady({...final,rd:"f".repeat(64)},"final",last));
+  assert.throws(()=>checkpointReady({...final,epoch:"f".repeat(64)},"final",last));
+  assert.equal(checkpointReady(final,"final",last),true);
 });

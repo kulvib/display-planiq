@@ -912,3 +912,37 @@ to the direct API origin. Regression coverage includes different origins,
 foreign/wrong paths and unarmed/repeated writes. The actual configured
 rewrite and authenticated browser execution must be verified live; source
 and CI are not physical proof.
+
+## 69F-I308 — trusted ordinary browser admission and checkpoint lifecycle
+
+I307 source CI 49097246900, PostgreSQL 49097246874 and Chrome maintenance
+49097246854 passed on 6d80fd07. The latest live Render observation remains
+27/33 on main dc529172, release 1265; RD attempts are exhausted for that
+installation. The existing scoped OIDC exercise remains non-authorizing.
+
+Before this change an ordinary runner with a different private key could
+finish the entire browser exercise before signature rejection at receipt
+submission. The authenticated historical read now supplies only a SHA256
+fingerprint of the currently configured public runner key and the backend
+commit, after the active non-impersonated ordinary session and selected
+client have been revalidated. A key change during that read fails closed.
+The runner compares both values before recovering history or creating any
+ordinary viewing sessions. No credential, new route or permission is
+introduced; the existing signed receipt verification remains mandatory.
+Only HTTP 409 with absent current evidence is retryable at checkpoints;
+auth failures, throttling and unavailable trust fail closed. Baseline
+requires no ordinary RD; first/second overlap require actual journalled
+relay and advancing same-generation publication; final requires the same
+actual relay, not a pending control session. Source and mounted HTTP
+regressions cover wrong/missing/changed trust, runtime and relay identity.
+
+The existing separate workstation key and ordinary real login are still
+necessary to observe the ordinary operator UI. Scoped OIDC machine reads
+are not interchangeable with that proof. Provision and verify the existing
+key once using the documented I247 procedure, not a new account/role or
+an authentication exception. This patch cannot establish a live ordinary
+receipt without the authorized workstation and actual installed successor.
+The machine release surface, three independent RD gates, ordinary
+concurrency and Control Room must be verified on the exact next live
+runtime; no physical gate change, release authority, deployment or PASS
+is claimed by this commit.
