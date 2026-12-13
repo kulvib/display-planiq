@@ -46,7 +46,7 @@ import { ubuntuInventoryView, ubuntuInstallAllowed, firmwareInventoryView, diagn
 import { calendarRebootView } from "./calendarRebootStatus.mjs";
 import ClientFlowHistoryOnDemand from "./ClientFlowHistoryOnDemand";
 import {formatDateTime, formatUptime, normalizeNetworkStatus, networkStatusLevel, hasDiagnosticValue, formatDiagnosticValue, formatDiagnosticBoolean, formatDiagnosticDate, clientVersionLabel, fullscreenDiagnosticRow, chromePackageView, criticalServiceRows as sharedCriticalServiceRows} from "../../utils/controlRoomReadValues.mjs";
-import {ControlRoomDiagnosticRow, DiagnosticStatusDot, BrowserRefreshIntervalField, NetworkConnectionHeading} from "./ControlRoomReadPrimitives";
+import {ControlRoomDiagnosticRow, DiagnosticStatusDot, BrowserRefreshIntervalField, NetworkConnectionHeading, ControlRoomInfoRow, ActiveNetworkFields, KioskUrlField} from "./ControlRoomReadPrimitives";
 
 const UKEDAGE = ["Søndag", "Mandag", "Tirsdag", "Onsdag", "Torsdag", "Fredag", "Lørdag"];
 
@@ -1524,27 +1524,7 @@ function DataPanel({ title, description, action, children, compactHeader = false
 }
 
 function InfoRow({ label, value, copy = false, color }) {
-  return (
-    <Box
-      sx={{
-        display: "grid",
-        gridTemplateColumns: { xs: "1fr", sm: "minmax(130px, 180px) 1fr auto" },
-        alignItems: "center",
-        gap: { xs: 0.5, sm: 1 },
-        py: 1,
-        borderTop: `1px solid ${BORDER}`,
-        minWidth: 0,
-      }}
-    >
-      <Typography variant="caption" sx={{ color: MUTED, fontWeight: 850, textTransform: "uppercase", letterSpacing: 0.35 }}>
-        {label}
-      </Typography>
-      <Typography sx={{ color: color || TEXT, fontWeight: 650, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
-        {value || "ukendt"}
-      </Typography>
-      {copy && <CopyButton value={value} />}
-    </Box>
-  );
+  return <ControlRoomInfoRow label={label} value={value} copy={copy} color={color} CopyControl={CopyButton}/>;
 }
 
 function ScheduleStrip({ markedDays, onOpenCalendar, calendarLoading, clientId, onCalendarDaySaved, organizationTimes }) {
@@ -1981,11 +1961,6 @@ function NetworkPanel({ client, clientOnline }) {
   const message = networkStatusMessage(client);
   const current = clientOnline === true;
 
-  const activeRows = [
-    ["Forbindelse", client?.active_network_type],
-    ["IP-adresse", client?.active_network_ip],
-    ["Interface", client?.active_network_interface],
-  ];
   const technicalRows = [
     ["Statuskode", client?.network_status || "unknown"],
     ["MAC-adresse", client?.active_network_mac],
@@ -2009,9 +1984,7 @@ function NetworkPanel({ client, clientOnline }) {
         <DataPanel title="Aktiv forbindelse">
           <NetworkConnectionHeading client={client} clientOnline={clientOnline}/>
           {(!current || level !== "ok") && <Typography variant="body2" sx={{ color: MUTED, mb: 1 }}>{message}</Typography>}
-          {activeRows.map(([label, value]) => (
-            <InfoRow key={label} label={label} value={normalize(value) || "ukendt"} copy={Boolean(normalize(value)) && label !== "Forbindelse"} />
-          ))}
+          <ActiveNetworkFields client={client} CopyControl={CopyButton}/>
           <Box component="details" sx={{ mt: 1 }}>
             <Box component="summary" sx={{ cursor: "pointer", color: MUTED, fontSize: "0.8rem" }}>Tekniske netværksoplysninger</Box>
             {technicalRows.map(([label, value]) => (
@@ -2448,7 +2421,7 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
 
             <Grid container spacing={1.25}>
               <Grid size={12}>
-                <TextField size="small" fullWidth label="Kiosk URL" value={form.kiosk_url} onChange={setField("kiosk_url")} disabled={saving || !canEditKioskUrlAndLocality} helperText={canEditKioskUrlAndLocality ? "Domæne uden scheme normaliseres til HTTPS. HTTP er kun tilladt til localhost eller 127.0.0.1." : "Du har kun læseadgang til kiosk URL"} sx={textFieldSx} />
+                <KioskUrlField value={form.kiosk_url} onChange={setField("kiosk_url")} disabled={saving} editable={canEditKioskUrlAndLocality} sx={textFieldSx}/>
               </Grid>
               <Grid size={12}>
                 <BrowserRefreshIntervalField value={form.browser_refresh_interval_sec} onChange={setField("browser_refresh_interval_sec")} disabled={saving} editable={canEditBrowserMaintenance} sx={textFieldSx}/>

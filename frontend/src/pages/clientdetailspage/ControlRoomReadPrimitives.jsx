@@ -111,3 +111,42 @@ export function NetworkConnectionHeading({client,clientOnline,proofKey}) {
     {networkConnectionLabel(client,clientOnline)}
   </Typography>;
 }
+
+
+// Private values stay with the ordinary authorized caller or a separate
+// local-only qualification surface. The hosted OIDC read does not use these.
+export function ControlRoomInfoRow({label,value,copy=false,color,CopyControl,proofKey}) {
+  return (
+    <Box sx={{
+      display:"grid",gridTemplateColumns:{xs:"1fr",sm:"minmax(130px, 180px) 1fr auto"},
+      alignItems:"center",gap:{xs:0.5,sm:1},py:1,borderTop:`1px solid ${BORDER}`,minWidth:0,
+    }}>
+      <Typography variant="caption" sx={{color:MUTED,fontWeight:850,textTransform:"uppercase",letterSpacing:0.35}}>
+        {label}
+      </Typography>
+      <Typography data-testid={proofKey?"local-control-"+proofKey:undefined}
+        sx={{color:color||TEXT,fontWeight:650,minWidth:0,overflow:"hidden",textOverflow:"ellipsis"}}>
+        {value||"ukendt"}
+      </Typography>
+      {copy&&CopyControl?<CopyControl value={value}/>:null}
+    </Box>
+  );
+}
+
+export function ActiveNetworkFields({client,CopyControl,observe=false}) {
+  const fields=[["Forbindelse","active_network_type"],["IP-adresse","active_network_ip"],
+    ["Interface","active_network_interface"]];
+  return fields.map(([label,key])=>{
+    const value=String(client?.[key]??"").trim();
+    return <ControlRoomInfoRow key={key} label={label} value={value||"ukendt"}
+      copy={Boolean(value)&&label!=="Forbindelse"} CopyControl={CopyControl}
+      proofKey={observe?key:undefined}/>;
+  });
+}
+
+export function KioskUrlField({value,onChange,disabled=false,editable=false,sx,observe=false}) {
+  return <TextField size="small" fullWidth label="Kiosk URL" value={value} onChange={onChange}
+    disabled={disabled||!editable}
+    helperText={editable?"Domæne uden scheme normaliseres til HTTPS. HTTP er kun tilladt til localhost eller 127.0.0.1.":"Du har kun læseadgang til kiosk URL"}
+    slotProps={observe?{htmlInput:{"data-testid":"local-control-kiosk_url"}}:undefined} sx={sx}/>;
+}

@@ -393,6 +393,15 @@ jobs:
           test -x "$CHROME_PATH"
           node scripts/runMachineBrowserIntegration.mjs
 
+      - name: Execute isolated local Control Room presentation and automatic refresh
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CHROME_PATH="$(command -v google-chrome)"
+          test -x "$CHROME_PATH"
+          node scripts/runLocalControlRoomIntegration.mjs
+
       - name: Build exact isolated native RDP qualification browser
         working-directory: frontend
         shell: bash

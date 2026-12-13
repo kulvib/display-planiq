@@ -44,20 +44,18 @@ export function validateReadProof(value) {
     typeof value.signature === "string" && /^[a-f0-9]{128}$/.test(value.signature));
   return {...value};
 }
-export function validateReadProjection(value, sequence) {
-  keys(value, ["schema_version","scope","sequence","sampled_at","projection","browser_qualification",
-    "deployment_authorized","promotion_authorized"]);
-  require(value.schema_version === 4 && value.sequence === sequence &&
-    value.browser_qualification === false && value.deployment_authorized === false && value.promotion_authorized === false &&
-    typeof value.sampled_at === "string" && Number.isFinite(Date.parse(value.sampled_at)));
-  const scope = value.scope;
+export function validateReadScope(scope) {
   keys(scope, ["runtime_commit","release_id","source_commit","client_id","epoch"]);
   require(typeof scope.runtime_commit === "string" && COMMIT.test(scope.runtime_commit) &&
     typeof scope.source_commit === "string" && COMMIT.test(scope.source_commit) &&
     typeof scope.release_id === "string" && /^clientflow-\d+\.\d+\.\d+-seq-[1-9]\d*$/.test(scope.release_id) &&
     Number.isSafeInteger(scope.client_id) && scope.client_id > 0 && typeof scope.epoch === "string" && DIGEST.test(scope.epoch));
-  keys(value.projection, ["control","release"]);
-  const {control,release} = value.projection;
+  return scope;
+}
+
+// Same public-data validation for the local-only view; private fields are
+// a separate exact schema and are never admitted by the hosted read.
+export function validateRestrictedControl(control,scope,sampledAt) {
   keys(control, ["client_id","client_version","ubuntu_version","network_status","network_has_connection",
     "browser_fullscreen","system_timezone","ntp_enabled","ntp_synchronized","browser_refresh_interval_sec",
     "presence","diagnostics","ubuntu_update_inventory","firmware"]);
@@ -74,7 +72,7 @@ export function validateReadProjection(value, sequence) {
     typeof control.presence.status.reported_at === "string" && Number.isFinite(Date.parse(control.presence.status.reported_at)));
   const statusStamp = control.presence.status.status_reported_at;
   require(typeof statusStamp === "string" && /(?:Z|[+-]\d\d:\d\d)$/.test(statusStamp) &&
-    Number.isFinite(Date.parse(statusStamp)) && Date.parse(statusStamp) <= Date.parse(value.sampled_at));
+    Number.isFinite(Date.parse(statusStamp)) && Date.parse(statusStamp) <= Date.parse(sampledAt));
   const diagnostics = control.diagnostics;
   keys(diagnostics, ["uptime","updated_at","client_time_utc","services"]);
   keys(diagnostics.services, ["service_clientflow_status","service_browser_guard_status",
@@ -89,6 +87,20 @@ export function validateReadProjection(value, sequence) {
   require(ubuntu.state === "known" && ubuntu.error === null && Number.isSafeInteger(ubuntu.update_count) && ubuntu.update_count >= 0 &&
     firmware.supported === true && firmware.error === null && firmware.stale === false &&
     Number.isSafeInteger(firmware.update_count) && firmware.update_count >= 0 && firmware.update_available === (firmware.update_count > 0));
+  return control;
+}
+
+export function validateReadProjection(value, sequence) {
+  keys(value, ["schema_version","scope","sequence","sampled_at","projection","browser_qualification",
+    "deployment_authorized","promotion_authorized"]);
+  require(value.schema_version === 4 && value.sequence === sequence &&
+    value.browser_qualification === false && value.deployment_authorized === false && value.promotion_authorized === false &&
+    typeof value.sampled_at === "string" && Number.isFinite(Date.parse(value.sampled_at)));
+  const scope = value.scope;
+  validateReadScope(scope);
+  keys(value.projection, ["control","release"]);
+  const {control,release} = value.projection;
+  validateRestrictedControl(control,scope,value.sampled_at);
   keys(release, ["stable_version","revision","client","history","history_sha256","surface_sha256",
     "fleet_count","active_updates_count","active_rollbacks_count","pending_recoveries_count"]);
   require(typeof release.surface_sha256 === "string" && DIGEST.test(release.surface_sha256) &&

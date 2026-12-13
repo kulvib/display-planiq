@@ -270,3 +270,12 @@ test("shared diagnostic copy control is explicitly bound and remains ordinary-on
   assert.match(diagnostics,/<ControlRoomDiagnosticRow[^>]*CopyControl=\{CopyButton\}/);
   assert.doesNotMatch(machineRead,/CopyControl=/);
 });
+
+
+test("ordinary private network and kiosk fields reuse local-only presentation without expanding hosted scope",()=>{
+  assert.match(diagnostics,/<ActiveNetworkFields client=\{client\} CopyControl=\{CopyButton\}\/>/);
+  assert.match(diagnostics,/<KioskUrlField value=\{form.kiosk_url\}/);
+  assert.match(readPrimitives,/export function ActiveNetworkFields/);
+  assert.match(readPrimitives,/export function KioskUrlField/);
+  assert.doesNotMatch(machineRead,/<ActiveNetworkFields|<KioskUrlField/);
+});

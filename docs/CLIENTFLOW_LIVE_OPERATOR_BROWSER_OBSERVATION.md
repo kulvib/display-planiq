@@ -1024,3 +1024,39 @@ fallback for actual source-bound verification and is distinct from
 ordinary release acceptance. Do not treat it as the final unattended
 feature. No key is created, no Render setting or deployment changed,
 no physical attempt reset, and no new gate PASS is claimed by I310.
+
+## 69F-I311 — local-only Control Room presentation execution slice
+
+I310 workflows 49100784098, 49100784100 and 49100784097 passed on
+310c66cd. Render at 10:54:58 UTC still observed the installed 1265 on
+dc529172: 27 PASS/0 FAIL/6 NOT_OBSERVED. No source result has yet become
+a physical successor result.
+
+The ordinary network rows and kiosk URL input now use shared presentation
+primitives also used by a separately built, non-public local qualification
+entry. The existing public OIDC read retains its exact restricted schema;
+it rejects private values. Local-only schema separately admits the three
+private network values and configured kiosk URL, with exact epoch, client,
+release/runtime and fresh measured public status, no authorization flags.
+The local view only runs at its exact localhost path, makes at most two
+bounded, credential-free reads on that origin, renders the actual shared
+read-only controls, and requires visible timer-driven refresh with advancing
+same-epoch telemetry. It does not report raw data, export pixels or issue
+orders. The new isolated real Chromium CI test uses synthetic loopback
+data, verifies actual private field DOM values and shared public rows,
+disabled native inputs, two automatic-timer-bounded reads and stale
+second-read rejection. The normal public build and current native RDP
+archive/wire remain separate; no protocol change for older clients.
+
+This is a concrete local rendering component and executable CI contract,
+not the complete unattended producer. The local view has no live transport
+or journal authority yet. A separately reviewed exact client/domain-owned
+job must supply the actual independently verified live projection to its
+private loopback server and correlate browser observation/cleanup with the
+server journal; the present code does not do that. The actual live
+Livestream diagnostics generation and concurrent native RD/LS with real
+tab events, 30s/180s and restart also remain required. Do not reclassify
+the synthetic fixture, expose the private fields on the hosted OIDC route,
+or change any gate until the independent authenticated producers exist.
+No change to the 33-gate consumer, release authority, client, deployment,
+retry bounds or physical PASS.
