@@ -387,3 +387,37 @@ def test_result_rejected_after_failed_browser():
         with pytest.raises(ValueError):
             await local.publish_result({})
     asyncio.run(run())
+
+
+def test_coordinated_request_fixed_origin_order_and_bounded_media(monkeypatch):
+    from io import BytesIO
+    import json
+    transport=SimpleNamespace(credential=SimpleNamespace(backend_url="https://display.example.invalid",client_id=3),
+                              access_token=lambda:"secret-agent-token")
+    ctx=SimpleNamespace(check_hostname=True)
+    calls=[]
+    class Response(BytesIO):
+        status=200
+        headers={"Content-Type":"video/mp2t","Content-Length":"5"}
+    class Opener:
+        def open(self,request,timeout):
+            calls.append(request)
+            assert request.full_url==f"https://display.example.invalid/api/remote-desktop-agent/clients/3/native-qualification/{SID}/coordinated"
+            assert request.get_method()=="POST" and timeout==6
+            assert request.get_header("Authorization")=="Bearer secret-agent-token"
+            assert request.get_header("X-clientflow-request")==RID
+            assert request.get_header("X-clientflow-qualification")=="C"*43
+            assert json.loads(request.data)==value
+            return Response(b"media")
+    monkeypatch.setattr(agent,"HTTPSHandler",lambda **kw:None)
+    monkeypatch.setattr(agent,"build_opener",lambda *args:Opener())
+    value={"operation":"media","viewer_id":"cf-viewer-v3-"+"a"*32+"-"+"a"*32,"name":"index.m3u8"}
+    assert agent.coordinated_request(transport,ctx,order(),value)==(b"media","video/mp2t")
+    for bad in (dict(value,name="../private"),dict(value,url="https://other.invalid"),
+                dict(value,viewer_id="other"),{"operation":"arbitrary"}):
+        with pytest.raises(ValueError):
+            agent.coordinated_request(transport,ctx,order(),bad)
+    assert len(calls)==1
+    Response.headers["Content-Length"]=str(8*1024*1024+1)
+    with pytest.raises(ValueError):
+        agent.coordinated_request(transport,ctx,order(),value)

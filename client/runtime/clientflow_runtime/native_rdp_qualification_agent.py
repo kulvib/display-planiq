@@ -8,6 +8,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime,timezone
 import hashlib
+import json
 import os
 import pwd
 import re
@@ -75,6 +76,51 @@ def fetch_assets(transport,ssl_context,order):
         raw=response.read(order["asset_size"]+1)
     require(len(raw)==order["asset_size"] and hashlib.sha256(raw).hexdigest()==order["asset_sha256"])
     return raw
+
+
+def coordinated_request(transport, ssl_context, order, value):
+    """Fixed agent-only HTTPS lane; no URLs or credentials from the browser."""
+    order = validate_order(order)
+    origin = transport.credential.backend_url.rstrip("/")
+    parsed = urlsplit(origin)
+    require(parsed.scheme == "https" and parsed.hostname and not parsed.username
+            and not parsed.password and not parsed.path and not parsed.query and not parsed.fragment
+            and ssl_context is not None and ssl_context.check_hostname)
+    require(isinstance(value, dict))
+    operation = value.get("operation")
+    if operation in ("admit", "close"):
+        expected = {"operation"}
+    elif operation in ("heartbeat", "leave"):
+        expected = {"operation", "viewer_id", "source"}
+    elif operation == "media":
+        expected = {"operation", "viewer_id", "name"}
+    else:
+        raise ValueError("Invalid coordinated operation")
+    require(set(value) == expected and all(isinstance(v,str) and 0<len(v)<=128 for v in value.values()))
+    if "viewer_id" in value:
+        require(re.fullmatch(r"cf-viewer-v3-[a-f0-9]{32}-[a-f0-9]{32}", value["viewer_id"]) is not None)
+    if operation == "media":
+        require(value["name"] == "index.m3u8" or re.fullmatch(
+            r"g-[a-f0-9-]{36}-(?:segment-[0-9]{9}\\.(?:ts|m4s)|init\\.mp4)",value["name"]) is not None)
+    body = json.dumps(value, separators=(",",":"), ensure_ascii=True).encode("ascii")
+    require(len(body)<=1024)
+    cid = transport.credential.client_id
+    path = f"/api/remote-desktop-agent/clients/{cid}/native-qualification/{order['session_id']}/coordinated"
+    headers = {"Authorization":"Bearer "+transport.access_token(),
+        "X-ClientFlow-Qualification":order["browser_grant"],
+        "X-ClientFlow-Request":order["request_id"],"Cache-Control":"no-store","Content-Type":"application/json"}
+    opener = build_opener(HTTPSHandler(context=ssl_context),NoRedirect())
+    limit = 8*1024*1024 if operation == "media" else 1024
+    allowed = ({"application/vnd.apple.mpegurl","video/mp2t","video/mp4"}
+               if operation == "media" else {"application/json"})
+    with opener.open(Request(origin+path,data=body,headers=headers,method="POST"),timeout=6) as response:
+        mime = response.headers.get("Content-Type")
+        size = response.headers.get("Content-Length","")
+        require(response.status == 200 and mime in allowed and size.isascii() and size.isdecimal()
+                and len(size)<=9 and 0<int(size)<=limit)
+        raw = response.read(int(size)+1)
+    require(len(raw)==int(size))
+    return raw,mime
 
 
 def machine_peer(transport,ssl_context,order):

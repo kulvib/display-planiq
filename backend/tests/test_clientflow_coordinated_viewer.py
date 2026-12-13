@@ -114,3 +114,62 @@ def test_lane_uses_the_production_desktop_timeout_constants():
     assert media.DESKTOP_VIEW_SECONDS == 180
     assert media.DESKTOP_HIDDEN_SECONDS == 30
     assert lane.MAX_LEASES == 3 and lane.MAX_ROOTS == 2
+
+
+@pytest.mark.parametrize("value", [
+    None, [], {}, {"operation":"unknown"}, {"operation":"admit","source":"extra"},
+    {"operation":"media","viewer_id":ROOT,"name":"/x","url":"https://example.invalid"},
+    {"operation":"heartbeat","viewer_id":ROOT,"source":True},
+    {"operation":"leave","viewer_id":ROOT,"source":"x"*129},
+])
+def test_agent_transport_rejects_noncanonical_request_shape(value):
+    from service1.routers import remote_desktop_v2 as broker
+    with pytest.raises(ValueError):
+        broker._coordinated_request_shape(value)
+
+
+@pytest.mark.parametrize("damage", ["none","unclaimed","unverified","request","grant",
+    "credential","client","session","retired"])
+def test_agent_media_grant_is_bound_to_consumed_exact_live_rd_order(monkeypatch, damage):
+    import hashlib
+    from service1.routers import remote_desktop_v2 as broker
+    grant = "C"*43
+    request_id = str(uuid.uuid4())
+    job = SimpleNamespace(client_id=3, grant_used=damage!="unclaimed",
+        transport_verified=damage!="unverified", request_id=request_id,
+        grant_sha256=hashlib.sha256(grant.encode("ascii")).hexdigest(),
+        matches_credential=lambda cid, version: (cid,version)==("credential",1) and damage!="retired")
+    monkeypatch.setattr(broker,"FUNCTIONAL_QUALIFICATION_JOBS",{SID:job})
+    monkeypatch.setattr(broker,"verify_remote_desktop_agent_token",lambda *a,**k:
+        SimpleNamespace(id="other" if damage=="credential" else "credential",token_version=1))
+    args=(None,4 if damage=="client" else 3,"other" if damage=="session" else SID,
+          "wrong" if damage=="request" else request_id,
+          "D"*43 if damage=="grant" else grant,"token")
+    if damage=="none":
+        assert broker._coordinated_agent_job(*args) is job
+    else:
+        with pytest.raises(ValueError):
+            broker._coordinated_agent_job(*args)
+
+
+def test_agent_route_dispatch_never_returns_internal_binding(monkeypatch):
+    from service1.routers import remote_desktop_v2 as broker
+    import json
+    committed=[]
+    job=SimpleNamespace(owned=lambda:True)
+    class DB:
+        def __enter__(self): return self
+        def __exit__(self,*args): pass
+        def commit(self): committed.append(True)
+    monkeypatch.setattr(broker,"Session",lambda _:DB())
+    monkeypatch.setattr(broker,"_coordinated_agent_job",lambda *args:job)
+    monkeypatch.setattr(lane,"admit",lambda session,actual,**kw:{"private":"not exported"})
+    raw,mime=broker._coordinated_agent_operation(3,SID,"request","grant","token",{"operation":"admit"})
+    assert json.loads(raw)=={"admitted":True} and mime=="application/json" and committed==[True]
+    monkeypatch.setattr(lane,"read_live_media",lambda *args,**kw:(b"exact","video/mp2t"))
+    assert broker._coordinated_agent_operation(3,SID,"request","grant","token",
+        {"operation":"media","viewer_id":ROOT,"name":"segment.ts"})==(b"exact","video/mp2t")
+    job.owned=lambda:False
+    with pytest.raises(ValueError):
+        broker._coordinated_agent_operation(3,SID,"request","grant","token",{"operation":"admit"})
+    assert committed==[True,True]
