@@ -64,3 +64,23 @@ def test_source_ci_fails_closed(api, change):
     else:
         jobs["jobs"][1]["id"] = jobs["jobs"][0]["id"]
     assert ci.collect_source_ci(SOURCE) is None
+
+def test_parallel_source_ci_preserves_all_required_lanes(api):
+    _, _, jobs, _ = api
+    template = jobs["jobs"][0]
+    for i, name in enumerate(sorted(ci.PARALLEL_CORE - ci.CORE), 200):
+        jobs["jobs"].append({**template, "id": i, "name": name, "conclusion": "success"})
+    jobs["total_count"] = len(jobs["jobs"])
+    report = ci.observe_source_ci(SOURCE)
+    assert ci.matches_source_observation(report, SOURCE)
+    assert len(report["jobs"]) == len(ci.PARALLEL_CORE | ci.SCOPED)
+    for row in jobs["jobs"]:
+        if row["name"] in ci.PARALLEL_CORE - ci.CORE:
+            row["conclusion"] = "skipped"
+            assert ci.collect_source_ci(SOURCE) is None
+            row["conclusion"] = "success"
+    jobs["jobs"].pop()
+    jobs["total_count"] -= 1
+    assert ci.collect_source_ci(SOURCE) is None
+    report["jobs"].pop()
+    assert not ci.matches_source_observation(report, SOURCE)

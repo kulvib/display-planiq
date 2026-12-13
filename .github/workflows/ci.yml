@@ -19,6 +19,26 @@ concurrency:
 jobs:
   backend:
     name: Backend, migrations and contracts
+    needs:
+      - backend-core
+      - backend-operational
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Require all backend proof lanes
+        shell: bash
+        env:
+          CORE_RESULT: ${{ needs.backend-core.result }}
+          OPERATIONAL_RESULT: ${{ needs.backend-operational.result }}
+        run: |
+          set -euo pipefail
+          test "$CORE_RESULT" = "success"
+          test "$OPERATIONAL_RESULT" = "success"
+
+  backend-core:
+    name: Backend core, migrations and Python contracts
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -106,14 +126,6 @@ jobs:
       - name: Verify migration runner is idempotent at head
         run: python backend/scripts/run_migrations.py
 
-      - name: Execute isolated real Chromium document and native RDP browser contracts
-        # Run the entire file in a fresh pytest process before the large
-        # backend suite. Keep the actual browser and pixel assertions mandatory.
-        shell: bash
-        run: |
-          set -euo pipefail
-          python -m pytest -q -rA scripts/tests/test_clientflow_browser_document.py
-
       - name: Run Python test suite
         shell: bash
         run: |
@@ -150,6 +162,86 @@ jobs:
             --ignore=scripts/tests/test_clientflow_runtime_input_transport_51l.py \
             backend/tests scripts/tests
 
+      - name: Execute legacy 1.1.19 capability parity gate
+        run: python scripts/verify_clientflow_legacy119_capability_gate.py --repo "$GITHUB_WORKSPACE" --scope python
+
+  backend-operational:
+    name: Backend browser, operational and fleet proofs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: postgres:18.4@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: planiq_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d planiq_ci"
+          --health-interval 1s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/planiq_ci
+      ENVIRONMENT: development
+      SECRET_KEY: ci-only-secret-key-that-is-longer-than-thirty-two-characters
+      PYTHONPATH: backend
+      MIGRATION_ALLOW_EMPTY_DATABASE: "true"
+      MIGRATION_ADVISORY_LOCK_TIMEOUT_SECONDS: "30"
+      MIGRATION_LOCK_TIMEOUT_SECONDS: "10"
+      MIGRATION_STATEMENT_TIMEOUT_SECONDS: "120"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13.16"
+          pip-version: "26.1.2"
+          cache: "pip"
+          cache-dependency-path: requirements-ci.lock.txt
+
+      - name: Verify Python toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(python -c 'import platform; print(platform.python_version())')" = "3.13.16"
+          test "$(python -m pip --version | awk '{print $2}')" = "26.1.2"
+
+      - name: Install hash-locked CI dependencies
+        run: python -m pip install --require-hashes -r requirements-ci.lock.txt
+
+      - name: Verify dependency contract
+        run: |
+          python -m pip check
+          python scripts/validate_dependency_contract.py
+          python backend/scripts/validate_display_baseline.py
+
+      - name: Verify canonical native RDP root helper pins before expensive tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pytest -q scripts/tests/test_clientflow_63d58_canonical_rdp_release.py::test_build_rejects_mismatched_root_helper_before_packaging
+
+      - name: Migrate empty PostgreSQL database to canonical head
+        run: python backend/scripts/run_migrations.py
+
+      - name: Execute isolated real Chromium document and native RDP browser contracts
+        # Run the entire file in a fresh pytest process before the large
+        # backend suite. Keep the actual browser and pixel assertions mandatory.
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pytest -q -rA scripts/tests/test_clientflow_browser_document.py
+
       - name: Execute ClientFlow synthetic end-to-end operational gate
         run: |
           python -m pytest -q \
@@ -164,9 +256,6 @@ jobs:
         # Uses only the disposable localhost PostgreSQL service. The test
         # creates/drops its own random schema and refuses non-CI DB URLs.
         run: python -m pytest -s -q backend/tests/test_clientflow_fleet_capacity_ci.py
-
-      - name: Execute legacy 1.1.19 capability parity gate
-        run: python scripts/verify_clientflow_legacy119_capability_gate.py --repo "$GITHUB_WORKSPACE" --scope python
 
   client-host-ubuntu-2604-scope:
     name: Ubuntu 26.04 executable proof scope
@@ -333,6 +422,32 @@ jobs:
 
   frontend:
     name: Frontend contracts and build
+    needs:
+      - frontend-core
+      - frontend-livestream
+      - frontend-native-worker
+      - frontend-control-room
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Require all frontend proof lanes
+        shell: bash
+        env:
+          CORE_RESULT: ${{ needs.frontend-core.result }}
+          LIVESTREAM_RESULT: ${{ needs.frontend-livestream.result }}
+          NATIVE_WORKER_RESULT: ${{ needs.frontend-native-worker.result }}
+          CONTROL_ROOM_RESULT: ${{ needs.frontend-control-room.result }}
+        run: |
+          set -euo pipefail
+          test "$CORE_RESULT" = "success"
+          test "$LIVESTREAM_RESULT" = "success"
+          test "$NATIVE_WORKER_RESULT" = "success"
+          test "$CONTROL_ROOM_RESULT" = "success"
+
+  frontend-core:
+    name: Frontend core, build and browser contracts
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -399,6 +514,68 @@ jobs:
           test -x "$CHROME_PATH"
           node scripts/runMachineBrowserIntegration.mjs
 
+      - name: Execute isolated rendered ClientFlow browser qualification
+        working-directory: frontend
+        run: node scripts/runReleaseBrowserQualification.mjs
+
+      - name: Build exact isolated native RDP qualification browser
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/buildNativeRdpQualification.mjs "$RUNNER_TEMP/native-rdp-browser"
+          python3 ../scripts/build_native_rdp_qualification_archive.py --root "$RUNNER_TEMP/native-rdp-browser" --output "$RUNNER_TEMP/native-rdp-qualification.tar"
+
+      - name: Set up Python for the real native RDP browser-worker integration
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13.16"
+          pip-version: "26.1.2"
+          cache: "pip"
+          cache-dependency-path: requirements-ci.lock.txt
+
+      - name: Install hash-locked Python dependencies for native RDP worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --require-hashes -r requirements-ci.lock.txt
+          python -m pip check
+
+      - name: Execute exact built native RDP browser-worker startup proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/prove_clientflow_native_rdp_browser_start.py --archive "$RUNNER_TEMP/native-rdp-qualification.tar"
+
+  frontend-control-room:
+    name: Frontend Control Room browser and worker proofs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24.21.0"
+          package-manager-cache: false
+
+      - name: Verify Node.js toolchain
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = "v24.21.0"
+          test "$(npm --version)" = "11.19.0"
+
+      - name: Install locked frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
       - name: Execute isolated local Control Room presentation and automatic refresh
         working-directory: frontend
         shell: bash
@@ -409,6 +586,56 @@ jobs:
           node scripts/runLocalControlRoomIntegration.mjs
           node scripts/buildLocalControlRoomQualification.mjs "$RUNNER_TEMP/local-control-room-browser"
           python3 ../scripts/build_local_control_room_qualification_archive.py --root "$RUNNER_TEMP/local-control-room-browser" --output "$RUNNER_TEMP/local-control-room-qualification.tar"
+
+      - name: Set up Python for the real native RDP browser-worker integration
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13.16"
+          pip-version: "26.1.2"
+          cache: "pip"
+          cache-dependency-path: requirements-ci.lock.txt
+
+      - name: Install hash-locked Python dependencies for local Control Room worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --require-hashes -r requirements-ci.lock.txt
+          python -m pip check
+
+      - name: Execute isolated local Control Room worker and retirement proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/prove_clientflow_local_control_room_worker.py --archive "$RUNNER_TEMP/local-control-room-qualification.tar"
+
+  frontend-livestream:
+    name: Frontend coordinated Livestream browser lifecycle
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24.21.0"
+          package-manager-cache: false
+
+      - name: Verify Node.js toolchain
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = "v24.21.0"
+          test "$(npm --version)" = "11.19.0"
+
+      - name: Install locked frontend dependencies
+        working-directory: frontend
+        run: npm ci
 
       - name: Build exact isolated native RDP qualification browser
         working-directory: frontend
@@ -436,6 +663,51 @@ jobs:
           command -v ffmpeg
           node scripts/runCoordinatedLivestreamIntegration.mjs "$RUNNER_TEMP/native-rdp-browser"
 
+  frontend-native-worker:
+    name: Frontend native RDP and coordinated Python worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24.21.0"
+          package-manager-cache: false
+
+      - name: Verify Node.js toolchain
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = "v24.21.0"
+          test "$(npm --version)" = "11.19.0"
+
+      - name: Install locked frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build exact isolated native RDP qualification browser
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/buildNativeRdpQualification.mjs "$RUNNER_TEMP/native-rdp-browser"
+          python3 ../scripts/build_native_rdp_qualification_archive.py --root "$RUNNER_TEMP/native-rdp-browser" --output "$RUNNER_TEMP/native-rdp-qualification.tar"
+
+      - name: Install coordinated Livestream fixture media dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -hide_banner -version
+
       - name: Set up Python for the real native RDP browser-worker integration
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
@@ -444,13 +716,12 @@ jobs:
           cache: "pip"
           cache-dependency-path: requirements-ci.lock.txt
 
-      - name: Execute exact built native RDP browser-worker startup proof
+      - name: Install hash-locked Python dependencies for native RDP worker
         shell: bash
         run: |
           set -euo pipefail
           python -m pip install --require-hashes -r requirements-ci.lock.txt
           python -m pip check
-          python scripts/prove_clientflow_native_rdp_browser_start.py --archive "$RUNNER_TEMP/native-rdp-qualification.tar"
 
       - name: Execute exact coordinated Python browser-worker lifecycle
         shell: bash
@@ -461,12 +732,3 @@ jobs:
           command -v ffmpeg
           python scripts/prove_clientflow_native_rdp_browser_start.py --archive "$RUNNER_TEMP/native-rdp-qualification.tar" --coordinated
 
-      - name: Execute isolated local Control Room worker and retirement proof
-        shell: bash
-        run: |
-          set -euo pipefail
-          python scripts/prove_clientflow_local_control_room_worker.py --archive "$RUNNER_TEMP/local-control-room-qualification.tar"
-
-      - name: Execute isolated rendered ClientFlow browser qualification
-        working-directory: frontend
-        run: node scripts/runReleaseBrowserQualification.mjs
