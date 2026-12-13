@@ -362,3 +362,25 @@ def test_status_presence_hint_uses_existing_authenticated_hot_path_only(monkeypa
     result=shared._agent_presence("display",3,"token")
     assert result=={"ok":True,"client_id":3,"domain":"display","observed_at":123}
     assert called==[("auth","display",3),("touch","display",3)]
+
+
+@pytest.mark.parametrize("damage", ["none","foreign_generation","early_read","late_read",
+                                  "no_manifest_advance","missing_child","missing_retirement"])
+def test_control_pair_requires_exact_resumed_child_generation_and_interval(damage):
+    rows=trace()
+    generation=str(uuid.uuid4())
+    value={"child":CHILD,"generations":[str(uuid.uuid4()),generation,str(uuid.uuid4())]}
+    for event in rows:
+        if event.event_type==lane.TRANSITION and event.details["viewer_id"]==CHILD:
+            event.details["generation_id"]=generation
+    first={"sampled_at":at(90).isoformat(),"media":{"generation_id":generation}}
+    last={"sampled_at":at(155).isoformat(),"media":{"generation_id":generation,
+                                                  "last_manifest_at":at(150).isoformat()}}
+    if damage=="foreign_generation": last["media"]["generation_id"]=str(uuid.uuid4())
+    if damage=="early_read": first["sampled_at"]=at(81).isoformat()
+    if damage=="late_read": last["sampled_at"]=at(182).isoformat()
+    if damage=="no_manifest_advance": last["media"]["last_manifest_at"]=at(89).isoformat()
+    if damage=="missing_child": rows=[row for row in rows if row.details.get("viewer_id")!=CHILD]
+    if damage=="missing_retirement":
+        rows=[row for row in rows if row.details.get("source")!="desktop_absolute_timeout"]
+    assert lane.control_pair_in_child_window(value,rows,first,last)==(damage=="none")

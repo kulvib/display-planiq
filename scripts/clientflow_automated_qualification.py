@@ -477,7 +477,8 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                     if proof:
                         try:
                             local_browser = local_control.observe(session, client_id,
-                                runtime_commit=expected_runtime_commit, now=now)
+                                runtime_commit=expected_runtime_commit, now=now,
+                                functional=rd_functional)
                         except (ValueError, RuntimeError, OSError, TypeError, KeyError, AttributeError):
                             checks.append(_entry(name,"FAIL","authenticated_local_control_room_journal"))
                             continue

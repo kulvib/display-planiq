@@ -186,13 +186,23 @@ def reserve_functional(session, client_id, *, credential_id, token_version, runt
     from . import clientflow_livestream_browser_qualification as marker
     if marker.has_active_job(session, client_id):
         return None
-    if any(events(session,row.id,COORDINATED_BROWSER_PROOF) for row,_ in rows):
-        return None
     # A previous independent RD success is retained. A bounded retry is only
     # worthwhile when the independently decoded current media marker is ready.
     if any(events(session,row.id,FUNCTIONAL_PROOF) for row,_ in rows):
         prior=observe_functional(session,client_id,runtime_commit=runtime_commit,now=now)
         require(prior is not None,"Previous functional RD proof differs")
+        if any(events(session,row.id,COORDINATED_BROWSER_PROOF) for row,_ in rows):
+            from . import clientflow_coordinated_viewer as coordinated
+            from . import clientflow_local_control_room_transport as local
+            # A completed coordinated receipt previously blocked every
+            # subsequent attempt, even if the private Control Room worker
+            # never acquired a lease. Retain the proven session; retry only
+            # for a still eligible, missing Control Room receipt.
+            proof=coordinated.observe_browser_receipt(session,client_id,prior,
+                runtime_commit=runtime_commit,now=now)
+            if proof is None or not local.retry_available(session,client_id,
+                    runtime_commit=runtime_commit,now=now):
+                return None
         media=marker.observe(session,client_id,runtime_commit=runtime_commit,now=now)
         if (not media or media.get("actual_browser_frames_verified") is not True
                 or media.get("expected_content_verified") is not True
@@ -407,21 +417,29 @@ def observe_functional(session,client_id,*,runtime_commit,now,diagnostics=None):
         return None
     newest=rows[0][0]
     selected=None
+    coordinated_selected=None
     for index,(row,start) in enumerate(rows):
         if index:
             newer=rows[index-1][0]
-            require(utc(row.expires_at)+timedelta(seconds=COOLDOWN_SECONDS)<=utc(newer.created_at)
-                    and not events(session,row.id,COORDINATED_BROWSER_PROOF),
+            require(utc(row.expires_at)+timedelta(seconds=COOLDOWN_SECONDS)<=utc(newer.created_at),
                     "Ambiguous functional RDP attempt history")
         proofs=events(session,row.id,FUNCTIONAL_PROOF)
+        coordinated=events(session,row.id,COORDINATED_BROWSER_PROOF)
+        require(len(coordinated)<=1 and (not coordinated or bool(proofs)),
+                "Coordinated evidence requires independent functional proof")
         if proofs:
             transports=events(session,row.id,FUNCTIONAL_TRANSPORT)
             require(len(proofs)==len(transports)==1,"Ambiguous functional RDP journal")
             verified=verify_functional(row,start,transports[0],proofs[0],bound,now=now)
             if selected is None:
                 selected=verified
+            if coordinated and coordinated_selected is None:
+                coordinated_selected=verified
+    # Prefer the newest independent RD proof that also has a coordinated
+    # journal. The coordinated observer must still independently revalidate
+    # its contents; this selection never grants a coordinated PASS.
     if selected is not None:
-        return selected
+        return coordinated_selected or selected
     if diagnostics is not None:
         if newest.status in {"authorized", "connected"} and utc(now) < utc(newest.expires_at):
             reason = "rd_attempt_active"

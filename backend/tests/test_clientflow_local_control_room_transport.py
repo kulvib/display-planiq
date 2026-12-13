@@ -365,3 +365,23 @@ def test_durable_worker_receipt_reverified_after_media_stops(journal):
     generation.stopped_at = NOW
     with pytest.raises(identity.Denied):
         verify()
+
+
+def test_control_room_retry_uses_only_current_durable_read_budget(journal,monkeypatch):
+    context=(SCOPE,object(),object(),object())
+    monkeypatch.setattr(local,"current_observation_scope",lambda *a,**k:context)
+    def eligible(now):
+        return local.retry_available(None,3,runtime_commit=SCOPE["runtime_commit"],now=now)
+    assert eligible(NOW)
+    local.deliver(None,sample(1),1,None,now=NOW)
+    assert not eligible(NOW+timedelta(seconds=479))
+    for i in (1,2):
+        at=NOW+timedelta(seconds=480*i)
+        assert eligible(at)
+        local.deliver(None,sample(1,at),1,None,now=at)
+    assert not eligible(NOW+timedelta(seconds=1440))
+    journal.clear()
+    monkeypatch.setattr(local,"result_rows",lambda *a:[object()])
+    assert not eligible(NOW)
+    monkeypatch.setattr(local,"current_observation_scope",lambda *a,**k:None)
+    assert not eligible(NOW)

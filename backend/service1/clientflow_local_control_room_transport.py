@@ -494,14 +494,13 @@ def verify_result_row(session, row, scope, *, now, completed_at, asset_sha256):
             "runtime_commit": scope["runtime_commit"], **{k: False for k in RESULT_FALSE}}
 
 
-def observe(session, client_id, *, runtime_commit, now):
-    """Read-only current-epoch supporting evidence, no snapshot recursion."""
+def current_observation_scope(session, client_id, *, runtime_commit, now):
+    """Resolve the current authenticated private read epoch without live media."""
     from . import clientflow_native_rdp_qualification as rd
     from . import clientflow_livestream_browser_qualification as ls
     from .client_domain_models import ClientDomainCredential
     from .clientflow_qualification_installation import resolve
     from .clientflow_operator_browser_checkpoint import epoch_digest
-    from .clientflow_local_control_room_assets import read_archive
 
     rd_bound = rd.context(session, client_id, runtime_commit=runtime_commit, now=now)
     ls_bound = ls.context(session, client_id, runtime_commit=runtime_commit, now=now)
@@ -520,6 +519,32 @@ def observe(session, client_id, *, runtime_commit, now):
     credential = session.get(ClientDomainCredential, status.credential_id)
     require(credential is not None)
     local_scope = scope_for_status(rd_bound, scope, credential, desired, status_rows)
+    return local_scope, epoch, policy, rd_bound
+
+
+def retry_available(session, client_id, *, runtime_commit, now):
+    """Only allow a missing result with an actual eligible durable read budget."""
+    current=current_observation_scope(session,client_id,runtime_commit=runtime_commit,now=now)
+    if current is None:
+        return False
+    scope,_,_,_=current
+    rows=result_rows(session,scope)
+    require(len(rows)<=1)
+    if rows:
+        return False
+    issued,_=history(journal_rows(session,scope),scope,now)
+    return len(issued)<MAX_ATTEMPTS and (not issued or utc(now)>=
+        max(stamp(v["sampled_at"]) for v in issued.values())+
+        timedelta(seconds=LEASE_SECONDS+COOLDOWN_SECONDS))
+
+
+def observe(session, client_id, *, runtime_commit, now, functional=None):
+    """Read-only current-epoch supporting evidence, no snapshot recursion."""
+    from .clientflow_local_control_room_assets import read_archive
+    current=current_observation_scope(session,client_id,runtime_commit=runtime_commit,now=now)
+    if current is None:
+        return None
+    local_scope,epoch,policy,rd_bound=current
     rows = result_rows(session, local_scope)
     require(len(rows) <= 1)
     if not rows:
@@ -529,5 +554,12 @@ def observe(session, client_id, *, runtime_commit, now):
                                  completed_at=epoch.completed_at, asset_sha256=sha)
     if verified is not None:
         verified.update(deployment_id=epoch.id, boot_id=rd_bound["boot_id"], revision=policy.revision,
-                        source_commit=scope["source_commit"])
+                        source_commit=local_scope["source_commit"])
+        if functional is not None:
+            from . import clientflow_coordinated_viewer as coordinated
+            value=rows[0].details
+            linked=coordinated.observe_browser_receipt(session,client_id,functional,
+                runtime_commit=runtime_commit,now=now,control_pair=(value["first"],value["last"]))
+            verified["coordinated_rd_livestream_control_pair_reverified"]=bool(
+                linked and linked.get("coordinated_rd_livestream_control_pair_reverified") is True)
     return verified

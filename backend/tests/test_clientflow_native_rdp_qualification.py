@@ -166,7 +166,7 @@ def test_functional_observer_never_passes_relay_only(monkeypatch):
     monkeypatch.setattr(q,"functional_context",lambda *a,**k:bound)
     monkeypatch.setattr(q,"_functional_attempts",lambda *a,**k:[(row,start)])
     journal={q.FUNCTIONAL_TRANSPORT:[transport],q.FUNCTIONAL_PROOF:[]}
-    monkeypatch.setattr(files,"events",lambda session,sid,kind:journal[kind])
+    monkeypatch.setattr(files,"events",lambda session,sid,kind:journal.get(kind,[]))
     assert q.observe_functional(None,row.client_id,runtime_commit=bound["runtime_commit"],now=now) is None
     journal[q.FUNCTIONAL_PROOF]=[proof]
     assert q.observe_functional(None,row.client_id,runtime_commit=bound["runtime_commit"],now=now)["input_verified"]
@@ -339,9 +339,28 @@ def test_failed_new_coordinated_attempt_preserves_independent_older_rd_proof(mon
     journal={(older.id,q.FUNCTIONAL_PROOF):[proof],(older.id,q.FUNCTIONAL_TRANSPORT):[transport],
         (older.id,q.COORDINATED_BROWSER_PROOF):[object()] if damage=="older_coordinated" else []}
     monkeypatch.setattr(files,"events",lambda session,sid,kind:journal.get((sid,kind),[]))
-    if damage=="none":
+    if damage in {"none","older_coordinated"}:
         result=q.observe_functional(None,older.client_id,runtime_commit=bound["runtime_commit"],now=now)
         assert result["session_id"]==older.id and result["physical_cleanup_verified"]
     else:
         with pytest.raises(ValueError):
             q.observe_functional(None,older.client_id,runtime_commit=bound["runtime_commit"],now=now)
+
+
+@pytest.mark.parametrize("damage", ["none","missing_rd","duplicate_coordinated"])
+def test_coordinated_selection_never_substitutes_for_independent_rd(monkeypatch,damage):
+    from service1 import clientflow_file_qualification as files
+    now,bound,row,start,transport,proof=functional_fixture()
+    monkeypatch.setattr(q,"functional_context",lambda *a,**k:bound)
+    monkeypatch.setattr(q,"_functional_attempts",lambda *a,**k:[(row,start)])
+    journal={q.FUNCTIONAL_TRANSPORT:[transport],q.FUNCTIONAL_PROOF:[proof],
+             q.COORDINATED_BROWSER_PROOF:[object()]}
+    if damage=="missing_rd": journal[q.FUNCTIONAL_PROOF]=[]
+    if damage=="duplicate_coordinated": journal[q.COORDINATED_BROWSER_PROOF].append(object())
+    monkeypatch.setattr(files,"events",lambda session,sid,kind:journal.get(kind,[]))
+    if damage=="none":
+        result=q.observe_functional(None,row.client_id,runtime_commit=bound["runtime_commit"],now=now)
+        assert result["session_id"]==row.id and result["input_verified"]
+    else:
+        with pytest.raises(ValueError):
+            q.observe_functional(None,row.client_id,runtime_commit=bound["runtime_commit"],now=now)

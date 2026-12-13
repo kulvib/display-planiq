@@ -543,7 +543,32 @@ def record_browser_receipt(session, sid, bound, value, *, now):
         details={"binding":binding,"rd_proof_id":proof.id,"receipt":value}))
 
 
-def observe_browser_receipt(session, client_id, functional, *, runtime_commit, now):
+def control_pair_in_child_window(value, rows, first, last):
+    """Correlate independently validated private read metadata, not values.
+
+    A valid independent Control Room proof can be outside this particular
+    viewer exercise. Such a proof is not invalid; it simply does not prove
+    the combined window. Never substitute temporal proximity for identity.
+    """
+    child=value["child"]
+    generation=value["generations"][1]
+    if first["media"]["generation_id"]!=generation or last["media"]["generation_id"]!=generation:
+        return False
+    events=[row for row in rows if row.event_type==TRANSITION
+            and row.details["viewer_id"]==child]
+    admitted=[row for row in events if row.details["operation"]=="heartbeat"
+              and row.details["source"].startswith("desktop_visible:")
+              and row.details["generation_id"]==generation]
+    ended=[row for row in events if row.details["operation"]=="leave"
+           and row.details["source"]=="desktop_absolute_timeout"]
+    if not admitted or len(ended)!=1:
+        return False
+    return (utc(admitted[0].created_at)<=stamp(first["sampled_at"])
+            <stamp(last["media"]["last_manifest_at"])<=stamp(last["sampled_at"])
+            <=utc(ended[0].created_at))
+
+
+def observe_browser_receipt(session, client_id, functional, *, runtime_commit, now, control_pair=None):
     """Read-only revalidation; never promotes a release by itself."""
     from .clientflow_qualification_media_overlap import journal as rd_journal
     sid=functional.get("session_id")
@@ -572,4 +597,8 @@ def observe_browser_receipt(session, client_id, functional, *, runtime_commit, n
         return None
     result=verify_browser_receipt(value["receipt"],rows,sid=sid,binding=binding,now=now)
     verify_generation_history(session,value["receipt"],rows,client_id=client_id,now=now)
+    if control_pair is not None:
+        first,last=control_pair
+        result["coordinated_rd_livestream_control_pair_reverified"]=control_pair_in_child_window(
+            value["receipt"],rows,first,last)
     return result

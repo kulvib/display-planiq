@@ -146,6 +146,14 @@ must revalidate the evidence and existing authority. No manual gate setter.
    may have been issued, the original 480-second cooldown remains. Older
    backends retain checkpoint-only polling. This is scheduling integration,
    not a replacement for the ordinary UI trust boundary above.
+   I315-C9 preserves the previously verified functional and coordinated
+   session when a later bounded attempt is needed solely for a missing
+   eligible local Control Room receipt. Both the RD three-attempt/cooldown
+   limit and the independent private read budget remain in force. A combined
+   supporting observation additionally requires the exact resumed-child
+   media generation and both private read timestamps within that child's
+   verified visible interval. A missing correlation does not invalidate
+   otherwise independent valid receipts or establish ordinary operator UI PASS.
 5. Verify the fresh complete exact 33-gate report, independently recheck
    promotion eligibility and only then close #614; complete final document
    consolidation and actual deployed-version verification before closing
