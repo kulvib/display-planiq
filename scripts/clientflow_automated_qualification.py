@@ -479,7 +479,25 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                             local_browser = local_control.observe(session, client_id,
                                 runtime_commit=expected_runtime_commit, now=now)
                         except (ValueError, RuntimeError, OSError, TypeError, KeyError, AttributeError):
-                            pass
+                            checks.append(_entry(name,"FAIL","authenticated_local_control_room_journal"))
+                            continue
+                        if local_browser is not None:
+                            if (not isinstance(local_browser,dict)
+                                    or local_browser.get("client_id")!=client_id
+                                    or local_browser.get("deployment_id")!=latest.id
+                                    or local_browser.get("boot_id")!=live[0]["evidence"]["boot_id"]
+                                    or local_browser.get("runtime_commit")!=expected_runtime_commit
+                                    or local_browser.get("release_id")!=policy.target["target_release_id"]
+                                    or local_browser.get("source_commit")!=policy.target["source_commit"]
+                                    or local_browser.get("revision")!=policy.revision
+                                    or not all(local_browser.get(k) is True for k in (
+                                        "local_control_read_pair_reverified","local_control_worker_result_reverified",
+                                        "exact_projection_digests_verified","media_history_reverified"))
+                                    or not all(local_browser.get(k) is False for k in (
+                                        "browser_qualification","physical_qualification",
+                                        "promotion_authorized","deployment_authorized"))):
+                                checks.append(_entry(name,"FAIL","authenticated_local_control_room_journal"))
+                                continue
                     support = {"projection":proof,"local_browser":local_browser} if local_browser else proof
                     checks.append(_entry(name,"NOT_OBSERVED","authenticated_control_room_projection_only",
                         **({"supporting_evidence":support} if support else {})))

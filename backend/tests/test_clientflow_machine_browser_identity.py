@@ -256,7 +256,7 @@ def test_final_receipt_binds_actual_server_responses_and_original_oidc(scope, mo
 
 
 @pytest.mark.parametrize("fresh", [False, True])
-def test_second_read_requires_elapsed_time_and_new_durable_status(scope, monkeypatch, fresh):
+def test_second_read_requires_elapsed_time_and_new_durable_status(scope, monkeypatch, fresh, caplog):
     from contextlib import contextmanager
     from datetime import datetime, timezone, timedelta
     from service1 import clientflow_machine_browser_projection as projection
@@ -283,6 +283,7 @@ def test_second_read_requires_elapsed_time_and_new_durable_status(scope, monkeyp
             key.sign(identity.READ_DOMAIN+identity.canonical(signed)).hex())
 
     read(1)
-    with pytest.raises(identity.Pending):
+    with caplog.at_level("INFO"), pytest.raises(identity.Pending):
         read(2)
     assert identity._verified is None
+    assert "machine_browser_read_pending phase=automatic_refresh_advance sequence=2" in caplog.text

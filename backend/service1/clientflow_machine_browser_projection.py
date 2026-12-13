@@ -6,6 +6,7 @@ client, a credential, raw runtime payload, kiosk URL, MAC or IP address.
 No user is fabricated and no release/physical PASS is generated.
 """
 import hashlib
+import logging
 
 from fastapi.encoders import jsonable_encoder
 
@@ -201,6 +202,15 @@ def verified_control_projection(session, policy, bound, scope, *, now):
 
 
 def observe(session, policy, epoch, bound, scope, *, now):
-    public, _, _, _ = verified_control_projection(session, policy, bound, scope, now=now)
-    fleet = observe_release_surface(session, policy, epoch, scope, now=now)
-    return jsonable_encoder({"control": public, "release": fleet})
+    # Fixed content-free diagnostic phases for the browser read's generic
+    # HTTP denial; never log projected values or credential/identity fields.
+    phase="control_projection"
+    try:
+        public, _, _, _ = verified_control_projection(session, policy, bound, scope, now=now)
+        phase="release_surface"
+        fleet = observe_release_surface(session, policy, epoch, scope, now=now)
+        phase="response_encoding"
+        return jsonable_encoder({"control": public, "release": fleet})
+    except (ValueError,RuntimeError,OSError,TypeError,KeyError,AttributeError):
+        logging.getLogger(__name__).info("machine_browser_projection_pending phase=%s",phase)
+        raise

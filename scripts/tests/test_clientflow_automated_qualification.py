@@ -38,6 +38,8 @@ def observed(monkeypatch):
     monkeypatch.setattr(native,"observe_functional",lambda *a,**k:None)
     from service1 import clientflow_machine_browser_read_receipt as machine_browser
     monkeypatch.setattr(machine_browser,"observe",lambda *a,**k:None)
+    from service1 import clientflow_local_control_room_transport as local_control
+    monkeypatch.setattr(local_control,"observe",lambda *a,**k:None)
     return policy, database
 
 
@@ -572,6 +574,30 @@ def test_control_room_requires_exact_current_signed_browser_values_and_refresh(m
     assert state("browser_release_administration")=="NOT_OBSERVED"
     projection["update_inventory_projection_verified"]=False
     assert state(gate)=="NOT_OBSERVED"
+
+    # A scoped local worker cannot stand in for the ordinary UI receipt.
+    # Nevertheless a malformed durable journal must not silently disappear.
+    from service1 import clientflow_local_control_room_transport as local_control
+    monkeypatch.setattr(browser,"observe",lambda *a,**k:None)
+    projection["update_inventory_projection_verified"]=True
+    local_proof={"client_id":3,"deployment_id":"epoch","boot_id":"boot",
+        "runtime_commit":"c"*40,"release_id":policy.target["target_release_id"],
+        "source_commit":policy.target["source_commit"],"revision":policy.revision,
+        **dict.fromkeys(("local_control_read_pair_reverified","local_control_worker_result_reverified",
+                        "exact_projection_digests_verified","media_history_reverified"),True),
+        **dict.fromkeys(("browser_qualification","physical_qualification",
+                        "promotion_authorized","deployment_authorized"),False)}
+    monkeypatch.setattr(local_control,"observe",lambda *a,**k:local_proof)
+    row=next(r for r in run()["checks"] if r["check"]==gate)
+    assert row["state"]=="NOT_OBSERVED" and row["supporting_evidence"]["local_browser"]==local_proof
+    for patch in ({"boot_id":"foreign"},{"client_id":4},{"deployment_authorized":True},
+                  {"exact_projection_digests_verified":False}):
+        monkeypatch.setattr(local_control,"observe",lambda *a,**k:{**local_proof,**patch})
+        assert state(gate)=="FAIL"
+    def invalid(*a,**k):
+        raise ValueError("Invalid local receipt")
+    monkeypatch.setattr(local_control,"observe",invalid)
+    assert state(gate)=="FAIL"
 
 
 def test_machine_release_browser_requires_exact_shared_surface_and_both_physical_cycles(monkeypatch, observed):

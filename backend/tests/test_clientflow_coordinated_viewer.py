@@ -223,7 +223,9 @@ def test_generation_publication_is_journaled_without_faking_visibility(monkeypat
 
 
 @pytest.mark.parametrize("damage",["none","late_lane","wrong_deadline","old_proof","missing_input_completion",
-                                  "wrong_tunnel","wrong_disconnected","foreign_proof","changed_media"])
+                                  "wrong_tunnel","wrong_disconnected","foreign_proof","changed_media",
+                                  "foreign_generation_client","missing_generation","stale_generation",
+                                  "no_publication","timing_disagreement"])
 def test_durable_coordinated_receipt_uses_retired_relay_not_later_cleanup(monkeypatch,damage):
     from service1 import clientflow_qualification_media_overlap as overlap
     bound={k:"exact-"+k for k in overlap.SHARED}
@@ -245,7 +247,12 @@ def test_durable_coordinated_receipt_uses_retired_relay_not_later_cleanup(monkey
         details={"transport_retired_at":at(197).isoformat(),"result":{"input_completed":{}}})
     row=SimpleNamespace(id=SID,expires_at=at(360),disconnected_at=at(197))
     added=[]
-    session=SimpleNamespace(get=lambda *a:row,add=added.append)
+    generation_rows={ident:SimpleNamespace(id=ident,client_id=3,state="stopped",
+        error_code=None,created_at=at(start),started_at=at(start+1),
+        last_manifest_at=at(start+2),last_upload_at=at(start+3),last_sequence=3)
+        for ident,start in zip(generations,(1,82,182))}
+    session=SimpleNamespace(get=lambda model,key:row if model is lane.RemoteDesktopSession
+                            else generation_rows.get(key),add=added.append)
     monkeypatch.setattr(lane.managed,"lock_system_client",lambda *a:None)
     monkeypatch.setattr(lane.rd,"functional_context",lambda *a,**k:bound)
     monkeypatch.setattr(lane.marker,"context",lambda *a,**k:binding["livestream"])
@@ -260,6 +267,11 @@ def test_durable_coordinated_receipt_uses_retired_relay_not_later_cleanup(monkey
     if damage=="missing_input_completion": del proof.details["result"]["input_completed"]
     if damage=="wrong_tunnel": binding["tunnel_id"]=str(uuid.uuid4())
     if damage=="wrong_disconnected": row.disconnected_at=at(198)
+    if damage=="foreign_generation_client": generation_rows[generations[0]].client_id=4
+    if damage=="missing_generation": del generation_rows[generations[0]]
+    if damage=="stale_generation": generation_rows[generations[0]].created_at=at(-1)
+    if damage=="no_publication": generation_rows[generations[0]].last_manifest_at=None
+    if damage=="timing_disagreement": value["long_hidden_ms"]=37000
     if damage not in {"none","foreign_proof","changed_media"}:
         with pytest.raises(ValueError):
             lane.record_browser_receipt(session,SID,bound,value,now=at(220))

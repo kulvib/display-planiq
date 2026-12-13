@@ -19,7 +19,7 @@ from . import clientflow_native_rdp_qualification as rd
 from . import livestream_v2 as media
 from .clientflow_file_qualification import events, server_event
 from .clientflow_rd_qualification_binding import require, utc
-from .livestream_v2_models import LivestreamV2Viewer
+from .livestream_v2_models import LivestreamV2Generation, LivestreamV2Viewer
 from .remote_desktop_session_models import RemoteDesktopSession, RemoteDesktopSessionEvent
 from .routers.livestream_media import manifest_generation, safe_client_dir
 
@@ -345,7 +345,7 @@ def close(session, cid, sid, *, now):
     append(session, sid, CLOSE, {"binding": binding}, rows, now=now)
 
 
-def verify_trace(rows, *, sid, binding, now):
+def verify_trace(rows, *, sid, binding, now, timings=None):
     """Supporting server receipt only. No CDP visibility or pixel inference."""
     require(isinstance(rows, list) and 2 <= len(rows) <= MAX_TRANSITIONS+2
             and rows[0].event_type == START and rows[-1].event_type == CLOSE
@@ -398,6 +398,9 @@ def verify_trace(rows, *, sid, binding, now):
             and utc(resume.created_at) < utc(start.created_at)+timedelta(seconds=media.DESKTOP_VIEW_SECONDS)
             and utc(restarted.created_at) >= utc(absolute_end.created_at),
             "Server viewer chronology differs")
+    if timings is not None:
+        timings.update(short_hidden_ms=round(short*1000),long_hidden_ms=round(long*1000),
+                       absolute_ms=round(total*1000))
     return {"server_viewer_lifecycle_reverified": True, "browser_playback_verified": False,
             "tab_visibility_verified": False, "concurrent_operator_ui_verified": False,
             "physical_qualification": False, "promotion_authorized": False, "deployment_authorized": False}
@@ -409,7 +412,8 @@ def verify_browser_receipt(value, rows, *, sid, binding, now):
     This is still a supporting receipt: durable authenticated worker result,
     current installation and functional RDP proof must be checked separately.
     """
-    verify_trace(rows,sid=sid,binding=binding,now=now)
+    timings={}
+    verify_trace(rows,sid=sid,binding=binding,now=now,timings=timings)
     require(isinstance(value,dict) and set(value)=={"root","child","restart","generations",
         "video_geometry","short_hidden_ms","long_hidden_ms","absolute_ms"},
         "Exact coordinated browser receipt required")
@@ -433,7 +437,9 @@ def verify_browser_receipt(value, rows, *, sid, binding, now):
             <=max(physical.values())*4,"Browser video proportions differ")
     for field,low,high in (("short_hidden_ms",24000,29999),("long_hidden_ms",29000,37000),
                            ("absolute_ms",177000,185000)):
-        require(type(value[field]) is int and low<=value[field]<=high,"Browser lifecycle timing differs")
+        require(type(value[field]) is int and low<=value[field]<=high
+                and abs(value[field]-timings[field])<=RECEIPT_TOLERANCE_SECONDS*1000,
+                "Browser lifecycle timing differs from authenticated server chronology")
     return {"browser_receipt_matches_server":True,"physical_qualification":False,
             "promotion_authorized":False,"deployment_authorized":False}
 
@@ -462,6 +468,37 @@ def verified_binding_interval(session,sid,bound,binding,transport,proof,rows):
             "Coordinated evidence outside authenticated RD interval")
 
 
+def verify_generation_history(session, value, rows, *, client_id, now):
+    """Corroborate each browser generation with the durable publisher row.
+
+    A viewer heartbeat can identify a starting generation, but it does not
+    establish that media was published. The browser receipt must already
+    have been checked against the exact viewer journal and RD interval.
+    """
+    admitted=utc(rows[0].created_at)
+    closed=utc(rows[-1].created_at)
+    for ident in set(value["generations"]):
+        generation=session.get(LivestreamV2Generation,ident)
+        require(generation is not None and generation.id==ident
+                and generation.client_id==client_id
+                and generation.state in {"running","stopping","stopped","superseded"}
+                and generation.error_code is None
+                and all(getattr(generation,k) is not None for k in (
+                    "created_at","started_at","last_manifest_at","last_upload_at"))
+                and type(generation.last_sequence) is int and generation.last_sequence>=0,
+                "Coordinated media publication history unavailable")
+        require(admitted<=utc(generation.created_at)<=utc(generation.started_at)<=closed
+                and utc(generation.started_at)<=utc(generation.last_manifest_at)
+                    <=utc(generation.last_upload_at)<=utc(now),
+                "Coordinated media publication chronology differs")
+        # At least one real viewer heartbeat named this generation inside
+        # the lane. Do not equate later publication alone with playback.
+        require(any(r.event_type==TRANSITION and r.details["operation"]=="heartbeat"
+                    and r.details["generation_id"]==ident
+                    and utc(generation.created_at)<=utc(r.created_at)<=closed for r in rows),
+                "Coordinated generation not observed inside viewer lane")
+
+
 def record_browser_receipt(session, sid, bound, value, *, now):
     """Persist only after the independent RD proof and owned viewer trace."""
     from .clientflow_qualification_media_overlap import journal as rd_journal
@@ -477,6 +514,7 @@ def record_browser_receipt(session, sid, bound, value, *, now):
     current=marker.context(session,bound["client_id"],runtime_commit=bound["runtime_commit"],now=now)
     require(current==binding["livestream"],"Current Livestream binding differs")
     verify_browser_receipt(value,rows,sid=sid,binding=binding,now=now)
+    verify_generation_history(session,value,rows,client_id=bound["client_id"],now=now)
     session.add(RemoteDesktopSessionEvent(id=str(uuid.uuid4()),remote_desktop_session_id=sid,
         event_type=rd.COORDINATED_BROWSER_PROOF,created_at=utc(now).replace(tzinfo=None),
         details={"binding":binding,"rd_proof_id":proof.id,"receipt":value}))
@@ -509,4 +547,6 @@ def observe_browser_receipt(session, client_id, functional, *, runtime_commit, n
     current=marker.context(session,client_id,runtime_commit=runtime_commit,now=now)
     if current!=binding["livestream"]:
         return None
-    return verify_browser_receipt(value["receipt"],rows,sid=sid,binding=binding,now=now)
+    result=verify_browser_receipt(value["receipt"],rows,sid=sid,binding=binding,now=now)
+    verify_generation_history(session,value["receipt"],rows,client_id=client_id,now=now)
+    return result

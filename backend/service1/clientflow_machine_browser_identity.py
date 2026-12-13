@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -219,6 +220,8 @@ def read_projection(commit, lease_id, sequence, signature):
             and isinstance(signature, str) and SIGNATURE.fullmatch(signature))
     if not _lock.acquire(blocking=False):
         raise Busy("Read lease occupied")
+    phase="signed_read_admission"
+    consumed=False
     try:
         record = _verified
         require(record is not None and record["lease"]["id"] == lease_id
@@ -235,11 +238,15 @@ def read_projection(commit, lease_id, sequence, signature):
         record["next_sequence"] += 1
         # A failed or uncertain live read invalidates all remaining reads.
         _verified = None
+        consumed=True
+        phase="current_live_scope"
         from .clientflow_machine_browser_projection import observe
         with live_scope(commit) as (session, policy, epoch, bound, scope, now):
             if scope != record["scope"]:
                 raise Pending("Qualification epoch changed")
+            phase="application_projection"
             result = observe(session, policy, epoch, bound, scope, now=now)
+        phase="response_binding"
         require(int(time.time()) < record["lease"]["expires_at"])
         response = {"schema_version": 4, "scope": scope, "sequence": sequence,
                     "sampled_at": now.isoformat(), "projection": result,
@@ -251,13 +258,21 @@ def read_projection(commit, lease_id, sequence, signature):
         from . import clientflow_machine_browser_read_receipt as receipt
         entry = receipt.read_metadata(response,
             hashlib.sha256(JSONResponse(response).body).hexdigest())
-        if sequence == 2 and (not receipt.advances_read(record["reads"][0], entry)
-                              or record["reads"][0]["history_sha256"] != entry["history_sha256"]
-                              or record["reads"][0]["release_surface_sha256"] != entry["release_surface_sha256"]):
-            raise Pending("Fresh automatic status observation unavailable")
+        if sequence == 2:
+            phase="automatic_refresh_advance"
+            if not receipt.advances_read(record["reads"][0],entry):
+                raise Pending("Fresh automatic status observation unavailable")
+            phase="stable_release_history"
+            if (record["reads"][0]["history_sha256"]!=entry["history_sha256"]
+                    or record["reads"][0]["release_surface_sha256"]!=entry["release_surface_sha256"]):
+                raise Pending("Stable release surface changed")
         record["reads"].append(entry)
         _verified = record
         return response
+    except (ValueError,RuntimeError,OSError,TypeError,KeyError,AttributeError):
+        if consumed:
+            logging.getLogger(__name__).info("machine_browser_read_pending phase=%s sequence=%d",phase,sequence)
+        raise
     finally:
         _lock.release()
 
