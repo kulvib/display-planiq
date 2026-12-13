@@ -269,9 +269,14 @@ def heartbeat(session, job, viewer_id, source, *, now):
                 if event.event_type==TRANSITION and event.details.get("operation")=="heartbeat"
                 and event.details.get("viewer_id")==viewer_id),None)
     if transition or prior is None or prior["generation_id"]!=generation_id:
+        # The production heartbeat allocates its viewer and may create its
+        # generation after our admission timestamp. The journal must never
+        # precede the actual durable effect it names (including microseconds).
+        observed_at=max(utc(now),utc(row.created_at),utc(row.last_seen_at),
+                        utc(generation.created_at) if generation is not None else utc(now))
         append(session, job.session_id, TRANSITION, {"operation": "heartbeat", "viewer_id": viewer_id,
             "source": source, "generation_id": generation.id if generation else None},
-            history, now=now)
+            history, now=observed_at)
     return {"viewer_id": row.viewer_id, "generation_id": generation.id if generation else None,
             "generation_state": generation.state if generation else None}
 
@@ -316,7 +321,8 @@ def leave(session, job, viewer_id, source, *, now):
             and retired.end_reason == media.DESKTOP_LEAVE_REASONS.get(source, "leave"),
             "Production viewer retirement differs")
     append(session, job.session_id, TRANSITION, {"operation": "leave", "viewer_id": viewer_id,
-        "source": source, "generation_id": None}, history, now=now)
+        "source": source, "generation_id": None}, history,
+        now=max(utc(now),utc(retired.ended_at)))
     return {"viewer_id": viewer_id, "retired": True}
 
 
@@ -363,9 +369,13 @@ def close(session, cid, sid, *, now):
                 viewer_id=row.viewer_id, source="qualification_closed")
     # Normal viewer reconciliation owns producer stop; never explicitly stop
     # another viewer or override a manual stop latch.
-    require(all(row.ended_at is not None for row in viewer_rows(session, cid, sid)),
+    retired=viewer_rows(session,cid,sid)
+    require(all(row.ended_at is not None for row in retired),
             "Machine viewer retirement incomplete")
-    append(session, sid, CLOSE, {"binding": binding}, rows, now=now)
+    # Same chronology contract for terminal cleanup, including an explicit
+    # viewer_leave performed by the close operation itself.
+    observed_at=max([utc(now),*(utc(row.ended_at) for row in retired)])
+    append(session, sid, CLOSE, {"binding": binding}, rows, now=observed_at)
 
 
 def verify_trace(rows, *, sid, binding, now, timings=None):

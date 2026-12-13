@@ -222,7 +222,7 @@ def test_generation_publication_is_journaled_without_faking_visibility(monkeypat
     monkeypatch.setattr(lane,"current_lane",lambda *a,**k:(BINDING,history))
     monkeypatch.setattr(lane,"viewer_rows",lambda *a,**k:[prior])
     monkeypatch.setattr(lane.media,"viewer_heartbeat",lambda *a,**k:
-        (prior,SimpleNamespace(id=generation,state="running"),None))
+        (prior,SimpleNamespace(id=generation,state="running",created_at=at(1)),None))
     monkeypatch.setattr(lane,"append",lambda session,sid,kind,value,rows,**k:appended.append(value))
     value=lane.heartbeat(None,job,ROOT,"desktop_visible:1",now=at(2))
     assert value["generation_id"]==generation
@@ -384,3 +384,48 @@ def test_control_pair_requires_exact_resumed_child_generation_and_interval(damag
     if damage=="missing_retirement":
         rows=[row for row in rows if row.details.get("source")!="desktop_absolute_timeout"]
     assert lane.control_pair_in_child_window(value,rows,first,last)==(damage=="none")
+
+
+def test_first_viewer_journal_cannot_precede_production_generation_creation(monkeypatch):
+    # Simulate the real nested production calls: viewer_heartbeat assigns
+    # its own UTC timestamp and request_start creates a generation later.
+    # No extra heartbeat or phase change should be needed to prove creation.
+    received=at(1)
+    created=received+timedelta(microseconds=500)
+    first=viewer(created=1,seen=1)
+    first.principal_key=lane.principal_key(SID)
+    generation=SimpleNamespace(id=str(uuid.uuid4()),client_id=3,state="running",
+        error_code=None,created_at=created,started_at=at(2),
+        last_manifest_at=at(3),last_upload_at=at(4),last_sequence=1)
+    rows=trace()[:1]
+    job=SimpleNamespace(client_id=3,session_id=SID)
+    monkeypatch.setattr(lane,"current_lane",lambda *a,**k:(BINDING,rows))
+    monkeypatch.setattr(lane,"viewer_rows",lambda *a,**k:[])
+    monkeypatch.setattr(lane.media,"viewer_heartbeat",lambda *a,**k:(first,generation,None))
+    session=SimpleNamespace(add=rows.append,flush=lambda:None,get=lambda *a:generation)
+    lane.heartbeat(session,job,ROOT,"desktop_visible:1",now=received)
+    assert rows[-1].details["generation_id"]==generation.id
+    assert lane.utc(rows[-1].created_at)==created
+    lane.append(session,SID,lane.CLOSE,{"binding":BINDING},rows,now=at(5))
+    lane.verify_generation_history(session,{"generations":[generation.id]},rows,client_id=3,now=at(6))
+    # The original pre-mutation timestamp must still be rejected.
+    rows[1].created_at=received
+    with pytest.raises(ValueError):
+        lane.verify_generation_history(session,{"generations":[generation.id]},rows,client_id=3,now=at(6))
+
+
+def test_close_journal_cannot_precede_actual_owned_viewer_retirement(monkeypatch):
+    rows=trace()[:2]
+    owned=viewer()
+    ended=at(3)+timedelta(microseconds=500)
+    monkeypatch.setattr(lane.managed,"lock_system_client",lambda *a:None)
+    monkeypatch.setattr(lane,"journal",lambda *a:rows)
+    monkeypatch.setattr(lane,"viewer_rows",lambda *a:[owned])
+    def leave(*a,**k):
+        owned.ended_at=ended
+        return owned
+    monkeypatch.setattr(lane.media,"viewer_leave",leave)
+    session=SimpleNamespace(add=rows.append,flush=lambda:None)
+    lane.close(session,3,SID,now=at(3))
+    assert rows[-1].event_type==lane.CLOSE
+    assert lane.utc(rows[-1].created_at)==ended
