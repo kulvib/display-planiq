@@ -438,9 +438,33 @@ def verify_browser_receipt(value, rows, *, sid, binding, now):
             "promotion_authorized":False,"deployment_authorized":False}
 
 
+
+def verified_binding_interval(session,sid,bound,binding,transport,proof,rows):
+    """Use independently retired transport, never the later cleanup timestamp."""
+    from .clientflow_qualification_media_overlap import SHARED
+    row=session.get(RemoteDesktopSession,sid)
+    require(row is not None and row.id==sid and isinstance(binding,dict)
+            and set(binding)=={"rd","livestream","tunnel_id","deadline"}
+            and isinstance(binding["livestream"],dict) and binding["rd"]==bound
+            and binding["tunnel_id"]==transport.id
+            and all(binding["livestream"].get(k)==bound[k] for k in SHARED)
+            and stamp(binding["deadline"])==utc(row.expires_at),
+            "Coordinated evidence binding differs")
+    # rd_journal has already validated this exact proof and its cleanup receipt.
+    require(isinstance(proof.details,dict) and "transport_retired_at" in proof.details
+            and isinstance(proof.details.get("result"),dict)
+            and "input_completed" in proof.details["result"],
+            "Independent retired transport and input completion required")
+    retired=stamp(proof.details["transport_retired_at"])
+    require(bool(rows) and utc(transport.created_at)<=utc(rows[0].created_at)
+            <=utc(rows[-1].created_at)<=retired==utc(row.disconnected_at)
+            <=min(utc(row.expires_at),utc(proof.created_at)),
+            "Coordinated evidence outside authenticated RD interval")
+
+
 def record_browser_receipt(session, sid, bound, value, *, now):
     """Persist only after the independent RD proof and owned viewer trace."""
-    from .clientflow_qualification_media_overlap import journal as rd_journal, SHARED
+    from .clientflow_qualification_media_overlap import journal as rd_journal
     managed.lock_system_client(session,bound["client_id"])
     require(rd.functional_context(session,bound["client_id"],runtime_commit=bound["runtime_commit"],
                 now=now,execution=True)==bound,"Current RDP binding differs")
@@ -449,10 +473,7 @@ def record_browser_receipt(session, sid, bound, value, *, now):
     require(bool(rows) and not events(session,sid,rd.COORDINATED_BROWSER_PROOF),
             "Missing or duplicate coordinated browser evidence")
     binding=rows[0].details["binding"]
-    require(binding["rd"]==bound and binding["tunnel_id"]==transport.id
-            and all(binding["livestream"][k]==bound[k] for k in SHARED)
-            and utc(transport.created_at)<=utc(rows[0].created_at)<=utc(rows[-1].created_at)
-                <=utc(proof.created_at),"Coordinated evidence outside authenticated RD interval")
+    verified_binding_interval(session,sid,bound,binding,transport,proof,rows)
     current=marker.context(session,bound["client_id"],runtime_commit=bound["runtime_commit"],now=now)
     require(current==binding["livestream"],"Current Livestream binding differs")
     verify_browser_receipt(value,rows,sid=sid,binding=binding,now=now)
@@ -463,7 +484,7 @@ def record_browser_receipt(session, sid, bound, value, *, now):
 
 def observe_browser_receipt(session, client_id, functional, *, runtime_commit, now):
     """Read-only revalidation; never promotes a release by itself."""
-    from .clientflow_qualification_media_overlap import journal as rd_journal, SHARED
+    from .clientflow_qualification_media_overlap import journal as rd_journal
     sid=functional.get("session_id")
     if not rd._uuid(sid):
         return None
@@ -483,12 +504,9 @@ def observe_browser_receipt(session, client_id, functional, *, runtime_commit, n
             and isinstance(value,dict) and set(value)=={"binding","rd_proof_id","receipt"}
             and value["rd_proof_id"]==proof.id,"Invalid coordinated browser journal")
     binding=value["binding"]
-    require(binding["rd"]==bound and binding["tunnel_id"]==transport.id
-            and all(binding["livestream"][k]==bound[k] for k in SHARED),"Coordinated binding differs")
+    rows=journal(session,sid)
+    verified_binding_interval(session,sid,bound,binding,transport,proof,rows)
     current=marker.context(session,client_id,runtime_commit=runtime_commit,now=now)
     if current!=binding["livestream"]:
         return None
-    rows=journal(session,sid)
-    require(bool(rows) and utc(transport.created_at)<=utc(rows[0].created_at)
-            <=utc(rows[-1].created_at)<=utc(proof.created_at),"Coordinated chronology differs")
     return verify_browser_receipt(value["receipt"],rows,sid=sid,binding=binding,now=now)

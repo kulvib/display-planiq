@@ -476,8 +476,10 @@ def test_release_admin_support_never_promotes_browser_gate(monkeypatch, observed
     assert not report["promotion_authorized"]
 
 
-def test_server_media_overlap_never_awards_browser_concurrency(monkeypatch, observed):
+@pytest.mark.parametrize("scenario",["absent","coordinated","invalid_session","invalid_receipt"])
+def test_server_media_overlap_never_awards_browser_concurrency(monkeypatch, observed, scenario):
     from service1 import clientflow_native_rdp_qualification as native
+    from service1 import clientflow_coordinated_viewer as coordinated
     from service1 import clientflow_qualification_media_overlap as overlap
     from service1 import clientflow_file_qualification as files
     from service1 import clientflow_terminal_qualification as terminal
@@ -489,13 +491,35 @@ def test_server_media_overlap_never_awards_browser_concurrency(monkeypatch, obse
     live=[{"check":name,"state":"PASS","source":"synthetic"} for name in qualification.LIVE_REQUIRED]
     live[0]["evidence"]={"boot_id":"test-only"}
     monkeypatch.setattr(qualification,"observe_live_runtime",lambda *a:live)
-    monkeypatch.setattr(native,"observe_functional",lambda *a,**k:{"session_id":"test"})
+    sid="00000000-0000-4000-8000-000000000003"
+    monkeypatch.setattr(native,"observe_functional",lambda *a,**k:
+        {"session_id":"test" if scenario=="invalid_session" else sid})
     proof={"server_media_publication_during_verified_rdp":True,
            "tab_visibility_verified":False,"browser_playback_verified":False}
+    coordinated_proof={"browser_receipt_matches_server":True,"physical_qualification":False,
+                       "promotion_authorized":False,"deployment_authorized":False}
+    reads=[]
+    def events(session,session_id,kind):
+        assert session_id==sid and kind==native.COORDINATED_BROWSER_PROOF
+        reads.append(session_id)
+        return []
+    monkeypatch.setattr(coordinated,"events",events)
     monkeypatch.setattr(overlap,"observe",lambda *a,**k:proof)
-    row=next(r for r in run()["checks"] if r["check"]=="livestream_tab_visibility_and_concurrent_remote_desktop")
-    assert row["state"]=="NOT_OBSERVED" and row["supporting_evidence"]==proof
-    assert not run()["promotion_authorized"]
+    if scenario=="coordinated":
+        monkeypatch.setattr(coordinated,"observe_browser_receipt",lambda *a,**k:coordinated_proof)
+    if scenario=="invalid_receipt":
+        def invalid(*a,**k):
+            raise ValueError("Invalid coordinated journal")
+        monkeypatch.setattr(coordinated,"observe_browser_receipt",invalid)
+    report=run()
+    row=next(r for r in report["checks"] if r["check"]=="livestream_tab_visibility_and_concurrent_remote_desktop")
+    if scenario in {"invalid_session","invalid_receipt"}:
+        assert row["state"]=="FAIL" and "supporting_evidence" not in row
+    else:
+        assert row["state"]=="NOT_OBSERVED"
+        assert row["supporting_evidence"]==(coordinated_proof if scenario=="coordinated" else proof)
+    assert reads==([sid] if scenario=="absent" else [])
+    assert not report["promotion_authorized"]
 
 
 def test_control_room_requires_exact_current_signed_browser_values_and_refresh(monkeypatch, observed):

@@ -220,3 +220,64 @@ def test_generation_publication_is_journaled_without_faking_visibility(monkeypat
     assert value["generation_id"]==generation
     assert appended==[{"operation":"heartbeat","viewer_id":ROOT,
                        "source":"desktop_visible:1","generation_id":generation}]
+
+
+@pytest.mark.parametrize("damage",["none","late_lane","wrong_deadline","old_proof","missing_input_completion",
+                                  "wrong_tunnel","wrong_disconnected","foreign_proof","changed_media"])
+def test_durable_coordinated_receipt_uses_retired_relay_not_later_cleanup(monkeypatch,damage):
+    from service1 import clientflow_qualification_media_overlap as overlap
+    bound={k:"exact-"+k for k in overlap.SHARED}
+    bound.update(client_id=3,runtime_commit="c"*40,
+                 physical_display={"width":2560,"height":1080})
+    binding={"rd":bound,"livestream":{k:bound[k] for k in overlap.SHARED},
+             "tunnel_id":str(uuid.uuid4()),"deadline":at(360).isoformat()}
+    rows=trace()
+    rows[0].details["binding"]=rows[-1].details["binding"]=binding
+    generations=[str(uuid.uuid4()) for _ in range(3)]
+    for event in rows:
+        if event.event_type==lane.TRANSITION and event.details["operation"]=="heartbeat":
+            event.details["generation_id"]=generations[[ROOT,CHILD,RESTART].index(event.details["viewer_id"])]
+    value={"root":ROOT,"child":CHILD,"restart":RESTART,"generations":generations,
+           "video_geometry":{"width":1280,"height":540},"short_hidden_ms":26000,
+           "long_hidden_ms":30000,"absolute_ms":180000}
+    transport=SimpleNamespace(id=binding["tunnel_id"],created_at=at(0))
+    proof=SimpleNamespace(id=str(uuid.uuid4()),created_at=at(210),
+        details={"transport_retired_at":at(197).isoformat(),"result":{"input_completed":{}}})
+    row=SimpleNamespace(id=SID,expires_at=at(360),disconnected_at=at(197))
+    added=[]
+    session=SimpleNamespace(get=lambda *a:row,add=added.append)
+    monkeypatch.setattr(lane.managed,"lock_system_client",lambda *a:None)
+    monkeypatch.setattr(lane.rd,"functional_context",lambda *a,**k:bound)
+    monkeypatch.setattr(lane.marker,"context",lambda *a,**k:binding["livestream"])
+    monkeypatch.setattr(overlap,"journal",lambda *a,**k:(transport,proof))
+    monkeypatch.setattr(lane,"journal",lambda *a:rows)
+    monkeypatch.setattr(lane,"events",lambda *a:added.copy())
+    if damage=="late_lane":
+        proof.details["transport_retired_at"]=at(195).isoformat()
+        row.disconnected_at=at(195)
+    if damage=="wrong_deadline": binding["deadline"]=at(361).isoformat()
+    if damage=="old_proof": del proof.details["transport_retired_at"]
+    if damage=="missing_input_completion": del proof.details["result"]["input_completed"]
+    if damage=="wrong_tunnel": binding["tunnel_id"]=str(uuid.uuid4())
+    if damage=="wrong_disconnected": row.disconnected_at=at(198)
+    if damage not in {"none","foreign_proof","changed_media"}:
+        with pytest.raises(ValueError):
+            lane.record_browser_receipt(session,SID,bound,value,now=at(220))
+        assert not added
+        return
+    lane.record_browser_receipt(session,SID,bound,value,now=at(220))
+    assert len(added)==1 and added[0].event_type==lane.rd.COORDINATED_BROWSER_PROOF
+    if damage=="foreign_proof":
+        added[0].details["rd_proof_id"]=str(uuid.uuid4())
+        with pytest.raises(ValueError):
+            lane.observe_browser_receipt(session,3,{"session_id":SID},runtime_commit=bound["runtime_commit"],now=at(221))
+    else:
+        if damage=="changed_media":
+            monkeypatch.setattr(lane.marker,"context",lambda *a,**k:None)
+        observed=lane.observe_browser_receipt(session,3,{"session_id":SID},
+            runtime_commit=bound["runtime_commit"],now=at(221))
+        if damage=="changed_media":
+            assert observed is None
+        else:
+            assert observed=={"browser_receipt_matches_server":True,"physical_qualification":False,
+                              "promotion_authorized":False,"deployment_authorized":False}
