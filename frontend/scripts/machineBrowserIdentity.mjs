@@ -172,8 +172,13 @@ async function main(env) {
     return;
   }
   console.log("MACHINE_BROWSER_KEY=VERIFIED_NOT_AUTHORIZED");
-  const observation = await runMachineBrowserRead({verified, chrome:env.CHROME_PATH});
+  const observation = await runMachineBrowserRead({verified, chrome:env.CHROME_PATH,
+    onPending:stage=>{
+      assert.ok(["lease_budget","frontend_identity","initial_read","automatic_refresh_read"].includes(stage));
+      console.log("MACHINE_BROWSER_READ_PENDING_STAGE="+stage);
+    }});
   const stored = observation && await finalizeRead({verified,observation,token,runId:expected.runId});
+  if (observation && !stored) console.log("MACHINE_BROWSER_READ_PENDING_STAGE=receipt_finalization");
   console.log(stored ? "MACHINE_BROWSER_READ=SHARED_RELEASE_SURFACE_JOURNAL_VERIFIED_NOT_AUTHORIZED" : "MACHINE_BROWSER_READ=PENDING");
 }
 

@@ -1,3 +1,151 @@
+# 69F — current 33-gate qualification contract and historical 69F-C note
+
+Current source audit: I309, 2026-12-13. This is the ordered gate index for
+the current reviewed engineering exercise, not a replacement for the
+executable verifiers or a promotion grant. For the source-to-release
+sequence use [the release runbook](CLIENTFLOW_RELEASE_RUNBOOK.md) and
+[mandatory compatibility policy](CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md).
+For the browser trust boundary use [live operator browser observation](CLIENTFLOW_LIVE_OPERATOR_BROWSER_OBSERVATION.md).
+The original 69F-C historical design note is preserved verbatim below;
+its private staging and human acceptance instructions are superseded for
+the current ordinary workflow.
+
+## Canonical gate inventory
+
+The ordered identifiers are taken from
+`backend/service1/clientflow_qualification_summary.py` (MACHINE_REQUIRED +
+FUNCTIONAL_REQUIRED). The consumer is
+`scripts/clientflow_automated_qualification.py`; producers are under
+`backend/service1` or `scripts/clientflow_*`. The names below abbreviate
+module prefixes where evident. The exact executable predicates, schema,
+freshness constants and denial handling remain authoritative; this table
+is an index of the actual predicate and producer, not a second gate engine.
+
+| Gate | Independent verifier | PASS requirement / proof boundary |
+| --- | --- | --- |
+| `closed_order_policy` | `automated_qualification._observe_client` | Exact current registered policy has enabled=False. |
+| `exact_source_control_binding` | `managed.require_control_binding` | Exact DB release control and catalog bind to reviewed policy. |
+| `release_security_policy` | `managed.require_transition_security` | Current security floor, revocation and transition security are satisfied for the exact policy. |
+| `quiescent_release_authority` | `managed.require_quiescent_release_authority` | Existing authority inventory is quiescent at the observation time. |
+| `installation_and_recovery_interlocks` | `managed.require_managed_interlocks` | Existing managed install and recovery interlocks verified. |
+| `retained_store_exact` | `automated_qualification._observe_client` | Caller-owned secure store lock and actual store verifier return True; no caller report substitute. |
+| `reviewed_archive_provenance` | `automated_qualification._archive` | Exact policy target equals independently pinned archive snapshot, with approval/run/manifest/source-tree provenance. |
+| `client_inventory_complete` | `automated_qualification._inventory` | Complete DB inventory without blockers, all identities known; selected client online with exact durable target. |
+| `target_client_installation` | `managed.require_physical_target` | Authenticated completed exact target and live presence independently validated. |
+| `authenticated_recovery` | `automated_qualification._recovery_check` | Verified authenticated recovery inventory; local return follows only the verified original incoming edge. Aggregate recovery exception below. |
+| `live_domains_same_boot` | `qualification_live_runtime.observe_live_runtime` | Status/Display/System fresh durable online observations after latest installation, exact version and canonical common boot; independent LS/RD/Terminal domain identity and credential checks all PASS. |
+| `live_kiosk_runtime_and_fullscreen` | `qualification_live_runtime._kiosk` | Current reported running/requested kiosk, PID, fullscreen measurement freshness and fullscreen state. Planned sleep is NOT_OBSERVED, not a failure or PASS. |
+| `live_kiosk_lockdown` | `qualification_live_runtime._lockdown` | Schema 1, desired True, applied, enforcement.ok True. |
+| `live_critical_services` | `qualification_live_runtime._services` | Every CRITICAL_UNITS status active. |
+| `live_network_and_time` | `qualification_live_runtime._network` | Network ok/connected, NTP enabled/synced, timezone nonempty, fresh measured diagnostics and UTC time within defined skew. |
+| `live_display_configuration` | `qualification_live_runtime._configuration` | Exact desired revision/schema, agent-version-specific wire schema, configured kiosk URL and identical reported refresh interval. |
+| `live_update_inventory` | `qualification_live_runtime._inventory` | Broker socket, fresh apt-cache inventory and index, known counts/no error; fresh supported fwupd inventory with consistent count/availability and no error. |
+| `exact_release_source_ci` | `qualification_source_ci.matches_source_observation` | Canonical successful source-CI observation matches immutable target source commit, not a different deploy SHA. |
+| `current_boot_and_kiosk_content` | `qualification_live_runtime._kiosk_document / automated_qualification` | Authenticated decoded compositor surface for current running configured kiosk, with same-boot, fullscreen, lockdown and configuration gates PASS. This is software-rendered content, not a panel light measurement. |
+| `remote_desktop_connect_and_login` | `clientflow_native_rdp_qualification.observe_functional` | Exact native browser/root/relay journal with real login, input and geometry proof. Transport alone NOT_OBSERVED. |
+| `remote_desktop_pointer_click_drag_scroll_keyboard` | `clientflow_native_rdp_qualification.observe_functional` | Same independent functional journal and actual pointer/click/drag/scroll/keyboard exercise; cannot use transport or ordinary connected flag alone. |
+| `remote_desktop_zoom_fullscreen_resolution` | `clientflow_native_rdp_qualification.observe_functional` | Same independent functional journal; actual zoom/fullscreen/resolution and geometry checks. |
+| `livestream_actual_frames_and_proportions` | `clientflow_livestream_browser_qualification.observe` | Actual browser frames, native proportions, nonuniform decoded frames and independently bound expected visual content all True. Publication or unmarked decoded content alone NOT_OBSERVED. |
+| `livestream_tab_visibility_and_concurrent_remote_desktop` | `clientflow_operator_browser_receipt.observe / automated_qualification` | Independent functional RD plus trusted ordinary browser receipt, same runtime/deployment/boot, actual playback/tab visibility and simultaneous ordinary native RD. Concurrent publication alone NOT_OBSERVED. |
+| `terminal_round_trip` | `clientflow_terminal_qualification.observe` | Authenticated current standard PTY challenge round-trip. |
+| `file_transfer_round_trip` | `clientflow_file_qualification.observe` | Authenticated current private file area round-trip. |
+| `shout_out_round_trip` | `clientflow_visual_shout_qualification.observe` | Actual authenticated compositor Shout and restored browser surface; overlay lifecycle alone NOT_OBSERVED. |
+| `system_network_diagnostics_configuration_updates` | `qualification_control_room.observe / clientflow_operator_browser_receipt.observe` | All live gates PASS; exact current projection independently verifies five domains; trusted ordinary rendered values and automatic refresh on same deployment, boot and runtime. |
+| `browser_release_administration` | `qualification_release_administration.compare_projection / machine_browser_proof` | Closed exact release/version projection and both authenticated cycles; either trusted ordinary rendered/refresh/history receipt or independent v4 machine shared Releases proof (not a human receipt). First nine machine gates must PASS. |
+| `selected_server_rollback` | `qualification_reentry.observe_cycles` | Verified closed authenticated Server rollback and matching return journal. |
+| `selected_local_rollback` | `qualification_reentry.observe_cycles` | Verified closed authenticated Local rollback and matching return journal. |
+| `forward_reinstall_after_selected_rollback` | `qualification_reentry.observe_cycles` | Verified authenticated forward reinstall after at least one selected rollback; both separate rollback gates are independently required. |
+| `calendar_scheduled_sleep_wake_reboot` | `qualification_live_runtime.verify_calendar_cycle / _observe_calendar` | Actual scheduled off/wake chronology, exact client/credential/revision and installation, cross-boot reboot and restored kiosk; manual override, stale cycle or absent schedule proof does not pass. |
+
+### State and scope
+
+Machine structural checks fail closed if the exact assertion raises its
+denial exceptions. The runtime producer returns NOT_OBSERVED if current
+installation/presence prerequisites cannot be established; within an
+observed runtime a violated predicate is FAIL except explicitly recognized
+pending states (e.g. scheduled display sleep). Functional producers return
+PASS only from the verified evidence, FAIL on invalid evidence as specified
+by the consumer, NOT_OBSERVED for missing proof or unmet prerequisites.
+An isolated synthetic browser, CI, transport, availability or aggregate
+publication is never reclassified as physical input/pixel/ordinary login
+proof. A prior installation, boot, credential, policy or runtime may not
+satisfy a current gate.
+
+Every selected observed client runs all 33 checks. The aggregate contract
+rejects missing/extra gates, mismatched counts, false authority claims and
+empty-fleet PASS. The reviewed exercise scope selects at most one client
+and independently reports approved fleet size; do not confuse this with
+measured 100-client deployment. The exact release recovery aggregate has
+its separately validated coverage rule (verified, absent, unavailable,
+not_observed): at least one actual verified recovery, no unavailable or
+unobserved coverage, without cloning per-client PASS. Other gates require
+all clients in the observed scope. Both authorization flags in the
+observation remain false even at 33/33; independent promotion admission
+must revalidate the evidence and existing authority. No manual gate setter.
+
+## Current reviewed checkpoint, not a new physical result
+
+- PR #615, pre-I309 HEAD eff67e4d023e4d64be70fb29e0d1909cba487abe:
+  CI 49098982438, PostgreSQL 49098982487, Chrome 49098982443 all successful;
+  backend 5741 passed, 2 skipped, 20 subtests passed. The PR contains
+  99 changed files and 33 commits relative to main. Main push CI
+  48995966722 successful on dc52917298d3fba4ed85b7af557f0fd1613d6c3d.
+- Render 2026-12-13 10:36:27 UTC: same main, release 1.4.15/1265,
+  1 observed client, 27 PASS/0 FAIL/6 NOT_OBSERVED, no promotion authority.
+  Missing: three RD gates, LS visibility/concurrency, Control Room and
+  Releases. Calendar and LS actual content were not blockers in this
+  observation; a successor must independently re-establish their proof.
+- On 1265 the physical RD worker attempts are exhausted; prior physical
+  journal reached exercise_complete and browser_retired but failed cleanup
+  (I294 in #614). I294's ordering correction is on the review branch,
+  not installed. Do not reset the attempt budget or reinstall 1265 merely
+  to reproduce uninstalled code.
+- Main keyless run 49097480600: actual observation and key possession
+  verified, machine browser read pending. Its old output cannot
+  distinguish initial read, refresh or finalization; do not guess the
+  reason. I309 adds fixed pending-stage logs and validated aggregate
+  operator-browser readiness only. No identities, credentials, response
+  bodies or raw errors logged. Pending does not grant authority.
+
+## Closure sequence and explicit trust boundary
+
+1. Review the complete branch (including Chrome platform, versioned profile,
+   kiosk cursor, RD worker cleanup, HLS proof, shared presentation and
+   ordinary browser admission); exact green PR CI before merge, then exact
+   green main push CI. Source tests cannot prove the actual successor.
+2. Follow the runbook for reproducible candidate build, exact artifact
+   approval/independent archive/recovery and local-pair registration,
+   coordinated frontend/backend deployment and controlled ordinary release
+   exercise. Preserve central and permanent local three-release limits;
+   no routine pilot, no manual acceptance UI, no unnecessary deployments
+   or reinstalls. Verify actual Chrome executable/profile and 5s cursor
+   behavior, including legacy-profile rollback and natural calendar.
+3. Independently observe current native RD functional journal, both
+   authenticated Server/Local rollback-return cycles, and live machine
+   v4 shared Releases proof. The previous installation evidence is not
+   the next installation's evidence.
+4. The current ordinary runner requires an independently protected
+   workstation signing key and ordinary active non-impersonated user
+   login. I247 provisioning plus I308 exact fingerprint/runtime admission
+   are the existing approved path for an engineering browser test. The
+   ordinary receipt needs actual RD/LS tab behavior and Control Room values
+   and refresh. Missing genuine historical human receipts remain absent;
+   the independent v4 Releases path can verify its separate shared surface.
+   The current machine OIDC identity has no authority for ordinary RD or
+   private Control Room data. It cannot replace this ordinary receipt.
+   A fully unattended producer with equivalent actual functionality and
+   least-privilege authority remains an architectural requirement, not a
+   completed feature. Do not silently mint a user/session or reclassify
+   scoped read-only proof. Attended engineering login is not a permanent
+   superadministrator manual acceptance action.
+5. Verify the fresh complete exact 33-gate report, independently recheck
+   promotion eligibility and only then close #614; complete final document
+   consolidation and actual deployed-version verification before closing
+   #613. This index does not claim that broader documentation audit,
+   unattended authority design or physical qualification is complete.
+
+## Historical 69F-C note (superseded target design, retained evidence)
+
 # 69F-C – qualification staging and unified recovery gate
 
 Draft continuation; no live changes or deployment authority. A separately

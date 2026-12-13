@@ -162,14 +162,20 @@ async function scenario(mode){
       const expected=mode==="wrong_scope"?"Browser response scope differs":"Browser status timestamp did not advance";
       await assert.rejects(exerciseMachineBrowser(peer,verified),error=>error.code==="ERR_ASSERTION"&&error.message.includes(expected));
     }else{
-      const result=await exerciseMachineBrowser(peer,verified);
+      const stages=[];
+      const result=await exerciseMachineBrowser(peer,verified,stage=>stages.push(stage));
       if(mode==="success"){
+        assert.deepEqual(stages,[]);
         assert.ok(result&&result.rendered_read_pair===true&&result.automatic_refresh_verified===true&&
           result.fleet_search_round_trip===true&&result.machine_history_rendered===true&&result.release_surface_rendered===true);
         assert.deepEqual(result.response_sha256,server.hashes);
         assert.equal(result.machine_history_sha256,"f".repeat(64));
         assert.equal(result.release_surface_sha256,"e".repeat(64));
-      }else assert.equal(result,false);
+      }else{
+        assert.equal(result,false);
+        assert.deepEqual(stages,[mode==="wrong_commit"?"frontend_identity":
+          mode==="pending_second"?"automatic_refresh_read":"initial_read"]);
+      }
     }
     stage="evidence inventory";
     await Promise.all([...server.pending]);

@@ -146,3 +146,25 @@ def test_runner_rejects_mismatched_counts_and_pending(monkeypatch):
     assert runner.fetch() is None
     assert calls[1].full_url == runner.ENDPOINT
     assert calls[1].get_method() == "POST"
+
+
+def test_runner_logs_only_validated_aggregate_browser_readiness(monkeypatch, tmp_path, capsys):
+    projected = snapshot.project(report(), commit=HEAD, now=datetime.now(timezone.utc))
+    monkeypatch.setenv("GITHUB_SHA", HEAD)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "kulvib/display-planiq")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "outputs"))
+    monkeypatch.setattr(runner, "fetch", lambda: projected)
+    assert runner.main() == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 3
+    assert lines[0] == "LIVE_QUALIFICATION_EVIDENCE=OBSERVED_NOT_AUTHORIZED"
+    assert json.loads(lines[1]) == projected["qualification_counts"]
+    prefix = "OPERATOR_BROWSER_READINESS="
+    assert lines[2].startswith(prefix)
+    assert json.loads(lines[2][len(prefix):]) == projected["operator_browser_readiness"]
+    assert "must-not-export" not in "\n".join(lines)
+    assert "runtime_commit" not in lines[2]
+    assert (tmp_path / "outputs").read_text() == "observed=true\n"
+    assert json.loads((tmp_path / "clientflow-live-qualification-evidence.json").read_text()) == projected

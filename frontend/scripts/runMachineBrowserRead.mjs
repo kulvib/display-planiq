@@ -365,7 +365,9 @@ async function read(peer,verified,sequence) {
 // The same actual browser driver is mandatory in live qualification and
 // the isolated, synthetic CI executable test. No fixture mode exists in
 // the live entry point.
-export async function exerciseMachineBrowser(peer,verified) {
+// Fixed stage labels only. No raw CDP events, payloads, URLs, credentials or
+// asserted physical state are exported; false still means NOT_OBSERVED.
+export async function exerciseMachineBrowser(peer,verified,onPending=()=>{}) {
   await peer.send("Page.enable");
   await peer.send("Network.enable");
   await peer.send("Network.setCacheDisabled",{cacheDisabled:true});
@@ -378,14 +380,14 @@ export async function exerciseMachineBrowser(peer,verified) {
   const exact = await peer.evaluate(`(async()=>{const r=await fetch("/release.json",{cache:"no-store",credentials:"omit",redirect:"error"});
     if(!r.ok)return false;const v=await r.json();return v.product==="PlanIQ Display"&&v.component==="frontend"&&
     v.commit===${JSON.stringify(verified.scope.runtime_commit)};})()`,10000);
-  if (!exact) return false;
+  if (!exact) { onPending("frontend_identity"); return false; }
   await until(()=>peer.evaluate(`Boolean(document.querySelector(${JSON.stringify(SURFACE)}))`),15000);
   const first = await read(peer,verified,1);
-  if (!first) return false;
+  if (!first) { onPending("initial_read"); return false; }
   await filterFleet(peer,first.value);
   await historyRoundTrip(peer,first.value);
   const second = await read(peer,verified,2);
-  if (!second) return false;
+  if (!second) { onPending("automatic_refresh_read"); return false; }
   verifyReadPair(first.value,second.value,verified.scope);
   await filterFleet(peer,second.value);
   await historyRoundTrip(peer,second.value);
@@ -396,10 +398,13 @@ export async function exerciseMachineBrowser(peer,verified) {
     release_surface_rendered:true,release_surface_sha256:second.value.projection.release.surface_sha256};
 }
 
-export async function runMachineBrowserRead({verified,chrome}) {
+export async function runMachineBrowserRead({verified,chrome,onPending=()=>{}}) {
   assert.ok(typeof chrome === "string" && isAbsolute(chrome) && (await stat(chrome)).isFile());
   // Avoid starting with a lease that cannot cover a fresh browser session.
-  if (verified.lease.expires_at - Math.floor(Date.now()/1000) < 120) return false;
+  if (verified.lease.expires_at - Math.floor(Date.now()/1000) < 120) {
+    onPending("lease_budget");
+    return false;
+  }
   const profile = await mkdtemp(join(tmpdir(),"planiq-machine-browser-"));
   let child,peer;
   try {
@@ -418,7 +423,7 @@ export async function runMachineBrowserRead({verified,chrome}) {
     },20000);
     const target = await waitForMachineBrowserTarget(port,()=>!failed&&child.exitCode===null);
     peer = await connectMachineBrowser(target.webSocketDebuggerUrl,port);
-    return await exerciseMachineBrowser(peer,verified);
+    return await exerciseMachineBrowser(peer,verified,onPending);
   } finally {
     peer?.close();
     if (child && child.exitCode===null) {

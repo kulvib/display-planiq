@@ -605,3 +605,13 @@ def test_machine_release_browser_requires_exact_shared_surface_and_both_physical
     cycles.append({"installation_source":"local"})
     projection["installed_version_projection_verified"]=False
     assert gate()["state"]=="NOT_OBSERVED"
+
+
+def test_documented_gate_index_matches_canonical_order():
+    import re
+    from pathlib import Path
+    from service1.clientflow_qualification_summary import MACHINE_REQUIRED, FUNCTIONAL_REQUIRED
+    path = Path(__file__).resolve().parents[2] / "docs/PLANIQ_DISPLAY_69F_C_QUALIFICATION_GATES.md"
+    names = re.findall(r"^\| `([a-z_]+)` \|", path.read_text(encoding="utf-8"), flags=re.M)
+    assert tuple(names) == MACHINE_REQUIRED + FUNCTIONAL_REQUIRED
+    assert len(names) == len(set(names)) == 33

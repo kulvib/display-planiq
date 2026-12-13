@@ -1,6 +1,7 @@
 # ClientFlow release runbook — current operational workflow
 
-Status: 2026-12-06, 69F-I49. This is the current step-by-step entry point for
+Status: 2026-12-13, 69F-I309 gate index updated; engineering workflow
+originated at 69F-I49. This is the current step-by-step entry point for
 engineering releases; the [mandatory compatibility policy](CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md)
 defines the safety and evidence requirements, and the [canonical procedure](../CLIENTFLOW_RELEASE_PROCEDURE.md)
 describes the underlying build and transaction contracts. Historical phase notes are evidence,
@@ -24,6 +25,14 @@ not instructions to repeat old pins or pilot operations. This runbook does not i
   preserve their individual provenance. A successful CI on one is not proof of another.
 - A technically approved artifact for closed engineering verification is not an ordinary selectable
   release. Do not mark an unperformed physical, protocol, rollback or promotion check PASS.
+
+The [current 33-gate index](PLANIQ_DISPLAY_69F_C_QUALIFICATION_GATES.md)
+maps the independent producers, state boundaries and I309 handoff.
+It explicitly distinguishes source CI from current physical observation,
+and the existing protected ordinary browser runner from the keyless
+read-only machine surface. The fully unattended ordinary-equivalent
+producer is not established by source CI. Do not change trust or gate
+criteria to obtain a green report.
 
 ## 2. Workflow inventory and when to run each
 
