@@ -43,14 +43,17 @@ def exact_keys(value, keys):
 
 def encode_projection(value, sequence):
     # Strict allowlist before a private response can be handed to Chrome.
-    exact_keys(value, FLAGS | {"schema_version", "scope", "sequence", "sampled_at", "control", "private_fields"})
-    require(type(value["schema_version"]) is int and value["schema_version"] == 1
+    exact_keys(value, FLAGS | {"schema_version", "scope", "sequence", "sampled_at", "control", "private_fields", "media"})
+    require(type(value["schema_version"]) is int and value["schema_version"] == 2
             and type(value["sequence"]) is int and value["sequence"] == sequence
             and all(value[k] is False for k in FLAGS))
     exact_keys(value["scope"], SCOPE_KEYS)
     exact_keys(value["private_fields"], {"active_network_type", "active_network_ip",
                                          "active_network_interface", "kiosk_url"})
     require(all(isinstance(v, str) and 0 < len(v) <= 2048 for v in value["private_fields"].values()))
+    exact_keys(value["media"], {"generation_id", "generation_state", "generation_current",
+                               "agent_fresh", "media_recent", "producer_state", "last_manifest_at",
+                               "last_upload_at", "agent_reported_at", "sequence"})
     control = value["control"]
     exact_keys(control, {"client_id", "client_version", "ubuntu_version", "network_status",
                          "network_has_connection", "browser_fullscreen", "system_timezone",

@@ -1,6 +1,6 @@
 // Pure presentation shared by the ordinary Control Room and the scoped
 // machine read. No session, API, credentials, timers or order authority.
-import {ubuntuInventoryView, firmwareInventoryView, diagnosticServiceLevel} from "./controlRoomPresentation.mjs";
+import {ubuntuInventoryView, firmwareInventoryView, diagnosticServiceLevel, livestreamDiagnosticsView} from "./controlRoomPresentation.mjs";
 
 export function formatDateTime(value, withSeconds = false) {
   if (!value) return "ukendt";
@@ -158,4 +158,18 @@ export function chromePackageView(client) {
   if(row.state==="differs_from_active_lock"&&installed!==target)
     return {...result,label:"Afviger fra aktiv release",level:"error"};
   return result;
+}
+
+
+// Same diagnostic presentation as the ordinary panel. No viewer start or
+// claim that publication alone proves browser playback.
+export function localMediaDiagnosticRows(media) {
+  const view=livestreamDiagnosticsView(media);
+  return [
+    {proofKey:"media_generation",label:"Generation",value:view.state,level:view.level},
+    {proofKey:"media_producer",label:"Livestream-proces",value:view.process,level:view.processLevel},
+    {proofKey:"media_upload",label:"Seneste medieupload",value:formatDiagnosticDate(media.last_upload_at)},
+    {proofKey:"media_manifest",label:"Seneste manifest",value:formatDiagnosticDate(media.last_manifest_at)},
+    {proofKey:"media_agent",label:"Seneste agentrapport",value:formatDiagnosticDate(media.agent_reported_at)},
+  ];
 }

@@ -20,9 +20,9 @@ export function localControlOrigin(locationRef){
     locationRef.pathname===LOCAL_CONTROL_PATH&&!locationRef.search&&!locationRef.hash;
 }
 export function validateLocalControlProjection(value,sequence){
-  keys(value,["schema_version","scope","sequence","sampled_at","control","private_fields",
+  keys(value,["schema_version","scope","sequence","sampled_at","control","private_fields","media",
     "browser_qualification","physical_qualification","deployment_authorized","promotion_authorized"]);
-  require(value.schema_version===1&&value.sequence===sequence&&[1,2].includes(sequence)&&
+  require(value.schema_version===2&&value.sequence===sequence&&[1,2].includes(sequence)&&
     ["browser_qualification","physical_qualification","deployment_authorized","promotion_authorized"].every(k=>value[k]===false));
   validateReadScope(value.scope);
   const sampled=stamp(value.sampled_at);
@@ -37,6 +37,17 @@ export function validateLocalControlProjection(value,sequence){
   for(const time of [value.control.presence.status.status_reported_at,value.control.diagnostics.updated_at,value.control.diagnostics.client_time_utc]){
     require(stamp(time)<=sampled);
   }
+  const media=value.media;
+  keys(media,["generation_id","generation_state","generation_current","agent_fresh","media_recent",
+    "producer_state","last_manifest_at","last_upload_at","agent_reported_at","sequence"]);
+  require(typeof media.generation_id==="string"&&media.generation_id.length>0&&media.generation_id.length<=128&&
+    media.generation_state==="running"&&media.producer_state==="running"&&
+    media.generation_current===true&&media.agent_fresh===true&&media.media_recent===true&&
+    Number.isSafeInteger(media.sequence)&&media.sequence>=0&&stamp(media.last_manifest_at)<=stamp(media.last_upload_at));
+  for(const time of [media.last_manifest_at,media.last_upload_at]){
+    require(sampled-stamp(time)>=0&&sampled-stamp(time)<=45000);
+  }
+  require(sampled-stamp(media.agent_reported_at)>=0&&sampled-stamp(media.agent_reported_at)<=120000);
   return value;
 }
 export function verifyLocalControlPair(first,last){
@@ -46,7 +57,10 @@ export function verifyLocalControlPair(first,last){
     stamp(last.sampled_at)-stamp(first.sampled_at)>=LOCAL_CONTROL_REFRESH_MS&&
     stamp(last.control.presence.status.status_reported_at)>stamp(first.control.presence.status.status_reported_at)&&
     stamp(last.control.diagnostics.updated_at)>stamp(first.control.diagnostics.updated_at)&&
-    stamp(last.control.diagnostics.client_time_utc)>stamp(first.control.diagnostics.client_time_utc));
+    stamp(last.control.diagnostics.client_time_utc)>stamp(first.control.diagnostics.client_time_utc)&&
+    first.media.generation_id===last.media.generation_id&&last.media.sequence>first.media.sequence&&
+    stamp(last.media.last_manifest_at)>stamp(first.media.last_manifest_at)&&
+    stamp(last.media.last_upload_at)>stamp(first.media.last_upload_at));
   return true;
 }
 export class LocalControlPending extends Error {}

@@ -7,7 +7,10 @@ import {validateReadProjection} from "../src/qualification/machineBrowserReadCon
 const loc=new URL("http://localhost:12345/qualification-control-room.html");
 function local(sequence=1){
   const value=sample(sequence);
-  return {schema_version:1,scope:value.scope,sequence,sampled_at:value.sampled_at,control:value.projection.control,
+  return {schema_version:2,scope:value.scope,sequence,sampled_at:value.sampled_at,control:value.projection.control,
+    media:{generation_id:"fixture-generation",generation_state:"running",generation_current:true,agent_fresh:true,
+      media_recent:true,producer_state:"running",sequence,last_manifest_at:value.sampled_at,
+      last_upload_at:value.sampled_at,agent_reported_at:value.sampled_at},
     private_fields:{active_network_type:"LAN",active_network_ip:"192.0.2.10",active_network_interface:"eth0",kiosk_url:"https://example.invalid/kiosk"},
     browser_qualification:false,physical_qualification:false,deployment_authorized:false,promotion_authorized:false};
 }
@@ -73,4 +76,17 @@ test("automatic refresh waits only for bounded pending measured data, never for 
   await assert.rejects(readLocalControlRefresh({read:async()=>{reads++;throw new LocalControlPending();},
     wait:async()=>{waits++;}}),LocalControlPending);
   assert.equal(reads,16);assert.equal(waits,15);
+});
+
+
+test("local media evidence requires fresh running publication and the same advancing generation",()=>{
+  for(const change of [{media_recent:false},{producer_state:"stopped"},{generation_current:false},
+    {last_manifest_at:"2026-12-12T11:00:00Z"}]){
+    const value=local();Object.assign(value.media,change);
+    assert.throws(()=>validateLocalControlProjection(value,1));
+  }
+  for(const change of [{generation_id:"foreign"},{sequence:1}]){
+    const value=local(2);Object.assign(value.media,change);
+    assert.throws(()=>verifyLocalControlPair(local(1),value));
+  }
 });

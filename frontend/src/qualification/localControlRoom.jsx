@@ -4,7 +4,7 @@ import {createRoot} from "react-dom/client";
 import {Box,Grid,Stack,Typography} from "@mui/material";
 import {ControlRoomDiagnosticRow,BrowserRefreshIntervalField,ActiveNetworkFields,KioskUrlField,NetworkConnectionHeading}
   from "../pages/clientdetailspage/ControlRoomReadPrimitives";
-import {restrictedControlRows} from "../utils/controlRoomReadValues.mjs";
+import {restrictedControlRows,localMediaDiagnosticRows} from "../utils/controlRoomReadValues.mjs";
 import {localControlOrigin,readLocalControlProjection,readLocalControlRefresh,verifyLocalControlPair,LOCAL_CONTROL_REFRESH_MS} from "./localControlRoomContract.mjs";
 
 function LocalControlRoom(){
@@ -49,7 +49,7 @@ function LocalControlRoom(){
       <Typography variant="h5">ClientFlow · Lokal læsekvalifikation</Typography>
       {control&&<>
         <Grid container spacing={1}>
-          {restrictedControlRows(control).map(row=><ControlRoomDiagnosticRow key={row.proofKey} row={row} level={row.level}/>)}
+          {[...restrictedControlRows(control),...localMediaDiagnosticRows(sample.media)].map(row=><ControlRoomDiagnosticRow key={row.proofKey} row={row} level={row.level}/>)}
         </Grid>
         <NetworkConnectionHeading client={control} clientOnline={true}/>
         <ActiveNetworkFields client={sample.private_fields} observe/>

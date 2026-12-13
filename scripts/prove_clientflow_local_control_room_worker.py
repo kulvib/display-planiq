@@ -22,7 +22,11 @@ from prove_clientflow_native_rdp_browser_start import ci_browser
 def sample(sequence):
     measured = "2026-12-12T12:00:00Z" if sequence == 1 else "2026-12-12T12:00:21Z"
     sampled = "2026-12-12T12:00:01Z" if sequence == 1 else "2026-12-12T12:00:22Z"
-    return {"schema_version": 1, "sequence": sequence, "sampled_at": sampled,
+    return {"schema_version": 2, "sequence": sequence, "sampled_at": sampled,
+            "media": {"generation_id": "fixture-generation", "generation_state": "running",
+                      "generation_current": True, "agent_fresh": True, "media_recent": True,
+                      "producer_state": "running", "sequence": sequence,
+                      "last_manifest_at": measured, "last_upload_at": measured, "agent_reported_at": measured},
             "scope": {"runtime_commit": "a"*40, "source_commit": "b"*40,
                       "release_id": "clientflow-1.4.15-seq-1265", "client_id": 3, "epoch": "c"*64},
             "browser_qualification": False, "physical_qualification": False,

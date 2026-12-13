@@ -11,7 +11,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {performance} from "node:perf_hooks";
 import {buildLocalControlRoom} from "./buildLocalControlRoomQualification.mjs";
 import {connectMachineBrowser,waitForMachineBrowserTarget} from "./runMachineBrowserRead.mjs";
-import {restrictedControlRows,formatDiagnosticValue} from "../src/utils/controlRoomReadValues.mjs";
+import {restrictedControlRows,localMediaDiagnosticRows,formatDiagnosticValue} from "../src/utils/controlRoomReadValues.mjs";
 import {LOCAL_CONTROL_PATH,LOCAL_CONTROL_READ,LOCAL_CONTROL_REFRESH_MS} from "../src/qualification/localControlRoomContract.mjs";
 import {sample} from "../tests/fixtures/machineBrowserFixture.mjs";
 
@@ -25,7 +25,10 @@ async function until(fn,ms=20000){
 function fixture(sequence,stale=false){
   const value=sample(sequence);
   if(sequence===2&&stale)value.projection.control.diagnostics.updated_at=sample().projection.control.diagnostics.updated_at;
-  return {schema_version:1,scope:value.scope,sequence,sampled_at:value.sampled_at,control:value.projection.control,
+  return {schema_version:2,scope:value.scope,sequence,sampled_at:value.sampled_at,control:value.projection.control,
+    media:{generation_id:"fixture-generation",generation_state:"running",generation_current:true,agent_fresh:true,
+      media_recent:true,producer_state:"running",sequence,last_manifest_at:value.sampled_at,
+      last_upload_at:value.sampled_at,agent_reported_at:value.sampled_at},
     private_fields:{active_network_type:"LAN",active_network_ip:sequence===1?"192.0.2.10":"192.0.2.11",
       active_network_interface:"eth0",kiosk_url:sequence===1?"https://example.invalid/first":"https://example.invalid/second"},
     browser_qualification:false,physical_qualification:false,promotion_authorized:false,deployment_authorized:false};
@@ -92,7 +95,7 @@ async function scenario(dist,stale){
       await until(()=>peer.evaluate(`document.querySelector(${JSON.stringify(surface)})?.dataset.phase==="observed"&&
         Number(document.querySelector(${JSON.stringify(surface)})?.dataset.sequence)===${sequence}`));
       const value=fixture(sequence);
-      const rows=restrictedControlRows(value.control);
+      const rows=[...restrictedControlRows(value.control),...localMediaDiagnosticRows(value.media)];
       const expected=Object.fromEntries(rows.map(row=>[row.proofKey,formatDiagnosticValue(row.value,row.fallback||"ukendt")]));
       const observed=await peer.evaluate(`(()=>{const result={values:{},private:{},kiosk:null,refresh:null};
         if(location.href!==${JSON.stringify(url)}||document.visibilityState!=="visible")return null;

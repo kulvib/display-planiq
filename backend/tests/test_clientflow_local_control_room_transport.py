@@ -17,7 +17,12 @@ def sample(sequence, now=NOW, measured=None):
     return {"scope": SCOPE.copy(), "sequence": sequence, "sampled_at": now.isoformat(),
             "control": {"presence": {"status": {"status_reported_at": measured.isoformat()}},
                         "diagnostics": {"updated_at": measured.isoformat(), "client_time_utc": measured.isoformat()}},
-            "private_fields": {"kiosk_url": "private-value", "active_network_ip": "private-ip"}}
+            "private_fields": {"kiosk_url": "private-value", "active_network_ip": "private-ip"},
+            "media": {"generation_id": "fixture-generation", "generation_state": "running",
+                      "generation_current": True, "agent_fresh": True, "media_recent": True,
+                      "producer_state": "running", "sequence": sequence,
+                      "last_manifest_at": now.isoformat(), "last_upload_at": now.isoformat(),
+                      "agent_reported_at": now.isoformat()}}
 
 
 @pytest.fixture
@@ -86,6 +91,7 @@ def test_private_projection_requires_exact_authenticated_status_and_capability(m
     credential = SimpleNamespace(id="credential", domain="status", client_id=3,
                                  revoked_at=None, token_version=0)
     desired = SimpleNamespace(revision=1)
+    monkeypatch.setattr(local, "verified_media", lambda *a, **k: sample(1)["media"])
     if damage == "credential": credential.id = "foreign"
     if damage == "boot": status.boot_id = "foreign"
     if damage == "capability": status.status_payload.clear()
@@ -108,6 +114,7 @@ def test_private_projection_is_separate_and_epoch_binds_status_and_configuration
     desired = SimpleNamespace(revision=1)
     monkeypatch.setattr(local.projection, "verified_control_projection",
         lambda *a, **k: (public, raw, desired, {(3, "status"): status}))
+    monkeypatch.setattr(local, "verified_media", lambda *a, **k: sample(1)["media"])
     first = local.private_projection(None, None, {"boot_id": "boot"}, SCOPE, credential, now=NOW, sequence=1)
     assert set(first["private_fields"]) == {"active_network_type", "active_network_ip", "active_network_interface", "kiosk_url"}
     assert "secret" not in json.dumps(first) and first["browser_qualification"] is False
@@ -247,3 +254,39 @@ def test_worker_result_requires_completed_current_lease_exact_asset_and_no_dupli
     assert details["browser_qualification"] is False
     assert details["physical_qualification"] is False
     assert "private-value" not in json.dumps(details) and lease not in json.dumps(details)
+
+
+def test_measured_pair_requires_same_advancing_media_generation(journal):
+    lease = local.deliver(None, sample(1), 1, None, now=NOW)["lease"]
+    now = NOW + timedelta(seconds=60)
+    for changes in ({"generation_id": "foreign"}, {"sequence": 1}):
+        last = sample(2, now)
+        last["media"].update(changes)
+        with pytest.raises(identity.Pending):
+            local.deliver(None, last, 2, lease, now=now)
+    last = sample(2, now)
+    last["media"]["media_recent"] = False
+    with pytest.raises(identity.Denied):
+        local.deliver(None, last, 2, lease, now=now)
+    local.deliver(None, sample(2, now), 2, lease, now=now)
+    assert len(journal) == 2
+
+
+def test_media_projection_uses_same_read_and_independent_publication(monkeypatch):
+    from service1 import clientflow_qualification_media_overlap as overlap
+    from service1.routers import clients
+
+    raw = {"client_id": 3, "generation_current": True, "agent_fresh": True,
+           "media_recent": True, "generation_state": "running", "producer_state": "running",
+           "error_code": None, "last_manifest_at": NOW, "last_upload_at": NOW,
+           "agent_reported_at": NOW, "last_sequence": 7}
+    witness = {"generation_id": "fixture-generation", "manifest_at": NOW.isoformat(),
+               "upload_at": NOW.isoformat(), "sequence": 6}
+    session = SimpleNamespace(get=lambda *a: SimpleNamespace(id=3))
+    monkeypatch.setattr(overlap, "sample", lambda *a, **k: witness)
+    monkeypatch.setattr(clients, "_project_livestream_diagnostics", lambda *a: raw)
+    observed = local.verified_media(session, {}, SCOPE, now=NOW)
+    assert observed["sequence"] == 6 and observed["generation_id"] == witness["generation_id"]
+    raw["last_sequence"] = 5
+    with pytest.raises(identity.Pending):
+        local.verified_media(session, {}, SCOPE, now=NOW)

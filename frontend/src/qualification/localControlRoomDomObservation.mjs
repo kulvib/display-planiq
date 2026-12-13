@@ -1,7 +1,7 @@
 // Fixed separately bundled observer. Evaluate in an owned CDP isolated world,
 // not in the application's world; compare independently supplied projection.
 // Never return raw text, DOM, URL, network values, or a release authority.
-import {restrictedControlRows,formatDiagnosticValue} from "../utils/controlRoomReadValues.mjs";
+import {restrictedControlRows,localMediaDiagnosticRows,formatDiagnosticValue} from "../utils/controlRoomReadValues.mjs";
 import {localControlOrigin,validateLocalControlProjection,verifyLocalControlPair} from "./localControlRoomContract.mjs";
 
 function uniqueVisible(key){
@@ -17,7 +17,7 @@ export function observe(value,url){
     if(!localControlOrigin(location)||location.href!==url||document.visibilityState!=="visible")return false;
     const root=uniqueVisible("local-control-surface");
     if(!root||root.dataset.phase!=="observed"||root.dataset.sequence!==String(value.sequence))return false;
-    for(const row of restrictedControlRows(value.control)){
+    for(const row of [...restrictedControlRows(value.control),...localMediaDiagnosticRows(value.media)]){
       const e=uniqueVisible("machine-"+row.proofKey);
       if(!e||!root.contains(e)||e.innerText.trim()!==formatDiagnosticValue(row.value,row.fallback||"ukendt")||
         e.dataset.level!==(row.level||"neutral"))return false;

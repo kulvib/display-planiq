@@ -56,13 +56,58 @@ def metadata(response):
     observed = stamp(value["sampled_at"])
     require(all(0 <= (observed-stamp(value[k])).total_seconds() <= PRESENCE_TIMEOUT_SECONDS
                 for k in ("status_at", "diagnostics_at", "client_time_at")))
+    media = response["media"]
+    require(isinstance(media, dict) and set(media) == {"generation_id", "generation_state",
+            "generation_current", "agent_fresh", "media_recent", "producer_state",
+            "last_manifest_at", "last_upload_at", "agent_reported_at", "sequence"}
+            and isinstance(media["generation_id"], str)
+            and media["generation_state"] == media["producer_state"] == "running"
+            and all(media[k] is True for k in ("generation_current", "agent_fresh", "media_recent"))
+            and type(media["sequence"]) is int and media["sequence"] >= 0)
+    require(stamp(media["last_manifest_at"]) <= stamp(media["last_upload_at"])
+            and all(0 <= (observed-stamp(media[k])).total_seconds() <= 45
+                    for k in ("last_manifest_at", "last_upload_at"))
+            and 0 <= (observed-stamp(media["agent_reported_at"])).total_seconds() <= 120)
+    value["media"] = {k: media[k] for k in ("generation_id", "sequence", "last_manifest_at", "last_upload_at")}
     return value
 
 
 def advances(first, last):
     return ((stamp(last["sampled_at"])-stamp(first["sampled_at"])).total_seconds() >= MIN_REFRESH_SECONDS
             and all(stamp(last[k]) > stamp(first[k])
-                    for k in ("status_at", "diagnostics_at", "client_time_at")))
+                    for k in ("status_at", "diagnostics_at", "client_time_at"))
+            and first["media"]["generation_id"] == last["media"]["generation_id"]
+            and last["media"]["sequence"] > first["media"]["sequence"]
+            and stamp(last["media"]["last_manifest_at"]) > stamp(first["media"]["last_manifest_at"])
+            and stamp(last["media"]["last_upload_at"]) > stamp(first["media"]["last_upload_at"]))
+
+
+def verified_media(session, bound, scope, *, now):
+    """Compare the ordinary read with independent authenticated publication."""
+    from . import clientflow_qualification_media_overlap as overlap
+    from .models import Client
+    from .routers.clients import _project_livestream_diagnostics
+    try:
+        witness = overlap.sample(session, bound, now=now)
+        if witness is None:
+            raise identity.Pending("Live media unavailable")
+        client = session.get(Client, scope["client_id"])
+        require(client is not None and client.id == scope["client_id"])
+        raw = _project_livestream_diagnostics(session, client)
+        require(raw["client_id"] == scope["client_id"]
+                and raw["generation_current"] is raw["agent_fresh"] is raw["media_recent"] is True
+                and raw["generation_state"] == raw["producer_state"] == "running"
+                and raw["error_code"] is None
+                and utc(raw["last_manifest_at"]) == stamp(witness["manifest_at"])
+                and utc(raw["last_upload_at"]) == stamp(witness["upload_at"])
+                and type(raw["last_sequence"]) is int and raw["last_sequence"] >= witness["sequence"])
+        return {"generation_id": witness["generation_id"], "generation_state": raw["generation_state"],
+                "generation_current": raw["generation_current"], "agent_fresh": raw["agent_fresh"],
+                "media_recent": raw["media_recent"], "producer_state": raw["producer_state"],
+                "last_manifest_at": witness["manifest_at"], "last_upload_at": witness["upload_at"],
+                "agent_reported_at": utc(raw["agent_reported_at"]).isoformat(), "sequence": witness["sequence"]}
+    except overlap.DENIED as exc:
+        raise identity.Pending("Live media diagnostics not corroborated") from exc
 
 
 def private_projection(session, policy, bound, scope, credential, *, now, sequence):
@@ -78,14 +123,15 @@ def private_projection(session, policy, bound, scope, credential, *, now, sequen
     capability = status.status_payload.get(CAPABILITY)
     if type(capability) is not int or capability != 1:
         raise identity.Pending("Local browser capability unavailable")
-    local_scope = {**scope, "epoch": digest(["local-control-room-v1", scope["epoch"],
+    local_scope = {**scope, "epoch": digest(["local-control-room-v2", scope["epoch"],
                                            credential.id, credential.token_version, desired.revision])}
     fields = {k: raw[k] for k in ("active_network_type", "active_network_ip",
                                   "active_network_interface", "kiosk_url")}
     require(all(isinstance(v, str) and bool(v.strip()) and len(v) <= (2048 if k == "kiosk_url" else 255)
                 for k, v in fields.items()))
-    result = {"schema_version": 1, "scope": local_scope, "sequence": sequence,
+    result = {"schema_version": 2, "scope": local_scope, "sequence": sequence,
               "sampled_at": utc(now).isoformat(), "control": public, "private_fields": fields,
+              "media": verified_media(session, bound, scope, now=now),
               "browser_qualification": False, "physical_qualification": False,
               "deployment_authorized": False, "promotion_authorized": False}
     require(len(json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8")) <= MAX_BYTES)

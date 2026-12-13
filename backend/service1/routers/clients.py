@@ -1809,6 +1809,12 @@ def get_livestream_diagnostics(
     if not (getattr(user, "is_superadmin", False) or getattr(user, "role", None) == VIEWER_ROLE):
         raise HTTPException(403, "Du har ikke adgang til diagnostik")
     response.headers["Cache-Control"] = "no-store, max-age=0"
+    return _project_livestream_diagnostics(session, client)
+
+
+def _project_livestream_diagnostics(session, client):
+    """Same read-only diagnostic projection; caller owns exact authorization."""
+    id = client.id
     generation = session.exec(
         select(LivestreamV2Generation).where(LivestreamV2Generation.client_id == id)
         .order_by(LivestreamV2Generation.created_at.desc(), LivestreamV2Generation.id.desc()).limit(1)

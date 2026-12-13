@@ -1215,3 +1215,30 @@ Live installation/activation, actual media diagnostics, full
 independent gate admission and combined RD/LS tab exercise still
 require integration and physical successor evidence. New CI not yet
 verified.
+
+## 69F-I314-A — exact media diagnostics in the local Control Room producer
+
+I313-C green: CI 49105018050, PostgreSQL 49105018048, Chrome maintenance
+49105018053 on 93bc261e. Render 11:44:22 UTC still observes 27/33 on
+release 1265 and main dc529172. No physical successor yet.
+
+Extract the existing ordinary Livestream diagnostics read projection without
+changing its endpoint authorization or normal behavior. The private local
+producer now requires the same rendered diagnostic values independently
+corroborated by authenticated current generation/producer/uploader and
+server-accepted manifest progress. The v2 local contract binds fresh upload,
+manifest and agent times, same generation and advancing sequence across
+both measured reads. The browser and fixed isolated DOM observer use the
+same media presentation helper as the ordinary UI. Worker archive remains
+credential-free, no private media content or viewer start is introduced.
+Journal read-pair metadata retains only generation binding and chronology.
+Add positive and negative regression coverage and update both real Chromium
+fixtures. No hosted public schema change or gate predicate relaxation.
+
+Important: a running generation must actually exist throughout the local
+read pair. The read-only Status worker cannot start one and does not prove
+concurrent playback or tab timing. Coordinated RD/LS execution and final
+independent gate admission are still outstanding; no merge or physical PASS
+is claimed. New complete CI remains pending. The 130-file draft must receive
+final cumulative integration review before merge, followed by main CI and
+one authorized physical successor cycle.
