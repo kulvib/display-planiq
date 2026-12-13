@@ -412,6 +412,14 @@ jobs:
           node scripts/buildNativeRdpQualification.mjs "$RUNNER_TEMP/native-rdp-browser"
           python3 ../scripts/build_native_rdp_qualification_archive.py --root "$RUNNER_TEMP/native-rdp-browser" --output "$RUNNER_TEMP/native-rdp-qualification.tar"
 
+      - name: Install coordinated Livestream fixture media dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -hide_banner -version
+
       - name: Execute actual coordinated Livestream browser lifecycle
         working-directory: frontend
         shell: bash
