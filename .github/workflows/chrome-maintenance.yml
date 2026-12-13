@@ -1,0 +1,52 @@
+name: ClientFlow Chrome maintenance observation
+
+"on":
+  schedule:
+    - cron: "37 6 * * *"
+  workflow_dispatch:
+    inputs:
+      prepare_transport:
+        description: Prepare a reproducible candidate runtime-input transport (not a release)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clientflow-chrome-maintenance
+  cancel-in-progress: false
+
+jobs:
+  observe:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify signed stable package and prepare review evidence
+        shell: bash
+        env:
+          PREPARE_TRANSPORT: ${{ inputs.prepare_transport }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          args=()
+          if [[ "$PREPARE_TRANSPORT" == "true" ]]; then args+=(--prepare-transport); fi
+          python3 scripts/clientflow_chrome_maintenance.py \
+            --source-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/chrome-review" "${args[@]}"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          cat "$RUNNER_TEMP/chrome-review/chrome-maintenance.json" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Preserve verified observation and optional candidate transport
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clientflow-chrome-maintenance-${{ github.sha }}
+          path: ${{ runner.temp }}/chrome-review/
+          if-no-files-found: error
+          retention-days: 7

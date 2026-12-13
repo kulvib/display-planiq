@@ -77,3 +77,28 @@ Den ovenstående disposition er historisk. GitHub trak advisoryen officielt tilb
 ## Afsluttet engangsopgradering (68N-C3)
 
 Den tidligere `.github/workflows/dependency-maintenance-candidate.yml` var en specifik, allerede gennemført versionsmigration, ikke en generel løbende opdateringsmekanisme. Workflowet pensioneres. Nye opdateringer skal fortsat ske i en isoleret kandidat med eksplicit gennemgåede versionsmål, hash-fastlåste lockfiler, dependency-kontrakt, sikkerhedsaudit og fuld CI før merge. Hvis en ny opskrift genintroduceres under samme filnavn, kontrolleres dens Python-toolchain fortsat. Produktionens read-only smoke-test og alle faste dependency-gates bevares.
+
+## ClientFlow Chrome maintenance (69F-I298)
+
+Chrome is an immutable platform input, not an independent client-side APT
+update authority. The installed browser must match the reviewed release lock;
+Google repository opt-out and rollback behavior remain unchanged. The daily
+read-only Chrome maintenance workflow checks the signed Google stable amd64
+package index against the exact repository lock, using the independently
+published primary signing fingerprint (https://www.google.com/linuxrepositories/).
+It rejects stale/invalid signatures, unexpected package identity, same-version
+repackaging, downgrades and size/hash mismatches. A newer stable package is
+fetched and checked against signed SHA256/size and actual Debian control fields.
+The workflow produces a non-authorizing JSON report and proposed lock; it
+never commits, installs, publishes, merges, deploys or changes a client.
+The optional manual transport run uses the existing locked base transport and
+canonical two-build reproducibility check. The resulting candidate tar is a
+workflow artifact, not release authority. Review the exact version, release
+notes and candidate lock/transport together in a reviewed dependency candidate;
+run full CI, exact approved build and physical kiosk/fullscreen/RD/LS/browser
+refresh/rollback qualification through the ordinary release procedure. No new
+Chrome version is adopted merely because upstream metadata is newer. A missing
+or invalid upstream result is a failed observation, never evidence of currency.
+The daily observation does not yet expose a new frontend fleet Chrome status;
+client telemetry and the candidate-to-canonical-release handoff remain separate
+work. No key or third-party apt repository is installed on clients.
