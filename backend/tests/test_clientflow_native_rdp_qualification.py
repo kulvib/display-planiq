@@ -247,3 +247,13 @@ def test_graphical_expiry_sweep_is_bounded_and_deterministic(monkeypatch):
     monkeypatch.setattr(lifecycle,"close_unsuccessful_probe",close)
     assert lifecycle.expire_graphical_probes(SimpleNamespace(exec=execute),now=now) == 3
     assert calls == [rows[2],rows[1],rows[0]]
+
+
+@pytest.mark.parametrize("kind", [q.COORDINATED_VIEWER_START, q.COORDINATED_VIEWER_TRANSITION,
+                                  q.COORDINATED_VIEWER_CLOSE])
+def test_public_agent_event_cannot_mint_coordinated_viewer_journal(kind):
+    _,_,row,_=fixture()
+    with pytest.raises(HTTPException) as exc:
+        record_remote_desktop_event(SimpleNamespace(get=lambda *a:row),
+            client_id=42,session_id=row.id,event_type=kind,details={})
+    assert exc.value.status_code==403

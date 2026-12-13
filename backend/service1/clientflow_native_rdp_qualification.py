@@ -102,8 +102,12 @@ FUNCTIONAL_START = "machine_native_rdp_functional_started"
 FUNCTIONAL_TRANSPORT = "machine_native_rdp_functional_transport"
 FUNCTIONAL_PROOF = "machine_native_rdp_functional_verified"
 FUNCTIONAL_MEDIA_OVERLAP = "machine_native_rdp_media_overlap_observed"
+COORDINATED_VIEWER_START = "machine_coordinated_viewer_started"
+COORDINATED_VIEWER_TRANSITION = "machine_coordinated_viewer_transition"
+COORDINATED_VIEWER_CLOSE = "machine_coordinated_viewer_closed"
 FUNCTIONAL_EVENTS = frozenset({FUNCTIONAL_START, FUNCTIONAL_TRANSPORT, FUNCTIONAL_PROOF,
-                               FUNCTIONAL_MEDIA_OVERLAP})
+                               FUNCTIONAL_MEDIA_OVERLAP, COORDINATED_VIEWER_START,
+                               COORDINATED_VIEWER_TRANSITION, COORDINATED_VIEWER_CLOSE})
 FUNCTIONAL_SECONDS = 360
 MAX_ATTEMPTS = 3
 COOLDOWN_SECONDS = 300

@@ -1278,3 +1278,42 @@ schedule the local Control Room read pair inside its verified running
 window, actual short/long visibility and 180s/restart, independently
 corroborated gate admission, final cumulative review. No worker was
 physically executed here; no merge/deployment or new physical PASS.
+
+## 69F-I315-A — dedicated live machine viewer lane
+
+I314-B workflows 49106762308, 49106762309 and 49106762288 all completed
+success on b26790de. Render 12:03:00 UTC still observes 27/33 on main
+dc529172, release 1265.
+
+Create an internal server-side viewer lane for the actual native machine
+relay, after its independently recorded bidirectional transport and
+the existing decoded Livestream marker proof. No ordinary principal or
+public media capability is minted. Admission requires the exact live
+relay/credential, the reviewed installed RD and Livestream bindings,
+quiescent release authority, absence of the isolated marker job, no
+ordinary viewer and no active generation. It uses the actual production
+v3 desktop viewer heartbeat/leave and expiry functions with a distinct
+machine principal derived from the exact session. Bound the lane to the
+existing native order deadline, two viewing roots, three total leases,
+and bounded server-only transition history. A warm tab retains its ID,
+hidden retirement permits only a new child in the original viewing
+period, absolute retirement permits only one fresh root. An explicit
+stop or foreign viewer fences new reads and heartbeats; cleanup retires
+only the lane's own leases and does not issue an explicit stop or touch
+another viewer. Reserve the three journal event names against public
+event submission. A scoped live HLS read serves only the exact current
+generation's validated manifest and namespaced bounded files, never a
+snapshot substitute, arbitrary path or exported capability. All calls
+are internal; no public endpoint or automatic capture starts in this
+slice.
+
+The server journal can independently corroborate actual viewer sequence
+and chronology (short hidden/visible, long hidden retirement and resume,
+absolute retirement, new root and cleanup). This is not a browser tab,
+decoded frame or concurrency PASS. The separate browser/agent wire,
+actual CDP tab exercise and scheduling of the local Control Room job
+within this lane still need integration. The existing independent RD
+functional input challenge remains unchanged. This lane must not be
+activated for the old worker. Add lifecycle and malformed trace tests
+and protect the server journal. No changes to the 33 gate predicates,
+no physical PASS, no merge or deployment. Complete new CI required.
