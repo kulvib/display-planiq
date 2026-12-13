@@ -83,6 +83,12 @@ jobs:
           python -m ruff check backend/clientflow_release_format --select F
           python -m compileall -q backend/clientflow_release_format backend/service1 backend/migrations client/runtime client/release/lib scripts
 
+      - name: Verify canonical native RDP root helper pins before expensive tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pytest -q scripts/tests/test_clientflow_63d58_canonical_rdp_release.py::test_build_rejects_mismatched_root_helper_before_packaging
+
       - name: Verify real GStreamer visual RGB and ordinary JPEG capture contracts
         shell: bash
         run: |
