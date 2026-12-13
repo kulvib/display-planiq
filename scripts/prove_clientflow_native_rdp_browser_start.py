@@ -119,15 +119,17 @@ def ci_media_browser():
     found=shutil.which("google-chrome")
     if not raw or not Path(raw).is_absolute() or raw!=found:
         raise RuntimeError("Exact coordinated CI Chrome launcher unavailable")
-    binary=Path(raw).resolve(strict=True)
-    meta=binary.stat()
-    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid not in {0,os.getuid()}
-            or meta.st_mode&0o002 or not os.access(binary,os.X_OK)):
-        raise RuntimeError("Untrusted coordinated CI Chrome launcher")
+    # The hosted runner's launcher is a test dependency, not an installed
+    # ClientFlow executable. Match the JS proof's stat().isFile() and the
+    # workflow's test -x; do not impose the physical host's ownership policy.
+    # This function is confined to the synthetic GITHUB_ACTIONS-only CLI.
+    launcher=Path(raw)
+    if not launcher.is_file() or not os.access(launcher,os.X_OK):
+        raise RuntimeError("Coordinated CI Chrome launcher is not an executable file")
     print("COORDINATED_CI_BROWSER=google-chrome (same launcher as JavaScript proof)",flush=True)
     # Preserve the launcher path used by the passing JS integration; do not
     # substitute another Chromium build or bypass the launcher wrapper.
-    return Path(raw)
+    return launcher
 
 
 async def prove(raw):
@@ -263,6 +265,7 @@ async def prove_coordinated(raw):
     No RDP login, root mapping, physical display or actual server is simulated
     as successful. Only the RD geometry callback uses the explicit stand-in.
     """
+    chrome=ci_media_browser()
     bodies={"/"+key:value for key,value in assets.validate_archive(
         raw,size=len(raw),sha256=hashlib.sha256(raw).hexdigest()).items()}
     bodies["/qualification.html"]=b"<!doctype html><title>CI RD stand-in</title><p>Owned tab</p>"
@@ -288,7 +291,7 @@ async def prove_coordinated(raw):
         source=(320,180)
         tree=("CI_ONLY_RD_STAND_IN",)
         try:
-            process=subprocess.Popen([str(ci_media_browser()),"--no-sandbox","--headless=new",
+            process=subprocess.Popen([str(chrome),"--no-sandbox","--headless=new",
                 "--disable-dev-shm-usage","--disable-background-networking","--disable-component-update",
                 "--disable-sync","--no-first-run","--no-default-browser-check","--no-proxy-server",
                 "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",

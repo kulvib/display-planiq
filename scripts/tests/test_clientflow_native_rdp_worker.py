@@ -760,3 +760,36 @@ def test_coordinated_browser_diagnostics_are_fixed_content_free_and_bounded():
         "h264":False,"media_error":4,"ready_state":0,"has_generation":False}
     assert worker.coordinated_diagnostic({"phase":"private","media_error":99,
         "ready_state":True,"visible":"private"})==worker.coordinated_diagnostic(None)
+
+
+@pytest.mark.parametrize("damage",["none","non_ci","mismatch","relative","not_executable","directory","missing"])
+def test_coordinated_ci_uses_same_executable_launcher_as_js_without_host_ownership_policy(
+        monkeypatch,tmp_path,damage):
+    from scripts import prove_clientflow_native_rdp_browser_start as fixture
+    executable=tmp_path/"runner-wrapper"
+    executable.write_text("#!/bin/sh\nexit 0\n",encoding="ascii")
+    executable.chmod(0o755)
+    launcher=tmp_path/"google-chrome"
+    launcher.symlink_to(executable)
+    monkeypatch.setenv("GITHUB_ACTIONS","true")
+    monkeypatch.setenv("CHROME_PATH",str(launcher))
+    monkeypatch.setattr(fixture.shutil,"which",lambda name:str(launcher) if name=="google-chrome" else None)
+    if damage=="non_ci":
+        monkeypatch.setenv("GITHUB_ACTIONS","false")
+    elif damage=="mismatch":
+        monkeypatch.setenv("CHROME_PATH",str(executable))
+    elif damage=="relative":
+        monkeypatch.setenv("CHROME_PATH","google-chrome")
+    elif damage=="not_executable":
+        executable.chmod(0o644)
+    elif damage=="directory":
+        executable.unlink()
+        executable.mkdir()
+    elif damage=="missing":
+        executable.unlink()
+    if damage=="none":
+        # The launcher is intentionally preserved, not its resolved target.
+        assert fixture.ci_media_browser()==launcher
+    else:
+        with pytest.raises(RuntimeError):
+            fixture.ci_media_browser()
