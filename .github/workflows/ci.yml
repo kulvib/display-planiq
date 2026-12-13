@@ -83,6 +83,12 @@ jobs:
           python -m ruff check backend/clientflow_release_format --select F
           python -m compileall -q backend/clientflow_release_format backend/service1 backend/migrations client/runtime client/release/lib scripts
 
+      - name: Verify canonical native RDP root helper pins before expensive tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pytest -q scripts/tests/test_clientflow_63d58_canonical_rdp_release.py::test_build_rejects_mismatched_root_helper_before_packaging
+
       - name: Verify real GStreamer visual RGB and ordinary JPEG capture contracts
         shell: bash
         run: |
@@ -384,6 +390,26 @@ jobs:
         working-directory: frontend
         run: npm run build
 
+      - name: Execute actual production-built machine browser read contract
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CHROME_PATH="$(command -v google-chrome)"
+          test -x "$CHROME_PATH"
+          node scripts/runMachineBrowserIntegration.mjs
+
+      - name: Execute isolated local Control Room presentation and automatic refresh
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CHROME_PATH="$(command -v google-chrome)"
+          test -x "$CHROME_PATH"
+          node scripts/runLocalControlRoomIntegration.mjs
+          node scripts/buildLocalControlRoomQualification.mjs "$RUNNER_TEMP/local-control-room-browser"
+          python3 ../scripts/build_local_control_room_qualification_archive.py --root "$RUNNER_TEMP/local-control-room-browser" --output "$RUNNER_TEMP/local-control-room-qualification.tar"
+
       - name: Build exact isolated native RDP qualification browser
         working-directory: frontend
         shell: bash
@@ -391,6 +417,24 @@ jobs:
           set -euo pipefail
           node scripts/buildNativeRdpQualification.mjs "$RUNNER_TEMP/native-rdp-browser"
           python3 ../scripts/build_native_rdp_qualification_archive.py --root "$RUNNER_TEMP/native-rdp-browser" --output "$RUNNER_TEMP/native-rdp-qualification.tar"
+
+      - name: Install coordinated Livestream fixture media dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -hide_banner -version
+
+      - name: Execute actual coordinated Livestream browser lifecycle
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CHROME_PATH="$(command -v google-chrome)"
+          test -x "$CHROME_PATH"
+          command -v ffmpeg
+          node scripts/runCoordinatedLivestreamIntegration.mjs "$RUNNER_TEMP/native-rdp-browser"
 
       - name: Set up Python for the real native RDP browser-worker integration
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -407,6 +451,21 @@ jobs:
           python -m pip install --require-hashes -r requirements-ci.lock.txt
           python -m pip check
           python scripts/prove_clientflow_native_rdp_browser_start.py --archive "$RUNNER_TEMP/native-rdp-qualification.tar"
+
+      - name: Execute exact coordinated Python browser-worker lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CHROME_PATH="$(command -v google-chrome)"
+          test -x "$CHROME_PATH"
+          command -v ffmpeg
+          python scripts/prove_clientflow_native_rdp_browser_start.py --archive "$RUNNER_TEMP/native-rdp-qualification.tar" --coordinated
+
+      - name: Execute isolated local Control Room worker and retirement proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/prove_clientflow_local_control_room_worker.py --archive "$RUNNER_TEMP/local-control-room-qualification.tar"
 
       - name: Execute isolated rendered ClientFlow browser qualification
         working-directory: frontend

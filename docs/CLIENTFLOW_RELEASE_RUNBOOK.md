@@ -1,6 +1,7 @@
 # ClientFlow release runbook — current operational workflow
 
-Status: 2026-12-06, 69F-I49. This is the current step-by-step entry point for
+Status: 2026-12-13, 69F-I309 gate index updated; engineering workflow
+originated at 69F-I49. This is the current step-by-step entry point for
 engineering releases; the [mandatory compatibility policy](CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md)
 defines the safety and evidence requirements, and the [canonical procedure](../CLIENTFLOW_RELEASE_PROCEDURE.md)
 describes the underlying build and transaction contracts. Historical phase notes are evidence,
@@ -24,6 +25,14 @@ not instructions to repeat old pins or pilot operations. This runbook does not i
   preserve their individual provenance. A successful CI on one is not proof of another.
 - A technically approved artifact for closed engineering verification is not an ordinary selectable
   release. Do not mark an unperformed physical, protocol, rollback or promotion check PASS.
+
+The [current 33-gate index](PLANIQ_DISPLAY_69F_C_QUALIFICATION_GATES.md)
+maps the independent producers, state boundaries and I309 handoff.
+It explicitly distinguishes source CI from current physical observation,
+and the existing protected ordinary browser runner from the keyless
+read-only machine surface. The fully unattended ordinary-equivalent
+producer is not established by source CI. Do not change trust or gate
+criteria to obtain a green report.
 
 ## 2. Workflow inventory and when to run each
 
@@ -2604,3 +2613,86 @@ audit now validates a registered recovery pin against original Git
 source and approved extracted archive bytes without changing runtime
 authority. Existing fresh inventory, store, authenticated root arm,
 bounded attempts, locks and signer requirements are unchanged.
+
+### 69F-I298/I299 — Chrome platform maintenance admission
+
+The single release authority for Chrome is the reviewed ClientFlow platform
+lock, not client-side Google APT or unattended upgrades. See
+[Dependency maintenance: Chrome](../DEPENDENCY_MAINTENANCE.md#clientflow-chrome-maintenance-69f-i298)
+for the signed discovery workflow, exact candidate checks, physical baseline,
+failure handling, required regression and open implementation items. The
+workflow may produce a proposed lock and optional transport-only artifact;
+neither grants build, publication, deployment or promotion authority.
+Do not install directly on a client or enable a competing package source.
+For a verified newer Chrome candidate, the reviewed lock, canonical transport
+descriptor, staged successor identity, archive and existing green PR/main CI
+and reproducible release-build chain must agree before general release
+admission. Verify actual installed and running browser version and complete
+the broad physical 33-gate qualification including refresh and rollback.
+No pilot or separate retention exception. Until the automatic handoff, fleet
+telemetry and live verification are completed, they remain open in #614/#613.
+The daily observation's matching result is not a security guarantee or a
+physical PASS. Preserve the exact observation and candidate provenance before
+the seven-day workflow artifact expires.
+
+### 69F-I302 — session-wide kiosk pointer inactivity
+
+The existing Browser Guard hides the cursor only in the main document by
+CSS. That cannot cover native browser chrome, cross-origin frames, the
+local status GUI or GNOME desktop. The managed kiosk cursor extension uses
+GNOME Shell 49/50 Mutter cursor visibility inhibition and compositor idle
+measurement, scoped to clientflow-kiosk and fenced by its presence in the
+active release. The required inactivity threshold is **5000 ms (5 seconds)**
+for both compositor and Browser Guard. The compositor checks every 250 ms
+and pairs exactly one visibility inhibition with its release on real
+activity. On disable, invalid observation, or rollback to an older release
+without the extension, release it. Do not change cfadmin, input handling,
+sleep/wake, RDP or media policies; no X11 tools, cursor warping, downloaded
+third-party extensions or forced Shell/GDM restart. Platform preparation
+copies fixed release-owned files to the system extension directory; existing
+kiosk session policy reconciles only this UUID. An existing Shell may need
+the next controlled login before discovery; configuration is not active
+runtime or physical proof. API reference:
+https://gjs.guide/extensions/upgrading/gnome-shell-49.html (Meta.CursorTracker).
+Verify GNOME version and actual extension state, then physical cursor
+visibility on kiosk, embedded page, local GUI, after refresh, RD/LS use,
+sleep/wake, login and rollback. Record actual idle timing and restore normal
+kiosk. Do not declare the exact cause of Viborg1's reported cursor observation
+without physical evidence. Browser Guard CSS remains a fallback, not global
+cursor authority. No new gate count or release exception.
+
+### 69F-I303 — source-reviewed transport recipe handoff
+
+The existing immutable schema-1 transport remains supported. A newer Chrome
+candidate may instead be admitted by a reviewed schema-2 transport recipe
+paired with the exact platform lock in the same source commit. The Chrome
+workflow produces the proposed pair and a read-only actual reconstruction
+proof; it never commits the pair itself. Canonical build preflight derives
+the exact Google package URL from the locked Chrome row, fetches the
+existing pinned reusable transport, independently regenerates and verifies
+the final TAR size/hash, and then applies the unchanged materializer and
+two independent release builds. The automatic dispatcher requires exact
+green main CI, source identity and existing release gates before dispatch.
+No reliance on expiring PR artifacts or alternate approval path. Review
+actual running browser version and profile compatibility across the planned
+upgrade and both Server/Local downgrade cycles before admitting a newer
+Chrome pin. The fixed shared browser-profile may contain newer-version
+state; a safe migration/rollback policy must be verified, not assumed.
+
+### 69F-I305 — browser version isolation across release rollback
+
+The exact signaturally verified Chrome 159 candidate lock and schema-2
+transport recipe are paired on the review branch using I304's actual
+reconstruction evidence. This is source review only. Existing 152 uses
+its original profile and XDG paths, so older release code can still open
+its own unmodified state. New Chrome versions get private separate
+profile and XDG directories keyed by exact Debian version. No implicit
+cookie acceptance, migration or deletion of previous profile state.
+A first visit may need new site authentication; verify the exact kiosk
+content, running browser identity, refresh, cursor, graphical services,
+calendar and both rollback sources in the physical regression. Inactive
+profile storage is not automatically removed; assess disk separately
+from the release archive retention policy. The committed recipe is
+reconstructed and materialized on PR CI even when it matches upstream.
+The release runtime still requires actual approved source and existing
+release gates; source candidate selection is not physical PASS.

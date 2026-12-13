@@ -45,6 +45,8 @@ import { summarizeServiceLevels } from "../../utils/serviceHealthSummary.mjs";
 import { ubuntuInventoryView, ubuntuInstallAllowed, firmwareInventoryView, diagnosticServiceLevel, livestreamDiagnosticsView } from "../../utils/controlRoomPresentation.mjs";
 import { calendarRebootView } from "./calendarRebootStatus.mjs";
 import ClientFlowHistoryOnDemand from "./ClientFlowHistoryOnDemand";
+import {formatDateTime, formatUptime, normalizeNetworkStatus, networkStatusLevel, hasDiagnosticValue, formatDiagnosticValue, formatDiagnosticBoolean, formatDiagnosticDate, clientVersionLabel, fullscreenDiagnosticRow, chromePackageView, criticalServiceRows as sharedCriticalServiceRows} from "../../utils/controlRoomReadValues.mjs";
+import {ControlRoomDiagnosticRow, DiagnosticStatusDot, BrowserRefreshIntervalField, NetworkConnectionHeading, ControlRoomInfoRow, ActiveNetworkFields, KioskUrlField} from "./ControlRoomReadPrimitives";
 
 const UKEDAGE = ["Søndag", "Mandag", "Tirsdag", "Onsdag", "Torsdag", "Fredag", "Lørdag"];
 
@@ -1215,16 +1217,7 @@ function normalize(value) {
   return String(value ?? "").trim();
 }
 
-function normalizeNetworkStatus(value) {
-  return String(value || "").trim().toLowerCase();
-}
 
-function networkStatusLevel(client) {
-  const status = normalizeNetworkStatus(client?.network_status);
-  if (client?.network_has_connection === false || ["no_network", "disconnected", "missing"].includes(status)) return "error";
-  if (status === "ok" || client?.network_has_connection === true) return "ok";
-  return "warn";
-}
 
 function networkStatusMessage(client) {
   if (client?.network_status_message) return client.network_status_message;
@@ -1239,54 +1232,9 @@ function isNetworkUnavailable(client) {
   return client?.network_has_connection === false || ["no_network", "disconnected", "missing"].includes(status);
 }
 
-function formatDateTime(value, withSeconds = false) {
-  if (!value) return "ukendt";
-  const raw = String(value);
-  const date = new Date(raw.endsWith("Z") || /[+-]\d{2}:?\d{2}$/.test(raw) ? raw : `${raw}Z`);
-  if (Number.isNaN(date.getTime())) return "ukendt";
 
-  return new Intl.DateTimeFormat("da-DK", {
-    timeZone: "Europe/Copenhagen",
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: withSeconds ? "2-digit" : undefined,
-    hour12: false,
-  }).format(date);
-}
 
-function formatUptime(value) {
-  if (value === null || value === undefined || value === "") return "ukendt";
-  const raw = String(value).trim();
 
-  let totalSeconds = Number.parseInt(raw, 10);
-  if (raw.includes(":")) {
-    const parts = raw.split(":").map((part) => Number.parseInt(part, 10) || 0);
-    if (parts.length === 3) totalSeconds = parts[0] * 3600 + parts[1] * 60 + parts[2];
-    if (parts.length === 2) totalSeconds = parts[0] * 60 + parts[1];
-  }
-  if (raw.includes("-") && raw.includes(":")) {
-    const [days, hms] = raw.split("-");
-    const [h = "0", m = "0", s = "0"] = hms.split(":");
-    totalSeconds = (Number.parseInt(days, 10) || 0) * 86400 +
-      (Number.parseInt(h, 10) || 0) * 3600 +
-      (Number.parseInt(m, 10) || 0) * 60 +
-      (Number.parseInt(s, 10) || 0);
-  }
-
-  if (!Number.isFinite(totalSeconds) || totalSeconds < 0) return raw || "ukendt";
-
-  const days = Math.floor(totalSeconds / 86400);
-  const hours = Math.floor((totalSeconds % 86400) / 3600);
-  const mins = Math.floor((totalSeconds % 3600) / 60);
-  const secs = totalSeconds % 60;
-
-  if (days > 0) return `${days} d. ${hours} t. ${mins} min.`;
-  if (hours > 0) return `${hours} t. ${mins} min.`;
-  return `${mins} min. ${secs} sek.`;
-}
 
 function isCanonicalKioskUrl(value) {
   const raw = String(value || "").trim();
@@ -1576,27 +1524,7 @@ function DataPanel({ title, description, action, children, compactHeader = false
 }
 
 function InfoRow({ label, value, copy = false, color }) {
-  return (
-    <Box
-      sx={{
-        display: "grid",
-        gridTemplateColumns: { xs: "1fr", sm: "minmax(130px, 180px) 1fr auto" },
-        alignItems: "center",
-        gap: { xs: 0.5, sm: 1 },
-        py: 1,
-        borderTop: `1px solid ${BORDER}`,
-        minWidth: 0,
-      }}
-    >
-      <Typography variant="caption" sx={{ color: MUTED, fontWeight: 850, textTransform: "uppercase", letterSpacing: 0.35 }}>
-        {label}
-      </Typography>
-      <Typography sx={{ color: color || TEXT, fontWeight: 650, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
-        {value || "ukendt"}
-      </Typography>
-      {copy && <CopyButton value={value} />}
-    </Box>
-  );
+  return <ControlRoomInfoRow label={label} value={value} copy={copy} color={color} CopyControl={CopyButton}/>;
 }
 
 function ScheduleStrip({ markedDays, onOpenCalendar, calendarLoading, clientId, onCalendarDaySaved, organizationTimes }) {
@@ -1927,6 +1855,7 @@ function FirmwareUpdateControl({ client, clientOnline, showSnackbar, onStarted, 
 
 function SystemPanel({ client, uptime, lastSeen, clientOnline, showSnackbar, onUbuntuUpdateStarted, onDiagnosticsRefresh, clientflowDeployment, onClientflowDeploymentChange }) {
   const [refreshRevision, setRefreshRevision] = React.useState(0);
+  const chrome = chromePackageView(client);
   return (
     <Grid container spacing={2}>
       <Grid
@@ -1999,6 +1928,13 @@ function SystemPanel({ client, uptime, lastSeen, clientOnline, showSnackbar, onU
               deployment={clientflowDeployment}
               onDeploymentChange={onClientflowDeploymentChange}
             />
+            <Box sx={{ border: "1px solid " + BORDER, borderRadius: 2, p: 1.5 }}>
+              <Typography variant="body2" fontWeight={800}>Google Chrome</Typography>
+              <InfoRow label="Installeret pakke" value={chrome.installed} />
+              <InfoRow label="Aktiv release-lock" value={chrome.target} />
+              <InfoRow label="Pakkestatus" value={chrome.label} color={chrome.level === "ok" ? "#22c55e" : chrome.level === "error" ? "#f87171" : "#fbbf24"} />
+              <Typography variant="caption" sx={{ color: MUTED }}>Opdateres via ClientFlow. Ikke en kontrol af nyeste Chrome-version eller kørende browserproces.</Typography>
+            </Box>
             <UbuntuUpdateControl
               client={client}
               clientOnline={clientOnline}
@@ -2024,13 +1960,7 @@ function NetworkPanel({ client, clientOnline }) {
   const level = networkStatusLevel(client);
   const message = networkStatusMessage(client);
   const current = clientOnline === true;
-  const tone = current ? level === "ok" ? "#22c55e" : level === "error" ? "#f87171" : "#fbbf24" : MUTED;
 
-  const activeRows = [
-    ["Forbindelse", client?.active_network_type],
-    ["IP-adresse", client?.active_network_ip],
-    ["Interface", client?.active_network_interface],
-  ];
   const technicalRows = [
     ["Statuskode", client?.network_status || "unknown"],
     ["MAC-adresse", client?.active_network_mac],
@@ -2052,11 +1982,9 @@ function NetworkPanel({ client, clientOnline }) {
           md: 6
         }}>
         <DataPanel title="Aktiv forbindelse">
-          <Typography fontWeight={850} sx={{ color: tone, mb: 0.75 }}>{current ? level === "ok" ? "Forbundet" : level === "error" ? "Ingen forbindelse" : "Ikke verificeret" : "Senest rapporteret · ikke aktuel"}</Typography>
+          <NetworkConnectionHeading client={client} clientOnline={clientOnline}/>
           {(!current || level !== "ok") && <Typography variant="body2" sx={{ color: MUTED, mb: 1 }}>{message}</Typography>}
-          {activeRows.map(([label, value]) => (
-            <InfoRow key={label} label={label} value={normalize(value) || "ukendt"} copy={Boolean(normalize(value)) && label !== "Forbindelse"} />
-          ))}
+          <ActiveNetworkFields client={client} CopyControl={CopyButton}/>
           <Box component="details" sx={{ mt: 1 }}>
             <Box component="summary" sx={{ cursor: "pointer", color: MUTED, fontSize: "0.8rem" }}>Tekniske netværksoplysninger</Box>
             {technicalRows.map(([label, value]) => (
@@ -2493,10 +2421,10 @@ function ConfigurationPanel({ client, showSnackbar, onSaved, onRefresh, handleCl
 
             <Grid container spacing={1.25}>
               <Grid size={12}>
-                <TextField size="small" fullWidth label="Kiosk URL" value={form.kiosk_url} onChange={setField("kiosk_url")} disabled={saving || !canEditKioskUrlAndLocality} helperText={canEditKioskUrlAndLocality ? "Domæne uden scheme normaliseres til HTTPS. HTTP er kun tilladt til localhost eller 127.0.0.1." : "Du har kun læseadgang til kiosk URL"} sx={textFieldSx} />
+                <KioskUrlField value={form.kiosk_url} onChange={setField("kiosk_url")} disabled={saving} editable={canEditKioskUrlAndLocality} sx={textFieldSx}/>
               </Grid>
               <Grid size={12}>
-                <TextField size="small" fullWidth type="number" label="Automatisk browser refresh (sek.)" value={form.browser_refresh_interval_sec} onChange={setField("browser_refresh_interval_sec")} disabled={saving || !canEditBrowserMaintenance} inputProps={{ min: 0, max: 86400, step: 1 }} helperText={canEditBrowserMaintenance ? "0 = slået fra. Ellers 60–86400 sekunder." : "Du har kun læseadgang til browser refresh"} sx={textFieldSx} />
+                <BrowserRefreshIntervalField value={form.browser_refresh_interval_sec} onChange={setField("browser_refresh_interval_sec")} disabled={saving} editable={canEditBrowserMaintenance} sx={textFieldSx}/>
               </Grid>
             </Grid>
             {canEditKioskUrlAndLocality && (
@@ -2704,22 +2632,7 @@ function DiagnosticsPanel({ client, onRefresh }) {
     setMediaRefresh((value) => value + 1);
     onRefresh?.();
   };
-  const hasDiagnosticValue = (value) => value !== null && value !== undefined && String(value).trim() !== "";
 
-  const formatDiagnosticValue = (value, fallback = "ukendt") => {
-    if (!hasDiagnosticValue(value)) return fallback;
-    if (typeof value === "boolean") return value ? "Ja" : "Nej";
-    if (Array.isArray(value)) return value.length ? value.join(", ") : fallback;
-    if (typeof value === "object") return JSON.stringify(value);
-    return String(value);
-  };
-
-  const formatDiagnosticBoolean = (value, fallback = "ukendt") => {
-    if (value === null || value === undefined || value === "") return fallback;
-    return value ? "Ja" : "Nej";
-  };
-
-  const formatDiagnosticDate = (value) => hasDiagnosticValue(value) ? formatDateTime(value, true) : "ukendt";
 
   const formatResolution = (width, height) => (
     hasDiagnosticValue(width) && hasDiagnosticValue(height) ? `${width}×${height}` : "ukendt"
@@ -2828,14 +2741,7 @@ function DiagnosticsPanel({ client, onRefresh }) {
     return "neutral";
   };
 
-  const criticalServiceRows = [
-    { label: "Backend sync", value: client?.service_clientflow_status, service: true, unit: "clientflow-status-agent.service" },
-    { label: "Kalender", value: client?.service_calendar_status, service: true, unit: "clientflow-calendar.service" },
-    { label: "Browser Guard", value: client?.service_browser_guard_status, service: true, unit: "clientflow-browser-guard.service" },
-    { label: "Terminal", value: client?.service_remote_terminal_status, service: true, unit: "clientflow-terminal-agent.service" },
-    { label: "Administrator terminal", value: client?.service_admin_terminal_status, service: true, unit: "clientflow-root-terminal-broker.socket" },
-    { label: "Fjernskrivebord", value: client?.service_remote_desktop_status, service: true, unit: "clientflow-remote-desktop-agent.service" },
-  ];
+  const criticalServiceRows = sharedCriticalServiceRows(client);
 
   const supportServiceRows = [
     { label: "Livestream service", value: client?.service_livestream_status, livestreamService: true, unit: "clientflow-livestream-producer.service", helper: livestreamExpectedRunning ? "Skal køre når livestream er åbnet/ønsket" : "Må gerne være stoppet når livestream ikke bruges" },
@@ -2900,7 +2806,7 @@ function DiagnosticsPanel({ client, onRefresh }) {
     {
       label: "Klient",
       value: isOnline ? "Online" : onlineValue === false ? "Offline" : "Ukendt",
-      helper: statusText(client?.client_version ? `v${String(client.client_version).replace(/^v/i, "")}` : ""),
+      helper: statusText(clientVersionLabel(client)),
       level: isOnline ? "ok" : onlineValue === false ? "error" : "neutral",
     },
     {
@@ -2930,11 +2836,11 @@ function DiagnosticsPanel({ client, onRefresh }) {
       columns: 2,
       rows: [
         { label: "Klientnavn", value: client?.name || client?.client_name },
-        { label: "ClientFlow version", value: client?.client_version ? `v${String(client.client_version).replace(/^v/i, "")}` : "" },
+        { label: "ClientFlow version", value: clientVersionLabel(client) },
         { label: "State", value: client?.state, status: true },
         { label: "Sidst set", value: formatDiagnosticDate(client?.presence?.status?.reported_at) },
         { label: "Chrome status", value: client?.chrome_status, status: true, wide: true },
-        { label: "Fuldskærm", value: client?.browser_fullscreen === "fullscreen" ? "Ja" : client?.browser_fullscreen === "windowed" ? "Nej" : "Ukendt", level: client?.browser_fullscreen === "fullscreen" ? "ok" : client?.browser_fullscreen === "windowed" ? "warn" : "neutral" },
+        fullscreenDiagnosticRow(client),
         { label: "Netværk", value: networkMessage, level: networkLevel, wide: true },
         { label: "Display", value: `${displaySummary} · ${statusText(client?.display_resolution_current_output)}`, level: getStatusLevel(client?.display_resolution_status) },
         { label: "Ubuntu updates", value: ubuntuView.label, level: ubuntuView.level },
@@ -3007,8 +2913,11 @@ function DiagnosticsPanel({ client, onRefresh }) {
         { label: "Online", value: formatDiagnosticBoolean(onlineValue), boolean: !isOnline, trueLevel: "error", falseLevel: "ok" },
         { label: "Status", value: client?.status, status: true },
         { label: "State", value: client?.state, status: true },
-        { label: "ClientFlow version", value: client?.client_version ? `v${String(client.client_version).replace(/^v/i, "")}` : "" },
+        { label: "ClientFlow version", value: clientVersionLabel(client) },
         { label: "Ubuntu version", value: client?.ubuntu_version },
+        { label: "Chrome-pakke", value: chromePackageView(client).installed },
+        { label: "Chrome release-lock", value: chromePackageView(client).target },
+        { label: "Chrome pakkestatus", value: chromePackageView(client).label, level: chromePackageView(client).level },
         { label: "Oppetid", value: formatUptime(client?.uptime) },
         { label: "Sidst set", value: formatDiagnosticDate(client?.presence?.status?.reported_at) },
       ],
@@ -3050,7 +2959,7 @@ function DiagnosticsPanel({ client, onRefresh }) {
       columns: 2,
       rows: [
         { label: "Chrome status", value: client?.chrome_status, status: true, wide: true },
-        { label: "Fuldskærm", value: client?.browser_fullscreen === "fullscreen" ? "Ja" : client?.browser_fullscreen === "windowed" ? "Nej" : "Ukendt", level: client?.browser_fullscreen === "fullscreen" ? "ok" : client?.browser_fullscreen === "windowed" ? "warn" : "neutral" },
+        fullscreenDiagnosticRow(client),
         { label: "Chrome step", value: client?.chrome_step, copy: true },
         { label: "Chrome farve", value: client?.chrome_color, status: true },
         { label: "Chrome opdateret", value: formatDiagnosticDate(client?.chrome_last_updated) },
@@ -3113,23 +3022,7 @@ function DiagnosticsPanel({ client, onRefresh }) {
   const [showOverviewDetails, setShowOverviewDetails] = React.useState(false);
   const [showTechnicalDetails, setShowTechnicalDetails] = React.useState(false);
 
-  const renderStatusDot = (level) => {
-
-    const color = levelColors[level] || levelColors.neutral;
-    return (
-      <Box
-        component="span"
-        sx={{
-          width: 8,
-          height: 8,
-          borderRadius: "50%",
-          bgcolor: color,
-          boxShadow: `0 0 0 4px ${color}22`,
-          flex: "0 0 auto",
-        }}
-      />
-    );
-  };
+  const renderStatusDot = (level) => <DiagnosticStatusDot level={level}/>;
 
   const renderSummaryCard = (card) => {
     const color = levelColors[card.level] || levelColors.neutral;
@@ -3170,70 +3063,7 @@ function DiagnosticsPanel({ client, onRefresh }) {
     );
   };
 
-  const renderDiagnosticRow = (row) => {
-    const level = getRowLevel(row);
-    const color = levelColors[level] || levelColors.neutral;
-    const value = formatDiagnosticValue(row.value, row.fallback || "ukendt");
-
-    return (
-      <Grid
-        key={row.label}
-        size={{
-          xs: 12,
-          sm: row.wide ? 12 : 6
-        }}>
-        <Box
-          sx={{
-            p: 1,
-            borderRadius: 2,
-            background: "rgba(15,23,42,0.30)",
-            border: `1px solid ${BORDER}`,
-            borderLeft: `3px solid ${color}`,
-            minHeight: row.unit || row.helper ? 86 : 66,
-          }}
-        >
-          <Stack
-            direction="row"
-            spacing={0.75}
-            sx={{
-              alignItems: "flex-start",
-              justifyContent: "space-between"
-            }}>
-            <Stack
-              direction="row"
-              spacing={0.7}
-              sx={{
-                alignItems: "center",
-                minWidth: 0
-              }}>
-              {renderStatusDot(level)}
-              <Typography variant="caption" sx={{ color: MUTED, fontWeight: 850, lineHeight: 1.2 }}>
-                {row.label}
-              </Typography>
-            </Stack>
-            {row.copy ? <CopyButton value={value} /> : null}
-          </Stack>
-          <Typography
-            sx={{
-              mt: 0.45,
-              color: row.error && hasDiagnosticValue(row.value) ? "#fca5a5" : TEXT,
-              fontWeight: 850,
-              lineHeight: 1.22,
-              overflowWrap: "anywhere",
-              wordBreak: "break-word",
-            }}
-          >
-            {value}
-          </Typography>
-          {row.unit || row.helper ? (
-            <Typography variant="caption" sx={{ display: "block", mt: 0.45, color: MUTED, overflowWrap: "anywhere" }}>
-              {row.unit ? row.unit : row.helper}{row.unit && row.helper ? ` · ${row.helper}` : ""}
-            </Typography>
-          ) : null}
-        </Box>
-      </Grid>
-    );
-  };
+  const renderDiagnosticRow = (row) => <ControlRoomDiagnosticRow key={row.label} row={row} level={getRowLevel(row)} CopyControl={CopyButton}/>;
 
   const renderSection = (section) => (
     <Grid
@@ -3397,6 +3227,7 @@ export default function ClientDetailsInfoSection({
   showSnackbar,
   onUbuntuUpdateStarted,
   onDiagnosticsRefresh,
+  onDetailTabRead,
   onConfigSaved,
   handleClientAction,
   clientflowDeployment,
@@ -3430,9 +3261,9 @@ export default function ClientDetailsInfoSection({
   const currentTab = tabs.some((tab) => tab.value === activeTab) ? activeTab : "calendar";
 
   // Configuration and Diagnostics no longer start parallel full-client polling.
-  // Their live values arrive on the parent /chrome-status poll, which is 1s
-  // during active transitions and 5s while stable. Manual refresh remains
-  // available for an explicit full re-read.
+  // The parent owns /chrome-status (5s active, 60s stable plus realtime).
+  // Selecting a different data tab wakes that same read; no child polling.
+  // Manual refresh remains available for an explicit full re-read.
 
   return (
     <Box sx={{ color: TEXT }}>
@@ -3447,7 +3278,11 @@ export default function ClientDetailsInfoSection({
       >
         <Tabs
           value={currentTab}
-          onChange={(_event, value) => setActiveTab(value)}
+          onChange={(_event, value) => {
+            if (value === currentTab) return;
+            setActiveTab(value);
+            if (value !== "calendar") onDetailTabRead?.();
+          }}
           variant={isMobile ? "scrollable" : "standard"}
           scrollButtons={isMobile ? "auto" : false}
           allowScrollButtonsMobile

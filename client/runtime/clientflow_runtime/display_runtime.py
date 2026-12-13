@@ -28,6 +28,7 @@ from .kiosk_consent import CONSENT_CSS, early_protection_script
 from .atomic import atomic_write_json
 from .display_shared_file import atomic_write_shared_json
 from . import display_resolution
+from . import chrome_profile_storage
 from . import update_maintenance, release_public_status
 from .logging_utils import configure_logging
 from .unix_rpc import RpcError, encode_message, read_message
@@ -90,6 +91,8 @@ class DisplayRuntime:
     def __init__(self) -> None:
         self.logger = configure_logging("clientflow.display.runtime")
         self.browser: subprocess.Popen[bytes] | None = None
+        self._expected_chrome_version: str | None = None
+        self._running_chrome_identity: tuple[int, str] | None = None
         self.local_gui: subprocess.Popen[bytes] | None = None
         self.maintenance_screen: subprocess.Popen[bytes] | None = None
         self.next_maintenance_screen_attempt = 0.0
@@ -188,6 +191,12 @@ class DisplayRuntime:
                 and self.browser.pid == self.browser_fullscreen_pid else None
             ),
             "browser_document": self._document_snapshot(state),
+            "chrome_running_version": (
+                self._running_chrome_identity[1]
+                if state == "running" and self.browser and self.browser.poll() is None
+                and self._running_chrome_identity is not None
+                and self._running_chrome_identity[0] == self.browser.pid else None
+            ),
             "updated_at": time.time(),
             **details,
         }
@@ -496,8 +505,8 @@ class DisplayRuntime:
             return {}
         return value if isinstance(value, dict) else {}
 
-    def _clear_stale_process_singleton(self) -> None:
-        lock = PROFILE_DIR / "SingletonLock"
+    def _clear_stale_process_singleton(self, profile: Path) -> None:
+        lock = profile / "SingletonLock"
         if not lock.exists() and not lock.is_symlink():
             return
         if not lock.is_symlink():
@@ -517,30 +526,34 @@ class DisplayRuntime:
             else:
                 raise RuntimeError("Chrome-profilen ejes af en aktiv proces")
         for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
-            path = PROFILE_DIR / name
+            path = profile / name
             if path.is_dir() and not path.is_symlink():
                 raise RuntimeError(f"Chrome {name} er uventet et katalog")
             path.unlink(missing_ok=True)
 
-    def _clear_browser_profile(self, *, reason: str) -> None:
-        profile = PROFILE_DIR.resolve(strict=False)
-        state = STATE_DIR.resolve(strict=False)
-        if profile.parent != state or profile.name != "browser-profile":
-            raise RuntimeError("Display-browserprofilens sti er ugyldig")
-        self._status("resetting", step="clear_cookies", clear_reason=reason)
-        if profile.exists():
-            shutil.rmtree(profile, ignore_errors=False)
+    def _chrome_storage(self) -> tuple[str, Path, Path]:
+        version = chrome_profile_storage.locked_installed_version(ACTIVE_ROOT)
+        profile, xdg = chrome_profile_storage.storage_paths(
+            STATE_DIR, version, legacy_profile=PROFILE_DIR, legacy_xdg=CHROME_XDG_ROOT)
+        return version, profile, xdg
 
-    def _prepare_profile(self, kiosk_url: str) -> None:
-        PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-        self._clear_stale_process_singleton()
-        default_dir = PROFILE_DIR / "Default"
-        default_dir.mkdir(parents=True, exist_ok=True)
+    def _clear_browser_profile(self, *, reason: str) -> None:
+        _, profile, _ = self._chrome_storage()
+        chrome_profile_storage.ensure_private_directory(STATE_DIR, profile)
+        self._clear_stale_process_singleton(profile)
+        self._status("resetting", step="clear_cookies", clear_reason=reason)
+        shutil.rmtree(profile, ignore_errors=False)
+
+    def _prepare_profile(self, kiosk_url: str, profile: Path) -> None:
+        chrome_profile_storage.ensure_private_directory(STATE_DIR, profile)
+        self._clear_stale_process_singleton(profile)
+        default_dir = profile / "Default"
+        chrome_profile_storage.ensure_private_directory(STATE_DIR, default_dir)
         for name in ("Current Session", "Current Tabs", "Last Session", "Last Tabs", "Preferences.tmp"):
             (default_dir / name).unlink(missing_ok=True)
-        (PROFILE_DIR / "Local State.tmp").unlink(missing_ok=True)
+        (profile / "Local State.tmp").unlink(missing_ok=True)
 
-        local_state_path = PROFILE_DIR / "Local State"
+        local_state_path = profile / "Local State"
         local_state = self._load_json_object(local_state_path)
         local_state.setdefault("browser", {})["has_seen_welcome_page"] = True
         local_state.setdefault("browser", {})["enabled_labs_experiments"] = []
@@ -550,11 +563,11 @@ class DisplayRuntime:
 
         prefs_path = default_dir / "Preferences"
         prefs = self._load_json_object(prefs_path)
-        profile = prefs.setdefault("profile", {})
-        profile["exit_type"] = "Normal"
-        profile["exited_cleanly"] = True
-        profile["password_manager_enabled"] = False
-        profile.setdefault("default_content_setting_values", {}).update(
+        profile_prefs = prefs.setdefault("profile", {})
+        profile_prefs["exit_type"] = "Normal"
+        profile_prefs["exited_cleanly"] = True
+        profile_prefs["password_manager_enabled"] = False
+        profile_prefs.setdefault("default_content_setting_values", {}).update(
             {"notifications": 2, "popups": 2, "geolocation": 2, "media_stream_mic": 2, "media_stream_camera": 2}
         )
         prefs["credentials_enable_service"] = False
@@ -579,24 +592,22 @@ class DisplayRuntime:
         if not CHROME_BINARY.exists() or not os.access(CHROME_BINARY, os.X_OK):
             raise RuntimeError("Canonical Google Chrome Stable executable mangler")
         environment = self._graphical_environment()
-        # Chrome 152 performs Linux first-run initialization outside
-        # --user-data-dir (Crashpad, NSS and caches).  The kiosk HOME remains
-        # read-only; give Chrome explicit writable XDG roots inside the
-        # service-owned StateDirectory instead.
-        for directory in (CHROME_XDG_CONFIG, CHROME_XDG_CACHE, CHROME_XDG_DATA):
-            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-            os.chmod(directory, 0o700)
-        environment.update({
-            "XDG_CONFIG_HOME": str(CHROME_XDG_CONFIG),
-            "XDG_CACHE_HOME": str(CHROME_XDG_CACHE),
-            "XDG_DATA_HOME": str(CHROME_XDG_DATA),
-        })
-        self._prepare_profile(str(kiosk_url))
+        # Version-fenced profile AND XDG roots prevent an upgrade from
+        # rewriting the data used by an older release after rollback.
+        version, profile, xdg = self._chrome_storage()
+        directories = {key: xdg / name for key, name in (
+            ("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"),
+            ("XDG_DATA_HOME", "data"))}
+        for directory in directories.values():
+            chrome_profile_storage.ensure_private_directory(STATE_DIR, directory)
+        environment.update({key: str(directory) for key, directory in directories.items()})
+        self._prepare_profile(str(kiosk_url), profile)
+        self._expected_chrome_version = version
         command = [
             str(CHROME_BINARY),
             "--ozone-platform=wayland",
             "--start-fullscreen",
-            f"--user-data-dir={PROFILE_DIR}",
+            f"--user-data-dir={profile}",
             "--remote-debugging-address=127.0.0.1",
             "--remote-debugging-port=9222",
             "--no-first-run",
@@ -671,7 +682,12 @@ class DisplayRuntime:
                 )
                 if page is None:
                     raise RuntimeError("Chrome DevTools page-target er endnu ikke klar")
+                if not self.browser or self.browser.poll() is not None or not self._expected_chrome_version:
+                    raise RuntimeError("Chrome launch identity unavailable")
+                chrome_profile_storage.verify_running_browser(
+                    self.browser.pid, self._expected_chrome_version)
                 asyncio.run(self._cdp_register_and_navigate(str(page["webSocketDebuggerUrl"]), kiosk_url))
+                self._running_chrome_identity = (self.browser.pid, self._expected_chrome_version.rsplit("-", 1)[0])
                 return
             except Exception as exc:
                 last_error = exc
@@ -727,6 +743,8 @@ class DisplayRuntime:
         if self.browser and self.browser.poll() is None:
             self._status("running", step="start_chrome", event_source=source)
             return {"started": False, "already_running": True, "pid": self.browser.pid}
+        self._running_chrome_identity = None
+        self._expected_chrome_version = None
         self._status("starting", step="starting_chrome", event_source=source)
         try:
             command, environment = self._browser_command()
@@ -793,6 +811,7 @@ class DisplayRuntime:
         source = str(source or "runtime").strip().lower()
         process = self.browser
         self.browser = None
+        self._running_chrome_identity = None
         PID_PATH.unlink(missing_ok=True)
         if process is None or process.poll() is not None:
             self._status("stopped", step="chrome_closed_programmatically", event_source=source)

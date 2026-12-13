@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -219,6 +220,8 @@ def read_projection(commit, lease_id, sequence, signature):
             and isinstance(signature, str) and SIGNATURE.fullmatch(signature))
     if not _lock.acquire(blocking=False):
         raise Busy("Read lease occupied")
+    phase="signed_read_admission"
+    consumed=False
     try:
         record = _verified
         require(record is not None and record["lease"]["id"] == lease_id
@@ -235,23 +238,41 @@ def read_projection(commit, lease_id, sequence, signature):
         record["next_sequence"] += 1
         # A failed or uncertain live read invalidates all remaining reads.
         _verified = None
+        consumed=True
+        phase="current_live_scope"
         from .clientflow_machine_browser_projection import observe
         with live_scope(commit) as (session, policy, epoch, bound, scope, now):
             if scope != record["scope"]:
                 raise Pending("Qualification epoch changed")
+            phase="application_projection"
             result = observe(session, policy, epoch, bound, scope, now=now)
+        phase="response_binding"
         require(int(time.time()) < record["lease"]["expires_at"])
-        response = {"schema_version": 1, "scope": scope, "sequence": sequence,
+        response = {"schema_version": 4, "scope": scope, "sequence": sequence,
                     "sampled_at": now.isoformat(), "projection": result,
                     "browser_qualification": False, "deployment_authorized": False,
                     "promotion_authorized": False}
         # Hash the exact JSONResponse bytes, not a separately reconstructed
         # JavaScript object. The runner obtains these bytes from Chromium CDP.
         from fastapi.responses import JSONResponse
-        record["reads"].append({"sha256": hashlib.sha256(JSONResponse(response).body).hexdigest(),
-                                "sampled_at": response["sampled_at"]})
+        from . import clientflow_machine_browser_read_receipt as receipt
+        entry = receipt.read_metadata(response,
+            hashlib.sha256(JSONResponse(response).body).hexdigest())
+        if sequence == 2:
+            phase="automatic_refresh_advance"
+            if not receipt.advances_read(record["reads"][0],entry):
+                raise Pending("Fresh automatic status observation unavailable")
+            phase="stable_release_history"
+            if (record["reads"][0]["history_sha256"]!=entry["history_sha256"]
+                    or record["reads"][0]["release_surface_sha256"]!=entry["release_surface_sha256"]):
+                raise Pending("Stable release surface changed")
+        record["reads"].append(entry)
         _verified = record
         return response
+    except (ValueError,RuntimeError,OSError,TypeError,KeyError,AttributeError):
+        if consumed:
+            logging.getLogger(__name__).info("machine_browser_read_pending phase=%s sequence=%d",phase,sequence)
+        raise
     finally:
         _lock.release()
 
@@ -273,6 +294,7 @@ def finalize(caller_identity, report, signature):
                 and record["next_sequence"] == MAX_READS + 1
                 and len(record["reads"]) == MAX_READS
                 and int(time.time()) < record["lease"]["expires_at"])
+        require(report.get("schema_version") == 4)
         receipt.validate_report(report, signature, record["public_key"])
         require(report["scope"] == record["scope"]
                 and report["run_id"] == caller_identity["run_id"]
@@ -280,12 +302,21 @@ def finalize(caller_identity, report, signature):
                 and report["response_sha256"] == [read["sha256"] for read in record["reads"]])
         # Consume before persistence. Ambiguous writes cannot be repeated.
         _verified = None
-        with live_scope(caller_identity["runtime_commit"], journal=True) as (session, _, _, _, scope, now):
+        with live_scope(caller_identity["runtime_commit"], journal=True) as (session, policy, epoch, _, scope, now):
             if scope != record["scope"] or int(time.time()) >= record["lease"]["expires_at"]:
                 raise Pending("Qualification epoch or lease changed")
-            receipt.record(session, scope, report, signature, record["public_key"],
-                           record["reads"], now=now)
-        return {"schema_version": 1, "isolated_browser_read_receipt_verified": True,
+            from .clientflow_machine_browser_projection import observe_release_surface
+            surface = observe_release_surface(session, policy, epoch, scope, now=now)
+            require(surface["history_sha256"] == report["machine_history_sha256"]
+                    and surface["surface_sha256"] == report["release_surface_sha256"])
+            result = receipt.record(session, scope, report, signature, record["public_key"],
+                                    record["reads"], now=now)
+            require(result.get("isolated_automatic_refresh_verified") is True
+                    and result.get("machine_order_history_rendered_verified") is True
+                    and result.get("machine_release_surface_rendered_verified") is True)
+        return {"schema_version": 4, "isolated_browser_read_receipt_verified": True,
+                "isolated_automatic_refresh_verified": True, "machine_order_history_rendered_verified": True,
+                "machine_release_surface_rendered_verified": True,
                 "browser_qualification": False, "physical_qualification": False,
                 "deployment_authorized": False, "promotion_authorized": False}
     finally:

@@ -1,6 +1,4 @@
 {
-  "schema_version": 1,
-  "runtime_python": "3.13.14",
   "architecture": "amd64",
   "artifacts": [
     {
@@ -29,95 +27,84 @@
       "size": 122647
     }
   ],
-  "platform_artifacts": [
-    {
-      "file": "google-chrome-stable_152.0.7977.82-1_amd64.deb",
-      "package": "google-chrome-stable",
-      "version": "152.0.7977.82-1",
-      "architecture": "amd64",
-      "size": 141157492,
-      "sha256": "4d25e4a028c78a7ae910683551c2f234792cc5595e7e3e34939f599342ada446"
-    }
-  ],
   "host_requirements": {
-    "os_id": "ubuntu",
-    "version_id": "26.04",
     "architecture": "amd64",
+    "os_id": "ubuntu",
     "package_authority": "Ubuntu signed APT repositories",
     "packages": [
       {
-        "package": "acl",
         "minimum_version": "2.3.2-2",
+        "package": "acl",
         "required_binaries": [
           "/usr/bin/setfacl"
         ]
       },
       {
-        "package": "rfkill",
         "minimum_version": "2.41.3-3ubuntu2",
+        "package": "rfkill",
         "required_binaries": [
           "/usr/sbin/rfkill"
         ]
       },
       {
-        "package": "polkitd",
-        "minimum_version": "127-2ubuntu1"
+        "minimum_version": "127-2ubuntu1",
+        "package": "polkitd"
       },
       {
+        "minimum_version": "3.56.2-1",
         "package": "python3-gi",
-        "minimum_version": "3.56.2-1",
         "required_python": "/usr/bin/python3"
       },
       {
-        "package": "python3-cairo",
         "minimum_version": "1.27.0-2build2",
+        "package": "python3-cairo",
         "required_python": "/usr/bin/python3"
       },
       {
-        "package": "python3-gi-cairo",
         "minimum_version": "3.56.2-1",
+        "package": "python3-gi-cairo",
         "required_python": "/usr/bin/python3"
       },
       {
-        "package": "dbus",
         "minimum_version": "1.16.2-2ubuntu4",
+        "package": "dbus",
         "required_binaries": [
           "/usr/bin/dbus-run-session"
         ]
       },
       {
-        "package": "libglib2.0-bin",
         "minimum_version": "2.88.0-1",
+        "package": "libglib2.0-bin",
         "required_binaries": [
           "/usr/bin/gdbus",
           "/usr/bin/gsettings"
         ]
       },
       {
-        "package": "gir1.2-gstreamer-1.0",
         "minimum_version": "1.28.2-1",
+        "package": "gir1.2-gstreamer-1.0",
         "required_gi_namespaces": [
           "Gst-1.0"
         ]
       },
       {
-        "package": "gir1.2-gst-plugins-base-1.0",
         "minimum_version": "1.28.2-1",
+        "package": "gir1.2-gst-plugins-base-1.0",
         "required_gi_namespaces": [
           "GstApp-1.0"
         ]
       },
       {
-        "package": "gir1.2-gtk-4.0",
         "minimum_version": "4.22.2+ds-1ubuntu1",
+        "package": "gir1.2-gtk-4.0",
         "required_gi_namespaces": [
           "Gtk-4.0",
           "Pango-1.0"
         ]
       },
       {
-        "package": "gstreamer1.0-plugins-base",
         "minimum_version": "1.28.2-1",
+        "package": "gstreamer1.0-plugins-base",
         "required_elements": [
           "queue",
           "videoconvert",
@@ -127,15 +114,15 @@
         ]
       },
       {
-        "package": "gstreamer1.0-plugins-good",
         "minimum_version": "1.28.2-2",
+        "package": "gstreamer1.0-plugins-good",
         "required_elements": [
           "jpegenc"
         ]
       },
       {
-        "package": "gstreamer1.0-plugins-bad",
         "minimum_version": "1.28.2-1ubuntu1",
+        "package": "gstreamer1.0-plugins-bad",
         "required_elements": [
           "h264parse",
           "mpegtsmux",
@@ -143,34 +130,47 @@
         ]
       },
       {
-        "package": "gstreamer1.0-plugins-ugly",
         "minimum_version": "1.28.2-1",
+        "package": "gstreamer1.0-plugins-ugly",
         "required_elements": [
           "x264enc"
         ]
       },
       {
-        "package": "gstreamer1.0-pipewire",
         "minimum_version": "1.6.2-1ubuntu1",
+        "package": "gstreamer1.0-pipewire",
         "required_elements": [
           "pipewiresrc"
         ]
       }
-    ]
+    ],
+    "version_id": "26.04"
   },
+  "platform_artifacts": [
+    {
+      "architecture": "amd64",
+      "file": "google-chrome-stable_159.0.8154.58-1_amd64.deb",
+      "package": "google-chrome-stable",
+      "sha256": "5ab9d93f3a84a2b1d9b5f40ef0561a5f67a242c073988054654f97ba2fa98e9a",
+      "size": 151925020,
+      "version": "159.0.8154.58-1"
+    }
+  ],
   "preclaim_bootstrap_artifacts": [
     {
+      "architecture": "amd64",
+      "archive_url": "https://archive.ubuntu.com/ubuntu/pool/main/a/apt/apt_3.2.0_amd64.deb",
+      "bootstrap_role": "apt-recovery",
       "file": "apt_3.2.0_amd64.deb",
       "package": "apt",
-      "version": "3.2.0",
-      "architecture": "amd64",
-      "size": 1485978,
       "sha256": "c8f0ba37e66fc367f57a887fba686c67d9487b290ca83bc992baeedc994bf47a",
-      "bootstrap_role": "apt-recovery",
+      "size": 1485978,
       "trust_authority": "ubuntu-signed-apt-repository",
-      "ubuntu_suite": "resolute",
       "ubuntu_component": "main",
-      "archive_url": "https://archive.ubuntu.com/ubuntu/pool/main/a/apt/apt_3.2.0_amd64.deb"
+      "ubuntu_suite": "resolute",
+      "version": "3.2.0"
     }
-  ]
+  ],
+  "runtime_python": "3.13.14",
+  "schema_version": 1
 }

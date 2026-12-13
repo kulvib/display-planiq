@@ -161,7 +161,7 @@ def test_mounted_checkpoint_http_admission_and_transaction(case, expected, monke
 
 @pytest.mark.parametrize("case,expected",[
     ("valid",200),("no_token",401),("ordinary",403),("revoked",401),
-    ("read_write",409),("non_production",503),("unconfigured",503),
+    ("read_write",409),("non_production",503),("unconfigured",503),("key_changed",409),
 ])
 def test_order_history_http_is_bounded_read_only_and_actor_scoped(case,expected,monkeypatch):
     from contextlib import nullcontext
@@ -180,7 +180,9 @@ def test_order_history_http_is_bounded_read_only_and_actor_scoped(case,expected,
     monkeypatch.setattr(db,"IS_PRODUCTION",case!="non_production")
     monkeypatch.setenv("DATABASE_URL",DB_URL)
     monkeypatch.setenv("RENDER_GIT_COMMIT","a"*40)
-    monkeypatch.setattr(receipt,"key_bytes",lambda:None if case=="unconfigured" else bytes(32))
+    keys = iter([bytes(32), b"x"*32]) if case=="key_changed" else None
+    monkeypatch.setattr(receipt,"key_bytes",lambda:next(keys) if keys is not None else
+                        None if case=="unconfigured" else bytes(32))
     monkeypatch.setattr(rate_limit,"enforce_key_rate_limit",lambda **kwargs:None)
     monkeypatch.setattr(auth,"get_access_token_session_binding",lambda *args:"b"*64)
     def revalidate(*args,**kwargs):
@@ -209,9 +211,15 @@ def test_order_history_http_is_bounded_read_only_and_actor_scoped(case,expected,
     headers={} if case=="no_token" else {"Authorization":"Bearer test-only-token"}
     response=client.get(path,headers=headers)
     assert response.status_code==expected
-    assert seen==([(3,7)] if case=="valid" else [])
+    assert seen==([(3,7)] if case in {"valid","key_changed"} else [])
     if case=="valid":
+        import hashlib
+        assert response.headers["X-ClientFlow-Operator-Key-Id"]==hashlib.sha256(bytes(32)).hexdigest()
+        assert response.headers["X-ClientFlow-Runtime-Commit"]=="a"*40
         assert sql==["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
             "SET LOCAL statement_timeout = '10s'","SET LOCAL lock_timeout = '2s'","SHOW transaction_read_only"]
         assert response.json()["locators"]==dict.fromkeys(orders.KINDS)
+    else:
+        assert "X-ClientFlow-Operator-Key-Id" not in response.headers
+        assert "X-ClientFlow-Runtime-Commit" not in response.headers
     assert client.post(path,headers=headers,json={}).status_code==405

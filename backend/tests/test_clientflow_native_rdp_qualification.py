@@ -166,7 +166,7 @@ def test_functional_observer_never_passes_relay_only(monkeypatch):
     monkeypatch.setattr(q,"functional_context",lambda *a,**k:bound)
     monkeypatch.setattr(q,"_functional_attempts",lambda *a,**k:[(row,start)])
     journal={q.FUNCTIONAL_TRANSPORT:[transport],q.FUNCTIONAL_PROOF:[]}
-    monkeypatch.setattr(files,"events",lambda session,sid,kind:journal[kind])
+    monkeypatch.setattr(files,"events",lambda session,sid,kind:journal.get(kind,[]))
     assert q.observe_functional(None,row.client_id,runtime_commit=bound["runtime_commit"],now=now) is None
     journal[q.FUNCTIONAL_PROOF]=[proof]
     assert q.observe_functional(None,row.client_id,runtime_commit=bound["runtime_commit"],now=now)["input_verified"]
@@ -247,3 +247,120 @@ def test_graphical_expiry_sweep_is_bounded_and_deterministic(monkeypatch):
     monkeypatch.setattr(lifecycle,"close_unsuccessful_probe",close)
     assert lifecycle.expire_graphical_probes(SimpleNamespace(exec=execute),now=now) == 3
     assert calls == [rows[2],rows[1],rows[0]]
+
+
+@pytest.mark.parametrize("kind", [q.COORDINATED_VIEWER_START, q.COORDINATED_VIEWER_TRANSITION,
+                                  q.COORDINATED_VIEWER_CLOSE])
+def test_public_agent_event_cannot_mint_coordinated_viewer_journal(kind):
+    _,_,row,_=fixture()
+    with pytest.raises(HTTPException) as exc:
+        record_remote_desktop_event(SimpleNamespace(get=lambda *a:row),
+            client_id=42,session_id=row.id,event_type=kind,details={})
+    assert exc.value.status_code==403
+
+
+@pytest.mark.parametrize("damage",["none","wrong_sequence","wrong_request","wrong_seed","wrong_final","missing"])
+def test_split_input_completion_is_independently_bound_to_root_cleanup(damage):
+    now,bound,row,start,transport,proof=functional_fixture()
+    result=proof.details["result"]
+    result["input_completed"]={k:result["mapped"][k] for k in ("session_id","request_id","seed_sha256")}
+    result["input_completed"].update(type="qualification_completed",sequence=2)
+    result["cleaned"]["sequence"]=3
+    if damage=="wrong_sequence": result["input_completed"]["sequence"]=True
+    if damage=="wrong_request": result["input_completed"]["request_id"]="foreign"
+    if damage=="wrong_seed": result["input_completed"]["seed_sha256"]="f"*64
+    if damage=="wrong_final": result["cleaned"]["sequence"]=2
+    if damage=="missing": del result["input_completed"]
+    if damage=="none":
+        assert q.verify_functional(row,start,transport,proof,bound,now=now)["physical_cleanup_verified"]
+    else:
+        with pytest.raises(ValueError):
+            q.verify_functional(row,start,transport,proof,bound,now=now)
+
+
+@pytest.mark.parametrize("damage",["none","late_transport","late_receipt","wrong_disconnected","early_receipt"])
+def test_retired_transport_allows_only_bounded_cleanup_receipt(damage):
+    now,bound,row,start,transport,proof=functional_fixture()
+    retired=row.expires_at-timedelta(seconds=10)
+    proof.created_at=retired+timedelta(seconds=30)
+    now=proof.created_at
+    if damage=="late_transport": retired=row.expires_at+timedelta(seconds=1)
+    if damage=="late_receipt": proof.created_at=now=retired+timedelta(seconds=q.CLEANUP_RECEIPT_SECONDS+1)
+    if damage=="early_receipt": proof.created_at=now=retired-timedelta(seconds=1)
+    row.disconnected_at=retired
+    proof.details["transport_retired_at"]=q.utc(retired).isoformat()
+    if damage=="wrong_disconnected": row.disconnected_at=retired-timedelta(seconds=1)
+    if damage=="none":
+        assert q.verify_functional(row,start,transport,proof,bound,now=now)["physical_cleanup_verified"]
+    else:
+        with pytest.raises(ValueError):
+            q.verify_functional(row,start,transport,proof,bound,now=now)
+
+
+def test_cleanup_receipt_authority_never_reopens_active_grant(monkeypatch):
+    import asyncio
+    import time
+    from service1.routers import remote_desktop_v2 as router
+    async def run():
+        now=time.monotonic()
+        channel=SimpleNamespace(client_id=3,credential_id="credential",token_version=1)
+        job=router.FunctionalRdpJob(channel,str(uuid.uuid4()),str(uuid.uuid4()),
+            {"client_id":3,"credential_id":"credential","token_version":1},"a"*64,now-1)
+        monkeypatch.setattr(router,"FUNCTIONAL_QUALIFICATION_JOBS",{job.session_id:job})
+        monkeypatch.setattr(router,"CONTROL_AGENTS",{3:channel})
+        job.transport_verified=True
+        job.transport_retired_at=datetime.now(timezone.utc)
+        job.transport_retired_mono=now-2
+        assert not job.completion_owned()
+        job.transport_closed.set()
+        assert job.completion_owned() and not job.owned() and not job.matches_grant("C"*43)
+        job.transport_retired_mono=now
+        assert not job.completion_owned()
+        job.transport_retired_mono=now-2
+        router.CONTROL_AGENTS.clear()
+        assert not job.completion_owned()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("damage",["none","cooldown","older_coordinated","older_corrupt"])
+def test_failed_new_coordinated_attempt_preserves_independent_older_rd_proof(monkeypatch,damage):
+    from service1 import clientflow_file_qualification as files
+    now,bound,older,start,transport,proof=functional_fixture()
+    newer=deepcopy(older)
+    newer.id=str(uuid.uuid4())
+    newer.status="failed"
+    newer.created_at=older.expires_at+timedelta(seconds=q.COOLDOWN_SECONDS)
+    newer.expires_at=newer.created_at+timedelta(seconds=q.FUNCTIONAL_SECONDS)
+    now=newer.expires_at+timedelta(seconds=1)
+    if damage=="cooldown": newer.created_at-=timedelta(seconds=1)
+    if damage=="older_corrupt": proof.details["result"]["cleaned"]["cleanup"]="unknown"
+    monkeypatch.setattr(q,"functional_context",lambda *a,**k:bound)
+    monkeypatch.setattr(q,"_functional_attempts",lambda *a,**k:[(newer,None),(older,start)])
+    journal={(older.id,q.FUNCTIONAL_PROOF):[proof],(older.id,q.FUNCTIONAL_TRANSPORT):[transport],
+        (older.id,q.COORDINATED_BROWSER_PROOF):[object()] if damage=="older_coordinated" else []}
+    monkeypatch.setattr(files,"events",lambda session,sid,kind:journal.get((sid,kind),[]))
+    if damage in {"none","older_coordinated"}:
+        result=q.observe_functional(None,older.client_id,runtime_commit=bound["runtime_commit"],now=now)
+        assert result["session_id"]==older.id and result["physical_cleanup_verified"]
+    else:
+        with pytest.raises(ValueError):
+            q.observe_functional(None,older.client_id,runtime_commit=bound["runtime_commit"],now=now)
+
+
+@pytest.mark.parametrize("damage", ["none","missing_rd","duplicate_coordinated"])
+def test_coordinated_selection_never_substitutes_for_independent_rd(monkeypatch,damage):
+    from service1 import clientflow_file_qualification as files
+    now,bound,row,start,transport,proof=functional_fixture()
+    monkeypatch.setattr(q,"functional_context",lambda *a,**k:bound)
+    monkeypatch.setattr(q,"_functional_attempts",lambda *a,**k:[(row,start)])
+    journal={q.FUNCTIONAL_TRANSPORT:[transport],q.FUNCTIONAL_PROOF:[proof],
+             q.COORDINATED_BROWSER_PROOF:[object()]}
+    if damage=="missing_rd": journal[q.FUNCTIONAL_PROOF]=[]
+    if damage=="duplicate_coordinated": journal[q.COORDINATED_BROWSER_PROOF].append(object())
+    monkeypatch.setattr(files,"events",lambda session,sid,kind:journal.get(kind,[]))
+    if damage=="none":
+        result=q.observe_functional(None,row.client_id,runtime_commit=bound["runtime_commit"],now=now)
+        assert result["session_id"]==row.id and result["input_verified"]
+    else:
+        with pytest.raises(ValueError):
+            q.observe_functional(None,row.client_id,runtime_commit=bound["runtime_commit"],now=now)

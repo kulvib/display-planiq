@@ -5,6 +5,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 MODULE_PATH = ROOT / "client/runtime/clientflow_runtime/display_platform_prepare.py"
 
@@ -394,3 +396,52 @@ def test_kiosk_binary_acl_is_only_applied_to_existing_non_symlink_targets(monkey
     monkeypatch.setattr(module, "_run", lambda command, **_kwargs: calls.append(command) or "")
     module._prepare_kiosk_binary_acl("kiosk")
     assert calls == [["/usr/bin/setfacl", "-m", "u:kiosk:---", str(binary)]]
+
+
+
+def test_cursor_extension_installation_preserves_exact_release_assets(tmp_path):
+    module = _load_module()
+    source = tmp_path / "release" / module.CURSOR_EXTENSION_RELATIVE
+    source.mkdir(parents=True)
+    actual = ROOT / "client/libexec/kiosk-cursor-extension"
+    for name in ("metadata.json", "extension.js"):
+        (source / name).write_bytes((actual / name).read_bytes())
+        (source / name).chmod(0o644)
+    target = tmp_path / "extensions"
+    target.mkdir(mode=0o755)
+    module._install_cursor_extension(tmp_path / "release", target)
+    for name in ("metadata.json", "extension.js"):
+        assert (target / module.CURSOR_EXTENSION_UUID / name).read_bytes() == (actual / name).read_bytes()
+    module._install_cursor_extension(tmp_path / "release", target)
+    link = target / module.CURSOR_EXTENSION_UUID / "extension.js"
+    link.unlink()
+    link.symlink_to(source / "extension.js")
+    with pytest.raises(module.DisplayPlatformPreparationError):
+        module._install_cursor_extension(tmp_path / "release", target)
+
+
+def test_cursor_settings_preserve_unrelated_extensions_and_are_idempotent():
+    module = _load_module()
+    uid = module.CURSOR_EXTENSION_UUID
+    state = {"enabled-extensions": "['ubuntu-dock@ubuntu.com']",
+             "disabled-extensions": repr([uid, "other"])}
+    writes = []
+
+    def command(args):
+        verb, schema, key, *rest = args
+        assert schema == "org.gnome.shell"
+        if verb == "get":
+            return state[key]
+        state[key] = rest[0]
+        writes.append(key)
+        return ""
+
+    module.reconcile_cursor_extension_settings(command)
+    assert module._extension_inventory(state["enabled-extensions"]) == ["ubuntu-dock@ubuntu.com", uid]
+    assert module._extension_inventory(state["disabled-extensions"]) == ["other"]
+    assert module._extension_inventory("@as []") == []
+    assert len(writes) == 2
+    module.reconcile_cursor_extension_settings(command)
+    assert len(writes) == 2
+    with pytest.raises(module.DisplayPlatformPreparationError):
+        module._extension_inventory("invalid")

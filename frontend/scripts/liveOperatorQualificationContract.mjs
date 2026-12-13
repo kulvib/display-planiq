@@ -25,12 +25,123 @@ export function parseLiveArguments(args) {
     clientId:Number(values.client),commit:values.commit,backendCommit:values["backend-commit"],chrome:values.chrome};
 }
 
+// The parser also supports synthetic contract fixtures. The actual headed
+// runner must separately admit only the canonical live deployment before
+// any browser or ordinary login is started.
+export function requireLiveOperatorDeployment(config) {
+  assert.ok(config?.origin==="https://display.planiq.dk" &&
+    config.apiOrigin==="https://api.display.planiq.dk" &&
+    /^[a-f0-9]{40}$/.test(config.commit) && config.commit===config.backendCommit &&
+    Number.isSafeInteger(config.clientId) && config.clientId>0 &&
+    config.clientId<=2147483647,"Exact reviewed live deployment required");
+  return config;
+}
+
+// Headed Chrome needs the dedicated account's graphical session, not the
+// runner's process credentials or arbitrary code-injection environment.
+export function liveOperatorChromeEnvironment(env) {
+  const keys=["PATH","HOME","LANG","LANGUAGE","LC_ALL","LC_CTYPE","LC_MESSAGES",
+    "LC_TIME","LC_NUMERIC","LC_COLLATE","LC_MONETARY","LC_PAPER","LC_NAME",
+    "LC_ADDRESS","LC_TELEPHONE","LC_MEASUREMENT","LC_IDENTIFICATION",
+    "TMPDIR","TMP","TEMP","TZ","DISPLAY","WAYLAND_DISPLAY","XDG_RUNTIME_DIR",
+    "XDG_SESSION_TYPE","XDG_CURRENT_DESKTOP","XDG_DATA_DIRS",
+    "DBUS_SESSION_BUS_ADDRESS","XAUTHORITY"];
+  return Object.fromEntries(keys.filter(k=>typeof env[k]==="string"&&env[k].length>0)
+    .map(k=>[k,env[k]]));
+}
+
+// No credential or redirect, no user login before the exact public frontend
+// metadata is confirmed. Browser-side revalidation remains mandatory.
+export async function verifyLiveOperatorPreflight(config,transport=fetch) {
+  requireLiveOperatorDeployment(config);
+  const url=config.origin+"/release.json";
+  const response=await transport(url,{method:"GET",credentials:"omit",
+    cache:"no-store",redirect:"error",signal:AbortSignal.timeout(10000),
+    headers:{Accept:"application/json"}});
+  if(response.status!==200 || response.url!==url ||
+     !/^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type")||"")){
+    await response.body?.cancel();
+    throw Error("Exact frontend identity unavailable");
+  }
+  assert.ok(response.body,"Frontend metadata unavailable");
+  const reader=response.body.getReader();
+  const chunks=[];let size=0;
+  try{
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done)break;
+      size+=value.byteLength;
+      assert.ok(size<=16384,"Frontend metadata exceeds bound");
+      chunks.push(Buffer.from(value));
+    }
+  }finally{await reader.cancel();reader.releaseLock();}
+  const value=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  assert.ok(value?.product==="PlanIQ Display"&&value.component==="frontend"&&
+    value.commit===config.commit,"Exact frontend commit differs");
+  return true;
+}
+
+// The normal login/refresh is same-origin and the HttpOnly access cookie
+// is host-only. Evidence-only fetches have no in-memory bearer token. Use
+// the existing frontend /api rewrite, never copy or export credentials.
+export function liveOperatorEvidenceUrl({origin,clientId},operation) {
+  assert.ok(["checkpoint","order-receipts","receipt"].includes(operation)&&
+    Number.isSafeInteger(clientId)&&clientId>0);
+  const base=new URL(origin);
+  assert.ok(base.protocol==="https:"&&base.origin===origin&&!base.username&&!base.password);
+  return origin+"/api/clientflow/release-administration/live-browser-"+operation+"/"+clientId;
+}
+
+// Admission metadata is not a credential and cannot authorize any action.
+// Match the actual server-registered key to the locally loaded private key
+// before recovering history or opening ordinary RD/Livestream sessions.
+export function requireTrustedHistoryAdmission(value,keyId,commit) {
+  assert.ok(/^[a-f0-9]{64}$/.test(keyId)&&/^[a-f0-9]{40}$/.test(commit));
+  assert.ok(value?.status===200&&value.keyId===keyId&&value.runtime===commit&&
+    value.inventory&&typeof value.inventory==="object"&&!Array.isArray(value.inventory),
+    "Trusted browser admission unavailable or key/runtime differs");
+  return value.inventory;
+}
+
+// Only current-evidence pending is retryable. Authentication, missing
+// provisioned trust, throttling and unexpected transport errors fail closed.
+export function checkpointResponsePending(value) {
+  assert.ok(value&&Number.isInteger(value.status),"Checkpoint response unavailable");
+  if(value.status===409&&value.value===null)return true;
+  assert.ok(value.status===200&&value.value&&typeof value.value==="object",
+    "Checkpoint admission denied");
+  return false;
+}
+
+export function checkpointReady(value,phase,expected=null) {
+  assert.ok(["baseline","overlap","final"].includes(phase));
+  if(value===null)return false;
+  if(phase==="baseline"){
+    assert.ok(expected===null&&!value.rd_present&&value.rd===null,
+      "Close any previous ordinary RD session before the test");
+    return true;
+  }
+  assert.ok(expected&&sameCheckpoint(expected,value),"Server epoch changed");
+  // A control session can exist before its independently journalled relay.
+  // Never accept it as a connected checkpoint or replace an earlier relay.
+  if(!value.rd_present||value.rd===null)return false;
+  if(expected.rd!==null)assert.equal(value.rd,expected.rd,"Ordinary relay changed");
+  if(phase==="overlap"){
+    if(!value.media)return false;
+    if(expected.media){
+      assert.equal(value.media.generation,expected.media.generation,"Media generation changed");
+      if(value.media.sequence<=expected.media.sequence)return false;
+    }
+  }
+  return true;
+}
+
 // Intercept release-namespace writes before network dispatch, including
 // the same-origin proxy. Only one exact evidence POST may be armed by
 // the trusted runner after its observations have completed.
 export function createReleaseWriteGuard({origin,apiOrigin,clientId}) {
   const origins=new Set([origin,apiOrigin]);
-  const receiptPath="/api/clientflow/release-administration/live-browser-receipt/"+clientId;
+  const receiptUrl=liveOperatorEvidenceUrl({origin,clientId},"receipt");
   let armed=false,used=false,blocked=false;
   const patterns=[...origins].flatMap(base=>[
     {urlPattern:base+"/api/clientflow/*",requestStage:"Request"},
@@ -44,8 +155,8 @@ export function createReleaseWriteGuard({origin,apiOrigin,clientId}) {
     try{u=new URL(url);}catch{blocked=true;return false;}
     if(!origins.has(u.origin)||u.username||u.password){blocked=true;return false;}
     if(["GET","HEAD","OPTIONS"].includes(method))return true;
-    if(armed&&!used&&method==="POST"&&u.origin===apiOrigin&&u.pathname===receiptPath&&
-        !u.search&&!u.hash){
+    if(armed&&!used&&method==="POST"&&u.href===receiptUrl&&
+        url===receiptUrl&&!u.search&&!u.hash){
       used=true;armed=false;return true;
     }
     blocked=true;armed=false;return false;
@@ -83,8 +194,64 @@ export function exactApiRead(response,apiOrigin,clientId) {
 // The CDP transport supplies events, not application success flags. Count
 // only exact request/response pairs which finish after a new request started.
 // No request/response body, headers, raw URLs or credentials are retained.
+// Only allowlisted lifecycle request fields are retained in memory.
+// Never read heartbeat response bodies, which contain media capabilities.
+function viewerRequest(key,request) {
+  if(typeof request?.postData!=="string"||request.postData.length>512)return null;
+  let value;
+  try{value=JSON.parse(request.postData);}catch{return null;}
+  if(!value||Object.keys(value).sort().join(",")!=="source,viewer_id"||
+      typeof value.viewer_id!=="string"||typeof value.source!=="string")return null;
+  const id=/^cf-viewer-v3-([a-f0-9]{32})-([a-f0-9]{32})$/.exec(value.viewer_id);
+  if(!id)return null;
+  if(key==="viewer_heartbeat"&&!/^desktop_(visible|hidden):[0-9]{1,10}$/.test(value.source))return null;
+  if(key==="viewer_leave"&&!/^(desktop_(absolute_timeout|hidden_timeout|inactive)|client_details_livestream_(leave|late_heartbeat|pagehide|beforeunload|unmount))$/.test(value.source))return null;
+  return {id:value.viewer_id,group:id[1],root:id[1]===id[2],source:value.source};
+}
+
+export function requireViewerHeartbeat(rows,{previous=null,mode="initial"}={}) {
+  assert.ok(Array.isArray(rows)&&rows.every(r=>r.viewer!==null),"Viewer request identity missing");
+  assert.ok(["initial","warm","resume","restart"].includes(mode));
+  const relevant=rows.filter(r=>!(previous&&["resume","restart"].includes(mode)&&
+    r.key==="viewer_leave"&&r.viewer.id===previous.id&&r.viewer.source==="client_details_livestream_late_heartbeat"));
+  const beat=relevant.find(r=>r.key==="viewer_heartbeat"&&r.completedAt!==null&&
+    r.viewer.source.startsWith("desktop_visible:"));
+  assert.ok(beat,"Completed visible desktop viewer heartbeat missing");
+  const viewer=beat.viewer;
+  assert.ok(relevant.every(r=>r.key==="viewer_heartbeat"&&r.viewer.id===viewer.id),
+    "Unexpected viewer retirement or identity change");
+  if(mode==="initial")assert.ok(previous===null&&viewer.root,"Initial viewing root missing");
+  if(mode==="warm"){
+    assert.ok(previous&&viewer.id===previous.id,"Warm switch replaced viewer");
+    const hidden=relevant.find(r=>r.completedAt!==null&&r.viewer.source.startsWith("desktop_hidden:"));
+    assert.ok(hidden&&relevant.some(r=>r.sequence>hidden.sequence&&r.completedAt!==null&&
+      r.viewer.source.startsWith("desktop_visible:")),"Completed hidden/visible transition missing");
+  }
+  if(mode==="resume")assert.ok(previous&&viewer.id!==previous.id&&viewer.group===previous.group&&!viewer.root,
+    "Resume did not create a new lease within the original viewing period");
+  if(mode==="restart")assert.ok(previous&&viewer.root&&viewer.group!==previous.group,
+    "Explicit restart did not create a fresh viewing period");
+  return viewer;
+}
+
+export function requireViewerRetirement(rows,viewer,reason,earliest,latest) {
+  assert.ok(["desktop_hidden_timeout","desktop_absolute_timeout"].includes(reason)&&
+    Number.isFinite(earliest)&&Number.isFinite(latest)&&earliest<=latest);
+  assert.ok(rows.every(r=>r.viewer&&r.viewer.id===viewer.id),"Unexpected viewer identity during retirement");
+  const leaves=rows.filter(r=>r.key==="viewer_leave"&&r.viewer.source===reason);
+  assert.ok(leaves.length===1&&leaves[0].completedAt!==null&&
+    leaves[0].startedAt>=earliest&&leaves[0].startedAt<=latest,"Exact timed viewer retirement missing");
+  const terminal=leaves[0];
+  assert.ok(rows.every(r=>r.key==="viewer_heartbeat"?r.sequence<terminal.sequence:
+    r===terminal||(r.sequence>terminal.sequence&&r.viewer.source==="client_details_livestream_late_heartbeat")),
+    "Unexpected viewer request around retirement");
+  return terminal;
+}
+
 export function createLiveNetworkObservation({apiOrigin,clientId,now=()=>performance.now()}) {
   const pending=new Map(),latest=new Map(),first=new Map(),bodyRequests=new Map();
+  const viewerJournal=[];
+  let viewerOverflow=false;
   let sequence=0,watchedReceipt=null,orderWriteSeen=false;
   function keyFor(url,verb){
     if(watchedReceipt&&verb==="GET"&&url===apiOrigin+watchedReceipt.path)return "order_receipt";
@@ -107,7 +274,16 @@ export function createLiveNetworkObservation({apiOrigin,clientId,now=()=>perform
       const key=keyFor(params.request?.url,verb);
       if(!key)return;
       if(pending.size>=256)pending.delete(pending.keys().next().value);
-      pending.set(id,{key,verb,sequence:++sequence,startedAt:now(),responded:false});
+      const row={key,verb,sequence:++sequence,startedAt:now(),responded:false};
+      if(key==="viewer_heartbeat"||key==="viewer_leave"){
+        if(viewerJournal.length>=128)viewerOverflow=true;
+        else{
+          row.viewerEvent={key,sequence:row.sequence,startedAt:row.startedAt,
+            completedAt:null,viewer:viewerRequest(key,params.request)};
+          viewerJournal.push(row.viewerEvent);
+        }
+      }
+      pending.set(id,row);
     }else if(method==="Network.requestServedFromCache"||method==="Network.loadingFailed"){
       pending.delete(id);
     }else if(method==="Network.responseReceived"){
@@ -123,6 +299,7 @@ export function createLiveNetworkObservation({apiOrigin,clientId,now=()=>perform
       pending.delete(id);
       if(!row?.responded)return;
       const receipt={sequence:row.sequence,startedAt:row.startedAt,completedAt:now()};
+      if(row.viewerEvent)row.viewerEvent.completedAt=receipt.completedAt;
       if(!first.has(row.key)||first.get(row.key).sequence>row.sequence)first.set(row.key,receipt);
       if(!latest.has(row.key)||latest.get(row.key).sequence<row.sequence){
         latest.set(row.key,receipt);
@@ -134,6 +311,10 @@ export function createLiveNetworkObservation({apiOrigin,clientId,now=()=>perform
     }
   }
   return {observe,mark:()=>sequence,orderWriteSeen:()=>orderWriteSeen,
+    viewerRequestsSince(mark=0){
+      assert.ok(!viewerOverflow&&Number.isSafeInteger(mark)&&mark>=0,"Viewer observation inventory exceeded");
+      return viewerJournal.filter(row=>row.sequence>mark).map(row=>({...row,viewer:row.viewer?{...row.viewer}:null}));
+    },
     watchOrderReceipt:(kind,id)=>{
       assert.ok(["update","server","local"].includes(kind)&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id));
       watchedReceipt={path:kind==="update"?"/api/clientflow/standard-deployments/managed/receipts/"+id:

@@ -1386,6 +1386,9 @@ class FunctionalRdpJob:
     media_first: dict | None = None
     media_last: dict | None = None
     media_closed_at: datetime | None = None
+    transport_retired_at: datetime | None = None
+    transport_retired_mono: float | None = None
+    control_read_until: float = 0.0
 
     @property
     def client_id(self):
@@ -1398,6 +1401,19 @@ class FunctionalRdpJob:
                 and self.bound["client_id"] == self.client_id
                 and self.bound["credential_id"] == self.channel.credential_id
                 and self.bound["token_version"] == self.channel.token_version)
+
+    def completion_owned(self):
+        # Receipt-only authority. Never use this for assets, relays or media.
+        retired=self.transport_retired_mono
+        return (not self.failed and self.transport_verified and self.transport_closed.is_set()
+                and self.transport_retired_at is not None and retired is not None
+                and retired<=self.deadline
+                and retired<=time.monotonic()<=retired+functional_qualification.CLEANUP_RECEIPT_SECONDS
+                and FUNCTIONAL_QUALIFICATION_JOBS.get(self.session_id) is self
+                and CONTROL_AGENTS.get(self.client_id) is self.channel
+                and self.bound["client_id"]==self.client_id
+                and self.bound["credential_id"]==self.channel.credential_id
+                and self.bound["token_version"]==self.channel.token_version)
 
     def valid(self):
         if not self.owned():
@@ -1423,6 +1439,134 @@ class FunctionalRdpJob:
                                            self.grant_sha256))
 
 
+def coordinated_control_read_ready(client_id):
+    """Content-free scheduling hint on already authenticated Status responses.
+
+    No DB read, user token, viewer identity or additional authority. The
+    current Status credential must still pass the private read endpoint.
+    A restarted process or retired/replaced RD job immediately loses the hint.
+    """
+    now=time.monotonic()
+    return any(job.client_id==client_id and job.owned()
+               and job.transport_verified and not job.transport_closed.is_set()
+               and now<job.control_read_until
+               for job in tuple(FUNCTIONAL_QUALIFICATION_JOBS.values()))
+
+
+def _coordinated_agent_job(session, client_id, session_id, request_id, grant, token):
+    """Reuse the already consumed order grant only for its live media lane."""
+    credential = verify_remote_desktop_agent_token(session, token, client_id=client_id)
+    job = FUNCTIONAL_QUALIFICATION_JOBS.get(session_id)
+    if (job is None or job.client_id != client_id or not job.grant_used
+            or not job.transport_verified or request_id != job.request_id
+            or not job.matches_credential(credential.id, int(credential.token_version))
+            or not isinstance(grant, str) or re.fullmatch(r"[A-Za-z0-9_-]{43}", grant) is None
+            or not secrets.compare_digest(hashlib.sha256(grant.encode("ascii")).hexdigest(),
+                                          job.grant_sha256)):
+        raise ValueError("Coordinated agent order differs")
+    return job
+
+
+def _coordinated_request_shape(value):
+    if not isinstance(value, dict):
+        raise ValueError("Invalid coordinated request")
+    operation = value.get("operation")
+    if operation in ("admit", "close"):
+        expected = {"operation"}
+    elif operation in ("heartbeat", "leave"):
+        expected = {"operation", "viewer_id", "source"}
+    elif operation == "media":
+        expected = {"operation", "viewer_id", "name"}
+    else:
+        raise ValueError("Invalid coordinated operation")
+    if set(value) != expected or any(not isinstance(v, str) or not 0 < len(v) <= 128
+                                     for v in value.values()):
+        raise ValueError("Invalid coordinated request")
+    return operation
+
+
+def _coordinated_agent_operation(client_id, session_id, request_id, grant, token, value):
+    from .. import clientflow_coordinated_viewer as lane
+    operation = _coordinated_request_shape(value)
+    with Session(engine) as session:
+        job = _coordinated_agent_job(session, client_id, session_id, request_id, grant, token)
+        now = datetime.now(timezone.utc)
+        sampled_mono=time.monotonic()
+        hint_seconds=0
+        if operation == "admit":
+            lane.admit(session, job, now=now)
+            result = {"admitted": True}
+        elif operation == "close":
+            # The exact authenticated job owns only its own viewer identities.
+            # Cleanup must not require current media eligibility or exclusive
+            # viewing: a foreign viewer or changed media binding is precisely
+            # when its old lane must be retired. Admission/read stay fenced.
+            lane.close(session, client_id, session_id, now=now)
+            result = {"closed": True}
+        elif operation == "heartbeat":
+            result = lane.heartbeat(session, job, value["viewer_id"], value["source"], now=now)
+            if (result["generation_state"]=="running"
+                    and value["source"].startswith("desktop_visible:")
+                    and lane.root_id(value["viewer_id"])!=value["viewer_id"]):
+                hint_seconds=lane.control_room_window(
+                    lane.viewer_rows(session,client_id,session_id),value["viewer_id"],
+                    value["source"],result["generation_state"],now=now)
+        elif operation == "leave":
+            result = lane.leave(session, job, value["viewer_id"], value["source"], now=now)
+        else:
+            result = lane.read_live_media(session, job, value["viewer_id"], value["name"], now=now)
+        if not job.owned():
+            raise ValueError("Coordinated agent order retired")
+        session.commit()
+        # Publish only after the actual viewer mutation committed. A media
+        # segment read neither creates nor extends a scheduling hint.
+        if operation!="media":
+            job.control_read_until=sampled_mono+hint_seconds if hint_seconds>0 else 0.0
+    if operation == "media":
+        return result
+    return json.dumps(result, separators=(",", ":"), ensure_ascii=True).encode("ascii"), "application/json"
+
+
+def _retire_coordinated_agent_lane(client_id, session_id):
+    from .. import clientflow_coordinated_viewer as lane
+    with Session(engine) as session:
+        lane.close(session, client_id, session_id, now=datetime.now(timezone.utc))
+        session.commit()
+
+
+@router.post("/remote-desktop-agent/clients/{client_id}/native-qualification/{session_id}/coordinated")
+async def coordinated_agent_request(client_id: int, session_id: str, request: Request):
+    """Agent only: finite control and current generation media, never a browser token."""
+    try:
+        if (request.headers.get("origin") is not None
+                or request.headers.get("cookie") is not None
+                or request.headers.get("content-type") != "application/json"
+                or not functional_qualification._uuid(session_id)):
+            raise ValueError("Invalid coordinated request")
+        raw = bytearray()
+        async with asyncio.timeout(3):
+            async for chunk in request.stream():
+                if len(raw) + len(chunk) > 1024:
+                    raise ValueError("Coordinated request exceeds bound")
+                raw.extend(chunk)
+
+        def unique(pairs):
+            value = dict(pairs)
+            if len(value) != len(pairs):
+                raise ValueError("Duplicate coordinated request key")
+            return value
+
+        value = json.loads(raw, object_pairs_hook=unique)
+        data, mime = await asyncio.to_thread(_coordinated_agent_operation,
+            client_id, session_id, request.headers.get("x-clientflow-request",""),
+            request.headers.get("x-clientflow-qualification",""),
+            _extract_agent_bearer(request), value)
+        return Response(content=data, media_type=mime, headers={"Cache-Control":"no-store",
+            "X-Content-Type-Options":"nosniff"})
+    except Exception:
+        raise HTTPException(403,"Coordinated machine request denied") from None
+
+
 def _functional_binding_valid(job):
     try:
         if not _remote_desktop_agent_channel_valid(job.channel):
@@ -1446,7 +1590,7 @@ def _receive_functional_qualification(channel, message):
         return False
     sid = message.get("session_id")
     job = FUNCTIONAL_QUALIFICATION_JOBS.get(sid) if isinstance(sid, str) else None
-    if job is None or job.channel is not channel or not job.owned():
+    if job is None or job.channel is not channel or not (job.owned() or job.completion_owned()):
         return True
     if job.reply_received:
         job.failed = True
@@ -1487,11 +1631,33 @@ def _reserve_functional_qualification(channel, runtime_commit):
 
 
 def _persist_functional_qualification(job, result):
+    # Split the optional coordinated observation from the independent RD proof.
+    if not job.completion_owned() or not isinstance(result,dict):
+        raise ValueError("Functional completion authority unavailable")
+    result=dict(result)
+    if not isinstance(result.get("browser"),dict):
+        raise ValueError("Missing functional browser result")
+    browser=dict(result["browser"])
+    coordinated=browser.pop("coordinated",None)
+    result["browser"]=browser
     with Session(engine) as session:
         functional_qualification.record_functional_success(session, job.session_id, job.bound, result,
             credential_id=job.channel.credential_id, token_version=job.channel.token_version,
-            now=datetime.now(timezone.utc))
+            now=datetime.now(timezone.utc),transport_retired_at=job.transport_retired_at)
+        if not job.completion_owned():
+            raise ValueError("Functional completion authority retired")
         session.commit()
+    if coordinated is not None:
+        from .. import clientflow_coordinated_viewer as lane
+        try:
+            with Session(engine) as session:
+                lane.record_browser_receipt(session,job.session_id,job.bound,coordinated,
+                                            now=datetime.now(timezone.utc))
+                if not job.completion_owned():
+                    raise ValueError("Coordinated completion authority retired")
+                session.commit()
+        except Exception as exc:
+            logger.info("machine_coordinated_browser_pending reason=%s",type(exc).__name__)
     # Persist optional media overlap only after the independent verified RD
     # proof is committed. A failed observation cannot undo that proof.
     if job.media_first is not None and job.media_last is not None:
@@ -1531,16 +1697,24 @@ async def _run_functional_qualification(channel, runtime_commit):
         await asyncio.wait_for(_send_agent(channel, {"type": "native_rdp_functional_start",
             **payload, **asset_metadata, "browser_grant": grant}), timeout=5)
         del grant
-        reply = await asyncio.wait_for(job.reply.get(), timeout=max(0,job.deadline-time.monotonic()))
-        if reply.get("type") != "native_rdp_functional_result" or not job.owned():
+        try:
+            reply = await asyncio.wait_for(job.reply.get(),timeout=max(0,job.deadline-time.monotonic()))
+        except asyncio.TimeoutError:
+            if not job.completion_owned():
+                return
+            reply = await asyncio.wait_for(job.reply.get(),timeout=max(0,
+                job.transport_retired_mono+functional_qualification.CLEANUP_RECEIPT_SECONDS-time.monotonic()))
+        if reply.get("type") != "native_rdp_functional_result" or not (job.owned() or job.completion_owned()):
             phase=reply.get("phase")
             if isinstance(phase,str) and phase in FUNCTIONAL_FAILURE_PHASES:
                 logger.info("machine_native_rdp_functional_pending client_id=%s phase=%s",
                             channel.client_id,phase)
             return
-        await asyncio.wait_for(job.transport_closed.wait(), timeout=min(12,max(0,job.deadline-time.monotonic())))
-        if (not job.transport_verified or not job.owned()
-                or not await asyncio.to_thread(_functional_binding_valid,job) or not job.owned()):
+        if not job.transport_closed.is_set():
+            await asyncio.wait_for(job.transport_closed.wait(),timeout=min(12,max(0,job.deadline-time.monotonic())))
+        if (not job.completion_owned()
+                or not await asyncio.to_thread(_remote_desktop_agent_channel_valid,job.channel)
+                or not job.completion_owned()):
             return
         await asyncio.to_thread(_persist_functional_qualification, job, reply["result"])
         logger.info("machine_native_rdp_functional_verified client_id=%s",channel.client_id)
@@ -1553,6 +1727,11 @@ async def _run_functional_qualification(channel, runtime_commit):
         try:
             if job is not None and FUNCTIONAL_QUALIFICATION_JOBS.get(job.session_id) is job:
                 job.failed = True
+                try:
+                    await asyncio.to_thread(_retire_coordinated_agent_lane, channel.client_id, job.session_id)
+                except Exception as exc:
+                    logger.info("machine_coordinated_viewer_cleanup_pending client_id=%s reason=%s",
+                                channel.client_id,type(exc).__name__)
                 try:
                     await close_native_rdp_session(channel.client_id,job.session_id)
                     if CONTROL_AGENTS.get(channel.client_id) is channel:

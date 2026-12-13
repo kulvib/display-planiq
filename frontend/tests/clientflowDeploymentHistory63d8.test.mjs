@@ -38,7 +38,7 @@ test("63D-8 malformed or widened deployment history fails closed", () => {
 });
 
 test("63D-8 release admin uses the existing manual refresh; details history only on demand", () => {
-  const admin = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
+  const admin = (fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   const details = fs.readFileSync(new URL("../src/pages/clientdetailspage/ClientDetailsInfoSection.jsx", import.meta.url), "utf8");
   const api = fs.readFileSync(new URL("../../backend/service1/routers/clientflow_release_administration.py", import.meta.url), "utf8");
   assert.match(admin, /status\.recent_deployments/);
@@ -98,7 +98,7 @@ test("I82 rollback never infers completion from a permit or a missing result", (
 });
 
 test("I82 rendered progress uses accessible phase text, status freshness and existing refresh",()=>{
-  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  const ui=(fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   const history=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowDeploymentHistory.jsx",import.meta.url),"utf8");
   assert.match(ui,/Viser senest verificerede snapshot/);
   assert.match(ui,/Senest hentet/);

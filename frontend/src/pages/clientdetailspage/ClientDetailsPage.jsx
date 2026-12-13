@@ -28,7 +28,7 @@ const ClientCalendarDialog = lazy(() => import("../calendarpage/ClientCalendarDi
 import { ubuntuInventoryView } from "../../utils/controlRoomPresentation.mjs";
 import { compactDarkChipSx } from "../../utils/chipStyles";
 import { isPageVisible } from "../../utils/pageVisibility";
-import { createRealtimeRequestScope, realtimeRetryDelayMs, waitForRealtimeRetry, readRealtimeCapability, readRealtimeWake, bindVisibleRealtime } from "../../utils/controlRoomRealtimeLifecycle.mjs";
+import { createRealtimeRequestScope, realtimeRetryDelayMs, waitForRealtimeRetry, readRealtimeCapability, readRealtimeWake, bindVisibleRealtime, requestVisibleControlRoomRead } from "../../utils/controlRoomRealtimeLifecycle.mjs";
 import { receiveBrowserCountdown, formatBrowserCountdownStatus } from "./browserCountdown.mjs";
 import { useAuth } from "../../auth/AuthProvider";
 
@@ -342,6 +342,7 @@ const UPDATE_LIVE_FIELDS = [
   "client_version_patch",
   "client_version_updated_at",
   "ubuntu_version",
+  "chrome_package",
   "pending_reboot",
   "pending_shutdown",
   "pending_os_update",
@@ -1156,6 +1157,9 @@ export default function ClientDetailsPage({
   const hotPollFastUntilRef = useRef(0);
   const hotPollWakeRef = useRef(null);
   const hotPollRealtimeResyncRef = useRef(false);
+  const requestDetailTabRead = useCallback(() => {
+    requestVisibleControlRoomRead(isPageVisible(), hotPollWakeRef, hotPollRealtimeResyncRef);
+  }, []);
 
   // v7.1.34: Livestream-status skal følge den hurtige /chrome-status polling.
   // Ellers kan Start kiosk være låst af et stale initialt client-snapshot,
@@ -1950,6 +1954,7 @@ export default function ClientDetailsPage({
               showSnackbar={showSnackbar}
               onUbuntuUpdateStarted={refreshAfterUbuntuUpdate}
               onDiagnosticsRefresh={silentRefresh}
+              onDetailTabRead={requestDetailTabRead}
               onConfigSaved={refreshAfterConfigSaved}
               handleClientAction={handleClientAction}
               clientflowDeployment={clientflowDeployment}

@@ -33,11 +33,13 @@ from .native_rdp_browser_exercise import exercise_native_functional, EXERCISE_PH
 from .native_rdp_browser_observation import _tree,_clip,EXPRESSION,OBSERVATION_PHASES
 from .native_rdp_input_challenge import FINAL_SECONDS,FUNCTIONAL_SECONDS
 from .native_rdp_qualification_assets import validate_archive
-from .native_rdp_qualification_wire import Wire,require,validate_header
+from .native_rdp_qualification_wire import (Wire,require,validate_header,MAX_MEDIA,
+                                             coordinated_value,coordinated_mime,_pairs,_constant)
 from .socket_activation import activated_socket
 
 
-def page_server(bodies):
+def page_server(bodies,coordinated=None):
+    slots=threading.BoundedSemaphore(4)
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             super().setup()
@@ -45,9 +47,51 @@ def page_server(bodies):
         def log_message(self,*_args):
             pass
         def do_GET(self):
-            self.serve_body(True)
+            if self.path.startswith("/coordinated/"):
+                self.serve_coordinated("GET")
+            else:
+                self.serve_body(True)
+        def do_POST(self):
+            self.serve_coordinated("POST")
         def do_HEAD(self):
             self.serve_body(False)
+        def serve_coordinated(self,method):
+            if (coordinated is None or self.headers.get("Host")!=f"localhost:{self.server.server_port}"
+                    or self.headers.get("Transfer-Encoding") or self.headers.get("Authorization")
+                    or self.headers.get("Cookie") or not slots.acquire(blocking=False)):
+                self.send_error(403)
+                return
+            try:
+                if method=="POST":
+                    require(self.path=="/coordinated/viewer"
+                            and self.headers.get("Origin")==f"http://localhost:{self.server.server_port}"
+                            and self.headers.get("Content-Type")=="application/json")
+                    length=self.headers.get("Content-Length","")
+                    require(length.isascii() and length.isdecimal() and len(length)<=4 and 0<int(length)<=1024)
+                    value=json.loads(self.rfile.read(int(length)),object_pairs_hook=_pairs,parse_constant=_constant)
+                    require(value.get("operation") in {"heartbeat","leave"} if isinstance(value,dict) else False)
+                else:
+                    require(self.headers.get("Content-Length","0")=="0")
+                    match=re.fullmatch(r"/coordinated/media/(cf-viewer-v3-[a-f0-9]{32}-[a-f0-9]{32})/([a-zA-Z0-9.-]{1,128})",self.path)
+                    require(match is not None)
+                    value={"operation":"media","viewer_id":match[1],"name":match[2]}
+                value=coordinated_value(value)
+                raw,mime=coordinated(value)
+                require(mime==coordinated_mime(value) and type(raw) is bytes and
+                        0<len(raw)<=(MAX_MEDIA if method=="GET" else 1024))
+            except Exception:
+                self.send_error(503)
+                return
+            finally:
+                slots.release()
+            self.send_response(200)
+            self.send_header("Content-Type",mime)
+            self.send_header("Content-Length",str(len(raw)))
+            self.send_header("Cache-Control","no-store")
+            self.send_header("Cross-Origin-Resource-Policy","same-origin")
+            self.send_header("X-Content-Type-Options","nosniff")
+            self.end_headers()
+            self.wfile.write(raw)
         def serve_body(self,body):
             if (self.headers.get("Host")!=f"localhost:{self.server.server_port}"
                     or self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length","0")!="0"
@@ -71,7 +115,7 @@ def page_server(bodies):
             self.send_header("Content-Security-Policy",
                 "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline' 'self'; "
                 "img-src 'self' data:; frame-src 'self'; frame-ancestors 'self'; "
-                "worker-src 'self' blob:; base-uri 'none'; connect-src 'self' "+self.server.ws_origin)
+                "worker-src 'self' blob:; media-src 'self' blob:; base-uri 'none'; connect-src 'self' "+self.server.ws_origin)
             self.end_headers()
             if body:
                 self.wfile.write(value)
@@ -90,8 +134,9 @@ def local_ticket(ws,ticket):
  
 STARTUP_PHASES=frozenset({"chrome_launch","debugger_ready","page_navigated","control_open",
     "browser_key","envelope_delivered","rdp_open","relay_ready","first_rdp_bytes",
-    "source_geometry","root_mapped","exercise_complete","browser_retired",
-    "control_closed","rdp_closed","control_failed","rdp_failed","worker_failed"})
+    "source_geometry","root_mapped","exercise_complete","result_sent","stop_received",
+    "cdp_closed","browser_retired","profile_removed","relay_closed","http_closed","browser_closed_sent",
+    "control_closed","rdp_closed","control_failed","rdp_failed","worker_failed","coordinated_pending"})
 
 
 def startup_phase(phase):
@@ -121,8 +166,15 @@ class LocalBrowser:
         self.failed=asyncio.Event()
         self.stopped=asyncio.Event()
         self.mapped=asyncio.get_running_loop().create_future()
+        self.input_completed=asyncio.Event()
+        self.input_completion_requested=False
         self.completed=False
+        self.uplink_lock=asyncio.Lock()
         self.first_packet=False
+        self.coordinated_active=False
+        self.coordinated_lock=asyncio.Lock()
+        self.coordinated_sequence=0
+        self.coordinated_pending=None
 
     @property
     def control_path(self):
@@ -131,6 +183,83 @@ class LocalBrowser:
     @property
     def rdp_path(self):
         return f"/api/remote-desktop/browser/{self.header['client_id']}/native-rdp/{self.header['session_id']}/ws"
+
+    async def forward_packet(self,frame):
+        require(type(frame) is bytes)
+        # One ordered boundary: the agent stops consuming RDP bytes after
+        # result. Never append a late browser packet behind that message.
+        async with self.uplink_lock:
+            if self.completed:
+                return False
+            await self.wire.send(frame)
+            return True
+
+    async def coordinated(self,value):
+        value=coordinated_value(value)
+        async with self.coordinated_lock:
+            operation=value["operation"]
+            require(self.connected.is_set() and not self.completed and not self.failed.is_set()
+                    and self.coordinated_pending is None
+                    and (not self.coordinated_active if operation=="admit" else self.coordinated_active))
+            self.coordinated_sequence+=1
+            ident=self.coordinated_sequence
+            future=asyncio.get_running_loop().create_future()
+            self.coordinated_pending={"id":ident,"future":future,"value":value,"raw":bytearray()}
+            try:
+                await self.wire.send({"type":"coordinated_request","id":ident,"value":value})
+                result=await asyncio.wait_for(asyncio.shield(future),timeout=7)
+            except BaseException:
+                # A timed out or cancelled exchange cannot be reused.
+                self.failed.set()
+                raise
+            finally:
+                self.coordinated_pending=None
+                if not future.done():
+                    future.cancel()
+            require(result is not None)
+            raw,mime=result
+            if operation in {"admit","close"}:
+                expected={"admitted":True} if operation=="admit" else {"closed":True}
+                require(json.loads(raw,object_pairs_hook=_pairs,parse_constant=_constant)==expected)
+                self.coordinated_active=operation=="admit"
+            return raw,mime
+
+    def coordinated_reply(self,frame):
+        pending=self.coordinated_pending
+        require(pending is not None and not pending["future"].done())
+        if isinstance(frame,tuple):
+            require(len(frame)==2 and frame[0]==b"M" and type(frame[1]) is bytes
+                    and "size" in pending and len(pending["raw"])+len(frame[1])<=pending["size"])
+            pending["raw"].extend(frame[1])
+            if len(pending["raw"])==pending["size"]:
+                pending["future"].set_result((bytes(pending["raw"]),pending["mime"]))
+        else:
+            require(type(frame.get("id")) is int and frame["id"]==pending["id"] and "size" not in pending)
+            if frame.get("type")=="coordinated_error":
+                require(set(frame)=={"type","id"})
+                pending["future"].set_result(None)
+                return
+            require(set(frame)=={"type","id","size","mime"} and frame["type"]=="coordinated_response"
+                    and type(frame["size"]) is int and 0<frame["size"]<=(
+                        MAX_MEDIA if pending["value"]["operation"]=="media" else 1024)
+                    and frame["mime"]==coordinated_mime(pending["value"]))
+            pending.update(size=frame["size"],mime=frame["mime"])
+
+    async def complete_input(self):
+        require(self.mapped.done() and not self.input_completion_requested
+                and not self.failed.is_set() and not self.completed)
+        self.mapped.result()
+        self.input_completion_requested=True
+        await self.wire.send({"type":"qualification_complete"})
+        await self.wait(self.input_completed.wait(),15)
+
+    async def publish_result(self,result):
+        async with self.uplink_lock:
+            require(not self.completed and not self.failed.is_set()
+                    and not self.coordinated_active and self.coordinated_pending is None)
+            self.completed=True
+            await self.wire.send({"type":"result","browser":result})
+        startup_phase("result_sent")
 
     async def handle(self,ws,path):
         if not local_ticket(ws,self.ticket):
@@ -168,8 +297,8 @@ class LocalBrowser:
 
                 async def up():
                     async for frame in ws:
-                        require(type(frame) is bytes)
-                        await self.wire.send(frame)
+                        if not await self.forward_packet(frame):
+                            return
                         if not self.first_packet:
                             self.first_packet=True
                             startup_phase("first_rdp_bytes")
@@ -178,20 +307,38 @@ class LocalBrowser:
                     while True:
                         frame=await self.wire.recv()
                         if type(frame) is bytes:
-                            await ws.send(frame)
+                            # Already-in-flight relay data may precede the
+                            # ordered stop. The exercise is over; do not
+                            # deliver more data to the retiring browser.
+                            if not self.completed:
+                                await ws.send(frame)
+                        elif isinstance(frame,tuple) or (isinstance(frame,dict) and
+                                frame.get("type") in {"coordinated_response","coordinated_error"}):
+                            self.coordinated_reply(frame)
                         elif isinstance(frame,dict) and set(frame)=={"type","deadline"} and frame["type"]=="mapped":
                             require(not self.mapped.done() and type(frame["deadline"]) in (int,float)
                                     and 0<frame["deadline"]-time.monotonic()<=FUNCTIONAL_SECONDS)
                             self.mapped.set_result(frame["deadline"])
+                        elif frame=={"type":"qualification_completed"}:
+                            require(self.input_completion_requested and not self.input_completed.is_set()
+                                    and self.mapped.done() and not self.completed)
+                            self.input_completed.set()
                         else:
                             require(frame=={"type":"stop"} and self.completed)
                             self.stopped.set()
+                            startup_phase("stop_received")
                             return
-                tasks=[asyncio.create_task(up()),asyncio.create_task(down())]
+                uplink=asyncio.create_task(up())
+                downlink=asyncio.create_task(down())
+                tasks=[uplink,downlink]
                 try:
                     done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
                     for task in done:
                         task.result()
+                    # A clean uplink end after result is expected. Keep the
+                    # sole wire reader alive for the exact stop handshake.
+                    if self.completed and not self.stopped.is_set() and downlink not in done:
+                        await downlink
                     if not self.stopped.is_set():
                         startup_phase("rdp_closed")
                     require(self.stopped.is_set())
@@ -364,6 +511,267 @@ async def source_geometry(ws,page_url,viewer_url,*,identity):
     raise RuntimeError("Stable complete RDP canvas not available")
 
 
+# Two real tabs in the same disposable Chrome, after independently verified
+# physical input completion. No root lease extension.
+COORDINATED_BROWSER_SECONDS=215
+# Keep time for lane closure, browser retirement and sending root finish.
+COORDINATED_RETIRE_RESERVE=30
+
+
+def coordinated_budget(deadline,now):
+    return deadline-now >= COORDINATED_BROWSER_SECONDS+COORDINATED_RETIRE_RESERVE
+COORDINATED_PLAYBACK_EXPRESSION="""new Promise(resolve=>{
+    const v=document.getElementById("coordinated-video");
+    if(!v||document.visibilityState!=="visible"||v.paused||!v.videoWidth||!v.videoHeight||
+       getComputedStyle(v).objectFit!=="contain"){resolve(null);return;}
+    let first=null;
+    const timer=setTimeout(()=>resolve(null),4000);
+    function check(_now,m){
+      if(!first){first=m;v.requestVideoFrameCallback(check);return;}
+      if(m.mediaTime>first.mediaTime&&m.presentedFrames>first.presentedFrames){
+        clearTimeout(timer);
+        resolve(document.visibilityState==="visible"&&!v.paused?
+            {width:v.videoWidth,height:v.videoHeight}:null);
+      }else v.requestVideoFrameCallback(check);
+    }
+    v.requestVideoFrameCallback(check);
+})"""
+
+COORDINATED_STATE_EXPRESSION="""(()=>{const e=document.querySelector('[data-testid="coordinated-livestream"]');
+  return e?{phase:e.dataset.phase,id:e.dataset.viewerId,generation:e.dataset.generationId}:null;})()"""
+COORDINATED_DIAGNOSTIC_EXPRESSION="""(()=>{
+    const e=document.querySelector('[data-testid="coordinated-livestream"]');
+    const v=document.getElementById("coordinated-video");
+    return {phase:e?.dataset.phase||"missing",visible:document.visibilityState==="visible",
+        isolated:window.crossOriginIsolated===true,video:!!v,
+        h264:typeof MediaSource!=="undefined"&&MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"'),
+        media_error:v?.error?.code||0,ready_state:v?.readyState??0,
+        has_generation:!!e?.dataset.generationId};
+})()"""
+
+
+def coordinated_diagnostic(value):
+    """Fixed bounded diagnostic fields, never page text or media identities."""
+    if not isinstance(value,dict):
+        value={}
+    phase=value.get("phase")
+    result={"phase":phase if isinstance(phase,str) and phase in {
+        "missing","waiting","playing","failed","inactive","expired"} else "unknown"}
+    for key in ("visible","isolated","video","h264","has_generation"):
+        result[key]=value.get(key) if type(value.get(key)) is bool else None
+    for key in ("media_error","ready_state"):
+        item=value.get(key)
+        result[key]=item if type(item) is int and 0<=item<=4 else None
+    return result
+COORDINATED_RESTART_EXPRESSION="""(()=>{const b=document.querySelector('[data-testid="desktop-livestream-restart"]');
+    const c=document.querySelector("canvas[aria-hidden=true]"),v=document.getElementById("coordinated-video");
+    if(!b||b.disabled||b.innerText.trim()!=="Start livestream"||!c||!v||!v.paused||v.getAttribute("src"))return null;
+    const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,width:c.width,height:c.height};})()"""
+
+
+def coordinated_target_pair(targets,port,rd_id,ls_id,rd_url,ls_url):
+    require(type(port) is int and 0<port<=65535 and isinstance(targets,list)
+            and all(isinstance(t,dict) for t in targets)
+            and rd_id!=ls_id and all(isinstance(x,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}",x)
+                                    for x in (rd_id,ls_id)))
+    pages=[target for target in targets if target.get("type")=="page"]
+    require(len(pages)==2 and {p.get("id") for p in pages}=={rd_id,ls_id})
+    result={}
+    for page in pages:
+        ident=page["id"]
+        require(page.get("url")== (rd_url if ident==rd_id else ls_url))
+        raw=page["webSocketDebuggerUrl"]
+        require(raw==f"ws://127.0.0.1:{port}/devtools/page/{ident}")
+        result[ident]=raw
+    return result[ls_id]
+
+
+def coordinated_targets(port,rd_id,ls_id,rd_url,ls_url):
+    opener=build_opener(ProxyHandler({}))
+    with opener.open(f"http://127.0.0.1:{port}/json/list",timeout=1) as response:
+        raw=response.read(65537)
+    require(len(raw)<=65536)
+    return coordinated_target_pair(json.loads(raw),port,rd_id,ls_id,rd_url,ls_url)
+
+
+def coordinated_playing(value,previous=None):
+    if not isinstance(value,dict) or value.get("phase")!="playing":
+        return None
+    require(set(value)=={"phase","id","generation"})
+    viewer,generation=value["id"],value["generation"]
+    coordinated_value({"operation":"media","viewer_id":viewer,"name":"index.m3u8"})
+    from .native_rdp_qualification_wire import canonical_uuid
+    require(canonical_uuid(generation))
+    return None if viewer==previous else (viewer,generation)
+
+
+def coordinated_root(viewer):
+    coordinated_value({"operation":"media","viewer_id":viewer,"name":"index.m3u8"})
+    return viewer.rsplit("-",1)[0].split("-")[-1]
+
+
+async def coordinated_browser_exercise(rd,*,profile,rd_url,rd_identity,viewer_url,rd_source,rd_tree,physical,retire_viewer):
+    """Observe actual CDP tab switches, decoded video and restart in owned Chrome.
+
+    Returns compact local observations only, not a physical PASS or authority.
+    The caller must already have admitted the authenticated server viewer lane
+    after independent input completion and must close it before the result.
+    """
+    parsed=urlsplit(rd_url)
+    require(parsed.scheme=="http" and parsed.hostname=="localhost" and parsed.port
+            and parsed.path=="/qualification.html" and not parsed.query and not parsed.fragment
+            and not parsed.username and not parsed.password)
+    ls_url=f"http://localhost:{parsed.port}/coordinated-livestream.html"
+    port=int((profile/"DevToolsActivePort").read_text(encoding="ascii").splitlines()[0])
+    require(0<port<=65535)
+    ident=1000
+
+    async def rpc(peer,method,params=None,timeout=3):
+        nonlocal ident
+        ident+=1
+        return await asyncio.wait_for(_rpc(peer,ident,method,params),timeout=timeout)
+
+    async def evaluate(peer,expression,*,await_promise=False):
+        result=await rpc(peer,"Runtime.evaluate",{"expression":expression,"returnByValue":True,
+            "silent":True,"awaitPromise":await_promise},timeout=6 if await_promise else 3)
+        require("exceptionDetails" not in result)
+        return result.get("result",{}).get("value")
+
+    async def until(check,seconds):
+        end=time.monotonic()+seconds
+        while time.monotonic()<end:
+            value=await check()
+            if value:
+                return value
+            await asyncio.sleep(.1)
+        raise ValueError("Coordinated browser observation deadline")
+
+    async def visible(peer,expected):
+        return await evaluate(peer,"document.visibilityState")==expected
+
+    async def rd_geometry():
+        source,tree=await source_geometry(rd,rd_url,viewer_url,identity=rd_identity)
+        require(source==rd_source and tree==rd_tree)
+
+    async def playing(peer,previous=None):
+        async def sample():
+            return coordinated_playing(await evaluate(peer,COORDINATED_STATE_EXPRESSION),previous)
+        try:
+            value=await until(sample,22)
+            geometry=await evaluate(peer,COORDINATED_PLAYBACK_EXPRESSION,await_promise=True)
+        except (ValueError,RuntimeError,asyncio.TimeoutError):
+            try:
+                diagnostic=coordinated_diagnostic(await evaluate(peer,COORDINATED_DIAGNOSTIC_EXPRESSION))
+            except Exception:
+                diagnostic=coordinated_diagnostic(None)
+            print("CLIENTFLOW_NATIVE_RDP_COORDINATED_PLAYBACK_PENDING="+
+                  json.dumps(diagnostic,sort_keys=True,separators=(",",":")),file=sys.stderr,flush=True)
+            raise
+        require(isinstance(geometry,dict) and set(geometry)=={"width","height"}
+                and all(type(v) is int and 16<=v<=8192 for v in geometry.values())
+                and abs(geometry["width"]*physical[1]-geometry["height"]*physical[0])
+                    <=max(physical)*4)
+        return value,(geometry["width"],geometry["height"])
+
+    async def state_phase(peer,phase):
+        value=await evaluate(peer,COORDINATED_STATE_EXPRESSION)
+        return isinstance(value,dict) and value.get("phase")==phase
+
+    async with asyncio.timeout(COORDINATED_BROWSER_SECONDS):
+        info=(await rpc(rd,"Target.getTargetInfo"))["targetInfo"]
+        rd_id=info["targetId"]
+        require(info["type"]=="page" and info["url"]==rd_url)
+        ls_id=(await rpc(rd,"Target.createTarget",{"url":"about:blank","background":True}))["targetId"]
+        require(isinstance(ls_id,str) and ls_id!=rd_id)
+        try:
+            async def lookup():
+                try:
+                    return await asyncio.to_thread(coordinated_targets,port,rd_id,ls_id,rd_url,"about:blank")
+                except (ValueError,OSError,KeyError):
+                    return None
+            socket_url=await until(lookup,5)
+            async with connect(socket_url,open_timeout=2,close_timeout=1,max_size=65536) as ls:
+                async def activate(peer,target,other):
+                    await rpc(peer,"Target.activateTarget",{"targetId":target})
+                    await until(lambda:visible(peer,"visible"),5)
+                    await until(lambda:visible(other,"hidden"),5)
+
+                await activate(ls,ls_id,rd)
+                before=(await rpc(ls,"Page.getFrameTree"))["frameTree"]
+                require(before["frame"]["url"]=="about:blank" and not before.get("childFrames"))
+                started=time.monotonic()
+                nav=await rpc(ls,"Page.navigate",{"url":ls_url})
+                require(not nav.get("errorText") and not nav.get("isDownload")
+                        and nav["frameId"]==before["frame"]["id"] and nav.get("loaderId"))
+                ls_identity=(nav["frameId"],nav["loaderId"],_url_identity(ls_url))
+                # Probe actual codec and isolation support before waiting for
+                # playback. Browser startup alone proves neither.
+                async def capability():
+                    value=coordinated_diagnostic(await evaluate(ls,COORDINATED_DIAGNOSTIC_EXPRESSION))
+                    if value["video"] is True:
+                        return value
+                    return None
+                capabilities=await until(capability,5)
+                if not all(capabilities[key] is True for key in ("visible","isolated","h264")):
+                    print("CLIENTFLOW_NATIVE_RDP_COORDINATED_CAPABILITY_PENDING="+
+                          json.dumps(capabilities,sort_keys=True,separators=(",",":")),file=sys.stderr,flush=True)
+                    raise ValueError("Coordinated browser lacks required media capability")
+                (root,generation),geometry=await playing(ls)
+                require(_frame(await rpc(ls,"Page.getFrameTree"))==ls_identity
+                        and coordinated_root(root)==root.rsplit("-",1)[1])
+                await asyncio.to_thread(coordinated_targets,port,rd_id,ls_id,rd_url,ls_url)
+
+                hidden=time.monotonic()
+                await activate(rd,rd_id,ls)
+                await rd_geometry()
+                await asyncio.sleep(max(0,26-(time.monotonic()-hidden)))
+                await activate(ls,ls_id,rd)
+                short_ms=round((time.monotonic()-hidden)*1000)
+                require(24000<=short_ms<30000)
+                (same,same_generation),same_geometry=await playing(ls)
+                require((same,same_generation,same_geometry)==(root,generation,geometry))
+
+                hidden=time.monotonic()
+                await activate(rd,rd_id,ls)
+                await rd_geometry()
+                await until(lambda:state_phase(ls,"inactive"),37)
+                long_ms=round((time.monotonic()-hidden)*1000)
+                require(29000<=long_ms<=37000)
+                await activate(ls,ls_id,rd)
+                (child,child_generation),child_geometry=await playing(ls,root)
+                require(coordinated_root(child)==coordinated_root(root) and child_geometry==geometry)
+                await until(lambda:state_phase(ls,"expired"),185)
+                absolute_ms=round((time.monotonic()-started)*1000)
+                require(177000<=absolute_ms<=185000)
+                button=await evaluate(ls,COORDINATED_RESTART_EXPRESSION)
+                require(isinstance(button,dict) and set(button)=={"x","y","width","height"}
+                        and (button["width"],button["height"])==geometry
+                        and all(type(button[k]) in (int,float) and 0<=button[k]<=16384 for k in ("x","y")))
+                point={k:button[k] for k in ("x","y")}
+                await rpc(ls,"Input.dispatchMouseEvent",{"type":"mouseMoved",**point})
+                await rpc(ls,"Input.dispatchMouseEvent",{"type":"mousePressed",**point,
+                    "button":"left","buttons":1,"clickCount":1})
+                await rpc(ls,"Input.dispatchMouseEvent",{"type":"mouseReleased",**point,
+                    "button":"left","buttons":0,"clickCount":1})
+                (restart,restart_generation),restart_geometry=await playing(ls,child)
+                require(coordinated_root(restart)!=coordinated_root(root)
+                        and coordinated_root(restart)==restart.rsplit("-",1)[1] and restart_geometry==geometry
+                        and _frame(await rpc(ls,"Page.getFrameTree"))==ls_identity)
+                # Retire the machine viewer before hiding the restarted tab.
+                # Otherwise the browser emits an extra hidden transition.
+                await retire_viewer()
+                await activate(rd,rd_id,ls)
+                await rd_geometry()
+                return {"root":root,"child":child,"restart":restart,
+                    "generations":[generation,child_generation,restart_generation],
+                    "video_geometry":{"width":geometry[0],"height":geometry[1]},
+                    "short_hidden_ms":short_ms,"long_hidden_ms":long_ms,"absolute_ms":absolute_ms}
+        finally:
+            # Close only the tab created by this routine, then restore owned RD.
+            await rpc(rd,"Target.closeTarget",{"targetId":ls_id})
+            await rpc(rd,"Target.activateTarget",{"targetId":rd_id})
+
+
 def retire(process):
     try:
         os.killpg(process.pid,signal.SIGTERM)
@@ -397,7 +805,17 @@ async def run_browser(wire,header,assets,*,startup_timeout=35):
     require(width*height<=32*1024*1024)
     local=LocalBrowser(wire,header,assets)
     bodies={"/"+key:value for key,value in assets.items()}
-    server=page_server(bodies)
+    loop=asyncio.get_running_loop()
+
+    def coordinated_http(value):
+        request=asyncio.run_coroutine_threadsafe(local.coordinated(value),loop)
+        try:
+            return request.result(timeout=8)
+        except BaseException:
+            request.cancel()
+            raise
+
+    server=page_server(bodies,coordinated_http)
     origin=f"http://localhost:{server.server_port}"
     thread=None
     try:
@@ -456,19 +874,41 @@ async def run_browser(wire,header,assets,*,startup_timeout=35):
                             diagnostic=report_exercise_failure,expected_tree=tree),max(0,deadline-time.monotonic()))
                         startup_phase("exercise_complete")
                         await asyncio.sleep(FINAL_SECONDS)
-                        local.completed=True
-                        await wire.send({"type":"result","browser":result})
+                        await local.complete_input()
+                        if coordinated_budget(header["deadline"],time.monotonic()):
+                            async def retire_viewer():
+                                if local.coordinated_active:
+                                    await local.coordinated({"operation":"close"})
+                            try:
+                                await local.coordinated({"operation":"admit"})
+                                receipt=await local.wait(coordinated_browser_exercise(ws,
+                                    profile=profile,rd_url=page_url,rd_identity=identity,
+                                    viewer_url=viewer_url,rd_source=source,rd_tree=tree,physical=physical,
+                                    retire_viewer=retire_viewer),COORDINATED_BROWSER_SECONDS+2)
+                                result["coordinated"]=receipt
+                            except (Exception,asyncio.TimeoutError):
+                                # A missing optional media observation does not fabricate a
+                                # receipt. Broken RD or uncertain cleanup still fail closed.
+                                startup_phase("coordinated_pending")
+                            finally:
+                                await retire_viewer()
+                        await local.publish_result(result)
                         await local.wait(local.stopped.wait(),12)
+                    startup_phase("cdp_closed")
                 finally:
                     await asyncio.to_thread(retire,process)
                     startup_phase("browser_retired")
+            startup_phase("profile_removed")
+        startup_phase("relay_closed")
     finally:
         if thread is not None:
             await asyncio.to_thread(server.shutdown)
             thread.join(timeout=2)
             require(not thread.is_alive())
         server.server_close()
+        startup_phase("http_closed")
     await wire.send({"type":"browser_closed"})
+    startup_phase("browser_closed_sent")
 
 
 async def accept_job(server):

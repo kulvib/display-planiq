@@ -95,3 +95,36 @@ test("lockdown transitions use the shared active polling cadence and stable drif
   assert.match(details, /setLiveDetailHotFields\(\(prev\) => \(\{ \.\.\.prev, \.\.\.nextDetailHotFields \}\)\)/);
   assert.match(details, /<ClientDetailsInfoSection\s+client=\{liveClient\}/);
 });
+
+
+test("detail tab uses parent hot-read wake without new transport or background polling",()=>{
+  const details=read("src/pages/clientdetailspage/ClientDetailsPage.jsx");
+  const tabs=read("src/pages/clientdetailspage/ClientDetailsInfoSection.jsx");
+  const runner=read("scripts/runLiveOperatorQualification.mjs");
+  assert.match(details,/requestVisibleControlRoomRead\(isPageVisible\(\), hotPollWakeRef, hotPollRealtimeResyncRef\)/);
+  assert.match(details,/onDetailTabRead=\{requestDetailTabRead\}/);
+  const tabChange=tabs.slice(tabs.indexOf("onChange={(_event, value) => {\n            if (value === currentTab)"),tabs.indexOf("variant={isMobile ? \"scrollable\" : \"standard\"}"));
+  assert.match(tabChange,/if \(value !== "calendar"\) onDetailTabRead\?\.\(\)/);
+  assert.doesNotMatch(tabChange,/fetch\(|apiClient|setInterval|setTimeout/);
+  assert.match(details,/if \(hotPollRealtimeResyncRef\.current\) \{\s+hotPollRealtimeResyncRef\.current = false;\s+continue;/);
+  assert.match(runner,/refreshDeadline=performance\.now\(\)\+70000/);
+  assert.match(runner,/refreshDeadline-performance\.now\(\)/);
+  assert.match(runner,/freshProjection\(page,readKey,mark,25000\)/);
+  assert.match(runner,/nextSystem&&performance\.now\(\)<=refreshDeadline/);
+});
+
+
+
+test("Chrome package status shows active lock match, drift or stale without update authority", async()=>{
+  const {chromePackageView}=await import("../src/utils/controlRoomReadValues.mjs");
+  const version="152.0.7977.82-1";
+  const client={presence:{status:{is_online:true}},chrome_package:{schema_version:1,
+    installed_version:version,active_lock_version:version,state:"matches_active_lock"}};
+  assert.equal(chromePackageView(client).level,"ok");
+  assert.equal(chromePackageView({...client,chrome_package:{...client.chrome_package,state:"stale"}}).level,"warn");
+  assert.equal(chromePackageView({...client,presence:{status:{is_online:false}}}).level,"warn");
+  const drift={...client.chrome_package,installed_version:"153.0.1.1-1",state:"differs_from_active_lock"};
+  assert.equal(chromePackageView({...client,chrome_package:drift}).level,"error");
+  assert.equal(chromePackageView({...client,chrome_package:{...drift,state:"matches_active_lock"}}).level,"warn");
+  assert.equal(chromePackageView({}).level,"warn");
+});

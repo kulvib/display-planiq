@@ -1,15 +1,14 @@
 import * as React from "react";
 import {
   Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Chip, CircularProgress, Dialog,
-  DialogActions, DialogContent, DialogTitle, Divider, Paper, Stack, Typography,
+  DialogActions, DialogContent, DialogTitle, Paper, Stack, Typography,
 } from "@mui/material";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import client from "../../api/client";
 import { assertActiveAuthSession, getAuthSessionSignal, createReleaseAdministrationRealtimeCapability, waitForControlRoomRealtime, cancelClientflowDeployment } from "../../api";
 import { createRealtimeRequestScope, realtimeRetryDelayMs, waitForRealtimeRetry, readRealtimeCapability, readRealtimeWake } from "../../utils/controlRoomRealtimeLifecycle.mjs";
 import AdminRefreshButton from "../../components/AdminRefreshButton";
-import ClientFlowDeploymentHistory, { ClientFlowOperationHistory, ClientFlowActiveRollback } from "./ClientFlowDeploymentHistory";
-import ClientFlowFleetOverview from "./ClientFlowFleetOverview";
+import {ReleaseCatalogSummary, ReleaseActionStatus, ReleaseFleetAccordion, ReleaseHistoryAccordion} from "./ClientFlowReleaseReadSurface";
 import ClientFlowStandardOrderPanel from "./ClientFlowStandardOrderPanel";
 import ClientFlowManagedAcceptancePanel from "./ClientFlowManagedAcceptancePanel";
 import ClientFlowQualificationPanel from "./ClientFlowQualificationPanel";
@@ -29,7 +28,6 @@ const EMPTY_CLIENTS = Object.freeze([]);
 const panelSx = releasePanelSx;
 /** Managed release status, explicit orders and cancellation; historical pilots are not rendered. */
 export default function ClientFlowReleaseAdministration({engineering = false} = {}) {
-  const historyHeadingId = React.useId();
   const [status, setStatus] = React.useState(null);
   const [loading, setLoading] = React.useState(true);
   const [submitting, setSubmitting] = React.useState(false);
@@ -230,12 +228,7 @@ export default function ClientFlowReleaseAdministration({engineering = false} = 
       {!status ? (loading ? <Box sx={{ p: 3 }}><CircularProgress aria-label="Henter releaseadministration" /></Box>
         : <Alert severity="error">Release- og klientdata er ikke verificeret. Alle handlinger er spærret.</Alert>) : (
         <>
-          <Paper elevation={0} sx={panelSx}>
-            <Box sx={{display:"flex",alignItems:"center",flexWrap:"wrap",columnGap:3,rowGap:1}}>
-              <Typography variant="body2" fontWeight={750}>Standardversion: {status.stable_version}</Typography>
-              <Typography variant="body2" color="text.secondary">{available.length} {available.length === 1 ? "klient" : "klienter"}</Typography>
-            </Box>
-          </Paper>
+          <ReleaseCatalogSummary status={status} fleetCount={available.length}/>
           {status.pending_recoveries_complete !== true && <Alert severity="warning">Aktuelle recoveryopgaver kunne ikke verificeres. Hent status igen.</Alert>}
           {engineering && status.pending_recoveries_complete === true && <ClientFlowLocalRepairPanel rows={status.pending_recoveries} onChanged={refresh} />}
           {!engineering && status.pending_recoveries_complete === true && status.pending_recoveries.length > 0 && <Alert severity="warning">En klient kræver teknisk recovery. Kontakt den releaseansvarlige; bestil ikke en ny opdatering for at løse fejlen.</Alert>}
@@ -244,33 +237,13 @@ export default function ClientFlowReleaseAdministration({engineering = false} = 
             {!engineering && status.managed_rollout && <ClientFlowStandardOrderPanel managed key={"update:" + (status.receipt_actor_id ?? "unverified")} status={status} statusAvailable={liveStatus === "active" && !loading} onAuthorized={refresh} />}
             <ClientFlowRollbackPanel clients={available} key={"rollback:" + (status.receipt_actor_id ?? "unverified")} refreshSignal={status} statusAvailable={liveStatus === "active" && !loading} pendingRows={status.pending_rollbacks} pendingComplete={status.pending_rollbacks_complete} onChanged={refresh} engineering={engineering} />
           </Box>
-          <Paper elevation={0} sx={panelSx}>
-            <Typography variant="h6" fontWeight={850} sx={{mb:2}}>Handlingsstatus</Typography>
-            {(liveStatus !== "active" || loading) && <Alert severity="warning" sx={{mb:2}}>
-              Viser senest verificerede snapshot. Aktuel handlingsstatus kan have ændret sig.
-            </Alert>}
-            <Typography variant="subtitle1" fontWeight={750} sx={{ mb: 1 }}>Aktive opdateringer {activeComplete ? `(${activeRows.length})` : ""}</Typography>
-            {!activeComplete && <Alert severity="warning" sx={{ mb: 1 }}>Den fulde aktive status er ikke tilgængelig. Ingen annullering kan bestilles her.</Alert>}
-            {activeComplete && activeRows.length === 0 ? <Typography color="text.secondary">Ingen aktive opdateringer.</Typography> :
-              <ClientFlowDeploymentHistory rows={activeRows.slice(0, activeVisibleCount)} onCancel={activeComplete ? openCancelDeployment : undefined} busy={submitting || loading} />}
-            {activeRows.length > activeVisibleCount && <Button onClick={() => setActiveVisibleCount((count) => count + 20)}>Vis flere aktive opdateringer</Button>}
-            <Divider sx={{my:2,borderColor:"rgba(148,163,184,0.45)"}} />
-            <Typography variant="subtitle1" fontWeight={750} sx={{mb:1}}>Aktive rollbacks {rollbackStatus.verified ? `(${rollbackStatus.rows.length})` : ""}</Typography>
-            {!rollbackStatus.verified ? <Alert severity="warning">Aktiv rollbackstatus kunne ikke verificeres.</Alert> : rollbackStatus.rows.length === 0 ? <Typography color="text.secondary">Ingen aktive rollbacks.</Typography> :
-              <Stack spacing={1}>{rollbackStatus.rows.slice(0,rollbackVisibleCount).map(row=>
-                <ClientFlowActiveRollback key={row.id} row={row}/>)}</Stack>}
-            {rollbackStatus.rows.length > rollbackVisibleCount && <Button onClick={()=>setRollbackVisibleCount(count=>count+20)}>Vis flere aktive rollbacks</Button>}
-            <Divider sx={{my:2,borderColor:"rgba(148,163,184,0.45)"}} />
-            <Typography variant="subtitle1" fontWeight={750} sx={{mb:1}}>{operationHistory.rollbackVerified ? "Seneste afsluttede handling" : "Seneste kendte afsluttede handling"}</Typography>
-            {!operationHistory.rollbackVerified && <Alert severity="warning" sx={{mb:1}}>Rollbackhistorik kunne ikke verificeres. Opdateringshistorikken vises fortsat.</Alert>}
-            <ClientFlowOperationHistory rows={recentOperations.slice(0, 1)} />
-          </Paper>
-          <Accordion disableGutters defaultExpanded={false} sx={panelSx}>
-            <AccordionSummary expandIcon={<ExpandMoreIcon />}><Typography fontWeight={850}>Klientoversigt ({available.length})</Typography></AccordionSummary>
-            <AccordionDetails sx={{p:0}}>
-              <ClientFlowFleetOverview clients={available} release={release} stableVersion={status.stable_version} activeRows={activeRows} activeComplete={activeComplete} managedPolicy={status.managed_rollout} />
-            </AccordionDetails>
-          </Accordion>
+          <ReleaseActionStatus liveStatus={liveStatus} loading={loading} activeRows={activeRows} activeComplete={activeComplete}
+            activeVisibleCount={activeVisibleCount} setActiveVisibleCount={setActiveVisibleCount}
+            openCancelDeployment={openCancelDeployment} submitting={submitting} rollbackStatus={rollbackStatus}
+            rollbackVisibleCount={rollbackVisibleCount} setRollbackVisibleCount={setRollbackVisibleCount}
+            operationHistory={operationHistory} recentOperations={recentOperations}/>
+          <ReleaseFleetAccordion available={available} status={status} release={release}
+            activeRows={activeRows} activeComplete={activeComplete}/>
           {engineering && status.managed_rollout && !status.managed_rollout.review_available && !status.closed_standard_transition_pending && status.stable_release_id !== status.managed_rollout.target_release_id && <ClientFlowManagedAcceptancePanel status={status} onAccepted={refresh} />}
           {engineering && <Accordion disableGutters defaultExpanded={false} sx={panelSx}>
             <AccordionSummary expandIcon={<ExpandMoreIcon />}><Typography fontWeight={850}>Tekniske releasekontroller og recovery</Typography></AccordionSummary>
@@ -304,21 +277,8 @@ export default function ClientFlowReleaseAdministration({engineering = false} = 
               </Stack>
             </AccordionDetails>
           </Accordion>}
-          <Accordion disableGutters defaultExpanded={false} sx={panelSx}>
-            <AccordionSummary id={historyHeadingId} aria-controls={historyHeadingId+"-panel"} aria-label="Afsluttede handlinger · historik" expandIcon={<ExpandMoreIcon />}><Typography fontWeight={850}>Afsluttede handlinger · historik</Typography></AccordionSummary>
-            <AccordionDetails sx={{ p: 0 }}>
-            <Stack direction="row" alignItems="center" justifyContent="space-between" flexWrap="wrap" gap={1} mb={1}>
-              <Typography fontWeight={750}>Tidligere resultater</Typography>
-              {recentProblems > 0 && <Chip size="small" color="warning" variant="outlined" label={`${recentProblems} fejl eller tilbageførsler i historikken`} />}
-            </Stack>
-            {recentOperations.length <= 1 && <Typography color="text.secondary">Ingen yderligere kendte afsluttede handlinger.</Typography>}
-            {recentOperations.length > 1 && <Box sx={{ mt: 1.5 }}>
-              <ClientFlowOperationHistory rows={recentOperations.slice(1, historyVisibleCount)} />
-            </Box>}
-            {recentOperations.length > historyVisibleCount && <Button size="small" sx={{ mt: 1 }} onClick={() => setHistoryVisibleCount((count) => count + 10)}>Vis flere handlinger ({recentOperations.length - historyVisibleCount})</Button>}
-            {historyVisibleCount > 3 && <Button size="small" sx={{ mt: 1 }} onClick={() => setHistoryVisibleCount(3)}>Vis færre</Button>}
-            </AccordionDetails>
-          </Accordion>
+          <ReleaseHistoryAccordion recentOperations={recentOperations} recentProblems={recentProblems}
+            historyVisibleCount={historyVisibleCount} setHistoryVisibleCount={setHistoryVisibleCount}/>
         </>
       )}
       <Dialog open={Boolean(intent)} onClose={closeDialog} fullWidth maxWidth="sm">

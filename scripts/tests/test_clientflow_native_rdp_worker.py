@@ -298,3 +298,498 @@ def test_functional_exercise_rejects_replaced_tree_before_input(monkeypatch):
                 source=(1920,1080),seed="a"*64,physical_display=(1920,1080),
                 deadline=time.monotonic()+10,expected_tree=old)
     asyncio.run(run())
+
+
+
+def test_result_is_terminal_uplink_boundary_even_with_inflight_frame():
+    async def run():
+        entered=asyncio.Event()
+        release=asyncio.Event()
+        sent=[]
+        class LocalWire:
+            async def send(self,value):
+                if value==b"before":
+                    entered.set()
+                    await release.wait()
+                sent.append(value)
+        local=worker.LocalBrowser(LocalWire(),{}, {})
+        first=asyncio.create_task(local.forward_packet(b"before"))
+        await entered.wait()
+        result=asyncio.create_task(local.publish_result({"observed":True}))
+        await asyncio.sleep(0)
+        late=asyncio.create_task(local.forward_packet(b"late"))
+        release.set()
+        assert await first is True
+        await result
+        assert await late is False
+        assert await local.forward_packet(b"another")==False
+        assert sent==[b"before",{"type":"result","browser":{"observed":True}}]
+        with pytest.raises(ValueError):
+            await local.publish_result({})
+        with pytest.raises(ValueError):
+            await local.forward_packet("not-binary")
+    asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_local_relay_requires_ordered_stop_after_result(monkeypatch,complete):
+    async def run():
+        incoming=asyncio.Queue()
+        browser_frames=asyncio.Queue()
+        ready=asyncio.Event()
+        sent=[]
+        class LocalWire:
+            async def send(self,value):sent.append(value)
+            async def expect(self,kind,timeout):
+                assert kind=="ready"
+                ready.set()
+                return {"type":"ready"}
+            async def recv(self):return await incoming.get()
+        class BrowserSocket:
+            async def send(self,value):
+                raise AssertionError("late relay data must not reach retired exercise")
+            async def close(self,code):
+                assert code==1011
+            def __aiter__(self):return self
+            async def __anext__(self):
+                value=await browser_frames.get()
+                if value is None:raise StopAsyncIteration
+                return value
+        monkeypatch.setattr(worker,"local_ticket",lambda *_:True)
+        local=worker.LocalBrowser(LocalWire(),{"client_id":1,"session_id":SID}, {})
+        local.sealed.set()
+        task=asyncio.create_task(local.handle(BrowserSocket(),local.rdp_path))
+        await ready.wait()
+        if complete:
+            await local.publish_result({"observed":True})
+            await browser_frames.put(b"late")
+            await asyncio.sleep(0)
+            await incoming.put(b"in-flight")
+        else:
+            await browser_frames.put(None)
+        if complete:
+            await asyncio.sleep(0)
+            assert not task.done()
+            await incoming.put({"type":"stop"})
+        await task
+        assert local.stopped.is_set() is complete
+        assert local.failed.is_set() is not complete
+        assert sent==[{"type":"open"}]+([{"type":"result","browser":{"observed":True}}] if complete else [])
+    asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+def test_result_rejected_after_failed_browser():
+    async def run():
+        class LocalWire:
+            async def send(self,value):raise AssertionError("failed browser cannot publish")
+        local=worker.LocalBrowser(LocalWire(),{}, {})
+        local.failed.set()
+        with pytest.raises(ValueError):
+            await local.publish_result({})
+    asyncio.run(run())
+
+
+def test_coordinated_request_fixed_origin_order_and_bounded_media(monkeypatch):
+    from io import BytesIO
+    import json
+    transport=SimpleNamespace(credential=SimpleNamespace(backend_url="https://display.example.invalid",client_id=3),
+                              access_token=lambda:"secret-agent-token")
+    ctx=SimpleNamespace(check_hostname=True)
+    calls=[]
+    class Response(BytesIO):
+        status=200
+        headers={"Content-Type":"video/mp2t","Content-Length":"5"}
+    class Opener:
+        def open(self,request,timeout):
+            calls.append(request)
+            assert request.full_url==f"https://display.example.invalid/api/remote-desktop-agent/clients/3/native-qualification/{SID}/coordinated"
+            assert request.get_method()=="POST" and timeout==6
+            assert request.get_header("Authorization")=="Bearer secret-agent-token"
+            assert request.get_header("X-clientflow-request")==RID
+            assert request.get_header("X-clientflow-qualification")=="C"*43
+            assert json.loads(request.data)==value
+            return Response(b"media")
+    monkeypatch.setattr(agent,"HTTPSHandler",lambda **kw:None)
+    monkeypatch.setattr(agent,"build_opener",lambda *args:Opener())
+    value={"operation":"media","viewer_id":"cf-viewer-v3-"+"a"*32+"-"+"a"*32,
+           "name":"g-"+SID+"-segment-000000001.ts"}
+    assert agent.coordinated_request(transport,ctx,order(),value)==(b"media","video/mp2t")
+    for bad in (dict(value,name="../private"),dict(value,url="https://other.invalid"),
+                dict(value,viewer_id="other"),{"operation":"arbitrary"}):
+        with pytest.raises(ValueError):
+            agent.coordinated_request(transport,ctx,order(),bad)
+    assert len(calls)==1
+    Response.headers["Content-Length"]=str(8*1024*1024+1)
+    with pytest.raises(ValueError):
+        agent.coordinated_request(transport,ctx,order(),value)
+
+
+def test_coordinated_media_wire_is_separate_from_rdp_frames():
+    async def run():
+        done=asyncio.Event()
+        async def handler(reader,writer):
+            w=wire.Wire(reader,writer)
+            assert await w.recv()==b"rdp"
+            assert await w.recv()==(b"M",b"media")
+            assert await w.recv()=={"type":"ready"}
+            await w.close()
+            done.set()
+        async with await asyncio.start_server(handler,"127.0.0.1",0) as server:
+            reader,writer=await asyncio.open_connection("127.0.0.1",server.sockets[0].getsockname()[1])
+            w=wire.Wire(reader,writer)
+            await w.send(b"rdp")
+            await w.send_media(b"media")
+            await w.send({"type":"ready"})
+            await done.wait()
+            await w.close()
+    asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+def test_coordinated_adapter_requires_admission_and_correlates_chunked_responses():
+    async def run():
+        sent=asyncio.Queue()
+        class LocalWire:
+            async def send(self,value): await sent.put(value)
+        local=worker.LocalBrowser(LocalWire(),{}, {})
+        local.connected.set()
+        identity="cf-viewer-v3-"+"a"*32+"-"+"a"*32
+        media={"operation":"media","viewer_id":identity,"name":"g-"+SID+"-segment-000000001.ts"}
+        with pytest.raises(ValueError):
+            await local.coordinated(media)
+        async def exchange(value,raw,mime,ident):
+            pending=asyncio.create_task(local.coordinated(value))
+            assert await sent.get()=={"type":"coordinated_request","id":ident,"value":value}
+            with pytest.raises(ValueError):
+                local.coordinated_reply({"type":"coordinated_response","id":ident+1,"size":len(raw),"mime":mime})
+            local.coordinated_reply({"type":"coordinated_response","id":ident,"size":len(raw),"mime":mime})
+            local.coordinated_reply((b"M",raw[:1]))
+            if len(raw)>1:
+                assert not pending.done()
+                local.coordinated_reply((b"M",raw[1:]))
+            return await pending
+        assert await exchange({"operation":"admit"},b'{"admitted":true}',"application/json",1)
+        assert local.coordinated_active
+        assert await exchange(media,b"media","video/mp2t",2)==(b"media","video/mp2t")
+        with pytest.raises(ValueError):
+            await local.publish_result({})
+        assert await exchange({"operation":"close"},b'{"closed":true}',"application/json",3)
+        assert not local.coordinated_active and local.coordinated_pending is None
+        await local.publish_result({"actual":True})
+        assert await sent.get()=={"type":"result","browser":{"actual":True}}
+    asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+def test_coordinated_media_operation_allowlist():
+    root="cf-viewer-v3-"+"a"*32+"-"+"a"*32
+    for name in ("index.m3u8","g-"+SID+"-segment-000000001.ts","g-"+SID+"-segment-000000002.m4s",
+                 "g-"+SID+"-init.mp4"):
+        value={"operation":"media","viewer_id":root,"name":name}
+        assert wire.coordinated_value(value)==value
+    for name in ("../index.m3u8","https://example.invalid/a.ts","g-"+SID+"-segment-000000001xts"):
+        with pytest.raises(ValueError):
+            wire.coordinated_value({"operation":"media","viewer_id":root,"name":name})
+    with pytest.raises(ValueError):
+        wire.coordinated_value({"operation":"leave","viewer_id":root,"source":"other"})
+
+
+def test_coordinated_agent_bridge_keeps_media_off_rdp_relay(monkeypatch):
+    async def run():
+        incoming=asyncio.Queue()
+        sent=[]
+        chunks=[]
+        relay=[]
+        class Local:
+            async def recv(self): return await incoming.get()
+            async def send(self,value):
+                sent.append(value)
+                if isinstance(value,dict) and value.get("type")=="mapped":
+                    await incoming.put({"type":"result","browser":{"actual":True}})
+            async def send_media(self,raw):
+                chunks.append(raw)
+                await incoming.put(b"rdp")
+                await incoming.put({"type":"begin"})
+        class Peer:
+            def __aiter__(self): return self
+            async def __anext__(self): await asyncio.Future()
+            async def send(self,value): relay.append(value)
+        async def begin(*a,**k): return {"root":True}
+        monkeypatch.setattr(agent,"begin_machine_native_rdp_input",begin)
+        value={"operation":"admit"}
+        await incoming.put({"type":"coordinated_request","id":1,"value":value})
+        forward=asyncio.create_task(asyncio.sleep(100))
+        try:
+            mapped,browser=await agent.bridge(Local(),Peer(),forward,None,None,order(),
+                coordinated=lambda actual:(b'{"admitted":true}',"application/json"))
+            assert mapped=={"root":True} and browser=={"actual":True}
+            assert chunks==[b'{"admitted":true}'] and relay==[b"rdp"]
+            assert sent[0]=={"type":"coordinated_response","id":1,"size":17,"mime":"application/json"}
+        finally:
+            forward.cancel()
+            await asyncio.gather(forward,return_exceptions=True)
+    asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+def test_coordinated_loopback_http_adapter_real_requests():
+    import http.client
+    import json
+    import threading
+
+    identity="cf-viewer-v3-"+"a"*32+"-"+"a"*32
+    calls=[]
+    def coordinated(value):
+        calls.append(value)
+        if value["operation"]=="heartbeat":
+            return json.dumps({"viewer_id":identity,"generation_id":SID,
+                               "generation_state":"running"}).encode("ascii"),"application/json"
+        if value["operation"]=="leave":
+            return json.dumps({"viewer_id":identity,"retired":True}).encode("ascii"),"application/json"
+        return b"actual-media-bytes",wire.coordinated_mime(value)
+
+    server=worker.page_server({"/qualification.html":b"<html></html>"},coordinated)
+    server.ws_origin="ws://localhost:12345"
+    thread=threading.Thread(target=server.serve_forever,daemon=True)
+    thread.start()
+    origin=f"http://localhost:{server.server_port}"
+    host=f"localhost:{server.server_port}"
+
+    def request(method,path,value=None,headers=None):
+        connection=http.client.HTTPConnection("127.0.0.1",server.server_port,timeout=3)
+        try:
+            actual={"Host":host}
+            if value is not None:
+                actual.update({"Origin":origin,"Content-Type":"application/json"})
+            actual.update(headers or {})
+            body=json.dumps(value).encode("ascii") if value is not None else None
+            connection.request(method,path,body=body,headers=actual)
+            response=connection.getresponse()
+            raw=response.read()
+            return response.status,dict(response.getheaders()),raw
+        finally:
+            connection.close()
+
+    heartbeat={"operation":"heartbeat","viewer_id":identity,"source":"desktop_visible:1"}
+    media_path=f"/coordinated/media/{identity}/g-{SID}-segment-000000001.ts"
+    try:
+        status,headers,_=request("GET","/qualification.html")
+        assert status==200 and "media-src 'self' blob:" in headers["Content-Security-Policy"]
+        status,headers,raw=request("POST","/coordinated/viewer",heartbeat)
+        assert status==200 and headers["Cache-Control"]=="no-store"
+        assert json.loads(raw)["generation_id"]==SID
+        status,headers,raw=request("GET",media_path)
+        assert status==200 and headers["Content-Type"]=="video/mp2t" and raw==b"actual-media-bytes"
+        assert calls==[heartbeat,{"operation":"media","viewer_id":identity,
+                                  "name":f"g-{SID}-segment-000000001.ts"}]
+        status,headers,raw=request("GET",f"/coordinated/media/{identity}/index.m3u8")
+        assert status==200 and headers["Content-Type"]=="application/vnd.apple.mpegurl"
+        assert headers["Cross-Origin-Resource-Policy"]=="same-origin" and raw==b"actual-media-bytes"
+        assert calls[-1]=={"operation":"media","viewer_id":identity,"name":"index.m3u8"}
+        for method,path,value,headers in (
+            ("POST","/coordinated/viewer",heartbeat,{"Origin":"https://other.invalid"}),
+            ("POST","/coordinated/viewer",heartbeat,{"Authorization":"Bearer forbidden"}),
+            ("POST","/coordinated/viewer",heartbeat,{"Cookie":"forbidden=1"}),
+            ("POST","/coordinated/viewer",{"operation":"admit"},{}),
+            ("POST","/coordinated/viewer",{"operation":"close"},{}),
+            ("GET",media_path+"?foreign=1",None,{}),
+            ("GET",f"/coordinated/media/{identity}/../private",None,{}),
+            ("GET",media_path,None,{"Host":"other.invalid"}),
+            ("HEAD",media_path,None,{}),
+        ):
+            status,_,_=request(method,path,value,headers)
+            assert status in {403,404,503}
+        assert len(calls)==3
+        leave={"operation":"leave","viewer_id":identity,"source":"desktop_absolute_timeout"}
+        status,_,raw=request("POST","/coordinated/viewer",leave)
+        assert status==200 and json.loads(raw)=={"viewer_id":identity,"retired":True}
+        assert calls[-1]==leave
+    finally:
+        server.shutdown()
+        thread.join(timeout=3)
+        server.server_close()
+        assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("damage",["none","extra","missing","wrong_url","wrong_socket","same_id","foreign_id"])
+def test_coordinated_target_pair_is_exactly_two_owned_pages(damage):
+    rd_url="http://localhost:12345/qualification.html"
+    ls_url="http://localhost:12345/coordinated-livestream.html"
+    pages=[{"type":"page","id":"RD","url":rd_url,
+            "webSocketDebuggerUrl":"ws://127.0.0.1:23456/devtools/page/RD"},
+           {"type":"page","id":"LS","url":ls_url,
+            "webSocketDebuggerUrl":"ws://127.0.0.1:23456/devtools/page/LS"}]
+    rd_id,ls_id="RD","LS"
+    if damage=="extra": pages.append(dict(pages[1],id="extra"))
+    if damage=="missing": pages.pop()
+    if damage=="wrong_url": pages[1]["url"]="http://localhost:12345/other"
+    if damage=="wrong_socket": pages[1]["webSocketDebuggerUrl"]="ws://example.invalid:23456/devtools/page/LS"
+    if damage=="same_id": ls_id=rd_id
+    if damage=="foreign_id": pages[1]["id"]="foreign"
+    if damage=="none":
+        assert worker.coordinated_target_pair(pages,23456,rd_id,ls_id,rd_url,ls_url)==pages[1]["webSocketDebuggerUrl"]
+    else:
+        with pytest.raises(ValueError):
+            worker.coordinated_target_pair(pages,23456,rd_id,ls_id,rd_url,ls_url)
+
+
+def test_coordinated_playback_state_requires_exact_generation_and_identity():
+    root="cf-viewer-v3-"+"a"*32+"-"+"a"*32
+    value={"phase":"playing","id":root,"generation":SID}
+    assert worker.coordinated_playing(value)==(root,SID)
+    assert worker.coordinated_playing(value,root) is None
+    assert worker.coordinated_playing(dict(value,phase="waiting")) is None
+    assert worker.coordinated_root(root)=="a"*32
+    for bad in (dict(value,generation="wrong"),dict(value,id="wrong"),dict(value,extra=True)):
+        with pytest.raises(ValueError):
+            worker.coordinated_playing(bad)
+
+
+def test_agent_split_input_completion_keeps_independent_root_receipt(monkeypatch):
+    async def run():
+        incoming=asyncio.Queue()
+        sent=[]
+        root_actions=[]
+        class Local:
+            async def recv(self): return await incoming.get()
+            async def send(self,value):
+                sent.append(value)
+                if value.get("type")=="mapped":
+                    await incoming.put({"type":"qualification_complete"})
+                elif value=={"type":"qualification_completed"}:
+                    await incoming.put({"type":"result","browser":{"actual":True}})
+        class Peer:
+            def __aiter__(self): return self
+            async def __anext__(self): await asyncio.Future()
+        async def begin(*a,**k):
+            root_actions.append("begin")
+            return {"root":"mapped"}
+        async def complete(*a,**k):
+            assert k["session_id"]==SID and k["request_id"]==RID
+            root_actions.append("complete")
+            return {"root":"completed"}
+        monkeypatch.setattr(agent,"begin_machine_native_rdp_input",begin)
+        monkeypatch.setattr(agent,"complete_machine_native_rdp_input",complete)
+        await incoming.put({"type":"begin"})
+        forward=asyncio.create_task(asyncio.sleep(100))
+        try:
+            result=await agent.bridge(Local(),Peer(),forward,None,None,order(),separate_completion=True)
+            assert result==({"root":"mapped"},{"actual":True},{"root":"completed"})
+            assert root_actions==["begin","complete"]
+            assert sent[-1]=={"type":"qualification_completed"}
+        finally:
+            forward.cancel()
+            await asyncio.gather(forward,return_exceptions=True)
+    asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+def test_worker_split_input_completion_requires_mapped_root():
+    async def run():
+        class LocalWire:
+            async def send(self,value):
+                assert value=={"type":"qualification_complete"}
+                local.input_completed.set()
+        local=worker.LocalBrowser(LocalWire(),{}, {})
+        with pytest.raises(ValueError):
+            await local.complete_input()
+        local.mapped.set_result(1)
+        await local.complete_input()
+        assert local.input_completion_requested and local.input_completed.is_set()
+        with pytest.raises(ValueError):
+            await local.complete_input()
+    asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+def test_split_input_completion_root_socket_uses_exact_newline_framing():
+    import hashlib
+    import json
+    from clientflow_runtime import native_rdp_autologin as autologin
+    seed="a"*64
+    expected={"type":"qualification_complete","session_id":SID,"request_id":RID,"sequence":2}
+    receipt={**expected,"type":"qualification_completed",
+             "seed_sha256":hashlib.sha256(seed.encode("ascii")).hexdigest()}
+    class Writer:
+        def get_extra_info(self,name):
+            assert name=="socket"
+            return self
+        def getsockopt(self,*args):
+            import struct
+            return struct.pack("3i",1,0,0)
+        def write(self,raw):
+            assert raw.endswith(b"\n") and raw.count(b"\n")==1
+            assert json.loads(raw)==expected
+        async def drain(self): pass
+    class Reader:
+        async def readline(self):
+            return json.dumps(receipt).encode("ascii")+b"\n"
+    assert asyncio.run(autologin.complete_machine_native_rdp_input(Reader(),Writer(),
+        session_id=SID,request_id=RID,seed=seed))==receipt
+
+
+def test_coordinated_browser_admission_reserves_retirement_time():
+    threshold=worker.COORDINATED_BROWSER_SECONDS+worker.COORDINATED_RETIRE_RESERVE
+    assert worker.coordinated_budget(1000,1000-threshold)
+    assert not worker.coordinated_budget(1000,1000-threshold+0.001)
+    assert not worker.coordinated_budget(1000,1001)
+
+
+def test_split_agent_rejects_media_before_independent_input_completion():
+    async def run():
+        class Local:
+            async def recv(self):
+                return {"type":"coordinated_request","id":1,"value":{"operation":"admit"}}
+        class Peer:
+            def __aiter__(self): return self
+            async def __anext__(self): await asyncio.Future()
+        calls=[]
+        forward=asyncio.create_task(asyncio.sleep(100))
+        try:
+            with pytest.raises(ValueError):
+                await agent.bridge(Local(),Peer(),forward,None,None,order(),
+                    coordinated=lambda value:calls.append(value),separate_completion=True)
+            assert not calls
+        finally:
+            forward.cancel()
+            await asyncio.gather(forward,return_exceptions=True)
+    asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+def test_coordinated_browser_diagnostics_are_fixed_content_free_and_bounded():
+    observed={"phase":"waiting","visible":True,"isolated":True,"video":True,
+              "h264":False,"media_error":4,"ready_state":0,"has_generation":False,
+              "url":"private","generation":"private","viewer":"private"}
+    assert worker.coordinated_diagnostic(observed)=={
+        "phase":"waiting","visible":True,"isolated":True,"video":True,
+        "h264":False,"media_error":4,"ready_state":0,"has_generation":False}
+    assert worker.coordinated_diagnostic({"phase":"private","media_error":99,
+        "ready_state":True,"visible":"private"})==worker.coordinated_diagnostic(None)
+
+
+@pytest.mark.parametrize("damage",["none","non_ci","mismatch","relative","not_executable","directory","missing"])
+def test_coordinated_ci_uses_same_executable_launcher_as_js_without_host_ownership_policy(
+        monkeypatch,tmp_path,damage):
+    from scripts import prove_clientflow_native_rdp_browser_start as fixture
+    executable=tmp_path/"runner-wrapper"
+    executable.write_text("#!/bin/sh\nexit 0\n",encoding="ascii")
+    executable.chmod(0o755)
+    launcher=tmp_path/"google-chrome"
+    launcher.symlink_to(executable)
+    monkeypatch.setenv("GITHUB_ACTIONS","true")
+    monkeypatch.setenv("CHROME_PATH",str(launcher))
+    monkeypatch.setattr(fixture.shutil,"which",lambda name:str(launcher) if name=="google-chrome" else None)
+    if damage=="non_ci":
+        monkeypatch.setenv("GITHUB_ACTIONS","false")
+    elif damage=="mismatch":
+        monkeypatch.setenv("CHROME_PATH",str(executable))
+    elif damage=="relative":
+        monkeypatch.setenv("CHROME_PATH","google-chrome")
+    elif damage=="not_executable":
+        executable.chmod(0o644)
+    elif damage=="directory":
+        executable.unlink()
+        executable.mkdir()
+    elif damage=="missing":
+        executable.unlink()
+    if damage=="none":
+        # The launcher is intentionally preserved, not its resolved target.
+        assert fixture.ci_media_browser()==launcher
+    else:
+        with pytest.raises(RuntimeError):
+            fixture.ci_media_browser()

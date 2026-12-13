@@ -1013,9 +1013,33 @@ def _apply_network_status_for_read(client: Client) -> None:
         _set_runtime_read_attr(client, key, value)
 
 
+_CHROME_PACKAGE_VERSION = re.compile(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}-[1-9][0-9]{0,5}")
+
+
+def _chrome_package_projection(presence: ClientPresence) -> dict | None:
+    """Sanitize the existing authenticated durable Status sample at read time."""
+    status = presence.status
+    payload = status.status_payload or {}
+    row = payload.get("chrome_package")
+    if (not isinstance(row, dict) or set(row) != {"schema_version", "installed_version", "active_lock_version"}
+            or type(row["schema_version"]) is not int or row["schema_version"] != 1):
+        return None
+    versions = [row["installed_version"], row["active_lock_version"]]
+    if any(v is not None and (not isinstance(v, str) or not _CHROME_PACKAGE_VERSION.fullmatch(v)) for v in versions):
+        return None
+    stamp = _normalise_reported_utc(status.status_reported_at)
+    fresh = status.is_online and stamp is not None and -5 <= (utcnow() - stamp).total_seconds() <= 120
+    installed, target = versions
+    state = "stale" if not fresh else "unknown" if installed is None or target is None else (
+        "matches_active_lock" if installed == target else "differs_from_active_lock")
+    return {"schema_version": 1, "installed_version": installed, "active_lock_version": target,
+            "state": state, "reported_at": stamp}
+
+
 def _apply_status_runtime_snapshot(client: Client, presence: ClientPresence) -> None:
     """Project canonical Status telemetry at read time without duplicate authority."""
     payload = presence.status.status_payload or {}
+    _set_runtime_read_attr(client, "chrome_package", _chrome_package_projection(presence))
     maintenance = payload.get("update_maintenance")
     if isinstance(maintenance, dict) and maintenance.get("schema_version") == 1:
         # The Status agent owns this sanitized snapshot. Never persist it in
@@ -1785,6 +1809,12 @@ def get_livestream_diagnostics(
     if not (getattr(user, "is_superadmin", False) or getattr(user, "role", None) == VIEWER_ROLE):
         raise HTTPException(403, "Du har ikke adgang til diagnostik")
     response.headers["Cache-Control"] = "no-store, max-age=0"
+    return _project_livestream_diagnostics(session, client)
+
+
+def _project_livestream_diagnostics(session, client):
+    """Same read-only diagnostic projection; caller owns exact authorization."""
+    id = client.id
     generation = session.exec(
         select(LivestreamV2Generation).where(LivestreamV2Generation.client_id == id)
         .order_by(LivestreamV2Generation.created_at.desc(), LivestreamV2Generation.id.desc()).limit(1)
@@ -1957,6 +1987,7 @@ def _project_control_room_hot_read(session, client, presence, status_rows):
         "local_management_finished_at": getattr(client, "local_management_finished_at", None),
         "local_management_error": getattr(client, "local_management_error", None),
         "ubuntu_version": getattr(client, "ubuntu_version", None),
+        "chrome_package": getattr(client, "chrome_package", None),
         "service_clientflow_status": getattr(client, "service_clientflow_status", None),
         "service_calendar_status": getattr(client, "service_calendar_status", None),
         "service_browser_guard_status": getattr(client, "service_browser_guard_status", None),

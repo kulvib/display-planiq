@@ -8,6 +8,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime,timezone
 import hashlib
+import json
 import os
 import pwd
 import re
@@ -20,13 +21,14 @@ from urllib.request import HTTPRedirectHandler,HTTPSHandler,Request,build_opener
 import websockets
 
 from .native_rdp_autologin import (open_managed_native_rdp_login,begin_machine_native_rdp_input,
-                                  finish_managed_native_rdp_login)
+                                  finish_managed_native_rdp_login,complete_machine_native_rdp_input)
 from .native_rdp_forwarder import forward_native_rdp
 from .native_rdp_https_peer import NativeHttpsAgentPeer,make_agent_https_request
 from .native_rdp_input_challenge import FUNCTIONAL_SECONDS
 from .native_rdp_qualification_assets import validate_archive
 from .native_rdp_qualification_wire import (CAPABILITY,SOCKET,Wire,capability,canonical_uuid,
-                                           validate_header,require,trusted_socket,TOKEN)
+                                           validate_header,require,trusted_socket,TOKEN,MAX_MEDIA,MAX_FRAME,
+                                           coordinated_value,coordinated_mime)
 
 
 @dataclass
@@ -77,6 +79,36 @@ def fetch_assets(transport,ssl_context,order):
     return raw
 
 
+def coordinated_request(transport, ssl_context, order, value):
+    """Fixed agent-only HTTPS lane; no URLs or credentials from the browser."""
+    order = validate_order(order)
+    origin = transport.credential.backend_url.rstrip("/")
+    parsed = urlsplit(origin)
+    require(parsed.scheme == "https" and parsed.hostname and not parsed.username
+            and not parsed.password and not parsed.path and not parsed.query and not parsed.fragment
+            and ssl_context is not None and ssl_context.check_hostname)
+    value = coordinated_value(value)
+    operation = value["operation"]
+    body = json.dumps(value, separators=(",",":"), ensure_ascii=True).encode("ascii")
+    require(len(body)<=1024)
+    cid = transport.credential.client_id
+    path = f"/api/remote-desktop-agent/clients/{cid}/native-qualification/{order['session_id']}/coordinated"
+    headers = {"Authorization":"Bearer "+transport.access_token(),
+        "X-ClientFlow-Qualification":order["browser_grant"],
+        "X-ClientFlow-Request":order["request_id"],"Cache-Control":"no-store","Content-Type":"application/json"}
+    opener = build_opener(HTTPSHandler(context=ssl_context),NoRedirect())
+    limit = MAX_MEDIA if operation == "media" else 1024
+    expected_mime = coordinated_mime(value)
+    with opener.open(Request(origin+path,data=body,headers=headers,method="POST"),timeout=6) as response:
+        mime = response.headers.get("Content-Type")
+        size = response.headers.get("Content-Length","")
+        require(response.status == 200 and mime == expected_mime and size.isascii() and size.isdecimal()
+                and len(size)<=9 and 0<int(size)<=limit)
+        raw = response.read(int(size)+1)
+    require(len(raw)==int(size))
+    return raw,mime
+
+
 def machine_peer(transport,ssl_context,order):
     cid=transport.credential.client_id
     sid=order["session_id"]
@@ -96,9 +128,24 @@ def machine_peer(transport,ssl_context,order):
         ping_interval=15,ping_timeout=15)
 
 
-async def bridge(wire,peer,forward_task,root_reader,root_writer,order):
+async def bridge(wire,peer,forward_task,root_reader,root_writer,order,*,coordinated=None,separate_completion=False):
     sid,rid,seed=(order[k] for k in ("session_id","request_id","seed"))
     mapped_task=None
+    completed_input=None
+    media_task=None
+    sequence=0
+
+    async def serve_media(ident,value):
+        try:
+            raw,mime=await asyncio.to_thread(coordinated,value)
+            require(type(raw) is bytes and 0<len(raw)<=(MAX_MEDIA if value["operation"]=="media" else 1024)
+                    and mime==coordinated_mime(value))
+        except Exception:
+            await wire.send({"type":"coordinated_error","id":ident})
+            return
+        await wire.send({"type":"coordinated_response","id":ident,"size":len(raw),"mime":mime})
+        for offset in range(0,len(raw),MAX_FRAME):
+            await wire.send_media(raw[offset:offset+MAX_FRAME])
 
     async def map_surface():
         try:
@@ -113,7 +160,7 @@ async def bridge(wire,peer,forward_task,root_reader,root_writer,order):
             raise
 
     async def uplink():
-        nonlocal mapped_task
+        nonlocal mapped_task,completed_input,media_task,sequence
         while True:
             value=await wire.recv()
             if isinstance(value,bytes):
@@ -121,10 +168,35 @@ async def bridge(wire,peer,forward_task,root_reader,root_writer,order):
             elif value=={"type":"begin"}:
                 require(mapped_task is None and not forward_task.done())
                 mapped_task=asyncio.create_task(map_surface())
+            elif value=={"type":"qualification_complete"}:
+                require(separate_completion and completed_input is None
+                        and mapped_task is not None and mapped_task.done()
+                        and not forward_task.done())
+                mapped_task.result()
+                completed_input=await complete_machine_native_rdp_input(root_reader,root_writer,
+                    session_id=sid,request_id=rid,seed=seed)
+                await wire.send({"type":"qualification_completed"})
+            elif isinstance(value,dict) and value.get("type")=="coordinated_request":
+                require(coordinated is not None and set(value)=={"type","id","value"}
+                        and type(value["id"]) is int and value["id"]==sequence+1
+                        and not forward_task.done())
+                if media_task is not None:
+                    await media_task
+                request=coordinated_value(value["value"])
+                # Production uses split completion. No media operation may
+                # compete with the finite physical input challenge.
+                require(not separate_completion or completed_input is not None)
+                sequence=value["id"]
+                media_task=asyncio.create_task(serve_media(sequence,request))
             else:
+                if media_task is not None:
+                    await media_task
                 require(isinstance(value,dict) and set(value)=={"type","browser"}
                         and value["type"]=="result" and mapped_task is not None and mapped_task.done()
                         and isinstance(value["browser"],dict))
+                if separate_completion:
+                    require(completed_input is not None)
+                    return mapped_task.result(),value["browser"],completed_input
                 return mapped_task.result(),value["browser"]
 
     async def downlink():
@@ -139,7 +211,7 @@ async def bridge(wire,peer,forward_task,root_reader,root_writer,order):
         require(done=={up} and not forward_task.done())
         return up.result()
     finally:
-        tasks=[up,down]+([mapped_task] if mapped_task is not None else [])
+        tasks=[up,down]+([mapped_task] if mapped_task is not None else [])+([media_task] if media_task is not None else [])
         for task in tasks:
             if not task.done():
                 task.cancel()
@@ -156,7 +228,7 @@ async def run_job(transport,ssl_context,job):
     header=validate_header({"type":"job","client_id":cid,"session_id":sid,"request_id":rid,
         "seed":seed,"physical_display":order["physical_display"],"asset_size":order["asset_size"],
         "asset_sha256":order["asset_sha256"],"deadline":deadline})
-    async with asyncio.timeout_at(deadline):
+    async with asyncio.timeout_at(deadline) as active_timeout:
         job.phase="assets"
         raw=await asyncio.wait_for(asyncio.to_thread(fetch_assets,transport,ssl_context,order),timeout=30)
         validate_archive(raw,size=header["asset_size"],sha256=header["asset_sha256"])
@@ -191,7 +263,9 @@ async def run_job(transport,ssl_context,job):
                             ssl_context=ssl_context,functional=True))
                         await wire.send({"type":"ready"})
                         job.phase="functional_exercise"
-                        mapped,browser=await bridge(wire,peer,forward_task,root_reader,root_writer,order)
+                        mapped,browser,completed_input=await bridge(wire,peer,forward_task,root_reader,root_writer,order,
+                            coordinated=lambda value:coordinated_request(transport,ssl_context,order,value),
+                            separate_completion=True)
                 finally:
                     if forward_task is not None:
                         forward_task.cancel()
@@ -202,8 +276,12 @@ async def run_job(transport,ssl_context,job):
                 await wire.send({"type":"stop"})
                 await wire.expect("browser_closed",timeout=12)
                 job.phase="root_cleanup"
+                # Only after the relay and disposable browser are retired.
+                # This reschedules receipt collection, never physical access.
+                require(time.monotonic()<deadline)
+                active_timeout.reschedule(time.monotonic()+130)
                 cleaned=await finish_managed_native_rdp_login(root_reader,root_writer,
-                    session_id=sid,request_id=rid,sequence=2,qualification_seed=seed)
-                return {"mapped":mapped,"browser":browser,"cleaned":cleaned}
+                    session_id=sid,request_id=rid,sequence=3,qualification_seed=seed)
+                return {"mapped":mapped,"browser":browser,"input_completed":completed_input,"cleaned":cleaned}
         finally:
             await wire.close()

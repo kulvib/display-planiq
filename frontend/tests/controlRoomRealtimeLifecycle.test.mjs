@@ -11,6 +11,7 @@ import {
   readRealtimeCapability,
   readRealtimeWake,
   bindVisibleRealtime,
+  requestVisibleControlRoomRead,
 } from "../src/utils/controlRoomRealtimeLifecycle.mjs";
 
 const frontendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -114,4 +115,25 @@ test("initially hidden browser never acquires a capability", () => {
   page.visibilityState = "visible";
   page.dispatchEvent(new Event("visibilitychange"));
   assert.equal(calls,0);
+});
+
+
+test("visible tab read reuses one existing poll and coalesces in-flight selections",()=>{
+  let wakes=0;
+  const wakeRef={current:()=>{wakes++;wakeRef.current=null;}};
+  const resyncRef={current:false};
+  assert.equal(requestVisibleControlRoomRead(false,wakeRef,resyncRef),false);
+  assert.equal(wakes,0);
+  assert.equal(resyncRef.current,false);
+  assert.equal(requestVisibleControlRoomRead(true,wakeRef,resyncRef),true);
+  assert.equal(wakes,1);
+  assert.equal(resyncRef.current,false);
+  for(let i=0;i<100;i++)requestVisibleControlRoomRead(true,wakeRef,resyncRef);
+  assert.equal(wakes,1);
+  assert.equal(resyncRef.current,true);
+  // A later wake covers the queued invalidation with the same fresh read.
+  wakeRef.current=()=>{wakes++;wakeRef.current=null;};
+  requestVisibleControlRoomRead(true,wakeRef,resyncRef);
+  assert.equal(wakes,2);
+  assert.equal(resyncRef.current,false);
 });

@@ -62,7 +62,7 @@ test("client versions are sourced from known approved inventory, never typed", (
 });
 
 test("UX never directly authorizes client deployments; reauth retained; audit reason automatic", () => {
-  const ui = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
+  const ui = (fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   assert.doesNotMatch(ui, /preparePlan|openPlanDialog|Gennemgå og gem inaktiv plan/);
   assert.match(ui, /ClientFlowStandardOrderPanel managed/);
   assert.doesNotMatch(ui, /requestClientflowDeployment\(/);
@@ -83,7 +83,7 @@ test("62A preview fails closed on mismatched clients or imaginary rollout permis
     {policy_revision: 2}, {kind: "pilot"},
     {target_release_id: "clientflow-1.3.45-seq-1246"},
   ]) assert.throws(() => validatePlanningPreview({...clean, ...changes}, [3,4], "1.3.43", body.stable_release_id, 1));
-  const source = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
+  const source = (fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   assert.doesNotMatch(source, /validatePlanningPreview|openCreateDialog/);
   assert.match(source, /ml: "auto", flexShrink: 0/);
   assert.match(source, /AdminRefreshButton/);
@@ -104,13 +104,13 @@ test("63D readiness gate cannot be converted into implicit deployment permission
     assert.throws(() => validateReleaseReadiness(value, known.stable_release_id, 1));
     assert.throws(() => validateReleasePlanningResponse(clone({release_readiness: value})));
   }
-  assert.match(fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8"),
+  assert.match((fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8")),
     /data\?\.managed_catalog !== true/);
 });
 
 
 test("release administration automatically reconciles actual events without interval polling", () => {
-  const ui = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
+  const ui = (fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   assert.match(ui, /createReleaseAdministrationRealtimeCapability\(signal\)/);
   assert.match(ui, /waitForControlRoomRealtime\(capability, generation, 25, signal\)/);
   assert.match(ui, /createRealtimeRequestScope\(getAuthSessionSignal\(\)\)/);
@@ -148,7 +148,7 @@ test("active deployments are validated independently of historical rows", () => 
   assert.throws(() => validateReleasePlanningResponse(clone({active_deployments:[row]})));
   assert.throws(() => validateReleasePlanningResponse(clone({active_deployments:[row,{...row,id:"17aba6a1-9454-4563-8ae3-4dd05c3d6bd4"}],active_deployments_complete:true})));
   assert.throws(() => validateReleasePlanningResponse(clone({active_deployments:[{...row,state:"cancelled",completed_at:row.requested_at}],active_deployments_complete:true})));
-  const ui = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
+  const ui = (fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   assert.match(ui, /cancelClientflowDeployment\(row\.id/);
   assert.doesNotMatch(ui, /requestClientflowDeployment\(/);
   assert.doesNotMatch(ui, /historiske pilotplaner|ClientFlowPilot/);
@@ -165,7 +165,7 @@ test("fleet distinguishes standard, older, newer and unknown without inferring a
 
 
 test("1250 pilot uses explicit review and reauthentication, not the legacy plan", () => {
-  const ui = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
+  const ui = (fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   const panel = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowBaselinePilotPanel.jsx", import.meta.url), "utf8");
   assert.doesNotMatch(ui, /ClientFlowBaselinePilotPanel/);
   assert.match(panel, /client\.get\(PATH \+ "\/availability"/);
@@ -179,7 +179,7 @@ test("1250 pilot uses explicit review and reauthentication, not the legacy plan"
 
 
 test("daily release view keeps live status, compact recent history and the explicit pre-cutover distinction", () => {
-  const ui = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
+  const ui = (fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   const history = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowDeploymentHistory.jsx", import.meta.url), "utf8");
   assert.doesNotMatch(ui, /baselineInstalled|ClientFlowSuccessorPilotPanel/);
   assert.match(ui, /ClientFlowManagedAcceptancePanel/);
@@ -193,7 +193,7 @@ test("daily release view keeps live status, compact recent history and the expli
 });
 
 test("finished deployment history is separate from active operations", () => {
-  const ui = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
+  const ui = (fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   assert.match(ui, /<Accordion disableGutters defaultExpanded=\{false\} sx=\{panelSx\}>\s*<AccordionSummary[^>]*>.*Afsluttede handlinger · historik/);
 });
 
@@ -207,7 +207,7 @@ test("fleet shows managed target separately from approved stable and respects de
 
 
 test("daily administration separates open recovery work from immutable history and always shows active status", () => {
-  const ui = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8");
+  const ui = (fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   const repair = fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowLocalRepairPanel.jsx", import.meta.url), "utf8");
   assert.match(ui, /rows=\{status.pending_recoveries\}/);
   assert.doesNotMatch(ui, /ClientFlowLocalRepairPanel rows=\{recentRows\}/);
@@ -356,7 +356,7 @@ test("release inventory frontend validates receipts but never grants rotation",(
 
 
 test("operation workspace shows explicit target and blocked clients without expanding release authority",()=>{
-  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  const ui=(fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   const order=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
   const rollback=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRollbackPanel.jsx",import.meta.url),"utf8");
   assert.ok(ui.indexOf("<ClientFlowStandardOrderPanel managed")<ui.indexOf("<ClientFlowFleetOverview clients"));
@@ -413,7 +413,7 @@ test("fleet rollback inventory is bounded and cannot imply execution authority",
   assert.throws(()=>validatePendingRollbackInventory([...rows,rows[0]],true));
   assert.throws(()=>validatePendingRollbackInventory([{...rows[0],target_release_id:rows[0].source_release_id}],true));
   assert.throws(()=>validatePendingRollbackInventory([{...rows[0],organization_id:"3"}],true));
-  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  const ui=(fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   assert.match(ui,/ClientFlowStandardOrderPanel managed key=/);
   assert.match(ui,/pendingRows=\{status.pending_rollbacks\}/);
 });
@@ -531,7 +531,7 @@ test("rollback expiry refresh uses the existing realtime boundary and server obs
   assert.equal(rollbackQueueRefreshDelay({...status,rollback_queue:{...queue,observed_at:1600,
     entries:[{...row,state:"approval_expired"}]}}),Infinity);
   assert.equal(rollbackQueueRefreshDelay({...status,pending_rollbacks_complete:false}),Infinity);
-  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  const ui=(fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   assert.match(ui,/performance.now\(\) >= rollbackExpiryDeadline.current/);
   const rollback=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRollbackPanel.jsx",import.meta.url),"utf8");
   const forward=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
@@ -541,7 +541,7 @@ test("rollback expiry refresh uses the existing realtime boundary and server obs
 
 
 test("compact release view keeps actionable warnings outside collapsed secondary information",()=>{
-  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  const ui=(fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   const order=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
   const rollback=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRollbackPanel.jsx",import.meta.url),"utf8");
   assert.match(ui, /Standardversion: \{status.stable_version\}/);
@@ -590,7 +590,7 @@ test("selected rollback order locator is actor scoped, secret free and rejects d
 });
 
 test("I38J review and submission have distinct visible pending states, verified receipt and immediate outcome", () => {
-  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  const ui=(fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   const order=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
   const history=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowDeploymentHistory.jsx",import.meta.url),"utf8");
   assert.ok(ui.indexOf("Aktive opdateringer") > ui.indexOf("<ClientFlowStandardOrderPanel managed"));
@@ -608,7 +608,7 @@ test("I38J review and submission have distinct visible pending states, verified 
 });
 
 test("I38K sibling release actions have distinct stable account-scoped React keys", () => {
-  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  const ui=(fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   const rollback=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRollbackPanel.jsx",import.meta.url),"utf8");
   const order=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
   assert.equal((ui.match(/<ClientFlowStandardOrderPanel managed/g)||[]).length,1);
@@ -625,7 +625,7 @@ test("I38K sibling release actions have distinct stable account-scoped React key
 });
 
 test("I38L workspace shares two responsive surfaces without changing action identity or authority", async () => {
-  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  const ui=(fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   const order=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
   const rollback=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRollbackPanel.jsx",import.meta.url),"utf8");
   const {releaseColors,releaseActionsSx,releasePanelSx,releaseFieldSx}=await import("../src/pages/adminpages/clientflowReleaseSurface.mjs");
@@ -651,7 +651,7 @@ test("I38L workspace shares two responsive surfaces without changing action iden
 });
 
 test("I38M ordinary release operations exclude engineering controls while maintaining protected access", () => {
-  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  const ui=(fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   const rollback=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowRollbackPanel.jsx",import.meta.url),"utf8");
   const app=fs.readFileSync(new URL("../src/App.jsx",import.meta.url),"utf8");
   const admin=fs.readFileSync(new URL("../src/pages/adminpages/AdminPage.jsx",import.meta.url),"utf8");
@@ -701,7 +701,7 @@ test("I38N active rollback status is a bounded display of the verified reservati
   assert.equal(activeRollbackHistory({...status,rollback_queue:{...status.rollback_queue,entries:[]}}).verified,false);
   const empty=activeRollbackHistory({...status,pending_rollbacks:[],rollback_queue:{...status.rollback_queue,entries:[]}});
   assert.deepEqual(empty,{verified:true,rows:[]});
-  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  const ui=(fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   const order=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
   assert.ok(order.indexOf('label="Organisation"')<order.indexOf('label="Søg klient"'));
   assert.match(order,/slotProps=\{\{input:\{readOnly:true\}\}\}/);
@@ -712,9 +712,24 @@ test("I38N active rollback status is a bounded display of the verified reservati
 
 test("release selection and history expose unique accessible accordion region bindings",()=>{
   const order=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowStandardOrderPanel.jsx",import.meta.url),"utf8");
-  const ui=fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx",import.meta.url),"utf8");
+  const ui=(fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx", import.meta.url), "utf8") + "\n" + fs.readFileSync(new URL("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx", import.meta.url), "utf8"));
   assert.match(order,/const selectionHeadingId = React\.useId\(\)/);
   assert.match(order,/id=\{selectionHeadingId\} aria-controls=\{selectionHeadingId\+"-panel"\} aria-label=/);
   assert.match(ui,/const historyHeadingId = React\.useId\(\)/);
   assert.match(ui,/id=\{historyHeadingId\} aria-controls=\{historyHeadingId\+"-panel"\} aria-label="Afsluttede handlinger · historik"/);
+});
+
+
+test("machine and ordinary Releases share actual read presentation without granting machine order controls",()=>{
+  const read=path=>fs.readFileSync(new URL(path,import.meta.url),"utf8");
+  const shared=read("../src/pages/adminpages/ClientFlowReleaseReadSurface.jsx");
+  const ordinary=read("../src/pages/adminpages/ClientFlowReleaseAdministration.jsx");
+  const machine=read("../src/qualification/MachineBrowserReadOnly.jsx");
+  for(const name of ["ReleaseCatalogSummary","ReleaseActionStatus","ReleaseFleetAccordion","ReleaseHistoryAccordion"]){
+    assert.ok(shared.includes("export function "+name));
+    assert.ok(ordinary.includes("<"+name));
+    assert.ok(machine.includes("<"+name));
+  }
+  assert.doesNotMatch(shared,/from ["'][^"']*(?:\/api|AuthProvider)|fetch\(|localStorage|sessionStorage/);
+  assert.doesNotMatch(machine,/openCancelDeployment=|ClientFlowStandardOrderPanel|ClientFlowRollbackPanel/);
 });

@@ -129,6 +129,15 @@ def validate_finish(message, request, previous):
     return message["sequence"]
 
 
+def validate_qualification_complete(message, request, previous):
+    expected={"type":"qualification_complete","session_id":request["session_id"],
+              "request_id":request["request_id"],"sequence":2}
+    if (previous != 1 or type(message) is not dict or message != expected
+            or type(message["sequence"]) is not int):
+        raise IpcDenied("QUALIFICATION_COMPLETE_INVALID")
+    return 2
+
+
 def validate_lifecycle_request(packet):
     if type(packet) is not dict:
         raise IpcDenied("REQUEST_INVALID")
@@ -248,11 +257,23 @@ def serve_lifecycle(conn):
                     send_frame(conn,{"type":"qualification_mapped","sequence":1,
                         **qualification_identity(request,seed)},MAX_REPLY)
                     continue
+                # The verified challenge may finish while the same physical
+                # lease is still held. This does not renew or extend any
+                # grant, create a second challenge, or acknowledge cleanup.
+                if not input_completed and renewal.get("type") == "qualification_complete":
+                    sequence=validate_qualification_complete(renewal,request,sequence)
+                    capture_action("finish",request,seed,states={"completed"})
+                    require_open(conn)
+                    input_completed=True
+                    send_frame(conn,{"type":"qualification_completed","sequence":2,
+                        **qualification_identity(request,seed)},MAX_REPLY)
+                    continue
                 # No machine renewal or second challenge is permitted.
                 sequence=validate_finish(renewal,request,sequence)
-                capture_action("finish",request,seed,states={"completed"})
-                require_open(conn)
-                input_completed=True
+                if not input_completed:
+                    capture_action("finish",request,seed,states={"completed"})
+                    require_open(conn)
+                    input_completed=True
                 return sequence
             if renewal.get("type") == "finish":
                 sequence=validate_finish(renewal,request,sequence)
@@ -272,7 +293,7 @@ def serve_lifecycle(conn):
         receipt={"type":"finished","session_id":session,
             "request_id":request["request_id"],"sequence":sequence,"cleanup":"verified"}
         if seed is not None:
-            if not input_completed or sequence != 2:
+            if not input_completed or sequence not in (2,3):
                 raise IpcDenied("QUALIFICATION_COMPLETION_MISSING")
             receipt.update(input_challenge="completed",
                 seed_sha256=qualification_identity(request,seed)["seed_sha256"])

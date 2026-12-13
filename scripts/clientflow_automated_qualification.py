@@ -362,8 +362,18 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                 checks.append(_entry(name,"PASS","trusted_live_operator_browser_and_functional_rd_journal",
                                      evidence=browser_receipt))
                 continue
+            from service1 import clientflow_coordinated_viewer as coordinated
             from service1 import clientflow_qualification_media_overlap as overlap
             try:
+                local=coordinated.observe_browser_receipt(session,client_id,rd_functional,
+                    runtime_commit=expected_runtime_commit,now=now)
+                if local is not None:
+                    # An isolated machine exercise is not the independent
+                    # ordinary operator UI receipt required by this gate.
+                    checks.append(_entry(name,"NOT_OBSERVED",
+                        "authenticated_coordinated_machine_browser_and_rd_journal",
+                        supporting_evidence=local))
+                    continue
                 proof = overlap.observe(session, client_id, rd_functional,
                     runtime_commit=expected_runtime_commit, now=now)
                 checks.append(_entry(name, "NOT_OBSERVED",
@@ -412,10 +422,25 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                     checks.append(_entry(name,"PASS","trusted_browser_historical_receipt_recovery_and_authenticated_current_cycles",
                         evidence={"projection":proof,"browser":browser_receipt}))
                 else:
-                    support={"projection":proof,"browser":browser_receipt} if same_browser else proof
-                    checks.append(_entry(name, "NOT_OBSERVED",
-                        "authenticated_installation_release_administration_projection_only",
-                        **({"supporting_evidence": support} if support else {})))
+                    # Independent reviewed machine exercise: do not infer
+                    # ordinary human login or human order-receipt recovery.
+                    machine_proof = None
+                    if proof and {row["installation_source"] for row in cycles} == {"server","local"}:
+                        from service1 import clientflow_machine_browser_read_receipt as machine_browser
+                        machine_receipt = machine_browser.observe(session, client_id,
+                            runtime_commit=expected_runtime_commit, now=now)
+                        machine_proof = release_admin.machine_browser_proof(machine_receipt, proof, cycles,
+                            client_id=client_id, epoch=epoch, policy=policy,
+                            boot=live[0]["evidence"]["boot_id"], runtime_commit=expected_runtime_commit)
+                    if machine_proof is not None:
+                        checks.append(_entry(name, "PASS",
+                            "authenticated_machine_release_surface_and_closed_order_journal",
+                            evidence=machine_proof))
+                    else:
+                        support={"projection":proof,"browser":browser_receipt} if same_browser else proof
+                        checks.append(_entry(name, "NOT_OBSERVED",
+                            "authenticated_installation_release_administration_projection_only",
+                            **({"supporting_evidence": support} if support else {})))
             except release_admin.DENIED:
                 checks.append(_entry(name, "FAIL", "authenticated_installation_release_administration_projection_only"))
         elif name == "system_network_diagnostics_configuration_updates" and all(row["state"]=="PASS" for row in live):
@@ -443,8 +468,40 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                     checks.append(_entry(name,"PASS","trusted_live_control_room_rendering_and_current_runtime",
                         evidence={"projection":proof,"browser":browser_receipt}))
                 else:
+                    # Revalidate the independent local result after its
+                    # browser and media session have retired. It remains
+                    # supporting evidence until the final coordinated gate
+                    # contract is integrated; no flag-only PASS.
+                    from service1 import clientflow_local_control_room_transport as local_control
+                    local_browser = None
+                    if proof:
+                        try:
+                            local_browser = local_control.observe(session, client_id,
+                                runtime_commit=expected_runtime_commit, now=now,
+                                functional=rd_functional)
+                        except (ValueError, RuntimeError, OSError, TypeError, KeyError, AttributeError):
+                            checks.append(_entry(name,"FAIL","authenticated_local_control_room_journal"))
+                            continue
+                        if local_browser is not None:
+                            if (not isinstance(local_browser,dict)
+                                    or local_browser.get("client_id")!=client_id
+                                    or local_browser.get("deployment_id")!=latest.id
+                                    or local_browser.get("boot_id")!=live[0]["evidence"]["boot_id"]
+                                    or local_browser.get("runtime_commit")!=expected_runtime_commit
+                                    or local_browser.get("release_id")!=policy.target["target_release_id"]
+                                    or local_browser.get("source_commit")!=policy.target["source_commit"]
+                                    or local_browser.get("revision")!=policy.revision
+                                    or not all(local_browser.get(k) is True for k in (
+                                        "local_control_read_pair_reverified","local_control_worker_result_reverified",
+                                        "exact_projection_digests_verified","media_history_reverified"))
+                                    or not all(local_browser.get(k) is False for k in (
+                                        "browser_qualification","physical_qualification",
+                                        "promotion_authorized","deployment_authorized"))):
+                                checks.append(_entry(name,"FAIL","authenticated_local_control_room_journal"))
+                                continue
+                    support = {"projection":proof,"local_browser":local_browser} if local_browser else proof
                     checks.append(_entry(name,"NOT_OBSERVED","authenticated_control_room_projection_only",
-                        **({"supporting_evidence":proof} if proof else {})))
+                        **({"supporting_evidence":support} if support else {})))
             except CONTROL_ROOM_DENIED:
                 checks.append(_entry(name,"FAIL","authenticated_control_room_projection_only"))
         else:

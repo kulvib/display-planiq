@@ -75,6 +75,7 @@ DIRECT_EXEC_PAYLOAD_SUFFIXES = frozenset({
     "client-runtime/libexec/clientflow-switch-user-admin",
     "client-runtime/libexec/local-gui",
     "client-runtime/libexec/update-maintenance-screen",
+    "client-runtime/libexec/local-control-room-qualification",
 })
 
 

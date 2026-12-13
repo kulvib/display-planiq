@@ -9,12 +9,15 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
 import re
 import secrets
 import stat
+import threading
+import time
 import uuid
 
 from sqlmodel import select
@@ -43,12 +46,22 @@ MAX_ATTEMPTS = 3
 JOB_SECONDS = 180
 CLAIM_SECONDS = 60
 COOLDOWN_SECONDS = 300
+# A single process-local snapshot for the existing single-machine lane.
+# Never extend the ordinary HLS reader grace or write additional media files.
+SNAPSHOT_CACHE_SECONDS = 30
 CAPABILITY = "browser_playback_marker_probe"
 DENIED = (ValueError,RuntimeError,OSError,TypeError,KeyError,AttributeError)
 PENDING_PHASES = frozenset({
     "installation_identity", "exercise_scope", "live_same_boot",
     "live_configuration", "display_sleep", "livestream_credential", "quiescence",
     "job_history", "locked_browser_assets", "generation_start",
+    "visual_admission", "active_binding", "active_generation",
+    "active_geometry", "snapshot_binding", "snapshot_geometry",
+    "snapshot_publication", "snapshot_assets", "snapshot_sequence", "snapshot_cache",
+})
+FAILURE_PHASES = PENDING_PHASES | frozenset({
+    "unclassified", "worker_failed", "scope_removed", "job_deadline",
+    "claim_expired", "viewer_ended", "viewer_not_exclusive", "snapshot_retired",
 })
 
 
@@ -119,7 +132,83 @@ def browser_assets(root=ASSET_ROOT):
     return items
 
 
-def manifest_snapshot(raw,generation):
+class SnapshotMediaCache:
+    """One exact, bounded, ephemeral media set; no authority or persistence.
+
+    The caller already holds the client lock and verifies the actual marker,
+    generation, credential, viewer and installation. This cache only keeps
+    the immutable bytes read during that verification. A process restart,
+    transaction rollback or timeout cannot create evidence: an unavailable
+    cache is a failed attempt. No ordinary HLS read can access this object.
+    """
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._entry = None
+
+    @staticmethod
+    def key(job_id, generation, snap):
+        return (job_id, generation, snap["manifest_sha256"],
+                tuple((item["name"], item["size"], item["sha256"]) for item in snap["assets"]))
+
+    def _prune_locked(self):
+        if self._entry is not None and self._clock() >= self._entry[1]:
+            self._entry = None
+
+    def prune(self):
+        with self._lock:
+            self._prune_locked()
+
+    def store(self, job_id, generation, snap, media, *, ttl):
+        require(type(ttl) in (int,float) and math.isfinite(ttl)
+                and 0 < ttl <= SNAPSHOT_CACHE_SECONDS,
+                "Invalid snapshot retention")
+        descriptors = {item["name"]: item for item in snap["assets"]}
+        require(isinstance(media,dict) and media and set(media)==set(snap["media"])
+                and len(descriptors)==len(snap["assets"])
+                and len(media)<=5 and all(isinstance(raw,bytes) for raw in media.values())
+                and sum(len(raw) for raw in media.values())<=MAX_TOTAL
+                and all(asset(name,raw)==descriptors.get(name) for name,raw in media.items()),
+                "Exact immutable snapshot media differs")
+        key = self.key(job_id,generation,snap)
+        with self._lock:
+            self._prune_locked()
+            require(self._entry is None, "Another immutable snapshot is active")
+            self._entry = (key,self._clock()+ttl,dict(media))
+
+    def available(self, job_id, generation, snap):
+        key = self.key(job_id,generation,snap)
+        with self._lock:
+            self._prune_locked()
+            return self._entry is not None and self._entry[0]==key
+
+    def read(self, job_id, generation, snap, name):
+        key = self.key(job_id,generation,snap)
+        with self._lock:
+            self._prune_locked()
+            require(self._entry is not None and self._entry[0]==key
+                    and name in self._entry[2], "Exact immutable snapshot retired")
+            return self._entry[2][name]
+
+    def discard(self, job_id):
+        with self._lock:
+            self._prune_locked()
+            if self._entry is not None and self._entry[0][0]==job_id:
+                self._entry = None
+
+
+_snapshot_media = SnapshotMediaCache()
+
+
+def _snapshot_available(row):
+    # Old jobs staged before this backend upgrade retain the previous exact
+    # filesystem read contract. New jobs never fall back to rotated bytes.
+    return ("snapshot_memory" not in row.payload or
+            (row.payload["snapshot_memory"] is True and _snapshot_media.available(
+                row.id,row.payload["generation_id"],row.payload["snapshot"])))
+
+
+def manifest_snapshot(raw,generation,*,sequence_floor=None):
     """Select the actual last 3–4 contiguous published segments.
 
     A finite local playlist is constructed from exact durations and files;
@@ -162,8 +251,16 @@ def manifest_snapshot(raw,generation):
             and 3<=len(pairs)<=30 and [p[1] for p in pairs]==list(range(first,first+len(pairs)))
             and len({p[2] for p in pairs})==1 and (init is not None)==(pairs[0][2]=="m4s"),
             "Incomplete or non-contiguous live manifest")
+    # A marker-bound snapshot may contain three eligible segments even
+    # when the fourth-most-recent segment predates the challenge. Never
+    # include that earlier segment merely to fill the four-segment window.
+    if sequence_floor is not None:
+        require(type(sequence_floor) is int and sequence_floor>=0,
+                "Invalid visual sequence floor")
+        pairs = [pair for pair in pairs if pair[1]>sequence_floor]
     selected = pairs[-4:]
-    require(sum(p[3] for p in selected)>=.5,"Insufficient actual media duration")
+    require(3<=len(selected)<=4 and sum(p[3] for p in selected)>=.5,
+            "Insufficient actual post-challenge media duration")
     header = ["#EXTM3U",f"#PLANIQ-GENERATION:{generation}",
               f"#EXT-X-VERSION:{max(7 if init else 3,version or 3)}",
               f"#EXT-X-TARGETDURATION:{target}",f"#EXT-X-MEDIA-SEQUENCE:{selected[0][1]}"]
@@ -178,13 +275,23 @@ def manifest_snapshot(raw,generation):
     return ("\n".join(header)+"\n").encode("ascii"),mapping,[selected[0][1],selected[-1][1]]
 
 
-def snapshot(directory,generation,*,asset_root=ASSET_ROOT):
+def snapshot(directory,generation,*,asset_root=ASSET_ROOT,sequence_floor=None,collect=None):
     raw = read_regular(directory,"index.m3u8",65536)
-    playlist,mapping,sequence = manifest_snapshot(raw,generation)
+    playlist,mapping,sequence = manifest_snapshot(raw,generation,sequence_floor=sequence_floor)
     items = browser_assets(asset_root)+[asset("index.m3u8",playlist)]
+    total=sum(item["size"] for item in items)
+    require(total<=MAX_TOTAL,"Browser media total exceeds bound")
+    media={}
     for name,stored in mapping.items():
-        items.append(asset(name,read_regular(directory,stored,MAX_ITEM)))
-    require(sum(item["size"] for item in items)<=MAX_TOTAL,"Browser media total exceeds bound")
+        remaining=min(MAX_ITEM,MAX_TOTAL-total)
+        require(remaining>0,"Browser media total exceeds bound")
+        raw_media=read_regular(directory,stored,remaining)
+        items.append(asset(name,raw_media))
+        total+=len(raw_media)
+        if collect is not None:
+            media[name]=raw_media
+    if collect is not None:
+        collect.update(media)
     return {"assets":items,"playlist":playlist.decode("ascii"),"media":mapping,
         "sequence":sequence,"manifest_sha256":digest(raw)}
 
@@ -271,7 +378,8 @@ def _viewer(session,row):
     return viewers[0]
 
 
-def close(session,row,now,*,success=False,result=None):
+def close(session,row,now,*,success=False,result=None,reason="worker_failed"):
+    require(reason in FAILURE_PHASES, "Invalid browser qualification closure reason")
     viewer = _viewer(session,row)
     require(not success or viewer.ended_at is None,"Qualification viewer already ended")
     if viewer.ended_at is None:
@@ -280,10 +388,17 @@ def close(session,row,now,*,success=False,result=None):
         session.add(viewer)
     row.state = VERIFIED if success else FAILED
     row.result = result if success else None
+    if not success:
+        row.payload = {**row.payload, "failure_phase": reason}
+        logging.getLogger("uvicorn.error").info(
+            "machine_browser_qualification_closed phase=%s", reason)
     row.claim_token_digest = None
     row.lease_expires_at = None
     row.completed_at = row.updated_at = utc(now).replace(tzinfo=None)
     session.add(row)
+    # A rollback after close may invalidate the staging copy early; it can
+    # never grant evidence or allow a later job to read another job's media.
+    _snapshot_media.discard(row.id)
 
 
 def _deadline(row):
@@ -344,6 +459,14 @@ SHARED_VISUAL_BINDING = ("client_id","deployment_id","release_id","bundle_sha256
                          "runtime_commit","boot_id","installation_completed_at")
 
 
+def has_active_job(session, client_id):
+    """Read under the shared client lock before reserving another machine lane."""
+    return session.exec(select(LivestreamV2Command.id).where(
+        LivestreamV2Command.client_id == client_id,
+        LivestreamV2Command.command_type == COMMAND,
+        LivestreamV2Command.state.in_(ACTIVE)).limit(1)).first() is not None
+
+
 def visual_candidate(session,client_id,*,runtime_commit,now):
     """Under the shared client lock, select one eligible, unbound HLS job."""
     from . import livestream_v2 as media
@@ -401,8 +524,9 @@ def _visual_row(session,client_id,sid):
 def stage_visual_snapshot(session,rd_row,rd_bound,proof,now):
     """Stage only existing published media after an authenticated overlay receipt.
 
-    No extra media store or longer HLS retention. Rotation or missing marker is
-    an ordinary bounded qualification failure, never a transport success.
+    No persistent media store or longer HLS retention. Keep only the exact
+    selected bytes in one bounded process-local copy while the existing
+    agent claims and downloads its assets. A missing marker still fails.
     """
     from . import livestream_v2 as media
     from .routers.livestream_media import safe_client_dir
@@ -411,31 +535,43 @@ def stage_visual_snapshot(session,rd_row,rd_bound,proof,now):
     if row is None:
         return
     try:
-        bound=context(session,row.client_id,runtime_commit=rd_bound["runtime_commit"],now=now,execution=True)
-        generation=media.current_generation(session,row.client_id)
-        marker=row.payload["visual"]
-        require(bound==row.payload["binding"] and all(bound[k]==rd_bound[k] for k in SHARED_VISUAL_BINDING)
-                and marker["challenge_sha256"]==proof["challenge_sha256"]
-                and utc(row.created_at)<=utc(rd_row.created_at)<=utc(now)<_deadline(row)
-                and generation is not None and generation.id==row.payload["generation_id"]
-                and generation.state=="running" and not media.explicit_stop_latched(session,row.client_id)
-                and _viewer(session,row).ended_at is None and media.active_viewer_count(session,row.client_id)==1,
-                "Visual snapshot scope changed")
-        status=session.exec(select(LivestreamV2AgentStatus).where(
-            LivestreamV2AgentStatus.client_id==row.client_id)).one_or_none()
-        require(capture_geometry(status,generation,now)==row.payload["geometry"],
-                "Visual snapshot geometry changed")
-        publication=_livestream_publication(status,[generation],client_id=row.client_id,now=now,
-            completed_at=datetime.fromisoformat(bound["installation_completed_at"]))
-        snap=snapshot(Path(safe_client_dir(str(row.client_id))),generation.id)
-        first,last=snap["sequence"]
-        require(marker["sequence_floor"]<first<=last<=generation.last_sequence
-                and publication["observed_sequence_range"][0]<=first,
-                "Visual snapshot predates challenge")
-    except DENIED:
-        close(session,row,now)
+        with _phase("snapshot_binding"):
+            bound=context(session,row.client_id,runtime_commit=rd_bound["runtime_commit"],now=now,execution=True)
+            generation=media.current_generation(session,row.client_id)
+            marker=row.payload["visual"]
+            require(bound==row.payload["binding"] and all(bound[k]==rd_bound[k] for k in SHARED_VISUAL_BINDING)
+                    and marker["challenge_sha256"]==proof["challenge_sha256"]
+                    and utc(row.created_at)<=utc(rd_row.created_at)<=utc(now)<_deadline(row)
+                    and generation is not None and generation.id==row.payload["generation_id"]
+                    and generation.state=="running" and not media.explicit_stop_latched(session,row.client_id)
+                    and _viewer(session,row).ended_at is None and media.active_viewer_count(session,row.client_id)==1,
+                    "Visual snapshot scope changed")
+        with _phase("snapshot_geometry"):
+            status=session.exec(select(LivestreamV2AgentStatus).where(
+                LivestreamV2AgentStatus.client_id==row.client_id)).one_or_none()
+            require(capture_geometry(status,generation,now)==row.payload["geometry"],
+                    "Visual snapshot geometry changed")
+        with _phase("snapshot_publication"):
+            publication=_livestream_publication(status,[generation],client_id=row.client_id,now=now,
+                completed_at=datetime.fromisoformat(bound["installation_completed_at"]))
+        with _phase("snapshot_assets"):
+            immutable_media={}
+            snap=snapshot(Path(safe_client_dir(str(row.client_id))),generation.id,
+                sequence_floor=max(marker["sequence_floor"], publication["observed_sequence_range"][0]-1),
+                collect=immutable_media)
+        with _phase("snapshot_sequence"):
+            first,last=snap["sequence"]
+            require(marker["sequence_floor"]<first<=last<=generation.last_sequence
+                    and publication["observed_sequence_range"][0]<=first,
+                    "Visual snapshot predates challenge")
+        with _phase("snapshot_cache"):
+            _snapshot_media.store(row.id,generation.id,snap,immutable_media,
+                ttl=min(SNAPSHOT_CACHE_SECONDS,(_deadline(row)-utc(now)).total_seconds()))
+    except DENIED as exc:
+        close(session,row,now,reason=pending_phase(exc))
         return
-    row.payload={**row.payload,"snapshot":snap,"visual_snapshot_at":utc(now).isoformat()}
+    row.payload={**row.payload,"snapshot":snap,"snapshot_memory":True,
+                 "visual_snapshot_at":utc(now).isoformat()}
     row.state=READY
     row.updated_at=utc(now).replace(tzinfo=None)
     session.add(row)
@@ -542,6 +678,9 @@ def claim(session,credential,now):
             "Qualification viewer no longer exclusive")
     _require_job_geometry(session,row,generation,now)
     verify_visual_binding(session,row,now=now,completed_at=now)
+    if not _snapshot_available(row):
+        close(session,row,now,reason="snapshot_retired")
+        return None
     raw=secrets.token_urlsafe(32)
     row.claim_token_digest=digest(raw.encode("ascii"))
     row.lease_expires_at=min(_deadline(row),utc(now)+timedelta(seconds=CLAIM_SECONDS)).replace(tzinfo=None)
@@ -564,6 +703,9 @@ def read_asset(session,row,credential,claim_token,name,now,*,asset_root=ASSET_RO
         raw=snap["playlist"].encode("ascii")
     elif name in {"hls.js","frame.mjs","proof.mjs"}:
         raw=read_regular(asset_root,name,2*1024*1024)
+    elif "snapshot_memory" in row.payload:
+        require(row.payload["snapshot_memory"] is True,"Invalid immutable snapshot marker")
+        raw=_snapshot_media.read(row.id,row.payload["generation_id"],snap,name)
     else:
         raw=read_regular(Path(safe_client_dir(str(row.client_id))),snap["media"][name],MAX_ITEM)
     require(asset(name,raw)==descriptor,"Browser qualification media rotated or changed")
@@ -619,6 +761,7 @@ def observe(session,client_id,*,runtime_commit,now):
 
 
 def tick(session,*,runtime_commit,now):
+    _snapshot_media.prune()
     from . import livestream_v2 as ls
     from .clientflow_machine_install import current_install_policy
     from .clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
@@ -638,33 +781,45 @@ def tick(session,*,runtime_commit,now):
         if row.state not in ACTIVE:
             return
         # Cleanup is still available if the release/boot/credential changed.
-        if row.client_id not in selected or utc(now)>=_deadline(row) or (
-                row.state==RUNNING and utc(now)>=utc(row.lease_expires_at)):
-            close(session,row,now)
+        if row.client_id not in selected:
+            close(session,row,now,reason="scope_removed")
+            return
+        if utc(now)>=_deadline(row):
+            close(session,row,now,reason="job_deadline")
+            return
+        if row.state==RUNNING and (row.lease_expires_at is None or utc(now)>=utc(row.lease_expires_at)):
+            close(session,row,now,reason="claim_expired")
+            return
+        if row.state==READY and not _snapshot_available(row):
+            close(session,row,now,reason="snapshot_retired")
             return
         try:
-            bound=context(session,row.client_id,runtime_commit=runtime_commit,now=now,execution=True)
-            generation=ls.current_generation(session,row.client_id)
-            require(bound==row.payload["binding"] and generation is not None
-                    and generation.id==row.payload["generation_id"]
-                    and generation.state in {"starting","running"}
-                    and not ls.explicit_stop_latched(session,row.client_id),"Browser job scope changed")
+            with _phase("active_binding"):
+                bound=context(session,row.client_id,runtime_commit=runtime_commit,now=now,execution=True)
+                require(bound==row.payload["binding"],"Browser job scope changed")
+            with _phase("active_generation"):
+                generation=ls.current_generation(session,row.client_id)
+                require(generation is not None and generation.id==row.payload["generation_id"]
+                        and generation.state in {"starting","running"}
+                        and not ls.explicit_stop_latched(session,row.client_id),"Browser job generation changed")
+                if row.state in {READY,RUNNING}:
+                    require(generation.state=="running","Browser qualification generation stopped running")
             if row.state in {READY,RUNNING}:
-                require(generation.state=="running","Browser qualification generation stopped running")
-                _require_job_geometry(session,row,generation,now)
-        except DENIED:
-            close(session,row,now)
+                with _phase("active_geometry"):
+                    _require_job_geometry(session,row,generation,now)
+        except DENIED as exc:
+            close(session,row,now,reason=pending_phase(exc))
             return
         viewer=_viewer(session,row)
         if viewer.ended_at is not None:
-            close(session,row,now)
+            close(session,row,now,reason="viewer_ended")
             return
         viewer.last_seen_at=utc(now).replace(tzinfo=None)
         session.add(viewer)
         # The authenticated graphical coordinator stages the snapshot only
         # after an exact nonce-bound Shout receipt. No arbitrary playback job.
         if ls.active_viewer_count(session,row.client_id)!=1:
-            close(session,row,now)
+            close(session,row,now,reason="viewer_not_exclusive")
         return
     if len(selected)!=1:
         return
@@ -688,6 +843,12 @@ def tick(session,*,runtime_commit,now):
     generation=ls.current_generation(session,cid)
     if generation is not None and generation.state not in {"starting","running"}:
         return
+    # The marker lane has its own cooldown and a shared RD session inventory.
+    # Do not consume a finite HLS attempt until that lane can admit a marker.
+    from . import clientflow_visual_shout_qualification as visual
+    with _phase("visual_admission"):
+        if not visual.livestream_ready(session, bound, now=now):
+            return
     with _phase("locked_browser_assets"):
         browser_assets()  # missing assets must not start any capture
     if generation is None:

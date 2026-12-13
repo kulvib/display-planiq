@@ -13,6 +13,7 @@ from .filesystem import fsync_directory
 USERS = (
     "clientflow",
     "clientflow-status",
+    "clientflow-control-browser",
     "clientflow-display-agent",
     "clientflow-display",
     "clientflow-livestream-agent",

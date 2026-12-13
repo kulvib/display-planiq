@@ -17,7 +17,7 @@ PINS = {
     "clientflow_63d49_autologin_broker.py": "35137bc631748b0abb091c7b4cc12af93f0a86689738b78f2357caafccbe3d58",
     "clientflow_63d53_rdp_proof.py": "9a610abf8c2e7f9eb1d41f6c81add9eaa4d79a1ec15ba4873fea9deba64c9790",
     "clientflow_63d53_rdp_lifecycle.py": "f003296e959e33de2ca207d3f20dc36d3b95bf6c2b73986907f703b9aa4a4632",
-    "clientflow_63d53_rdp_ipc.py": "3d76ceacabea13d67a2bc229a7c19c299318c68fd6cd668d8b0af61526f297bb",
+    "clientflow_63d53_rdp_ipc.py": "754e7efb798b0e2f26ac7a97a9514fdb9b9bcc0a1cba9f5bae586b48ab0e2f1e",
     "__init__.py": "2ecd4ea28f445c6a1f4cf7d8ebecc07cee9ff55ee138cd945f3fb2defcb2676d"
 }
 ACTIVE = Path("/opt/clientflow/active")

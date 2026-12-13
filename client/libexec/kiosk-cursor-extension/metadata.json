@@ -1,0 +1,10 @@
+{
+  "uuid": "clientflow-kiosk-cursor@planiq",
+  "name": "PlanIQ kiosk cursor inactivity",
+  "description": "Hide the pointer after five seconds of kiosk-session inactivity.",
+  "version": 1,
+  "shell-version": [
+    "49",
+    "50"
+  ]
+}

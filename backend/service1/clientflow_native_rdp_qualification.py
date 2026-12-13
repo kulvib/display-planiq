@@ -102,9 +102,15 @@ FUNCTIONAL_START = "machine_native_rdp_functional_started"
 FUNCTIONAL_TRANSPORT = "machine_native_rdp_functional_transport"
 FUNCTIONAL_PROOF = "machine_native_rdp_functional_verified"
 FUNCTIONAL_MEDIA_OVERLAP = "machine_native_rdp_media_overlap_observed"
+COORDINATED_VIEWER_START = "machine_coordinated_viewer_started"
+COORDINATED_VIEWER_TRANSITION = "machine_coordinated_viewer_transition"
+COORDINATED_VIEWER_CLOSE = "machine_coordinated_viewer_closed"
+COORDINATED_BROWSER_PROOF = "machine_coordinated_browser_verified"
 FUNCTIONAL_EVENTS = frozenset({FUNCTIONAL_START, FUNCTIONAL_TRANSPORT, FUNCTIONAL_PROOF,
-                               FUNCTIONAL_MEDIA_OVERLAP})
+                               FUNCTIONAL_MEDIA_OVERLAP, COORDINATED_VIEWER_START,
+                               COORDINATED_VIEWER_TRANSITION, COORDINATED_VIEWER_CLOSE, COORDINATED_BROWSER_PROOF})
 FUNCTIONAL_SECONDS = 360
+CLEANUP_RECEIPT_SECONDS = 150
 MAX_ATTEMPTS = 3
 COOLDOWN_SECONDS = 300
 FUNCTIONAL_GATES = (
@@ -173,9 +179,36 @@ def reserve_functional(session, client_id, *, credential_id, token_version, runt
             "Functional RDP control credential differs")
     managed.require_quiescent_release_authority(session, now=now)
     rows = _functional_attempts(session, bound)
-    if (len(rows) >= MAX_ATTEMPTS or any(events(session,row.id,FUNCTIONAL_PROOF) for row,_ in rows)
+    if (len(rows) >= MAX_ATTEMPTS
             or rows and utc(now) < utc(rows[0][0].expires_at) + timedelta(seconds=COOLDOWN_SECONDS)):
         return None
+    # Serialize only autonomous qualification lanes; ordinary RD is unchanged.
+    from . import clientflow_livestream_browser_qualification as marker
+    if marker.has_active_job(session, client_id):
+        return None
+    # A previous independent RD success is retained. A bounded retry is only
+    # worthwhile when the independently decoded current media marker is ready.
+    if any(events(session,row.id,FUNCTIONAL_PROOF) for row,_ in rows):
+        prior=observe_functional(session,client_id,runtime_commit=runtime_commit,now=now)
+        require(prior is not None,"Previous functional RD proof differs")
+        if any(events(session,row.id,COORDINATED_BROWSER_PROOF) for row,_ in rows):
+            from . import clientflow_coordinated_viewer as coordinated
+            from . import clientflow_local_control_room_transport as local
+            # A completed coordinated receipt previously blocked every
+            # subsequent attempt, even if the private Control Room worker
+            # never acquired a lease. Retain the proven session; retry only
+            # for a still eligible, missing Control Room receipt.
+            proof=coordinated.observe_browser_receipt(session,client_id,prior,
+                runtime_commit=runtime_commit,now=now)
+            if proof is None or not local.retry_available(session,client_id,
+                    runtime_commit=runtime_commit,now=now):
+                return None
+        media=marker.observe(session,client_id,runtime_commit=runtime_commit,now=now)
+        if (not media or media.get("actual_browser_frames_verified") is not True
+                or media.get("expected_content_verified") is not True
+                or media.get("deployment_id")!=bound["deployment_id"]
+                or media.get("boot_id")!=bound["boot_id"]):
+            return None
     stamp = utc(now).replace(tzinfo=None)
     if session.exec(select(RemoteDesktopSession.id).where(
         RemoteDesktopSession.client_id == client_id,
@@ -235,13 +268,21 @@ def _functional_transport(row, start, receipt, bound, *, now):
 
 
 def _functional_browser(result, row, order, bound):
-    require(isinstance(result,dict) and set(result)=={"mapped","browser","cleaned"},
+    require(isinstance(result,dict) and set(result) in ({"mapped","browser","cleaned"},
+            {"mapped","browser","input_completed","cleaned"}),
             "Functional RDP root/browser proof missing")
     common = {"session_id":row.id,"request_id":order["request_id"],"seed_sha256":order["seed_sha256"]}
     mapped, cleaned = result["mapped"], result["cleaned"]
+    finish_sequence=2
+    if "input_completed" in result:
+        completed=result["input_completed"]
+        require(isinstance(completed,dict) and completed == {**common,
+            "type":"qualification_completed","sequence":2} and type(completed["sequence"]) is int,
+            "Independent root input completion differs")
+        finish_sequence=3
     require(isinstance(mapped,dict) and mapped == {**common,"type":"qualification_mapped","sequence":1}
             and type(mapped["sequence"]) is int
-            and isinstance(cleaned,dict) and cleaned == {**common,"type":"finished","sequence":2,
+            and isinstance(cleaned,dict) and cleaned == {**common,"type":"finished","sequence":finish_sequence,
                 "cleanup":"verified","input_challenge":"completed"}
             and type(cleaned["sequence"]) is int, "Functional RDP root receipt differs")
     browser = result["browser"]
@@ -277,10 +318,20 @@ def verify_functional(row,start,transport,proof,bound,*,now):
     require(row.status == "disconnected" and row.close_reason == FUNCTIONAL_REASON
             and server_event(proof) and proof.event_type == FUNCTIONAL_PROOF
             and proof.remote_desktop_session_id == row.id
-            and isinstance(proof.details,dict) and set(proof.details)=={"binding","tunnel_id","result"}
-            and proof.details["binding"] == bound and proof.details["tunnel_id"] == relay["tunnel_id"]
-            and utc(transport.created_at) <= utc(row.disconnected_at) == utc(proof.created_at)
-            <= min(utc(row.expires_at),utc(now)), "Functional RDP completion differs")
+            and isinstance(proof.details,dict) and set(proof.details) in ({"binding","tunnel_id","result"},
+                {"binding","tunnel_id","result","transport_retired_at"})
+            and proof.details["binding"] == bound and proof.details["tunnel_id"] == relay["tunnel_id"],
+            "Functional RDP completion differs")
+    if "transport_retired_at" in proof.details:
+        retired=datetime.fromisoformat(proof.details["transport_retired_at"])
+        require(retired.tzinfo is not None
+                and utc(transport.created_at)<=utc(retired)==utc(row.disconnected_at)<=utc(row.expires_at)
+                and utc(retired)<=utc(proof.created_at)<=min(utc(now),
+                    utc(retired)+timedelta(seconds=CLEANUP_RECEIPT_SECONDS)),
+                "Functional RDP cleanup receipt outside retired transport interval")
+    else:
+        require(utc(transport.created_at)<=utc(row.disconnected_at)==utc(proof.created_at)
+                <=min(utc(row.expires_at),utc(now)), "Functional RDP completion differs")
     result = _functional_browser(proof.details["result"],row,order,bound)
     return {"session_id":row.id,"deployment_id":bound["deployment_id"],"boot_id":bound["boot_id"],
             "runtime_commit":bound["runtime_commit"],"credential_id":bound["credential_id"],
@@ -289,7 +340,7 @@ def verify_functional(row,start,transport,proof,bound,*,now):
             "presentation":result["browser"]["presentation"],"input":result["browser"]["input"]}
 
 
-def _owned_order(session,sid,bound,*,credential_id,token_version,now):
+def _owned_order(session,sid,bound,*,credential_id,token_version,now,transport_retired_at=None):
     from . import clientflow_managed_rollout as managed
     managed.lock_system_client(session,bound["client_id"])
     require(bound["credential_id"]==credential_id and bound["token_version"]==token_version
@@ -299,8 +350,14 @@ def _owned_order(session,sid,bound,*,credential_id,token_version,now):
     rows = _functional_attempts(session,bound)
     require(bool(rows) and rows[0][0].id==sid,"Functional RDP order missing or superseded")
     row,start = rows[0]
-    require(row.status in {"authorized","connected"} and utc(now)<utc(row.expires_at),
-            "Functional RDP order closed or expired")
+    require(row.status in {"authorized","connected"},"Functional RDP order closed")
+    if transport_retired_at is None:
+        require(utc(now)<utc(row.expires_at),"Functional RDP order expired")
+    else:
+        require(row.status=="connected"
+                and utc(row.created_at)<=utc(transport_retired_at)<=min(utc(now),utc(row.expires_at))
+                and utc(now)<=utc(transport_retired_at)+timedelta(seconds=CLEANUP_RECEIPT_SECONDS),
+                "Functional RDP cleanup receipt deadline differs")
     _order(row,start,bound)
     return row,start
 
@@ -321,10 +378,11 @@ def record_functional_transport(session,sid,bound,data,*,credential_id,token_ver
     session.add(receipt)
 
 
-def record_functional_success(session,sid,bound,result,*,credential_id,token_version,now):
+def record_functional_success(session,sid,bound,result,*,credential_id,token_version,now,transport_retired_at=None):
     """Internal authenticated control response, never an externally writable event."""
     from .clientflow_file_qualification import events
-    row,start = _owned_order(session,sid,bound,credential_id=credential_id,token_version=token_version,now=now)
+    row,start = _owned_order(session,sid,bound,credential_id=credential_id,token_version=token_version,
+                             now=now,transport_retired_at=transport_retired_at)
     transports=events(session,sid,FUNCTIONAL_TRANSPORT)
     require(row.status=="connected" and len(transports)==1 and not events(session,sid,FUNCTIONAL_PROOF),
             "Independent functional RDP relay proof absent or duplicate")
@@ -332,11 +390,14 @@ def record_functional_success(session,sid,bound,result,*,credential_id,token_ver
     _functional_browser(result,row,_order(row,start,bound),bound)
     stamp=utc(now).replace(tzinfo=None)
     row.status="disconnected"
-    row.disconnected_at=row.last_activity_at=stamp
+    row.disconnected_at=row.last_activity_at=(utc(transport_retired_at).replace(tzinfo=None)
+                                               if transport_retired_at is not None else stamp)
     row.close_reason=FUNCTIONAL_REASON
+    details={"binding":bound,"tunnel_id":relay["tunnel_id"],"result":result}
+    if transport_retired_at is not None:
+        details["transport_retired_at"]=utc(transport_retired_at).isoformat()
     proof=RemoteDesktopSessionEvent(id=str(uuid.uuid4()),remote_desktop_session_id=sid,
-        event_type=FUNCTIONAL_PROOF,created_at=stamp,details={"binding":bound,
-            "tunnel_id":relay["tunnel_id"],"result":result})
+        event_type=FUNCTIONAL_PROOF,created_at=stamp,details=details)
     verify_functional(row,start,transports[0],proof,bound,now=now)
     session.add(row)
     session.add(proof)
@@ -354,24 +415,39 @@ def observe_functional(session,client_id,*,runtime_commit,now,diagnostics=None):
         if diagnostics is not None:
             diagnostics["diagnostic"] = "rd_no_current_attempt"
         return None
-    row,start=rows[0]
-    for older,_ in rows[1:]:
-        require(not events(session,older.id,FUNCTIONAL_PROOF)
-                and utc(older.expires_at)+timedelta(seconds=COOLDOWN_SECONDS)<=utc(row.created_at),
-                "Ambiguous functional RDP attempt history")
-    proofs=events(session,row.id,FUNCTIONAL_PROOF)
-    if not proofs:
-        if diagnostics is not None:
-            if row.status in {"authorized", "connected"} and utc(now) < utc(row.expires_at):
-                reason = "rd_attempt_active"
-            elif len(rows) >= MAX_ATTEMPTS:
-                reason = "rd_attempts_exhausted"
-            elif utc(now) < utc(row.expires_at) + timedelta(seconds=COOLDOWN_SECONDS):
-                reason = "rd_attempt_cooldown"
-            else:
-                reason = "rd_retry_eligible"
-            diagnostics["diagnostic"] = reason
-        return None
-    transports=events(session,row.id,FUNCTIONAL_TRANSPORT)
-    require(len(proofs)==len(transports)==1,"Ambiguous functional RDP journal")
-    return verify_functional(row,start,transports[0],proofs[0],bound,now=now)
+    newest=rows[0][0]
+    selected=None
+    coordinated_selected=None
+    for index,(row,start) in enumerate(rows):
+        if index:
+            newer=rows[index-1][0]
+            require(utc(row.expires_at)+timedelta(seconds=COOLDOWN_SECONDS)<=utc(newer.created_at),
+                    "Ambiguous functional RDP attempt history")
+        proofs=events(session,row.id,FUNCTIONAL_PROOF)
+        coordinated=events(session,row.id,COORDINATED_BROWSER_PROOF)
+        require(len(coordinated)<=1 and (not coordinated or bool(proofs)),
+                "Coordinated evidence requires independent functional proof")
+        if proofs:
+            transports=events(session,row.id,FUNCTIONAL_TRANSPORT)
+            require(len(proofs)==len(transports)==1,"Ambiguous functional RDP journal")
+            verified=verify_functional(row,start,transports[0],proofs[0],bound,now=now)
+            if selected is None:
+                selected=verified
+            if coordinated and coordinated_selected is None:
+                coordinated_selected=verified
+    # Prefer the newest independent RD proof that also has a coordinated
+    # journal. The coordinated observer must still independently revalidate
+    # its contents; this selection never grants a coordinated PASS.
+    if selected is not None:
+        return coordinated_selected or selected
+    if diagnostics is not None:
+        if newest.status in {"authorized", "connected"} and utc(now) < utc(newest.expires_at):
+            reason = "rd_attempt_active"
+        elif len(rows) >= MAX_ATTEMPTS:
+            reason = "rd_attempts_exhausted"
+        elif utc(now) < utc(newest.expires_at) + timedelta(seconds=COOLDOWN_SECONDS):
+            reason = "rd_attempt_cooldown"
+        else:
+            reason = "rd_retry_eligible"
+        diagnostics["diagnostic"] = reason
+    return None

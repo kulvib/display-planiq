@@ -80,7 +80,7 @@ def test_stale_chrome_singleton_cleanup_preserves_profile(monkeypatch, tmp_path)
     monkeypatch.setattr(display_runtime.socket, "gethostname", lambda: "new-hostname")
 
     instance = object.__new__(display_runtime.DisplayRuntime)
-    instance._clear_stale_process_singleton()
+    instance._clear_stale_process_singleton(profile)
 
     assert not (profile / "SingletonLock").exists()
     assert not (profile / "SingletonLock").is_symlink()
@@ -97,7 +97,7 @@ def test_active_same_host_chrome_singleton_is_not_stolen(monkeypatch, tmp_path):
     monkeypatch.setattr(display_runtime.socket, "gethostname", lambda: "host-a")
     instance = object.__new__(display_runtime.DisplayRuntime)
     with pytest.raises(RuntimeError, match="aktiv proces"):
-        instance._clear_stale_process_singleton()
+        instance._clear_stale_process_singleton(profile)
     assert (profile / "SingletonLock").is_symlink()
 
 

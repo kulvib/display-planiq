@@ -9,6 +9,7 @@ import argparse
 import asyncio
 import hashlib
 import importlib
+import json
 import os
 from pathlib import Path
 import re
@@ -17,6 +18,8 @@ import stat
 import subprocess
 import sys
 import time
+import tempfile
+import threading
 import types
 from unittest.mock import patch
 import uuid
@@ -108,6 +111,27 @@ def ci_browser(_production_path):
     raise RuntimeError("No trusted hosted CI Chromium executable")
 
 
+def ci_media_browser():
+    """Use exactly the same hosted-CI Chrome launcher as the passing JS proof."""
+    if os.environ.get("GITHUB_ACTIONS")!="true":
+        raise RuntimeError("Hosted CI browser selection is test-only")
+    raw=os.environ.get("CHROME_PATH","")
+    found=shutil.which("google-chrome")
+    if not raw or not Path(raw).is_absolute() or raw!=found:
+        raise RuntimeError("Exact coordinated CI Chrome launcher unavailable")
+    # The hosted runner's launcher is a test dependency, not an installed
+    # ClientFlow executable. Match the JS proof's stat().isFile() and the
+    # workflow's test -x; do not impose the physical host's ownership policy.
+    # This function is confined to the synthetic GITHUB_ACTIONS-only CLI.
+    launcher=Path(raw)
+    if not launcher.is_file() or not os.access(launcher,os.X_OK):
+        raise RuntimeError("Coordinated CI Chrome launcher is not an executable file")
+    print("COORDINATED_CI_BROWSER=google-chrome (same launcher as JavaScript proof)",flush=True)
+    # Preserve the launcher path used by the passing JS integration; do not
+    # substitute another Chromium build or bypass the launcher wrapper.
+    return launcher
+
+
 async def prove(raw):
     digest=hashlib.sha256(raw).hexdigest()
     bodies=assets.validate_archive(raw,size=len(raw),sha256=digest)
@@ -154,14 +178,189 @@ async def prove(raw):
     print("NATIVE_RDP_REAL_BROWSER_WORKER_START=PASS")
 
 
+class CoordinatedFixture:
+    """Synthetic HLS only; actual Python orchestration and browser are unmocked."""
+
+    generation="12345678-1234-4234-8234-123456789abc"
+
+    def __init__(self,folder):
+        self.folder=folder
+        self.lock=threading.Lock()
+        self.leases={}
+        self.events=[]
+        self.counts=dict.fromkeys(("heartbeat","leave","manifest","segment","denied"),0)
+        self.started=None
+        self.closed=False
+
+    def request(self,value):
+        try:
+            return self._request(value)
+        except Exception:
+            with self.lock:
+                self.counts["denied"]+=1
+            raise
+
+    def _request(self,value):
+        with self.lock:
+            assert not self.closed
+            operation=value["operation"]
+            viewer=value["viewer_id"]
+            now=time.monotonic()
+            if operation=="heartbeat":
+                source=value["source"]
+                if viewer not in self.leases:
+                    assert source.startswith("desktop_visible:") and len(self.leases)<3
+                    self.leases[viewer]={"source":source,"ended":False}
+                    self.events.append((viewer,source,now))
+                    if self.started is None:
+                        self.started=now
+                else:
+                    lease=self.leases[viewer]
+                    if lease["ended"]:
+                        raise ValueError("Retired fixture viewer")
+                    if lease["source"]!=source:
+                        lease["source"]=source
+                        self.events.append((viewer,source,now))
+                result={"viewer_id":viewer,"generation_id":self.generation,"generation_state":"running"}
+                self.counts["heartbeat"]+=1
+            elif operation=="leave":
+                lease=self.leases[viewer]
+                if not lease["ended"]:
+                    lease["ended"]=True
+                    self.events.append((viewer,value["source"],now))
+                result={"viewer_id":viewer,"retired":True}
+                self.counts["leave"]+=1
+            else:
+                assert operation=="media" and self.started is not None
+                if self.leases[viewer]["ended"]:
+                    raise ValueError("Retired fixture media")
+                name=value["name"]
+                if name=="index.m3u8":
+                    base=min(225,max(0,int(now-self.started)))
+                    lines=["#EXTM3U","#EXT-X-VERSION:3","#EXT-X-TARGETDURATION:1",
+                           "#EXT-X-MEDIA-SEQUENCE:"+str(base)]
+                    for n in range(base,base+8):
+                        lines.extend(("#EXTINF:1.0,",f"g-{self.generation}-segment-{n:09d}.ts"))
+                    self.counts["manifest"]+=1
+                    return ("\n".join(lines)+"\n").encode("ascii"),"application/vnd.apple.mpegurl"
+                match=re.fullmatch("g-"+re.escape(self.generation)+r"-(segment-[0-9]{9}\.ts)",name)
+                assert match is not None
+                raw=(self.folder/match[1]).read_bytes()
+                self.counts["segment"]+=1
+                return raw,"video/mp2t"
+            return json.dumps(result,separators=(",",":")).encode("ascii"),"application/json"
+
+    async def close(self):
+        with self.lock:
+            assert not self.closed and len(self.leases)==3
+            self.closed=True
+            for lease in self.leases.values():
+                lease["ended"]=True
+
+
+async def prove_coordinated(raw):
+    """Run the exact worker routine against synthetic HLS and an owned RD stand-in.
+
+    The real RDP WASM startup proof remains a separate mandatory CI step.
+    No RDP login, root mapping, physical display or actual server is simulated
+    as successful. Only the RD geometry callback uses the explicit stand-in.
+    """
+    chrome=ci_media_browser()
+    bodies={"/"+key:value for key,value in assets.validate_archive(
+        raw,size=len(raw),sha256=hashlib.sha256(raw).hexdigest()).items()}
+    bodies["/qualification.html"]=b"<!doctype html><title>CI RD stand-in</title><p>Owned tab</p>"
+    with tempfile.TemporaryDirectory(prefix="clientflow-coordinated-ci-") as directory:
+        folder=Path(directory)
+        await asyncio.to_thread(subprocess.run,["ffmpeg","-hide_banner","-loglevel","error",
+            "-f","lavfi","-i","testsrc2=size=320x180:rate=10","-t","240","-an","-c:v","libx264",
+            "-preset","ultrafast","-pix_fmt","yuv420p","-g","10","-keyint_min","10","-sc_threshold","0",
+            "-bf","0","-f","hls","-hls_time","1","-hls_list_size","0",
+            "-hls_segment_filename",str(folder/"segment-%09d.ts"),str(folder/"all.m3u8")],
+            check=True,timeout=60)
+        fixture=CoordinatedFixture(folder)
+        server=worker.page_server(bodies,fixture.request)
+        origin=f"http://localhost:{server.server_port}"
+        server.ws_origin=f"ws://localhost:{server.server_port}"
+        thread=threading.Thread(target=server.serve_forever)
+        thread.start()
+        process=None
+        profile=folder/"profile"
+        page_url=origin+"/qualification.html"
+        viewer_url=origin+"/native-rdp/viewer.html"
+        observed_geometry=[]
+        source=(320,180)
+        tree=("CI_ONLY_RD_STAND_IN",)
+        try:
+            process=subprocess.Popen([str(chrome),"--no-sandbox","--headless=new",
+                "--disable-dev-shm-usage","--disable-background-networking","--disable-component-update",
+                "--disable-sync","--no-first-run","--no-default-browser-check","--no-proxy-server",
+                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
+                "--remote-debugging-address=127.0.0.1","--remote-debugging-port=0","--window-size=1280,900",
+                f"--user-data-dir={profile}","about:blank"],stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True,
+                env={k:os.environ[k] for k in ("PATH","HOME","LANG","LC_ALL","TMPDIR") if k in os.environ})
+            socket_url=await worker.wait_cdp(process,profile,"about:blank",startup_timeout=90)
+            async with worker.connect(socket_url,open_timeout=2,close_timeout=1,max_size=65536) as rd:
+                identity=await worker.navigate_owned_page(rd,page_url)
+                assert await worker.wait_cdp(process,profile,page_url,startup_timeout=90)==socket_url
+                await worker.confirm_owned_page(rd,page_url,identity)
+
+                async def geometry(peer,url,viewer,*,identity):
+                    assert peer is rd and url==page_url and viewer==viewer_url
+                    await worker.confirm_owned_page(peer,url,identity)
+                    result=await worker._rpc(peer,3,"Runtime.evaluate",{
+                        "expression":"document.visibilityState","returnByValue":True})
+                    assert result["result"]["value"]=="visible"
+                    observed_geometry.append(True)
+                    return source,tree
+
+                with patch.object(worker,"source_geometry",geometry):
+                    result=await worker.coordinated_browser_exercise(rd,profile=profile,
+                        rd_url=page_url,rd_identity=identity,viewer_url=viewer_url,rd_source=source,
+                        rd_tree=tree,physical=source,retire_viewer=fixture.close)
+                assert len(observed_geometry)==3 and fixture.closed
+                assert all(fixture.counts[k]>0 for k in ("heartbeat","leave","manifest","segment"))
+                assert result["video_geometry"]=={"width":320,"height":180}
+                assert result["generations"]==[fixture.generation]*3
+                root,child,restart=(result[k] for k in ("root","child","restart"))
+                assert set(fixture.leases)=={root,child,restart}
+                transitions=[(ident,source) for ident,source,_ in fixture.events]
+                assert [(ident,source.split(":")[0]) for ident,source in transitions]==[
+                    (root,"desktop_visible"),(root,"desktop_hidden"),(root,"desktop_visible"),
+                    (root,"desktop_hidden"),(root,"desktop_hidden_timeout"),
+                    (child,"desktop_visible"),(child,"desktop_absolute_timeout"),(restart,"desktop_visible")]
+                events=fixture.events
+                assert 24<=events[2][2]-events[1][2]<30
+                assert 29<=events[4][2]-events[3][2]<37
+                assert 177<=events[6][2]-events[0][2]<=183
+                await worker.confirm_owned_page(rd,page_url,identity)
+                assert await worker.wait_cdp(process,profile,page_url,startup_timeout=5)==socket_url
+        finally:
+            if process is not None:
+                await asyncio.to_thread(worker.retire,process)
+                assert process.poll() is not None
+            await asyncio.to_thread(server.shutdown)
+            thread.join(timeout=3)
+            server.server_close()
+            assert not thread.is_alive()
+            # Fixed aggregate fixture counters only; never export URLs,
+            # viewer IDs, media bytes, browser console content or credentials.
+            print("COORDINATED_CI_HTTP="+json.dumps(fixture.counts,sort_keys=True),flush=True)
+    print("COORDINATED_REAL_PYTHON_WORKER=PASS (synthetic HLS and RD stand-in only; physical qualification=false)")
+
+
 if __name__=="__main__":
     if os.environ.get("GITHUB_ACTIONS")!="true":
         raise SystemExit("Only run this synthetic startup proof in isolated hosted CI")
     parser=argparse.ArgumentParser()
     parser.add_argument("--archive",required=True,type=Path)
+    parser.add_argument("--coordinated",action="store_true")
     args=parser.parse_args()
     with args.archive.open("rb") as stream:
         raw=stream.read(assets.MAX_ARCHIVE+1)
     if not 0<len(raw)<=assets.MAX_ARCHIVE:
         raise SystemExit("Qualification archive size differs")
-    asyncio.run(asyncio.wait_for(prove(raw),timeout=160))
+    if args.coordinated:
+        asyncio.run(asyncio.wait_for(prove_coordinated(raw),timeout=450))
+    else:
+        asyncio.run(asyncio.wait_for(prove(raw),timeout=160))

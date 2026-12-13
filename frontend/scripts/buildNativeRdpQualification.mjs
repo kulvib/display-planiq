@@ -16,7 +16,7 @@ const dest=resolve(output);
 if(dest===root || dest.startsWith(root+"/"))throw Error("Qualification output must be outside frontend source");
 await mkdir(dest,{recursive:false});
 await build({configFile:false,root,publicDir:false,plugins:[react()],
-  build:{outDir:dest,emptyOutDir:false,manifest:false,rollupOptions:{input:join(root,"qualification.html")}}});
+  build:{outDir:dest,emptyOutDir:false,manifest:false,rollupOptions:{input:[join(root,"qualification.html"),join(root,"coordinated-livestream.html")]}}});
 await mkdir(join(dest,"native-rdp"));
 for(const name of ["viewer.html","viewer.js","viewport-fit.js","transport-probe.js","https-port.js","sdl-freerdp.js","sdl-freerdp.wasm"]){
   await cp(join(root,"public","native-rdp",name),join(dest,"native-rdp",name),{errorOnExist:true,force:false});

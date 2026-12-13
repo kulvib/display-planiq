@@ -1,0 +1,14 @@
+[Unit]
+Description=ClientFlow isolated Control Room qualification socket
+PartOf=clientflow.target
+
+[Socket]
+ListenStream=/run/clientflow/local-control-room.sock
+SocketUser=root
+SocketGroup=clientflow-status
+SocketMode=0660
+RemoveOnStop=yes
+Service=clientflow-local-control-room.service
+
+[Install]
+WantedBy=clientflow.target

@@ -36,6 +36,10 @@ def observed(monkeypatch):
         for name in qualification.LIVE_REQUIRED])
     from service1 import clientflow_native_rdp_qualification as native
     monkeypatch.setattr(native,"observe_functional",lambda *a,**k:None)
+    from service1 import clientflow_machine_browser_read_receipt as machine_browser
+    monkeypatch.setattr(machine_browser,"observe",lambda *a,**k:None)
+    from service1 import clientflow_local_control_room_transport as local_control
+    monkeypatch.setattr(local_control,"observe",lambda *a,**k:None)
     return policy, database
 
 
@@ -474,8 +478,10 @@ def test_release_admin_support_never_promotes_browser_gate(monkeypatch, observed
     assert not report["promotion_authorized"]
 
 
-def test_server_media_overlap_never_awards_browser_concurrency(monkeypatch, observed):
+@pytest.mark.parametrize("scenario",["absent","coordinated","invalid_session","invalid_receipt"])
+def test_server_media_overlap_never_awards_browser_concurrency(monkeypatch, observed, scenario):
     from service1 import clientflow_native_rdp_qualification as native
+    from service1 import clientflow_coordinated_viewer as coordinated
     from service1 import clientflow_qualification_media_overlap as overlap
     from service1 import clientflow_file_qualification as files
     from service1 import clientflow_terminal_qualification as terminal
@@ -487,13 +493,35 @@ def test_server_media_overlap_never_awards_browser_concurrency(monkeypatch, obse
     live=[{"check":name,"state":"PASS","source":"synthetic"} for name in qualification.LIVE_REQUIRED]
     live[0]["evidence"]={"boot_id":"test-only"}
     monkeypatch.setattr(qualification,"observe_live_runtime",lambda *a:live)
-    monkeypatch.setattr(native,"observe_functional",lambda *a,**k:{"session_id":"test"})
+    sid="00000000-0000-4000-8000-000000000003"
+    monkeypatch.setattr(native,"observe_functional",lambda *a,**k:
+        {"session_id":"test" if scenario=="invalid_session" else sid})
     proof={"server_media_publication_during_verified_rdp":True,
            "tab_visibility_verified":False,"browser_playback_verified":False}
+    coordinated_proof={"browser_receipt_matches_server":True,"physical_qualification":False,
+                       "promotion_authorized":False,"deployment_authorized":False}
+    reads=[]
+    def events(session,session_id,kind):
+        assert session_id==sid and kind==native.COORDINATED_BROWSER_PROOF
+        reads.append(session_id)
+        return []
+    monkeypatch.setattr(coordinated,"events",events)
     monkeypatch.setattr(overlap,"observe",lambda *a,**k:proof)
-    row=next(r for r in run()["checks"] if r["check"]=="livestream_tab_visibility_and_concurrent_remote_desktop")
-    assert row["state"]=="NOT_OBSERVED" and row["supporting_evidence"]==proof
-    assert not run()["promotion_authorized"]
+    if scenario=="coordinated":
+        monkeypatch.setattr(coordinated,"observe_browser_receipt",lambda *a,**k:coordinated_proof)
+    if scenario=="invalid_receipt":
+        def invalid(*a,**k):
+            raise ValueError("Invalid coordinated journal")
+        monkeypatch.setattr(coordinated,"observe_browser_receipt",invalid)
+    report=run()
+    row=next(r for r in report["checks"] if r["check"]=="livestream_tab_visibility_and_concurrent_remote_desktop")
+    if scenario in {"invalid_session","invalid_receipt"}:
+        assert row["state"]=="FAIL" and "supporting_evidence" not in row
+    else:
+        assert row["state"]=="NOT_OBSERVED"
+        assert row["supporting_evidence"]==(coordinated_proof if scenario=="coordinated" else proof)
+    assert reads==([sid] if scenario=="absent" else [])
+    assert not report["promotion_authorized"]
 
 
 def test_control_room_requires_exact_current_signed_browser_values_and_refresh(monkeypatch, observed):
@@ -546,3 +574,94 @@ def test_control_room_requires_exact_current_signed_browser_values_and_refresh(m
     assert state("browser_release_administration")=="NOT_OBSERVED"
     projection["update_inventory_projection_verified"]=False
     assert state(gate)=="NOT_OBSERVED"
+
+    # A scoped local worker cannot stand in for the ordinary UI receipt.
+    # Nevertheless a malformed durable journal must not silently disappear.
+    from service1 import clientflow_local_control_room_transport as local_control
+    monkeypatch.setattr(browser,"observe",lambda *a,**k:None)
+    projection["update_inventory_projection_verified"]=True
+    local_proof={"client_id":3,"deployment_id":"epoch","boot_id":"boot",
+        "runtime_commit":"c"*40,"release_id":policy.target["target_release_id"],
+        "source_commit":policy.target["source_commit"],"revision":policy.revision,
+        **dict.fromkeys(("local_control_read_pair_reverified","local_control_worker_result_reverified",
+                        "exact_projection_digests_verified","media_history_reverified"),True),
+        **dict.fromkeys(("browser_qualification","physical_qualification",
+                        "promotion_authorized","deployment_authorized"),False)}
+    monkeypatch.setattr(local_control,"observe",lambda *a,**k:local_proof)
+    row=next(r for r in run()["checks"] if r["check"]==gate)
+    assert row["state"]=="NOT_OBSERVED" and row["supporting_evidence"]["local_browser"]==local_proof
+    for patch in ({"boot_id":"foreign"},{"client_id":4},{"deployment_authorized":True},
+                  {"exact_projection_digests_verified":False}):
+        monkeypatch.setattr(local_control,"observe",lambda *a,**k:{**local_proof,**patch})
+        assert state(gate)=="FAIL"
+    def invalid(*a,**k):
+        raise ValueError("Invalid local receipt")
+    monkeypatch.setattr(local_control,"observe",invalid)
+    assert state(gate)=="FAIL"
+
+
+def test_machine_release_browser_requires_exact_shared_surface_and_both_physical_cycles(monkeypatch, observed):
+    from types import SimpleNamespace
+    from service1 import clientflow_qualification_installation as installation
+    from service1 import clientflow_operator_browser_receipt as human
+    from service1 import clientflow_machine_browser_read_receipt as machine
+    from service1 import clientflow_file_qualification as files
+    from service1 import clientflow_terminal_qualification as terminal
+    from service1 import clientflow_visual_shout_qualification as visual
+    from service1 import clientflow_shout_qualification as shout
+    from service1 import clientflow_native_rdp_qualification as rd
+    from service1 import clientflow_livestream_browser_qualification as ls
+    from scripts import clientflow_qualification_control_room as control
+    policy,_=observed
+    for module in (files,terminal,visual,shout,rd,ls,human):
+        monkeypatch.setattr(module,"observe",lambda *a,**k:None)
+    live=[{"check":name,"state":"PASS","source":"synthetic"} for name in qualification.LIVE_REQUIRED]
+    live[0]["evidence"]={"boot_id":"boot"}
+    monkeypatch.setattr(qualification,"observe_live_runtime",lambda *a:live)
+    epoch=SimpleNamespace(id="epoch",completed_at=datetime(2026,12,2,tzinfo=timezone.utc))
+    monkeypatch.setattr(qualification.managed,"latest_order",lambda *a:epoch)
+    monkeypatch.setattr(installation,"resolve",lambda *a,**k:(epoch,policy))
+    monkeypatch.setattr(qualification.release_admin,"reader",lambda s:lambda:{})
+    monkeypatch.setattr(control,"observe",lambda *a,**k:None)
+    projection={"closed_release_projection_verified":True,"installed_version_projection_verified":True,
+        "current_client_id":3,"revision":policy.revision,"target_release_id":policy.target["target_release_id"]}
+    monkeypatch.setattr(qualification.release_admin,"compare_projection",lambda *a,**k:projection)
+    cycles=[{"installation_source":"server"},{"installation_source":"local"}]
+    monkeypatch.setattr(qualification,"observe_cycles",lambda *a:cycles)
+    receipt={"client_id":3,"deployment_id":"epoch","boot_id":"boot","runtime_commit":"c"*40,
+        "release_id":policy.target["target_release_id"],"source_commit":policy.target["source_commit"],
+        "revision":policy.revision,
+        **dict.fromkeys(("isolated_browser_read_receipt_verified","rendered_read_pair",
+          "fleet_search_round_trip","isolated_automatic_refresh_verified",
+          "machine_order_history_rendered_verified","machine_release_surface_rendered_verified"),True),
+        **dict.fromkeys(("browser_qualification","physical_qualification","promotion_authorized",
+                         "deployment_authorized"),False)}
+    def gate():
+        result=run()
+        assert result["promotion_authorized"] is False
+        return next(r for r in result["checks"] if r["check"]=="browser_release_administration")
+    for patch in ({"client_id":4},{"boot_id":"old"},{"deployment_id":"old"},{"runtime_commit":"d"*40},
+                  {"release_id":"other"},{"source_commit":"d"*40},{"revision":-1},
+                  {"machine_release_surface_rendered_verified":False},
+                  {"machine_order_history_rendered_verified":False},{"isolated_automatic_refresh_verified":False},
+                  {"promotion_authorized":True}):
+        monkeypatch.setattr(machine,"observe",lambda *a,**k:{**receipt,**patch})
+        assert gate()["state"]=="NOT_OBSERVED"
+    monkeypatch.setattr(machine,"observe",lambda *a,**k:receipt)
+    assert gate()["state"]=="PASS"
+    assert gate()["evidence"]["human_order_receipt_used"] is False
+    cycles.pop()
+    assert gate()["state"]=="NOT_OBSERVED"
+    cycles.append({"installation_source":"local"})
+    projection["installed_version_projection_verified"]=False
+    assert gate()["state"]=="NOT_OBSERVED"
+
+
+def test_documented_gate_index_matches_canonical_order():
+    import re
+    from pathlib import Path
+    from service1.clientflow_qualification_summary import MACHINE_REQUIRED, FUNCTIONAL_REQUIRED
+    path = Path(__file__).resolve().parents[2] / "docs/PLANIQ_DISPLAY_69F_C_QUALIFICATION_GATES.md"
+    names = re.findall(r"^\| `([a-z_]+)` \|", path.read_text(encoding="utf-8"), flags=re.M)
+    assert tuple(names) == MACHINE_REQUIRED + FUNCTIONAL_REQUIRED
+    assert len(names) == len(set(names)) == 33

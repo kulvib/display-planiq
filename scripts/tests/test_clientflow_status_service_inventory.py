@@ -59,3 +59,31 @@ def test_empty_or_malformed_service_output_is_unknown():
         _record("unit.service") + "\n" + _record("unit.service", "unknown"),
         {"unit.service"},
     ) == {}
+
+
+
+def test_chrome_package_observation_uses_active_lock_and_exact_dpkg_status(tmp_path, monkeypatch):
+    import json
+    version = "152.0.7977.82-1"
+    path = tmp_path / "runtime-inputs/platform/runtime-platform-inputs.lock.json"
+    path.parent.mkdir(parents=True)
+    row = {"package": "google-chrome-stable", "architecture": "amd64", "version": version,
+           "file": f"google-chrome-stable_{version}_amd64.deb", "sha256": "a"*64}
+    path.write_text(json.dumps({"schema_version": 1, "platform_artifacts": [row]}))
+    calls = []
+
+    def query(command, *, timeout):
+        calls.append(command)
+        assert command[0] == "/usr/bin/dpkg-query"
+        assert timeout == 5
+        return SimpleNamespace(returncode=0, stdout=f"install ok installed\t{version}\tamd64")
+
+    monkeypatch.setattr(status_agent, "_safe_run", query)
+    assert status_agent._chrome_package_status(tmp_path) == {
+        "schema_version": 1, "installed_version": version, "active_lock_version": version}
+    assert len(calls) == 1
+    monkeypatch.setattr(status_agent, "_safe_run",
+                        lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout=""))
+    assert status_agent._chrome_package_status(tmp_path)["installed_version"] is None
+    path.write_text("{}")
+    assert status_agent._chrome_package_status(tmp_path)["active_lock_version"] is None

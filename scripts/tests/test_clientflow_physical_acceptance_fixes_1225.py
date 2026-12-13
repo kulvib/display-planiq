@@ -111,6 +111,10 @@ def test_gnome_first_login_and_release_upgrade_markers_are_materialized(tmp_path
 
 def test_chrome_first_run_uses_service_owned_xdg_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     state = tmp_path / "state"
+    # systemd creates the service-owned StateDirectory before ExecStart.
+    # Model its real 0750 mode; do not bypass the production path guard.
+    state.mkdir(mode=0o750)
+    state.chmod(0o750)
     profile = state / "browser-profile"
     xdg_root = state / "chrome-xdg"
     monkeypatch.setattr(display_runtime, "STATE_DIR", state)
@@ -124,13 +128,22 @@ def test_chrome_first_run_uses_service_owned_xdg_state(tmp_path: Path, monkeypat
     runtime = display_runtime.DisplayRuntime.__new__(display_runtime.DisplayRuntime)
     runtime.configuration = {"kiosk_url": "https://example.test/"}
     monkeypatch.setattr(runtime, "_graphical_environment", lambda: {"HOME": "/home/clientflow-kiosk"})
-    monkeypatch.setattr(runtime, "_prepare_profile", lambda _url: None)
+    monkeypatch.setattr(display_runtime.chrome_profile_storage, "locked_installed_version", lambda _root: "152.0.7977.82-1")
+    prepared = []
+    monkeypatch.setattr(runtime, "_prepare_profile", lambda url, selected: prepared.append((url, selected)))
 
-    _command, environment = runtime._browser_command()
+    command, environment = runtime._browser_command()
+    assert prepared == [("https://example.test/", profile)]
+    assert runtime._expected_chrome_version == "152.0.7977.82-1"
+    assert f"--user-data-dir={profile}" in command
+    assert command[-1] == "about:blank"
+    assert "https://example.test/" not in command
     assert environment["HOME"] == "/home/clientflow-kiosk"
     assert environment["XDG_CONFIG_HOME"] == str(xdg_root / "config")
     assert environment["XDG_CACHE_HOME"] == str(xdg_root / "cache")
     assert environment["XDG_DATA_HOME"] == str(xdg_root / "data")
+    assert state.stat().st_mode & 0o777 == 0o750
+    assert xdg_root.stat().st_mode & 0o777 == 0o700
     for name in ("config", "cache", "data"):
         path = xdg_root / name
         assert path.is_dir()

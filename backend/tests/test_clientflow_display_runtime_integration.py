@@ -45,6 +45,7 @@ def _configure_runtime_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     monkeypatch.setattr(runtime_module, "CHROME_XDG_DATA", chrome_xdg_root / "data")
     monkeypatch.setattr(runtime_module, "BOOT_MARKER_PATH", state / "browser-boot.json")
     monkeypatch.setattr(runtime_module, "CHROME_BINARY", Path("/bin/true"))
+    monkeypatch.setattr(runtime_module.chrome_profile_storage, "locked_installed_version", lambda root: "152.0.7977.82-1")
     # These legacy browser/consent/countdown tests exercise the online path.
     # The disconnected path has its own dedicated internet-gate test suite.
     from types import SimpleNamespace
@@ -459,3 +460,36 @@ def test_display_runtime_unit_routes_chrome_stderr_to_journal():
     root = Path(__file__).resolve().parents[2]
     unit = (root / "client/systemd/clientflow-display-runtime.service").read_text(encoding="utf-8")
     assert "StandardError=journal" in unit
+
+
+
+def test_chrome_upgrade_and_rollback_keep_legacy_profile_and_new_profile_disjoint(monkeypatch, tmp_path):
+    state, _run = _configure_runtime_paths(monkeypatch, tmp_path)
+    version = ["152.0.7977.82-1"]
+    monkeypatch.setattr(runtime_module.chrome_profile_storage, "locked_installed_version", lambda root: version[0])
+    monkeypatch.setattr(runtime_module.DisplayRuntime, "_graphical_environment", lambda self: {})
+    runtime = runtime_module.DisplayRuntime()
+    runtime.configuration = {"schema_version": 1, "revision": 1, "kiosk_url": "https://example.test"}
+    old_command, old_env = runtime._browser_command()
+    legacy = state / "browser-profile"
+    (legacy / "Default" / "Cookies").write_bytes(b"old-version-only")
+    version[0] = "159.0.8154.58-1"
+    new_command, new_env = runtime._browser_command()
+    profile = state / "chrome-versioned" / version[0] / "profile"
+    assert f"--user-data-dir={legacy}" in old_command
+    assert f"--user-data-dir={profile}" in new_command
+    for name in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
+        assert old_env[name] != new_env[name]
+        assert Path(new_env[name]).is_relative_to(profile.parent)
+    assert not (profile / "Default" / "Cookies").exists()
+    (profile / "Default" / "Cookies").write_bytes(b"new-version-only")
+    version[0] = "152.0.7977.82-1"
+    rolled_back, env = runtime._browser_command()
+    assert rolled_back == old_command
+    assert env == old_env
+    assert (legacy / "Default" / "Cookies").read_bytes() == b"old-version-only"
+    assert (profile / "Default" / "Cookies").read_bytes() == b"new-version-only"
+    version[0] = "159.0.8154.58-1"
+    runtime._clear_browser_profile(reason="reset_browser")
+    assert not profile.exists()
+    assert (legacy / "Default" / "Cookies").read_bytes() == b"old-version-only"

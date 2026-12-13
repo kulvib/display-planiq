@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
+import {networkStatusLevel, networkConnectionLabel} from "../src/utils/controlRoomReadValues.mjs";
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
 const api = read("../src/api/api.js");
@@ -49,9 +50,20 @@ test("ClientFlow deployment remains durable; new standard orders require fresh o
 });
 
 test("network diagnostics do not redefine global liveness", () => {
-  const block = info.split("function networkStatusLevel", 2)[1].split("function formatDateTime", 1)[0];
-  assert.doesNotMatch(block, /isOnline|presence/);
+  const shared = read("../src/utils/controlRoomReadValues.mjs");
+  const block = shared.match(/export function networkStatusLevel\(client\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(block, "Canonical network diagnostic classifier must exist");
+  assert.match(info, /networkStatusLevel\(client\)/);
+  assert.doesNotMatch(block, /isOnline|is_online|presence/);
   assert.match(block, /network_has_connection/);
+  for (const is_online of [true,false,null]) {
+    const healthy = {network_status:"ok",presence:{is_online}};
+    const failed = {network_status:"ok",network_has_connection:false,presence:{is_online}};
+    assert.equal(networkStatusLevel(healthy),"ok");
+    assert.equal(networkStatusLevel(failed),"error");
+    assert.equal(networkConnectionLabel(healthy,false),"Senest rapporteret · ikke aktuel");
+    assert.equal(networkConnectionLabel(failed,true),"Ingen forbindelse");
+  }
 });
 
 

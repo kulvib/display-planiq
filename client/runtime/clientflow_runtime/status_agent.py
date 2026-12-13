@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -22,6 +23,7 @@ from .power_lifecycle import PowerLifecycleError, collect_completed_local_power_
 from .status import boot_id as status_boot_id, report_status
 from .update_maintenance import public_snapshot as update_maintenance_snapshot
 from .release_public_status import public_snapshot as clientflow_release_snapshot
+from .local_control_room_agent import CAPABILITY as LOCAL_CONTROL_CAPABILITY, capability as local_control_capability, Scheduler as LocalControlScheduler
 
 ACTIVE_SYSTEMD_ROOT = Path("/opt/clientflow/active/client-runtime/systemd")
 SYS_CLASS_NET = Path("/sys/class/net")
@@ -295,6 +297,47 @@ def _ubuntu_version() -> str | None:
     return values.get("PRETTY_NAME") or values.get("VERSION_ID")
 
 
+_CHROME_DEB_VERSION = re.compile(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}-[1-9][0-9]{0,5}")
+
+
+def _chrome_package_status(release_root: Path = Path("/opt/clientflow/active")) -> dict[str, Any]:
+    """Read package inventory against the active release's local lock, not upstream."""
+    target = installed = None
+    try:
+        root = release_root.resolve(strict=True)
+        path = root / "runtime-inputs/platform/runtime-platform-inputs.lock.json"
+        with path.open("rb") as handle:
+            raw = handle.read(65537)
+        if len(raw) > 65536:
+            raise ValueError("Oversized platform lock")
+        lock = json.loads(raw)
+        rows = lock.get("platform_artifacts")
+        if (lock.get("schema_version") == 1 and isinstance(rows, list) and len(rows) == 1
+                and isinstance(rows[0], dict) and rows[0].get("package") == "google-chrome-stable"
+                and rows[0].get("architecture") == "amd64"):
+            version = rows[0].get("version")
+            if (isinstance(version, str) and _CHROME_DEB_VERSION.fullmatch(version)
+                    and rows[0].get("file") == f"google-chrome-stable_{version}_amd64.deb"
+                    and isinstance(rows[0].get("sha256"), str)
+                    and re.fullmatch(r"[a-f0-9]{64}", rows[0]["sha256"])):
+                target = version
+    except (OSError, ValueError, TypeError, AttributeError):
+        root = None
+    result = _safe_run(["/usr/bin/dpkg-query", "-W", "-f=${Status}\t${Version}\t${Architecture}",
+                        "google-chrome-stable"], timeout=5)
+    if result is not None and result.returncode == 0:
+        fields = (result.stdout or "").strip().split("\t")
+        if (len(fields) == 3 and fields[0] == "install ok installed" and fields[2] == "amd64"
+                and _CHROME_DEB_VERSION.fullmatch(fields[1])):
+            installed = fields[1]
+    try:
+        if root is None or release_root.resolve(strict=True) != root:
+            target = None
+    except OSError:
+        target = None
+    return {"schema_version": 1, "installed_version": installed, "active_lock_version": target}
+
+
 def collect_host_status() -> dict[str, Any]:
     disk = shutil.disk_usage("/")
     memory = _meminfo()
@@ -304,6 +347,8 @@ def collect_host_status() -> dict[str, Any]:
         "kernel": platform.release(),
         "architecture": platform.machine(),
         "ubuntu_version": _ubuntu_version(),
+        "chrome_package": _chrome_package_status(),
+        LOCAL_CONTROL_CAPABILITY: local_control_capability(),
         "uptime_seconds": _uptime(),
         "load_average": list(load),
         "memory_total_bytes": memory.get("MemTotal"),
@@ -398,6 +443,7 @@ def main() -> int:
     logger = configure_logging("clientflow.status")
     credential = DomainCredential.load(Domain.STATUS)
     transport = DomainTransport(credential)
+    local_control = LocalControlScheduler(transport)
     attempt = 0
     last_full_at = 0.0
     last_digest: str | None = None
@@ -416,13 +462,22 @@ def main() -> int:
                 last_full_at = now_mono
                 last_digest = digest
             else:
-                transport.json_request(
+                response = transport.json_request(
                     "POST",
                     f"/api/status-agent/clients/{credential.client_id}/presence",
                     json_body={},
                     timeout=15,
                 )
             record_backend_sync_success(client_id=credential.client_id)
+            # Never block the normal 15s heartbeat on the local browser.
+            if payload.get(LOCAL_CONTROL_CAPABILITY) == 1:
+                ready = False
+                if isinstance(response, dict):
+                    if "control_room_qualification_ready" not in response:
+                        ready = None  # Older backend only.
+                    else:
+                        ready = response["control_room_qualification_ready"] is True
+                local_control.maybe_start(ready=ready, full_checkpoint=full_checkpoint)
             attempt = 0
             time.sleep(SHARED_DOMAIN_STATUS_REPORT_INTERVAL_SECONDS)
         except KeyboardInterrupt:

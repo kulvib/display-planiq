@@ -6,15 +6,14 @@ caches. An ambiguous dispatch fails closed; do not retry it automatically.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-from urllib.parse import urlparse
 
+from clientflow_build_transport import read_binding
 from clientflow_61b2g_release_source_gate import inspect
 from clientflow_63d11_prevent_duplicate_build import verify, verify_remote_inventory
 from verify_clientflow_candidate_handoff import source_preflight
@@ -49,29 +48,9 @@ def require_event(event: dict, repository: str, sha: str) -> None:
 
 
 def transport(root: Path, repository: str) -> tuple[str, str]:
-    lock = root / "client/release/runtime-platform-inputs.lock.json"
-    pin = root / "client/release/automatic-build-transport.json"
-    for path in (lock, pin):
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 1_000_000:
-            raise ValueError("unsafe_transport_binding")
-    record = json.loads(pin.read_bytes())
-    if (set(record) != {"schema_version", "platform_lock_sha256", "runtime_inputs_url",
-                        "runtime_inputs_sha256", "verified_build_run_id"}
-            or type(record["schema_version"]) is not int or record["schema_version"] != 1
-            or type(record["verified_build_run_id"]) is not int or record["verified_build_run_id"] <= 0
-            or record["platform_lock_sha256"] != hashlib.sha256(lock.read_bytes()).hexdigest()):
-        raise ValueError("transport_lock_changed")
-    url, digest = record["runtime_inputs_url"], record["runtime_inputs_sha256"]
-    parsed = urlparse(url)
-    prefix = f"/{repository}/releases/download/"
-    if (parsed.scheme != "https" or parsed.netloc != "github.com"
-            or not parsed.path.startswith(prefix) or parsed.params or parsed.query or parsed.fragment
-            or not re.fullmatch(r"runtime-inputs-[0-9]+-[0-9a-f]{40}-transport/"
-                                r"clientflow-runtime-inputs-python-[0-9.]+-amd64-[0-9]+-[0-9a-f]{40}\.tar",
-                                parsed.path[len(prefix):])
-            or not DIGEST.fullmatch(digest)):
-        raise ValueError("invalid_transport_binding")
-    return url, digest
+    binding = read_binding(root / "client/release/runtime-platform-inputs.lock.json",
+                           root / "client/release/automatic-build-transport.json", repository)
+    return binding["request_url"], binding["result_sha256"]
 
 
 def existing_attempt(pages: list, sha: str, release_id: str) -> bool:

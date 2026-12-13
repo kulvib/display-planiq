@@ -6,6 +6,8 @@ physical cycle verifiers retain their respective responsibilities.
 """
 import re
 
+from sqlalchemy import and_, cast, exists, func, or_
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import select
 
 from .clientflow_rd_qualification_binding import require, utc
@@ -126,20 +128,62 @@ def verify(session,client_id,actor_id,references,*,now):
     return all(references[k] is not None for k in KINDS)
 
 
+def _historical_query(client_id, *, dialect, limit):
+    """Select actual candidate receipts for one client, including batch non-anchors.
+
+    Membership only admits a candidate; update_locator still verifies every
+    referenced deployment and the original actor, digest and anchor. The
+    bounded inventory is applied AFTER client membership, never to all fleet
+    receipts. Unsupported storage engines must fail closed.
+    """
+    from .routers.clientflow_standard_deployments import MANAGED_ORDER_RECEIPT
+    from . import clientflow_managed_rollback_preparation as prep
+
+    require(type(client_id) is int and client_id > 0
+            and type(limit) is int and 0 < limit <= MAX_HISTORY + 1,
+            "Invalid historical receipt scope")
+    event = ClientFlowDeploymentEvent
+    if dialect == "postgresql":
+        # Explicit JSONB comparator (the model's default JSON comparator
+        # would compile .contains() as a string LIKE instead).
+        member = cast(event.payload, JSONB).contains(
+            {"result": {"deployments": [{"client_id": client_id}]}})
+    elif dialect == "sqlite":
+        # SQLite is used by the local regression suite. Ignore malformed
+        # scalar/array entries without interpreting them as JSON objects.
+        items = func.json_each(event.payload, "$.result.deployments").table_valued(
+            "value", "type").alias("order_target")
+        # CASE protects JSON extraction even if the optimizer reorders
+        # predicates and a malformed receipt contains a non-object item.
+        from sqlalchemy import case
+        safe_value = case((items.c.type == "object", items.c.value), else_="{}")
+        member = exists(select(1).select_from(items).where(
+            items.c.type == "object",
+            func.json_type(safe_value, "$.client_id") == "integer",
+            func.json_extract(safe_value, "$.client_id") == client_id))
+    else:
+        raise ValueError("Unsupported historical receipt storage")
+    return (select(event)
+        .join(ClientFlowDeployment, ClientFlowDeployment.id == event.deployment_id)
+        .where(or_(
+            and_(event.event_type == MANAGED_ORDER_RECEIPT,
+                 or_(ClientFlowDeployment.client_id == client_id, member)),
+            and_(event.event_type == prep.REQUESTED,
+                 ClientFlowDeployment.client_id == client_id)))
+        .order_by(event.received_at.desc(), event.id.desc()).limit(limit))
+
+
+def _historical_rows(session, client_id, *, limit):
+    return session.exec(_historical_query(
+        client_id, dialect=session.get_bind().dialect.name, limit=limit)).all()
+
+
 def discover(session,client_id,actor_id,*,now):
     from .routers.clientflow_standard_deployments import MANAGED_ORDER_RECEIPT
     from . import clientflow_managed_rollback_preparation as prep
     client=_client(session,client_id,actor_id)
     result=dict.fromkeys(KINDS)
-    # Scope discovery to the selected client's actual deployment anchors.
-    # Older or multi-client non-anchor receipts may be absent from this
-    # bounded inventory. Absence is never synthesized into a PASS.
-    rows=session.exec(select(ClientFlowDeploymentEvent)
-        .join(ClientFlowDeployment,ClientFlowDeployment.id==ClientFlowDeploymentEvent.deployment_id)
-        .where(ClientFlowDeployment.client_id==client_id,
-               ClientFlowDeploymentEvent.event_type.in_((MANAGED_ORDER_RECEIPT,prep.REQUESTED)))
-        .order_by(ClientFlowDeploymentEvent.received_at.desc(),ClientFlowDeploymentEvent.id.desc())
-        .limit(MAX_HISTORY)).all()
+    rows=_historical_rows(session, client_id, limit=MAX_HISTORY)
     for row in rows:
         try:
             if row.event_type==MANAGED_ORDER_RECEIPT and result["update"] is None:
@@ -164,7 +208,7 @@ def historical_coverage(session, client_id, active_actor_ids, *, now):
     """Diagnostic only: verify bounded, actual same-client historical receipts.
 
     Keep the human actor binding. Never issue or recover an actor's session.
-    Multi-client non-anchor and older records may lie outside this scope.
+    Older records outside the bounded selected-client inventory remain unknown.
     """
     from .routers.clientflow_standard_deployments import MANAGED_ORDER_RECEIPT
     from . import clientflow_managed_rollback_preparation as prep
@@ -172,12 +216,7 @@ def historical_coverage(session, client_id, active_actor_ids, *, now):
     client = session.get(Client, client_id)
     if client is None or client.deleted_at is not None or client.status != "approved":
         return "unavailable"
-    rows = session.exec(select(ClientFlowDeploymentEvent)
-        .join(ClientFlowDeployment, ClientFlowDeployment.id == ClientFlowDeploymentEvent.deployment_id)
-        .where(ClientFlowDeployment.client_id == client_id,
-               ClientFlowDeploymentEvent.event_type.in_((MANAGED_ORDER_RECEIPT, prep.REQUESTED)))
-        .order_by(ClientFlowDeploymentEvent.received_at.desc(), ClientFlowDeploymentEvent.id.desc())
-        .limit(MAX_HISTORY + 1)).all()
+    rows = _historical_rows(session, client_id, limit=MAX_HISTORY + 1)
     verified = {}
     for row in rows[:MAX_HISTORY]:
         try:

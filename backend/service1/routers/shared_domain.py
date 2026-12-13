@@ -7,7 +7,7 @@ import time
 
 from fastapi import APIRouter, Header, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 
 from ..db import engine
@@ -174,6 +174,9 @@ def _status(domain: str, client_id: int, body: StatusBody, authorization: str | 
         organization_id = getattr(authorization_context.client, "organization_id", None)
         session.commit()
         notify_ui_state_changed(organization_id=organization_id, client_id=client_id)
+        if domain == "status":
+            from .remote_desktop_v2 import coordinated_control_read_ready
+            response["control_room_qualification_ready"] = coordinated_control_read_ready(client_id)
         return response
 
 
@@ -398,7 +401,11 @@ def _agent_presence(domain: str, client_id: int, authorization: str | None):
     # database-authoritative on full checkpoints and token renewal.
     verify_shared_agent_wake_token(authorization, client_id=client_id, domain=domain)
     observed_at = touch_presence(domain, client_id)
-    return {"ok": True, "client_id": client_id, "domain": domain, "observed_at": observed_at}
+    response = {"ok": True, "client_id": client_id, "domain": domain, "observed_at": observed_at}
+    if domain == "status":
+        from .remote_desktop_v2 import coordinated_control_read_ready
+        response["control_room_qualification_ready"] = coordinated_control_read_ready(client_id)
+    return response
 
 
 @router.post("/status-agent/clients/{client_id}/presence")
@@ -414,6 +421,46 @@ def display_agent_presence(client_id: int, authorization: str | None = Header(de
 @router.post("/system-agent/clients/{client_id}/presence")
 def system_agent_presence(client_id: int, authorization: str | None = Header(default=None)):
     return _agent_presence("system", client_id, authorization)
+
+
+class LocalControlReadBody(BaseModel):
+    # No extra projection selectors, user identity or release instructions.
+    model_config = ConfigDict(extra="forbid", strict=True)
+    sequence: int = Field(ge=1, le=2)
+    lease: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$", min_length=64, max_length=64)
+
+
+@router.post("/status-agent/clients/{client_id}/qualification/control-room/read", include_in_schema=False)
+def local_control_room_read(client_id: int, body: LocalControlReadBody,
+                            authorization: str | None = Header(default=None)):
+    from .. import clientflow_local_control_room_transport as local
+    return local.http_read(client_id, authorization, body.sequence, body.lease)
+
+
+class LocalControlAssetsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    lease: str = Field(pattern=r"^[a-f0-9]{64}$", min_length=64, max_length=64)
+
+
+@router.post("/status-agent/clients/{client_id}/qualification/control-room/assets", include_in_schema=False)
+def local_control_room_assets(client_id: int, body: LocalControlAssetsBody,
+                              authorization: str | None = Header(default=None)):
+    from .. import clientflow_local_control_room_transport as local
+    return local.http_assets(client_id, authorization, body.lease)
+
+
+class LocalControlResultBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    lease: str = Field(pattern=r"^[a-f0-9]{64}$", min_length=64, max_length=64)
+    asset_sha256: str = Field(pattern=r"^[a-f0-9]{64}$", min_length=64, max_length=64)
+    result: dict[str, bool | str] = Field(min_length=10, max_length=10)
+
+
+@router.post("/status-agent/clients/{client_id}/qualification/control-room/result", include_in_schema=False)
+def local_control_room_result(client_id: int, body: LocalControlResultBody,
+                              authorization: str | None = Header(default=None)):
+    from .. import clientflow_local_control_room_transport as local
+    return local.http_result(client_id, authorization, body.lease, body.asset_sha256, body.result)
 
 
 @router.put("/status-agent/clients/{client_id}/status")

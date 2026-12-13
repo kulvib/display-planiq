@@ -105,6 +105,10 @@ def main():
         out.write("observed=true\n")
     print("LIVE_QUALIFICATION_EVIDENCE=OBSERVED_NOT_AUTHORIZED")
     print(json.dumps(counts, sort_keys=True))
+    # validate() already enforces the exact allowlisted key state and bounded
+    # aggregate historical receipt counts. Do not log any other snapshot data.
+    print("OPERATOR_BROWSER_READINESS=" + json.dumps(
+        result["operator_browser_readiness"], sort_keys=True, allow_nan=False))
     return 0
 
 

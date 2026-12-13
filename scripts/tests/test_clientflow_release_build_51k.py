@@ -68,7 +68,7 @@ def _transport(path: Path, contents: dict[str, bytes], *, extra: tuple[str, byte
             tf.addfile(info, io.BytesIO(extra[1]))
 
 
-def test_current_platform_lock_is_source_independent_and_matches_physically_verified_inputs():
+def test_current_platform_lock_matches_verified_transport_candidate():
     data = json.loads((ROOT / "client/release/runtime-platform-inputs.lock.json").read_text())
     assert data["schema_version"] == 1
     assert data["runtime_python"] == "3.13.14"
@@ -84,13 +84,13 @@ def test_current_platform_lock_is_source_independent_and_matches_physically_veri
     assert not any(name.startswith("clientflow_runtime-") for name in actual)
     platform = {item["file"]: item for item in data["platform_artifacts"]}
     assert platform == {
-        "google-chrome-stable_152.0.7977.82-1_amd64.deb": {
-            "file": "google-chrome-stable_152.0.7977.82-1_amd64.deb",
+        "google-chrome-stable_159.0.8154.58-1_amd64.deb": {
+            "file": "google-chrome-stable_159.0.8154.58-1_amd64.deb",
             "package": "google-chrome-stable",
-            "version": "152.0.7977.82-1",
+            "version": "159.0.8154.58-1",
             "architecture": "amd64",
-            "size": 141157492,
-            "sha256": "4d25e4a028c78a7ae910683551c2f234792cc5595e7e3e34939f599342ada446",
+            "size": 151925020,
+            "sha256": "5ab9d93f3a84a2b1d9b5f40ef0561a5f67a242c073988054654f97ba2fa98e9a",
         }
     }
     assert data["preclaim_bootstrap_artifacts"] == [{
@@ -175,6 +175,8 @@ def test_release_build_workflow_is_manual_ci_gated_reproducible_and_non_publishi
     assert 'test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"' in source
     assert "matrix:" in source and "replica: [a, b]" in source
     assert "verify_clientflow_reproducible_builds.py" in source
+    assert "scripts/clientflow_build_transport.py" in source
+    assert "scripts/materialize_clientflow_runtime_inputs.py" in source
     assert "candidate-runtime:" in source
     assert "runs-on: ubuntu-26.04" in source
     assert "verify_clientflow_release_candidate_runtime.py" in source

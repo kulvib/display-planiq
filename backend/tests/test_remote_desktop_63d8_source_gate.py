@@ -55,4 +55,17 @@ def test_operator_history_is_event_driven_not_periodic_db_reads():
     assert "get_current_superadmin_user" in route
     assert "setInterval" not in history
     assert "getClientflowDeployments(clientId, { limit: 10 })" in history
-    assert "<ClientFlowDeploymentHistory" in admin
+    shared = source("frontend/src/pages/adminpages/ClientFlowReleaseReadSurface.jsx")
+    machine = source("frontend/src/qualification/MachineBrowserReadOnly.jsx")
+    assert 'from "./ClientFlowReleaseReadSurface"' in admin
+    assert "<ReleaseActionStatus" in admin
+    assert "<ReleaseHistoryAccordion" in admin
+    assert "<ReleaseActionStatus" in machine
+    assert "<ReleaseHistoryAccordion" in machine
+    assert "<ClientFlowDeploymentHistory" in shared
+    assert "<ClientFlowOperationHistory" in shared
+    assert "setInterval" not in admin and "setInterval" not in shared
+    assert "waitForControlRoomRealtime(capability, generation, 25, signal)" in admin
+    assert "if (next.changed || performance.now() >= rollbackExpiryDeadline.current)" in admin
+    assert "fetch(" not in shared and "client.get(" not in shared
+    assert "useEffect(" not in shared and "setTimeout(" not in shared

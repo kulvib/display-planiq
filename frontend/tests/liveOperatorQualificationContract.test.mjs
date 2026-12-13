@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,verifyServerCorrelation,createLiveNetworkObservation,hiddenDuration,expiryWindow,createReleaseWriteGuard}
+import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,verifyServerCorrelation,createLiveNetworkObservation,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl,requireTrustedHistoryAdmission,checkpointResponsePending,checkpointReady,requireLiveOperatorDeployment,liveOperatorChromeEnvironment,verifyLiveOperatorPreflight}
   from "../scripts/liveOperatorQualificationContract.mjs";
 const args=["--origin","https://display.example","--api-origin","https://api.example",
   "--client","3","--commit","a".repeat(40),"--backend-commit","b".repeat(40),"--chrome","/usr/bin/chromium"];
@@ -156,7 +156,7 @@ test("release namespace writes are blocked before dispatch; only one armed evide
   const config={origin:"https://display.example",apiOrigin:"https://api.example",clientId:3};
   const guard=createReleaseWriteGuard(config);
   const admin=config.apiOrigin+"/api/clientflow/release-administration";
-  const evidence=admin+"/live-browser-receipt/3";
+  const evidence=config.origin+"/api/clientflow/release-administration/live-browser-receipt/3";
   assert.equal(guard.patterns.length,4);
   assert.equal(guard.decide(admin,"GET"),true);
   assert.equal(guard.decide(evidence,"OPTIONS"),true);
@@ -171,7 +171,9 @@ test("release namespace writes are blocked before dispatch; only one armed evide
     [evidence,"POST",false],
     [evidence+"?other=1","POST",true],
     [evidence.replace("/3","/4"),"POST",true],
-    [evidence.replace(config.apiOrigin,config.origin),"POST",true],
+    [evidence.replace(config.origin,config.apiOrigin),"POST",true],
+    [evidence.replace(config.origin,"https://other.example"),"POST",true],
+    [evidence,"PATCH",true],
     [admin+"/rollback/clients/3/orders","POST",true],
     [admin+"/retention/clients/3/operation/abandon","POST",true],
     [config.apiOrigin+"/api/clientflow/standard-deployments/managed","POST",true],
@@ -186,4 +188,167 @@ test("release namespace writes are blocked before dispatch; only one armed evide
   const failed=createReleaseWriteGuard(config);
   failed.arm();failed.failed();
   assert.throws(()=>failed.assertConsumed());
+});
+
+
+test("desktop lifecycle evidence binds warm switch, timeout, resume and explicit restart to exact leases",()=>{
+  let now=0;
+  const n=createLiveNetworkObservation({apiOrigin:"https://api.example",clientId:3,now:()=>now});
+  const group="a".repeat(32),nextGroup="b".repeat(32);
+  const initial="cf-viewer-v3-"+group+"-"+group;
+  const resumed="cf-viewer-v3-"+group+"-"+"c".repeat(32);
+  const restarted="cf-viewer-v3-"+nextGroup+"-"+nextGroup;
+  let seq=0;
+  function request(key,id,source,at,{status=200,extra={}}={}){
+    now=at;
+    const url="https://api.example/api/livestream-v2/hls/3/viewer-"+key;
+    const requestId=String(++seq);
+    n.observe("Network.requestWillBeSent",{requestId,request:{url,method:"POST",
+      postData:JSON.stringify({viewer_id:id,source,...extra})}});
+    n.observe("Network.responseReceived",{requestId,response:{url,status}});
+    n.observe("Network.loadingFinished",{requestId});
+  }
+  request("heartbeat",initial,"desktop_visible:1",10);
+  const first=requireViewerHeartbeat(n.viewerRequestsSince());
+  assert.equal(first.id,initial);
+  const short=n.mark();
+  request("heartbeat",initial,"desktop_hidden:2",100);
+  request("heartbeat",initial,"desktop_visible:3",27100);
+  const warm=n.viewerRequestsSince(short);
+  assert.equal(requireViewerHeartbeat(warm,{previous:first,mode:"warm"}).id,initial);
+  assert.throws(()=>requireViewerHeartbeat(warm.slice(1),{previous:first,mode:"warm"}));
+  assert.throws(()=>requireViewerHeartbeat([...warm,{...warm[0],key:"viewer_leave"}],{previous:first,mode:"warm"}));
+  const hidden=n.mark();
+  request("heartbeat",initial,"desktop_hidden:4",30000);
+  request("leave",initial,"desktop_hidden_timeout",60000);
+  const retirement=n.viewerRequestsSince(hidden);
+  assert.equal(requireViewerRetirement(retirement,first,"desktop_hidden_timeout",60000,62000).startedAt,60000);
+  assert.throws(()=>requireViewerRetirement(retirement,first,"desktop_absolute_timeout",60000,62000));
+  assert.throws(()=>requireViewerRetirement(retirement,first,"desktop_hidden_timeout",60001,62000));
+  assert.throws(()=>requireViewerRetirement(retirement.map(r=>({...r,completedAt:null})),first,"desktop_hidden_timeout",60000,62000));
+  const resume=n.mark();
+  request("leave",initial,"client_details_livestream_late_heartbeat",62001);
+  request("heartbeat",resumed,"desktop_visible:5",62002);
+  const second=requireViewerHeartbeat(n.viewerRequestsSince(resume),{previous:first,mode:"resume"});
+  assert.equal(second.id,resumed);
+  assert.throws(()=>requireViewerHeartbeat(n.viewerRequestsSince(resume),{previous:first,mode:"restart"}));
+  const expiry=n.mark();
+  request("leave",resumed,"desktop_absolute_timeout",180010);
+  requireViewerRetirement(n.viewerRequestsSince(expiry),second,"desktop_absolute_timeout",180000,183010);
+  const restart=n.mark();
+  request("heartbeat",restarted,"desktop_visible:5",182000);
+  assert.equal(requireViewerHeartbeat(n.viewerRequestsSince(restart),{previous:second,mode:"restart"}).id,restarted);
+  assert.throws(()=>requireViewerHeartbeat(n.viewerRequestsSince(restart),{previous:second,mode:"resume"}));
+  const invalid=n.mark();
+  request("heartbeat",restarted,"desktop_visible:5",182001,{extra:{secret:"never retain"}});
+  assert.equal(n.viewerRequestsSince(invalid)[0].viewer,null);
+  assert.throws(()=>requireViewerHeartbeat(n.viewerRequestsSince(invalid)));
+  const rejected=n.mark();
+  request("heartbeat",restarted,"desktop_visible:5",182002,{status:403});
+  assert.equal(n.viewerRequestsSince(rejected)[0].completedAt,null);
+  assert.throws(()=>requireViewerHeartbeat(n.viewerRequestsSince(rejected)));
+  for(let i=0;i<129;i++)request("heartbeat",restarted,"desktop_visible:5",183000+i);
+  assert.throws(()=>n.viewerRequestsSince());
+});
+
+
+test("cookie-backed qualification uses only exact same-origin evidence routes; production reads remain direct",()=>{
+  const config={origin:"https://display.example",apiOrigin:"https://api.example",clientId:3};
+  for(const operation of ["checkpoint","order-receipts","receipt"]){
+    assert.equal(liveOperatorEvidenceUrl(config,operation),
+      config.origin+"/api/clientflow/release-administration/live-browser-"+operation+"/3");
+  }
+  for(const operation of ["../receipt","update","receipt?x=1",null])
+    assert.throws(()=>liveOperatorEvidenceUrl(config,operation));
+  for(const origin of ["http://display.example","https://user@display.example","https://display.example/path"])
+    assert.throws(()=>liveOperatorEvidenceUrl({...config,origin},"receipt"));
+  assert.throws(()=>liveOperatorEvidenceUrl({...config,clientId:0},"receipt"));
+  const direct={url:config.apiOrigin+"/api/clients/3/chrome-status",status:200};
+  assert.equal(exactApiRead(direct,config.apiOrigin,3),"control_room");
+  assert.equal(exactApiRead({...direct,url:direct.url.replace(config.apiOrigin,config.origin)},config.apiOrigin,3),null);
+  const same={...config,apiOrigin:config.origin};
+  const guard=createReleaseWriteGuard(same);
+  guard.arm();
+  assert.equal(guard.decide(liveOperatorEvidenceUrl(same,"receipt"),"POST"),true);
+  guard.assertConsumed();
+});
+
+test("trusted runner must match the admitted backend and configured key before physical interaction",()=>{
+  const keyId="a".repeat(64),commit="b".repeat(40);
+  const inventory={client_id:3};
+  const admitted={status:200,keyId,runtime:commit,inventory};
+  assert.equal(requireTrustedHistoryAdmission(admitted,keyId,commit),inventory);
+  for(const changes of [{status:401},{status:403},{status:503},{keyId:null},
+    {keyId:"c".repeat(64)},{runtime:"d".repeat(40)},{inventory:null}]){
+    assert.throws(()=>requireTrustedHistoryAdmission({...admitted,...changes},keyId,commit));
+  }
+});
+test("checkpoint admission retries only pending evidence, and requires exact live relay at every concurrent checkpoint",()=>{
+  assert.equal(checkpointResponsePending({status:409,value:null}),true);
+  assert.equal(checkpointResponsePending({status:200,value:{}}),false);
+  for(const status of [401,403,429,500,503])assert.throws(()=>checkpointResponsePending({status,value:null}));
+  assert.throws(()=>checkpointResponsePending({status:200,value:null}));
+  const [baseline,first,last,final]=checkpointFixture();
+  assert.equal(checkpointReady(null,"baseline"),false);
+  assert.equal(checkpointReady(baseline,"baseline"),true);
+  assert.throws(()=>checkpointReady(first,"baseline"));
+  assert.equal(checkpointReady(first,"overlap",baseline),true);
+  assert.equal(checkpointReady({...last,rd:null,media:null},"overlap",first),false);
+  assert.equal(checkpointReady({...last,media:first.media},"overlap",first),false);
+  assert.equal(checkpointReady(last,"overlap",first),true);
+  assert.equal(checkpointReady({...final,rd:null,media:null},"final",last),false);
+  assert.throws(()=>checkpointReady({...final,rd:"f".repeat(64)},"final",last));
+  assert.throws(()=>checkpointReady({...final,epoch:"f".repeat(64)},"final",last));
+  assert.equal(checkpointReady(final,"final",last),true);
+});
+
+
+test("live login is restricted to the canonical deployment before launching the browser",()=>{
+  const config={...parseLiveArguments(args),origin:"https://display.planiq.dk",
+    apiOrigin:"https://api.display.planiq.dk",backendCommit:"a".repeat(40)};
+  assert.equal(requireLiveOperatorDeployment(config),config);
+  for(const changed of [{origin:"https://display.example"},{apiOrigin:"https://api.example"},
+    {origin:"https://display.planiq.dk.evil.example"},{origin:"https://display.planiq.dk:444"},
+    {backendCommit:"b".repeat(40)},{clientId:2147483648},{clientId:0}]){
+    assert.throws(()=>requireLiveOperatorDeployment({...config,...changed}));
+  }
+});
+test("headed browser inherits only explicitly required graphical session environment",()=>{
+  const expected={PATH:"/usr/bin",HOME:"/home/runner",LANG:"da_DK.UTF-8",
+    DISPLAY:":0",WAYLAND_DISPLAY:"wayland-0",XDG_RUNTIME_DIR:"/run/user/1000",
+    DBUS_SESSION_BUS_ADDRESS:"unix:path=/run/user/1000/bus",XAUTHORITY:"/home/runner/.Xauthority"};
+  assert.deepEqual(liveOperatorChromeEnvironment({...expected,
+    CLIENTFLOW_OPERATOR_BROWSER_SIGNING_KEY_FILE:"/private/key",
+    DATABASE_URL:"test-only",SECRET_KEY:"test-only",GITHUB_TOKEN:"test-only",
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN:"test-only",NODE_OPTIONS:"test-only",
+    LD_PRELOAD:"test-only",DYLD_INSERT_LIBRARIES:"test-only",HTTPS_PROXY:"test-only",
+    CHROME_REMOTE_DESKTOP_PIN:"test-only",LC_MALICIOUS:"test-only"}),expected);
+});
+test("pre-login public frontend metadata is exact, bounded, and non-authenticating",async()=>{
+  const config={...parseLiveArguments(args),origin:"https://display.planiq.dk",
+    apiOrigin:"https://api.display.planiq.dk",backendCommit:"a".repeat(40)};
+  const url=config.origin+"/release.json";
+  const valid={product:"PlanIQ Display",component:"frontend",commit:config.commit};
+  function reply(value,{status=200,type="application/json",address=url}={}){
+    const response=new Response(JSON.stringify(value),{status,headers:{"content-type":type}});
+    Object.defineProperty(response,"url",{value:address});
+    return response;
+  }
+  assert.equal(await verifyLiveOperatorPreflight(config,async(address,options)=>{
+    assert.equal(address,url);assert.equal(options.method,"GET");
+    assert.equal(options.credentials,"omit");assert.equal(options.cache,"no-store");
+    assert.equal(options.redirect,"error");assert.equal(options.headers.Authorization,undefined);
+    assert.ok(options.signal instanceof AbortSignal);
+    return reply(valid);
+  }),true);
+  for(const response of [reply({...valid,commit:"b".repeat(40)}),reply({...valid,component:"backend"}),
+    reply(valid,{status:302}),reply(valid,{type:"text/html"}),
+    reply(valid,{address:"https://other.example/release.json"}),
+    reply({...valid,padding:"x".repeat(17000)})]){
+    await assert.rejects(verifyLiveOperatorPreflight(config,async()=>response));
+  }
+  let called=false;
+  await assert.rejects(verifyLiveOperatorPreflight({...config,origin:"https://other.example"},
+    async()=>{called=true;return reply(valid);}));
+  assert.equal(called,false);
 });

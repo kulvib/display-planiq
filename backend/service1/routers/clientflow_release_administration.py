@@ -933,6 +933,7 @@ def live_browser_order_receipts(client_id: int, request: Request, response: Resp
     from ..clientflow_qualification_installation import resolve
     from .. import clientflow_operator_browser_receipt as receipt
     from .. import clientflow_operator_order_receipts as orders
+    import hashlib
 
     _require_actor(request,user)
     _no_store(response)
@@ -945,7 +946,8 @@ def live_browser_order_receipts(client_id: int, request: Request, response: Resp
     binding=get_access_token_session_binding(token,user)
     user_id,version=int(user.id),int(user.token_version or 0)
     try:
-        if receipt.key_bytes() is None:
+        public_key = receipt.key_bytes()
+        if public_key is None:
             raise HTTPException(503,"Browserkvitteringshistorik er ikke tilgængelig")
         with engine.connect() as conn:
             with conn.begin():
@@ -962,7 +964,14 @@ def live_browser_order_receipts(client_id: int, request: Request, response: Resp
                     if verified!=binding or int(current.token_version or 0)!=version:
                         raise HTTPException(401,"Sessionen er ændret")
                     resolve(session,client_id)
-                    return orders.discover(session,client_id,user_id,now=datetime.now(timezone.utc))
+                    result = orders.discover(session,client_id,user_id,now=datetime.now(timezone.utc))
+        # Content-free admission metadata, exposed only after the actual
+        # active ordinary login and selected-client read have been verified.
+        if receipt.key_bytes() != public_key:
+            raise ValueError("Trusted browser key changed during admission")
+        response.headers["X-ClientFlow-Operator-Key-Id"] = hashlib.sha256(public_key).hexdigest()
+        response.headers["X-ClientFlow-Runtime-Commit"] = os.environ["RENDER_GIT_COMMIT"]
+        return result
     except (*receipt.DENIED,SQLAlchemyError):
         raise HTTPException(409,"Browserkvitteringshistorik kunne ikke verificeres") from None
 

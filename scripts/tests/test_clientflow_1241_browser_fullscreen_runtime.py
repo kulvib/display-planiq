@@ -71,6 +71,7 @@ def test_runtime_ignores_fullscreen_result_from_previous_chrome(monkeypatch):
     instance.display_power = "on"
     instance.shared_group_gid = 100
     instance.browser = SimpleNamespace(pid=200, poll=lambda: None)
+    instance._running_chrome_identity = (199, "152.0.7977.82")
     instance.browser_fullscreen = "unknown"
     instance.browser_fullscreen_at = None
     instance.browser_fullscreen_pid = None
@@ -82,6 +83,7 @@ def test_runtime_ignores_fullscreen_result_from_previous_chrome(monkeypatch):
     instance._status("running", step="start_chrome", event_source="system_start")
     instance._poll_browser_fullscreen(None)
     assert writes[-1]["browser_fullscreen"] == "unknown"
+    assert writes[-1]["chrome_running_version"] is None
     assert writes[-1]["step"] == "start_chrome"
 
 
@@ -94,10 +96,12 @@ def test_runtime_accepts_current_pid_measurement_without_resetting_chrome_event(
     instance.display_power = "on"
     instance.shared_group_gid = 100
     instance.browser = SimpleNamespace(pid=200, poll=lambda: None)
+    instance._running_chrome_identity = (199, "152.0.7977.82")
     instance.browser_fullscreen = "unknown"
     instance.browser_fullscreen_at = None
     instance.browser_fullscreen_pid = None
     instance.next_fullscreen_probe = float("inf")
+    instance._running_chrome_identity = (200, "159.0.8154.58")
     instance.fullscreen_future_pid = 200
     instance.fullscreen_future = Future()
     instance.fullscreen_future.set_result("fullscreen")
@@ -106,6 +110,7 @@ def test_runtime_accepts_current_pid_measurement_without_resetting_chrome_event(
     previous_time = writes[-1]["updated_at"]
     instance._poll_browser_fullscreen(None)
     assert writes[-1]["browser_fullscreen"] == "fullscreen"
+    assert writes[-1]["chrome_running_version"] == "159.0.8154.58"
     assert writes[-1]["step"] == "start_chrome"
     assert writes[-1]["updated_at"] == previous_time
     assert writes[-1]["browser_fullscreen_updated_at"] > 0
@@ -185,6 +190,7 @@ def test_document_snapshot_is_fenced_to_pid_and_configuration(monkeypatch):
     instance.display_power = "on"
     instance.shared_group_gid = 100
     instance.browser = SimpleNamespace(pid=200,poll=lambda:None)
+    instance._running_chrome_identity = (200, "159.0.8154.58")
     instance.browser_fullscreen = "unknown"
     instance.browser_fullscreen_at = None
     instance.browser_fullscreen_pid = None
@@ -205,3 +211,4 @@ def test_document_snapshot_is_fenced_to_pid_and_configuration(monkeypatch):
     instance.browser = SimpleNamespace(pid=201,poll=lambda:None)
     instance._status("running",step="start_chrome")
     assert writes[-1]["browser_document"] is None
+    assert writes[-1]["chrome_running_version"] is None

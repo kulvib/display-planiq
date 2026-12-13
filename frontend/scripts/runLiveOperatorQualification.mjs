@@ -7,13 +7,13 @@
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {mkdtemp,readFile,rm} from "node:fs/promises";
-import {randomBytes,sign} from "node:crypto";
-import {loadSigner,requireDedicatedAccount} from "./liveOperatorSigningKey.mjs";
+import {randomBytes,sign,createHash} from "node:crypto";
+import {loadSigner,requireDedicatedAccount,publicKeyHex} from "./liveOperatorSigningKey.mjs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {performance} from "node:perf_hooks";
-import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,expiryWindow,createReleaseWriteGuard} from "./liveOperatorQualificationContract.mjs";
+import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl,requireTrustedHistoryAdmission,checkpointReady,checkpointResponsePending,requireLiveOperatorDeployment,liveOperatorChromeEnvironment,verifyLiveOperatorPreflight} from "./liveOperatorQualificationContract.mjs";
 
 import {controlProjection,newerControl,diagnosticsProjection,releaseProjection,sameRelease,
   assertAdministrativeObservations} from "./liveOperatorAdministrativeEvidence.mjs";
@@ -113,7 +113,7 @@ async function openPage(controller,path) {
   const info=await until(async()=> (await loopback("/json/list")).find(x=>x.id===target.targetId),5000);
   const peer=await connect(info.webSocketDebuggerUrl);
   await peer.send("Page.enable");
-  await peer.send("Network.enable");
+  await peer.send("Network.enable",{maxPostDataSize:512});
   await peer.send("Network.setCacheDisabled",{cacheDisabled:true});
   await peer.send("Network.setBypassServiceWorker",{bypass:true});
   await peer.send("Fetch.enable",{patterns:peer.guard.patterns});
@@ -197,34 +197,36 @@ async function verifyFrontend(page) {
   assert.equal(ok,true,"Frontend commit differs");
 }
 async function checkpoint(page) {
-  const url=args.apiOrigin+"/api/clientflow/release-administration/live-browser-checkpoint/"+args.clientId+
+  const url=liveOperatorEvidenceUrl(args,"checkpoint")+
     (challenge?"?challenge="+challenge:"");
   const value=await read(page,`(async()=>{const r=await fetch(${JSON.stringify(url)},
-    {credentials:"include",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)});
-    if(!r.ok)return null;return r.json();})()`,17000);
-  if(value===null)return null;
-  if(!challenge)return validateCheckpoint(value,args);
-  assert.ok(value&&Object.keys(value).sort().join(",")==="challenge,checkpoint,mac"&&
-    value.challenge===challenge&&/^[a-f0-9]{64}$/.test(value.mac));
-  const result=validateCheckpoint(value.checkpoint,args);
+    {credentials:"same-origin",mode:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)});
+    return {status:r.status,value:r.status===200?await r.json():null};})()`,17000);
+  if(checkpointResponsePending(value))return null;
+  const body=value.value;
+  if(!challenge)return validateCheckpoint(body,args);
+  assert.ok(body&&Object.keys(body).sort().join(",")==="challenge,checkpoint,mac"&&
+    body.challenge===challenge&&/^[a-f0-9]{64}$/.test(body.mac));
+  const result=validateCheckpoint(body.checkpoint,args);
   // Only keep the selected observations (bounded; old retry envelopes are
   // discarded). No access token, cookie, media body or private key in CDP.
   if(envelopes.size>=32)envelopes.delete(envelopes.keys().next().value);
-  envelopes.set(result,value);
+  envelopes.set(result,body);
   return result;
 }
-async function liveCheckpoint(page,needsMedia=false) {
+async function liveCheckpoint(page,phase,expected=null) {
   return until(async()=>{
     const result=await checkpoint(page);
-    if(result&&(!needsMedia||(result.rd&&result.media)))return result;
+    if(checkpointReady(result,phase,expected))return result;
     await delay(3000);
     return false;
   },30000);
 }
 // Retrieve only the exact completed browser GET, not a second API fetch.
 // The locator is a local CDP request ID; no auth or write bodies are read.
-async function freshProjection(page,key,mark) {
-  const locator=await until(()=>page.network.latestProjectionRequest(key,mark),18000);
+async function freshProjection(page,key,mark,waitMs=18000) {
+  assert.ok(Number.isFinite(waitMs)&&waitMs>0&&waitMs<=70000,"Invalid read observation budget");
+  const locator=await until(()=>page.network.latestProjectionRequest(key,mark),waitMs);
   const response=await page.send("Network.getResponseBody",{requestId:locator.requestId});
   assert.ok(typeof response.body==="string"&&response.body.length<=2*1024*1024);
   const raw=response.base64Encoded?Buffer.from(response.body,"base64").toString("utf8"):response.body;
@@ -271,7 +273,8 @@ async function matchDiagnostics(page,model,media){
   await click(page,"button","Vis driftsoplysninger");
   await matchRendered(page,rowExpression([["ClientFlow version","v"+model.version],
     ["Fuldskærm","Ja"],["Tidszone",model.timezone],["NTP aktiveret","Ja"],
-    ["NTP synkroniseret","Ja"],["Backend sync","active"],["Browser Guard","active"],
+    ["NTP synkroniseret","Ja"],["Klientens UTC-tid",model.clientTimeLabel],
+    ["Backend sync","active"],["Browser Guard","active"],
     ["Fjernskrivebord","active"],["Ubuntu updates",model.ubuntuLabel],
     ["Livestream",media]],"diagnostic"));
 }
@@ -307,10 +310,13 @@ async function matchFleetRow(page,model){
       cells[1].childNodes[0]?.textContent.trim()===expected.version&&cells[3].innerText.trim()==="Ingen aktiv";})()`);
 }
 async function recoverHistoricalReceipts(page){
-  const url=args.apiOrigin+"/api/clientflow/release-administration/live-browser-order-receipts/"+args.clientId;
-  const inventory=await read(page,`(async()=>{const r=await fetch(${JSON.stringify(url)},
-    {credentials:"include",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)});
-    return r.ok?await r.json():null;})()`,17000);
+  const url=liveOperatorEvidenceUrl(args,"order-receipts");
+  const admission=await read(page,`(async()=>{const r=await fetch(${JSON.stringify(url)},
+    {credentials:"same-origin",mode:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)});
+    return {status:r.status,keyId:r.headers.get("X-ClientFlow-Operator-Key-Id"),
+      runtime:r.headers.get("X-ClientFlow-Runtime-Commit"),inventory:r.status===200?await r.json():null};})()`,17000);
+  const localKeyId=createHash("sha256").update(Buffer.from(publicKeyHex(signer),"hex")).digest("hex");
+  const inventory=requireTrustedHistoryAdmission(admission,localKeyId,args.backendCommit);
   assert.ok(inventory&&inventory.client_id===args.clientId&&Number.isSafeInteger(inventory.actor_id)&&
     inventory.actor_id>0&&inventory.deployment_authorized===false&&inventory.promotion_authorized===false);
   assert.deepEqual(Object.keys(inventory.locators).sort(),["local","server","update"]);
@@ -349,18 +355,17 @@ async function controlTab(page,tab,content,readKey) {
   await until(()=>read(page,`(()=>{const tabs=[...document.querySelectorAll('[role="tab"]')];
     return tabs.some(e=>e.textContent.trim()===${JSON.stringify(tab)}&&e.getAttribute("aria-selected")==="true")
       &&document.body.innerText.includes(${JSON.stringify(content)});})()`),15000);
-  return freshProjection(page,readKey,mark);
+  return freshProjection(page,readKey,mark,25000);
 }
 let controller;
 try {
-  if(signerPath){
-    assert.equal(args.commit,args.backendCommit,"Trusted run requires exact matching deployed commits");
-    requireDedicatedAccount();
-    signer=await loadSigner(signerPath);
-  }
+  requireLiveOperatorDeployment(args);
+  requireDedicatedAccount();
+  if(signerPath)signer=await loadSigner(signerPath);
+  stage="pre_login_frontend_identity";
+  await verifyLiveOperatorPreflight(args);
   profile=await mkdtemp(join(tmpdir(),"planiq-live-operator-"));
-  const chromeEnvironment={...process.env};
-  delete chromeEnvironment.CLIENTFLOW_OPERATOR_BROWSER_SIGNING_KEY_FILE;
+  const chromeEnvironment=liveOperatorChromeEnvironment(process.env);
   browser=spawn(args.chrome,["--no-first-run","--no-default-browser-check",
     "--disable-background-networking","--remote-debugging-address=127.0.0.1",
     "--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:"ignore",env:chromeEnvironment});
@@ -373,10 +378,15 @@ try {
   controller=await connect((await loopback("/json/version")).webSocketDebuggerUrl);
   stage="ordinary_login";
   const release=await openPage(controller,"/administration?section=clientflow-releases");
-  console.error("Log ind normalt i det separate Chrome-vindue. Ingen adgangskode eller token læses af værktøjet.");
-  // A normal login can redirect to home. Do not navigate until auth/me
-  // has actually succeeded, then return to the ordinary administration route.
-  await until(()=>release.network.after("auth"),300000);
+  await activate(controller,release);
+  await until(()=>release.evaluate("location.origin === "+JSON.stringify(args.origin)),20000);
+  console.error("Log ind normalt på display.planiq.dk i det separate Chrome-vindue. Ingen adgangskode eller token læses af værktøjet.");
+  // A normal login can redirect to home on the canonical origin. Do not
+  // navigate until auth/me has actually succeeded; abort foreign login.
+  await until(async()=>{
+    assert.equal(await release.evaluate("location.origin"),args.origin,"Ordinary login left canonical origin");
+    return release.network.after("auth");
+  },300000);
   const releaseMark=release.network.mark();
   await release.send("Page.navigate",{url:args.origin+release.path});
   stage="release_administration";
@@ -399,7 +409,7 @@ try {
   }
   observations.release_administration=true;
   stage="server_baseline";
-  const baseline=await liveCheckpoint(release);
+  const baseline=await liveCheckpoint(release,"baseline");
   assert.equal(baseline.rd_present,false,"Close any previous ordinary RD session before the test");
   assert.equal(baseline.rd,null,"Unexpected baseline RD receipt");
   stage="rd_connection";
@@ -415,11 +425,12 @@ try {
   await requireHidden(rd);
   await videoAdvances(client,45000);
   await until(()=>client.network.after("viewer_heartbeat"),15000);
+  const initialViewer=requireViewerHeartbeat(client.network.viewerRequestsSince());
   const deadline=expiryWindow(client.navigationAt,client.network.first("viewer_heartbeat").startedAt);
   assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed");
   observations.livestream_initial_playback=true;
   stage="server_first_overlap";
-  const first=await liveCheckpoint(client,true);
+  const first=await liveCheckpoint(client,"overlap",baseline);
   assert.ok(sameCheckpoint(baseline,first),"Server epoch changed");
   stage="short_real_tab_switch";
   const shortMark=client.network.mark();
@@ -435,11 +446,13 @@ try {
   assert.ok(short.minimum>=27000&&short.maximum<30000,"Short switch exceeded boundary");
   assert.equal(await overlay(client),false);
   await videoAdvances(client);
-  assert.ok(!client.network.after("viewer_leave",shortMark),"Short switch retired a viewer");
+  await until(()=>client.network.viewerRequestsSince(shortMark).some(row=>row.completedAt!==null&&
+    row.key==="viewer_heartbeat"&&row.viewer?.source.startsWith("desktop_visible:")),10000);
+  requireViewerHeartbeat(client.network.viewerRequestsSince(shortMark),{previous:initialViewer,mode:"warm"});
   assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed");
   observations.short_real_tab_switch=true;
   stage="server_second_overlap";
-  const last=await liveCheckpoint(client,true);
+  const last=await liveCheckpoint(client,"overlap",first);
   assert.ok(sameCheckpoint(first,last)&&first.rd===last.rd&&first.media.generation===last.media.generation&&
     first.media.sequence<last.media.sequence,"No matching server-side concurrent publication");
   stage="hidden_timeout_and_resume";
@@ -450,9 +463,10 @@ try {
   const longHiddenObserved=performance.now();
   await delay(32000);
   await until(async()=>{const v=await read(client,videoExpression);
-    return !v?.ready&&client.network.after("viewer_leave",longMark);},10000);
-  assert.ok(client.network.latest("viewer_leave").startedAt>=longHideStarted+30000,
-    "Viewer retired before the hidden timeout");
+    return !v?.ready&&client.network.viewerRequestsSince(longMark).some(row=>row.completedAt!==null&&
+      row.key==="viewer_leave"&&row.viewer?.source==="desktop_hidden_timeout");},10000);
+  requireViewerRetirement(client.network.viewerRequestsSince(longMark),initialViewer,
+    "desktop_hidden_timeout",longHideStarted+30000,performance.now());
   const resumeMark=client.network.mark();
   const longShowStarted=performance.now();
   await activate(controller,client);
@@ -462,6 +476,8 @@ try {
   assert.equal(await overlay(client),false,"Absolute timeout occurred before resume");
   await videoAdvances(client,20000);
   await until(()=>client.network.after("viewer_heartbeat",resumeMark),10000);
+  const resumedViewer=requireViewerHeartbeat(client.network.viewerRequestsSince(resumeMark),
+    {previous:initialViewer,mode:"resume"});
   observations.hidden_timeout_and_resume=true;
   stage="absolute_timeout_and_restart";
   // The actual application start is bracketed by navigation and the first
@@ -480,7 +496,10 @@ try {
     expiredAt<=deadline.latest,"Absolute expiry not bounded by original viewing period");
   const stopped=await read(client,videoExpression);
   assert.ok(!stopped?.ready,"Expired video still playing");
-  await until(()=>client.network.after("viewer_leave",expiryMark),10000);
+  await until(()=>client.network.viewerRequestsSince(expiryMark).some(row=>row.completedAt!==null&&
+    row.key==="viewer_leave"&&row.viewer?.source==="desktop_absolute_timeout"),10000);
+  requireViewerRetirement(client.network.viewerRequestsSince(expiryMark),resumedViewer,
+    "desktop_absolute_timeout",deadline.earliest,deadline.latest);
   assert.ok(await read(client,`(()=>{const e=document.querySelector('[data-testid="desktop-livestream-restart"]');
     const canvases=[...e.parentElement.children].filter(c=>c.tagName==="CANVAS"&&c.getAttribute("aria-hidden")==="true");
     return canvases.some(c=>c.width>=16&&c.height>=16&&c.getClientRects().length>0);})()`),
@@ -491,19 +510,27 @@ try {
   await videoAdvances(client,30000);
   await until(()=>client.network.after("viewer_heartbeat",restartMark),10000);
   assert.equal(await overlay(client),false);
+  requireViewerHeartbeat(client.network.viewerRequestsSince(restartMark),{previous:resumedViewer,mode:"restart"});
+  assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed during restart");
   observations.absolute_timeout_and_restart=true;
   observations.rd_connection_preserved=true;
   stage="control_room";
   const firstSystem=controlProjection((await controlTab(client,"System","Opdateringer","control_room")).value,args.clientId);
   await matchSystem(client,firstSystem);
   let refreshMarkSystem=client.network.mark();
-  const nextSystem=await until(async()=>{
-    const result=await freshProjection(client,"control_room",refreshMarkSystem);
+  // Stable fallback is 60s. The automatic proof has one total deadline,
+  // not a shorter per-read deadline nested inside a longer retry loop.
+  const refreshDeadline=performance.now()+70000;
+  let nextSystem=null;
+  while(performance.now()<refreshDeadline){
+    const result=await freshProjection(client,"control_room",refreshMarkSystem,
+      refreshDeadline-performance.now());
     refreshMarkSystem=result.sequence;
     const model=controlProjection(result.value,args.clientId);
     assert.ok(model.boot===firstSystem.boot&&model.version===firstSystem.version,"Client epoch changed");
-    return newerControl(firstSystem,model)?model:false;
-  },70000);
+    if(newerControl(firstSystem,model)){nextSystem=model;break;}
+  }
+  assert.ok(nextSystem&&performance.now()<=refreshDeadline,"Automatic measured refresh deadline exceeded");
   await matchSystem(client,nextSystem);
   administrativeObservations.control_system_and_update_values=true;
   administrativeObservations.control_automatic_refresh=true;
@@ -518,7 +545,7 @@ try {
   observations.control_room_configuration=true;
   const diagnosticMark=client.network.mark();
   const media=diagnosticsProjection((await controlTab(client,"Diagnostik","Aktuelle fejl og status","diagnostics")).value,args.clientId);
-  const diag=controlProjection((await freshProjection(client,"control_room",diagnosticMark)).value,args.clientId);
+  const diag=controlProjection((await freshProjection(client,"control_room",diagnosticMark,25000)).value,args.clientId);
   for(const model of [network,config,diag])
     assert.ok(model.boot===firstSystem.boot&&model.version===firstSystem.version,"Client epoch changed");
   await matchDiagnostics(client,diag,media);
@@ -528,7 +555,7 @@ try {
   for(const page of [release,rd,client])page.guard.assertClean();
   await verifyFrontend(client);
   stage="server_final";
-  const final=await liveCheckpoint(client);
+  const final=await liveCheckpoint(client,"final",last);
   const checkpoints=[baseline,first,last,final];
   const diagnostic=liveReport({clientId:args.clientId,commit:args.commit,backendCommit:args.backendCommit,
     observations,checkpoints});
@@ -543,11 +570,11 @@ try {
       checkpoints:checkpoints.map(value=>envelopes.get(value))};
     assert.ok(report.checkpoints.every(Boolean),"Missing server-signed checkpoint");
     const signature=sign(null,Buffer.from("clientflow/operator-browser-report/v3\0"+canonical(report),"ascii"),signer).toString("hex");
-    const url=args.apiOrigin+"/api/clientflow/release-administration/live-browser-receipt/"+args.clientId;
+    const url=liveOperatorEvidenceUrl(args,"receipt");
     const body=JSON.stringify({report,signature});
     client.guard.arm();
     const result=await read(client,`(async()=>{const r=await fetch(${JSON.stringify(url)},
-      {method:"POST",credentials:"include",cache:"no-store",redirect:"error",headers:{"Content-Type":"application/json"},
+      {method:"POST",credentials:"same-origin",mode:"same-origin",cache:"no-store",redirect:"error",headers:{"Content-Type":"application/json"},
        body:${JSON.stringify(body)},signal:AbortSignal.timeout(15000)});
       return r.ok?await r.json():null;})()`,17000);
     assert.ok(result?.trusted_browser_receipt_verified===true&&result.physical_qualification===false&&

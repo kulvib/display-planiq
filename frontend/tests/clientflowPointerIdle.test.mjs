@@ -40,7 +40,7 @@ test("pointer becomes hidden after inactivity, reappears on real movement, once 
       },
     },
     setTimeout(fn, ms) {
-      assert.equal(ms, 2000, "cursor inactivity threshold must remain 2 seconds");
+      assert.equal(ms, 5000, "cursor inactivity threshold must be 5 seconds");
       const id = ++nextId;
       tasks.set(id, fn);
       return id;

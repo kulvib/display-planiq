@@ -224,7 +224,7 @@ HIDE_JS = r"""
       if (event && event.isTrusted === false) return;
       root.removeAttribute('data-clientflow-cursor-idle');
       if (timer !== null) clearTimeout(timer);
-      timer = setTimeout(() => root.setAttribute('data-clientflow-cursor-idle', '1'), 2000);
+      timer = setTimeout(() => root.setAttribute('data-clientflow-cursor-idle', '1'), 5000);
     };
     for (const name of ['pointermove', 'pointerdown', 'keydown']) {
       window.addEventListener(name, showPointer, {passive: true, capture: true});

@@ -73,7 +73,8 @@ def test_pinned_transport_rejects_changed_lock_and_untrusted_url(tmp_path):
     pin = base / "automatic-build-transport.json"
     record = json.loads(pin.read_bytes())
     record["platform_lock_sha256"] = hashlib.sha256(lock.read_bytes()).hexdigest()
-    record["runtime_inputs_url"] = "https://example.com/transport.tar"
+    key = "runtime_inputs_url" if record["schema_version"] == 1 else "base_runtime_inputs_url"
+    record[key] = "https://example.com/transport.tar"
     pin.write_text(json.dumps(record))
     with pytest.raises(ValueError, match="invalid_transport_binding"):
         gate.transport(tmp_path, REPO)
