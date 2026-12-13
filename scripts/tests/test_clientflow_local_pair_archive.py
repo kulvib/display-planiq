@@ -128,11 +128,15 @@ def test_general_local_archive_workflow_is_non_authorizing_and_credential_separa
     assert steps[3]["with"]["if-no-files-found"] == "error"
 
 
-def test_recovery_components_are_exact_and_tampering_denied(tmp_path):
+@pytest.mark.parametrize("source_id,previous_id,local_id", [
+    ("clientflow-1.4.15-seq-1265", "clientflow-1.4.14-seq-1264", "clientflow-1.4.13-seq-1263"),
+    ("clientflow-1.4.16-seq-1266", "clientflow-1.4.15-seq-1265", "clientflow-1.4.14-seq-1264"),
+])
+def test_recovery_components_are_exact_and_tampering_denied(tmp_path, source_id, previous_id, local_id):
     import hashlib
-    plan = review.scope("clientflow-1.4.15-seq-1265")
-    assert plan["previous_id"] == "clientflow-1.4.14-seq-1264"
-    assert plan["local_targets"] == ["clientflow-1.4.13-seq-1263"]
+    plan = review.scope(source_id)
+    assert plan["previous_id"] == previous_id
+    assert plan["local_targets"] == [local_id]
     expected = review.recovery_component_expectations(plan, read_git=lambda commit, path: (ROOT / path).read_bytes())
     assert set(expected) == {plan["source_id"], plan["previous_id"]}
     assert all(set(values) == set(review.RECOVERY_COMPONENTS.values()) for values in expected.values())
