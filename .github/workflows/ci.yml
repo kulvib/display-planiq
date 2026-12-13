@@ -333,6 +333,29 @@ jobs:
 
   frontend:
     name: Frontend contracts and build
+    needs:
+      - frontend-core
+      - frontend-livestream
+      - frontend-native-worker
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Require all frontend proof lanes
+        shell: bash
+        env:
+          CORE_RESULT: ${{ needs.frontend-core.result }}
+          LIVESTREAM_RESULT: ${{ needs.frontend-livestream.result }}
+          NATIVE_WORKER_RESULT: ${{ needs.frontend-native-worker.result }}
+        run: |
+          set -euo pipefail
+          test "$CORE_RESULT" = "success"
+          test "$LIVESTREAM_RESULT" = "success"
+          test "$NATIVE_WORKER_RESULT" = "success"
+
+  frontend-core:
+    name: Frontend core, build and browser contracts
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -410,6 +433,60 @@ jobs:
           node scripts/buildLocalControlRoomQualification.mjs "$RUNNER_TEMP/local-control-room-browser"
           python3 ../scripts/build_local_control_room_qualification_archive.py --root "$RUNNER_TEMP/local-control-room-browser" --output "$RUNNER_TEMP/local-control-room-qualification.tar"
 
+      - name: Set up Python for the real native RDP browser-worker integration
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13.16"
+          pip-version: "26.1.2"
+          cache: "pip"
+          cache-dependency-path: requirements-ci.lock.txt
+
+      - name: Install hash-locked Python dependencies for local Control Room worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --require-hashes -r requirements-ci.lock.txt
+          python -m pip check
+
+      - name: Execute isolated local Control Room worker and retirement proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/prove_clientflow_local_control_room_worker.py --archive "$RUNNER_TEMP/local-control-room-qualification.tar"
+
+      - name: Execute isolated rendered ClientFlow browser qualification
+        working-directory: frontend
+        run: node scripts/runReleaseBrowserQualification.mjs
+
+  frontend-livestream:
+    name: Frontend coordinated Livestream browser lifecycle
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24.21.0"
+          package-manager-cache: false
+
+      - name: Verify Node.js toolchain
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = "v24.21.0"
+          test "$(npm --version)" = "11.19.0"
+
+      - name: Install locked frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
       - name: Build exact isolated native RDP qualification browser
         working-directory: frontend
         shell: bash
@@ -436,6 +513,51 @@ jobs:
           command -v ffmpeg
           node scripts/runCoordinatedLivestreamIntegration.mjs "$RUNNER_TEMP/native-rdp-browser"
 
+  frontend-native-worker:
+    name: Frontend native RDP and coordinated Python worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24.21.0"
+          package-manager-cache: false
+
+      - name: Verify Node.js toolchain
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = "v24.21.0"
+          test "$(npm --version)" = "11.19.0"
+
+      - name: Install locked frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build exact isolated native RDP qualification browser
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/buildNativeRdpQualification.mjs "$RUNNER_TEMP/native-rdp-browser"
+          python3 ../scripts/build_native_rdp_qualification_archive.py --root "$RUNNER_TEMP/native-rdp-browser" --output "$RUNNER_TEMP/native-rdp-qualification.tar"
+
+      - name: Install coordinated Livestream fixture media dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -hide_banner -version
+
       - name: Set up Python for the real native RDP browser-worker integration
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
@@ -460,13 +582,3 @@ jobs:
           test -x "$CHROME_PATH"
           command -v ffmpeg
           python scripts/prove_clientflow_native_rdp_browser_start.py --archive "$RUNNER_TEMP/native-rdp-qualification.tar" --coordinated
-
-      - name: Execute isolated local Control Room worker and retirement proof
-        shell: bash
-        run: |
-          set -euo pipefail
-          python scripts/prove_clientflow_local_control_room_worker.py --archive "$RUNNER_TEMP/local-control-room-qualification.tar"
-
-      - name: Execute isolated rendered ClientFlow browser qualification
-        working-directory: frontend
-        run: node scripts/runReleaseBrowserQualification.mjs

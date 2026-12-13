@@ -214,3 +214,70 @@ def test_ubuntu_2604_required_gate_parallelizes_and_scopes_expensive_executable_
     assert "--install-platform-requirements" in platform_source
     assert "--scope host" in platform_source
 
+def test_frontend_proof_lanes_are_mandatory_parallel_and_preserve_required_gate():
+    _, workflow = _load("ci.yml")
+    jobs = workflow["jobs"]
+    gate = jobs["frontend"]
+    expected = {
+        "frontend-core": (
+            "Audit frontend dependencies",
+            "Run dependency and upgrade contracts",
+            "Run complete frontend test suite",
+            "Execute ClientFlow frontend/backend API contract gate",
+            "Execute legacy 1.1.19 frontend capability parity gate",
+            "Lint frontend",
+            "Build production frontend",
+            "Execute actual production-built machine browser read contract",
+            "Execute isolated local Control Room presentation and automatic refresh",
+            "Execute isolated local Control Room worker and retirement proof",
+            "Execute isolated rendered ClientFlow browser qualification",
+        ),
+        "frontend-livestream": (
+            "Build exact isolated native RDP qualification browser",
+            "Install coordinated Livestream fixture media dependency",
+            "Execute actual coordinated Livestream browser lifecycle",
+        ),
+        "frontend-native-worker": (
+            "Build exact isolated native RDP qualification browser",
+            "Install coordinated Livestream fixture media dependency",
+            "Execute exact built native RDP browser-worker startup proof",
+            "Execute exact coordinated Python browser-worker lifecycle",
+        ),
+    }
+    assert gate["name"] == "Frontend contracts and build"
+    assert set(gate["needs"]) == set(expected)
+    assert gate["if"] == "${{ always() }}"
+    assert not gate.get("continue-on-error", False)
+    proof = gate["steps"]
+    assert len(proof) == 1
+    assert proof[0]["env"] == {
+        "CORE_RESULT": "${{ needs.frontend-core.result }}",
+        "LIVESTREAM_RESULT": "${{ needs.frontend-livestream.result }}",
+        "NATIVE_WORKER_RESULT": "${{ needs.frontend-native-worker.result }}",
+    }
+    assert proof[0]["run"].splitlines() == [
+        "set -euo pipefail",
+        'test "$CORE_RESULT" = "success"',
+        'test "$LIVESTREAM_RESULT" = "success"',
+        'test "$NATIVE_WORKER_RESULT" = "success"',
+    ]
+    for lane, required_steps in expected.items():
+        job = jobs[lane]
+        assert job["runs-on"] == "ubuntu-latest"
+        assert not any(key in job for key in ("needs", "if", "continue-on-error"))
+        steps = job["steps"]
+        names = [step["name"] for step in steps]
+        assert names[:4] == [
+            "Checkout repository", "Set up Node.js", "Verify Node.js toolchain",
+            "Install locked frontend dependencies",
+        ]
+        assert steps[3]["run"] == "npm ci"
+        assert all(names.count(name) == 1 for name in required_steps)
+        assert [name for name in names if name in required_steps] == list(required_steps)
+        assert not any("if" in step or "continue-on-error" in step for step in steps)
+    node = jobs["frontend-livestream"]["steps"]
+    python = jobs["frontend-native-worker"]["steps"]
+    assert 'node scripts/runCoordinatedLivestreamIntegration.mjs "$RUNNER_TEMP/native-rdp-browser"' in node[-1]["run"]
+    assert 'python scripts/prove_clientflow_native_rdp_browser_start.py --archive "$RUNNER_TEMP/native-rdp-qualification.tar" --coordinated' in python[-1]["run"]
+    core = jobs["frontend-core"]["steps"]
+    assert any("python -m pip install --require-hashes -r requirements-ci.lock.txt" in step.get("run", "") for step in core)
