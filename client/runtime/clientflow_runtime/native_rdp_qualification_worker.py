@@ -90,7 +90,8 @@ def local_ticket(ws,ticket):
  
 STARTUP_PHASES=frozenset({"chrome_launch","debugger_ready","page_navigated","control_open",
     "browser_key","envelope_delivered","rdp_open","relay_ready","first_rdp_bytes",
-    "source_geometry","root_mapped","exercise_complete","browser_retired",
+    "source_geometry","root_mapped","exercise_complete","result_sent","stop_received",
+    "cdp_closed","browser_retired","profile_removed","relay_closed","http_closed","browser_closed_sent",
     "control_closed","rdp_closed","control_failed","rdp_failed","worker_failed"})
 
 
@@ -122,6 +123,7 @@ class LocalBrowser:
         self.stopped=asyncio.Event()
         self.mapped=asyncio.get_running_loop().create_future()
         self.completed=False
+        self.uplink_lock=asyncio.Lock()
         self.first_packet=False
 
     @property
@@ -131,6 +133,23 @@ class LocalBrowser:
     @property
     def rdp_path(self):
         return f"/api/remote-desktop/browser/{self.header['client_id']}/native-rdp/{self.header['session_id']}/ws"
+
+    async def forward_packet(self,frame):
+        require(type(frame) is bytes)
+        # One ordered boundary: the agent stops consuming RDP bytes after
+        # result. Never append a late browser packet behind that message.
+        async with self.uplink_lock:
+            if self.completed:
+                return False
+            await self.wire.send(frame)
+            return True
+
+    async def publish_result(self,result):
+        async with self.uplink_lock:
+            require(not self.completed and not self.failed.is_set())
+            self.completed=True
+            await self.wire.send({"type":"result","browser":result})
+        startup_phase("result_sent")
 
     async def handle(self,ws,path):
         if not local_ticket(ws,self.ticket):
@@ -168,8 +187,8 @@ class LocalBrowser:
 
                 async def up():
                     async for frame in ws:
-                        require(type(frame) is bytes)
-                        await self.wire.send(frame)
+                        if not await self.forward_packet(frame):
+                            return
                         if not self.first_packet:
                             self.first_packet=True
                             startup_phase("first_rdp_bytes")
@@ -178,7 +197,11 @@ class LocalBrowser:
                     while True:
                         frame=await self.wire.recv()
                         if type(frame) is bytes:
-                            await ws.send(frame)
+                            # Already-in-flight relay data may precede the
+                            # ordered stop. The exercise is over; do not
+                            # deliver more data to the retiring browser.
+                            if not self.completed:
+                                await ws.send(frame)
                         elif isinstance(frame,dict) and set(frame)=={"type","deadline"} and frame["type"]=="mapped":
                             require(not self.mapped.done() and type(frame["deadline"]) in (int,float)
                                     and 0<frame["deadline"]-time.monotonic()<=FUNCTIONAL_SECONDS)
@@ -186,12 +209,19 @@ class LocalBrowser:
                         else:
                             require(frame=={"type":"stop"} and self.completed)
                             self.stopped.set()
+                            startup_phase("stop_received")
                             return
-                tasks=[asyncio.create_task(up()),asyncio.create_task(down())]
+                uplink=asyncio.create_task(up())
+                downlink=asyncio.create_task(down())
+                tasks=[uplink,downlink]
                 try:
                     done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
                     for task in done:
                         task.result()
+                    # A clean uplink end after result is expected. Keep the
+                    # sole wire reader alive for the exact stop handshake.
+                    if self.completed and not self.stopped.is_set() and downlink not in done:
+                        await downlink
                     if not self.stopped.is_set():
                         startup_phase("rdp_closed")
                     require(self.stopped.is_set())
@@ -456,19 +486,23 @@ async def run_browser(wire,header,assets,*,startup_timeout=35):
                             diagnostic=report_exercise_failure,expected_tree=tree),max(0,deadline-time.monotonic()))
                         startup_phase("exercise_complete")
                         await asyncio.sleep(FINAL_SECONDS)
-                        local.completed=True
-                        await wire.send({"type":"result","browser":result})
+                        await local.publish_result(result)
                         await local.wait(local.stopped.wait(),12)
+                    startup_phase("cdp_closed")
                 finally:
                     await asyncio.to_thread(retire,process)
                     startup_phase("browser_retired")
+            startup_phase("profile_removed")
+        startup_phase("relay_closed")
     finally:
         if thread is not None:
             await asyncio.to_thread(server.shutdown)
             thread.join(timeout=2)
             require(not thread.is_alive())
         server.server_close()
+        startup_phase("http_closed")
     await wire.send({"type":"browser_closed"})
+    startup_phase("browser_closed_sent")
 
 
 async def accept_job(server):

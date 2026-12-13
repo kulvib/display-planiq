@@ -298,3 +298,92 @@ def test_functional_exercise_rejects_replaced_tree_before_input(monkeypatch):
                 source=(1920,1080),seed="a"*64,physical_display=(1920,1080),
                 deadline=time.monotonic()+10,expected_tree=old)
     asyncio.run(run())
+
+
+
+def test_result_is_terminal_uplink_boundary_even_with_inflight_frame():
+    async def run():
+        entered=asyncio.Event()
+        release=asyncio.Event()
+        sent=[]
+        class LocalWire:
+            async def send(self,value):
+                if value==b"before":
+                    entered.set()
+                    await release.wait()
+                sent.append(value)
+        local=worker.LocalBrowser(LocalWire(),{}, {})
+        first=asyncio.create_task(local.forward_packet(b"before"))
+        await entered.wait()
+        result=asyncio.create_task(local.publish_result({"observed":True}))
+        await asyncio.sleep(0)
+        late=asyncio.create_task(local.forward_packet(b"late"))
+        release.set()
+        assert await first is True
+        await result
+        assert await late is False
+        assert await local.forward_packet(b"another")==False
+        assert sent==[b"before",{"type":"result","browser":{"observed":True}}]
+        with pytest.raises(ValueError):
+            await local.publish_result({})
+        with pytest.raises(ValueError):
+            await local.forward_packet("not-binary")
+    asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_local_relay_requires_ordered_stop_after_result(monkeypatch,complete):
+    async def run():
+        incoming=asyncio.Queue()
+        browser_frames=asyncio.Queue()
+        ready=asyncio.Event()
+        sent=[]
+        class LocalWire:
+            async def send(self,value):sent.append(value)
+            async def expect(self,kind,timeout):
+                assert kind=="ready"
+                ready.set()
+                return {"type":"ready"}
+            async def recv(self):return await incoming.get()
+        class BrowserSocket:
+            async def send(self,value):
+                raise AssertionError("late relay data must not reach retired exercise")
+            async def close(self,code):
+                assert code==1011
+            def __aiter__(self):return self
+            async def __anext__(self):
+                value=await browser_frames.get()
+                if value is None:raise StopAsyncIteration
+                return value
+        monkeypatch.setattr(worker,"local_ticket",lambda *_:True)
+        local=worker.LocalBrowser(LocalWire(),{"client_id":1,"session_id":SID}, {})
+        local.sealed.set()
+        task=asyncio.create_task(local.handle(BrowserSocket(),local.rdp_path))
+        await ready.wait()
+        if complete:
+            await local.publish_result({"observed":True})
+            await browser_frames.put(b"late")
+            await asyncio.sleep(0)
+            await incoming.put(b"in-flight")
+        else:
+            await browser_frames.put(None)
+        if complete:
+            await asyncio.sleep(0)
+            assert not task.done()
+            await incoming.put({"type":"stop"})
+        await task
+        assert local.stopped.is_set() is complete
+        assert local.failed.is_set() is not complete
+        assert sent==[{"type":"open"}]+([{"type":"result","browser":{"observed":True}}] if complete else [])
+    asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+def test_result_rejected_after_failed_browser():
+    async def run():
+        class LocalWire:
+            async def send(self,value):raise AssertionError("failed browser cannot publish")
+        local=worker.LocalBrowser(LocalWire(),{}, {})
+        local.failed.set()
+        with pytest.raises(ValueError):
+            await local.publish_result({})
+    asyncio.run(run())

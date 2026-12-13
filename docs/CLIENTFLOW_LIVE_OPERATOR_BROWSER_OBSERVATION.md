@@ -828,3 +828,29 @@ This strengthens the existing ordinary-browser and independent server
 proof together; it is not a new machine identity grant, actual RD/LS
 concurrency, or a physical PASS. Existing scoped release and machine
 browser contracts and all authorization boundaries remain unchanged.
+
+## 69F-I294 — native RDP terminal result and cleanup boundary
+
+Physical 1265 journal on 2026-12-13 (08:02 and 08:13 UTC) records
+both attempts reaching actual exercise_complete and browser_retired,
+then worker_failed, with the authenticated agent reporting browser_cleanup.
+Both server orders have one independent transport receipt and zero
+functional proofs. The exact failing cleanup operation is not recorded
+by that version. Source audit identifies an independent protocol race:
+the worker's binary uplink can write behind result, while the agent has
+already left its binary relay and expects only browser_closed. Serialize
+the last forwarded frame and terminal result under one uplink lock,
+stop forwarding after result, and keep the sole wire reader alive for
+exact stop even if the uplink completes normally. In-flight downlink
+bytes before stop are not rendered after the completed exercise.
+Premature disconnect, unexpected controls and failed exercise remain
+fail closed. Add fixed result/stop/CDP/profile/relay/HTTP/ack milestones
+without sensitive content. Browser retirement, profile and local server
+cleanup and explicit root cleanup are still required; no synthetic PASS,
+retry-limit change, protocol expansion or authorization change.
+Regression tests cover concurrent binary/result ordering, late data,
+normal post-result uplink completion and premature closure. The identified
+race is not asserted to be the exclusive cause of the physical failures;
+actual execution on a qualified successor is required. Calendar and
+actual Livestream playback were independently PASS in the 08:14 UTC
+1265 observation (27/33, 0 FAIL, 6 NOT_OBSERVED).
