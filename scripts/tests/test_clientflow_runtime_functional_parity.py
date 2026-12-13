@@ -66,9 +66,23 @@ def test_chrome_early_protection_uses_cdp_before_real_navigation():
     assert '"Page.navigate"' in source
     helper = source[source.index("async def _cdp_register_and_navigate"):source.index("def _install_early_protection_and_navigate")]
     assert helper.index('"Page.addScriptToEvaluateOnNewDocument"') < helper.index('"Page.navigate"')
-    command = source[source.index("def _browser_command"):source.index("def _early_protection_script")]
-    assert '"about:blank"' in command
-    assert 'str(kiosk_url),' not in command
+    # Inspect the actual launch argument list, not the separate profile-preparation call.
+    import ast
+    runtime = next(node for node in ast.parse(source).body
+                   if isinstance(node, ast.ClassDef) and node.name == "DisplayRuntime")
+    method = next(node for node in runtime.body
+                  if isinstance(node, ast.FunctionDef) and node.name == "_browser_command")
+    command = next(node.value for node in method.body
+                   if isinstance(node, ast.Assign)
+                   and any(isinstance(target, ast.Name) and target.id == "command"
+                           for target in node.targets))
+    assert isinstance(command, ast.List)
+    assert isinstance(command.elts[-1], ast.Constant)
+    assert command.elts[-1].value == "about:blank"
+    assert not any(isinstance(node, ast.Name) and node.id == "kiosk_url"
+                   for node in ast.walk(command))
+    launch = source[source.index("def _install_early_protection_and_navigate"):source.index("def _wait_for_internet")]
+    assert launch.index("verify_running_browser(") < launch.index("self._cdp_register_and_navigate(")
 
 
 def test_chrome_early_protection_contains_legacy_hard_hide_surface():

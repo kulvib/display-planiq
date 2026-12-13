@@ -148,12 +148,12 @@ def test_chrome_platform_lock_is_exact_and_builder_consumes_it():
     lock = json.loads(read("client/release/runtime-platform-inputs.lock.json"))
     assert lock["schema_version"] == 1
     assert lock["platform_artifacts"] == [{
-        "file": "google-chrome-stable_152.0.7977.82-1_amd64.deb",
+        "file": "google-chrome-stable_159.0.8154.58-1_amd64.deb",
         "package": "google-chrome-stable",
-        "version": "152.0.7977.82-1",
+        "version": "159.0.8154.58-1",
         "architecture": "amd64",
-        "size": 141157492,
-        "sha256": "4d25e4a028c78a7ae910683551c2f234792cc5595e7e3e34939f599342ada446",
+        "size": 151925020,
+        "sha256": "5ab9d93f3a84a2b1d9b5f40ef0561a5f67a242c073988054654f97ba2fa98e9a",
     }]
     builder = read("client/release/lib/clientflow_release/builder.py")
     assert 'runtime-inputs/platform/runtime-platform-inputs.lock.json' in builder

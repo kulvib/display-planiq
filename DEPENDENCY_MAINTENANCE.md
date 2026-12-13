@@ -276,3 +276,17 @@ URL/consent/content, actual running version, RD/LS, cursor 5s, calendar,
 refresh and both rollback sources on the next ordinary release cycle.
 No new release identity, approval, installation or deployment is created
 by this source-review pin. Do not change any approved historical lock.
+
+### I306 — reconcile I305 regression contracts
+
+CI 49094596035, backend job 151018584415, reported eight failures after
+I305. The exact candidate pin is now reflected in the second independent
+platform/builder contract; fullscreen/document test fixtures model the
+new PID-bound Chrome identity and reject stale identities; first-run
+fixtures exercise the release-bound legacy profile and XDG selection;
+SingletonLock tests pass the explicit selected profile; and the CDP
+source test inspects the actual launch argument list rather than matching
+an unrelated profile-preparation argument. It also checks that running
+version verification precedes navigation. No runtime authorization or
+protection is relaxed. Full replacement CI and physical upgrade/rollback
+remain required; this correction is not a physical PASS.
