@@ -13,7 +13,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {performance} from "node:perf_hooks";
-import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl,requireTrustedHistoryAdmission,checkpointReady,checkpointResponsePending} from "./liveOperatorQualificationContract.mjs";
+import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl,requireTrustedHistoryAdmission,checkpointReady,checkpointResponsePending,requireLiveOperatorDeployment,liveOperatorChromeEnvironment,verifyLiveOperatorPreflight} from "./liveOperatorQualificationContract.mjs";
 
 import {controlProjection,newerControl,diagnosticsProjection,releaseProjection,sameRelease,
   assertAdministrativeObservations} from "./liveOperatorAdministrativeEvidence.mjs";
@@ -359,14 +359,13 @@ async function controlTab(page,tab,content,readKey) {
 }
 let controller;
 try {
-  if(signerPath){
-    assert.equal(args.commit,args.backendCommit,"Trusted run requires exact matching deployed commits");
-    requireDedicatedAccount();
-    signer=await loadSigner(signerPath);
-  }
+  requireLiveOperatorDeployment(args);
+  requireDedicatedAccount();
+  if(signerPath)signer=await loadSigner(signerPath);
+  stage="pre_login_frontend_identity";
+  await verifyLiveOperatorPreflight(args);
   profile=await mkdtemp(join(tmpdir(),"planiq-live-operator-"));
-  const chromeEnvironment={...process.env};
-  delete chromeEnvironment.CLIENTFLOW_OPERATOR_BROWSER_SIGNING_KEY_FILE;
+  const chromeEnvironment=liveOperatorChromeEnvironment(process.env);
   browser=spawn(args.chrome,["--no-first-run","--no-default-browser-check",
     "--disable-background-networking","--remote-debugging-address=127.0.0.1",
     "--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:"ignore",env:chromeEnvironment});
@@ -379,10 +378,15 @@ try {
   controller=await connect((await loopback("/json/version")).webSocketDebuggerUrl);
   stage="ordinary_login";
   const release=await openPage(controller,"/administration?section=clientflow-releases");
-  console.error("Log ind normalt i det separate Chrome-vindue. Ingen adgangskode eller token læses af værktøjet.");
-  // A normal login can redirect to home. Do not navigate until auth/me
-  // has actually succeeded, then return to the ordinary administration route.
-  await until(()=>release.network.after("auth"),300000);
+  await activate(controller,release);
+  await until(()=>release.evaluate("location.origin === "+JSON.stringify(args.origin)),20000);
+  console.error("Log ind normalt på display.planiq.dk i det separate Chrome-vindue. Ingen adgangskode eller token læses af værktøjet.");
+  // A normal login can redirect to home on the canonical origin. Do not
+  // navigate until auth/me has actually succeeded; abort foreign login.
+  await until(async()=>{
+    assert.equal(await release.evaluate("location.origin"),args.origin,"Ordinary login left canonical origin");
+    return release.network.after("auth");
+  },300000);
   const releaseMark=release.network.mark();
   await release.send("Page.navigate",{url:args.origin+release.path});
   stage="release_administration";

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,verifyServerCorrelation,createLiveNetworkObservation,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl,requireTrustedHistoryAdmission,checkpointResponsePending,checkpointReady}
+import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,verifyServerCorrelation,createLiveNetworkObservation,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl,requireTrustedHistoryAdmission,checkpointResponsePending,checkpointReady,requireLiveOperatorDeployment,liveOperatorChromeEnvironment,verifyLiveOperatorPreflight}
   from "../scripts/liveOperatorQualificationContract.mjs";
 const args=["--origin","https://display.example","--api-origin","https://api.example",
   "--client","3","--commit","a".repeat(40),"--backend-commit","b".repeat(40),"--chrome","/usr/bin/chromium"];
@@ -300,4 +300,55 @@ test("checkpoint admission retries only pending evidence, and requires exact liv
   assert.throws(()=>checkpointReady({...final,rd:"f".repeat(64)},"final",last));
   assert.throws(()=>checkpointReady({...final,epoch:"f".repeat(64)},"final",last));
   assert.equal(checkpointReady(final,"final",last),true);
+});
+
+
+test("live login is restricted to the canonical deployment before launching the browser",()=>{
+  const config={...parseLiveArguments(args),origin:"https://display.planiq.dk",
+    apiOrigin:"https://api.display.planiq.dk",backendCommit:"a".repeat(40)};
+  assert.equal(requireLiveOperatorDeployment(config),config);
+  for(const changed of [{origin:"https://display.example"},{apiOrigin:"https://api.example"},
+    {origin:"https://display.planiq.dk.evil.example"},{origin:"https://display.planiq.dk:444"},
+    {backendCommit:"b".repeat(40)},{clientId:2147483648},{clientId:0}]){
+    assert.throws(()=>requireLiveOperatorDeployment({...config,...changed}));
+  }
+});
+test("headed browser inherits only explicitly required graphical session environment",()=>{
+  const expected={PATH:"/usr/bin",HOME:"/home/runner",LANG:"da_DK.UTF-8",
+    DISPLAY:":0",WAYLAND_DISPLAY:"wayland-0",XDG_RUNTIME_DIR:"/run/user/1000",
+    DBUS_SESSION_BUS_ADDRESS:"unix:path=/run/user/1000/bus",XAUTHORITY:"/home/runner/.Xauthority"};
+  assert.deepEqual(liveOperatorChromeEnvironment({...expected,
+    CLIENTFLOW_OPERATOR_BROWSER_SIGNING_KEY_FILE:"/private/key",
+    DATABASE_URL:"test-only",SECRET_KEY:"test-only",GITHUB_TOKEN:"test-only",
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN:"test-only",NODE_OPTIONS:"test-only",
+    LD_PRELOAD:"test-only",DYLD_INSERT_LIBRARIES:"test-only",HTTPS_PROXY:"test-only",
+    CHROME_REMOTE_DESKTOP_PIN:"test-only",LC_MALICIOUS:"test-only"}),expected);
+});
+test("pre-login public frontend metadata is exact, bounded, and non-authenticating",async()=>{
+  const config={...parseLiveArguments(args),origin:"https://display.planiq.dk",
+    apiOrigin:"https://api.display.planiq.dk",backendCommit:"a".repeat(40)};
+  const url=config.origin+"/release.json";
+  const valid={product:"PlanIQ Display",component:"frontend",commit:config.commit};
+  function reply(value,{status=200,type="application/json",address=url}={}){
+    const response=new Response(JSON.stringify(value),{status,headers:{"content-type":type}});
+    Object.defineProperty(response,"url",{value:address});
+    return response;
+  }
+  assert.equal(await verifyLiveOperatorPreflight(config,async(address,options)=>{
+    assert.equal(address,url);assert.equal(options.method,"GET");
+    assert.equal(options.credentials,"omit");assert.equal(options.cache,"no-store");
+    assert.equal(options.redirect,"error");assert.equal(options.headers.Authorization,undefined);
+    assert.ok(options.signal instanceof AbortSignal);
+    return reply(valid);
+  }),true);
+  for(const response of [reply({...valid,commit:"b".repeat(40)}),reply({...valid,component:"backend"}),
+    reply(valid,{status:302}),reply(valid,{type:"text/html"}),
+    reply(valid,{address:"https://other.example/release.json"}),
+    reply({...valid,padding:"x".repeat(17000)})]){
+    await assert.rejects(verifyLiveOperatorPreflight(config,async()=>response));
+  }
+  let called=false;
+  await assert.rejects(verifyLiveOperatorPreflight({...config,origin:"https://other.example"},
+    async()=>{called=true;return reply(valid);}));
+  assert.equal(called,false);
 });

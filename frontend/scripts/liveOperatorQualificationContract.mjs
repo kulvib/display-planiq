@@ -25,6 +25,62 @@ export function parseLiveArguments(args) {
     clientId:Number(values.client),commit:values.commit,backendCommit:values["backend-commit"],chrome:values.chrome};
 }
 
+// The parser also supports synthetic contract fixtures. The actual headed
+// runner must separately admit only the canonical live deployment before
+// any browser or ordinary login is started.
+export function requireLiveOperatorDeployment(config) {
+  assert.ok(config?.origin==="https://display.planiq.dk" &&
+    config.apiOrigin==="https://api.display.planiq.dk" &&
+    /^[a-f0-9]{40}$/.test(config.commit) && config.commit===config.backendCommit &&
+    Number.isSafeInteger(config.clientId) && config.clientId>0 &&
+    config.clientId<=2147483647,"Exact reviewed live deployment required");
+  return config;
+}
+
+// Headed Chrome needs the dedicated account's graphical session, not the
+// runner's process credentials or arbitrary code-injection environment.
+export function liveOperatorChromeEnvironment(env) {
+  const keys=["PATH","HOME","LANG","LANGUAGE","LC_ALL","LC_CTYPE","LC_MESSAGES",
+    "LC_TIME","LC_NUMERIC","LC_COLLATE","LC_MONETARY","LC_PAPER","LC_NAME",
+    "LC_ADDRESS","LC_TELEPHONE","LC_MEASUREMENT","LC_IDENTIFICATION",
+    "TMPDIR","TMP","TEMP","TZ","DISPLAY","WAYLAND_DISPLAY","XDG_RUNTIME_DIR",
+    "XDG_SESSION_TYPE","XDG_CURRENT_DESKTOP","XDG_DATA_DIRS",
+    "DBUS_SESSION_BUS_ADDRESS","XAUTHORITY"];
+  return Object.fromEntries(keys.filter(k=>typeof env[k]==="string"&&env[k].length>0)
+    .map(k=>[k,env[k]]));
+}
+
+// No credential or redirect, no user login before the exact public frontend
+// metadata is confirmed. Browser-side revalidation remains mandatory.
+export async function verifyLiveOperatorPreflight(config,transport=fetch) {
+  requireLiveOperatorDeployment(config);
+  const url=config.origin+"/release.json";
+  const response=await transport(url,{method:"GET",credentials:"omit",
+    cache:"no-store",redirect:"error",signal:AbortSignal.timeout(10000),
+    headers:{Accept:"application/json"}});
+  if(response.status!==200 || response.url!==url ||
+     !/^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type")||"")){
+    await response.body?.cancel();
+    throw Error("Exact frontend identity unavailable");
+  }
+  assert.ok(response.body,"Frontend metadata unavailable");
+  const reader=response.body.getReader();
+  const chunks=[];let size=0;
+  try{
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done)break;
+      size+=value.byteLength;
+      assert.ok(size<=16384,"Frontend metadata exceeds bound");
+      chunks.push(Buffer.from(value));
+    }
+  }finally{await reader.cancel();reader.releaseLock();}
+  const value=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  assert.ok(value?.product==="PlanIQ Display"&&value.component==="frontend"&&
+    value.commit===config.commit,"Exact frontend commit differs");
+  return true;
+}
+
 // The normal login/refresh is same-origin and the HttpOnly access cookie
 // is host-only. Evidence-only fetches have no in-memory bearer token. Use
 // the existing frontend /api rewrite, never copy or export credentials.

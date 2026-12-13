@@ -962,3 +962,65 @@ preservation and absence on denial. A local isolated FastAPI/ASGI
 reproduction passed these four checks; the complete repository suite
 still requires replacement CI. No production code, gate, authorization,
 release, Render or client change in this repair.
+
+## 69F-I310 — canonical login and process isolation; explicit unattended boundary
+
+I309 CI 49099837831, PostgreSQL 49099837834 and Chrome maintenance
+49099837829 were successful on 00ea230e (5743 Python passed, 2 skipped,
+20 subtests). Render at 10:48:48 UTC still reports 27/33 on main
+dc529172, release 1265, manual_key=missing, partial_verified_in_scope=1.
+This is not a new source-CI defect.
+
+Before I310 the headed operator runner accepted arbitrary HTTPS origins,
+verified the frontend only after ordinary login, and passed the parent
+environment to Chrome except for the private signer path. Require the
+canonical display.planiq.dk and api.display.planiq.dk origins, matching
+reviewed frontend/backend SHA, a bounded positive client identifier and
+a dedicated non-root workstation account for either trusted or diagnostic
+execution. Verify public frontend release metadata without credentials,
+redirects or cached reads before launching Chrome; keep the existing
+actual browser verification and authenticated server admission. Restrict
+Chrome to the explicit graphical session environment allowlist, with no
+runner secrets, token variables or arbitrary dynamic-loader settings.
+Require the canonical origin during normal login. These are source trust
+boundary corrections, not proof of workstation configuration, successful
+normal login, physical pixels or a signed live receipt.
+
+### Permanent unattended architecture decision
+
+The existing canonical OIDC lease is only a two-read administration scope
+and must not become a generic ordinary superadministrator bearer token.
+The three RD functional gates already have a separate authenticated
+client worker, real native relay, fixed challenge/input and verified
+cleanup. The I294 correction must be verified on the actual successor;
+no additional arbitrary ordinary RD authorization is necessary for these
+three gates. The Releases gate has the independently verified shared
+v4 surface and two actual rollback-return cycles, not a human receipt.
+
+Two remaining gates (ordinary Control Room and concurrent RD/LS tab
+lifecycle) require the existing trusted ordinary receipt, including
+actual private Network and configuration values, visible production
+components, real ordinary RD relay and independently verified
+publication and viewer identity/timing. The keyless read-only surface
+cannot establish these predicates. A permanent unattended equivalent
+must be reviewed as a distinct, purpose-bound physical execution
+contract: selected approved exercise client, exact installation/boot/
+runtime, authenticated domain credential and short-lived dedicated
+machine session, fixed non-arbitrary input and read-only component
+adapter, independently correlated RD/HLS server journals and mandatory
+cleanup. Actual private render observations must stay inside the
+authorized local execution boundary; GitHub-hosted read leases must not
+receive private network or kiosk values. No ordinary principal, generic
+API capability, release/power/configuration order, arbitrary selector
+or persistent superadministrator credential. Require actual production
+rendering and real tab events including 30s/180s and restart, not a
+fixture or a widened predicate. Current code does not implement that
+complete producer; changing the ordinary-proof definition or expanding
+machine authority requires explicit review rather than silently making
+the scoped existing journal sufficient.
+
+The existing I247 attended engineering procedure remains a supported
+fallback for actual source-bound verification and is distinct from
+ordinary release acceptance. Do not treat it as the final unattended
+feature. No key is created, no Render setting or deployment changed,
+no physical attempt reset, and no new gate PASS is claimed by I310.
