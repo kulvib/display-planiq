@@ -301,3 +301,64 @@ def test_durable_coordinated_receipt_uses_retired_relay_not_later_cleanup(monkey
         else:
             assert observed=={"browser_receipt_matches_server":True,"physical_qualification":False,
                               "promotion_authorized":False,"deployment_authorized":False}
+
+
+@pytest.mark.parametrize("damage", ["none","root","starting","hidden","missing_root","foreign_child",
+                                  "wrong_retirement","retired_child","late","restart"])
+def test_control_room_hint_is_only_for_running_resumed_child_with_remaining_budget(damage):
+    root=viewer(ROOT,ended=60,reason="desktop_hidden_timeout")
+    child=viewer(CHILD,source="desktop_visible:3",created=62,seen=70)
+    rows=[root,child]
+    identity,source,state,now=CHILD,"desktop_visible:3","running",at(70)
+    if damage=="root": identity=ROOT
+    if damage=="starting": state="starting"
+    if damage=="hidden": source="desktop_hidden:4"
+    if damage=="missing_root": rows=[child]
+    if damage=="foreign_child": child.viewer_id=RESTART
+    if damage=="wrong_retirement": root.end_reason="leave"
+    if damage=="retired_child": child.ended_at=at(69)
+    if damage=="late": now=at(105)
+    if damage=="restart": rows.append(viewer(RESTART,created=180))
+    result=lane.control_room_window(rows,identity,source,state,now=now)
+    assert result==(35 if damage=="none" else 0)
+
+
+def test_control_room_hint_is_exact_job_and_client_scoped(monkeypatch):
+    from service1.routers import remote_desktop_v2 as rd
+    job=SimpleNamespace(client_id=3,owned=lambda:True,transport_verified=True,
+                        transport_closed=SimpleNamespace(is_set=lambda:False),control_read_until=135.0)
+    monkeypatch.setattr(rd,"FUNCTIONAL_QUALIFICATION_JOBS",{SID:job})
+    monkeypatch.setattr(rd.time,"monotonic",lambda:100.0)
+    assert rd.coordinated_control_read_ready(3) is True
+    assert rd.coordinated_control_read_ready(4) is False
+    job.transport_verified=False
+    assert rd.coordinated_control_read_ready(3) is False
+    job.transport_verified=True
+    job.transport_closed.is_set=lambda:True
+    assert rd.coordinated_control_read_ready(3) is False
+    job.transport_closed.is_set=lambda:False
+    job.owned=lambda:False
+    assert rd.coordinated_control_read_ready(3) is False
+    job.owned=lambda:True
+    monkeypatch.setattr(rd.time,"monotonic",lambda:135.0)
+    assert rd.coordinated_control_read_ready(3) is False
+
+
+def test_status_presence_hint_uses_existing_authenticated_hot_path_only(monkeypatch):
+    from service1.routers import shared_domain as shared, remote_desktop_v2 as rd
+    called=[]
+    monkeypatch.setattr(shared,"verify_shared_agent_wake_token",
+                        lambda token,**kw:called.append(("auth",kw["domain"],kw["client_id"])))
+    monkeypatch.setattr(shared,"touch_presence",lambda domain,cid:called.append(("touch",domain,cid)) or 123)
+    monkeypatch.setattr(rd,"coordinated_control_read_ready",lambda cid:called.append(("hint",cid)) or True)
+    def no_db(*a,**k):
+        raise AssertionError("Presence must remain DB-free")
+    monkeypatch.setattr(shared,"Session",no_db)
+    result=shared._agent_presence("status",3,"token")
+    assert result=={"ok":True,"client_id":3,"domain":"status","observed_at":123,
+                    "control_room_qualification_ready":True}
+    assert called==[("auth","status",3),("touch","status",3),("hint",3)]
+    called.clear()
+    result=shared._agent_presence("display",3,"token")
+    assert result=={"ok":True,"client_id":3,"domain":"display","observed_at":123}
+    assert called==[("auth","display",3),("touch","display",3)]

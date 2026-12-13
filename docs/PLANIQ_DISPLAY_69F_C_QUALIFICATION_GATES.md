@@ -138,6 +138,14 @@ must revalidate the evidence and existing authority. No manual gate setter.
    completed feature. Do not silently mint a user/session or reclassify
    scoped read-only proof. Attended engineering login is not a permanent
    superadministrator manual acceptance action.
+   I315-C8 coordinates the local private Control Room read with the resumed
+   child of the authenticated RD/LS browser exercise. The existing Status
+   responses carry a short-lived Boolean readiness hint only, without an
+   additional database query, user identity, lease or permission. Explicit
+   pre-lease pending may retry on a subsequent positive hint; once a lease
+   may have been issued, the original 480-second cooldown remains. Older
+   backends retain checkpoint-only polling. This is scheduling integration,
+   not a replacement for the ordinary UI trust boundary above.
 5. Verify the fresh complete exact 33-gate report, independently recheck
    promotion eligibility and only then close #614; complete final document
    consolidation and actual deployed-version verification before closing

@@ -276,6 +276,29 @@ def heartbeat(session, job, viewer_id, source, *, now):
             "generation_state": generation.state if generation else None}
 
 
+# Allow one 60s durable Status report interval and one 15s presence
+# heartbeat. The hint is not authority: the private read revalidates.
+CONTROL_ROOM_MIN_WINDOW_SECONDS = 75
+CONTROL_ROOM_HINT_TTL_SECONDS = 35
+
+
+def control_room_window(rows, viewer_id, source, generation_state, *, now):
+    """Only the resumed child has the long uninterrupted media window."""
+    if (generation_state != "running" or not source.startswith("desktop_visible:")
+            or len(rows) != 2 or root_id(viewer_id) == viewer_id):
+        return 0
+    root, child = rows
+    if (root.viewer_id != root_id(viewer_id) or root.ended_at is None
+            or root.end_reason != "desktop_hidden_timeout"
+            or child.viewer_id != viewer_id or child.ended_at is not None
+            or child.source != source):
+        return 0
+    remaining = (utc(root.created_at) + timedelta(seconds=media.DESKTOP_VIEW_SECONDS)
+                 - utc(now)).total_seconds()
+    return max(0, min(CONTROL_ROOM_HINT_TTL_SECONDS,
+                      remaining - CONTROL_ROOM_MIN_WINDOW_SECONDS))
+
+
 def leave(session, job, viewer_id, source, *, now):
     _, history = current_lane(session, job, now=now)
     rows = viewer_rows(session, job.client_id, job.session_id)

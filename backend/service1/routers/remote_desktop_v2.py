@@ -1388,6 +1388,7 @@ class FunctionalRdpJob:
     media_closed_at: datetime | None = None
     transport_retired_at: datetime | None = None
     transport_retired_mono: float | None = None
+    control_read_until: float = 0.0
 
     @property
     def client_id(self):
@@ -1438,6 +1439,20 @@ class FunctionalRdpJob:
                                            self.grant_sha256))
 
 
+def coordinated_control_read_ready(client_id):
+    """Content-free scheduling hint on already authenticated Status responses.
+
+    No DB read, user token, viewer identity or additional authority. The
+    current Status credential must still pass the private read endpoint.
+    A restarted process or retired/replaced RD job immediately loses the hint.
+    """
+    now=time.monotonic()
+    return any(job.client_id==client_id and job.owned()
+               and job.transport_verified and not job.transport_closed.is_set()
+               and now<job.control_read_until
+               for job in tuple(FUNCTIONAL_QUALIFICATION_JOBS.values()))
+
+
 def _coordinated_agent_job(session, client_id, session_id, request_id, grant, token):
     """Reuse the already consumed order grant only for its live media lane."""
     credential = verify_remote_desktop_agent_token(session, token, client_id=client_id)
@@ -1476,6 +1491,8 @@ def _coordinated_agent_operation(client_id, session_id, request_id, grant, token
     with Session(engine) as session:
         job = _coordinated_agent_job(session, client_id, session_id, request_id, grant, token)
         now = datetime.now(timezone.utc)
+        sampled_mono=time.monotonic()
+        hint_seconds=0
         if operation == "admit":
             lane.admit(session, job, now=now)
             result = {"admitted": True}
@@ -1488,6 +1505,12 @@ def _coordinated_agent_operation(client_id, session_id, request_id, grant, token
             result = {"closed": True}
         elif operation == "heartbeat":
             result = lane.heartbeat(session, job, value["viewer_id"], value["source"], now=now)
+            if (result["generation_state"]=="running"
+                    and value["source"].startswith("desktop_visible:")
+                    and lane.root_id(value["viewer_id"])!=value["viewer_id"]):
+                hint_seconds=lane.control_room_window(
+                    lane.viewer_rows(session,client_id,session_id),value["viewer_id"],
+                    value["source"],result["generation_state"],now=now)
         elif operation == "leave":
             result = lane.leave(session, job, value["viewer_id"], value["source"], now=now)
         else:
@@ -1495,6 +1518,10 @@ def _coordinated_agent_operation(client_id, session_id, request_id, grant, token
         if not job.owned():
             raise ValueError("Coordinated agent order retired")
         session.commit()
+        # Publish only after the actual viewer mutation committed. A media
+        # segment read neither creates nor extends a scheduling hint.
+        if operation!="media":
+            job.control_read_until=sampled_mono+hint_seconds if hint_seconds>0 else 0.0
     if operation == "media":
         return result
     return json.dumps(result, separators=(",", ":"), ensure_ascii=True).encode("ascii"), "application/json"

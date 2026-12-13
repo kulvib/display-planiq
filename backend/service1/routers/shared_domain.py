@@ -174,6 +174,9 @@ def _status(domain: str, client_id: int, body: StatusBody, authorization: str | 
         organization_id = getattr(authorization_context.client, "organization_id", None)
         session.commit()
         notify_ui_state_changed(organization_id=organization_id, client_id=client_id)
+        if domain == "status":
+            from .remote_desktop_v2 import coordinated_control_read_ready
+            response["control_room_qualification_ready"] = coordinated_control_read_ready(client_id)
         return response
 
 
@@ -398,7 +401,11 @@ def _agent_presence(domain: str, client_id: int, authorization: str | None):
     # database-authoritative on full checkpoints and token renewal.
     verify_shared_agent_wake_token(authorization, client_id=client_id, domain=domain)
     observed_at = touch_presence(domain, client_id)
-    return {"ok": True, "client_id": client_id, "domain": domain, "observed_at": observed_at}
+    response = {"ok": True, "client_id": client_id, "domain": domain, "observed_at": observed_at}
+    if domain == "status":
+        from .remote_desktop_v2 import coordinated_control_read_ready
+        response["control_room_qualification_ready"] = coordinated_control_read_ready(client_id)
+    return response
 
 
 @router.post("/status-agent/clients/{client_id}/presence")

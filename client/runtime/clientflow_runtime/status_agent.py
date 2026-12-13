@@ -462,7 +462,7 @@ def main() -> int:
                 last_full_at = now_mono
                 last_digest = digest
             else:
-                transport.json_request(
+                response = transport.json_request(
                     "POST",
                     f"/api/status-agent/clients/{credential.client_id}/presence",
                     json_body={},
@@ -470,8 +470,14 @@ def main() -> int:
                 )
             record_backend_sync_success(client_id=credential.client_id)
             # Never block the normal 15s heartbeat on the local browser.
-            if full_checkpoint and payload.get(LOCAL_CONTROL_CAPABILITY) == 1:
-                local_control.maybe_start()
+            if payload.get(LOCAL_CONTROL_CAPABILITY) == 1:
+                ready = False
+                if isinstance(response, dict):
+                    if "control_room_qualification_ready" not in response:
+                        ready = None  # Older backend only.
+                    else:
+                        ready = response["control_room_qualification_ready"] is True
+                local_control.maybe_start(ready=ready, full_checkpoint=full_checkpoint)
             attempt = 0
             time.sleep(SHARED_DOMAIN_STATUS_REPORT_INTERVAL_SECONDS)
         except KeyboardInterrupt:

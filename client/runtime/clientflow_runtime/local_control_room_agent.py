@@ -18,6 +18,7 @@ from .local_control_room_wire import CAPABILITY, SOCKET, MAX_PROJECTION, project
 from .native_rdp_qualification_wire import Wire, trusted_socket
 
 INTERVAL_SECONDS = 480
+INITIAL_PENDING_RETRY_SECONDS = 15
 WORKER_USER = "clientflow-control-browser"
 
 
@@ -78,11 +79,18 @@ async def exchange(wire, raw, digest, first, read_second, *, deadline):
             return result
 
 
+class InitialReadPending(Pending):
+    """Only an explicit pending first read, before any worker is started."""
+
+
 async def run_job(transport):
     require(capability() == 1)
     # Start conservatively before the server creates its 180s lease.
     deadline = time.monotonic() + 155
-    lease, first = await asyncio.to_thread(read_projection, transport, 1)
+    try:
+        lease, first = await asyncio.to_thread(read_projection, transport, 1)
+    except Pending:
+        raise InitialReadPending("Initial local qualification pending") from None
     raw, digest = await asyncio.to_thread(read_assets, transport, lease,
                                          first["scope"]["runtime_commit"], raw_archive=True)
     require(hashlib.sha256(raw).hexdigest() == digest and capability() == 1)
@@ -114,19 +122,29 @@ class Scheduler:
         self.thread = None
         self.next_at = 0.0
 
-    def _run(self):
+    def _run(self, hinted):
         try:
             asyncio.run(run_job(self.transport))
+        except InitialReadPending:
+            # No lease or worker was acquired. Retry only on a fresh server
+            # readiness hint, never on a generic transport or worker failure.
+            if hinted:
+                self.next_at = time.monotonic() + INITIAL_PENDING_RETRY_SECONDS
         except Exception:
             # Qualification is non-authorizing and must not interrupt
             # telemetry. No private data, credentials or exceptions logged.
             return
 
-    def maybe_start(self):
+    def maybe_start(self, *, ready=None, full_checkpoint=True):
+        # Older backends omit the hint: preserve their previous 480s
+        # checkpoint-only schedule. An explicit false never starts a job.
+        if ready is not True and not (ready is None and full_checkpoint):
+            return False
         now = time.monotonic()
         if now < self.next_at or (self.thread is not None and self.thread.is_alive()):
             return False
         self.next_at = now + INTERVAL_SECONDS
-        self.thread = threading.Thread(target=self._run, name="local-control-room", daemon=True)
+        self.thread = threading.Thread(target=self._run, args=(ready is True,),
+                                       name="local-control-room", daemon=True)
         self.thread.start()
         return True
