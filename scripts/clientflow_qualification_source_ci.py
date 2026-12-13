@@ -20,6 +20,16 @@ CORE = frozenset({
     "Ubuntu 26.04 executable proof scope",
     "Ubuntu 26.04 client host executable contracts",
 })
+# Exact approved parallel layout. Historical sources retain their original
+# six-job contract; a partially present parallel layout is never accepted.
+PARALLEL_CORE = CORE | frozenset({
+    "Backend core, migrations and Python contracts",
+    "Backend browser, operational and fleet proofs",
+    "Frontend core, build and browser contracts",
+    "Frontend coordinated Livestream browser lifecycle",
+    "Frontend native RDP and coordinated Python worker",
+    "Frontend Control Room browser and worker proofs",
+})
 SCOPED = frozenset({
     "Ubuntu 26.04 platform capability proof",
     "Ubuntu 26.04 preclaim recovery proof",
@@ -68,6 +78,14 @@ def _positive(value):
     return type(value) is int and value > 0
 
 
+def _required_core(names):
+    names = set(names)
+    for required in (CORE, PARALLEL_CORE):
+        if names == required | SCOPED:
+            return required
+    return None
+
+
 def observe_source_ci(source_commit):
     require(isinstance(source_commit, str) and re.fullmatch(r"[a-f0-9]{40}", source_commit),
             "Exact source commit required")
@@ -90,9 +108,10 @@ def observe_source_ci(source_commit):
                 and row.get("status") == "completed" and isinstance(row.get("name"), str)
                 for row in jobs), "CI job identity differs")
     names = {row["name"]: row for row in jobs}
+    required = _required_core(names)
     require(len(names) == len(jobs) and len({row["id"] for row in jobs}) == len(jobs)
-            and set(names) == CORE | SCOPED, "CI job coverage differs")
-    require(all(names[name].get("conclusion") == "success" for name in CORE)
+            and required is not None, "CI job coverage differs")
+    require(all(names[name].get("conclusion") == "success" for name in required)
             and all(names[name].get("conclusion") in {"success", "skipped"} for name in SCOPED),
             "Required CI job did not pass")
     # The required client-host aggregate is the canonical scope gate; scoped
@@ -124,7 +143,8 @@ def matches_source_observation(value, source_commit):
             "repository", "source_commit", "run_id", "run_attempt", "jobs"}
             or value["repository"] != REPOSITORY or value["source_commit"] != source_commit
             or not _positive(value["run_id"]) or not _positive(value["run_attempt"])
-            or not isinstance(value["jobs"], list) or len(value["jobs"]) != len(CORE | SCOPED)):
+            or not isinstance(value["jobs"], list)
+            or len(value["jobs"]) not in {len(CORE | SCOPED), len(PARALLEL_CORE | SCOPED)}):
         return False
     jobs = value["jobs"]
     if not all(isinstance(row, dict) and set(row) == {"id", "name", "conclusion"}
@@ -132,7 +152,8 @@ def matches_source_observation(value, source_commit):
                and isinstance(row["conclusion"], str) for row in jobs):
         return False
     names = {row["name"]: row for row in jobs}
-    return (len({row["id"] for row in jobs}) == len(jobs)
-            and set(names) == CORE | SCOPED
-            and all(names[name]["conclusion"] == "success" for name in CORE)
+    required = _required_core(names)
+    return (len(names) == len(jobs) and len({row["id"] for row in jobs}) == len(jobs)
+            and required is not None
+            and all(names[name]["conclusion"] == "success" for name in required)
             and all(names[name]["conclusion"] in {"success", "skipped"} for name in SCOPED))
