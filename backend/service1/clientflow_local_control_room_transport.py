@@ -5,7 +5,7 @@ exercise may read its own compared projection, after advertising the
 dedicated local browser capability. No hosted OIDC or ordinary user token.
 Durable journal stores only lease digest and chronology, never private values.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import hashlib
 import json
 import os
@@ -186,11 +186,16 @@ def read(client_id, authorization, sequence, lease, *, commit):
     with Session(engine) as session:
         require_shared_agent_context(session, authorization, client_id=client_id, domain="status")
     with identity.live_scope(commit, journal=True) as (session, policy, _, bound, scope, now):
-        require(scope["client_id"] == client_id)
-        actor = require_shared_agent_context(session, authorization, client_id=client_id, domain="status")
-        response = private_projection(session, policy, bound, scope, actor.credential,
-                                      now=now, sequence=sequence)
-        return deliver(session, response, sequence, lease, now=now)
+        try:
+            require(scope["client_id"] == client_id)
+            actor = require_shared_agent_context(session, authorization, client_id=client_id, domain="status")
+            response = private_projection(session, policy, bound, scope, actor.credential,
+                                          now=now, sequence=sequence)
+            return deliver(session, response, sequence, lease, now=now)
+        except identity.Denied:
+            # The shared resolver maps ValueError to Pending. A rejected
+            # credential/lease is not retryable evidence lag.
+            raise HTTPException(403, "Local qualification denied") from None
 
 
 def http_read(client_id, authorization, sequence, lease):
@@ -216,3 +221,47 @@ def http_read(client_id, authorization, sequence, lease):
     except Exception:
         raise HTTPException(503, "Local qualification unavailable") from None
     return JSONResponse(result, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+
+
+
+def http_assets(client_id, authorization, lease):
+    """Serve the exact image's isolated build to an active local read lease.
+
+    No public static mount, arbitrary path, ordinary user token or OIDC
+    identity. The browser never gets the credential or the lease.
+    """
+    from .db import IS_PRODUCTION, engine
+    from .clientflow_local_control_room_assets import read_archive
+    from fastapi.responses import Response
+
+    commit = os.environ.get("RENDER_GIT_COMMIT", "")
+    if not IS_PRODUCTION or not identity.COMMIT.fullmatch(commit):
+        raise HTTPException(404, "Unavailable")
+    try:
+        require(type(client_id) is int and 0 < client_id <= 2147483647)
+        key = lease_digest(lease)
+        with Session(engine) as session:
+            require_shared_agent_context(session, authorization, client_id=client_id, domain="status")
+        with identity.live_scope(commit) as (session, policy, _, bound, scope, now):
+            try:
+                require(scope["client_id"] == client_id)
+                actor = require_shared_agent_context(session, authorization, client_id=client_id, domain="status")
+                response = private_projection(session, policy, bound, scope, actor.credential, now=now, sequence=1)
+                issued, completed = history(journal_rows(session, response["scope"]), response["scope"], now)
+                require(key in issued and key not in completed
+                        and utc(now) < stamp(issued[key]["sampled_at"]) + timedelta(seconds=LEASE_SECONDS))
+                raw, sha256 = read_archive()
+            except identity.Denied:
+                raise HTTPException(403, "Local qualification denied") from None
+    except HTTPException:
+        raise
+    except identity.Pending:
+        raise HTTPException(409, "Local qualification pending") from None
+    except identity.Denied:
+        raise HTTPException(403, "Local qualification denied") from None
+    except Exception:
+        raise HTTPException(503, "Local qualification unavailable") from None
+    return Response(raw, media_type="application/octet-stream", headers={
+        "Cache-Control": "no-store", "Pragma": "no-cache",
+        "X-Content-Type-Options": "nosniff", "X-ClientFlow-Asset-SHA256": sha256,
+        "X-ClientFlow-Runtime-Commit": commit})

@@ -117,3 +117,91 @@ def test_private_projection_is_separate_and_epoch_binds_status_and_configuration
     credential.token_version = 1
     third = local.private_projection(None, None, {"boot_id": "boot"}, SCOPE, credential, now=NOW, sequence=1)
     assert second["scope"]["epoch"] != third["scope"]["epoch"]
+
+
+def test_http_read_keeps_scope_denial_nonretryable(monkeypatch):
+    from contextlib import contextmanager
+    from fastapi import HTTPException
+    from service1 import db
+
+    @contextmanager
+    def scope(*args, **kwargs):
+        try:
+            yield None, None, None, {}, {**SCOPE, "client_id": 4}, NOW
+        except (ValueError, RuntimeError) as exc:
+            raise identity.Pending("scope pending") from exc
+
+    monkeypatch.setattr(db, "IS_PRODUCTION", True)
+    monkeypatch.setenv("RENDER_GIT_COMMIT", SCOPE["runtime_commit"])
+    monkeypatch.setattr(local, "Session", lambda *args: scope())
+    monkeypatch.setattr(local, "require_shared_agent_context", lambda *args, **kwargs: None)
+    monkeypatch.setattr(identity, "live_scope", scope)
+    with pytest.raises(HTTPException) as exc:
+        local.http_read(3, "Bearer fixture", 1, None)
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.parametrize("stage,expected", [("valid", 200), ("foreign", 403),
+    ("completed", 403), ("expired", 403), ("invalid_credential", 401), ("pending", 409)])
+def test_mounted_asset_route_requires_live_selected_status_lease(monkeypatch, stage, expected):
+    from contextlib import contextmanager
+    from fastapi import FastAPI, HTTPException
+    from service1 import db, clientflow_local_control_room_assets as assets
+    from service1.routers.shared_domain import router
+    from test_clientflow_release_admin_61a_http import _ASGITestClient
+
+    lease = "1"*64
+    key = local.lease_digest(lease)
+    current = NOW + timedelta(seconds=180 if stage == "expired" else 30)
+    calls = []
+
+    @contextmanager
+    def session(*args):
+        yield None
+
+    @contextmanager
+    def scope(*args, **kwargs):
+        assert not kwargs.get("journal")
+        if stage == "pending":
+            raise identity.Pending("fixture")
+        try:
+            yield None, None, None, {}, {**SCOPE, "client_id": 4 if stage == "foreign" else 3}, current
+        except (ValueError, RuntimeError) as exc:
+            raise identity.Pending("scope pending") from exc
+
+    def authenticate(*args, **kwargs):
+        assert kwargs == {"client_id": 3, "domain": "status"}
+        calls.append("auth")
+        if stage == "invalid_credential":
+            raise HTTPException(401, "Denied")
+        return SimpleNamespace(credential=object())
+
+    def archive():
+        calls.append("archive")
+        return b"fixture", "e"*64
+
+    monkeypatch.setattr(db, "IS_PRODUCTION", True)
+    monkeypatch.setenv("RENDER_GIT_COMMIT", SCOPE["runtime_commit"])
+    monkeypatch.setattr(local, "Session", session)
+    monkeypatch.setattr(local, "require_shared_agent_context", authenticate)
+    monkeypatch.setattr(identity, "live_scope", scope)
+    monkeypatch.setattr(local, "private_projection", lambda *a, **k: {"scope": SCOPE})
+    monkeypatch.setattr(local, "journal_rows", lambda *a: [])
+    monkeypatch.setattr(local, "history", lambda *a: (
+        {key: {"sampled_at": NOW.isoformat()}}, {key} if stage == "completed" else set()))
+    monkeypatch.setattr(assets, "read_archive", archive)
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    response = _ASGITestClient(app).post("/api/status-agent/clients/3/qualification/control-room/assets",
+        headers={"Authorization": "Bearer fixture"}, json_body={"lease": lease})
+    assert response.status_code == expected
+    assert "auth" in calls
+    if stage == "valid":
+        assert response.text == "fixture"
+        assert response.headers["X-ClientFlow-Asset-SHA256"] == "e"*64
+        assert response.headers["X-ClientFlow-Runtime-Commit"] == SCOPE["runtime_commit"]
+        assert response.headers["cache-control"] == "no-store"
+        assert calls == ["auth", "auth", "archive"]
+    else:
+        assert "archive" not in calls
+        assert "X-ClientFlow-Asset-SHA256" not in response.headers

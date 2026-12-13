@@ -401,6 +401,8 @@ jobs:
           export CHROME_PATH="$(command -v google-chrome)"
           test -x "$CHROME_PATH"
           node scripts/runLocalControlRoomIntegration.mjs
+          node scripts/buildLocalControlRoomQualification.mjs "$RUNNER_TEMP/local-control-room-browser"
+          python3 ../scripts/build_local_control_room_qualification_archive.py --root "$RUNNER_TEMP/local-control-room-browser" --output "$RUNNER_TEMP/local-control-room-qualification.tar"
 
       - name: Build exact isolated native RDP qualification browser
         working-directory: frontend

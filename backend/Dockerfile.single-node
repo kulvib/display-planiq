@@ -11,7 +11,8 @@ WORKDIR /frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN test "$(node --version)" = "v24.21.0" && test "$(npm --version)" = "11.19.0" && npm ci
 COPY frontend/ ./
-RUN node scripts/buildNativeRdpQualification.mjs /native-rdp-browser
+RUN node scripts/buildNativeRdpQualification.mjs /native-rdp-browser \
+ && node scripts/buildLocalControlRoomQualification.mjs /local-control-room-browser
 
 FROM python:3.13.16-slim-bookworm AS backup-source
 ARG RENDER_GIT_COMMIT=""
@@ -21,6 +22,8 @@ RUN python scripts/build_display_backup_source.py --commit "$RENDER_GIT_COMMIT" 
 RUN python scripts/build_clientflow_browser_qualification_assets.py --output /browser-qualification
 COPY --from=native-rdp-browser /native-rdp-browser /native-rdp-browser
 RUN python scripts/build_native_rdp_qualification_archive.py --root /native-rdp-browser --output /native-rdp-qualification.tar
+COPY --from=native-rdp-browser /local-control-room-browser /local-control-room-browser
+RUN python scripts/build_local_control_room_qualification_archive.py --root /local-control-room-browser --output /local-control-room-qualification.tar
 
 FROM postgres:18.4-bookworm
 # Python 3.13 slim's shared-library dependencies; libpq already in postgres base.
@@ -41,6 +44,7 @@ COPY SHA256SUMS.txt ./SHA256SUMS.txt
 COPY --from=backup-source /backup-source /opt/display-backup-source
 COPY --from=backup-source /browser-qualification /opt/display/browser-qualification
 COPY --from=backup-source /native-rdp-qualification.tar /opt/display/native-rdp-qualification.tar
+COPY --from=backup-source /local-control-room-qualification.tar /opt/display/local-control-room-qualification.tar
 RUN chmod 0755 /opt/display/backend/scripts/start_single_node.sh
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     PYTHONPATH=/opt/display:/opt/display/backend \

@@ -63,3 +63,42 @@ def read_projection(transport, sequence, lease=None):
                    ("browser_qualification", "physical_qualification", "deployment_authorized", "promotion_authorized"))):
         raise ValueError("Local qualification projection differs")
     return value["lease"], projection
+
+
+def read_assets(transport, lease, runtime_commit):
+    """Fetch only the exact current backend build for the active read lease."""
+    from .local_control_room_assets import MAX_ARCHIVE, validate_archive
+
+    credential = transport.credential
+    if (credential.domain != Domain.STATUS or credential.backend_url.rstrip("/") != "https://api.display.planiq.dk"
+            or type(credential.client_id) is not int or not 0 < credential.client_id <= 2147483647
+            or not isinstance(lease, str) or not DIGEST.fullmatch(lease)
+            or not isinstance(runtime_commit, str) or not re.fullmatch(r"[a-f0-9]{40}", runtime_commit)):
+        raise ValueError("Local qualification asset request denied")
+    context = ssl.create_default_context(cafile=credential.tls_ca_file)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context), NoRedirect())
+    url = (credential.backend_url.rstrip("/") +
+           f"/api/status-agent/clients/{credential.client_id}/qualification/control-room/assets")
+    request = Request(url, data=json.dumps({"lease": lease}).encode("ascii"), method="POST",
+        headers={"Authorization": "Bearer " + transport.access_token(),
+                 "Accept": "application/octet-stream", "Content-Type": "application/json",
+                 "Cache-Control": "no-store"})
+    try:
+        with opener.open(request, timeout=15) as response:
+            if (response.status != 200 or response.geturl() != url
+                    or response.headers.get_content_type() != "application/octet-stream"
+                    or response.headers.get_all("X-ClientFlow-Runtime-Commit") != [runtime_commit]):
+                raise ValueError("Local qualification asset response denied")
+            digests = response.headers.get_all("X-ClientFlow-Asset-SHA256")
+            lengths = response.headers.get_all("Content-Length")
+            if (not digests or len(digests) != 1 or not DIGEST.fullmatch(digests[0])
+                    or not lengths or len(lengths) != 1 or not re.fullmatch(r"[1-9][0-9]{0,7}", lengths[0])
+                    or not 0 < int(lengths[0]) <= MAX_ARCHIVE):
+                raise ValueError("Local qualification asset metadata denied")
+            raw = response.read(MAX_ARCHIVE + 1)
+    except HTTPError as exc:
+        if exc.code == 409:
+            raise Pending("Local qualification pending") from None
+        raise RuntimeError("Local qualification asset denied") from None
+    return validate_archive(raw, size=int(lengths[0]), sha256=digests[0])

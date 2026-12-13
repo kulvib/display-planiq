@@ -1113,3 +1113,30 @@ exact lease, add the capability only when that worker is installed and
 verified, and independently observe live media diagnostics. Concurrent
 RD/LS still requires its own real browser exercise. The existing 33-gate
 consumer is unchanged; no gate PASS is derived from these reads.
+
+## 69F-I313-A — correct I312 CI and deliver exact private browser assets
+
+I312 CI 49102842174 backend job 151044666921 stopped at Ruff F401,
+unused datetime.timezone. Frontend and all four Ubuntu jobs, PostgreSQL
+and Chrome maintenance passed. Remove only the unused import; actual
+backend tests were not reached. In the reviewed live_scope context,
+convert local Denied to HTTP 403 inside the context so its existing
+ValueError-to-Pending mapping cannot cause retries of a rejected lease.
+
+The previously synthetic-only local Chromium entry now has a shared
+separate build function used by both the actual Chromium CI fixture and
+the backend image build. Package only the exact local HTML and bounded
+JS/CSS assets in a deterministic USTAR archive, with no extraction,
+absolute paths, symlinks, credentials or public frontend mount.
+The backend serves the root-owned immutable image archive only to the
+current Status credential and an unexpired, incomplete selected-client
+read lease in the exact reviewed scope; client adapter rejects redirects,
+foreign runtime, oversized, malformed or digest-mismatched packages.
+The asset read is non-authorizing and does not change the read journal.
+Add mounted HTTP and bounded archive regressions, build/package CI and
+checksums. The existing native RDP archive and ordinary frontend remain
+separate. No capability advertisement, worker process launch, browser
+DOM/cleanup proof, release operation or gate consumer change yet.
+The isolated worker and independent authenticated browser result remain
+the next required integration; no physical PASS claimed. Complete new
+CI is required.

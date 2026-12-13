@@ -6,18 +6,15 @@ import {spawn} from "node:child_process";
 import {createServer} from "node:http";
 import {mkdtemp,readFile,rm,stat} from "node:fs/promises";
 import {tmpdir} from "node:os";
-import {isAbsolute,join,resolve} from "node:path";
-import {fileURLToPath} from "node:url";
+import {isAbsolute,join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {performance} from "node:perf_hooks";
-import {build} from "vite";
-import react from "@vitejs/plugin-react";
+import {buildLocalControlRoom} from "./buildLocalControlRoomQualification.mjs";
 import {connectMachineBrowser,waitForMachineBrowserTarget} from "./runMachineBrowserRead.mjs";
 import {restrictedControlRows,formatDiagnosticValue} from "../src/utils/controlRoomReadValues.mjs";
 import {LOCAL_CONTROL_PATH,LOCAL_CONTROL_READ,LOCAL_CONTROL_REFRESH_MS} from "../src/qualification/localControlRoomContract.mjs";
 import {sample} from "../tests/fixtures/machineBrowserFixture.mjs";
 
-const root=resolve(fileURLToPath(new URL("..",import.meta.url)));
 const chrome=process.env.CHROME_PATH;
 assert.ok(typeof chrome==="string"&&isAbsolute(chrome)&&(await stat(chrome)).isFile());
 async function until(fn,ms=20000){
@@ -125,8 +122,7 @@ async function scenario(dist,stale){
 const directory=await mkdtemp(join(tmpdir(),"planiq-local-control-build-"));
 try{
   const dist=join(directory,"dist");
-  await build({configFile:false,root,publicDir:false,plugins:[react()],
-    build:{outDir:dist,emptyOutDir:false,rollupOptions:{input:join(root,"qualification-control-room.html")}}});
+  await buildLocalControlRoom(dist);
   await scenario(dist,false);
   await scenario(dist,true);
   console.log("LOCAL_CONTROL_ROOM_CHROMIUM_FIXTURE=PASS (synthetic only; physical qualification=false)");
