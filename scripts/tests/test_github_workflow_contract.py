@@ -99,7 +99,7 @@ def test_backend_ci_does_not_duplicate_dedicated_python_gates():
 
     # An excluded file must have an explicit, mandatory execution path.
     # Parse the actual step rather than accepting a new ignore-list exception.
-    steps = workflow["jobs"]["backend"]["steps"]
+    steps = workflow["jobs"]["backend-operational"]["steps"]
     browser_name = "Execute isolated real Chromium document and native RDP browser contracts"
     browser_steps = [step for step in steps if step.get("name") == browser_name]
     assert len(browser_steps) == 1
@@ -111,17 +111,14 @@ def test_backend_ci_does_not_duplicate_dedicated_python_gates():
         "python -m pytest -q -rA scripts/tests/test_clientflow_browser_document.py",
     ]
     assert steps.index(browser) < next(
-        i for i, step in enumerate(steps) if step.get("name") == "Run Python test suite")
+        i for i, step in enumerate(steps) if step.get("name") == "Execute ClientFlow synthetic end-to-end operational gate")
     assert not workflow["jobs"]["backend"].get("continue-on-error", False)
 
-    broad_start = source.index("- name: Run Python test suite")
-    operational_start = source.index("- name: Execute ClientFlow synthetic end-to-end operational gate")
-    legacy_start = source.index("- name: Execute legacy 1.1.19 capability parity gate")
-    host_start = source.index("  client-host-ubuntu-2604:")
-
-    broad = source[broad_start:operational_start]
-    operational = source[operational_start:legacy_start]
-    legacy = source[legacy_start:host_start]
+    core_steps = workflow["jobs"]["backend-core"]["steps"]
+    broad = next(step["run"] for step in core_steps if step["name"] == "Run Python test suite")
+    operational = next(step["run"] for step in steps if step["name"] == "Execute ClientFlow synthetic end-to-end operational gate")
+    operational += next(step["run"] for step in steps if step["name"] == "Execute isolated 5 / 10 / 15 / 50 / 100 ClientFlow fleet load gate")
+    legacy = next(step["run"] for step in core_steps if step["name"] == "Execute legacy 1.1.19 capability parity gate")
 
     path_re = re.compile(r"(?:backend|scripts)/tests/[A-Za-z0-9_./-]+\.py")
     ignored = {item.removeprefix("--ignore=") for item in re.findall(r"--ignore=((?:backend|scripts)/tests/[A-Za-z0-9_./-]+\.py)", broad)}
@@ -228,9 +225,9 @@ def test_frontend_proof_lanes_are_mandatory_parallel_and_preserve_required_gate(
             "Lint frontend",
             "Build production frontend",
             "Execute actual production-built machine browser read contract",
-            "Execute isolated local Control Room presentation and automatic refresh",
-            "Execute isolated local Control Room worker and retirement proof",
             "Execute isolated rendered ClientFlow browser qualification",
+            "Build exact isolated native RDP qualification browser",
+            "Execute exact built native RDP browser-worker startup proof",
         ),
         "frontend-livestream": (
             "Build exact isolated native RDP qualification browser",
@@ -240,8 +237,11 @@ def test_frontend_proof_lanes_are_mandatory_parallel_and_preserve_required_gate(
         "frontend-native-worker": (
             "Build exact isolated native RDP qualification browser",
             "Install coordinated Livestream fixture media dependency",
-            "Execute exact built native RDP browser-worker startup proof",
             "Execute exact coordinated Python browser-worker lifecycle",
+        ),
+        "frontend-control-room": (
+            "Execute isolated local Control Room presentation and automatic refresh",
+            "Execute isolated local Control Room worker and retirement proof",
         ),
     }
     assert gate["name"] == "Frontend contracts and build"
@@ -254,12 +254,14 @@ def test_frontend_proof_lanes_are_mandatory_parallel_and_preserve_required_gate(
         "CORE_RESULT": "${{ needs.frontend-core.result }}",
         "LIVESTREAM_RESULT": "${{ needs.frontend-livestream.result }}",
         "NATIVE_WORKER_RESULT": "${{ needs.frontend-native-worker.result }}",
+        "CONTROL_ROOM_RESULT": "${{ needs.frontend-control-room.result }}",
     }
     assert proof[0]["run"].splitlines() == [
         "set -euo pipefail",
         'test "$CORE_RESULT" = "success"',
         'test "$LIVESTREAM_RESULT" = "success"',
         'test "$NATIVE_WORKER_RESULT" = "success"',
+        'test "$CONTROL_ROOM_RESULT" = "success"',
     ]
     for lane, required_steps in expected.items():
         job = jobs[lane]
@@ -281,3 +283,50 @@ def test_frontend_proof_lanes_are_mandatory_parallel_and_preserve_required_gate(
     assert 'python scripts/prove_clientflow_native_rdp_browser_start.py --archive "$RUNNER_TEMP/native-rdp-qualification.tar" --coordinated' in python[-1]["run"]
     core = jobs["frontend-core"]["steps"]
     assert any("python -m pip install --require-hashes -r requirements-ci.lock.txt" in step.get("run", "") for step in core)
+
+def test_backend_parallel_proof_lanes_are_mandatory_and_isolated():
+    _, workflow = _load("ci.yml")
+    jobs = workflow["jobs"]
+    gate = jobs["backend"]
+    assert gate["name"] == "Backend, migrations and contracts"
+    assert gate["needs"] == ["backend-core", "backend-operational"]
+    assert gate["if"] == "${{ always() }}"
+    assert not gate.get("continue-on-error", False)
+    assert len(gate["steps"]) == 1
+    step = gate["steps"][0]
+    assert step["env"] == {
+        "CORE_RESULT": "${{ needs.backend-core.result }}",
+        "OPERATIONAL_RESULT": "${{ needs.backend-operational.result }}",
+    }
+    assert step["run"].splitlines() == [
+        "set -euo pipefail",
+        'test "$CORE_RESULT" = "success"',
+        'test "$OPERATIONAL_RESULT" = "success"',
+    ]
+    core, operational = jobs["backend-core"], jobs["backend-operational"]
+    assert core["services"] == operational["services"]
+    assert core["env"] == operational["env"]
+    for lane in (core, operational):
+        assert lane["runs-on"] == "ubuntu-latest"
+        assert not any(key in lane for key in ("needs", "if", "continue-on-error"))
+        assert not any("if" in step or "continue-on-error" in step for step in lane["steps"])
+        assert [step["name"] for step in lane["steps"]].count("Migrate empty PostgreSQL database to canonical head") == 1
+        assert any(step.get("run") == "python -m pip install --require-hashes -r requirements-ci.lock.txt" for step in lane["steps"])
+    core_names = [step["name"] for step in core["steps"]]
+    operational_names = [step["name"] for step in operational["steps"]]
+    assert "Verify migration runner is idempotent at head" in core_names
+    assert "Verify real GStreamer visual RGB and ordinary JPEG capture contracts" in core_names
+    assert "Audit production Python dependencies" in core_names
+    assert "Run Python test suite" in core_names
+    assert operational_names[-3:] == [
+        "Execute isolated real Chromium document and native RDP browser contracts",
+        "Execute ClientFlow synthetic end-to-end operational gate",
+        "Execute isolated 5 / 10 / 15 / 50 / 100 ClientFlow fleet load gate",
+    ]
+
+
+def test_parallel_source_ci_requires_exact_workflow_job_inventory():
+    from scripts import clientflow_qualification_source_ci as ci
+
+    _, workflow = _load("ci.yml")
+    assert {job["name"] for job in workflow["jobs"].values()} == ci.PARALLEL_CORE | ci.SCOPED
