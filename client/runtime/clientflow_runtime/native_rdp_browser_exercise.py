@@ -14,7 +14,7 @@ from .browser_document import _rpc, _url_identity
 from .browser_pixels import require
 from .native_rdp_browser_observation import (_observe_native_surface, _tree, _clip,
                                             EXPRESSION, OBSERVATION_PHASES)
-from .native_rdp_input_challenge import markers, PHASES, LEFT, RIGHT, ARM, FUNCTIONAL_SECONDS
+from .native_rdp_input_challenge import markers, pointer_arm_marker, PHASES, LEFT, RIGHT, ARM, FUNCTIONAL_SECONDS
 from .remote_desktop_visual_pattern import valid_marker
 
 STEP_SECONDS = 4
@@ -248,15 +248,17 @@ class Exercise:
             # recalculate a later gesture on an unreviewed surface.
             require(current == geometry)
 
-        # The initial code remains stable throughout all presentation
-        # actions. Arm pointer input with a separate real neutral click,
-        # then independently re-observe the same code and geometry.
+        # Presentation retains the initial code. A distinct armed checkpoint
+        # must be rendered by the local surface and observed through RDP
+        # before dispatching motion. An unchanged initial frame cannot
+        # acknowledge the neutral click or race ahead of local input.
         self.step("input_pointer_arm")
         await self.mouse("mouseMoved", middle)
         await self.mouse("mousePressed", middle, buttons=1, button="left", clickCount=1)
         await self.mouse("mouseReleased", middle, button="left", clickCount=1)
         self.step("input_pointer_armed_pixels")
-        await next_marker(0)
+        _, current = await self.see(pointer_arm_marker(seed))
+        require(current == geometry)
         self.step("input_pointer")
         await self.mouse("mouseMoved", left)
         self.step("input_pointer_pixels")

@@ -87,10 +87,14 @@ def main():
             nonlocal final_at
             if not ready or not focused_surface() or time.monotonic()-started>=HARD_SECONDS:
                 return False
-            if action(*args):
+            before = challenge.marker
+            advanced = action(*args)
+            # Arming, cancellation and phase changes all require a redraw.
+            # Only actual completion starts the final hold timer.
+            if challenge.marker != before:
                 area.queue_draw()
-                if challenge.phase=="complete":
-                    final_at=time.monotonic()
+            if advanced and challenge.phase == "complete":
+                final_at=time.monotonic()
             return True
 
         def xy(x,y):
@@ -98,7 +102,7 @@ def main():
 
         motion=Gtk.EventControllerMotion()
         motion.connect("motion",lambda _c,x,y:guarded(challenge.motion,*xy(x,y)))
-        motion.connect("leave",lambda _c:challenge.leave())
+        motion.connect("leave",lambda _c:guarded(challenge.leave))
         area.add_controller(motion)
 
         click=Gtk.GestureClick()

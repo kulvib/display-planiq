@@ -37,6 +37,17 @@ def markers(seed):
     return tuple(result)
 
 
+def pointer_arm_marker(seed):
+    """Independent, seed-bound synchronization checkpoint, not a gesture PASS."""
+    existing = markers(seed)
+    for retry in range(256):
+        digest = sha256(f"clientflow-rdp-input-v1:{seed}:pointer-armed:{retry}".encode("ascii")).digest()
+        marker = format(int.from_bytes(digest[:3], "big"), "024b")
+        if 6 <= marker.count("1") <= 18 and marker not in existing:
+            return marker
+    raise ValueError("Unable to derive pointer-arm checkpoint")
+
+
 def point(x,y):
     if (type(x) not in (int,float) or type(y) not in (int,float)
             or not math.isfinite(x) or not math.isfinite(y)
@@ -75,6 +86,7 @@ class InputChallenge:
 
     def __init__(self,seed):
         self._markers=markers(seed)
+        self._arm_marker=pointer_arm_marker(seed)
         self._phase=0
         self._pressed=False
         self._drag_origin=None
@@ -89,6 +101,8 @@ class InputChallenge:
 
     @property
     def marker(self):
+        if self.phase == "pointer" and self._pointer_armed:
+            return self._arm_marker
         return self._markers[self._phase]
 
     def _advance(self):
@@ -131,7 +145,8 @@ class InputChallenge:
             pressed,self._pressed=self._pressed,False
             self._pointer_armed=(pressed and type(count) is int and count==1
                                  and near(point(x,y),ARM))
-            # Arming never changes the visual marker or awards a gesture.
+            # Arming exposes a separate checkpoint but never advances the
+            # pointer phase or awards a gesture. A real motion must follow.
             return False
         if self.phase!="click":
             return False
