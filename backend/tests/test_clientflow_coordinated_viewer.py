@@ -173,3 +173,32 @@ def test_agent_route_dispatch_never_returns_internal_binding(monkeypatch):
     with pytest.raises(ValueError):
         broker._coordinated_agent_operation(3,SID,"request","grant","token",{"operation":"admit"})
     assert committed==[True,True]
+
+
+@pytest.mark.parametrize("damage",["none","foreign_generation","foreign_root","short","long","absolute","geometry","forged_actor"])
+def test_browser_receipt_is_correlated_but_not_physical_authority(damage):
+    binding=deepcopy(BINDING)
+    binding["rd"]["physical_display"]={"width":2560,"height":1080}
+    rows=trace()
+    rows[0].details["binding"]=rows[-1].details["binding"]=binding
+    generations=[str(uuid.uuid4()) for _ in range(3)]
+    for row in rows:
+        if row.event_type==lane.TRANSITION and row.details["operation"]=="heartbeat":
+            row.details["generation_id"]=generations[[ROOT,CHILD,RESTART].index(row.details["viewer_id"])]
+    value={"root":ROOT,"child":CHILD,"restart":RESTART,"generations":generations.copy(),
+        "video_geometry":{"width":1280,"height":540},"short_hidden_ms":26000,
+        "long_hidden_ms":30000,"absolute_ms":180000}
+    if damage=="foreign_generation": value["generations"][1]=str(uuid.uuid4())
+    if damage=="foreign_root": value["root"]=RESTART
+    if damage=="short": value["short_hidden_ms"]=30000
+    if damage=="long": value["long_hidden_ms"]=28000
+    if damage=="absolute": value["absolute_ms"]=170000
+    if damage=="geometry": value["video_geometry"]={"width":1280,"height":720}
+    if damage=="forged_actor": rows[1].actor_user_id=7
+    if damage=="none":
+        result=lane.verify_browser_receipt(value,rows,sid=SID,binding=binding,now=at(200))
+        assert result=={"browser_receipt_matches_server":True,"physical_qualification":False,
+                        "promotion_authorized":False,"deployment_authorized":False}
+    else:
+        with pytest.raises(ValueError):
+            lane.verify_browser_receipt(value,rows,sid=SID,binding=binding,now=at(200))

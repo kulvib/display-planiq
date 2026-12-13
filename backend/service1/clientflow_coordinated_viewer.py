@@ -397,3 +397,38 @@ def verify_trace(rows, *, sid, binding, now):
     return {"server_viewer_lifecycle_reverified": True, "browser_playback_verified": False,
             "tab_visibility_verified": False, "concurrent_operator_ui_verified": False,
             "physical_qualification": False, "promotion_authorized": False, "deployment_authorized": False}
+
+
+def verify_browser_receipt(value, rows, *, sid, binding, now):
+    """Correlate the owned browser receipt with the independent server trace.
+
+    This is still a supporting receipt: durable authenticated worker result,
+    current installation and functional RDP proof must be checked separately.
+    """
+    verify_trace(rows,sid=sid,binding=binding,now=now)
+    require(isinstance(value,dict) and set(value)=={"root","child","restart","generations",
+        "video_geometry","short_hidden_ms","long_hidden_ms","absolute_ms"},
+        "Exact coordinated browser receipt required")
+    root,child,restart=(value[k] for k in ("root","child","restart"))
+    require(root_id(root)==root and root_id(child)==root and child!=root
+            and root_id(restart)==restart and restart!=root,"Browser viewer identity differs")
+    receipts=[r.details for r in rows if r.event_type==TRANSITION and r.details["operation"]=="heartbeat"]
+    generations=value["generations"]
+    require(isinstance(generations,list) and len(generations)==3
+            and all(rd._uuid(g) for g in generations)
+            and all(any(r["viewer_id"]==identity and r["generation_id"]==generation
+                        for r in receipts) for identity,generation in zip((root,child,restart),generations)),
+            "Browser generation not in authenticated viewer journal")
+    geometry=value["video_geometry"]
+    require(isinstance(geometry,dict) and set(geometry)=={"width","height"}
+            and all(type(v) is int and 16<=v<=8192 for v in geometry.values())
+            and geometry["width"]*geometry["height"]<=32*1024*1024,
+            "Browser video geometry differs")
+    physical=binding["rd"]["physical_display"]
+    require(abs(geometry["width"]*physical["height"]-geometry["height"]*physical["width"])
+            <=max(physical.values())*4,"Browser video proportions differ")
+    for field,low,high in (("short_hidden_ms",24000,29999),("long_hidden_ms",29000,37000),
+                           ("absolute_ms",177000,185000)):
+        require(type(value[field]) is int and low<=value[field]<=high,"Browser lifecycle timing differs")
+    return {"browser_receipt_matches_server":True,"physical_qualification":False,
+            "promotion_authorized":False,"deployment_authorized":False}

@@ -497,6 +497,212 @@ async def source_geometry(ws,page_url,viewer_url,*,identity):
     raise RuntimeError("Stable complete RDP canvas not available")
 
 
+# Two real tabs in the same disposable Chrome. This exercise must be called
+# before mapping the finite physical input challenge. No root lease extension.
+COORDINATED_BROWSER_SECONDS=215
+COORDINATED_PLAYBACK_EXPRESSION="""new Promise(resolve=>{
+    const v=document.getElementById("coordinated-video");
+    if(!v||document.visibilityState!=="visible"||v.paused||!v.videoWidth||!v.videoHeight||
+       getComputedStyle(v).objectFit!=="contain"){resolve(null);return;}
+    let first=null;
+    const timer=setTimeout(()=>resolve(null),4000);
+    function check(_now,m){
+      if(!first){first=m;v.requestVideoFrameCallback(check);return;}
+      if(m.mediaTime>first.mediaTime&&m.presentedFrames>first.presentedFrames){
+        clearTimeout(timer);
+        resolve(document.visibilityState==="visible"&&!v.paused?
+            {width:v.videoWidth,height:v.videoHeight}:null);
+      }else v.requestVideoFrameCallback(check);
+    }
+    v.requestVideoFrameCallback(check);
+})"""
+COORDINATED_STATE_EXPRESSION="""(()=>{const e=document.querySelector('[data-testid="coordinated-livestream"]');
+  return e?{phase:e.dataset.phase,id:e.dataset.viewerId,generation:e.dataset.generationId}:null;})()"""
+COORDINATED_RESTART_EXPRESSION="""(()=>{const b=document.querySelector('[data-testid="desktop-livestream-restart"]');
+    const c=document.querySelector("canvas[aria-hidden=true]"),v=document.getElementById("coordinated-video");
+    if(!b||b.disabled||b.innerText.trim()!=="Start livestream"||!c||!v||!v.paused||v.getAttribute("src"))return null;
+    const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,width:c.width,height:c.height};})()"""
+
+
+def coordinated_target_pair(targets,port,rd_id,ls_id,rd_url,ls_url):
+    require(type(port) is int and 0<port<=65535 and isinstance(targets,list)
+            and all(isinstance(t,dict) for t in targets)
+            and rd_id!=ls_id and all(isinstance(x,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}",x)
+                                    for x in (rd_id,ls_id)))
+    pages=[target for target in targets if target.get("type")=="page"]
+    require(len(pages)==2 and {p.get("id") for p in pages}=={rd_id,ls_id})
+    result={}
+    for page in pages:
+        ident=page["id"]
+        require(page.get("url")== (rd_url if ident==rd_id else ls_url))
+        raw=page["webSocketDebuggerUrl"]
+        require(raw==f"ws://127.0.0.1:{port}/devtools/page/{ident}")
+        result[ident]=raw
+    return result[ls_id]
+
+
+def coordinated_targets(port,rd_id,ls_id,rd_url,ls_url):
+    opener=build_opener(ProxyHandler({}))
+    with opener.open(f"http://127.0.0.1:{port}/json/list",timeout=1) as response:
+        raw=response.read(65537)
+    require(len(raw)<=65536)
+    return coordinated_target_pair(json.loads(raw),port,rd_id,ls_id,rd_url,ls_url)
+
+
+def coordinated_playing(value,previous=None):
+    if not isinstance(value,dict) or value.get("phase")!="playing":
+        return None
+    require(set(value)=={"phase","id","generation"})
+    viewer,generation=value["id"],value["generation"]
+    coordinated_value({"operation":"media","viewer_id":viewer,"name":"index.m3u8"})
+    from .native_rdp_qualification_wire import canonical_uuid
+    require(canonical_uuid(generation))
+    return None if viewer==previous else (viewer,generation)
+
+
+def coordinated_root(viewer):
+    coordinated_value({"operation":"media","viewer_id":viewer,"name":"index.m3u8"})
+    return viewer.rsplit("-",1)[0].split("-")[-1]
+
+
+async def coordinated_browser_exercise(rd,*,profile,rd_url,rd_identity,viewer_url,rd_source,rd_tree,physical):
+    """Observe actual CDP tab switches, decoded video and restart in owned Chrome.
+
+    Returns compact local observations only, not a physical PASS or authority.
+    The caller must already have admitted the authenticated server viewer lane
+    and must close it before the native functional input challenge and result.
+    """
+    parsed=urlsplit(rd_url)
+    require(parsed.scheme=="http" and parsed.hostname=="localhost" and parsed.port
+            and parsed.path=="/qualification.html" and not parsed.query and not parsed.fragment
+            and not parsed.username and not parsed.password)
+    ls_url=f"http://localhost:{parsed.port}/coordinated-livestream.html"
+    port=int((profile/"DevToolsActivePort").read_text(encoding="ascii").splitlines()[0])
+    require(0<port<=65535)
+    ident=1000
+
+    async def rpc(peer,method,params=None,timeout=3):
+        nonlocal ident
+        ident+=1
+        return await asyncio.wait_for(_rpc(peer,ident,method,params),timeout=timeout)
+
+    async def evaluate(peer,expression,*,await_promise=False):
+        result=await rpc(peer,"Runtime.evaluate",{"expression":expression,"returnByValue":True,
+            "silent":True,"awaitPromise":await_promise},timeout=6 if await_promise else 3)
+        require("exceptionDetails" not in result)
+        return result.get("result",{}).get("value")
+
+    async def until(check,seconds):
+        end=time.monotonic()+seconds
+        while time.monotonic()<end:
+            value=await check()
+            if value:
+                return value
+            await asyncio.sleep(.1)
+        raise ValueError("Coordinated browser observation deadline")
+
+    async def visible(peer,expected):
+        return await evaluate(peer,"document.visibilityState")==expected
+
+    async def rd_geometry():
+        source,tree=await source_geometry(rd,rd_url,viewer_url,identity=rd_identity)
+        require(source==rd_source and tree==rd_tree)
+
+    async def playing(peer,previous=None):
+        async def sample():
+            return coordinated_playing(await evaluate(peer,COORDINATED_STATE_EXPRESSION),previous)
+        value=await until(sample,22)
+        geometry=await evaluate(peer,COORDINATED_PLAYBACK_EXPRESSION,await_promise=True)
+        require(isinstance(geometry,dict) and set(geometry)=={"width","height"}
+                and all(type(v) is int and 16<=v<=8192 for v in geometry.values())
+                and abs(geometry["width"]*physical[1]-geometry["height"]*physical[0])
+                    <=max(physical)*4)
+        return value,(geometry["width"],geometry["height"])
+
+    async def state_phase(peer,phase):
+        value=await evaluate(peer,COORDINATED_STATE_EXPRESSION)
+        return isinstance(value,dict) and value.get("phase")==phase
+
+    async with asyncio.timeout(COORDINATED_BROWSER_SECONDS):
+        info=(await rpc(rd,"Target.getTargetInfo"))["targetInfo"]
+        rd_id=info["targetId"]
+        require(info["type"]=="page" and info["url"]==rd_url)
+        ls_id=(await rpc(rd,"Target.createTarget",{"url":"about:blank","background":True}))["targetId"]
+        require(isinstance(ls_id,str) and ls_id!=rd_id)
+        try:
+            async def lookup():
+                try:
+                    return await asyncio.to_thread(coordinated_targets,port,rd_id,ls_id,rd_url,"about:blank")
+                except (ValueError,OSError,KeyError):
+                    return None
+            socket_url=await until(lookup,5)
+            async with connect(socket_url,open_timeout=2,close_timeout=1,max_size=65536) as ls:
+                async def activate(peer,target,other):
+                    await rpc(peer,"Target.activateTarget",{"targetId":target})
+                    await until(lambda:visible(peer,"visible"),5)
+                    await until(lambda:visible(other,"hidden"),5)
+
+                await activate(ls,ls_id,rd)
+                before=(await rpc(ls,"Page.getFrameTree"))["frameTree"]
+                require(before["frame"]["url"]=="about:blank" and not before.get("childFrames"))
+                started=time.monotonic()
+                nav=await rpc(ls,"Page.navigate",{"url":ls_url})
+                require(not nav.get("errorText") and not nav.get("isDownload")
+                        and nav["frameId"]==before["frame"]["id"] and nav.get("loaderId"))
+                ls_identity=(nav["frameId"],nav["loaderId"],_url_identity(ls_url))
+                (root,generation),geometry=await playing(ls)
+                require(_frame(await rpc(ls,"Page.getFrameTree"))==ls_identity
+                        and coordinated_root(root)==root.rsplit("-",1)[1])
+                await asyncio.to_thread(coordinated_targets,port,rd_id,ls_id,rd_url,ls_url)
+
+                hidden=time.monotonic()
+                await activate(rd,rd_id,ls)
+                await rd_geometry()
+                await asyncio.sleep(max(0,26-(time.monotonic()-hidden)))
+                await activate(ls,ls_id,rd)
+                short_ms=round((time.monotonic()-hidden)*1000)
+                require(24000<=short_ms<30000)
+                (same,same_generation),same_geometry=await playing(ls)
+                require((same,same_generation,same_geometry)==(root,generation,geometry))
+
+                hidden=time.monotonic()
+                await activate(rd,rd_id,ls)
+                await rd_geometry()
+                await until(lambda:state_phase(ls,"inactive"),37)
+                long_ms=round((time.monotonic()-hidden)*1000)
+                require(29000<=long_ms<=37000)
+                await activate(ls,ls_id,rd)
+                (child,child_generation),child_geometry=await playing(ls,root)
+                require(coordinated_root(child)==coordinated_root(root) and child_geometry==geometry)
+                await until(lambda:state_phase(ls,"expired"),185)
+                absolute_ms=round((time.monotonic()-started)*1000)
+                require(177000<=absolute_ms<=185000)
+                button=await evaluate(ls,COORDINATED_RESTART_EXPRESSION)
+                require(isinstance(button,dict) and set(button)=={"x","y","width","height"}
+                        and (button["width"],button["height"])==geometry
+                        and all(type(button[k]) in (int,float) and 0<=button[k]<=16384 for k in ("x","y")))
+                point={k:button[k] for k in ("x","y")}
+                await rpc(ls,"Input.dispatchMouseEvent",{"type":"mouseMoved",**point})
+                await rpc(ls,"Input.dispatchMouseEvent",{"type":"mousePressed",**point,
+                    "button":"left","buttons":1,"clickCount":1})
+                await rpc(ls,"Input.dispatchMouseEvent",{"type":"mouseReleased",**point,
+                    "button":"left","buttons":0,"clickCount":1})
+                (restart,restart_generation),restart_geometry=await playing(ls,child)
+                require(coordinated_root(restart)!=coordinated_root(root)
+                        and coordinated_root(restart)==restart.rsplit("-",1)[1] and restart_geometry==geometry
+                        and _frame(await rpc(ls,"Page.getFrameTree"))==ls_identity)
+                await activate(rd,rd_id,ls)
+                await rd_geometry()
+                return {"root":root,"child":child,"restart":restart,
+                    "generations":[generation,child_generation,restart_generation],
+                    "video_geometry":{"width":geometry[0],"height":geometry[1]},
+                    "short_hidden_ms":short_ms,"long_hidden_ms":long_ms,"absolute_ms":absolute_ms}
+        finally:
+            # Close only the tab created by this routine, then restore owned RD.
+            await rpc(rd,"Target.closeTarget",{"targetId":ls_id})
+            await rpc(rd,"Target.activateTarget",{"targetId":rd_id})
+
+
 def retire(process):
     try:
         os.killpg(process.pid,signal.SIGTERM)

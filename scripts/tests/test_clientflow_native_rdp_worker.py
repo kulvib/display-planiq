@@ -602,3 +602,37 @@ def test_coordinated_loopback_http_adapter_real_requests():
         thread.join(timeout=3)
         server.server_close()
         assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("damage",["none","extra","missing","wrong_url","wrong_socket","same_id","foreign_id"])
+def test_coordinated_target_pair_is_exactly_two_owned_pages(damage):
+    rd_url="http://localhost:12345/qualification.html"
+    ls_url="http://localhost:12345/coordinated-livestream.html"
+    pages=[{"type":"page","id":"RD","url":rd_url,
+            "webSocketDebuggerUrl":"ws://127.0.0.1:23456/devtools/page/RD"},
+           {"type":"page","id":"LS","url":ls_url,
+            "webSocketDebuggerUrl":"ws://127.0.0.1:23456/devtools/page/LS"}]
+    rd_id,ls_id="RD","LS"
+    if damage=="extra": pages.append(dict(pages[1],id="extra"))
+    if damage=="missing": pages.pop()
+    if damage=="wrong_url": pages[1]["url"]="http://localhost:12345/other"
+    if damage=="wrong_socket": pages[1]["webSocketDebuggerUrl"]="ws://example.invalid:23456/devtools/page/LS"
+    if damage=="same_id": ls_id=rd_id
+    if damage=="foreign_id": pages[1]["id"]="foreign"
+    if damage=="none":
+        assert worker.coordinated_target_pair(pages,23456,rd_id,ls_id,rd_url,ls_url)==pages[1]["webSocketDebuggerUrl"]
+    else:
+        with pytest.raises(ValueError):
+            worker.coordinated_target_pair(pages,23456,rd_id,ls_id,rd_url,ls_url)
+
+
+def test_coordinated_playback_state_requires_exact_generation_and_identity():
+    root="cf-viewer-v3-"+"a"*32+"-"+"a"*32
+    value={"phase":"playing","id":root,"generation":SID}
+    assert worker.coordinated_playing(value)==(root,SID)
+    assert worker.coordinated_playing(value,root) is None
+    assert worker.coordinated_playing(dict(value,phase="waiting")) is None
+    assert worker.coordinated_root(root)=="a"*32
+    for bad in (dict(value,generation="wrong"),dict(value,id="wrong"),dict(value,extra=True)):
+        with pytest.raises(ValueError):
+            worker.coordinated_playing(bad)
