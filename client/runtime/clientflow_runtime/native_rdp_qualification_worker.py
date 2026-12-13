@@ -166,6 +166,8 @@ class LocalBrowser:
         self.failed=asyncio.Event()
         self.stopped=asyncio.Event()
         self.mapped=asyncio.get_running_loop().create_future()
+        self.input_completed=asyncio.Event()
+        self.input_completion_requested=False
         self.completed=False
         self.uplink_lock=asyncio.Lock()
         self.first_packet=False
@@ -243,6 +245,14 @@ class LocalBrowser:
                     and frame["mime"]==coordinated_mime(pending["value"]))
             pending.update(size=frame["size"],mime=frame["mime"])
 
+    async def complete_input(self):
+        require(self.mapped.done() and not self.input_completion_requested
+                and not self.failed.is_set() and not self.completed)
+        self.mapped.result()
+        self.input_completion_requested=True
+        await self.wire.send({"type":"qualification_complete"})
+        await self.wait(self.input_completed.wait(),15)
+
     async def publish_result(self,result):
         async with self.uplink_lock:
             require(not self.completed and not self.failed.is_set()
@@ -309,6 +319,10 @@ class LocalBrowser:
                             require(not self.mapped.done() and type(frame["deadline"]) in (int,float)
                                     and 0<frame["deadline"]-time.monotonic()<=FUNCTIONAL_SECONDS)
                             self.mapped.set_result(frame["deadline"])
+                        elif frame=={"type":"qualification_completed"}:
+                            require(self.input_completion_requested and not self.input_completed.is_set()
+                                    and self.mapped.done() and not self.completed)
+                            self.input_completed.set()
                         else:
                             require(frame=={"type":"stop"} and self.completed)
                             self.stopped.set()
@@ -805,6 +819,7 @@ async def run_browser(wire,header,assets,*,startup_timeout=35):
                             diagnostic=report_exercise_failure,expected_tree=tree),max(0,deadline-time.monotonic()))
                         startup_phase("exercise_complete")
                         await asyncio.sleep(FINAL_SECONDS)
+                        await local.complete_input()
                         await local.publish_result(result)
                         await local.wait(local.stopped.wait(),12)
                     startup_phase("cdp_closed")

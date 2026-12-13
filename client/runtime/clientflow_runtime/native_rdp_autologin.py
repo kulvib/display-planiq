@@ -198,6 +198,32 @@ async def begin_machine_native_rdp_input(reader,writer,*,session_id,request_id,s
         raise AutologinUnavailable("RDP_INPUT_SURFACE_UNVERIFIED") from exc
 
 
+async def complete_machine_native_rdp_input(reader,writer,*,session_id,request_id,seed):
+    """Retire the exact completed input surface; keep the physical lease owned."""
+    _validate_binding(session_id)
+    _validate_binding(request_id)
+    digest=_qualification_digest(seed)
+    peer=writer.get_extra_info("socket")
+    if peer is None or struct.unpack("3i",peer.getsockopt(
+            socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1] != 0:
+        raise AutologinUnavailable("RDP_LIFECYCLE_UNTRUSTED")
+    message={"type":"qualification_complete","session_id":session_id,
+             "request_id":request_id,"sequence":2}
+    try:
+        writer.write(json.dumps(message,separators=(",",":")).encode("ascii")+b"\\n")
+        await asyncio.wait_for(writer.drain(),timeout=3)
+        frame=await asyncio.wait_for(reader.readline(),timeout=12)
+        if not frame or len(frame)>MAX_REPLY or not frame.endswith(b"\\n"):
+            raise AutologinUnavailable("RDP_INPUT_COMPLETION_UNVERIFIED")
+        receipt=json.loads(frame.decode("ascii"))
+        expected={**message,"type":"qualification_completed","seed_sha256":digest}
+        if type(receipt) is not dict or receipt != expected or type(receipt["sequence"]) is not int:
+            raise AutologinUnavailable("RDP_INPUT_COMPLETION_RECEIPT_INVALID")
+        return receipt
+    except (OSError,ValueError,UnicodeError,asyncio.TimeoutError) as exc:
+        raise AutologinUnavailable("RDP_INPUT_COMPLETION_UNVERIFIED") from exc
+
+
 async def finish_managed_native_rdp_login(reader, writer, *, session_id, request_id, sequence,
                                           qualification_seed=None):
     """Explicitly close an owned local lease and require its root receipt.
@@ -210,7 +236,7 @@ async def finish_managed_native_rdp_login(reader, writer, *, session_id, request
     _validate_binding(session_id)
     _validate_binding(request_id)
     if (type(sequence) is not int or not 1 <= sequence <= 1000000
-            or (qualification_seed is not None and sequence != 2)):
+            or (qualification_seed is not None and sequence not in (2,3))):
         raise AutologinUnavailable("INVALID_FINISH_SEQUENCE")
     digest=_qualification_digest(qualification_seed) if qualification_seed is not None else None
     peer = writer.get_extra_info("socket")

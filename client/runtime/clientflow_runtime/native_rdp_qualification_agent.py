@@ -21,7 +21,7 @@ from urllib.request import HTTPRedirectHandler,HTTPSHandler,Request,build_opener
 import websockets
 
 from .native_rdp_autologin import (open_managed_native_rdp_login,begin_machine_native_rdp_input,
-                                  finish_managed_native_rdp_login)
+                                  finish_managed_native_rdp_login,complete_machine_native_rdp_input)
 from .native_rdp_forwarder import forward_native_rdp
 from .native_rdp_https_peer import NativeHttpsAgentPeer,make_agent_https_request
 from .native_rdp_input_challenge import FUNCTIONAL_SECONDS
@@ -128,9 +128,10 @@ def machine_peer(transport,ssl_context,order):
         ping_interval=15,ping_timeout=15)
 
 
-async def bridge(wire,peer,forward_task,root_reader,root_writer,order,*,coordinated=None):
+async def bridge(wire,peer,forward_task,root_reader,root_writer,order,*,coordinated=None,separate_completion=False):
     sid,rid,seed=(order[k] for k in ("session_id","request_id","seed"))
     mapped_task=None
+    completed_input=None
     media_task=None
     sequence=0
 
@@ -159,7 +160,7 @@ async def bridge(wire,peer,forward_task,root_reader,root_writer,order,*,coordina
             raise
 
     async def uplink():
-        nonlocal mapped_task,media_task,sequence
+        nonlocal mapped_task,completed_input,media_task,sequence
         while True:
             value=await wire.recv()
             if isinstance(value,bytes):
@@ -167,6 +168,14 @@ async def bridge(wire,peer,forward_task,root_reader,root_writer,order,*,coordina
             elif value=={"type":"begin"}:
                 require(mapped_task is None and not forward_task.done())
                 mapped_task=asyncio.create_task(map_surface())
+            elif value=={"type":"qualification_complete"}:
+                require(separate_completion and completed_input is None
+                        and mapped_task is not None and mapped_task.done()
+                        and not forward_task.done())
+                mapped_task.result()
+                completed_input=await complete_machine_native_rdp_input(root_reader,root_writer,
+                    session_id=sid,request_id=rid,seed=seed)
+                await wire.send({"type":"qualification_completed"})
             elif isinstance(value,dict) and value.get("type")=="coordinated_request":
                 require(coordinated is not None and set(value)=={"type","id","value"}
                         and type(value["id"]) is int and value["id"]==sequence+1
@@ -182,6 +191,9 @@ async def bridge(wire,peer,forward_task,root_reader,root_writer,order,*,coordina
                 require(isinstance(value,dict) and set(value)=={"type","browser"}
                         and value["type"]=="result" and mapped_task is not None and mapped_task.done()
                         and isinstance(value["browser"],dict))
+                if separate_completion:
+                    require(completed_input is not None)
+                    return mapped_task.result(),value["browser"],completed_input
                 return mapped_task.result(),value["browser"]
 
     async def downlink():
@@ -248,8 +260,9 @@ async def run_job(transport,ssl_context,job):
                             ssl_context=ssl_context,functional=True))
                         await wire.send({"type":"ready"})
                         job.phase="functional_exercise"
-                        mapped,browser=await bridge(wire,peer,forward_task,root_reader,root_writer,order,
-                            coordinated=lambda value:coordinated_request(transport,ssl_context,order,value))
+                        mapped,browser,completed_input=await bridge(wire,peer,forward_task,root_reader,root_writer,order,
+                            coordinated=lambda value:coordinated_request(transport,ssl_context,order,value),
+                            separate_completion=True)
                 finally:
                     if forward_task is not None:
                         forward_task.cancel()
@@ -261,7 +274,7 @@ async def run_job(transport,ssl_context,job):
                 await wire.expect("browser_closed",timeout=12)
                 job.phase="root_cleanup"
                 cleaned=await finish_managed_native_rdp_login(root_reader,root_writer,
-                    session_id=sid,request_id=rid,sequence=2,qualification_seed=seed)
-                return {"mapped":mapped,"browser":browser,"cleaned":cleaned}
+                    session_id=sid,request_id=rid,sequence=3,qualification_seed=seed)
+                return {"mapped":mapped,"browser":browser,"input_completed":completed_input,"cleaned":cleaned}
         finally:
             await wire.close()

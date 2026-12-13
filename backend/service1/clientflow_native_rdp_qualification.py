@@ -243,13 +243,21 @@ def _functional_transport(row, start, receipt, bound, *, now):
 
 
 def _functional_browser(result, row, order, bound):
-    require(isinstance(result,dict) and set(result)=={"mapped","browser","cleaned"},
+    require(isinstance(result,dict) and set(result) in ({"mapped","browser","cleaned"},
+            {"mapped","browser","input_completed","cleaned"}),
             "Functional RDP root/browser proof missing")
     common = {"session_id":row.id,"request_id":order["request_id"],"seed_sha256":order["seed_sha256"]}
     mapped, cleaned = result["mapped"], result["cleaned"]
+    finish_sequence=2
+    if "input_completed" in result:
+        completed=result["input_completed"]
+        require(isinstance(completed,dict) and completed == {**common,
+            "type":"qualification_completed","sequence":2} and type(completed["sequence"]) is int,
+            "Independent root input completion differs")
+        finish_sequence=3
     require(isinstance(mapped,dict) and mapped == {**common,"type":"qualification_mapped","sequence":1}
             and type(mapped["sequence"]) is int
-            and isinstance(cleaned,dict) and cleaned == {**common,"type":"finished","sequence":2,
+            and isinstance(cleaned,dict) and cleaned == {**common,"type":"finished","sequence":finish_sequence,
                 "cleanup":"verified","input_challenge":"completed"}
             and type(cleaned["sequence"]) is int, "Functional RDP root receipt differs")
     browser = result["browser"]

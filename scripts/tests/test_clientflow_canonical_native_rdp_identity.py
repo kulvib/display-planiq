@@ -322,3 +322,22 @@ def test_canonical_machine_lease_actual_socket_sequence(monkeypatch,case):
     assert calls[-1]=="physical_cleanup"
     if case in ("bad_sequence","wrong_session","no_completion","renew","eof"):
         assert "abort" in calls
+
+
+@pytest.mark.parametrize("damage",["none","wrong_sequence","duplicate","wrong_session","wrong_request","extra"])
+def test_canonical_split_input_completion_is_single_exact_root_action(damage):
+    ipc=importlib.import_module(PACKAGE+".clientflow_63d53_rdp_ipc")
+    request={"session_id":str(uuid.uuid4()),"request_id":str(uuid.uuid4())}
+    value={**request,"type":"qualification_complete","sequence":2}
+    previous=1
+    if damage=="wrong_sequence": value["sequence"]=True
+    if damage=="duplicate": previous=2
+    if damage=="wrong_session": value["session_id"]=str(uuid.uuid4())
+    if damage=="wrong_request": value["request_id"]=str(uuid.uuid4())
+    if damage=="extra": value["renew"]=True
+    if damage=="none":
+        assert ipc.validate_qualification_complete(value,request,previous)==2
+        assert ipc.validate_finish({**request,"type":"finish","sequence":3},request,2)==3
+    else:
+        with pytest.raises(ipc.IpcDenied):
+            ipc.validate_qualification_complete(value,request,previous)

@@ -636,3 +636,58 @@ def test_coordinated_playback_state_requires_exact_generation_and_identity():
     for bad in (dict(value,generation="wrong"),dict(value,id="wrong"),dict(value,extra=True)):
         with pytest.raises(ValueError):
             worker.coordinated_playing(bad)
+
+
+def test_agent_split_input_completion_keeps_independent_root_receipt(monkeypatch):
+    async def run():
+        incoming=asyncio.Queue()
+        sent=[]
+        root_actions=[]
+        class Local:
+            async def recv(self): return await incoming.get()
+            async def send(self,value):
+                sent.append(value)
+                if value.get("type")=="mapped":
+                    await incoming.put({"type":"qualification_complete"})
+                elif value=={"type":"qualification_completed"}:
+                    await incoming.put({"type":"result","browser":{"actual":True}})
+        class Peer:
+            def __aiter__(self): return self
+            async def __anext__(self): await asyncio.Future()
+        async def begin(*a,**k):
+            root_actions.append("begin")
+            return {"root":"mapped"}
+        async def complete(*a,**k):
+            assert k["session_id"]==SID and k["request_id"]==RID
+            root_actions.append("complete")
+            return {"root":"completed"}
+        monkeypatch.setattr(agent,"begin_machine_native_rdp_input",begin)
+        monkeypatch.setattr(agent,"complete_machine_native_rdp_input",complete)
+        await incoming.put({"type":"begin"})
+        forward=asyncio.create_task(asyncio.sleep(100))
+        try:
+            result=await agent.bridge(Local(),Peer(),forward,None,None,order(),separate_completion=True)
+            assert result==({"root":"mapped"},{"actual":True},{"root":"completed"})
+            assert root_actions==["begin","complete"]
+            assert sent[-1]=={"type":"qualification_completed"}
+        finally:
+            forward.cancel()
+            await asyncio.gather(forward,return_exceptions=True)
+    asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+def test_worker_split_input_completion_requires_mapped_root():
+    async def run():
+        class LocalWire:
+            async def send(self,value):
+                assert value=={"type":"qualification_complete"}
+                local.input_completed.set()
+        local=worker.LocalBrowser(LocalWire(),{}, {})
+        with pytest.raises(ValueError):
+            await local.complete_input()
+        local.mapped.set_result(1)
+        await local.complete_input()
+        assert local.input_completion_requested and local.input_completed.is_set()
+        with pytest.raises(ValueError):
+            await local.complete_input()
+    asyncio.run(asyncio.wait_for(run(),timeout=5))

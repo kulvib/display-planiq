@@ -257,3 +257,22 @@ def test_public_agent_event_cannot_mint_coordinated_viewer_journal(kind):
         record_remote_desktop_event(SimpleNamespace(get=lambda *a:row),
             client_id=42,session_id=row.id,event_type=kind,details={})
     assert exc.value.status_code==403
+
+
+@pytest.mark.parametrize("damage",["none","wrong_sequence","wrong_request","wrong_seed","wrong_final","missing"])
+def test_split_input_completion_is_independently_bound_to_root_cleanup(damage):
+    now,bound,row,start,transport,proof=functional_fixture()
+    result=proof.details["result"]
+    result["input_completed"]={k:result["mapped"][k] for k in ("session_id","request_id","seed_sha256")}
+    result["input_completed"].update(type="qualification_completed",sequence=2)
+    result["cleaned"]["sequence"]=3
+    if damage=="wrong_sequence": result["input_completed"]["sequence"]=True
+    if damage=="wrong_request": result["input_completed"]["request_id"]="foreign"
+    if damage=="wrong_seed": result["input_completed"]["seed_sha256"]="f"*64
+    if damage=="wrong_final": result["cleaned"]["sequence"]=2
+    if damage=="missing": del result["input_completed"]
+    if damage=="none":
+        assert q.verify_functional(row,start,transport,proof,bound,now=now)["physical_cleanup_verified"]
+    else:
+        with pytest.raises(ValueError):
+            q.verify_functional(row,start,transport,proof,bound,now=now)
