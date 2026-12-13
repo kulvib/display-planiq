@@ -446,7 +446,6 @@ def test_coordinated_media_wire_is_separate_from_rdp_frames():
 
 
 def test_coordinated_adapter_requires_admission_and_correlates_chunked_responses():
-    import json
     async def run():
         sent=asyncio.Queue()
         class LocalWire:
@@ -528,3 +527,78 @@ def test_coordinated_agent_bridge_keeps_media_off_rdp_relay(monkeypatch):
             forward.cancel()
             await asyncio.gather(forward,return_exceptions=True)
     asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+def test_coordinated_loopback_http_adapter_real_requests():
+    import http.client
+    import json
+    import threading
+
+    identity="cf-viewer-v3-"+"a"*32+"-"+"a"*32
+    calls=[]
+    def coordinated(value):
+        calls.append(value)
+        if value["operation"]=="heartbeat":
+            return json.dumps({"viewer_id":identity,"generation_id":SID,
+                               "generation_state":"running"}).encode("ascii"),"application/json"
+        if value["operation"]=="leave":
+            return json.dumps({"viewer_id":identity,"retired":True}).encode("ascii"),"application/json"
+        return b"actual-media-bytes",wire.coordinated_mime(value)
+
+    server=worker.page_server({"/qualification.html":b"<html></html>"},coordinated)
+    server.ws_origin="ws://localhost:12345"
+    thread=threading.Thread(target=server.serve_forever,daemon=True)
+    thread.start()
+    origin=f"http://localhost:{server.server_port}"
+    host=f"localhost:{server.server_port}"
+
+    def request(method,path,value=None,headers=None):
+        connection=http.client.HTTPConnection("127.0.0.1",server.server_port,timeout=3)
+        try:
+            actual={"Host":host}
+            if value is not None:
+                actual.update({"Origin":origin,"Content-Type":"application/json"})
+            actual.update(headers or {})
+            body=json.dumps(value).encode("ascii") if value is not None else None
+            connection.request(method,path,body=body,headers=actual)
+            response=connection.getresponse()
+            raw=response.read()
+            return response.status,dict(response.getheaders()),raw
+        finally:
+            connection.close()
+
+    heartbeat={"operation":"heartbeat","viewer_id":identity,"source":"desktop_visible:1"}
+    media_path=f"/coordinated/media/{identity}/g-{SID}-segment-000000001.ts"
+    try:
+        status,headers,_=request("GET","/qualification.html")
+        assert status==200 and "media-src 'self' blob:" in headers["Content-Security-Policy"]
+        status,headers,raw=request("POST","/coordinated/viewer",heartbeat)
+        assert status==200 and headers["Cache-Control"]=="no-store"
+        assert json.loads(raw)["generation_id"]==SID
+        status,headers,raw=request("GET",media_path)
+        assert status==200 and headers["Content-Type"]=="video/mp2t" and raw==b"actual-media-bytes"
+        assert calls==[heartbeat,{"operation":"media","viewer_id":identity,
+                                  "name":f"g-{SID}-segment-000000001.ts"}]
+        for method,path,value,headers in (
+            ("POST","/coordinated/viewer",heartbeat,{"Origin":"https://other.invalid"}),
+            ("POST","/coordinated/viewer",heartbeat,{"Authorization":"Bearer forbidden"}),
+            ("POST","/coordinated/viewer",heartbeat,{"Cookie":"forbidden=1"}),
+            ("POST","/coordinated/viewer",{"operation":"admit"},{}),
+            ("POST","/coordinated/viewer",{"operation":"close"},{}),
+            ("GET",media_path+"?foreign=1",None,{}),
+            ("GET",f"/coordinated/media/{identity}/../private",None,{}),
+            ("GET",media_path,None,{"Host":"other.invalid"}),
+            ("HEAD",media_path,None,{}),
+        ):
+            status,_,_=request(method,path,value,headers)
+            assert status in {403,404,503}
+        assert len(calls)==2
+        leave={"operation":"leave","viewer_id":identity,"source":"desktop_absolute_timeout"}
+        status,_,raw=request("POST","/coordinated/viewer",leave)
+        assert status==200 and json.loads(raw)=={"viewer_id":identity,"retired":True}
+        assert calls[-1]==leave
+    finally:
+        server.shutdown()
+        thread.join(timeout=3)
+        server.server_close()
+        assert not thread.is_alive()
