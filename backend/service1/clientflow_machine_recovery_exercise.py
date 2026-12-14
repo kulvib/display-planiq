@@ -121,6 +121,18 @@ REVIEW_PINS = (
         "guard_sha256": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
         "unit_sha256": "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
     },
+    # 69F-I353: closed revision 17; exact reviewed original 1266/1267 components.
+    # Require independent archive extraction verification and existing live gates.
+    {
+        "registry_sha256": "19c525e1f801f3992abbe15803fe73d6229ac5f286e7716a458244296fd33a20",
+        "source_release_id": "clientflow-1.4.16-seq-1266",
+        "target_release_id": "clientflow-1.4.17-seq-1267",
+        "source_bundle_sha256": "b5c1a91f14e5214ca9cf2f9a3e0856d27b2606dcff6bedc9fd8183a47333246c",
+        "target_bundle_sha256": "496c4343e86211e00f45a4e9c1e7b100a8c2e4c0d6238b70471bd2058b0eb09d",
+        "target_source_commit": "8e655c4155a4a6275fed87ae6debc30533751af9",
+        "guard_sha256": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
+        "unit_sha256": "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
+    },
 )
 KEYS = {"registry_sha256", "source_release_id", "target_release_id",
         "source_bundle_sha256", "target_bundle_sha256", "target_source_commit",
