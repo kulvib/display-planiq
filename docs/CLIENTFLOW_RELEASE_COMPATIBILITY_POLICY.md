@@ -193,3 +193,6 @@ the real revision-7 source activation has separate regression tests and
 the real single-node candidate still has its fail-closed startup test.
 No physical acceptance, local rollback, general compatibility certification
 or ordinary Update/Rollback authority is granted by this source change.
+
+## I335 — consolidated documentation handoff
+Permanent local retention target is active plus two previous verified releases; temporary transaction and protected recovery dependencies may require more files until safely reconciled. This is not a reason to delete dependencies or count arbitrary directories as eligible versions. Review actual installed identities, compatibility, archive/registry and authenticated inventory independently of the three ordinary server packages. Candidate 1267 remains source preparation; latest documented 1266 qualification is not portable. The [documentation index](CLIENTFLOW_DOCUMENTATION_INDEX.md) identifies current guidance versus historical evidence. Final #613 audit must be grounded in actual deployed and physically qualified versions, with unresolved deviations explicit. No evidence or authority granted here.

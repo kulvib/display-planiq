@@ -66,6 +66,8 @@ The permanent operator workflow is organization and client selection, version se
 
 ## Documentation maintenance
 
+Start with the [documentation index and consolidation audit](docs/CLIENTFLOW_DOCUMENTATION_INDEX.md), [operations guide](DRIFTSVEJLEDNING.md), [33-gate index](docs/PLANIQ_DISPLAY_69F_C_QUALIFICATION_GATES.md) and [terminal/Wi-Fi guide](docs/CLIENTFLOW_TERMINAL_HJAELP_OG_WIFI_VEJLEDNING_20261113.md). The latest source candidate is not the installed release. Historical reports are evidence, not current operating instructions.
+
 Every change to ClientFlow runtime, release handling, API/schema, security or operator UX must update the affected current documentation in the same reviewed change. Current normative entry points are this README, [compatibility policy](docs/CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md), [release procedure](CLIENTFLOW_RELEASE_PROCEDURE.md), [current release runbook and workflow checklist](docs/CLIENTFLOW_RELEASE_RUNBOOK.md) and the two installation/rollback guides under `client/release/docs/`. Treat phase reports, historic README notes, approved records and archived test evidence as point-in-time evidence, not current operating instructions. Preserve immutable historical evidence and distinguish actual verified behavior, planned behavior and open gates. Review cross-references, actual source, and current authenticated deployment evidence before claiming documentation is current; update the integrity manifest for changed tracked documents. See the compatibility policy for mandatory release documentation and evidence requirements.
 
 ## ClientFlow release model

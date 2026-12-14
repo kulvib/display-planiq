@@ -1,6 +1,6 @@
 # ClientFlow – vejledning til terminalens hjælpescripts
 
-**Gælder:** den foreslåede kildeændring efter ClientFlow 1.3.43 / sekvens 1244. Dette dokument og terminalmenuens vejledninger er **ikke** en installeret release. Kør først nye hjælpere på en fysisk overvåget testklient efter godkendt CI og release-pilot.
+**Gælder:** kildekoden efter #623, med I335-opdatering. Oprindelig vejledning fra 13. november 2026 er historisk; verificér faktisk deployet frontend og klientrelease før brug. Nye hjælpere verificeres på fysisk overvåget testklient under almindelig releaseproces, aldrig separat pilotrelease.
 
 ## Før du vælger et hjælpescript
 
@@ -42,11 +42,39 @@ Udfør **kun** denne test, hvis nogen fysisk kan gendanne forbindelse ved fejl. 
 
 ## Beslutninger for kataloget
 
-- **Bevar alle 20 eksisterende/foreslåede hjælpere:** Hver har et særskilt kontrolområde. Den nye menu viser ikke længere rå bash-kode som eneste forklaring.
+- **Bevar de 21 registrerede hjælpere i den aktuelle kildekode:** Hver har et særskilt kontrolområde. Den nye menu viser ikke længere rå bash-kode som eneste forklaring.
 - **Ingen sletninger uden dokumenteret overlap eller fejl:** `ClientFlow samlet status` er overblik; målrettede helpers er nødvendige til dybere diagnose. Loghjælperne undersøger andre tids- og procesforløb end statuskommandoerne.
 - **Ingen tavse ændringer:** Diagnostik og loglæsning er adskilt fra WiFi-profilskrivning og aktiv netværkstest. WiFi-test kræver menneskelig bekræftelse.
 - **Statisk verificering er ikke fysisk godkendelse:** Bash-syntaks, sikrede parametre og UI-kontrakter testes automatisk. Den faktiske WiFi-oprettelse, checkpoint, rollback og kiosk-recovery skal verificeres på Ubuntu 26.04-testklienten før produktion.
 
 ## Status og udrulning
 
-Denne kildepakke må ikke anvendes direkte på den aktive 1.3.43/1244-klient. Før release kræves samlet GitHub CI, sikkerhedsaudit, fysisk pilot og eksplicit godkendelse. Den tidligere observerede Mutter/PipeWire-fejl kræver fortsat yderligere årsagsanalyse; terminalvejledningerne løser ikke den fejl i sig selv.
+#623 rettede konkret Bash IFS-trim af SSID og adgangskode samt GLib-keyfile whitespace-kodning. Bogstavelige mellemrum, tabulatorer og backslash bevares i genererede keyfiles; eksisterende adgangs- og rollbackkrav er uændrede. Regressionen bruger de faktiske Bash-linjer med syntetiske værdier. CI 49164349200 og main CI 49164987968 passerede. Det er ikke bevis for faktisk NetworkManager-aktivering, SSID/PSK-roundtrip på fysisk klient eller fungerende rollback. Udfør sådanne prøver kun med fysisk fallback og aftalt servicevindue. Ingen release-pilot eller direkte patch af aktiv klient. Den tidligere Mutter/PipeWire-fejl er separat historisk evidens.
+
+## I335 — komplet kildekatalog og kendte begrænsninger
+Kilde: `frontend/src/pages/clientdetailspage/terminal/ClientTerminalDialog.jsx` og `wifiSupportCommands.mjs`.
+| Hjælper | Formål / kontrol |
+| --- | --- |
+| ClientFlow samlet status | Tværgående status |
+| Display / kiosk browser | Runtime, browser og fullscreen |
+| Rollbackrapportering / outbox | Holdbar rapportering, timer og kø; ikke retry |
+| Aktiv release / updater | Eksakt installeret release og opdateringstilstand |
+| Livestream v2 status | Producer/uploader og publikationsfremdrift |
+| Terminal status | Agent/broker/PTY |
+| Remote Desktop status | Transport og aktuel session |
+| Aktive ClientFlow units | Systemd service/socket/target-inventory |
+| Ubuntu / APT health | Pakke- og opdateringsstatus |
+| Disk, RAM og oppetid | Ressourcepres |
+| Netværk, DNS, tid og backend | Uplink, navneopslag, tid og HTTP |
+| WiFi / NetworkManager diagnose | Læsning uden tvungen rescan |
+| WiFi udfald og recovery | Afgrænsede hændelser |
+| Tilføj WiFi-profil (uden aktivering) | Admin, interaktiv TTY, 0600, autoconnect=no |
+| Test gemt WiFi (auto-rollback) | Admin, checkpoint 120 s, fysisk fallback, TEST/Yes |
+| Display/browser logs | Afgrænset displayjournal |
+| Status/System logs | Afgrænset statusjournal |
+| Livestream logs | Afgrænset mediajournal |
+| Livestream / PipeWire årsagsdiagnose | Målrettet årsagsdiagnose; læs UI-vejledningen |
+| Terminal logs | Afgrænset terminaljournal |
+| Remote Desktop logs | Afgrænset RD-journal |
+
+Fysisk gennemløb af alle 21 er ikke dokumenteret. Registrér konkret fejlet hjælper, eksakt version, tid, forventet/faktisk adfærd og anonymiseret fejluddrag i #613/#614. Skeln kendt rettet I333-kodefejl fra ubekræftede øvrige scriptsfejl; ingen påstand om at alle scripts virker. Læs altid UI-adgangs- og effektmarkering. Ingen sletning alene pga. overlappende statusfelter.
