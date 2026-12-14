@@ -330,3 +330,32 @@ def test_parallel_source_ci_requires_exact_workflow_job_inventory():
 
     _, workflow = _load("ci.yml")
     assert {job["name"] for job in workflow["jobs"].values()} == ci.PARALLEL_CORE | ci.SCOPED
+
+
+def test_media_proofs_use_signed_ubuntu_sources_for_refresh_and_install():
+    """Third-party runner repositories must not gate Ubuntu-only media proofs."""
+    _, workflow = _load("ci.yml")
+    cases = (
+        ("backend-core", "Verify real GStreamer visual RGB and ordinary JPEG capture contracts",
+         "python3-gi gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good",
+         "/usr/bin/python3 -B scripts/prove_clientflow_visual_rgb_gstreamer.py"),
+        ("frontend-livestream", "Install coordinated Livestream fixture media dependency",
+         "ffmpeg", "ffmpeg -hide_banner -version"),
+        ("frontend-native-worker", "Install coordinated Livestream fixture media dependency",
+         "ffmpeg", "ffmpeg -hide_banner -version"),
+    )
+    for lane, name, packages, proof in cases:
+        steps = [step for step in workflow["jobs"][lane]["steps"] if step["name"] == name]
+        assert len(steps) == 1
+        step = steps[0]
+        assert not any(key in step for key in ("if", "continue-on-error"))
+        assert step["shell"] == "bash"
+        assert step["run"].splitlines() == [
+            "set -euo pipefail",
+            "# Media packages are Ubuntu packages, not third-party runner packages.",
+            "test -r /etc/apt/sources.list.d/ubuntu.sources",
+            "apt_source=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)",
+            'sudo apt-get "${apt_source[@]}" -o APT::Update::Error-Mode=any update',
+            'sudo apt-get "${apt_source[@]}" install -y --no-install-recommends ' + packages,
+            proof,
+        ]
