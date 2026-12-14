@@ -1,6 +1,6 @@
 # 69F — current 33-gate qualification contract and historical 69F-C note
 
-Current source audit: I309, 2026-12-13. This is the ordered gate index for
+Gate inventory: I309, 2026-12-13; I335 source cross-check and current handoff below. This is the ordered gate index for
 the current reviewed engineering exercise, not a replacement for the
 executable verifiers or a promotion grant. For the source-to-release
 sequence use [the release runbook](CLIENTFLOW_RELEASE_RUNBOOK.md) and
@@ -83,7 +83,7 @@ all clients in the observed scope. Both authorization flags in the
 observation remain false even at 33/33; independent promotion admission
 must revalidate the evidence and existing authority. No manual gate setter.
 
-## Current reviewed checkpoint, not a new physical result
+## Historical I309 reviewed checkpoint, not a new physical result
 
 - PR #615, pre-I309 HEAD eff67e4d023e4d64be70fb29e0d1909cba487abe:
   CI 49098982438, PostgreSQL 49098982487, Chrome 49098982443 all successful;
@@ -106,6 +106,12 @@ must revalidate the evidence and existing authority. No manual gate setter.
   reason. I309 adds fixed pending-stage logs and validated aggregate
   operator-browser readiness only. No identities, credentials, response
   bodies or raw errors logged. Pending does not grant authority.
+
+## I335 — current source and unresolved physical evidence
+
+All 33 ordered identifiers match MACHINE_REQUIRED + FUNCTIONAL_REQUIRED, including LIVE_REQUIRED, at the initial #624 source. No predicate changes. Main 925e8721 is green (49164987968); latest documented pre-sleep 1266 result on deployed backend 5e0d1669 was 27 PASS, 0 FAIL, 6 NOT_OBSERVED ([I330](https://github.com/kulvib/display-planiq/issues/614#issuecomment-7679714631)). Historical counts, not current post-wake or candidate result.
+The six missing gates were calendar_scheduled_sleep_wake_reboot, remote_desktop_connect_and_login, remote_desktop_pointer_click_drag_scroll_keyboard, remote_desktop_zoom_fullscreen_resolution, livestream_tab_visibility_and_concurrent_remote_desktop and system_network_diagnostics_configuration_updates. Native worker 1266 attempts reached mapped surface but failed pointer pixel comparison; #622 adds a distinct neutral-arm visual checkpoint, not a new gate. Actual ordinary manual RD success and fixture CI cannot substitute for independent current journal evidence. Missing protected workstation key/incomplete actual signed ordinary report still blocks the ordinary receipt path. The v4 scoped machine Releases receipt was verified separately; no expansion of authority.
+Calendar pending reasons include scheduled_off, prior_schedule_revision, manual_override and reboot_not_yet_observed; wait for actual scheduled wake/reboot and restored kiosk before asserting PASS. Invalid evidence is FAIL, missing prerequisites NOT_OBSERVED. Consult exact reason codes in clientflow_qualification_summary.py. Fresh report must match installed release, credential, policy, boot and current runtime. Do not erase old attempts or manufacture observation. Candidate 1267 (draft #624) is not deployed; all installation-dependent gates must be independently re-established.
 
 ## Closure sequence and explicit trust boundary
 

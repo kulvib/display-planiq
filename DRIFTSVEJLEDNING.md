@@ -1,6 +1,6 @@
 # PlanIQ Display – drifts- og fejlfindingsvejledning
 
-Denne vejledning bruges ved production-fejl. Audit-loggen er fortsat kun til
+Denne vejledning bruges ved driftsfejl i det nuværende testmiljø. Alle klienter er testklienter; Viborg1 (ID 3) er fysisk testklient. Backend anvender Render Docker med lokal PostgreSQL på persistent disk, ikke Neon. Se [aktuel release-runbook](docs/CLIENTFLOW_RELEASE_RUNBOOK.md) og [dokumentationsoversigt](docs/CLIENTFLOW_DOCUMENTATION_INDEX.md). Historiske eksempler giver ikke deploymentautoritet. Audit-loggen er fortsat kun til
 bruger- og sikkerhedshændelser; systemfejl hører hjemme i Render-loggen.
 
 ## Health checks
@@ -8,7 +8,7 @@ bruger- og sikkerhedshændelser; systemfejl hører hjemme i Render-loggen.
 - `/health` er liveness og skal returnere HTTP 200, selv hvis databasen er nede.
 - `/health/db` er readiness og returnerer kun HTTP 200, når både databaseforbindelsen virker, repoet har ét Alembic-head, og `alembic_version` står præcist på dette head. Den ændrer aldrig databasen.
 - `/health/db-pool` er en beskyttet superadministrator-diagnose og må ikke bruges som offentlig health check.
-- Render skal fortsat bruge `/health` som `healthCheckPath`.
+- Den aktive Render-backend har ved I335-opslag `healthCheckPath=/health/db` og manuel deployment. `/health` er stadig særskilt liveness; ændr ikke health check ud fra historiske eksempler.
 
 ## Request-id og fejlrespons
 
@@ -62,7 +62,7 @@ trafik. Render udfører dette gennem `preDeployCommand`. Efter deploy kontroller
 - `409`: Forretningskonflikt, eksempelvis dublet eller tilstand der ikke tillader handlingen.
 - `422`: Valideringsfejl i input.
 - `500 internal_server_error`: Uventet applikationsfejl. Søg på request-id.
-- `503 database_unavailable`: Database/pool er midlertidigt utilgængelig. Kontrollér Neon og Render.
+- `503 database_unavailable`: Database/pool er midlertidigt utilgængelig. Kontrollér Render og lokal PostgreSQL.
 - `503 database_schema_not_ready`: Databasen svarer, men Alembic-status mangler eller afviger fra den kørende release.
 
 ## Databasefejl
@@ -70,7 +70,7 @@ trafik. Render udfører dette gennem `preDeployCommand`. Efter deploy kontroller
 Ved `503 database_unavailable`:
 
 1. Kontrollér `/health` og `/health/db` separat.
-2. Kontrollér Neon-status og om production-databasen er tilgængelig.
+2. Kontrollér Render, lokal PostgreSQL og persistent disk; Display har ikke en aktiv Neon-database.
 3. Kontrollér Render-loggen for `database_pool_timeout` eller `database_health_check_failed`.
 4. Brug kun `/health/db-pool` som indlogget superadministrator, når poolstatus konkret skal undersøges.
 5. Kontrollér pool-env uden at udskrive `DATABASE_URL`.
@@ -83,10 +83,12 @@ Ved `503 database_schema_not_ready`:
 1. Find `request_id` i responsen og søg efter `database_schema_not_ready` i Render-loggen.
 2. Brug den neutrale `reason` i loggen til at skelne mellem manglende/tom `alembic_version`, gammel eller ukendt revision samt flere database- eller repo-heads. Revision-id'er returneres ikke til klienten og logges ikke af health-endpointet.
 3. Kontrollér pre-deploy-loggen fra `python scripts/run_migrations.py` og sammenhold den med repoets `alembic heads`.
-4. Kør ikke manuel `stamp`, startup-DDL eller en skjult migration. Stop deploy/rollback og foretag en ny kode- og schemaanalyse eller en kontrolleret Neon-restore.
-5. `/health` skal fortsat være HTTP 200, så en schemaafvigelse ikke gør Render-liveness databaseafhængig.
+4. Kør ikke manuel `stamp`, startup-DDL eller en skjult migration. Stop deploy/rollback og foretag en ny kode- og schemaanalyse eller en særskilt godkendt single-node backup/restore-procedure.
+5. `/health` skal fortsat være HTTP 200, som selvstændig liveness; Render-readiness via /health/db skal derimod afvise schemaafvigelse.
 
 ## Engangs-adoption af eksisterende Display-database
+
+Historisk migrationsprocedure, ikke normal single-node drift. Verificér faktisk deployet runner og baseline før særskilt godkendt recovery. Anvend ikke gamle revisioner eller flag automatisk.
 
 Brug kun denne procedure, når pre-deploy stopper med beskeden om eksisterende Display-tabeller uden Alembic-revision:
 
@@ -113,8 +115,8 @@ global backendfejl. Kontrollér først Control Room-status og den konkrete HTTP-
 
 ## Rollback
 
-- Applikationsfejl uden schemaændring: rollback til seneste fungerende Render-deploy.
-- Fejl efter schemaændring: gennemgå Alembic-revision og offline SQL; brug kun en eksplicit gennemgået downgrade eller Neon restore.
+- Applikationsfejl: gennemgå kompatibilitet, registry, releaseautoritet, disk/journal og database før eventuel rollback til eksakt tidligere fungerende Render-deploy. Server-deploymentrollback er ikke ClientFlow-klientrollback.
+- Fejl efter schemaændring: gennemgå Alembic-revision og offline SQL; brug kun en eksplicit gennemgået downgrade eller særskilt godkendt single-node backup/restore.
 - Efter rollback: kontrollér `/health`, `/health/db` og de Display-specifikke funktioner ovenfor.
 
 ## GitHub Free-procedure
@@ -122,7 +124,7 @@ global backendfejl. Kontrollér først Control Room-status og den konkrete HTTP-
 De private repositories bruger GitHub Free, så rulesets håndhæves ikke. Følg derfor altid manuelt:
 
 ```text
-ny branch → pull request → grøn CI → merge til main → Render production
+ny branch → pull request → grøn relevant CI → merge til main → grøn main CI → gennemgået Render-deployment
 ```
 
 Kontrollér både **Backend og databasekontrakt** og **Frontend build** før merge.
@@ -148,7 +150,7 @@ Kontrollen kræver HTTP-til-HTTPS-redirect, korrekt frontend-title, præcis
 `{"status":"ok"}` fra både `/health` og `/health/db` samt fem forskellige
 `X-Request-ID`-headers. HTTP 429/500/502/503/504 og netværksfejl genprøves tre
 gange med fem sekunders mellemrum. Hvis et kald først består efter retry, fremgår
-det af loggen og bør sammenholdes med Render- og Neon-status.
+det af loggen og bør sammenholdes med Render-status og lokal PostgreSQL.
 
 Ved vedvarende fejl:
 
@@ -250,3 +252,10 @@ til Render start- eller pre-deploy-command.
 ## ClientFlow release og rollback
 
 ClientFlow v2 bruger den canonical keyless 1.2 release-/installationskæde. Byg, godkend, verificér og installer kun efter `CLIENTFLOW_RELEASE_PROCEDURE.md` og dokumentationen i `client/release/docs/`. Release sequence må ikke genbruges, og fysisk aktivering er altid eksplicit.
+
+## I335 — aktuelle driftsgrænser
+- Sammenhold GitHub main, begge Render-komponenters deployede SHA og fysisk klientidentitet/boot/release. HTTP 200 og CI PASS beviser ikke installeret identitet eller alle 33 gates.
+- Status, Display og System deler reviewed statusplan; Livestream, Terminal og RD har isolerede domæner. Brug målrettet [supportkommando](docs/CLIENTFLOW_TERMINAL_HJAELP_OG_WIFI_VEJLEDNING_20261113.md); del ikke tokens, cookies, passwords eller rå sessionsdata.
+- Planlagt sleep er en tilladt ventetilstand. Undgå manuelt wake/reboot, kalenderændring, deployment eller geninstallation for at fremskynde kalenderprøven. Manuel wake må ikke starte browseren; verificér faktisk policy og adfærd. Naturlig wake/reboot kræver gældende kalenderrevision og boot.
+- Livestream: behold viewer ved kort faneskift; retire efter 30 s skjult, stop ved 180 s absolut grænse. Sidste frame, eksplicit Start livestream, ingen synlig nedtælling. Verificér faktisk browserplayback og samtidig RD, ikke bare HLS-publicering.
+- Normal releasebetjening: kun autoriseret Opdatering/Rollback. Server foretrækkes når eksakte godkendte bytes findes begge steder; kompatibel lokal-only version markeres Lokal. Uverificerbar Server-kopi blokerer i stedet for tavs substitution. Separat recoveryautoritet. Max tre serverreleases, aktiv + to tidligere permanent lokalt som målsætning; verificér beskyttede afhængigheder før oprydning. Ingen rutinemæssig manuel releaseaccept.

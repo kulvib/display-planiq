@@ -1,6 +1,6 @@
 # ClientFlow release runbook — current operational workflow
 
-Status: 2026-12-13, 69F-I309 gate index updated; engineering workflow
+Status: 2026-12-14, I335 documentation review for draft 1267; historical I309 gate index preserved; engineering workflow
 originated at 69F-I49. This is the current step-by-step entry point for
 engineering releases; the [mandatory compatibility policy](CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md)
 defines the safety and evidence requirements, and the [canonical procedure](../CLIENTFLOW_RELEASE_PROCEDURE.md)
@@ -39,7 +39,7 @@ criteria to obtain a green report.
 The [canonical GitHub Actions inventory](GITHUB_WORKFLOWS.md) documents every current
 workflow definition, trigger, input, dependency, permission and output, plus historical
 sidebar entries. Review actual current source and Actions state before each release.
-The current reviewed 1259 checkpoint has 13 active workflow definitions; no historical
+The historical 1259 checkpoint had 13 active workflow definitions; I335 inventories 20 current YAML definitions (registry state separately checked where available). No historical
 sidebar entry or old draft authorizes a pilot, deployment or new release.
 
 Full CI dispatch is the deliberate release-checkpoint option when a fresh complete Ubuntu proof
@@ -72,8 +72,7 @@ next state transition.
    preparation, staging, wrong hash/unsigned denial, identity and high-water preservation,
    idempotency, isolated activation, injected failure/recovery and durable failure evidence.
    Verify the exact candidate SHA, source archive digests, audit source, policy digest, run and
-   environment. Use the exact historical exception/runtime contracts. The six current ordinary
-   registered sources are 1250/1251/1252/1254/1255/1256; 1253 is historical qualification-only.
+   environment. Use the exact historical exception/runtime contracts. The historical six-source checkpoint covered 1250/1251/1252/1254/1255/1256; 1253 is historical qualification-only. Derive current reviewed predecessor scope from the registry and executable matrix.
    This list is not proof that every supported installed identity is covered. Verify actual
    supported inventory separately. Simulated service health is not physical certification.
 6. Apply the full compatibility policy: actual authenticated mixed-version protocol and state
@@ -131,7 +130,7 @@ implementation has achieved the permanent workflow.
    deployed frontend/backend commit and database health. Use read-only Production smoke
    after both match, not against an intentionally older running commit.
 4. Use the existing authorized closed engineering update path on Viborg1 (test client 3)
-   without ordinary fleet or fresh-install admission. Verify exact 1257 installation, authenticated
+   without ordinary fleet or fresh-install admission. Verify exact reviewed target installation, authenticated
    outcome, correct identity/configuration, reboot, kiosk auto-login, online presence and
    retained local/source evidence. No manual frontend technical approval.
 5. Execute authorized Server rollback to the exact older approved package, verifying server
@@ -2712,3 +2711,22 @@ no client rebuild, physical PASS, rotation or promotion is implied.
 Green main CI precedes one coordinated deployment. Actual client local
 inventory and protected retention dependencies must be verified, not pruned
 from the reported count alone. CI optimization PR 618 remains separate.
+
+### I330–I335 — consolidated 1266 to candidate 1267 handoff
+
+Dated evidence, not present-tense physical certification. [I330–I334 engineering record](https://github.com/kulvib/display-planiq/issues/614) and [documentation closure #613](https://github.com/kulvib/display-planiq/issues/613) remain the detailed audit trail.
+
+- #620 registered exact 1266 recovery/local return pair at main 5e0d166908d6dc652dafcbf2e0c312ff6adfe7c6; CI 49147985304 success. Render deployed that backend commit; current live component identities must be rechecked. Closed revision 16 retained 1255/1265/1266. The authenticated 1266 return cycle completed at 20:21 UTC (21:21 CET) on 13 December per I330. Last I330 aggregate was 27 PASS/0 FAIL/6 NOT_OBSERVED. [Evidence](https://github.com/kulvib/display-planiq/issues/614#issuecomment-7679714631). Do not copy this count to a new boot/release.
+- I325-B: all three physical native worker attempts reached mapped GTK surface and failed input_pointer_pixels / marker_nonuniform_mismatch. Ordinary operator pointer and concurrent LS/RD observations did not establish the automated gate. #622 fixes the ambiguous unchanged neutral-arm marker with an independently observed seed-bound intermediate marker before pointer motion; no gesture/gate/timeout weakening. Actual physical root cause not demonstrated.
+- #618 merged 8c7765ac030f12a9f7e237e0f125fe63a7f2de2d; #622 merged 603b4c40c60b736dcab921b5f211c28d4d8d7ccc; #623 merged 925e8721833a6cee7588f1e0a725bf468b66183c. Main CI 49161982025, 49163096452, 49164987968 green respectively. #623 preserves literal SSID/PSK whitespace and backslashes; no actual NM/network activation test performed. #618 mandatory lanes and historic source verification are in the workflow inventory.
+- Branch inventory and dispositions: 346 refs including main, 608 then-closed PRs; exact ancestry, squash-merge and actual source comparison, not blind merges. Seven historical RD PRs closed, no branch deletion. Identity #389 and predecessor intentionally not integrated pending G1 security/provider qualification. [I333 audit](https://github.com/kulvib/display-planiq/issues/614#issuecomment-7680451636).
+- 1266 automatic build admission 49165472909: NO_NEW_BUILD_ELIGIBLE_SOURCE; reconciliation 49165708618: NO_NEW_CANDIDATE; keyless live observation 49165092390: PENDING. Successful workflow outcomes, none is a new physical gate/build.
+- #624 initial draft 016a67620987c1236d7657ef06821134c084ced3 sets VERSION 1.4.17 and release sequence 1267, preserving authority and lock inputs; CI 49167927507 and single-node smoke 49167927443 passed before I335. Final I335 head requires its own CI. No candidate artifact, promotion, installation, rotation or deployment has been performed by preparation.
+
+**Ordered continuation:** protect natural 1266 calendar cycle; fresh read-only observation after scheduled wake (planned 09:00 CET, 14 December; verify actual delivery/revision/boot). Review actual necessity and current runtime/key evidence. Do not manually wake/reboot or reset attempts to manufacture evidence. Review #624 exact head and source integrity, green PR and main CI, then existing canonical automatic unsigned build, matrix, technical approval, immutable archive, independent general audit, closed successor review, recovery/local-pair pins and reviewed registry. Registration remains closed until exact approval/interlocks. Known successor publisher failure (generic ValueError, run 49140756487, review artifact 16687062407) recovered through already-created exact branch/PR #619, not regenerating or overwriting refs. See #613 for unresolved permanent diagnosis. Verify both Render component deployments, then perform only authorized engineering transactions, no ordinary UI acceptance. Reobserve all 33 gates for current identity; a new release must re-establish boot-bound evidence. Keep required compatibility and promotion checks independent. No closure until genuine 33/33 plus separate promotion admission.
+
+The independently protected ordinary workstation key remains unresolved in last documented 1266 observation. Use [existing browser guide](CLIENTFLOW_LIVE_OPERATOR_BROWSER_OBSERVATION.md); normal non-impersonated superadmin login, private key only on dedicated non-root workstation, public key only at backend. Scoped OIDC receipts are not ordinary RD/LS/Control Room receipts. Do not add a duplicate producer or weaken authority. Four server MAC checkpoints, actual video frames and rendered Control Room refresh remain required for ordinary path.
+
+**Retention:** maximum three ordinary server packages; permanent local active plus two previous is the policy target, not a deletion command. Observed directories, approved history, transient staging and protected dependencies differ. Independently validate authenticated inventory, compatibility, security, active/previous references and recovery obligations before pruning. Historical local inventory count of 20 is not 20 approved permanent packages. Keep archive provenance.
+
+**Documentation closure:** see [documentation index](CLIENTFLOW_DOCUMENTATION_INDEX.md). I335 corrects current hierarchy and known contradictions; final deployed-version audit, real physical tests and script execution evidence remain outstanding.

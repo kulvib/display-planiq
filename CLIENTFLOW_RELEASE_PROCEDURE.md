@@ -2,7 +2,7 @@
 
 This procedure records the v2 release contract and historical transition details. For all future releases, the binding [ClientFlow release compatibility and operations policy](docs/CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md) applies. Every new release must prove direct compatibility with all supported installed sources before ordinary release approval; older examples do not grant current authority or override that requirement. Existing executable safety gates remain in force until replaced by reviewed implementation.
 
-For the current ordered engineering workflow, complete workflow inventory, rerun rules, stop criteria and 1257 checkpoint, start with the [ClientFlow release runbook](docs/CLIENTFLOW_RELEASE_RUNBOOK.md). Historical examples below must not override that runbook or the mandatory compatibility policy.
+For the current ordered engineering workflow, complete workflow inventory, rerun rules, stop criteria and latest dated checkpoint, start with the [ClientFlow release runbook](docs/CLIENTFLOW_RELEASE_RUNBOOK.md). Historical examples below must not override that runbook or the mandatory compatibility policy.
 
 ## 1. Inputs
 
@@ -1096,3 +1096,6 @@ This is source/build readiness only. No ordinary release approval,
 registration, activation, rollback, retirement, signing change, Render
 deployment or physical acceptance follows from this source change. Record
 actual artifact identities and results before the next authorization step.
+
+## I335 — consolidated source handoff
+Use the [current runbook](docs/CLIENTFLOW_RELEASE_RUNBOOK.md), [workflow inventory](docs/GITHUB_WORKFLOWS.md) and [documentation index](docs/CLIENTFLOW_DOCUMENTATION_INDEX.md). Source identity, build/matrix/approval/archive, closed successor and recovery/local-pair registration, fresh Render observation, deployment and physical qualification are separate steps. No candidate identity or documentation edit authorizes any of them. Historical commands must be reconciled against the exact currently reviewed executable gate before use.
