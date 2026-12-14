@@ -2730,3 +2730,20 @@ The independently protected ordinary workstation key remains unresolved in last 
 **Retention:** maximum three ordinary server packages; permanent local active plus two previous is the policy target, not a deletion command. Observed directories, approved history, transient staging and protected dependencies differ. Independently validate authenticated inventory, compatibility, security, active/previous references and recovery obligations before pruning. Historical local inventory count of 20 is not 20 approved permanent packages. Keep archive provenance.
 
 **Documentation closure:** see [documentation index](CLIENTFLOW_DOCUMENTATION_INDEX.md). I335 corrects current hierarchy and known contradictions; final deployed-version audit, real physical tests and script execution evidence remain outstanding.
+
+### 69F-I353 — exact 1267 registration, recovery and local pair
+
+PR 626 recovers the existing closed revision 17 proposal after successor
+publisher 49382040719 failed at revalidate_before_pr. Exact source
+8e655c4155a4a6275fed87ae6debc30533751af9; approved archive 49379112800, audit 49380467983.
+Retain 1255/1266/1267. Isolated local pair audit 49382783231, job
+151985637857, artifact 16804788813, ZIP SHA256
+40b63d417bfffeb10daffe4af6f6950f03f25747553f144c5665dbc11f8caacd
+independently downloaded and checked against metadata and job report.
+Register 1266 -> 1267 recovery and 1267 -> 1265 -> 1267 local cycle,
+with 1266 the exact Server predecessor. Both original Git guard/unit
+components match pinned SHA256 values. Require actual extracted archive
+component verification (APPROVED_RECOVERY_COMPONENTS=PASS_NOT_AUTHORIZED:2),
+all applicable green PR CI and green main CI before one coordinated deployment.
+The static review grants no physical PASS, rotation, deletion or promotion
+and does not bypass existing authenticated arm, retention or live gates.
