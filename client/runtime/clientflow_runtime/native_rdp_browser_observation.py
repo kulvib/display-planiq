@@ -62,7 +62,7 @@ def _tree(result, expected_page, expected_viewer):
     return outer, inner["id"], inner["loaderId"]
 
 
-OBSERVATION_PHASES = frozenset(["not_started","frame_anchor","document_identity","frame_tree_before","isolated_world","geometry_before_dom","geometry_before_layout","screenshot","png_decode_and_marker","geometry_after_dom","geometry_after_layout","frame_tree_after","stable_geometry","marker_match","marker_uniform","marker_nonuniform_mismatch","geometry_before_surface","geometry_before_source","geometry_before_viewport","geometry_before_coordinates","geometry_before_mode","geometry_before_scale","geometry_before_centering","geometry_before_outer_viewport","geometry_before_bounds","geometry_before_sample","geometry_after_surface","geometry_after_source","geometry_after_viewport","geometry_after_coordinates","geometry_after_mode","geometry_after_scale","geometry_after_centering","geometry_after_outer_viewport","geometry_after_bounds","geometry_after_sample"])
+OBSERVATION_PHASES = frozenset(["not_started","frame_anchor","document_identity","frame_tree_before","isolated_world","geometry_before_dom","geometry_before_layout","screenshot","png_decode_and_marker","geometry_after_dom","geometry_after_layout","frame_tree_after","stable_geometry","marker_match","marker_uniform","marker_nonuniform_mismatch","marker_previous_visible","geometry_before_surface","geometry_before_source","geometry_before_viewport","geometry_before_coordinates","geometry_before_mode","geometry_before_scale","geometry_before_centering","geometry_before_outer_viewport","geometry_before_bounds","geometry_before_sample","geometry_after_surface","geometry_after_source","geometry_after_viewport","geometry_after_coordinates","geometry_after_mode","geometry_after_scale","geometry_after_centering","geometry_after_outer_viewport","geometry_after_bounds","geometry_after_sample"])
 
 
 def _clip(value, metrics, source, *, mode="fit", zoom=100, expected_fullscreen=None,
@@ -120,7 +120,7 @@ def _clip(value, metrics, source, *, mode="fit", zoom=100, expected_fullscreen=N
 
 async def _observe_native_surface(socket, *, page_url, viewer_url, marker, source,
                                   mode="fit", zoom=100, expected_fullscreen=None,
-                                  expected_tree=None, diagnostic=None):
+                                  expected_tree=None, diagnostic=None, previous_marker=None):
     """Read an exact fully visible RDP canvas twice around a real CDP pixel capture.
 
     The socket is an existing caller-owned dedicated Chrome page connection;
@@ -163,7 +163,8 @@ async def _observe_native_surface(socket, *, page_url, viewer_url, marker, sourc
     screenshot=await _rpc(socket,105,"Page.captureScreenshot",
         {"format":"png","fromSurface":True,"captureBeyondViewport":False,"clip":clip})
     mark("png_decode_and_marker")
-    proof=observe_png(screenshot.get("data"),clip,marker=marker)
+    proof=observe_png(screenshot.get("data"),clip,marker=marker,
+        **({"previous_marker":previous_marker} if previous_marker is not None else {}))
     del screenshot
     after_value,after_clip=await geometry(106,"geometry_after")
     mark("frame_tree_after")
@@ -175,7 +176,8 @@ async def _observe_native_surface(socket, *, page_url, viewer_url, marker, sourc
         mark("marker_uniform")
         require(False)
     if proof["marker_visible"] is not True:
-        mark("marker_nonuniform_mismatch")
+        mark("marker_previous_visible" if proof.get("previous_marker_visible") is True
+             else "marker_nonuniform_mismatch")
         require(False)
     summary = {"source_width":source[0],"source_height":source[1],
             "display_width":value["width"],"display_height":value["height"],

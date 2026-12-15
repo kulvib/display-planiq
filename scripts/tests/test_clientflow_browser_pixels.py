@@ -64,6 +64,11 @@ def test_bounded_png_matches_same_visual_challenge_not_generic_nonuniformity():
     matching=pixels.observe_png(encode((b"\x00"+row)*height),clip,marker=marker)
     assert matching["marker_visible"] is True and matching["nonuniform"] is True
     assert not pixels.observe_png(encode((b"\x00"+row)*height),clip,marker="1"*24)["marker_visible"]
+    stale = pixels.observe_png(encode((b"\x00"+row)*height),clip,
+        marker="1"*24,previous_marker=marker)
+    assert stale["marker_visible"] is False and stale["previous_marker_visible"] is True
+    with pytest.raises(ValueError):
+        pixels.observe_png(encode((b"\x00"+row)*height),clip,marker=marker,previous_marker=marker)
     mixed=(b"\x00"+row)*(height//2)+(b"\x00"+bytes((192,32,32))*width)*(height-height//2)
     assert not pixels.observe_png(encode(mixed),clip,marker=marker)["marker_visible"]
 

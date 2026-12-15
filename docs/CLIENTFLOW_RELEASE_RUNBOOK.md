@@ -2747,3 +2747,29 @@ component verification (APPROVED_RECOVERY_COMPONENTS=PASS_NOT_AUTHORIZED:2),
 all applicable green PR CI and green main CI before one coordinated deployment.
 The static review grants no physical PASS, rotation, deletion or promotion
 and does not bypass existing authenticated arm, retention or live gates.
+
+
+### 69F-I355 — final six-gate isolation and successor publication recovery (draft)
+
+Physical 1267 on Viborg1: 2026-12-15 18:26 CET canonical observer 27/33 PASS,
+0 FAIL, 6 NOT_OBSERVED. Rollback cycle complete. Actual physical journal at
+18:30 confirms active 1267 and three native RD attempts reaching root_mapped,
+then failing input_pointer_armed_pixels / marker_nonuniform_mismatch. Source
+8e655c4155a4a6275fed87ae6debc30533751af9 contains #622. The failure does not
+establish whether local input was received, accepted, painted or transferred.
+This draft adds fixed bounded diagnostic stages on the existing capture service
+journal and differentiates the exact previous seed-bound frame from an unknown
+nonuniform mismatch on the existing worker journal. Diagnostics do not satisfy
+any PASS, change deadlines, add attempts, or change the trusted gesture sequence.
+Use both journals and exact installed source identity for subsequent physical
+isolation; source regression tests are not physical GTK/RDP proof. Retain the
+natural calendar cycle and current closed authority.
+
+Successor publisher: retain fresh canonical evidence revalidation and exact
+main. An already-created immutable proposal may be reused only with exact parent
+and complete tree identity, exact current ref and open PR binding. No force-push,
+branch replacement, automatic merge, permission change, or relaxed freshness.
+Stage labels and bounded HTTP status distinguish future failures without logging
+credentials or response bodies. Historical 1266/1267 generic ValueError remains
+unresolved at the underlying HTTP level. Actual recovered proposal CI and a new
+live workflow run are still required; this change does not replay old proposals.

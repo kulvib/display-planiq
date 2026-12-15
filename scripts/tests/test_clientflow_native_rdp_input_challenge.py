@@ -248,3 +248,16 @@ def test_surface_cancellation_revokes_armed_marker_without_positive_input_guard(
     assert not challenge.motion(*q.LEFT)
     surface._cancel_input(challenge, redraw)
     assert redraws == [initial]
+
+
+def test_local_input_diagnostics_are_bounded_content_free_and_not_authority():
+    from clientflow_runtime.native_rdp_input_surface import InputDiagnostics
+    observed = []
+    diag = InputDiagnostics(observed.append)
+    for _ in range(100):
+        diag.record("pointer_press_received")
+        diag.record("pointer_arm_painted")
+    assert observed == ["pointer_press_received", "pointer_arm_painted"]
+    with pytest.raises(ValueError):
+        diag.record("raw-event-or-secret")
+    assert len(diag.seen) == 2
