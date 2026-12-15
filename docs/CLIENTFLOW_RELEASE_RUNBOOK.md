@@ -2773,3 +2773,23 @@ Stage labels and bounded HTTP status distinguish future failures without logging
 credentials or response bodies. Historical 1266/1267 generic ValueError remains
 unresolved at the underlying HTTP level. Actual recovered proposal CI and a new
 live workflow run are still required; this change does not replay old proposals.
+
+
+### 69F-I356 — actual GTK event and paint regression (draft)
+
+I355 exact PR head 7a43230b617355919a13bd4068cc32d1912993de: CI
+49604569721 and single-node PostgreSQL smoke 49604569540 completed success;
+11 CI jobs succeeded and the unchanged preclaim job was scoped out. The actual
+Ubuntu platform job 152756934950 downloaded 100 MB in 3 seconds (29.2 MB/s),
+APT install completed in 18.9 seconds. This does not justify a speculative
+cache/mirror change; the earlier intermittent slow download remains open.
+Add mandatory CI-only actual GTK4 X11 fixture in the existing Ubuntu 26.04
+platform lane. A fresh Xvfb display, Openbox, real XTest input, actual production
+GTK controller/Cairo callbacks and independent X11 pixel samples exercise the
+initial, armed, pointer, click, drag, scroll and keyboard frames and exact
+completion receipt. Only Wayland display discovery is substituted in this
+isolated child. The fixture is not a Wayland/GNOME/RDP/browser or physical proof;
+no gate changes, runtime dependencies, release identity or promotion authority.
+The existing real Chromium worker proof remains required. Add regression for
+the previous-marker mismatch diagnostic, which must continue to fail closed.
+Actual hosted CI is required; fixture cannot prove the 1267 physical root cause.

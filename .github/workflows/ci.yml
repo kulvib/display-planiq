@@ -321,7 +321,7 @@ jobs:
               scripts/verify_clientflow_preclaim_bootstrap_ubuntu2604.py)
                 preclaim_required=true
                 ;;
-              client/*|backend/clientflow_release_format/*|scripts/verify_clientflow_ubuntu2604_host.py|scripts/verify_clientflow_legacy119_capability_gate.py)
+              client/*|backend/clientflow_release_format/*|scripts/verify_clientflow_ubuntu2604_host.py|scripts/verify_clientflow_legacy119_capability_gate.py|scripts/prove_clientflow_native_rdp_gtk_input.py)
                 platform_required=true
                 ;;
             esac
@@ -414,6 +414,16 @@ jobs:
           sudo /usr/bin/python3 scripts/verify_clientflow_ubuntu2604_host.py \
             --repo "$GITHUB_WORKSPACE" \
             --install-platform-requirements
+
+      - name: Execute actual isolated GTK4 input and pixel fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -r /etc/apt/sources.list.d/ubuntu.sources
+          apt_source=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_source[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${apt_source[@]}" install -y --no-install-recommends xvfb xauth xdotool openbox x11-utils dbus-daemon
+          timeout -k 5s 65s xvfb-run -a -s "-screen 0 1024x768x24 -nolisten tcp" dbus-run-session -- /usr/bin/python3 -B scripts/prove_clientflow_native_rdp_gtk_input.py
 
       - name: Execute legacy 1.1.19 Ubuntu host capability gate
         shell: bash

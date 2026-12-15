@@ -359,3 +359,15 @@ def test_media_proofs_use_signed_ubuntu_sources_for_refresh_and_install():
             'sudo apt-get "${apt_source[@]}" install -y --no-install-recommends ' + packages,
             proof,
         ]
+
+
+def test_real_gtk_input_fixture_is_mandatory_in_scoped_ubuntu_platform_lane():
+    source, workflow = _load("ci.yml")
+    platform = workflow["jobs"]["client-host-ubuntu-2604-platform"]
+    steps = [step for step in platform["steps"]
+             if step["name"] == "Execute actual isolated GTK4 input and pixel fixture"]
+    assert len(steps) == 1 and not any(k in steps[0] for k in ("if", "continue-on-error"))
+    assert "xvfb-run -a" in steps[0]["run"] and "dbus-run-session" in steps[0]["run"]
+    assert "scripts/prove_clientflow_native_rdp_gtk_input.py" in steps[0]["run"]
+    scope = source[source.index("  client-host-ubuntu-2604-scope:"):source.index("  client-host-ubuntu-2604:")]
+    assert "scripts/prove_clientflow_native_rdp_gtk_input.py)" in scope
