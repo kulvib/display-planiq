@@ -32,7 +32,8 @@ def require(condition, stage):
 
 
 def cmd(*args):
-    return subprocess.check_output(args, text=True, timeout=3).strip()
+    return subprocess.check_output(args, text=True, timeout=3,
+                                   env=dict(os.environ, LC_ALL="C")).strip()
 
 
 def wait_until(predicate, stage, *, seconds=3):
@@ -123,7 +124,9 @@ def run():
             and Path(os.environ.get("XAUTHORITY", "/nonexistent")).is_file(),
             "fixture_requires_isolated_ci_display")
     # Xvfb-run owns the fresh display. Deny a display with a preexisting WM.
-    require("not found" in cmd("xprop", "-root", "_NET_SUPPORTING_WM_CHECK"),
+    initial_wm = cmd("xprop", "-root", "_NET_SUPPORTING_WM_CHECK")
+    require(any(message in initial_wm for message in
+                ("not found", "no such atom on any window")),
             "fixture_display_already_owned")
     env = dict(os.environ, GDK_BACKEND="x11", GSK_RENDERER="cairo",
                GTK_A11Y="none", NO_AT_BRIDGE="1", GSETTINGS_BACKEND="memory")
