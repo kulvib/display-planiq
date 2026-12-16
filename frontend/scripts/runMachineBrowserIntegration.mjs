@@ -73,8 +73,11 @@ function fixture(mode,verified,publicKey){
       if(mode==="pending"||mode==="rate_limited"||(mode==="pending_second"&&sequence===2))
         return json(mode==="rate_limited"?429:409,{detail:"synthetic pending"},cors);
       const now=Date.now();
-      if(sequence===1)firstStatus=new Date(now-1000).toISOString();
-      const statusAt=mode==="stale"&&sequence===2?firstStatus:new Date(now-1000).toISOString();
+      // Exercise the real checkpoint alignment in the success scenario.
+      // Other negative scenarios begin with an already-aged first sample,
+      // avoiding redundant idle CI time without changing the actual driver.
+      if(sequence===1)firstStatus=new Date(now-(mode==="success"?35000:60000)).toISOString();
+      const statusAt=sequence===1||(mode==="stale"&&sequence===2)?firstStatus:new Date(now-1000).toISOString();
       const value=sample(sequence,{scope:verified.scope,clientName:"Synthetic selected client",
         sampledAt:new Date(now).toISOString(),statusAt,historyAt:new Date(baseTime).toISOString()});
       // Make the second rendered projection observably different. The
@@ -183,6 +186,8 @@ async function scenario(mode){
     assert.deepEqual(server.reads,mode==="wrong_commit"?[]:["success","stale","pending_second"].includes(mode)?[1,2]:[1]);
     if(["success","stale","pending_second"].includes(mode))
       assert.ok(server.interval()>=AUTO_REFRESH_MS,"Second actual browser request was not automatic-timer bounded");
+    if(mode==="success")
+      assert.ok(server.interval()>=40000,"Actual browser did not respect the durable status checkpoint horizon");
     // All reads are synthetic; no production credential, report signer,
     // release receipt write or physical acceptance is present.
     console.log("MACHINE_BROWSER_FIXTURE_"+mode.toUpperCase()+"=PASS");

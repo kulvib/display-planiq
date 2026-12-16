@@ -2793,3 +2793,7 @@ no gate changes, runtime dependencies, release identity or promotion authority.
 The existing real Chromium worker proof remains required. Add regression for
 the previous-marker mismatch diagnostic, which must continue to fail closed.
 Actual hosted CI is required; fixture cannot prove the 1267 physical root cause.
+
+
+### 69F-I362 — calendar closure and post-reboot browser read scheduling
+Physical audit: 1267 current boot 2026-12-16 09:00:30 local, calendar running/on, override false, cycle proof present, reboot error absent. Three same-boot native RDP attempts at 08:03:12Z, 08:14:20Z and 08:25:27Z fail at armed marker mismatch; no fresh LS or Control Room worker run in the current-boot output. Last canonical 26/33 (calendar PASS, browser release and LS frames now pending). Scheduled isolated browser runs 49752384493 / 49762090018 pending on automatic refresh; 49772959167 snapshot pending. Implement checkpoint-aware arming of the existing two-read proof (60s durable checkpoint plus 15s sampling allowance minus observed sample age and elapsed time), preserve automatic 20s page timer and independent advancement, no new retries or authority. See live operator observation document. The actual physical RD fault and remaining LS admission pending require further evidence; no new deployment or reset authorized here.
