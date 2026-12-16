@@ -2799,7 +2799,7 @@ Actual hosted CI is required; fixture cannot prove the 1267 physical root cause.
 Physical audit: 1267 current boot 2026-12-16 09:00:30 local, calendar running/on, override false, cycle proof present, reboot error absent. Three same-boot native RDP attempts at 08:03:12Z, 08:14:20Z and 08:25:27Z fail at armed marker mismatch; no fresh LS or Control Room worker run in the current-boot output. Last canonical 26/33 (calendar PASS, browser release and LS frames now pending). Scheduled isolated browser runs 49752384493 / 49762090018 pending on automatic refresh; 49772959167 snapshot pending. Implement checkpoint-aware arming of the existing two-read proof (60s durable checkpoint plus 15s sampling allowance minus observed sample age and elapsed time), preserve automatic 20s page timer and independent advancement, no new retries or authority. See live operator observation document. The actual physical RD fault and remaining LS admission pending require further evidence; no new deployment or reset authorized here.
 
 
-### 69F-I363 — source-only 1.4.18/1268 candidate preparation
+### 69F-I363/I364 — current 1267 qualification; 1268 preparation withdrawn
 
 Exact #627 head 2eb60f37317982030cc2bd735ab8d50277caffeb:
 CI 49880706491 (12/12 jobs), single-node smoke 49880706571 and real Chromium
@@ -2811,17 +2811,20 @@ ordinary operator key still missing. Six remaining gates are actual LS frames,
 LS visibility/RD concurrency, three RD gates and Control Room system/network/
 diagnostics/configuration/update observations.
 
-Existing RD diagnostic code requires a new physical client payload. Stage the
-next exact source identity 1.4.18/1268 on #627 rather than merge and open another
-source-preparation PR. The reviewed predecessor is closed revision 17 with
-1255/1266/1267 retained and 18 verified archive references; no matching 1268
-GitHub tag, release, reviewed successor ref or dispatched build was observed.
-Advance only VERSION/release sequence; preserve platform lock, registry,
-catalog, security policy, archive provenance and all release authority.
-Require exact new-head green PR CI and green main CI before the existing
-automatic unsigned build path; technical matrix, approval, immutable archive,
-independent audit and closed successor registration still required. No claim
-of released or installed 1268 and no new physical gate result.
+I364: explicit owner hold on 2026-12-16: no new release before all 33/33
+physical gates, including calendar, are independently verified on the existing
+installed 1.4.17/1267. Withdraw the I363 source-only 1268 version/sequence bump
+and retain the non-release fixes, diagnostics and CI fail-fast changes on draft
+#627. Closed registry revision 17 retains 1255/1266/1267 with 18 verified
+archive references; no 1268 tag, release, reviewed successor ref or dispatched
+build was observed. Do not prepare a new identity, trigger a release build,
+approve, publish, register, rotate, deploy or install a successor while the
+hold is active. Continue authorized current-release evidence collection only;
+the new client diagnostic bytes are not installed on 1267. If a gate cannot
+be established with the existing release, document the blocker and seek owner
+direction, without resetting attempts, bypassing authentication or claiming PASS.
+Keep platform lock, registry, catalog, retention and authorization unchanged.
+No new physical gate result or new release is asserted.
 
 After the dependency manifest omission, run the unchanged strict SHA-256
 manifest check immediately after checkout in backend core and single-node smoke,
