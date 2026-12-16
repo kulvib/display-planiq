@@ -2797,3 +2797,35 @@ Actual hosted CI is required; fixture cannot prove the 1267 physical root cause.
 
 ### 69F-I362 — calendar closure and post-reboot browser read scheduling
 Physical audit: 1267 current boot 2026-12-16 09:00:30 local, calendar running/on, override false, cycle proof present, reboot error absent. Three same-boot native RDP attempts at 08:03:12Z, 08:14:20Z and 08:25:27Z fail at armed marker mismatch; no fresh LS or Control Room worker run in the current-boot output. Last canonical 26/33 (calendar PASS, browser release and LS frames now pending). Scheduled isolated browser runs 49752384493 / 49762090018 pending on automatic refresh; 49772959167 snapshot pending. Implement checkpoint-aware arming of the existing two-read proof (60s durable checkpoint plus 15s sampling allowance minus observed sample age and elapsed time), preserve automatic 20s page timer and independent advancement, no new retries or authority. See live operator observation document. The actual physical RD fault and remaining LS admission pending require further evidence; no new deployment or reset authorized here.
+
+
+### 69F-I363 — source-only 1.4.18/1268 candidate preparation
+
+Exact #627 head 2eb60f37317982030cc2bd735ab8d50277caffeb:
+CI 49880706491 (12/12 jobs), single-node smoke 49880706571 and real Chromium
+MSE proof 49880706613 completed success. Main and both live Render components
+remain c968c9689ba3a86d2f247c4dba5995caff99041c. Render canonical observation
+2026-12-16 19:13:40Z: 1267, 27 PASS/0 FAIL/6 NOT_OBSERVED, isolated browser
+read verified, calendar no longer a blocker; native RD attempts exhausted,
+ordinary operator key still missing. Six remaining gates are actual LS frames,
+LS visibility/RD concurrency, three RD gates and Control Room system/network/
+diagnostics/configuration/update observations.
+
+Existing RD diagnostic code requires a new physical client payload. Stage the
+next exact source identity 1.4.18/1268 on #627 rather than merge and open another
+source-preparation PR. The reviewed predecessor is closed revision 17 with
+1255/1266/1267 retained and 18 verified archive references; no matching 1268
+GitHub tag, release, reviewed successor ref or dispatched build was observed.
+Advance only VERSION/release sequence; preserve platform lock, registry,
+catalog, security policy, archive provenance and all release authority.
+Require exact new-head green PR CI and green main CI before the existing
+automatic unsigned build path; technical matrix, approval, immutable archive,
+independent audit and closed successor registration still required. No claim
+of released or installed 1268 and no new physical gate result.
+
+After the dependency manifest omission, run the unchanged strict SHA-256
+manifest check immediately after checkout in backend core and single-node smoke,
+before Python setup or Docker image pulls. Retain the full manifest regression,
+the real embedded ZIP verification and all other proof lanes; no reductions in
+required CI. Do not disturb current 1267, its natural scheduler cycle or its
+attempt history merely to obtain evidence.

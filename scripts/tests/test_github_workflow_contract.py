@@ -371,3 +371,22 @@ def test_real_gtk_input_fixture_is_mandatory_in_scoped_ubuntu_platform_lane():
     assert "scripts/prove_clientflow_native_rdp_gtk_input.py" in steps[0]["run"]
     scope = source[source.index("  client-host-ubuntu-2604-scope:"):source.index("  client-host-ubuntu-2604:")]
     assert "scripts/prove_clientflow_native_rdp_gtk_input.py)" in scope
+
+
+def test_source_manifest_fails_early_before_expensive_backend_and_docker_work():
+    name = "Verify source checksum manifest before expensive work"
+    exact_command = "sha256sum --strict --quiet --check SHA256SUMS.txt"
+    cases = (
+        ("ci.yml", "backend-core", "Set up Python"),
+        ("single-node-smoke.yml", "single-node-database-and-api",
+         "Prefetch exact isolated restore image"),
+    )
+    for filename, job, expensive in cases:
+        _, workflow = _load(filename)
+        steps = workflow["jobs"][job]["steps"]
+        positions = [i for i, step in enumerate(steps) if step.get("name") == name]
+        assert positions == [1]
+        assert steps[0]["uses"].startswith("actions/checkout@")
+        assert steps[0]["with"]["persist-credentials"] is False
+        assert steps[1] == {"name": name, "shell": "bash", "run": exact_command}
+        assert steps[2]["name"] == expensive

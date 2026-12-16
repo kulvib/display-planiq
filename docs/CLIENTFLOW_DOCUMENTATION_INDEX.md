@@ -22,7 +22,7 @@ Main is authoritative for source; actual authenticated GitHub/Render/client obse
 - I335 corrects stale Neon/health-check and deployment instructions, old Wi-Fi pilot wording, current CI lane/workflow inventory, source release handoff, current gate/ordinary key boundaries and source helper inventory. Existing installation and rollback guides already state current authority precedence and remain unchanged; historical commands are not normal operations.
 - 346 branches inventoried in I333; 322 exact merged-HEAD matches, 9 additional ancestry matches, 14 residuals reviewed. Seven historical RD PRs closed, none deleted; #389 intentionally blocked. [Branch audit](https://github.com/kulvib/display-planiq/issues/614#issuecomment-7680375839) and [rest analysis](https://github.com/kulvib/display-planiq/issues/614#issuecomment-7680451636).
 - #613 remains open for detailed content/reference/dependency assessment of remaining historical files, actual physical helper execution, permanent publisher failure diagnosis, current compatibility and final deployed-version evidence. Do not rename/delete files until callers, packaging, source hashes and historical references checked. No file removal in I335.
-- 1267 is an uninstalled draft candidate; final docs and gate results require actual observed 33/33 and independent promotion decision. No false PASS, deployment or approval from docs.
+- I363 supersedes the earlier candidate snapshot: 1267 is installed on Viborg1 and observed at 27/33 on 2026-12-16 19:13:40Z; 1268 is source preparation on draft #627 only. Final docs and gate results require actual observed 33/33 and independent promotion decision. No false PASS, deployment or approval from docs.
 
 ## Snapshot inventory
 
