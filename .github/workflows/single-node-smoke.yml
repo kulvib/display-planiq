@@ -23,6 +23,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Verify source checksum manifest before expensive work
+        shell: bash
+        run: sha256sum --strict --quiet --check SHA256SUMS.txt
       - name: Prefetch exact isolated restore image
         shell: bash
         run: |

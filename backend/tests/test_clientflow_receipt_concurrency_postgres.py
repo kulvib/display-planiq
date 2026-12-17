@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import threading
 import time
 from uuid import uuid4
 
-import httpx
 import pytest
 from fastapi import FastAPI, HTTPException, Request, Response
 from sqlalchemy import text
@@ -159,10 +159,25 @@ def test_lock_contended_upload_receipt_and_health_all_progress(isolated_postgres
                 sha256=hashlib.sha256(payload).hexdigest(), authorization="ci-only",
             ))
             await asyncio.wait_for(actual_lock_wait.wait(), 4)
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=probe_app),
-                                         base_url="http://ci") as http:
-                response = await asyncio.wait_for(http.get("/health"), 2)
-                assert response.status_code == 200 and response.json() == {"status": "ok"}
+            # Exercise the actual ASGI request/response path without introducing
+            # an unpinned test-only HTTP dependency into the CI environment.
+            messages = []
+
+            async def receive():
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def send(message):
+                messages.append(message)
+
+            await asyncio.wait_for(probe_app({
+                "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                "method": "GET", "scheme": "http", "path": "/health",
+                "raw_path": b"/health", "root_path": "", "query_string": b"",
+                "headers": [], "client": ("127.0.0.1", 12345), "server": ("ci", 80),
+            }, receive, send), 2)
+            assert [m["status"] for m in messages if m["type"] == "http.response.start"] == [200]
+            assert json.loads(b"".join(m.get("body", b"") for m in messages
+                                       if m["type"] == "http.response.body")) == {"status": "ok"}
             health_served.set()
             observed, uploaded = await asyncio.wait_for(
                 asyncio.gather(receipt_task, upload_task), 8)

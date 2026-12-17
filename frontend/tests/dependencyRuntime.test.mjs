@@ -48,6 +48,7 @@ test("kendte frontend security-remediations er låst i package-lock", () => {
     nanoid: "3.3.18",
     postcss: "8.5.23",
     "react-router": "7.18.5",
+    semver: "6.3.2",
   };
 
   for (const [name, version] of Object.entries(expected)) {

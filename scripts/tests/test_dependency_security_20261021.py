@@ -19,15 +19,15 @@ def test_certifi_security_floor_is_hash_locked_in_both_python_graphs():
 def test_vite_security_patch_keeps_npm_tarball_integrity_and_empty_allowlist():
     pkg = json.loads((ROOT / "frontend/package.json").read_text())
     lock = json.loads((ROOT / "frontend/package-lock.json").read_text())
-    assert pkg["devDependencies"]["vite"] == "8.1.6"
-    assert lock["packages"][""]["devDependencies"]["vite"] == "8.1.6"
+    assert pkg["devDependencies"]["vite"] == "8.1.7"
+    assert lock["packages"][""]["devDependencies"]["vite"] == "8.1.7"
     vite = lock["packages"]["node_modules/vite"]
-    assert vite["version"] == "8.1.6"
-    assert vite["integrity"] == "sha512-aRAHIxx5SW5zc1sMqFwJU/t5qaFfXb5Hj0J7W0VXihu/X99+346tz6080tO1T1xVIJORX/b3zVTXGFqUXh35uw=="
-    assert vite["resolved"] == "https://registry.npmjs.org/vite/-/vite-8.1.6.tgz"
-    assert vite["dependencies"]["rolldown"] == "~1.1.5"
+    assert vite["version"] == "8.1.7"
+    assert vite["integrity"] == "sha512-VUfShUOzJPHXz1o6YpAy92kkbuke3SWfEnHzFKg6oIc+tfXHgSiIz36RhKR4UP0FvJaY8Ku/NPFjMRodAccWWg=="
+    assert vite["resolved"] == "https://registry.npmjs.org/vite/-/vite-8.1.7.tgz"
+    assert vite["dependencies"]["rolldown"] == "~1.1.7"
     assert vite["dependencies"]["postcss"] == "^8.5.17"
-    assert lock["packages"]["node_modules/rolldown"]["version"] == "1.1.5"
+    assert lock["packages"]["node_modules/rolldown"]["version"] == "1.1.8"
     assert lock["packages"]["node_modules/postcss"]["version"] == "8.5.23"
     exceptions = json.loads((ROOT / "frontend/dependency-audit-allowlist.json").read_text())["exceptions"]
     assert exceptions == []
