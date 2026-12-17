@@ -92,6 +92,61 @@ export function liveOperatorEvidenceUrl({origin,clientId},operation) {
   return origin+"/api/clientflow/release-administration/live-browser-"+operation+"/"+clientId;
 }
 
+// Response-wait budgets only: the server's 45-second final-checkpoint
+// freshness and all report, relay and signature validation remain unchanged.
+// A slow or unacknowledged write is never retried. The browser deadline
+// must expire before the outer CDP deadline.
+export const TRUSTED_RECEIPT_FETCH_MS=35000;
+export const TRUSTED_RECEIPT_CDP_MS=40000;
+
+// This function is serialized into the exact ordinary authenticated page.
+// It must be self-contained. No raw response, failure text, credentials,
+// signed report or URL is returned or logged, including on HTTP denial.
+export async function fetchTrustedBrowserReceipt(url,body,timeoutMs,transport=fetch) {
+  const signal=AbortSignal.timeout(timeoutMs);
+  let status=0;
+  try{
+    const response=await transport(url,{method:"POST",credentials:"same-origin",mode:"same-origin",
+      cache:"no-store",redirect:"error",headers:{"Content-Type":"application/json"},body,signal});
+    status=Number.isInteger(response.status)&&response.status>=100&&response.status<=599?response.status:0;
+    if(signal.aborted)return {status,outcome:"timeout"};
+    if(status!==200)return {status,outcome:"http_rejected"};
+    let value;
+    try{value=await response.json();}
+    catch{return {status,outcome:signal.aborted?"timeout":"invalid_json"};}
+    if(signal.aborted)return {status,outcome:"timeout"};
+    if(value?.trusted_browser_receipt_verified!==true||value.physical_qualification!==false||
+        value.promotion_authorized!==false||value.deployment_authorized!==false||
+        typeof value.receipt_id!=="string"||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value.receipt_id))
+      return {status,outcome:"invalid_receipt"};
+    return {status,outcome:"accepted",receiptId:value.receipt_id,
+      trusted_browser_receipt_verified:true,physical_qualification:false,
+      promotion_authorized:false,deployment_authorized:false};
+  }catch{return {status,outcome:signal.aborted?"timeout":"transport_error"};}
+}
+
+// Validate the browser result before logging any status/outcome. Never
+// log potentially untrusted CDP strings or arbitrary response fields.
+export function trustedReceiptOutcome(value) {
+  assert.ok(value&&Number.isInteger(value.status)&&
+    (value.status===0||value.status>=100&&value.status<=599)&&
+    ["accepted","timeout","http_rejected","invalid_json","invalid_receipt","transport_error"].includes(value.outcome),
+    "Unexpected receipt transport outcome");
+  if(value.outcome==="accepted"){
+    assert.ok(value.status===200&&value.trusted_browser_receipt_verified===true&&
+      value.physical_qualification===false&&value.promotion_authorized===false&&
+      value.deployment_authorized===false&&typeof value.receiptId==="string"&&
+      /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value.receiptId),
+      "Unexpected receipt identity");
+    return {status:value.status,outcome:value.outcome,receiptId:value.receiptId};
+  }
+  assert.ok(value.outcome!=="http_rejected"||value.status!==200,"Unexpected HTTP outcome");
+  assert.ok(!["invalid_json","invalid_receipt"].includes(value.outcome)||value.status===200,
+    "Unexpected response outcome");
+  return {status:value.status,outcome:value.outcome};
+}
+
 // Admission metadata is not a credential and cannot authorize any action.
 // Match the actual server-registered key to the locally loaded private key
 // before recovering history or opening ordinary RD/Livestream sessions.

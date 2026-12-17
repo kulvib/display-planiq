@@ -13,7 +13,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {performance} from "node:perf_hooks";
-import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,shortTabSwitchWithinBounds,SHORT_REAL_TAB_SWITCH_TARGET_MS,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl,requireTrustedHistoryAdmission,checkpointReady,checkpointResponsePending,requireLiveOperatorDeployment,liveOperatorChromeEnvironment,verifyLiveOperatorPreflight} from "./liveOperatorQualificationContract.mjs";
+import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,shortTabSwitchWithinBounds,SHORT_REAL_TAB_SWITCH_TARGET_MS,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl,TRUSTED_RECEIPT_FETCH_MS,TRUSTED_RECEIPT_CDP_MS,fetchTrustedBrowserReceipt,trustedReceiptOutcome,requireTrustedHistoryAdmission,checkpointReady,checkpointResponsePending,requireLiveOperatorDeployment,liveOperatorChromeEnvironment,verifyLiveOperatorPreflight} from "./liveOperatorQualificationContract.mjs";
 
 import {controlProjection,newerControl,diagnosticsProjection,releaseProjection,sameRelease,
   assertAdministrativeObservations} from "./liveOperatorAdministrativeEvidence.mjs";
@@ -614,8 +614,10 @@ try {
   if(!signer)console.log(JSON.stringify(diagnostic));
   else{
     stage="trusted_receipt";
+    stageSubstep="verify_read_only_guard";
     assert.ok(!release.network.orderWriteSeen()&&!rd.network.orderWriteSeen()&&!client.network.orderWriteSeen(),
       "Unexpected release order during read-only qualification");
+    stageSubstep="prepare_signed_report";
     const report={schema_version:3,client_id:args.clientId,frontend_commit:args.commit,
       backend_commit:args.backendCommit,observations,administrative_observations:administrativeObservations,
       order_receipts:orderReceipts,
@@ -624,22 +626,34 @@ try {
     const signature=sign(null,Buffer.from("clientflow/operator-browser-report/v3\0"+canonical(report),"ascii"),signer).toString("hex");
     const url=liveOperatorEvidenceUrl(args,"receipt");
     const body=JSON.stringify({report,signature});
+    assert.ok(Buffer.byteLength(body,"utf8")<=16384,"Signed receipt body exceeds server bound");
+    stageSubstep="arm_single_evidence_post";
     client.guard.arm();
-    const result=await read(client,`(async()=>{const r=await fetch(${JSON.stringify(url)},
-      {method:"POST",credentials:"same-origin",mode:"same-origin",cache:"no-store",redirect:"error",headers:{"Content-Type":"application/json"},
-       body:${JSON.stringify(body)},signal:AbortSignal.timeout(15000)});
-      return r.ok?await r.json():null;})()`,17000);
-    assert.ok(result?.trusted_browser_receipt_verified===true&&result.physical_qualification===false&&
-      result.promotion_authorized===false&&result.deployment_authorized===false&&
-      /^[a-f0-9-]{36}$/.test(result.receipt_id));
+    stageSubstep="await_receipt_response";
+    const receiptStarted=performance.now();
+    let result;
+    try{
+      result=await read(client,`(${fetchTrustedBrowserReceipt.toString()})(${JSON.stringify(url)},
+        ${JSON.stringify(body)},${TRUSTED_RECEIPT_FETCH_MS})`,TRUSTED_RECEIPT_CDP_MS);
+    }finally{
+      console.error("LIVE_OPERATOR_TRUSTED_RECEIPT_TIMING elapsed_ms="+
+        (performance.now()-receiptStarted).toFixed(3));
+    }
+    stageSubstep="classify_receipt_response";
+    const outcome=trustedReceiptOutcome(result);
+    console.error("LIVE_OPERATOR_TRUSTED_RECEIPT_RESPONSE status="+outcome.status+" outcome="+outcome.outcome);
+    stageSubstep="verify_single_evidence_post";
     client.guard.assertConsumed();
     for(const page of [release,rd,client])page.guard.assertClean();
-    console.log(JSON.stringify({...diagnostic,trusted_browser_receipt_verified:true,receipt_id:result.receipt_id}));
+    stageSubstep="verify_receipt_acceptance";
+    assert.equal(outcome.outcome,"accepted","Trusted receipt acceptance unavailable");
+    console.error("LIVE_OPERATOR_TRUSTED_RECEIPT_VERIFIED=PASS");
+    console.log(JSON.stringify({...diagnostic,trusted_browser_receipt_verified:true,receipt_id:outcome.receiptId}));
   }
 }catch{
   // Never print CDP errors, HTML, URLs, credentials or application payloads.
   if(stageSubstep!==null && ["short_real_tab_switch","hidden_timeout_and_resume","absolute_timeout_and_restart",
-      "control_room"].includes(stage))
+      "control_room","trusted_receipt"].includes(stage))
     console.error("LIVE_OPERATOR_BROWSER_NOT_OBSERVED_DETAIL stage="+stage+" step="+stageSubstep);
   console.error("LIVE_OPERATOR_BROWSER_NOT_OBSERVED stage="+stage);
   process.exitCode=1;
