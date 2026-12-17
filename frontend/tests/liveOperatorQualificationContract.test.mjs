@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,verifyServerCorrelation,createLiveNetworkObservation,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl,requireTrustedHistoryAdmission,checkpointResponsePending,checkpointReady,requireLiveOperatorDeployment,liveOperatorChromeEnvironment,verifyLiveOperatorPreflight}
+import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,verifyServerCorrelation,createLiveNetworkObservation,hiddenDuration,shortTabSwitchWithinBounds,SHORT_REAL_TAB_SWITCH_TARGET_MS,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl,requireTrustedHistoryAdmission,checkpointResponsePending,checkpointReady,requireLiveOperatorDeployment,liveOperatorChromeEnvironment,verifyLiveOperatorPreflight}
   from "../scripts/liveOperatorQualificationContract.mjs";
 const args=["--origin","https://display.example","--api-origin","https://api.example",
   "--client","3","--commit","a".repeat(40),"--backend-commit","b".repeat(40),"--chrome","/usr/bin/chromium"];
@@ -124,6 +124,17 @@ test("real hidden interval is bounded, and absolute expiry uses original navigat
   assert.deepEqual(expiryWindow(1000,4000),{earliest:181000,latest:187000});
   assert.throws(()=>expiryWindow(1000,32000));
   assert.throws(()=>expiryWindow(1000,0));
+});
+
+test("real short tab switch targets the interior but still requires the unchanged measured bounds",()=>{
+  assert.equal(SHORT_REAL_TAB_SWITCH_TARGET_MS,28000);
+  assert.ok(shortTabSwitchWithinBounds({minimum:27000,maximum:29999.999}));
+  assert.ok(shortTabSwitchWithinBounds({minimum:27999.25,maximum:28250}));
+  assert.equal(shortTabSwitchWithinBounds({minimum:26999.999,maximum:28000}),false);
+  assert.equal(shortTabSwitchWithinBounds({minimum:28000,maximum:30000}),false);
+  assert.equal(shortTabSwitchWithinBounds({minimum:28000,maximum:27999}),false);
+  assert.equal(shortTabSwitchWithinBounds({minimum:NaN,maximum:28000}),false);
+  assert.equal(shortTabSwitchWithinBounds(null),false);
 });
 
 test("receipt recovery counts only the exact completed watched GET and detects new order POST",()=>{

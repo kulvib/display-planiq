@@ -13,7 +13,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {performance} from "node:perf_hooks";
-import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl,requireTrustedHistoryAdmission,checkpointReady,checkpointResponsePending,requireLiveOperatorDeployment,liveOperatorChromeEnvironment,verifyLiveOperatorPreflight} from "./liveOperatorQualificationContract.mjs";
+import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,shortTabSwitchWithinBounds,SHORT_REAL_TAB_SWITCH_TARGET_MS,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl,requireTrustedHistoryAdmission,checkpointReady,checkpointResponsePending,requireLiveOperatorDeployment,liveOperatorChromeEnvironment,verifyLiveOperatorPreflight} from "./liveOperatorQualificationContract.mjs";
 
 import {controlProjection,newerControl,diagnosticsProjection,releaseProjection,sameRelease,
   assertAdministrativeObservations} from "./liveOperatorAdministrativeEvidence.mjs";
@@ -36,6 +36,7 @@ function canonical(value) {
   return JSON.stringify(value);
 }
 let stage="startup",browser=null,profile=null,debugPort=null;
+let stageSubstep=null;
 const peers=new Set();
 
 async function until(fn,ms) {
@@ -433,90 +434,135 @@ try {
   const first=await liveCheckpoint(client,"overlap",baseline);
   assert.ok(sameCheckpoint(baseline,first),"Server epoch changed");
   stage="short_real_tab_switch";
+  stageSubstep="activate_rd_and_observe_hidden";
   const shortMark=client.network.mark();
   const hideStarted=performance.now();
   await activate(controller,rd);
   await requireHidden(client);
   const hiddenObserved=performance.now();
-  await delay(27000);
+  // Leave margin for sub-millisecond timer granularity and activation latency.
+  // The actual lower bound is still >=27s and actual upper bound is still <30s.
+  stageSubstep="hidden_dwell";
+  await delay(SHORT_REAL_TAB_SWITCH_TARGET_MS);
   const showStarted=performance.now();
+  stageSubstep="activate_livestream";
   await activate(controller,client);
   const visibleObserved=performance.now();
+  stageSubstep="verify_hidden_duration";
   const short=hiddenDuration({hideStarted,hiddenObserved,showStarted,visibleObserved});
-  assert.ok(short.minimum>=27000&&short.maximum<30000,"Short switch exceeded boundary");
+  console.error("LIVE_OPERATOR_SHORT_SWITCH_TIMING minimum_ms="+short.minimum.toFixed(3)+
+    " maximum_ms="+short.maximum.toFixed(3));
+  assert.ok(shortTabSwitchWithinBounds(short),"Short switch exceeded boundary");
+  stageSubstep="verify_no_restart_overlay";
   assert.equal(await overlay(client),false);
+  stageSubstep="verify_advancing_video_frames";
   await videoAdvances(client);
+  stageSubstep="verify_visible_heartbeat";
   await until(()=>client.network.viewerRequestsSince(shortMark).some(row=>row.completedAt!==null&&
     row.key==="viewer_heartbeat"&&row.viewer?.source.startsWith("desktop_visible:")),10000);
+  stageSubstep="verify_warm_viewer_lease";
   requireViewerHeartbeat(client.network.viewerRequestsSince(shortMark),{previous:initialViewer,mode:"warm"});
+  stageSubstep="verify_rd_preserved";
   assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed");
   observations.short_real_tab_switch=true;
+  console.error("LIVE_OPERATOR_SHORT_SWITCH_VERIFIED=PASS");
   stage="server_second_overlap";
   const last=await liveCheckpoint(client,"overlap",first);
   assert.ok(sameCheckpoint(first,last)&&first.rd===last.rd&&first.media.generation===last.media.generation&&
     first.media.sequence<last.media.sequence,"No matching server-side concurrent publication");
   stage="hidden_timeout_and_resume";
+  stageSubstep="activate_rd_and_observe_hidden";
   const longMark=client.network.mark();
   const longHideStarted=performance.now();
   await activate(controller,rd);
   await requireHidden(client);
   const longHiddenObserved=performance.now();
+  stageSubstep="hidden_dwell";
   await delay(32000);
+  stageSubstep="verify_hidden_stop_and_leave";
   await until(async()=>{const v=await read(client,videoExpression);
     return !v?.ready&&client.network.viewerRequestsSince(longMark).some(row=>row.completedAt!==null&&
       row.key==="viewer_leave"&&row.viewer?.source==="desktop_hidden_timeout");},10000);
+  stageSubstep="verify_hidden_retirement";
   requireViewerRetirement(client.network.viewerRequestsSince(longMark),initialViewer,
     "desktop_hidden_timeout",longHideStarted+30000,performance.now());
   const resumeMark=client.network.mark();
   const longShowStarted=performance.now();
+  stageSubstep="activate_livestream";
   await activate(controller,client);
+  stageSubstep="verify_hidden_duration";
   const long=hiddenDuration({hideStarted:longHideStarted,hiddenObserved:longHiddenObserved,
     showStarted:longShowStarted,visibleObserved:performance.now()});
+  console.error("LIVE_OPERATOR_LONG_SWITCH_TIMING minimum_ms="+long.minimum.toFixed(3)+
+    " maximum_ms="+long.maximum.toFixed(3));
   assert.ok(long.minimum>=30000,"Long switch too short");
+  stageSubstep="verify_no_absolute_timeout_overlay";
   assert.equal(await overlay(client),false,"Absolute timeout occurred before resume");
+  stageSubstep="verify_resumed_video_frames";
   await videoAdvances(client,20000);
+  stageSubstep="verify_resumed_heartbeat";
   await until(()=>client.network.after("viewer_heartbeat",resumeMark),10000);
+  stageSubstep="verify_resumed_viewer_lease";
   const resumedViewer=requireViewerHeartbeat(client.network.viewerRequestsSince(resumeMark),
     {previous:initialViewer,mode:"resume"});
   observations.hidden_timeout_and_resume=true;
+  console.error("LIVE_OPERATOR_LONG_SWITCH_VERIFIED=PASS");
   stage="absolute_timeout_and_restart";
+  stageSubstep="verify_remaining_viewing_period";
   // The actual application start is bracketed by navigation and the first
   // completed heartbeat's request start, not by the first displayed frame.
   // Never claim an exact wall-clock boundary from this interval alone.
   const expiryMark=client.network.mark();
   assert.ok(performance.now()<deadline.earliest-1000,"Insufficient time to observe expiry");
   let lastVisibleAt=performance.now();
+  stageSubstep="observe_absolute_timeout";
   await until(async()=>{
     if(await overlay(client))return true;
     lastVisibleAt=performance.now();
     return false;
   },Math.max(1,deadline.latest-performance.now()));
   const expiredAt=performance.now();
+  stageSubstep="verify_absolute_timeout_bounds";
+  console.error("LIVE_OPERATOR_ABSOLUTE_TIMEOUT_TIMING earliest_delta_ms="+
+    (expiredAt-deadline.earliest).toFixed(3)+" latest_margin_ms="+(deadline.latest-expiredAt).toFixed(3));
   assert.ok(lastVisibleAt>=deadline.earliest-1000&&expiredAt>=deadline.earliest&&
     expiredAt<=deadline.latest,"Absolute expiry not bounded by original viewing period");
+  stageSubstep="verify_expired_video_stopped";
   const stopped=await read(client,videoExpression);
   assert.ok(!stopped?.ready,"Expired video still playing");
+  stageSubstep="observe_absolute_leave";
   await until(()=>client.network.viewerRequestsSince(expiryMark).some(row=>row.completedAt!==null&&
     row.key==="viewer_leave"&&row.viewer?.source==="desktop_absolute_timeout"),10000);
+  stageSubstep="verify_absolute_retirement";
   requireViewerRetirement(client.network.viewerRequestsSince(expiryMark),resumedViewer,
     "desktop_absolute_timeout",deadline.earliest,deadline.latest);
+  stageSubstep="verify_frozen_frame";
   assert.ok(await read(client,`(()=>{const e=document.querySelector('[data-testid="desktop-livestream-restart"]');
     const canvases=[...e.parentElement.children].filter(c=>c.tagName==="CANVAS"&&c.getAttribute("aria-hidden")==="true");
     return canvases.some(c=>c.width>=16&&c.height>=16&&c.getClientRects().length>0);})()`),
     "Frozen frame canvas not present");
+  stageSubstep="verify_rd_preserved_after_timeout";
   assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed");
   const restartMark=client.network.mark();
+  stageSubstep="click_restart";
   await click(client,'[data-testid="desktop-livestream-restart"]',"Start livestream");
+  stageSubstep="verify_restart_video_frames";
   await videoAdvances(client,30000);
+  stageSubstep="verify_restart_heartbeat";
   await until(()=>client.network.after("viewer_heartbeat",restartMark),10000);
+  stageSubstep="verify_restart_overlay_and_lease";
   assert.equal(await overlay(client),false);
   requireViewerHeartbeat(client.network.viewerRequestsSince(restartMark),{previous:resumedViewer,mode:"restart"});
+  stageSubstep="verify_rd_preserved_after_restart";
   assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed during restart");
   observations.absolute_timeout_and_restart=true;
   observations.rd_connection_preserved=true;
+  console.error("LIVE_OPERATOR_ABSOLUTE_TIMEOUT_VERIFIED=PASS");
   stage="control_room";
+  stageSubstep="verify_system_projection";
   const firstSystem=controlProjection((await controlTab(client,"System","Opdateringer","control_room")).value,args.clientId);
   await matchSystem(client,firstSystem);
+  stageSubstep="observe_automatic_refresh";
   let refreshMarkSystem=client.network.mark();
   // Stable fallback is 60s. The automatic proof has one total deadline,
   // not a shorter per-read deadline nested inside a longer retry loop.
@@ -531,18 +577,22 @@ try {
     if(newerControl(firstSystem,model)){nextSystem=model;break;}
   }
   assert.ok(nextSystem&&performance.now()<=refreshDeadline,"Automatic measured refresh deadline exceeded");
+  stageSubstep="verify_refreshed_system_projection";
   await matchSystem(client,nextSystem);
   administrativeObservations.control_system_and_update_values=true;
   administrativeObservations.control_automatic_refresh=true;
   observations.control_room_system=true;
+  stageSubstep="verify_network_projection";
   const network=controlProjection((await controlTab(client,"Netværk","Aktiv forbindelse","control_room")).value,args.clientId);
   await matchNetwork(client,network);
   administrativeObservations.control_network_values=true;
   observations.control_room_network=true;
+  stageSubstep="verify_configuration_projection";
   const config=controlProjection((await controlTab(client,"Konfiguration","Klientens identitet, kiosk og sikkerhed","control_room")).value,args.clientId);
   await matchConfig(client,config);
   administrativeObservations.control_configuration_values=true;
   observations.control_room_configuration=true;
+  stageSubstep="verify_diagnostics_projection";
   const diagnosticMark=client.network.mark();
   const media=diagnosticsProjection((await controlTab(client,"Diagnostik","Aktuelle fejl og status","diagnostics")).value,args.clientId);
   const diag=controlProjection((await freshProjection(client,"control_room",diagnosticMark,25000)).value,args.clientId);
@@ -551,9 +601,11 @@ try {
   await matchDiagnostics(client,diag,media);
   administrativeObservations.control_diagnostics_values=true;
   observations.control_room_diagnostics=true;
+  stageSubstep="verify_read_only_administrative_observations";
   assertAdministrativeObservations(administrativeObservations);
   for(const page of [release,rd,client])page.guard.assertClean();
   await verifyFrontend(client);
+  console.error("LIVE_OPERATOR_CONTROL_ROOM_VERIFIED=PASS");
   stage="server_final";
   const final=await liveCheckpoint(client,"final",last);
   const checkpoints=[baseline,first,last,final];
@@ -586,6 +638,9 @@ try {
   }
 }catch{
   // Never print CDP errors, HTML, URLs, credentials or application payloads.
+  if(stageSubstep!==null && ["short_real_tab_switch","hidden_timeout_and_resume","absolute_timeout_and_restart",
+      "control_room"].includes(stage))
+    console.error("LIVE_OPERATOR_BROWSER_NOT_OBSERVED_DETAIL stage="+stage+" step="+stageSubstep);
   console.error("LIVE_OPERATOR_BROWSER_NOT_OBSERVED stage="+stage);
   process.exitCode=1;
 }finally{

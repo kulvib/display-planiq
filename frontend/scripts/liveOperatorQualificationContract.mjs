@@ -348,6 +348,13 @@ export function hiddenDuration({hideStarted,hiddenObserved,showStarted,visibleOb
   assert.ok(hideStarted<=hiddenObserved && hiddenObserved<=showStarted && showStarted<=visibleObserved);
   return {minimum:showStarted-hiddenObserved,maximum:visibleObserved-hideStarted};
 }
+// Exercise a real short switch away from both acceptance boundaries.
+// The measured lower/upper bounds, not this requested dwell, determine PASS.
+export const SHORT_REAL_TAB_SWITCH_TARGET_MS=28000;
+export function shortTabSwitchWithinBounds(duration) {
+  return Boolean(duration && Number.isFinite(duration.minimum) && Number.isFinite(duration.maximum) &&
+    duration.minimum>=27000 && duration.maximum>=duration.minimum && duration.maximum<30000);
+}
 export function expiryWindow(navigationAt,heartbeatAt) {
   assert.ok(Number.isFinite(navigationAt)&&Number.isFinite(heartbeatAt)&&
     navigationAt<=heartbeatAt&&heartbeatAt-navigationAt<=30000,
