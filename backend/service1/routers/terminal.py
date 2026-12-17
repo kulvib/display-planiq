@@ -42,6 +42,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
+from ..blocking_transaction import run_blocking_transaction
 
 from ..auth import (
     get_current_superadmin_user,
@@ -1397,15 +1398,18 @@ async def terminal_browser_ws(
         except asyncio.CancelledError:
             pass
         try:
-            with Session(engine) as activity_session:
-                end_activity_lease(
-                    activity_session,
-                    client_id=client_id,
-                    domain="terminal",
-                    session_id=session_id,
-                    reason="browser_disconnected",
-                )
-                activity_session.commit()
+            def persist_activity_close():
+                with Session(engine) as activity_session:
+                    end_activity_lease(
+                        activity_session,
+                        client_id=client_id,
+                        domain="terminal",
+                        session_id=session_id,
+                        reason="browser_disconnected",
+                    )
+                    activity_session.commit()
+
+            await run_blocking_transaction(persist_activity_close)
         except Exception:
             logger.warning(
                 "terminal_activity_lease_close_failed client_id=%s session_id=%s",

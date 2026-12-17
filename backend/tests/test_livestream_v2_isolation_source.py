@@ -335,13 +335,13 @@ def test_agent_upload_authenticates_before_bounded_body_read():
     upload_start = router_source.index("async def agent_upload_file(")
     upload_end = router_source.index("\n\n@router.post", upload_start)
     upload_source = router_source[upload_start:upload_end]
-    assert upload_source.index("require_agent_token(auth_session") < upload_source.index("_read_bounded_body(")
+    assert upload_source.index("require_agent_token(auth_session") < upload_source.index("await run_in_threadpool(authenticate)") < upload_source.index("_read_bounded_body(")
     assert 'MAX_HLS_MANIFEST_BYTES if safe_hls_filename(filename) == "index.m3u8" else MAX_HLS_FILE_BYTES' in upload_source
     assert upload_source.index("_upload_capacity(request, maximum)") < upload_source.index("_reserve_upload(client_id, size)") < upload_source.index("_read_bounded_body(")
     assert "_read_bounded_body(request, maximum=size)" in upload_source
     assert "timeout=HLS_UPLOAD_TIMEOUT_SECONDS" in upload_source
     assert upload_source.index("_read_bounded_body(") < upload_source.index("require_agent_token(session, authorization") < upload_source.index("write_hls_file(")
-    assert upload_source.index("finally:") < upload_source.index("_upload_reservations.pop(client_id, None)")
+    assert upload_source.index("write_hls_file(") < upload_source.index("await run_blocking_transaction(publish)") < upload_source.index("finally:") < upload_source.index("_upload_reservations.pop(client_id, None)")
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ import uuid
 from sqlmodel import Session, select
 
 from .client_activity_models import ClientActivityLease
+from .blocking_transaction import run_blocking_transaction
 
 logger = logging.getLogger(__name__)
 
@@ -232,14 +233,17 @@ async def maintain_activity_lease(
     _presence_add(client_id, domain, session_id)
     try:
         try:
-            with Session(engine) as session:
-                touch_activity_lease(
-                    session,
-                    client_id=client_id,
-                    domain=domain,
-                    session_id=session_id,
-                )
-                session.commit()
+            def persist_open():
+                with Session(engine) as session:
+                    touch_activity_lease(
+                        session,
+                        client_id=client_id,
+                        domain=domain,
+                        session_id=session_id,
+                    )
+                    session.commit()
+
+            await run_blocking_transaction(persist_open)
         except Exception:
             logger.warning(
                 "client_activity_lease_open_failed client_id=%s domain=%s session_id=%s",

@@ -7,6 +7,9 @@ import asyncio
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from sqlmodel import Session
+from starlette.concurrency import run_in_threadpool
+
+from ..blocking_transaction import run_blocking_transaction
 
 from ..auth import get_access_token_session_context, get_current_user_or_client, oauth2_scheme
 from ..db import engine
@@ -238,7 +241,7 @@ async def livestream_command_wait(
     timeout_seconds: int = Query(default=25, ge=1, le=30),
     authorization: Optional[str] = Header(default=None),
 ):
-    _require_livestream_wake_token(authorization, client_id=client_id)
+    await run_in_threadpool(_require_livestream_wake_token, authorization, client_id=client_id)
     generation = await wait_for_wake_change_async("livestream", client_id, after, timeout_seconds)
     return {"ok": True, "generation": generation, "changed": generation > int(after)}
 
@@ -248,7 +251,7 @@ async def livestream_command_wake_ws(websocket: WebSocket, client_id: int):
     authorization = websocket.headers.get("authorization")
     try:
         try:
-            _require_livestream_wake_token(authorization, client_id=client_id)
+            await run_in_threadpool(_require_livestream_wake_token, authorization, client_id=client_id)
         except HTTPException:
             await websocket.close(code=4401, reason="Ugyldigt Livestream wake-token")
             return
@@ -266,7 +269,7 @@ async def livestream_command_wake_ws(websocket: WebSocket, client_id: int):
             if rechecked:
                 # A continuous stream of command wakes must not postpone revocation checks.
                 try:
-                    _require_livestream_wake_token(authorization, client_id=client_id)
+                    await run_in_threadpool(_require_livestream_wake_token, authorization, client_id=client_id)
                 except HTTPException:
                     await websocket.close(code=4401, reason="Livestream wake-token skal fornyes")
                     return
@@ -506,8 +509,11 @@ async def agent_upload_file(
     # Authenticate before consuming the request body so unauthenticated callers
     # cannot make the service buffer an arbitrary upload. The body is then
     # streamed with the same hard limit enforced by the storage layer.
-    with Session(engine) as auth_session:
-        require_agent_token(auth_session, authorization, client_id=client_id)
+    def authenticate():
+        with Session(engine) as auth_session:
+            require_agent_token(auth_session, authorization, client_id=client_id)
+
+    await run_in_threadpool(authenticate)
 
     maximum = MAX_HLS_MANIFEST_BYTES if safe_hls_filename(filename) == "index.m3u8" else MAX_HLS_FILE_BYTES
     size = _upload_capacity(request, maximum)
@@ -518,20 +524,28 @@ async def agent_upload_file(
                                              timeout=HLS_UPLOAD_TIMEOUT_SECONDS)
         except asyncio.TimeoutError as exc:
             raise HTTPException(408, "Livestream upload timeout") from exc
-        with Session(engine) as session:
-            # Recheck credentials after a potentially slow body transfer.
-            require_agent_token(session, authorization, client_id=client_id)
-            write_hls_file(
-                session,
-                client_id=client_id,
-                generation_id=generation_id,
-                filename=filename,
-                payload=payload,
-                sha256=sha256,
-                sequence=sequence,
-            )
-            session.commit()
-            return {"ok": True, "generation_id": generation_id, "filename": filename}
+        def publish():
+            # The entire transaction, including Client FOR UPDATE and filesystem
+            # publication, belongs to one worker. A receipt may hold that row
+            # while asking the event loop to revalidate its live RD relay.
+            with Session(engine) as session:
+                # Recheck credentials after a potentially slow body transfer.
+                require_agent_token(session, authorization, client_id=client_id)
+                write_hls_file(
+                    session,
+                    client_id=client_id,
+                    generation_id=generation_id,
+                    filename=filename,
+                    payload=payload,
+                    sha256=sha256,
+                    sequence=sequence,
+                )
+                session.commit()
+                return {"ok": True, "generation_id": generation_id, "filename": filename}
+
+        # Keep the loop-owned capacity reservation until publication really
+        # terminates, even when the HTTP task is cancelled mid-transaction.
+        return await run_blocking_transaction(publish)
     finally:
         _upload_reservations.pop(client_id, None)
 
