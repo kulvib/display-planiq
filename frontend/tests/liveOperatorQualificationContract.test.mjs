@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,verifyServerCorrelation,createLiveNetworkObservation,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl,requireTrustedHistoryAdmission,checkpointResponsePending,checkpointReady,requireLiveOperatorDeployment,liveOperatorChromeEnvironment,verifyLiveOperatorPreflight}
+import vm from "node:vm";
+import {parseLiveArguments,exactApiRead,advancingVideo,sameRdp,liveReport,validateCheckpoint,verifyServerCorrelation,createLiveNetworkObservation,hiddenDuration,shortTabSwitchWithinBounds,SHORT_REAL_TAB_SWITCH_TARGET_MS,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl,TRUSTED_RECEIPT_FETCH_MS,TRUSTED_RECEIPT_CDP_MS,fetchTrustedBrowserReceipt,trustedReceiptOutcome,requireTrustedHistoryAdmission,checkpointResponsePending,checkpointReady,requireLiveOperatorDeployment,liveOperatorChromeEnvironment,verifyLiveOperatorPreflight}
   from "../scripts/liveOperatorQualificationContract.mjs";
 const args=["--origin","https://display.example","--api-origin","https://api.example",
   "--client","3","--commit","a".repeat(40),"--backend-commit","b".repeat(40),"--chrome","/usr/bin/chromium"];
@@ -124,6 +125,17 @@ test("real hidden interval is bounded, and absolute expiry uses original navigat
   assert.deepEqual(expiryWindow(1000,4000),{earliest:181000,latest:187000});
   assert.throws(()=>expiryWindow(1000,32000));
   assert.throws(()=>expiryWindow(1000,0));
+});
+
+test("real short tab switch targets the interior but still requires the unchanged measured bounds",()=>{
+  assert.equal(SHORT_REAL_TAB_SWITCH_TARGET_MS,28000);
+  assert.ok(shortTabSwitchWithinBounds({minimum:27000,maximum:29999.999}));
+  assert.ok(shortTabSwitchWithinBounds({minimum:27999.25,maximum:28250}));
+  assert.equal(shortTabSwitchWithinBounds({minimum:26999.999,maximum:28000}),false);
+  assert.equal(shortTabSwitchWithinBounds({minimum:28000,maximum:30000}),false);
+  assert.equal(shortTabSwitchWithinBounds({minimum:28000,maximum:27999}),false);
+  assert.equal(shortTabSwitchWithinBounds({minimum:NaN,maximum:28000}),false);
+  assert.equal(shortTabSwitchWithinBounds(null),false);
 });
 
 test("receipt recovery counts only the exact completed watched GET and detects new order POST",()=>{
@@ -351,4 +363,118 @@ test("pre-login public frontend metadata is exact, bounded, and non-authenticati
   await assert.rejects(verifyLiveOperatorPreflight({...config,origin:"https://other.example"},
     async()=>{called=true;return reply(valid);}));
   assert.equal(called,false);
+});
+
+const receiptUrl="https://display.example/api/clientflow/release-administration/live-browser-receipt/3";
+const signedBody=JSON.stringify({report:{fixture:true},signature:"a".repeat(128)});
+const acceptedReceipt={trusted_browser_receipt_verified:true,physical_qualification:false,
+  promotion_authorized:false,deployment_authorized:false,receipt_id:"aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa"};
+
+test("trusted receipt response budgets are bounded by the unchanged server freshness window",()=>{
+  assert.equal(TRUSTED_RECEIPT_FETCH_MS,35000);
+  assert.equal(TRUSTED_RECEIPT_CDP_MS,40000);
+  assert.ok(TRUSTED_RECEIPT_FETCH_MS<TRUSTED_RECEIPT_CDP_MS&&TRUSTED_RECEIPT_CDP_MS<45000);
+});
+
+test("serialized ordinary browser receipt sends exactly one guarded same-origin POST and awaits acceptance",async()=>{
+  let calls=0;
+  let respond;
+  const wait=new Promise(resolve=>{respond=resolve;});
+  // Exercise the exact function serialization used by Runtime.evaluate.
+  const sandbox={AbortSignal,fetch:async(url,options)=>{
+    calls++;
+    assert.equal(url,receiptUrl);
+    assert.equal(options.body,signedBody);
+    assert.equal(options.method,"POST");
+    assert.equal(options.credentials,"same-origin");
+    assert.equal(options.mode,"same-origin");
+    assert.equal(options.redirect,"error");
+    assert.equal(options.cache,"no-store");
+    assert.equal(options.headers["Content-Type"],"application/json");
+    assert.equal(options.signal.aborted,false);
+    return wait;
+  }};
+  const pending=vm.runInNewContext(`(${fetchTrustedBrowserReceipt.toString()})(${JSON.stringify(receiptUrl)},
+    ${JSON.stringify(signedBody)},${TRUSTED_RECEIPT_FETCH_MS})`,sandbox);
+  assert.equal(calls,1);
+  respond({status:200,json:async()=>({...acceptedReceipt,unexpected:"never exported"})});
+  const result=await pending;
+  assert.deepEqual(trustedReceiptOutcome(result),{status:200,outcome:"accepted",receiptId:acceptedReceipt.receipt_id});
+  assert.equal(Object.hasOwn(result,"unexpected"),false);
+  assert.equal(calls,1);
+});
+
+test("receipt timeout or transport failure fails closed without a second POST or raw error",async()=>{
+  let calls=0;
+  const result=await fetchTrustedBrowserReceipt(receiptUrl,signedBody,15,async(_url,{signal})=>{
+    calls++;
+    return new Promise((_resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error("fixture backup")),200);
+      signal.addEventListener("abort",()=>{
+        clearTimeout(timer);
+        reject(Error("sensitive fixture"));
+      },{once:true});
+    });
+  });
+  assert.deepEqual(trustedReceiptOutcome(result),{status:0,outcome:"timeout"});
+  assert.equal(calls,1);
+  assert.deepEqual(await fetchTrustedBrowserReceipt(receiptUrl,signedBody,1000,async()=>{
+    calls++;throw Error("sensitive fixture");
+  }),{status:0,outcome:"transport_error"});
+  assert.equal(calls,2);
+});
+
+test("HTTP failure does not read an error body; malformed, denied or authorizing receipt is never accepted",async()=>{
+  let jsonReads=0;
+  for(const status of [401,403,409,413,429,499,500,503]){
+    const result=await fetchTrustedBrowserReceipt(receiptUrl,signedBody,1000,async()=>({
+      status,json:async()=>{jsonReads++;throw Error("must not read error body");}
+    }));
+    assert.deepEqual(trustedReceiptOutcome(result),{status,outcome:"http_rejected"});
+  }
+  assert.equal(jsonReads,0);
+  assert.deepEqual(await fetchTrustedBrowserReceipt(receiptUrl,signedBody,1000,async()=>({
+    status:200,json:async()=>{throw Error("sensitive fixture");}
+  })),{status:200,outcome:"invalid_json"});
+  for(const value of [null,{}, ...Object.keys(acceptedReceipt).map(key=>({
+    ...acceptedReceipt,[key]:key==="receipt_id"?"unknown":!acceptedReceipt[key]
+  }))]){
+    const result=await fetchTrustedBrowserReceipt(receiptUrl,signedBody,1000,async()=>({
+      status:200,json:async()=>value
+    }));
+    assert.deepEqual(trustedReceiptOutcome(result),{status:200,outcome:"invalid_receipt"});
+  }
+});
+
+test("receipt response classification rejects injected status and outcome or incomplete acceptance flags",()=>{
+  for(const value of [null,{status:200,outcome:"secret"},
+    {status:"200",outcome:"accepted"},
+    {status:200,outcome:"accepted",receiptId:acceptedReceipt.receipt_id},
+    {status:200,outcome:"http_rejected"},{status:409,outcome:"invalid_json"},
+    {status:200,outcome:"accepted",receiptId:acceptedReceipt.receipt_id,
+      ...acceptedReceipt,promotion_authorized:true}]){
+    assert.throws(()=>trustedReceiptOutcome(value));
+  }
+  assert.deepEqual(trustedReceiptOutcome({status:409,outcome:"http_rejected",detail:"secret"}),
+    {status:409,outcome:"http_rejected"});
+});
+
+test("receipt body timeout is distinguished from malformed JSON, without retrying",async()=>{
+  let posts=0,reads=0;
+  const result=await fetchTrustedBrowserReceipt(receiptUrl,signedBody,15,async(_url,{signal})=>{
+    posts++;
+    return {status:200,json:async()=>{
+      reads++;
+      return new Promise((_resolve,reject)=>{
+        const timer=setTimeout(()=>reject(Error("fixture backup")),200);
+        signal.addEventListener("abort",()=>{
+          clearTimeout(timer);
+          reject(Error("sensitive fixture"));
+        },{once:true});
+      });
+    }};
+  });
+  assert.deepEqual(result,{status:200,outcome:"timeout"});
+  assert.equal(posts,1);
+  assert.equal(reads,1);
 });

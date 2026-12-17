@@ -2747,3 +2747,88 @@ component verification (APPROVED_RECOVERY_COMPONENTS=PASS_NOT_AUTHORIZED:2),
 all applicable green PR CI and green main CI before one coordinated deployment.
 The static review grants no physical PASS, rotation, deletion or promotion
 and does not bypass existing authenticated arm, retention or live gates.
+
+
+### 69F-I355 — final six-gate isolation and successor publication recovery (draft)
+
+Physical 1267 on Viborg1: 2026-12-15 18:26 CET canonical observer 27/33 PASS,
+0 FAIL, 6 NOT_OBSERVED. Rollback cycle complete. Actual physical journal at
+18:30 confirms active 1267 and three native RD attempts reaching root_mapped,
+then failing input_pointer_armed_pixels / marker_nonuniform_mismatch. Source
+8e655c4155a4a6275fed87ae6debc30533751af9 contains #622. The failure does not
+establish whether local input was received, accepted, painted or transferred.
+This draft adds fixed bounded diagnostic stages on the existing capture service
+journal and differentiates the exact previous seed-bound frame from an unknown
+nonuniform mismatch on the existing worker journal. Diagnostics do not satisfy
+any PASS, change deadlines, add attempts, or change the trusted gesture sequence.
+Use both journals and exact installed source identity for subsequent physical
+isolation; source regression tests are not physical GTK/RDP proof. Retain the
+natural calendar cycle and current closed authority.
+
+Successor publisher: retain fresh canonical evidence revalidation and exact
+main. An already-created immutable proposal may be reused only with exact parent
+and complete tree identity, exact current ref and open PR binding. No force-push,
+branch replacement, automatic merge, permission change, or relaxed freshness.
+Stage labels and bounded HTTP status distinguish future failures without logging
+credentials or response bodies. Historical 1266/1267 generic ValueError remains
+unresolved at the underlying HTTP level. Actual recovered proposal CI and a new
+live workflow run are still required; this change does not replay old proposals.
+
+
+### 69F-I356 — actual GTK event and paint regression (draft)
+
+I355 exact PR head 7a43230b617355919a13bd4068cc32d1912993de: CI
+49604569721 and single-node PostgreSQL smoke 49604569540 completed success;
+11 CI jobs succeeded and the unchanged preclaim job was scoped out. The actual
+Ubuntu platform job 152756934950 downloaded 100 MB in 3 seconds (29.2 MB/s),
+APT install completed in 18.9 seconds. This does not justify a speculative
+cache/mirror change; the earlier intermittent slow download remains open.
+Add mandatory CI-only actual GTK4 X11 fixture in the existing Ubuntu 26.04
+platform lane. A fresh Xvfb display, Openbox, real XTest input, actual production
+GTK controller/Cairo callbacks and independent X11 pixel samples exercise the
+initial, armed, pointer, click, drag, scroll and keyboard frames and exact
+completion receipt. Only Wayland display discovery is substituted in this
+isolated child. The fixture is not a Wayland/GNOME/RDP/browser or physical proof;
+no gate changes, runtime dependencies, release identity or promotion authority.
+The existing real Chromium worker proof remains required. Add regression for
+the previous-marker mismatch diagnostic, which must continue to fail closed.
+Actual hosted CI is required; fixture cannot prove the 1267 physical root cause.
+
+
+### 69F-I362 — calendar closure and post-reboot browser read scheduling
+Physical audit: 1267 current boot 2026-12-16 09:00:30 local, calendar running/on, override false, cycle proof present, reboot error absent. Three same-boot native RDP attempts at 08:03:12Z, 08:14:20Z and 08:25:27Z fail at armed marker mismatch; no fresh LS or Control Room worker run in the current-boot output. Last canonical 26/33 (calendar PASS, browser release and LS frames now pending). Scheduled isolated browser runs 49752384493 / 49762090018 pending on automatic refresh; 49772959167 snapshot pending. Implement checkpoint-aware arming of the existing two-read proof (60s durable checkpoint plus 15s sampling allowance minus observed sample age and elapsed time), preserve automatic 20s page timer and independent advancement, no new retries or authority. See live operator observation document. The actual physical RD fault and remaining LS admission pending require further evidence; no new deployment or reset authorized here.
+
+
+### 69F-I363/I364 — current 1267 qualification; 1268 preparation withdrawn
+
+Exact #627 head 2eb60f37317982030cc2bd735ab8d50277caffeb:
+CI 49880706491 (12/12 jobs), single-node smoke 49880706571 and real Chromium
+MSE proof 49880706613 completed success. Main and both live Render components
+remain c968c9689ba3a86d2f247c4dba5995caff99041c. Render canonical observation
+2026-12-16 19:13:40Z: 1267, 27 PASS/0 FAIL/6 NOT_OBSERVED, isolated browser
+read verified, calendar no longer a blocker; native RD attempts exhausted,
+ordinary operator key still missing. Six remaining gates are actual LS frames,
+LS visibility/RD concurrency, three RD gates and Control Room system/network/
+diagnostics/configuration/update observations.
+
+I364: explicit owner hold on 2026-12-16: no new release before all 33/33
+physical gates, including calendar, are independently verified on the existing
+installed 1.4.17/1267. Withdraw the I363 source-only 1268 version/sequence bump
+and retain the non-release fixes, diagnostics and CI fail-fast changes on draft
+#627. Closed registry revision 17 retains 1255/1266/1267 with 18 verified
+archive references; no 1268 tag, release, reviewed successor ref or dispatched
+build was observed. Do not prepare a new identity, trigger a release build,
+approve, publish, register, rotate, deploy or install a successor while the
+hold is active. Continue authorized current-release evidence collection only;
+the new client diagnostic bytes are not installed on 1267. If a gate cannot
+be established with the existing release, document the blocker and seek owner
+direction, without resetting attempts, bypassing authentication or claiming PASS.
+Keep platform lock, registry, catalog, retention and authorization unchanged.
+No new physical gate result or new release is asserted.
+
+After the dependency manifest omission, run the unchanged strict SHA-256
+manifest check immediately after checkout in backend core and single-node smoke,
+before Python setup or Docker image pulls. Retain the full manifest regression,
+the real embedded ZIP verification and all other proof lanes; no reductions in
+required CI. Do not disturb current 1267, its natural scheduler cycle or its
+attempt history merely to obtain evidence.

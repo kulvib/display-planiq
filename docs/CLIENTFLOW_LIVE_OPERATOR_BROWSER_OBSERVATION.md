@@ -1362,3 +1362,49 @@ I315-C2 through C9 are merged via #615 (b043d8e6); the prior I315-B unfinished a
 Use existing dedicated workstation provisioning script `frontend/scripts/provisionLiveOperatorSigningKey.mjs` with create/show and an absolute protected key path; non-root account, private account-owned 0700 directory and single-link 0600 key file. Do not send private key or credentials to GitHub, Render or chat. Only reviewed public key belongs in CLIENTFLOW_OPERATOR_BROWSER_PUBLIC_KEY; use CLIENTFLOW_OPERATOR_BROWSER_SIGNING_KEY_FILE locally. Confirm actual deployed frontend/backend identities and current installed release before ordinary attended runner invocation, and use only normal non-impersonated superadministrator login. Provisioning/configuration and actual qualification are separate reviewed engineering actions. No key created or environment changed by I335.
 
 The v3 ordinary signed receipt requires actual current ordinary RD/LS lifecycle, rendered values/refresh and four server MAC observations. Keyless scoped OIDC v4 machine Releases read proof cannot impersonate a human or satisfy ordinary private surface predicates. The current isolated coordinated worker and machine Control Room support results have their own narrow authority; evaluate exact accepted receipt predicates, not aggregate traffic or source CI. Latest 1266 ordinary key admission remains missing in documented checkpoint. Candidate 1267 must be independently verified after authorized installation. No duplicate producer, new gate, manual acceptance UI or release authority.
+
+
+## 69F-I362 — post-reboot scoped browser refresh alignment
+
+Viborg1 release 1267 rebooted naturally on 2026-12-16 09:00:30 local time; the physical scheduler reports a complete calendar cycle and no reboot error. Three isolated RDP attempts on the new boot reached the root mapped challenge and failed at `input_pointer_armed_pixels / marker_nonuniform_mismatch`. The real GTK X11 fixture remains green; the physical fault is not established by that fixture. On the new boot scheduled browser runs 49752384493 and 49762090018 obtained a verified ephemeral key but ended PENDING at automatic_refresh_read; 49772959167 did not execute Chromium because the initial snapshot was pending. No new Livestream or local Control Room worker execution was observed in the supplied current-boot journal.
+
+The unchanged Status agent durable checkpoint is 60s on a 15s sampling loop; intermediate presence-only reports cannot advance the durable status timestamp. The isolated browser's page-owned automatic read is 20s after arming. Align the existing runner's second proof arming with the first observed durable timestamp's age and elapsed monotonic time, using 75s (checkpoint plus one sampling interval) as the scheduling horizon. Preserve the 20s page timer, two signed reads, exact lease, independent timestamp advancement, actual rendered values, history digest and finalization. Never replay a consumed proof, poll the private API or award PASS on a timer. If lease budget is insufficient remain pending. The 75s horizon is a scheduling improvement, not a guarantee of transport or a diagnosis of the specific 409; a fresh actual report is still mandatory. No ordinary UI or physical authority change. The synthetic Chromium success fixture observes actual elapsed timing; negative fixtures use an aged first sample to avoid redundant CI delay.
+
+
+## 69F-I405 — trusted ordinary receipt response deadline and diagnostics
+
+On 2026-12-17, the I404-G invocation for installed release 1267
+and deployed source c968c9689ba3a86d2f247c4dba5995caff99041c
+verified real short tab switch (28001.137–28100.070 ms), long switch,
+absolute stop/restart and Control Room. Final checkpoint succeeded;
+the signed receipt POST reached Render and ended HTTP 499 after
+13898 ms at 19:47:36 UTC. The guest reported trusted_receipt
+NOT_OBSERVED and exited 1, not a systemd runtime timeout. The
+read-only I405-A database audit found zero receipts from that run,
+an exact current installation epoch and one matching RD session.
+It measured canonical receipt observation 5.116 s, epoch 2.693 s,
+historical discovery 1.100 s and historical verification 0.083 s.
+Only the update historical receipt was found for the exact actor;
+the two rollback receipts were not observed. These measurements do
+not establish the original write transaction's full duration or
+the specific cause of absent acknowledgement.
+
+Extend only the response-wait deadline for the single, already
+guarded, same-origin signed receipt POST: 35 s fetch, 40 s CDP.
+The server's 45 s checkpoint freshness, 600 s observation
+chronology, live relay/authentication, Ed25519/MAC verification,
+historical receipt semantics and all 33 physical gate predicates
+remain unchanged. Never retry an uncertain POST. Emit only fixed
+substep labels, elapsed monotonic time, numeric HTTP status and
+allowlisted outcome: accepted, timeout, http_rejected,
+invalid_json, invalid_receipt, transport_error. Do not log request
+data, errors, credentials, response bodies, report or signature.
+Acceptance still requires exact success flags, receipt ID and the
+existing one-use write guard. Tests cover serialization, transport
+and body timeout, HTTP rejection, response redaction and invalid
+acceptance without actual credentials or release authority.
+This is a reviewed evidence-tool reliability change, not a new
+client release or proof of root cause. Canonical 28/33 PASS, 0 FAIL,
+5 NOT_OBSERVED at 19:52:02 UTC; actual committed and independently
+revalidated receipt remains mandatory. No merge, deployed backend
+change, reset, new release or new physical PASS.

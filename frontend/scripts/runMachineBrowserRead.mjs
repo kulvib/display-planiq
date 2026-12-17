@@ -17,6 +17,22 @@ import {restrictedControlRows, formatDiagnosticValue} from "../src/utils/control
 import {fleetVersionStatus} from "../src/pages/adminpages/clientflowReleasePlan.mjs";
 
 const MAX_JSON = 16384;
+// The production Status agent sends a durable full status checkpoint every
+// 60s when unchanged, sampled on its 15s loop. A presence-only heartbeat
+// does not advance status_reported_at. Budget one sampling interval beyond
+// the checkpoint, while preserving the page-owned 20s automatic timer.
+const DURABLE_STATUS_CHECKPOINT_MS = 60_000;
+const STATUS_REPORT_INTERVAL_MS = 15_000;
+const FINALIZATION_RESERVE_MS = 30_000;
+
+export function refreshCheckpointWaitMs(first, elapsedMs) {
+  const age = Date.parse(first.sampled_at) -
+    Date.parse(first.projection.control.presence.status.status_reported_at);
+  assert.ok(Number.isFinite(age) && age >= 0 &&
+    Number.isFinite(elapsedMs) && elapsedMs >= 0);
+  return Math.max(0, Math.ceil(DURABLE_STATUS_CHECKPOINT_MS +
+    STATUS_REPORT_INTERVAL_MS - age - elapsedMs - AUTO_REFRESH_MS));
+}
 const DOMAIN = Buffer.from("clientflow/machine-browser-read/v1\0", "ascii");
 function canonical(value) {
   if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
@@ -384,8 +400,18 @@ export async function exerciseMachineBrowser(peer,verified,onPending=()=>{}) {
   await until(()=>peer.evaluate(`Boolean(document.querySelector(${JSON.stringify(SURFACE)}))`),15000);
   const first = await read(peer,verified,1);
   if (!first) { onPending("initial_read"); return false; }
+  const firstReceivedAt = performance.now();
   await filterFleet(peer,first.value);
   await historyRoundTrip(peer,first.value);
+  // Wait before arming the second one-use proof. Do not fetch, poll, replay
+  // a consumed proof, replace the browser timer or assert fresh status.
+  const wait = refreshCheckpointWaitMs(first.value, performance.now()-firstReceivedAt);
+  if (verified.lease.expires_at * 1000 - Date.now() <
+      wait + AUTO_REFRESH_MS + FINALIZATION_RESERVE_MS) {
+    onPending("lease_budget");
+    return false;
+  }
+  if (wait > 0) await delay(wait);
   const second = await read(peer,verified,2);
   if (!second) { onPending("automatic_refresh_read"); return false; }
   verifyReadPair(first.value,second.value,verified.scope);

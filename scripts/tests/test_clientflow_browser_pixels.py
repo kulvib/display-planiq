@@ -64,6 +64,11 @@ def test_bounded_png_matches_same_visual_challenge_not_generic_nonuniformity():
     matching=pixels.observe_png(encode((b"\x00"+row)*height),clip,marker=marker)
     assert matching["marker_visible"] is True and matching["nonuniform"] is True
     assert not pixels.observe_png(encode((b"\x00"+row)*height),clip,marker="1"*24)["marker_visible"]
+    stale = pixels.observe_png(encode((b"\x00"+row)*height),clip,
+        marker="1"*24,previous_marker=marker)
+    assert stale["marker_visible"] is False and stale["previous_marker_visible"] is True
+    with pytest.raises(ValueError):
+        pixels.observe_png(encode((b"\x00"+row)*height),clip,marker=marker,previous_marker=marker)
     mixed=(b"\x00"+row)*(height//2)+(b"\x00"+bytes((192,32,32))*width)*(height-height//2)
     assert not pixels.observe_png(encode(mixed),clip,marker=marker)["marker_visible"]
 
@@ -96,7 +101,7 @@ def test_native_rdp_canvas_modes_use_independent_geometry_and_fullscreen(source,
             rd._clip({**value,**changes},metrics,source,mode=mode,zoom=zoom,expected_fullscreen=fullscreen)
 
 
-@pytest.mark.parametrize("failure", ["none","navigation","inner_navigation","geometry","wrong_marker","wrong_nonuniform_marker","wrong_mode","wrong_fullscreen"])
+@pytest.mark.parametrize("failure", ["none","navigation","inner_navigation","geometry","wrong_marker","wrong_nonuniform_marker", "previous_marker","wrong_mode","wrong_fullscreen"])
 def test_native_rdp_observation_requires_matching_pixels_and_stable_frame_tree(monkeypatch, failure):
     import asyncio
     from clientflow_runtime import native_rdp_browser_observation as rd
@@ -115,7 +120,7 @@ def test_native_rdp_observation_requires_matching_pixels_and_stable_frame_tree(m
     row=b"".join(bytes((192,32,32) if bit=="0" else (32,32,192))*20
                  for bit in ("1"*24 if failure=="wrong_marker" else
                              "".join("1" if bit=="0" else "0" for bit in marker)
-                             if failure=="wrong_nonuniform_marker" else marker))
+                             if failure in {"wrong_nonuniform_marker", "previous_marker"} else marker))
     raw=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",width,height,8,2,0,0,0)) \
         +chunk(b"IDAT",zlib.compress((b"\x00"+row)*height))+chunk(b"IEND",b"")
     calls=[]
@@ -132,7 +137,9 @@ def test_native_rdp_observation_requires_matching_pixels_and_stable_frame_tree(m
     phases=[]
     run=lambda:asyncio.run(rd._observe_native_surface(None,page_url=outer,viewer_url=inner,marker=marker,
         source=(2560,1080),mode="native" if failure=="wrong_mode" else "zoom",zoom=50,
-        expected_fullscreen=failure!="wrong_fullscreen",diagnostic=phases.append))[0]
+        expected_fullscreen=failure!="wrong_fullscreen",diagnostic=phases.append,
+        previous_marker="".join("1" if bit=="0" else "0" for bit in marker)
+            if failure=="previous_marker" else None))[0]
     if failure=="none":
         result=run()
         assert result=={"source_width":2560,"source_height":1080,"display_width":1280,"display_height":540,
@@ -145,6 +152,8 @@ def test_native_rdp_observation_requires_matching_pixels_and_stable_frame_tree(m
         assert phases[-1]=="marker_uniform"
     elif failure=="wrong_nonuniform_marker":
         assert phases[-1]=="marker_nonuniform_mismatch"
+    elif failure=="previous_marker":
+        assert phases[-1]=="marker_previous_visible"
     assert not any(method.startswith(("Input.","Emulation.")) for method in calls)
 
 

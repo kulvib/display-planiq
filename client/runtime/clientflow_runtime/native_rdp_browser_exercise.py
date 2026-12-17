@@ -89,7 +89,7 @@ class Exercise:
         self.tree = tree
         return tree
 
-    async def see(self, marker, *, mode="fit", zoom=100, fullscreen=False):
+    async def see(self, marker, *, mode="fit", zoom=100, fullscreen=False, previous_marker=None):
         deadline = time.monotonic() + STEP_SECONDS
         last_rejection = None
         while time.monotonic() < deadline:
@@ -100,7 +100,8 @@ class Exercise:
                     _observe_native_surface(self.socket, page_url=self.page_url,
                         viewer_url=self.viewer_url, marker=marker, source=self.source,
                         mode=mode, zoom=zoom, expected_fullscreen=fullscreen,
-                        expected_tree=self.tree, diagnostic=self.observe_phase), timeout=2)
+                        expected_tree=self.tree, diagnostic=self.observe_phase,
+                        **({"previous_marker":previous_marker} if previous_marker is not None else {})), timeout=2)
             except ValueError:
                 last_rejection = self.observation_phase
                 # A new frame may still be in transit. A changed document,
@@ -257,7 +258,7 @@ class Exercise:
         await self.mouse("mousePressed", middle, buttons=1, button="left", clickCount=1)
         await self.mouse("mouseReleased", middle, button="left", clickCount=1)
         self.step("input_pointer_armed_pixels")
-        _, current = await self.see(pointer_arm_marker(seed))
+        _, current = await self.see(pointer_arm_marker(seed), previous_marker=codes[0])
         require(current == geometry)
         self.step("input_pointer")
         await self.mouse("mouseMoved", left)

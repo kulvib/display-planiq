@@ -40,7 +40,11 @@ def _paeth(a, b, c):
     return a if pa <= pb and pa <= pc else b if pb <= pc else c
 
 
-def observe_png(encoded, clip, *, marker=None):
+def observe_png(encoded, clip, *, marker=None, previous_marker=None):
+    # The previous marker is diagnostic only and never replaces the expected one.
+    if previous_marker is not None:
+        from .remote_desktop_visual_pattern import valid_marker
+        require(marker is not None and valid_marker(previous_marker) and previous_marker != marker)
     """Strictly decode the bounded screenshot; optionally match a visual challenge."""
     if marker is not None:
         from .remote_desktop_visual_pattern import valid_marker, measure_scaled_pixels
@@ -119,4 +123,8 @@ def observe_png(encoded, clip, *, marker=None):
     if challenge_pixels is not None:
         result.update(measure_scaled_pixels(challenge_pixels,width=width,height=height,
                       stride=stride,channels=channels,marker=marker))
+        if previous_marker is not None:
+            result["previous_marker_visible"] = measure_scaled_pixels(challenge_pixels,
+                width=width,height=height,stride=stride,channels=channels,
+                marker=previous_marker)["marker_visible"]
     return result

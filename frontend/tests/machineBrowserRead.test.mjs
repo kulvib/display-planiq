@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {generateKeyPairSync, verify} from "node:crypto";
 import {createServer} from "node:http";
 import {canonical} from "../scripts/machineBrowserIdentity.mjs";
-import {signedReadProof, expectedValues, verifyReadPair, expectedHistory, waitForMachineBrowserTarget} from "../scripts/runMachineBrowserRead.mjs";
+import {signedReadProof, expectedValues, verifyReadPair, expectedHistory, waitForMachineBrowserTarget, refreshCheckpointWaitMs} from "../scripts/runMachineBrowserRead.mjs";
 import {validateReadProof, validateReadProjection, MACHINE_READ_URL, finishRejectedRead} from "../src/qualification/machineBrowserReadContract.mjs";
 
 import {scope,sample} from "./fixtures/machineBrowserFixture.mjs";
@@ -156,4 +156,18 @@ test("rejected browser read fails closed on oversized or interrupted body",async
   assert.equal(canceled,true);
   const interrupted=new ReadableStream({start(controller){controller.error(Error("interrupted"));}});
   await assert.rejects(finishRejectedRead(new Response(interrupted,{status:429})),/interrupted/);
+});
+
+test("automatic refresh waits for a new durable status checkpoint without relaxing proof",()=>{
+  const value=sample();
+  const sampled=Date.parse(value.sampled_at);
+  const at=age=>{value.projection.control.presence.status.status_reported_at=new Date(sampled-age).toISOString();return value;};
+  assert.equal(refreshCheckpointWaitMs(at(0),0),55000);
+  assert.equal(refreshCheckpointWaitMs(at(35000),0),20000);
+  assert.equal(refreshCheckpointWaitMs(at(35000),10000),10000);
+  assert.equal(refreshCheckpointWaitMs(at(60000),0),0);
+  assert.equal(refreshCheckpointWaitMs(at(75000),15000),0);
+  assert.throws(()=>refreshCheckpointWaitMs(at(-1),0));
+  assert.throws(()=>refreshCheckpointWaitMs(at(0),-1));
+  assert.throws(()=>refreshCheckpointWaitMs(at(0),NaN));
 });

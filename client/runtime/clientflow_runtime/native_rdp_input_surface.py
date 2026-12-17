@@ -21,6 +21,30 @@ READY = "CLIENTFLOW_RDP_INPUT_MAPPED_V1"
 COMPLETE = "CLIENTFLOW_RDP_INPUT_COMPLETED_V1"
 
 
+class InputDiagnostics:
+    """Bounded local event observation, never completion or input authority."""
+    EVENTS = frozenset({"pointer_press_received", "pointer_release_received",
+        "guard_not_ready", "guard_focus_denied", "guard_expired",
+        "pointer_arm_rejected", "pointer_arm_accepted", "pointer_arm_revoked",
+        "pointer_arm_drawn", "pointer_arm_painted", "surface_focus_lost"})
+
+    def __init__(self, emit=None):
+        self.seen = set()
+        self.emit = emit if emit is not None else self._emit
+
+    @staticmethod
+    def _emit(event):
+        print("CLIENTFLOW_NATIVE_RDP_INPUT_DIAGNOSTIC=" + event,
+              file=sys.stderr, flush=True)
+
+    def record(self, event):
+        if event not in self.EVENTS:
+            raise ValueError("Invalid input diagnostic")
+        if event not in self.seen:
+            self.seen.add(event)
+            self.emit(event)
+
+
 def _cancel_input(challenge, redraw):
     """Revocation never requires a focused or ready surface."""
     before = challenge.marker
@@ -64,8 +88,12 @@ def main():
         initial_paint=InitialPaint(challenge.marker)
         paint_clock=None
         paint_handler=None
+        diagnostics=InputDiagnostics()
+        armed_marker=None
+        arm_drawn_frame=None
 
         def draw(_area,cr,width,height):
+            nonlocal arm_drawn_frame
             marker=challenge.marker
             for i,bit in enumerate(marker):
                 cr.set_source_rgb(*( (192/255,32/255,32/255) if bit=="0"
@@ -80,6 +108,18 @@ def main():
                 cr.fill()
             if not ready and paint_clock is not None:
                 initial_paint.draw_completed(paint_clock.get_frame_counter(),marker)
+            if ready and armed_marker is not None and marker == armed_marker and paint_clock is not None:
+                arm_drawn_frame=paint_clock.get_frame_counter()
+                diagnostics.record("pointer_arm_drawn")
+
+        def after_paint(clock):
+            frame=clock.get_frame_counter()
+            if not ready:
+                initial_paint.after_paint(frame)
+            elif (armed_marker is not None and challenge.marker == armed_marker
+                  and arm_drawn_frame == frame):
+                diagnostics.record("pointer_arm_painted")
+
         area.set_draw_func(draw)
 
         def focused_surface():
@@ -92,11 +132,35 @@ def main():
             application.quit()
 
         def guarded(action,*args):
-            nonlocal final_at
-            if not ready or not focused_surface() or time.monotonic()-started>=HARD_SECONDS:
+            nonlocal final_at,armed_marker,arm_drawn_frame
+            pointer_press = challenge.phase == "pointer" and action == challenge.click_press
+            pointer_release = challenge.phase == "pointer" and action == challenge.click_release
+            if pointer_press:
+                diagnostics.record("pointer_press_received")
+            if pointer_release:
+                diagnostics.record("pointer_release_received")
+            if not ready:
+                diagnostics.record("guard_not_ready")
+                return False
+            if not focused_surface():
+                diagnostics.record("guard_focus_denied")
+                return False
+            if time.monotonic()-started>=HARD_SECONDS:
+                diagnostics.record("guard_expired")
                 return False
             before = challenge.marker
             advanced = action(*args)
+            if pointer_release:
+                if challenge.marker != initial_paint.marker:
+                    armed_marker=challenge.marker
+                    arm_drawn_frame=None
+                    diagnostics.record("pointer_arm_accepted")
+                else:
+                    diagnostics.record("pointer_arm_rejected")
+            if pointer_press and armed_marker is not None and challenge.marker != armed_marker:
+                diagnostics.record("pointer_arm_revoked")
+                armed_marker=None
+                arm_drawn_frame=None
             # Arming, cancellation and phase changes all require a redraw.
             # Only actual completion starts the final hold timer.
             if challenge.marker != before:
@@ -111,7 +175,14 @@ def main():
         motion=Gtk.EventControllerMotion()
         motion.connect("motion",lambda _c,x,y:guarded(challenge.motion,*xy(x,y)))
         # Revocation must never pass through the positive-input guard.
-        motion.connect("leave",lambda _c:_cancel_input(challenge, area.queue_draw))
+        def left_surface(_controller):
+            nonlocal armed_marker,arm_drawn_frame
+            if armed_marker is not None and challenge.phase == "pointer":
+                diagnostics.record("pointer_arm_revoked")
+                armed_marker=None
+                arm_drawn_frame=None
+            _cancel_input(challenge, area.queue_draw)
+        motion.connect("leave",left_surface)
         area.add_controller(motion)
 
         click=Gtk.GestureClick()
@@ -163,15 +234,14 @@ def main():
                             paint_clock.disconnect(paint_handler)
                         paint_clock=clock
                         initial_paint.reset()
-                        paint_handler=clock.connect("after-paint",
-                            lambda current:initial_paint.after_paint(current.get_frame_counter()))
+                        paint_handler=clock.connect("after-paint",after_paint)
                         area.queue_draw()
                     elif clock is not None and initial_paint.painted:
                         # Mapping/focus alone was insufficient: the initial
                         # marker must have been drawn and its frame processed.
                         # The independent RDP browser still has to match it.
-                        clock.disconnect(paint_handler)
-                        paint_handler=None
+                        # Retain this frame-clock observer to diagnose the
+                        # subsequent armed marker; it grants no browser proof.
                         ready=True
                         print(READY,flush=True)
                 else:
@@ -183,6 +253,7 @@ def main():
                     close()
                     return GLib.SOURCE_REMOVE
             elif not focused_surface():
+                diagnostics.record("surface_focus_lost")
                 close()
                 return GLib.SOURCE_REMOVE
             elif final_at is not None and now-final_at>=FINAL_SECONDS:
