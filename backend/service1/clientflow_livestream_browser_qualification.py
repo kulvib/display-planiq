@@ -478,25 +478,34 @@ def visual_candidate(session,client_id,*,runtime_commit,now):
     if not rows:
         return None
     row=rows[0]
-    if ("visual" in row.payload or utc(now)+timedelta(seconds=75)>=_deadline(row)
-            or media.explicit_stop_latched(session,client_id)
-            or _viewer(session,row).ended_at is not None
-            or media.active_viewer_count(session,client_id)!=1):
-        return None
+    phase="marker_budget"
     try:
+        require("visual" not in row.payload and utc(now)+timedelta(seconds=75)<_deadline(row),
+                "Visual browser marker already bound or insufficient budget")
+        phase="marker_viewer"
+        require(not media.explicit_stop_latched(session,client_id)
+                and _viewer(session,row).ended_at is None and media.active_viewer_count(session,client_id)==1,
+                "Visual browser viewer unavailable")
+        phase="marker_binding"
         bound=context(session,client_id,runtime_commit=runtime_commit,now=now,execution=True)
+        require(bound==row.payload["binding"],"Visual browser binding differs")
+        phase="marker_generation"
         generation=media.current_generation(session,client_id)
-        require(bound==row.payload["binding"] and generation is not None
-                and generation.id==row.payload["generation_id"] and generation.state=="running",
-                "Visual browser generation differs")
+        require(generation is not None and generation.id==row.payload["generation_id"]
+                and generation.state=="running","Visual browser generation differs")
+        phase="marker_geometry"
         status=session.exec(select(LivestreamV2AgentStatus).where(
             LivestreamV2AgentStatus.client_id==client_id)).one_or_none()
         geometry=capture_geometry(status,generation,now)
+        phase="marker_publication"
         _livestream_publication(status,[generation],client_id=client_id,now=now,
             completed_at=datetime.fromisoformat(bound["installation_completed_at"]))
+        phase="marker_sequence"
         require(type(generation.last_sequence) is int and generation.last_sequence>=0,
                 "Visual browser sequence floor missing")
     except DENIED:
+        logging.getLogger("uvicorn.error").info(
+            "machine_livestream_marker_pending phase=%s",phase)
         return None
     return row,geometry,generation.last_sequence
 
@@ -820,7 +829,10 @@ def tick(session,*,runtime_commit,now):
         # after an exact nonce-bound Shout receipt. No arbitrary playback job.
         if ls.active_viewer_count(session,row.client_id)!=1:
             close(session,row,now,reason="viewer_not_exclusive")
-        return
+            return False
+        # Signal only a still-unbound WAITING job. The caller publishes this
+        # wake-up after commit; the visual lane repeats its own admission.
+        return row.state == WAITING and "visual" not in row.payload
     if len(selected)!=1:
         return
     cid=next(iter(selected))
@@ -863,3 +875,4 @@ def tick(session,*,runtime_commit,now):
         source=SOURCE,created_at=stamp,last_seen_at=stamp)
     session.add(row)
     session.add(viewer)
+    return True

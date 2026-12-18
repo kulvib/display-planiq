@@ -563,9 +563,8 @@ async def release_inventory_maintenance_loop() -> None:
             await asyncio.to_thread(maintain_release_inventory_once)
             scans += 1
             from .routers.terminal import terminal_qualification_tick
-            from .routers.remote_desktop_v2 import file_qualification_tick, visual_qualification_tick
+            from .routers.remote_desktop_v2 import file_qualification_tick
             await asyncio.gather(terminal_qualification_tick(), file_qualification_tick())
-            await visual_qualification_tick()
             if not observed and (scans == 2 or scans % 5 == 0):
                 observed = await asyncio.to_thread(observe_next_rotation_once)
             # The historical post-rotation inventory may no longer match after
@@ -581,24 +580,26 @@ async def release_inventory_maintenance_loop() -> None:
             log_safe_exception(logger, exc, event="release_inventory_loop_failed")
 
 
-def browser_qualification_tick_once() -> None:
+def browser_qualification_tick_once() -> bool:
     import re
     from . import clientflow_machine_install as machine
     from . import clientflow_livestream_browser_qualification as qualification
     deployed=os.environ.get("RENDER_GIT_COMMIT","")
     if (not IS_PRODUCTION or os.environ.get("DATABASE_URL")!=machine.DB_URL
             or not re.fullmatch(r"[a-f0-9]{40}",deployed)):
-        return
+        return False
     with Session(engine) as session:
-        qualification.tick(session,runtime_commit=deployed,now=datetime.now(timezone.utc))
+        awaiting_marker = qualification.tick(session,runtime_commit=deployed,now=datetime.now(timezone.utc))
         session.commit()
+        return awaiting_marker is True
 
 
-async def browser_qualification_loop() -> None:
+async def browser_qualification_loop(marker_wakeup: asyncio.Event) -> None:
     while True:
         try:
             await asyncio.sleep(10)
-            await asyncio.to_thread(browser_qualification_tick_once)
+            if await asyncio.to_thread(browser_qualification_tick_once):
+                marker_wakeup.set()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -606,6 +607,30 @@ async def browser_qualification_loop() -> None:
             logging.getLogger("uvicorn.error").info(
                 "machine_browser_qualification_pending reason=%s phase=%s",
                 type(exc).__name__, pending_phase(exc))
+
+
+async def visual_qualification_loop(marker_wakeup: asyncio.Event) -> None:
+    """Keep the one-shot marker independent of inventory/CI observer latency.
+
+    A committed, unbound HLS job wakes the existing locked coordinator.
+    Idle visual Shout retains its 60 s cadence. No extra viewer/reservation
+    or parallel graphical authority is introduced.
+    """
+    from .routers.remote_desktop_v2 import visual_qualification_tick
+    while True:
+        try:
+            try:
+                await asyncio.wait_for(marker_wakeup.wait(), timeout=60)
+            except asyncio.TimeoutError:
+                pass
+            marker_wakeup.clear()
+            await visual_qualification_tick()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logging.getLogger("uvicorn.error").info(
+                "machine_visual_qualification_tick_pending reason=%s",
+                type(exc).__name__)
 
 
 async def functional_rdp_qualification_loop() -> None:
@@ -679,7 +704,9 @@ async def lifespan(app: FastAPI):
     season_task = asyncio.create_task(season_maintenance_loop())
     incident_task = asyncio.create_task(operational_incident_loop())
     release_inventory_task = asyncio.create_task(release_inventory_maintenance_loop())
-    browser_qualification_task = asyncio.create_task(browser_qualification_loop())
+    marker_wakeup = asyncio.Event()
+    browser_qualification_task = asyncio.create_task(browser_qualification_loop(marker_wakeup))
+    visual_qualification_task = asyncio.create_task(visual_qualification_loop(marker_wakeup))
     functional_rdp_task = asyncio.create_task(functional_rdp_qualification_loop())
     try:
         yield
@@ -689,9 +716,10 @@ async def lifespan(app: FastAPI):
         incident_task.cancel()
         release_inventory_task.cancel()
         browser_qualification_task.cancel()
+        visual_qualification_task.cancel()
         functional_rdp_task.cancel()
         for task in (cleanup_task, season_task, incident_task, release_inventory_task,
-                     browser_qualification_task,functional_rdp_task):
+                     browser_qualification_task,visual_qualification_task,functional_rdp_task):
             try:
                 await task
             except asyncio.CancelledError:

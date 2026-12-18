@@ -6,6 +6,7 @@ No arbitrary user event can mint a proof; no screenshot is exported.
 """
 from datetime import datetime, timedelta
 import hashlib
+import logging
 import re
 import secrets
 import uuid
@@ -193,8 +194,10 @@ def reserve(session, client_id, *, credential_id, token_version, runtime_commit,
             "Connected visual credential differs")
     managed.require_quiescent_release_authority(session,now=now)
     if not surface_after(session,client_id,now=now):
+        logging.getLogger("uvicorn.error").info("machine_visual_marker_pending phase=kiosk_surface")
         return None
     if remote_desktop_busy(session, client_id, now=now):
+        logging.getLogger("uvicorn.error").info("machine_visual_marker_pending phase=rd_busy")
         return None
     naive = utc(now).replace(tzinfo=None)
     from . import clientflow_livestream_browser_qualification as browser
@@ -204,6 +207,8 @@ def reserve(session, client_id, *, credential_id, token_version, runtime_commit,
     if reason==REASON and media.active_viewer_count(session,client_id)>0:
         return None  # never overlay an operator's Livestream
     if not may_attempt(session,bound,now=now,reason=reason):
+        if candidate is not None:
+            logging.getLogger("uvicorn.error").info("machine_visual_marker_pending phase=marker_admission")
         return None
     if candidate is not None:
         challenge=Challenge(browser.marker_for_nonce(candidate[0].payload["nonce"]))

@@ -5,7 +5,7 @@ import {ReleaseCatalogSummary, ReleaseActionStatus, ReleaseFleetAccordion, Relea
 import {releaseOperationHistory} from "../pages/adminpages/clientflowDeploymentHistory.mjs";
 import {restrictedControlRows} from "../utils/controlRoomReadValues.mjs";
 import {ControlRoomDiagnosticRow, BrowserRefreshIntervalField} from "../pages/clientdetailspage/ControlRoomReadPrimitives";
-import { ARM_EVENT, AUTO_REFRESH_MS, MACHINE_FRONTEND_ORIGIN, MACHINE_READ_URL, validateReadProof, validateReadProjection, finishRejectedRead } from "./machineBrowserReadContract.mjs";
+import { ARM_EVENT, automaticRefreshDelayMs, MACHINE_FRONTEND_ORIGIN, MACHINE_READ_URL, validateReadProof, validateReadProjection, finishRejectedRead } from "./machineBrowserReadContract.mjs";
 
 // A separate read-only machine surface; ordinary Control Room and Releases
 // remain unchanged. The real production fleet component and inventory
@@ -16,6 +16,7 @@ export default function MachineBrowserReadOnly() {
   const inFlight = useRef(null);
   const next = useRef(1);
   const autoTimer = useRef(null);
+  const refreshDelay = useRef(null);
   const [ready, setReady] = useState(false);
   const [phase, setPhase] = useState("waiting");
   const [result, setResult] = useState(null);
@@ -47,6 +48,7 @@ export default function MachineBrowserReadOnly() {
       }
       const value = validateReadProjection(await response.json(), proof.sequence);
       if (controller.signal.aborted) return;
+      if (proof.sequence === 1) refreshDelay.current = automaticRefreshDelayMs(value);
       next.current += 1;
       setResult(value);
       setPhase("observed");
@@ -85,6 +87,7 @@ export default function MachineBrowserReadOnly() {
         } else {
           // The second signed read is owned by the mounted, visible page.
           // No second click, no polling loop and no reusable credential.
+          if (!Number.isSafeInteger(refreshDelay.current)) throw Error("Missing first read");
           setReady(false);
           setPhase("refresh_scheduled");
           autoTimer.current = window.setTimeout(() => {
@@ -96,7 +99,7 @@ export default function MachineBrowserReadOnly() {
               return;
             }
             void read("automatic");
-          }, AUTO_REFRESH_MS);
+          }, refreshDelay.current);
         }
       } catch {
         armed.current = null;
