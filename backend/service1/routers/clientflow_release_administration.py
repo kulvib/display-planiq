@@ -992,8 +992,9 @@ async def live_browser_receipt(
     token: str = Depends(oauth2_scheme),
 ):
     """Record only a separately trusted runner's exact signed observation."""
+    import asyncio
     import os
-    from anyio import from_thread
+    from concurrent.futures import TimeoutError as FutureTimeout
     from sqlalchemy import text
     from sqlalchemy.exc import SQLAlchemyError
     from starlette.concurrency import run_in_threadpool
@@ -1018,6 +1019,10 @@ async def live_browser_receipt(
         raise HTTPException(413,"Browserkvitteringen er for stor")
     binding=get_access_token_session_binding(token,user)
     user_id,version=int(user.id),int(user.token_version or 0)
+    loop = asyncio.get_running_loop()
+
+    async def current_relay():
+        return operator_checkpoint_identity(client_id,user_id,binding,version)
 
     def write(relay):
         with Session(engine) as session:
@@ -1035,7 +1040,16 @@ async def live_browser_receipt(
             # Flush before the final live relay snapshot, and do not access
             # the event-loop-owned registry directly from this worker.
             session.flush()
-            if from_thread.run_sync(operator_checkpoint_identity,client_id,user_id,binding,version)!=relay:
+            # Do not let an unexpectedly blocked loop keep the Client row
+            # locked indefinitely. Failure to obtain a current relay snapshot
+            # within the existing database lock budget is a denial, never PASS.
+            snapshot = asyncio.run_coroutine_threadsafe(current_relay(), loop)
+            try:
+                live = snapshot.result(timeout=2.0)
+            except FutureTimeout:
+                snapshot.cancel()
+                raise ValueError("Native relay snapshot unavailable before receipt commit") from None
+            if live != relay:
                 raise ValueError("Native relay changed before receipt commit")
             session.commit()
             return result

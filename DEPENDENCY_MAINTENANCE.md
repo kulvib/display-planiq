@@ -56,6 +56,16 @@ Audit-undtagelser skal være specifikke, tidsbegrænsede og dokumenterede i `fro
 Status 2026-10-14: Den sidste midlertidige `brace-expansion` 1.1.21-undtagelse er fjernet efter at GitHub CI (`npm audit`) rapporterede **0 sårbarheder / 0 undtagelser**. De tre dokumenterede GitHub-advisories (`GHSA-q2hr-2g5m-vwhr`, `GHSA-qhr7-859c-m2p7`, `GHSA-6j4f-fj2g-mc7p`) angiver alle den låste version 1.1.21 som rettet. `npm audit` kører uændret og må ikke omgås; nye advisories skal behandles som fejl indtil separat verificeret.
 
 
+## Lukning af frontend security-advisories (16. december 2026)
+
+CI 49784312983 på PR #627 afviste den uventede advisory GHSA-rfgr-cjwv-66j6 (CVE-2026-137201) for den transitive, dev-only `semver@6.3.1`. Den lokale audit identificerede også GHSA-p4f5-76q4-ffq7 (CVE-2026-140097), hvis berørte Vite 8.1-range blev opdateret samme dag. Begge rettes i én selvstændig dependency-commit på den eksisterende PR, så dens obligatoriske audit-gate kan lukkes:
+
+- `semver@6.3.2`, inden for Babels eksisterende `^6.3.1`-range.
+- `vite@8.1.7`, inden for samme minor-release, og den af npm resolverede `rolldown@1.1.8` inklusive tilhørende platform-bindings. Der er ingen ændringer i produktets direkte runtime-dependencies.
+- Npm-lockfilen er regenereret med Node 24.21.0 / npm 11.19.0; security-regressionstests og den eksakte Vite dependency-kontrakt følger den nye baseline. Audit-undtagelseslisten er fortsat tom; ingen audit- eller kvalifikationsgate er ændret.
+
+Upstream: https://github.com/advisories/GHSA-rfgr-cjwv-66j6 og https://github.com/advisories/GHSA-p4f5-76q4-ffq7. Dette er en sikkerhedsrettelse, ikke fysisk funktionel kvalifikation eller releasegodkendelse.
+
 ## Produktspecifik status
 
 Display bevarer HLS-, WebSocket-, ClientFlow- og Remote Desktop-afhængighederne. Dependency-opdateringer må ikke kombineres med produktændringer.

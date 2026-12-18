@@ -73,6 +73,10 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify source checksum manifest before expensive work
+        shell: bash
+        run: sha256sum --strict --quiet --check SHA256SUMS.txt
+
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:

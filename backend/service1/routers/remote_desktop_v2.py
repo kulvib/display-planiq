@@ -26,6 +26,7 @@ import uuid
 from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
+from ..blocking_transaction import run_blocking_transaction
 from starlette.background import BackgroundTask
 from starlette.responses import FileResponse
 
@@ -2661,15 +2662,18 @@ async def remote_desktop_browser_ws(websocket: WebSocket, client_id: int):
         except asyncio.CancelledError:
             pass
         try:
-            with Session(engine) as activity_session:
-                end_activity_lease(
-                    activity_session,
-                    client_id=client_id,
-                    domain="remote_desktop",
-                    session_id=session_id,
-                    reason=close_reason,
-                )
-                activity_session.commit()
+            def persist_activity_close():
+                with Session(engine) as activity_session:
+                    end_activity_lease(
+                        activity_session,
+                        client_id=client_id,
+                        domain="remote_desktop",
+                        session_id=session_id,
+                        reason=close_reason,
+                    )
+                    activity_session.commit()
+
+            await run_blocking_transaction(persist_activity_close)
         except Exception:
             # Activity leases are auxiliary shared infrastructure; RD cleanup
             # must continue even if presence persistence is temporarily down.
