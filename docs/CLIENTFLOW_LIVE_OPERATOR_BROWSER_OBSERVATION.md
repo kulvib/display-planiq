@@ -1401,3 +1401,36 @@ No historical receipt is fabricated, gate weakened, or physical PASS
 claimed. The exact deployed runtime continues to bind all live proofs;
 a later authorized deployment requires ordinary observation of that
 new runtime. Release 1267 and its existing closed authority are unchanged.
+
+### 69F-I416: native RDP fullscreen focus handoff
+
+The 2026-12-18 release-1267 journal contained one complete functional RDP
+exercise and nine failures at `input_pointer_armed_pixels /
+marker_nonuniform_mismatch`, on one boot with no relevant graphical-package
+changes. Six failures preceded the I414 deployment. The I416-C isolated
+physical-host Chrome fixture delivered trusted, correctly positioned
+pointer-down/up events in 12/12 trials. The four original and four
+no-final-clip trials had an unfocused iframe and canvas on pointer-down
+and focused on pointer-up; explicit focus was present throughout all four
+intervention trials. This identifies a concrete browser focus precondition,
+not conclusive attribution of the downstream GTK/RDP marker mismatch.
+
+Only the admitted machine qualification entry restores focus after exiting
+its own fullscreen panel. The controller checks the same visible local
+document, iframe and ready canvas before focusing without scrolling, and
+reconciles at most two animation frames against that same identity. A
+replacement, unrelated fullscreen, hidden document or cleanup cancels the
+operation. It dispatches no input and does not change ordinary operator
+RD, FreeRDP assets, installed worker, gesture or pixel requirements,
+attempt limits, timeouts, admission, receipts or release authority.
+
+The existing frontend CI runs the unit contract and a real Chromium
+loopback regression using the same CDP fullscreen, clipped observation
+and mouse sequence against an explicit synthetic canvas. The corrected
+fixture must receive a focused, trusted, centered down/up pair in 4/4
+trials; the original sequence is reported as a control. Neither the
+fixture nor CI grants physical qualification. After separately approved
+merge, green main CI and deployment, the actual release-1267 worker must
+still independently complete the unchanged GTK challenge and coordinated
+live proofs on the new runtime. Do not copy previous-runtime evidence
+or reset attempts; I364 remains in force.
