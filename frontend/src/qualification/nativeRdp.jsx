@@ -2,6 +2,7 @@
 import React, {useCallback,useEffect,useState} from "react";
 import {createRoot} from "react-dom/client";
 import NativeRdpViewer from "../pages/clientdetailspage/remotedesktop/NativeRdpViewer.jsx";
+import {installQualificationRdpFocus} from "./nativeRdpFocus.mjs";
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const token=/^[A-Za-z0-9_-]{43}$/;
@@ -20,6 +21,7 @@ function validJob(job) {
 }
 function MachineViewer({job,control,admission}) {
   const [message,setMessage]=useState(null);
+  useEffect(()=>installQualificationRdpFocus(document,window),[]);
   useEffect(()=>{
     const receive=event=>{
       try {
