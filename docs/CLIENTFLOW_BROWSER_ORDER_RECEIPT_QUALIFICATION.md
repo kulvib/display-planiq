@@ -55,3 +55,40 @@ NOT_OBSERVED even on matching projection. Live browser UI, real tab
 visibility and simultaneous RD still need an independently reviewed
 authenticated producer. Do not equate synthetic UI regressions, ordinary
 viewer heartbeats or separate physical RD/LS proofs with that producer.
+
+
+## 69F-I411 — ordinary operator overlap journal reliability (draft)
+
+The 2026-12-18 I411-K audit of Viborg1, installed release 1267, deployed
+main fa7cd6f0b5b71954ec3589c7898494d2b7455eaa, found an ordinary RD session
+and an error-free HLS generation overlapping for 40.4 seconds. The
+backend logged 69 browser-to-agent and 93 agent-to-browser frames,
+but the exact RD journal contained zero native transport proofs.
+The browser stopped at server_first_overlap. This is a missing server
+receipt, not evidence that the physical overlap gate passed. No historical
+exception reason was logged; its exact cause is not established.
+
+The old observer marked the attempt before authorization and a single
+persistence attempt, silently losing all subsequent opportunities after
+a transient rejection. It also timestamped observation before acquiring a
+consistent database snapshot, while fresh-domain evidence denies future
+timestamps. The ordinary evidence worker now pins its PostgreSQL
+repeatable-read snapshot before the snapshot timestamp, keeps the actual
+counter-capture timestamp in the receipt, locks the exact session row,
+and retries only a bounded transient failure during the same authenticated
+live tunnel (at most three journal attempts, existing ten-second monitor).
+No retrospective binding, no altered authorization, no duplicate receipt,
+no machine qualification attempt reset. Identity/chronology failures
+remain terminal and no missing receipt can satisfy the browser checkpoint.
+Fixed diagnostic reason codes distinguish missing native transport
+and pending media corroboration without exposing credentials, identities,
+payloads or raw exceptions. The existing viewer steady-state heartbeats
+are ephemeral by design; an unchanged durable viewer timestamp is not a
+reason to change the 30/180-second visibility deadlines.
+
+The isolated PostgreSQL regression uses actual committed session/event
+rows and a CI-only binding; tests never establish physical acceptance.
+Owner hold I364 remains active. Draft from deployed main only; no merge,
+deployment, release preparation, installation, or gate change without
+separate owner approval. Actual qualification remains 26/33 PASS until
+independently verified.

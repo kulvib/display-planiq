@@ -19,7 +19,8 @@ import uuid
 
 from fastapi import APIRouter, WebSocket
 from fastapi.websockets import WebSocketDisconnect
-from sqlalchemy import update
+from sqlalchemy import text, update
+from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlmodel import Session
 
 from ..db import engine
@@ -54,6 +55,9 @@ CHECK_INTERVAL = 15.0
 OPEN_TIMEOUT = 12.0
 SEND_TIMEOUT = 8.0  # Bounded backpressure: close stalled tunnel, never retain GBs of RDP frames.
 CLOSE_TIMEOUT = 3.0
+# Retry only server-owned ordinary evidence in the same live relay. This is
+# not a new physical qualification attempt, session, credential or grant.
+MAX_ORDINARY_OBSERVATION_ATTEMPTS = 3
 _TUNNELS: dict[str, "NativeRdpTunnel"] = {}
 _CLIENT_TUNNELS: dict[int, str] = {}
 _LOCK = asyncio.Lock()
@@ -99,6 +103,9 @@ class NativeRdpTunnel:
     observation_binding: dict | None = None
     observation_opened_at: datetime | None = None
     observation_attempted: bool = False
+    observation_attempts: int = 0
+    observation_recorded: bool = False
+    observation_terminal: bool = False
     machine_job: object | None = None
     observation_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -211,28 +218,88 @@ def _traffic_summary(tunnel: NativeRdpTunnel, phase: str) -> None:
     )
 
 
+def _evidence_log(event, reason, *, level=logging.INFO):
+    # Never export actor, credentials, raw binding, exception message,
+    # transport identifiers or packet bytes. Preserve INFO visibility on Render.
+    target = logger if logger.isEnabledFor(level) else logging.getLogger("uvicorn.error")
+    target.log(level, "%s reason=%s", event, reason)
+
+
+def _evidence_snapshot(db, *, read_only):
+    if engine.dialect.name == "postgresql":
+        mode = "READ ONLY" if read_only else "READ WRITE"
+        db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ " + mode))
+        db.execute(text("SET LOCAL statement_timeout = '5s'"))
+        db.execute(text("SET LOCAL lock_timeout = '2s'"))
+        # Explicitly pin the transaction snapshot BEFORE taking its observation
+        # timestamp. An authenticated status report concurrent with thread
+        # scheduling must not appear newer than the observation of that report.
+        db.execute(text("SELECT pg_current_snapshot()")).scalar_one()
+    return datetime.now(timezone.utc)
+
+
+def _evidence_error(exc):
+    # Known, content-free reason codes; never log str(exc) or a DB exception's
+    # query/parameters. Only transient failures are eligible for another read.
+    if isinstance(exc, ValueError):
+        reasons = {
+            "Current authenticated same-boot evidence missing": ("retry", "same_boot_pending"),
+            "Native transport sampling delayed": ("retry", "snapshot_delayed"),
+            "Native RD installation changed": ("denied", "installation_changed"),
+            "Native operator session differs": ("denied", "session_changed"),
+            "Duplicate tunnel receipt": ("denied", "duplicate_receipt"),
+            "Unexpected native transport evidence": ("denied", "evidence_shape"),
+            "Native transport identity differs": ("denied", "evidence_identity"),
+            "Invalid forwarded binary counters": ("denied", "evidence_counters"),
+            "Native transport chronology differs": ("denied", "evidence_chronology"),
+            "Native transport after session close": ("denied", "session_closed"),
+            "Remote Desktop identity differs": ("denied", "credential_binding"),
+            "Remote Desktop identity not approved": ("denied", "credential_admission"),
+        }
+        return reasons.get(str(exc), ("denied", "validation_error"))
+    if isinstance(exc, IntegrityError):
+        return "denied", "database_integrity"
+    if isinstance(exc, DBAPIError):
+        code = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+        if code in {"40001", "40P01", "55P03", "57014"}:
+            return "retry", "database_concurrency"
+        if getattr(exc, "connection_invalidated", False) or isinstance(exc, OperationalError):
+            return "retry", "database_unavailable"
+        return "denied", "database_error"
+    return "denied", type(exc).__name__
+
+
 def _qualification_context(client_id, channel):
     runtime = os.environ.get("RENDER_GIT_COMMIT", "")
     if not re.fullmatch(r"[a-f0-9]{40}", runtime):
+        _evidence_log("native_rdp_evidence_unavailable", "runtime_commit", level=logging.WARNING)
         return None
     try:
         with Session(engine) as db:
-            value = qualification.context(db, client_id, runtime_commit=runtime, now=datetime.now(timezone.utc))
+            snapshot_at = _evidence_snapshot(db, read_only=True)
+            value = qualification.context(db, client_id, runtime_commit=runtime, now=snapshot_at)
             if (value is not None and str(value["credential_id"]) == str(channel.credential_id)
                     and value["token_version"] == channel.token_version):
                 return value
+        _evidence_log("native_rdp_evidence_unavailable", "exact_binding_missing", level=logging.WARNING)
     except Exception as exc:
-        logger.info("native_rdp_evidence_unavailable reason=%s", type(exc).__name__)
+        _, reason = _evidence_error(exc)
+        _evidence_log("native_rdp_evidence_unavailable", reason, level=logging.WARNING)
     return None
 
 
 def _persist_transport(session_id, user_id, details, now):
     try:
         with Session(engine) as db:
-            qualification.record(db, session_id, user_id, details, now=now)
+            snapshot_at = _evidence_snapshot(db, read_only=False)
+            qualification.record(db, session_id, user_id, details, now=now, context_now=snapshot_at)
             db.commit()
+        _evidence_log("native_rdp_evidence_recorded", "committed")
+        return "recorded"
     except Exception as exc:
-        logger.info("native_rdp_evidence_not_recorded reason=%s", type(exc).__name__)
+        disposition, reason = _evidence_error(exc)
+        _evidence_log("native_rdp_evidence_not_recorded", reason, level=logging.WARNING)
+        return disposition
 
 
 def _persist_machine_transport(job, details, now):
@@ -267,14 +334,32 @@ async def _observe_transport(tunnel):
 
 
 async def _observe_transport_locked(tunnel):
-    if (tunnel.observation_attempted or tunnel.observation_binding is None
+    machine = tunnel.machine_job is not None
+    if (tunnel.observation_binding is None
             or tunnel.observation_opened_at is None or tunnel.closed.is_set()
             or tunnel.agent is None or not tunnel.ready.is_set()
             or not tunnel.managed_request_id
-            or not tunnel.browser_to_agent.frames or not tunnel.agent_to_browser.frames):
+            or not tunnel.browser_to_agent.frames or not tunnel.agent_to_browser.frames
+            or (machine and tunnel.observation_attempted)
+            or (not machine and (tunnel.observation_recorded or tunnel.observation_terminal
+                or tunnel.observation_attempts >= MAX_ORDINARY_OBSERVATION_ATTEMPTS))):
         return
     tunnel.observation_attempted = True
-    if not tunnel.authorized_browser() or not tunnel.authorized_agent():
+    if not machine:
+        tunnel.observation_attempts += 1
+    try:
+        authorized = tunnel.authorized_browser() and tunnel.authorized_agent()
+    except Exception as exc:
+        if machine:
+            raise
+        disposition, reason = _evidence_error(exc)
+        tunnel.observation_terminal = disposition != "retry"
+        _evidence_log("native_rdp_evidence_authorization_error", reason, level=logging.WARNING)
+        return
+    if not authorized:
+        if not machine:
+            tunnel.observation_terminal = True
+            _evidence_log("native_rdp_evidence_not_recorded", "authorization_denied", level=logging.WARNING)
         return
     data = {"binding": tunnel.observation_binding, "tunnel_id": tunnel.tunnel_id,
             "request_id": tunnel.managed_request_id, "opened_at": tunnel.observation_opened_at.isoformat(),
@@ -293,7 +378,14 @@ async def _observe_transport_locked(tunnel):
         if not tunnel.closed.is_set():
             job.media_first = await _bounded_machine_media_sample(job, datetime.now(timezone.utc))
     else:
-        await asyncio.to_thread(_persist_transport, tunnel.session_id, tunnel.user_id, data, datetime.now(timezone.utc))
+        disposition = await asyncio.to_thread(
+            _persist_transport, tunnel.session_id, tunnel.user_id, data, datetime.now(timezone.utc))
+        tunnel.observation_recorded = disposition == "recorded"
+        tunnel.observation_terminal = disposition != "retry"
+        if (disposition == "retry"
+                and tunnel.observation_attempts >= MAX_ORDINARY_OBSERVATION_ATTEMPTS):
+            tunnel.observation_terminal = True
+            _evidence_log("native_rdp_evidence_not_recorded", "retry_budget_exhausted", level=logging.WARNING)
 
 
 async def _watch_traffic(tunnel: NativeRdpTunnel) -> None:

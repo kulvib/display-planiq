@@ -74,7 +74,10 @@ def test_observation_is_once_after_both_real_relay_counters(monkeypatch):
     t.authorized_agent=lambda:True
     t.ready.set()
     captured=[]
-    monkeypatch.setattr(relay,"_persist_transport",lambda *args:captured.append(args))
+    def persist(*args):
+        captured.append(args)
+        return "recorded"
+    monkeypatch.setattr(relay,"_persist_transport",persist)
     async def run():
         t.browser_to_agent.record(42)
         await relay._observe_transport(t)
@@ -89,6 +92,140 @@ def test_observation_is_once_after_both_real_relay_counters(monkeypatch):
     assert data["browser_bytes"]==42 and data["agent_bytes"]==120
     assert data["agent_transport"]=="https"
     assert set(data)==set(event.details)
+    assert t.observation_recorded is True
+    assert t.observation_attempts == 1
+
+
+def _ordinary_tunnel():
+    now, binding, row, event = fixture()
+    t = relay.NativeRdpTunnel(client_id=42, session_id=row.id, tunnel_id=event.id, user_id=7,
+        browser=SimpleNamespace(), agent=SimpleNamespace(),
+        managed_request_id=event.details["request_id"], observation_binding=binding,
+        observation_opened_at=now-timedelta(seconds=10))
+    t.authorized_browser = lambda: True
+    t.authorized_agent = lambda: True
+    t.ready.set()
+    t.browser_to_agent.record(42)
+    t.agent_to_browser.record(120)
+    return t
+
+
+@pytest.mark.parametrize("outcomes,expected,recorded", [
+    (["retry", "recorded"], 2, True),
+    (["retry", "retry", "retry"], 3, False),
+    (["denied"], 1, False),
+])
+def test_ordinary_transport_retries_only_transient_failure(monkeypatch, outcomes, expected, recorded):
+    t = _ordinary_tunnel()
+    original_binding = deepcopy(t.observation_binding)
+    original_tunnel = t.tunnel_id
+    calls = []
+    results = iter(outcomes)
+
+    def persist(sid, user, data, now):
+        calls.append((sid, user, deepcopy(data), now))
+        return next(results)
+
+    monkeypatch.setattr(relay, "_persist_transport", persist)
+    async def run():
+        for _ in range(5):
+            await relay._observe_transport(t)
+    asyncio.run(run())
+    assert len(calls) == t.observation_attempts == expected
+    assert t.observation_recorded is recorded
+    assert t.observation_terminal is True
+    assert all(c[2]["binding"] == original_binding and c[2]["tunnel_id"] == original_tunnel
+               for c in calls)
+
+
+@pytest.mark.parametrize("invalidate", ["closed", "browser", "agent", "binding", "no_agent"])
+def test_transport_retry_never_survives_lost_live_admission(monkeypatch, invalidate):
+    t = _ordinary_tunnel()
+    calls = []
+    def persist(*args):
+        calls.append(args)
+        return "retry"
+    monkeypatch.setattr(relay, "_persist_transport", persist)
+    async def run():
+        await relay._observe_transport(t)
+        if invalidate == "closed":
+            t.closed.set()
+        elif invalidate == "browser":
+            t.authorized_browser = lambda: False
+        elif invalidate == "agent":
+            t.authorized_agent = lambda: False
+        elif invalidate == "binding":
+            t.observation_binding = None
+        else:
+            t.agent = None
+        await relay._observe_transport(t)
+    asyncio.run(run())
+    assert len(calls) == 1
+    assert not t.observation_recorded
+
+
+def test_transport_snapshot_pinned_before_timestamp(monkeypatch):
+    commands = []
+    class DB:
+        def execute(self, statement):
+            commands.append(str(statement))
+            return SimpleNamespace(scalar_one=lambda: commands.append("snapshot_pinned"))
+    class Clock:
+        @staticmethod
+        def now(tz):
+            assert commands[-1] == "snapshot_pinned"
+            commands.append("now")
+            return datetime(2026, 12, 18, tzinfo=tz)
+    monkeypatch.setattr(relay, "engine", SimpleNamespace(dialect=SimpleNamespace(name="postgresql")))
+    monkeypatch.setattr(relay, "datetime", Clock)
+    for read_only, mode in [(True, "READ ONLY"), (False, "READ WRITE")]:
+        commands.clear()
+        relay._evidence_snapshot(DB(), read_only=read_only)
+        assert commands == [
+            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ " + mode,
+            "SET LOCAL statement_timeout = '5s'",
+            "SET LOCAL lock_timeout = '2s'",
+            "SELECT pg_current_snapshot()", "snapshot_pinned", "now",
+        ]
+
+
+def test_record_pins_receipt_to_capture_but_validates_current_snapshot(monkeypatch):
+    now, binding, row, event = fixture()
+    row.status = "connected"
+    snapshot = now + timedelta(milliseconds=100)
+    calls = []
+    def context(session, client_id, *, runtime_commit, now):
+        calls.append(("context", now))
+        assert now == snapshot
+        return binding
+    class DB:
+        def get(self, model, key, **kwargs):
+            if key == row.id:
+                assert kwargs == {"with_for_update": True}
+                return row
+            return None
+        def add(self, receipt):
+            calls.append(("receipt", receipt))
+    monkeypatch.setattr(q, "context", context)
+    q.record(DB(), row.id, row.requested_by_user_id, event.details, now=now, context_now=snapshot)
+    receipt = calls[-1][1]
+    assert q.utc(receipt.created_at) == now
+    assert q.verify(row, receipt, binding, now=snapshot)["encrypted_bidirectional_transport_observed"]
+    row.disconnected_at = now
+    with pytest.raises(ValueError, match="Native operator session differs"):
+        q.record(DB(), row.id, row.requested_by_user_id, event.details, now=now, context_now=snapshot)
+    with pytest.raises(ValueError, match="Native transport sampling delayed"):
+        q.record(DB(), row.id, row.requested_by_user_id, event.details, now=now,
+                 context_now=now + timedelta(seconds=11))
+
+
+def test_transport_diagnostics_fail_closed_without_logging_exception_text():
+    assert relay._evidence_error(ValueError("Current authenticated same-boot evidence missing")) == (
+        "retry", "same_boot_pending")
+    assert relay._evidence_error(ValueError("Native RD installation changed")) == (
+        "denied", "installation_changed")
+    assert relay._evidence_error(ValueError("untrusted-sensitive-detail")) == (
+        "denied", "validation_error")
 
 
 def functional_fixture():

@@ -7,6 +7,7 @@ no persisted acceptance. Raw identities are not exported.
 """
 import hashlib
 import json
+import logging
 
 from . import clientflow_native_rdp_qualification as rd
 from . import clientflow_livestream_browser_qualification as ls
@@ -16,6 +17,25 @@ from .clientflow_rd_qualification_binding import require, utc
 from .remote_desktop_session_models import RemoteDesktopSession, RemoteDesktopSessionEvent
 
 DENIED = (ValueError, RuntimeError, OSError, TypeError, KeyError, AttributeError)
+logger = logging.getLogger(__name__)
+
+
+def _pending(reason):
+    # This server-side reason is diagnostic only; the signed response
+    # contract and the fail-closed admission/qualification remain unchanged.
+    target = logger if logger.isEnabledFor(logging.INFO) else logging.getLogger("uvicorn.error")
+    target.info("operator_browser_checkpoint_pending reason=%s", reason)
+
+
+def _media_pending_reason(exc):
+    # Exact constant match only: do not log payloads, exception text or IDs.
+    return {
+        "Current generation absent or ambiguous": "media_generation_missing",
+        "Generation media evidence incomplete": "media_publication_incomplete",
+        "Producer and uploader do not corroborate published media": "media_agent_corroboration_missing",
+        "Media status is newer than checkpoint": "media_snapshot_chronology",
+        "Status payload missing": "media_status_missing",
+    }.get(str(exc), "media_validation_denied") if isinstance(exc, ValueError) else "media_observation_unavailable"
 
 
 def digest(value):
@@ -47,6 +67,7 @@ def ordinary_rd(session, bound, user_id, relay, *, now):
     # history to its earliest three transport events.
     receipt = session.get(RemoteDesktopSessionEvent, tid)
     if receipt is None:
+        _pending("native_transport_receipt_missing")
         return None
     require(receipt.id == tid, "Native relay receipt identity differs")
     proof = rd.verify(row, receipt, bound, now=now)
@@ -80,8 +101,12 @@ def observe(session, client_id, *, user_id, auth_binding, runtime_commit, now, r
     if rd_identity is not None:
         try:
             candidate = overlap.sample(session, rd_bound, now=now)
-        except DENIED:
+        except DENIED as exc:
+            _pending(_media_pending_reason(exc))
             candidate = None
+        else:
+            if candidate is None:
+                _pending("media_binding_missing")
         if candidate is not None:
             require(candidate["binding"] == ls_bound, "Livestream credential differs")
             media = {"generation": digest(["operator-media-v1", candidate["generation_id"]]),
