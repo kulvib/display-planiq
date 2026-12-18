@@ -1362,3 +1362,42 @@ I315-C2 through C9 are merged via #615 (b043d8e6); the prior I315-B unfinished a
 Use existing dedicated workstation provisioning script `frontend/scripts/provisionLiveOperatorSigningKey.mjs` with create/show and an absolute protected key path; non-root account, private account-owned 0700 directory and single-link 0600 key file. Do not send private key or credentials to GitHub, Render or chat. Only reviewed public key belongs in CLIENTFLOW_OPERATOR_BROWSER_PUBLIC_KEY; use CLIENTFLOW_OPERATOR_BROWSER_SIGNING_KEY_FILE locally. Confirm actual deployed frontend/backend identities and current installed release before ordinary attended runner invocation, and use only normal non-impersonated superadministrator login. Provisioning/configuration and actual qualification are separate reviewed engineering actions. No key created or environment changed by I335.
 
 The v3 ordinary signed receipt requires actual current ordinary RD/LS lifecycle, rendered values/refresh and four server MAC observations. Keyless scoped OIDC v4 machine Releases read proof cannot impersonate a human or satisfy ordinary private surface predicates. The current isolated coordinated worker and machine Control Room support results have their own narrow authority; evaluate exact accepted receipt predicates, not aggregate traffic or source CI. Latest 1266 ordinary key admission remains missing in documented checkpoint. Candidate 1267 must be independently verified after authorized installation. No duplicate producer, new gate, manual acceptance UI or release authority.
+
+## 69F-I414 — final two gate scheduling and diagnostics
+
+The 2026-12-18 I413 qualification observed 31/33, zero FAIL, with
+`browser_release_administration` and
+`livestream_actual_frames_and_proportions` not observed. The signed
+ordinary browser receipt was valid but only the historical update
+locator existed; both human rollback locators were absent. This does
+not invalidate the independently verified physical machine rollback
+cycles, nor authorize reconstructing historical human orders.
+
+The scheduled machine workflow's first signed application read returned
+200; its automatic second read returned 409, immediately before the
+next durable full status submission. The fixed 20 s minimum was shorter
+than the client's existing 60 s durable status checkpoint. The isolated
+page now schedules its single automatic read from the first authenticated
+server sample/status timestamps, with the original 20 s minimum and a
+bounded 70 s checkpoint-plus-publication window. The existing two-read
+lease, advanced durable status predicate, stable surface/history digests,
+visibility, signature, and final independent observation are unchanged.
+No extra requests or browser session credentials are introduced.
+
+All three current-runtime HLS jobs in I414-B terminated before the
+visual marker was bound, before geometry or snapshot evidence, and
+without a browser claim. The final job had actual HLS media publication
+but expired without a visual marker. The previous visual tick shared
+the release inventory loop, including the bounded external CI observer.
+A committed unbound WAITING job now signals a separate visual
+coordinator task. Its idle 60 s cadence and existing shared graphical
+lock, viewer exclusivity, credential, release/boot identity, budgets,
+claim, visual/geometry and immutable media contracts remain. No attempt
+counter or prior journal is reset. A fixed, content-free phase identifies
+marker admission or media precondition denial; the machine browser's
+pending phase is emitted through the serving logger.
+
+No historical receipt is fabricated, gate weakened, or physical PASS
+claimed. The exact deployed runtime continues to bind all live proofs;
+a later authorized deployment requires ordinary observation of that
+new runtime. Release 1267 and its existing closed authority are unchanged.

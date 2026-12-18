@@ -695,3 +695,119 @@ def test_actual_failure_closure_discards_cached_screen_bytes(immutable_running_j
     assert row.state==q.FAILED and viewer.ended_at==row.completed_at
     assert row.claim_token_digest is None and row.result is None
     assert not q._snapshot_available(row)
+
+
+@pytest.mark.parametrize("bound_marker,exclusive,should_wake", [
+    (False, True, True), (True, True, False), (False, False, False),
+])
+def test_waiting_job_notifies_only_unbound_exclusive_marker(monkeypatch, bound_marker, exclusive, should_wake):
+    from service1 import clientflow_machine_install as install, livestream_v2 as media
+
+    now = datetime.now(timezone.utc)
+    binding = {"client_id": 3}
+    row = SimpleNamespace(client_id=3, state=q.WAITING, created_at=now,
+        payload={"binding": binding, "generation_id": GEN})
+    if bound_marker:
+        row.payload["visual"] = {}
+    viewer = SimpleNamespace(ended_at=None, last_seen_at=None)
+    results = iter(([3], [row]))
+    db = SimpleNamespace(exec=lambda *_: SimpleNamespace(all=lambda: next(results)),
+        refresh=lambda *_: None, add=lambda *_: None)
+    policy = SimpleNamespace(target={"target_release_sequence": q.FIRST_SCOPED_SEQUENCE})
+
+    monkeypatch.setattr(install, "current_install_policy", lambda: policy)
+    monkeypatch.setattr(q, "qualification_clients", lambda *_: {3})
+    monkeypatch.setattr(q.managed, "lock_system_client", lambda *_: None)
+    monkeypatch.setattr(q, "context", lambda *a, **k: binding)
+    monkeypatch.setattr(media, "current_generation", lambda *_: SimpleNamespace(id=GEN, state="running"))
+    monkeypatch.setattr(media, "explicit_stop_latched", lambda *_: False)
+    monkeypatch.setattr(media, "active_viewer_count", lambda *_: 1 if exclusive else 2)
+    monkeypatch.setattr(q, "_viewer", lambda *_: viewer)
+    closed = []
+    monkeypatch.setattr(q, "close", lambda *a, **k: closed.append(k["reason"]))
+
+    assert q.tick(db, runtime_commit="a"*40, now=now) is should_wake
+    assert closed == ([] if exclusive else ["viewer_not_exclusive"])
+
+
+def test_livestream_marker_wake_after_commit_and_independent_of_inventory(monkeypatch):
+    import asyncio
+    from service1 import main, clientflow_machine_install as install
+    from service1.routers import remote_desktop_v2 as rd
+
+    calls = []
+    class DB:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def commit(self): calls.append("committed")
+    monkeypatch.setenv("DATABASE_URL", install.DB_URL)
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "a"*40)
+    monkeypatch.setattr(main, "IS_PRODUCTION", True)
+    monkeypatch.setattr(main, "Session", lambda *_: DB())
+    def tick(*a, **k):
+        calls.append("waiting")
+        return True
+    monkeypatch.setattr(q, "tick", tick)
+    assert main.browser_qualification_tick_once() is True
+    assert calls == ["waiting", "committed"]
+
+    async def visual_tick():
+        calls.append("visual")
+        raise asyncio.CancelledError
+    monkeypatch.setattr(rd, "visual_qualification_tick", visual_tick)
+    async def exercise():
+        wake = asyncio.Event()
+        wake.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(main.visual_qualification_loop(wake), timeout=1)
+        assert not wake.is_set()
+    asyncio.run(exercise())
+    assert calls == ["waiting", "committed", "visual"]
+
+
+def test_marker_candidate_denial_logs_fixed_phase_without_reserving(monkeypatch, caplog):
+    from service1 import livestream_v2 as media
+
+    now = datetime.now(timezone.utc)
+    binding = {"client_id": 3}
+    row = SimpleNamespace(client_id=3, state=q.WAITING, created_at=now,
+        payload={"binding": binding, "generation_id": GEN})
+    db = SimpleNamespace(exec=lambda *_: SimpleNamespace(
+        all=lambda: [row], one_or_none=lambda: None))
+    monkeypatch.setattr(q, "context", lambda *a, **k: binding)
+    monkeypatch.setattr(q, "_viewer", lambda *_: SimpleNamespace(ended_at=None))
+    monkeypatch.setattr(media, "current_generation", lambda *_: SimpleNamespace(id=GEN,state="running"))
+    monkeypatch.setattr(media, "explicit_stop_latched", lambda *_: False)
+    monkeypatch.setattr(media, "active_viewer_count", lambda *_: 1)
+    def denied(*args):
+        raise ValueError("private marker data")
+    monkeypatch.setattr(q, "capture_geometry", denied)
+
+    with caplog.at_level("INFO", logger="uvicorn.error"):
+        assert q.visual_candidate(db, 3, runtime_commit="a"*40, now=now) is None
+    assert "machine_livestream_marker_pending phase=marker_geometry" in caplog.text
+    assert "private marker data" not in caplog.text
+    assert row.state == q.WAITING and "visual" not in row.payload
+
+
+@pytest.mark.parametrize("waiting", [False, True])
+def test_browser_loop_wakes_only_after_waiting_tick(monkeypatch, waiting):
+    import asyncio
+    from service1 import main
+    sleeps = 0
+
+    async def sleep(_):
+        nonlocal sleeps
+        sleeps += 1
+        if sleeps > 1:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(main.asyncio, "sleep", sleep)
+    monkeypatch.setattr(main, "browser_qualification_tick_once", lambda: waiting)
+
+    async def exercise():
+        wake = asyncio.Event()
+        with pytest.raises(asyncio.CancelledError):
+            await main.browser_qualification_loop(wake)
+        assert wake.is_set() is waiting
+    asyncio.run(exercise())

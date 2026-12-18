@@ -41,6 +41,9 @@ function fixture(mode,verified,publicKey){
   const reads=[],hashes=[],errors=[],pending=new Set();
   const baseTime=Date.now()-3600000;
   let firstStatus=null,firstRequestAt=null,secondRequestAt=null;
+  // Success exercises a genuine later durable checkpoint; the other
+  // fixtures keep the 20 s floor and their existing failure contracts.
+  const firstStatusAge = mode==="success"?40000:55000;
   const cors={"Access-Control-Allow-Origin":MACHINE_FRONTEND_ORIGIN,
     "Access-Control-Allow-Methods":"POST, OPTIONS","Access-Control-Allow-Headers":"Content-Type",
     "Access-Control-Max-Age":"0","Vary":"Origin"};
@@ -73,8 +76,8 @@ function fixture(mode,verified,publicKey){
       if(mode==="pending"||mode==="rate_limited"||(mode==="pending_second"&&sequence===2))
         return json(mode==="rate_limited"?429:409,{detail:"synthetic pending"},cors);
       const now=Date.now();
-      if(sequence===1)firstStatus=new Date(now-1000).toISOString();
-      const statusAt=mode==="stale"&&sequence===2?firstStatus:new Date(now-1000).toISOString();
+      if(sequence===1)firstStatus=new Date(now-firstStatusAge).toISOString();
+      const statusAt=sequence===1||mode==="stale"?firstStatus:new Date(now-1000).toISOString();
       const value=sample(sequence,{scope:verified.scope,clientName:"Synthetic selected client",
         sampledAt:new Date(now).toISOString(),statusAt,historyAt:new Date(baseTime).toISOString()});
       // Make the second rendered projection observably different. The
@@ -120,7 +123,8 @@ function fixture(mode,verified,publicKey){
     void work.finally(()=>pending.delete(work));
   }
   return {onEvent,reads,hashes,errors,pending,
-    interval:()=>secondRequestAt===null?null:secondRequestAt-firstRequestAt};
+    interval:()=>secondRequestAt===null?null:secondRequestAt-firstRequestAt,
+    minimumInterval:()=>mode==="success"?30000:AUTO_REFRESH_MS};
 }
 
 async function scenario(mode){
@@ -182,7 +186,7 @@ async function scenario(mode){
     assert.deepEqual(server.errors,[],"Fixture/CDP runtime error");
     assert.deepEqual(server.reads,mode==="wrong_commit"?[]:["success","stale","pending_second"].includes(mode)?[1,2]:[1]);
     if(["success","stale","pending_second"].includes(mode))
-      assert.ok(server.interval()>=AUTO_REFRESH_MS,"Second actual browser request was not automatic-timer bounded");
+      assert.ok(server.interval()>=server.minimumInterval(),"Second actual browser request was not status-cadence bounded");
     // All reads are synthetic; no production credential, report signer,
     // release receipt write or physical acceptance is present.
     console.log("MACHINE_BROWSER_FIXTURE_"+mode.toUpperCase()+"=PASS");

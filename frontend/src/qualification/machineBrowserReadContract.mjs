@@ -6,7 +6,21 @@ export const MACHINE_BROWSER_PATH = "/_qualification/live-browser";
 export const MACHINE_FRONTEND_ORIGIN = "https://display.planiq.dk";
 export const MACHINE_READ_URL = "https://api.display.planiq.dk/api/clientflow/internal/live-qualification-runner/read-administration";
 export const ARM_EVENT = "planiq-machine-browser-arm-v1";
+// Preserve the existing minimum automatic-read separation. The client's
+// durable full-status checkpoint is 60 s (status_agent.py), not its 15 s
+// presence heartbeat. Allow bounded publication/transport skew; no retry
+// or extra read is admitted when the durable timestamp has not advanced.
 export const AUTO_REFRESH_MS = 20_000;
+export const MAX_AUTO_REFRESH_MS = 70_000;
+
+export function automaticRefreshDelayMs(first) {
+  require(first?.sequence === 1);
+  const age = Date.parse(first.sampled_at) -
+    Date.parse(first.projection.control.presence.status.status_reported_at);
+  require(Number.isFinite(age) && age >= 0);
+  // Server timestamps, not the qualification browser's wall clock.
+  return Math.max(AUTO_REFRESH_MS, MAX_AUTO_REFRESH_MS - age);
+}
 
 // Consume a non-success response without retaining or rendering its body.
 // A pending status is accepted only after the bounded HTTP body completes.

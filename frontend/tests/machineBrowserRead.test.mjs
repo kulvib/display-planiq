@@ -4,7 +4,7 @@ import {generateKeyPairSync, verify} from "node:crypto";
 import {createServer} from "node:http";
 import {canonical} from "../scripts/machineBrowserIdentity.mjs";
 import {signedReadProof, expectedValues, verifyReadPair, expectedHistory, waitForMachineBrowserTarget} from "../scripts/runMachineBrowserRead.mjs";
-import {validateReadProof, validateReadProjection, MACHINE_READ_URL, finishRejectedRead} from "../src/qualification/machineBrowserReadContract.mjs";
+import {validateReadProof, validateReadProjection, MACHINE_READ_URL, finishRejectedRead, automaticRefreshDelayMs, AUTO_REFRESH_MS, MAX_AUTO_REFRESH_MS} from "../src/qualification/machineBrowserReadContract.mjs";
 
 import {scope,sample} from "./fixtures/machineBrowserFixture.mjs";
 
@@ -21,6 +21,20 @@ test("actual read proof binds exact operation, scope, lease and sequence",()=>{
   assert.throws(()=>validateReadProof({...proof,client_id:3}));
   assert.throws(()=>validateReadProof({...proof,operation:"update"}));
   assert.equal(MACHINE_READ_URL,"https://api.display.planiq.dk/api/clientflow/internal/live-qualification-runner/read-administration");
+});
+
+test("automatic refresh respects durable full-status cadence, not presence heartbeat",()=>{
+  const first=(age)=>sample(1,{
+    sampledAt:"2026-12-18T16:17:01.000Z",
+    statusAt:new Date(Date.parse("2026-12-18T16:17:01.000Z")-age).toISOString(),
+  });
+  assert.equal(automaticRefreshDelayMs(first(0)),MAX_AUTO_REFRESH_MS);
+  assert.equal(automaticRefreshDelayMs(first(25000)),45000);
+  assert.equal(automaticRefreshDelayMs(first(55000)),AUTO_REFRESH_MS);
+  assert.equal(automaticRefreshDelayMs(first(70000)),AUTO_REFRESH_MS);
+  assert.throws(()=>automaticRefreshDelayMs(first(-1)));
+  assert.throws(()=>automaticRefreshDelayMs({...first(0),sampled_at:"invalid"}));
+  assert.throws(()=>automaticRefreshDelayMs(sample(2)));
 });
 
 test("restricted projection uses actual update and fleet presentation policy",()=>{

@@ -271,7 +271,7 @@ def read_projection(commit, lease_id, sequence, signature):
         return response
     except (ValueError,RuntimeError,OSError,TypeError,KeyError,AttributeError):
         if consumed:
-            logging.getLogger(__name__).info("machine_browser_read_pending phase=%s sequence=%d",phase,sequence)
+            logging.getLogger("uvicorn.error").info("machine_browser_read_pending phase=%s sequence=%d",phase,sequence)
         raise
     finally:
         _lock.release()

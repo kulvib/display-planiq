@@ -11,7 +11,7 @@ import {tmpdir} from "node:os";
 import {isAbsolute, join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {performance} from "node:perf_hooks";
-import {ARM_EVENT, AUTO_REFRESH_MS, MACHINE_BROWSER_PATH, MACHINE_FRONTEND_ORIGIN, MACHINE_READ_URL,
+import {ARM_EVENT, AUTO_REFRESH_MS, MAX_AUTO_REFRESH_MS, MACHINE_BROWSER_PATH, MACHINE_FRONTEND_ORIGIN, MACHINE_READ_URL,
   validateReadProof, validateReadProjection, validateMachineHistory} from "../src/qualification/machineBrowserReadContract.mjs";
 import {restrictedControlRows, formatDiagnosticValue} from "../src/utils/controlRoomReadValues.mjs";
 import {fleetVersionStatus} from "../src/pages/adminpages/clientflowReleasePlan.mjs";
@@ -204,7 +204,7 @@ export async function connectMachineBrowser(debuggerUrl, port, onEvent) {
     const row = await until(()=>{
       assert.ok(!invalid,"Invalid browser network observation: "+invalid);
       return [...reads.values()][sequence-1]?.finished && [...reads.values()][sequence-1];
-    },sequence===2?60000:35000);
+    },sequence===2?MAX_AUTO_REFRESH_MS+35000:35000);
     if ([409,429].includes(row.status)) return null;
     assert.equal(row.status,200);
     const data = await send("Network.getResponseBody",{requestId:row.id});
@@ -401,7 +401,7 @@ export async function exerciseMachineBrowser(peer,verified,onPending=()=>{}) {
 export async function runMachineBrowserRead({verified,chrome,onPending=()=>{}}) {
   assert.ok(typeof chrome === "string" && isAbsolute(chrome) && (await stat(chrome)).isFile());
   // Avoid starting with a lease that cannot cover a fresh browser session.
-  if (verified.lease.expires_at - Math.floor(Date.now()/1000) < 120) {
+  if (verified.lease.expires_at - Math.floor(Date.now()/1000) < 150) {
     onPending("lease_budget");
     return false;
   }
