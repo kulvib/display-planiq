@@ -223,3 +223,9 @@ def test_order_history_http_is_bounded_read_only_and_actor_scoped(case,expected,
         assert "X-ClientFlow-Operator-Key-Id" not in response.headers
         assert "X-ClientFlow-Runtime-Commit" not in response.headers
     assert client.post(path,headers=headers,json={}).status_code==405
+
+
+def test_pending_media_diagnostics_are_content_free():
+    assert checkpoint._media_pending_reason(ValueError("Generation media evidence incomplete")) == "media_publication_incomplete"
+    assert checkpoint._media_pending_reason(ValueError("Producer and uploader do not corroborate published media")) == "media_agent_corroboration_missing"
+    assert checkpoint._media_pending_reason(ValueError("untrusted-sensitive-detail")) == "media_validation_denied"

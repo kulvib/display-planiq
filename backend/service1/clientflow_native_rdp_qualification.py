@@ -61,17 +61,27 @@ def verify(row, event, current, *, now):
             "rdp_login_verified": False, "input_verified": False, "browser_pixels_verified": False}
 
 
-def record(session, sid, user_id, data, *, now):
+def record(session, sid, user_id, data, *, now, context_now=None):
+    # The relay captured its counters at now. Verify the exact original
+    # binding against the fresh, consistent database snapshot, not against
+    # a timestamp taken before that snapshot was even acquired.
+    context_now = now if context_now is None else context_now
+    require(timedelta(0) <= utc(context_now) - utc(now) <= timedelta(seconds=10),
+            "Native transport sampling delayed")
     current = context(session, data["binding"]["client_id"],
-                      runtime_commit=data["binding"]["runtime_commit"], now=now)
+                      runtime_commit=data["binding"]["runtime_commit"], now=context_now)
     require(current is not None and current == data["binding"], "Native RD installation changed")
-    row = session.get(RemoteDesktopSession, sid)
+    # Serialize with retirement of this exact session. PostgreSQL rejects
+    # concurrent modifications outside the repeatable-read snapshot.
+    row = session.get(RemoteDesktopSession, sid, with_for_update=True)
     require(row is not None and row.requested_by_user_id == user_id
-            and row.status in {"authorized", "connected"}, "Native operator session differs")
+            and row.status in {"authorized", "connected"}
+            and row.disconnected_at is None and utc(row.expires_at) > utc(context_now),
+            "Native operator session differs")
     receipt = RemoteDesktopSessionEvent(id=data["tunnel_id"], remote_desktop_session_id=sid,
         event_type=PROOF, created_at=utc(now).replace(tzinfo=None), details=data)
     require(session.get(RemoteDesktopSessionEvent, receipt.id) is None, "Duplicate tunnel receipt")
-    verify(row, receipt, current, now=now)
+    verify(row, receipt, current, now=context_now)
     session.add(receipt)
 
 

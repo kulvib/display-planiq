@@ -259,3 +259,86 @@ def test_cancelled_worker_keeps_transaction_owner_until_real_completion():
         assert finished.is_set()
 
     asyncio.run(scenario())
+
+
+def test_native_transport_snapshot_and_real_journal_commit(isolated_postgres, monkeypatch):
+    """I411: exercise the exact production worker/record against isolated PG.
+
+    The installation binding is a CI fixture, never a physical attestation.
+    Pin a snapshot, force concurrent status change, then require an actual
+    committed native-transport receipt after a transient binding denial.
+    """
+    from datetime import datetime, timedelta, timezone
+    from service1 import clientflow_native_rdp_qualification as qualification
+    from service1.remote_desktop_v2_models import RemoteDesktopClient, RemoteDesktopCredential
+    from service1.remote_desktop_session_models import RemoteDesktopSession, RemoteDesktopSessionEvent
+
+    engine, _ = isolated_postgres
+    monkeypatch.setattr(native_rdp_tunnel, "engine", engine)
+
+    with Session(engine) as reader:
+        observed_at = native_rdp_tunnel._evidence_snapshot(reader, read_only=True)
+        assert observed_at.tzinfo is not None
+        assert reader.execute(text("SHOW transaction_isolation")).scalar_one() == "repeatable read"
+        assert reader.execute(text("SHOW transaction_read_only")).scalar_one() == "on"
+        with Session(engine) as writer:
+            writer.get(Client, 3).name = "ci-new-status"
+            writer.commit()
+        assert reader.get(Client, 3).name == "ci-original"
+    with Session(engine) as reader:
+        assert reader.get(Client, 3).name == "ci-new-status"
+
+    SQLModel.metadata.create_all(engine, tables=_fk_tables([RemoteDesktopSessionEvent]))
+    now = datetime.now(timezone.utc)
+    naive = now.replace(tzinfo=None)
+    sid, tid, request, credential = (str(uuid4()) for _ in range(4))
+    with Session(engine) as writer:
+        writer.add(RemoteDesktopClient(id=3, status="approved", created_at=naive))
+        writer.flush()
+        writer.add(RemoteDesktopCredential(id=credential, client_id=3,
+            secret_hash="ci-only", token_version=1, created_at=naive))
+        writer.add(RemoteDesktopSession(id=sid, client_id=3, requested_by_user_id=1,
+            created_at=naive-timedelta(seconds=2), connected_at=naive-timedelta(seconds=1),
+            expires_at=naive+timedelta(minutes=1), status="connected"))
+        writer.commit()
+    bound = {"client_id": 3, "deployment_id": "ci-deployment", "boot_id": "ci-boot",
+        "runtime_commit": "a"*40, "credential_id": credential, "token_version": 1,
+        "installation_completed_at": (now-timedelta(minutes=2)).isoformat()}
+    data = {"binding": bound, "tunnel_id": tid, "request_id": request,
+        "opened_at": (now-timedelta(milliseconds=500)).isoformat(),
+        "browser_transport": "wss", "agent_transport": "wss",
+        "browser_frames": 69, "browser_bytes": 7054, "agent_frames": 93, "agent_bytes": 571657}
+    contexts = []
+    def context(session, client_id, *, runtime_commit, now):
+        assert session.execute(text("SHOW transaction_isolation")).scalar_one() == "repeatable read"
+        assert session.execute(text("SHOW transaction_read_only")).scalar_one() == "off"
+        assert session.get(RemoteDesktopCredential, credential).token_version == 1
+        assert client_id == 3 and runtime_commit == bound["runtime_commit"]
+        contexts.append(now)
+        if len(contexts) == 1:
+            raise ValueError("Current authenticated same-boot evidence missing")
+        return bound
+    monkeypatch.setattr(qualification, "context", context)
+    assert native_rdp_tunnel._persist_transport(sid, 1, data, datetime.now(timezone.utc)) == "retry"
+    with Session(engine) as reader:
+        assert reader.get(RemoteDesktopSessionEvent, tid) is None
+    captured_at = datetime.now(timezone.utc)
+    assert native_rdp_tunnel._persist_transport(sid, 1, data, captured_at) == "recorded"
+    with Session(engine) as reader:
+        row = reader.get(RemoteDesktopSession, sid)
+        proof = reader.get(RemoteDesktopSessionEvent, tid)
+        assert proof is not None and proof.event_type == qualification.PROOF
+        assert qualification.utc(proof.created_at) == captured_at
+        assert qualification.verify(row, proof, bound, now=contexts[-1])[
+            "encrypted_bidirectional_transport_observed"] is True
+    assert native_rdp_tunnel._persist_transport(sid, 1, data, datetime.now(timezone.utc)) == "denied"
+    with Session(engine) as writer:
+        row = writer.get(RemoteDesktopSession, sid)
+        row.status = "disconnected"
+        row.disconnected_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        writer.add(row)
+        writer.commit()
+    retired = dict(data, tunnel_id=str(uuid4()))
+    assert native_rdp_tunnel._persist_transport(sid, 1, retired, datetime.now(timezone.utc)) == "denied"
+    with Session(engine) as reader:
+        assert reader.get(RemoteDesktopSessionEvent, retired["tunnel_id"]) is None
