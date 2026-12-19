@@ -21,6 +21,55 @@ import prove_clientflow_native_rdp_functional_ci as ci
 
 
 class DiagnosticHarnessTests(unittest.TestCase):
+    def test_target_sampler_ab_preserves_exercise_results_and_cleanup(self):
+        async def run(mode, should_fail):
+            trace = types.SimpleNamespace(x11_samples=[])
+            started = asyncio.Event()
+            stopped = asyncio.Event()
+            calls = []
+            wire, socket, env, result = object(), object(), {}, object()
+            async def sampler(actual_env, actual_trace, actual_wire):
+                self.assertIs(actual_env, env)
+                self.assertIs(actual_trace, trace)
+                self.assertIs(actual_wire, wire)
+                started.set()
+                trace.x11_samples.append({"diagnostic": True})
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    stopped.set()
+            async def exercise(actual_socket, **kwargs):
+                calls.append((actual_socket, kwargs))
+                if mode == "enabled":
+                    await asyncio.wait_for(started.wait(), 1)
+                if should_fail:
+                    raise ValueError("unchanged exercise failure")
+                return result
+            trace.exercise = exercise
+            with patch.object(ci, "sample_x11_pointer", sampler), redirect_stdout(io.StringIO()) as output:
+                args = dict(target_sampler=mode, env=env, trace=trace, wire=wire, original="fixture")
+                if should_fail:
+                    with self.assertRaisesRegex(ValueError, "unchanged exercise failure"):
+                        await ci.exercise_with_target_sampler(socket, **args)
+                else:
+                    self.assertIs(await ci.exercise_with_target_sampler(socket, **args), result)
+            self.assertEqual(calls, [(socket, {"wire": wire, "original": "fixture"})])
+            self.assertEqual(started.is_set(), mode == "enabled")
+            self.assertEqual(stopped.is_set(), mode == "enabled")
+            exported = json.loads(output.getvalue().split("=", 1)[1])
+            self.assertEqual(exported, [{"diagnostic": True}] if mode == "enabled" else [])
+        for mode in ("enabled", "disabled"):
+            for should_fail in (True, False):
+                with self.subTest(mode=mode, should_fail=should_fail):
+                    asyncio.run(run(mode, should_fail))
+
+    def test_invalid_target_sampler_mode_fails_closed(self):
+        async def run():
+            with self.assertRaisesRegex(RuntimeError, "invalid_target_sampler_mode"):
+                await ci.exercise_with_target_sampler(None, target_sampler="unknown",
+                                                     env={}, trace=None, wire=None)
+        asyncio.run(run())
+
     def test_browser_event_trace_exports_only_allowlisted_observations(self):
         value = {"events":[{"kind":"mousedown", "canvas":True, "center":True,
                             "button":0, "buttons":1, "raw":"DO_NOT_EXPORT"},

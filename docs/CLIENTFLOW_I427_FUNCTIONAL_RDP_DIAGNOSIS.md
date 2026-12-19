@@ -159,3 +159,29 @@ distinct from proof of event delivery; a missing/ambiguous window is explicitly
 unidentified. No pointer movement, input injection, active-window change,
 raw coordinates, window IDs, or arbitrary titles are exported. The original
 input sequence and clock are untouched; this observation does not add a gate.
+
+## I433 — controlled observer comparison (CI only)
+
+The two executions of run `50508142838` (attempts 1 and 2, same commit
+`372b0e4ca050cad513684e1946e2533997822748`) both completed all original
+functional input and presentation observations, including the actual GTK
+compositor challenge and cleanup, with 13 harness checks and ten JS tests.
+The only new change from I431 affecting the exercise environment was the
+independent target sampler and its X11 query dependency; no production
+functional-input repair was demonstrated. A repeatable failure followed by
+two successes is not proof of a root cause or proof that the sampler itself
+is required, and none of these X11 runs grants physical Wayland qualification.
+
+To isolate that diagnostic variable, two separate hosted runners execute
+balanced sequences A-B-B-A and B-A-A-B, A being target sampler disabled and
+B being enabled. Each worker builds one archive and verifies its hash before
+every trial. Each trial starts a fresh private X server, shadow peer,
+browser and GTK fixture through unchanged initialization and strict
+functional checks. All other diagnostic hooks, dependencies and geometry
+are identical within each runner. The sampler mode is explicit and validated;
+disabled mode creates no target-sampling task. Every trial runs once and
+exports its actual exit code. A failure is retained, not retried until green;
+the job fails if any of its four trials fails. Both jobs run independently
+without fail-fast cancellation. The comparison can establish an association
+with this observer under the tested CI environment, not physical causality.
+No physical attempts, release, approval, deployment or evidence mutation.

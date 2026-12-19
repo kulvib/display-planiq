@@ -380,6 +380,21 @@ async def sample_x11_pointer(env, trace, wire):
         await asyncio.sleep(.2)
 
 
+async def exercise_with_target_sampler(ws, *, target_sampler, env, trace, wire, **kwargs):
+    """Compare just the X11 target sampler; all other observations stay intact."""
+    require(target_sampler in ("enabled", "disabled"), "invalid_target_sampler_mode")
+    sampler = None
+    if target_sampler == "enabled":
+        sampler = asyncio.create_task(sample_x11_pointer(env, trace, wire))
+    try:
+        return await trace.exercise(ws, wire=wire, **kwargs)
+    finally:
+        if sampler is not None:
+            sampler.cancel()
+            await asyncio.gather(sampler, return_exceptions=True)
+        print("RDP_CI_X11_TARGET_TRACE=" + json.dumps(trace.x11_samples, sort_keys=True), flush=True)
+
+
 class InputTrace:
     """Correlate the existing exercise phases and CDP acknowledgements with
     content-blind relay totals, and read the actual passive browser events.
@@ -637,7 +652,9 @@ class FunctionalWire:
             await stop_process(self.fixture)
 
 
-async def run(raw):
+async def run(raw, *, target_sampler):
+    require(target_sampler in ("enabled", "disabled"), "invalid_target_sampler_mode")
+    print("NATIVE_RDP_FUNCTIONAL_CI_TARGET_SAMPLER=" + target_sampler, flush=True)
     digest = hashlib.sha256(raw).hexdigest()
     bodies = assets.validate_archive(raw, size=len(raw), sha256=digest)
     shadow = shutil.which("freerdp-shadow-cli3")
@@ -732,14 +749,9 @@ async def run(raw):
                 await input_trace.install(ws, page_url, viewer_url, result[1])
                 return result
             async def observed_exercise(ws, **kwargs):
-                sampler = asyncio.create_task(sample_x11_pointer(env, input_trace, wire))
-                try:
-                    return await input_trace.exercise(ws, original=original_exercise,
-                        exercise_class=Exercise, wire=wire, **kwargs)
-                finally:
-                    sampler.cancel()
-                    await asyncio.gather(sampler,return_exceptions=True)
-                    print("RDP_CI_X11_TARGET_TRACE="+json.dumps(input_trace.x11_samples,sort_keys=True),flush=True)
+                return await exercise_with_target_sampler(
+                    ws, target_sampler=target_sampler, env=env, trace=input_trace,
+                    original=original_exercise, exercise_class=Exercise, wire=wire, **kwargs)
             with patch.object(worker, "trusted_chrome", ci_browser), patch.object(worker, "subprocess", launcher), \
                     patch.object(worker, "source_geometry", observed_geometry), \
                     patch.object(worker, "exercise_native_functional", observed_exercise):
@@ -796,8 +808,9 @@ if __name__ == "__main__":
     require(os.environ.get("GITHUB_ACTIONS") == "true" and os.getuid() != 0, "hosted_ci_only")
     parser = argparse.ArgumentParser()
     parser.add_argument("--archive", required=True, type=Path)
+    parser.add_argument("--x11-target-sampler", required=True, choices=("enabled", "disabled"))
     args = parser.parse_args()
     with args.archive.open("rb") as stream:
         raw = stream.read(assets.MAX_ARCHIVE + 1)
     require(0 < len(raw) <= assets.MAX_ARCHIVE, "archive_size")
-    asyncio.run(asyncio.wait_for(run(raw), 245))
+    asyncio.run(asyncio.wait_for(run(raw, target_sampler=args.x11_target_sampler), 245))
