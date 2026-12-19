@@ -3,6 +3,8 @@ import asyncio
 from contextlib import redirect_stdout
 import io
 import json
+import os
+import shutil
 from datetime import datetime, timedelta, timezone
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -155,6 +157,14 @@ class DiagnosticHarnessTests(unittest.TestCase):
         self.assertNotIn("DO_NOT_EXPORT",json.dumps(clean))
 
     def test_passive_inner_frame_capture_never_dispatches_or_focuses(self):
+        node = shutil.which("node")
+        if node is None:
+            # The generic Python backend lane deliberately has no Node.
+            # The dedicated diagnostic lane checks its pinned Node version
+            # and must execute this test, never silently skip it.
+            if os.environ.get("CLIENTFLOW_RDP_DIAGNOSTIC_REQUIRE_NODE") == "1":
+                self.fail("Node.js is required in the dedicated native RDP diagnostic lane")
+            self.skipTest("JavaScript observer test runs in the Node-enabled RDP diagnostic lane")
         script = r'''const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
 const canvas={getBoundingClientRect:()=>({left:10,top:20,width:200,height:100}),
   focus(){throw Error('must not focus')},dispatchEvent(){throw Error('must not dispatch')}};
@@ -173,7 +183,7 @@ const r=vm.runInContext('globalThis.__cfCiInputTrace()',context);
 assert.equal(r.events.length,96);assert.equal(r.dropped,4);assert.equal(r.events[0].center,true);
 assert.equal(r.events[0].canvas,true);assert.equal(r.events[0].trusted,true);
 assert.equal(Object.hasOwn(r.events[0],'clientX'),false);'''
-        result = subprocess.run(["node","-e",script], input=ci.INPUT_TRACE_INSTALL, text=True,
+        result = subprocess.run([node,"-e",script], input=ci.INPUT_TRACE_INSTALL, text=True,
                                 capture_output=True, timeout=5)
         self.assertEqual(result.returncode,0,result.stderr)
 

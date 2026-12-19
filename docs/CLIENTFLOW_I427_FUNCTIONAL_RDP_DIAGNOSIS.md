@@ -393,3 +393,24 @@ only; the last official physical score remains 29/33 (four not observed).
 No release or attempt-counter change, no merge/deployment, no physical
 qualification granted. Full green PR CI and separately authorized physical
 admission remain required.
+
+
+### I438 — confirm the CI boundary and keep the JavaScript observer test mandatory
+
+A third independent nine-trial native RDP series passed in workflow
+`50538327056` (head `4721f80e3f2ed6b55424b12a2fdf250ba0729be3`,
+merge checkout `cad5f7a52747c1e03f8f9e3d748f7281aac1abe9`), using the
+same verified archive. Total I437 engineering regression: 27/27 complete.
+All 19 harness tests, 51 challenge/pixel tests and six focused input
+failure tests passed on every diagnostic runner. Broad CI 50538327017
+passed the static check and all frontend, worker, platform and other
+backend lanes; one Python suite test failed because the Python-only
+backend environment lacks Node.js (6009 passed, two skipped).
+
+The Node-dependent observer test is now explicitly assigned to the
+Node-enabled diagnostic lane, whose pinned version is checked immediately
+before executing the tests. In that lane, absence of Node is a hard
+failure. A Python-only lane can report the JavaScript observer test as
+dependency-skipped rather than failing before JS execution. All Python
+and full functional RDP tests are unchanged. No product, physical gate,
+release, proof or runtime change.

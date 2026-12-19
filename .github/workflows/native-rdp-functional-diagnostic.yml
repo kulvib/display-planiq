@@ -89,7 +89,12 @@ jobs:
           python -m pip install --require-hashes -r requirements-ci.lock.txt
           python -m pip check
       - name: Check diagnostic harness lifecycle and private relay
-        run: python -B scripts/tests/test_clientflow_native_rdp_functional_ci.py
+        env:
+          CLIENTFLOW_RDP_DIAGNOSTIC_REQUIRE_NODE: '1'
+        run: |
+          set -Eeuo pipefail
+          test "$(node --version)" = 'v24.21.0'
+          python -B scripts/tests/test_clientflow_native_rdp_functional_ci.py
       - name: Production gesture and independent position-marker regressions
         run: |
           python -m pytest -q scripts/tests/test_clientflow_native_rdp_input_challenge.py scripts/tests/test_clientflow_browser_pixels.py
