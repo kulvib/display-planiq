@@ -363,3 +363,33 @@ geometry and cleanup. All results, including failures, are retained.
 This draft changes candidate qualification runtime source but cannot affect
 installed release 1267 until an explicitly authorized release process.
 No merge, deployment, physical run, attempt reset, or physical PASS granted.
+
+
+### I437 — two independent CI series
+
+- Run `50537861745`, head `daec51f784d9cbc01b2ad446fa58993c499fda06`,
+  merge checkout `77ad499d144467b3f63e22ac079b7a5022fe1a27`: 9/9 real
+  browser / RDP / GTK / presentation trials passed.
+- Run `50537944922`, head `6abad26a952ded8c5a52bc8c5339d04c4e93c61a`,
+  merge checkout `feb401d61ffa58fbe7b67bd520cf0fe286653720`: 9/9 passed
+  again after updating the earlier synthetic compositor regression fixture.
+- Both used archive SHA-256
+  `df6eae83027bc992a932c6524fc9e0ed8787e4574b9adeddcc17eeb7d6b48880`.
+  Each job passed 19 diagnostic harness tests, 51 challenge/pixel tests
+  and six focused input failure tests. All 18 trials actually confirmed
+  right and center readiness before the original click.
+- Every peer trace recorded right MOVE decoded and forwarded, center MOVE
+  decoded and forwarded, center button press and release decoded and
+  forwarded. In the newest nine runs, every trace was valid, untruncated,
+  with 12 decoded and 12 forwarded mouse events and zero rejected records.
+  Compare I436's 9/9 center MOVE events filtered.
+- Broad CI `50537944853` found three obsolete imports (F401) in the
+  hosted-only harness; remove those imports only. Neither candidate
+  runtime, viewer, proof nor test behavior changes in that cleanup.
+
+The isolated Ubuntu 24.04 X11 shadow peer is not Viborg1's Ubuntu 26.04
+GNOME Wayland environment. These are engineering regression PASS results
+only; the last official physical score remains 29/33 (four not observed).
+No release or attempt-counter change, no merge/deployment, no physical
+qualification granted. Full green PR CI and separately authorized physical
+admission remain required.

@@ -18,7 +18,6 @@ import secrets
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 import time
 import types
@@ -30,7 +29,7 @@ import uuid
 from prove_clientflow_native_rdp_browser_start import (
     ROOT, assets, worker, protocol, root_sealer, ci_browser,
 )
-from clientflow_runtime.native_rdp_input_challenge import ARM, RIGHT, FUNCTIONAL_SECONDS, PHASES
+from clientflow_runtime.native_rdp_input_challenge import FUNCTIONAL_SECONDS, PHASES
 
 SIZE = (2560, 1080)
 # This CI runner measured a 1067-pixel viewer viewport with the worker's
