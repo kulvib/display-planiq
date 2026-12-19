@@ -115,6 +115,30 @@ assert.equal(Object.hasOwn(r.events[0],'clientX'),false);'''
         self.assertNotIn("RawKeyPress",result)
         self.assertNotIn("DO_NOT_EXPORT",json.dumps(result))
 
+    def test_x11_target_trace_distinguishes_frame_center_and_focus(self):
+        calls=[]
+        replies={
+            ("xdotool","search","--onlyvisible","--name","^ClientFlow input qualification$"):"123\n",
+            ("xwininfo","-id","123","-tree"):"Parent window id: 0x7c\n  0x7d child DO_NOT_EXPORT\n",
+            ("xwininfo","-id","123"):
+                "Absolute upper-left X: 0\n Absolute upper-left Y: 0\n Width: 2560\n Height: 1080\n",
+            ("xdotool","getmouselocation","--shell"):"X=1280\nY=540\nSCREEN=0\nWINDOW=124\n",
+            ("xdotool","getwindowfocus"):"125\n", ("xdotool","getactivewindow"):"123\n"}
+        def query(*args):
+            calls.append(args)
+            return replies[args]
+        result=ci.x11_pointer_target(query)
+        self.assertEqual(result,{"fixture_identified":True,"focus_is_fixture":True,
+            "active_is_fixture":True,"pointer_is_fixture":False,"pointer_is_fixture_frame":True,
+            "pointer_inside_fixture":True,"pointer_center":True})
+        self.assertNotIn("DO_NOT_EXPORT",json.dumps(result))
+        replies[("xdotool","getmouselocation","--shell")]="X=1\nY=1\nWINDOW=77\n"
+        result=ci.x11_pointer_target(query)
+        self.assertFalse(result["pointer_center"])
+        self.assertFalse(result["pointer_is_fixture"])
+        self.assertFalse(result["pointer_is_fixture_frame"])
+        self.assertEqual(ci.x11_pointer_target(lambda *_:None),{"fixture_identified":False})
+
     def test_only_disposable_browser_window_receives_vertical_reserve(self):
         args = ["chrome", "--headless=new", "--window-size=2880,1440", "about:blank"]
         self.assertEqual(ci.ci_window_args(args),

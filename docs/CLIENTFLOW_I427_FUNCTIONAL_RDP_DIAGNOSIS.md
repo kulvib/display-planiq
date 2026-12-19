@@ -135,3 +135,27 @@ of input. These data are diagnostic only and never satisfy a qualification
 gate. No production source changes beyond the already reviewed draft status
 fixes, no physical attempts, credentials, Render writes, evidence mutation,
 or release promotion.
+
+## I432 — narrow diagnosis to X11 window delivery
+
+Run `50507667181` passed 12 harness checks and the ten JS tests. Native fit
+and initial GTK marker paint succeeded. Chromium's passive observer recorded
+trusted center-canvas `pointerdown`, `mousedown`, `pointerup`, `mouseup` and
+`click`, with both frame and canvas focused. Relay outbound totals advanced
+from 4356 to 4452 during the arm sequence. The isolated X11 observer recorded
+one raw button press and one raw button release, with zero observed raw motion.
+No GTK callback or armed draw was recorded. The unchanged exercise failed at
+`input_pointer_armed_pixels / marker_nonuniform_mismatch`. This locates the
+observable gap after raw X11 button reception but before the recorded GTK
+challenge callback in this CI reproducer. It does not identify the physical
+GNOME/Wayland root cause or the X11 window receiving the button.
+
+The next CI-only trace uses read-only `xdotool`/`xwininfo` queries against the
+unique, visible fixture title. In a bounded independent coroutine it samples
+pointer location relative to the fixture, exact client/descendant/frame target,
+window focus and EWMH active window, alongside the exercise phase before and
+after the sample and opaque relay byte totals. A location over a WM frame is
+distinct from proof of event delivery; a missing/ambiguous window is explicitly
+unidentified. No pointer movement, input injection, active-window change,
+raw coordinates, window IDs, or arbitrary titles are exported. The original
+input sequence and clock are untouched; this observation does not add a gate.

@@ -310,6 +310,76 @@ def filter_input_trace(value):
     return result
 
 
+def x11_pointer_target(query):
+    """Use read-only private-display queries, never synthetic input.
+
+    IDs and coordinates are used only locally to classify the target against
+    the exact fixture title. No raw X11 output is exported.
+    """
+    found = query("xdotool", "search", "--onlyvisible", "--name", "^ClientFlow input qualification$")
+    ids = found.strip().splitlines() if found else []
+    if len(ids) != 1 or not re.fullmatch(r"[1-9][0-9]{0,15}", ids[0]):
+        return {"fixture_identified":False}
+    client = int(ids[0])
+    tree = query("xwininfo", "-id", str(client), "-tree")
+    info = query("xwininfo", "-id", str(client))
+    pointer = query("xdotool", "getmouselocation", "--shell")
+    focused = query("xdotool", "getwindowfocus")
+    active = query("xdotool", "getactivewindow")
+    result = {"fixture_identified":True}
+    children = set(int(x,16) for x in re.findall(r"(?m)^\s+(0x[0-9a-fA-F]+)\s",tree or ""))
+    parent = re.search(r"Parent window id:\s+(0x[0-9a-fA-F]+)",tree or "")
+    def id_value(value):
+        value=(value or "").strip()
+        return int(value) if re.fullmatch(r"[0-9]{1,16}",value) else None
+    def coordinate(output,key):
+        m=re.search(r"(?m)^\s*"+re.escape(key)+r"\s*:\s*(-?\d+)\s*$",output or "")
+        return int(m.group(1)) if m else None
+    focus_id,active_id=id_value(focused),id_value(active)
+    if focus_id is not None:
+        result["focus_is_fixture"]=focus_id==client or focus_id in children
+    if active_id is not None:
+        result["active_is_fixture"]=active_id==client
+    fields=dict(re.findall(r"(?m)^(X|Y|WINDOW)=(-?\d+)$",pointer or ""))
+    if "WINDOW" in fields:
+        target=id_value(fields["WINDOW"])
+        if target is not None:
+            result["pointer_is_fixture"]=target==client or target in children
+            result["pointer_is_fixture_frame"]=parent is not None and target==int(parent.group(1),16)
+    left,top,w,h=(coordinate(info,key) for key in ("Absolute upper-left X","Absolute upper-left Y","Width","Height"))
+    if all(type(v) is int for v in (left,top,w,h)) and w>0 and h>0 and "X" in fields and "Y" in fields:
+        x,y=(int(fields["X"])-left)/w,(int(fields["Y"])-top)/h
+        result["pointer_inside_fixture"]=0<=x<=1 and 0<=y<=1
+        result["pointer_center"]=abs(x-.5)<=.045 and abs(y-.5)<=.09
+    return result
+
+
+async def sample_x11_pointer(env, trace, wire):
+    def snapshot():
+        def query(*args):
+            try:
+                reply=subprocess.run(args,env=env,capture_output=True,text=True,timeout=.5,check=False)
+                return reply.stdout if reply.returncode==0 and len(reply.stdout)<=65536 else None
+            except (OSError,subprocess.TimeoutExpired):
+                return None
+        return x11_pointer_target(query)
+    previous=None
+    for _ in range(160):
+        if trace.finished:
+            break
+        phase=trace.phase
+        out_before,in_before=wire.out_bytes,wire.in_bytes
+        result=await asyncio.to_thread(snapshot)
+        after=trace.phase
+        change=(phase,after,result)
+        if previous!=change and len(trace.x11_samples)<64:
+            trace.x11_samples.append({"phase_before":phase,"phase_after":after,"observation":result,
+                "relay_to_peer_before":out_before,"relay_from_peer_before":in_before,
+                "relay_to_peer_after":wire.out_bytes,"relay_from_peer_after":wire.in_bytes})
+            previous=change
+        await asyncio.sleep(.2)
+
+
 class InputTrace:
     """Correlate the existing exercise phases and CDP acknowledgements with
     content-blind relay totals, and read the actual passive browser events.
@@ -321,6 +391,9 @@ class InputTrace:
         self.ident = 910000
         self.install_status = "not_started"
         self.samples = []
+        self.phase = "initial"
+        self.finished = False
+        self.x11_samples = []
 
     async def rpc(self, socket, method, params=None):
         self.ident += 1
@@ -349,6 +422,7 @@ class InputTrace:
             self.install_status = "unavailable"
 
     def record(self, wire, phase, kind):
+        self.phase = phase
         if len(self.samples) < 96:
             self.samples.append({"phase": phase, "kind": kind,
                 "relay_to_peer": wire.out_bytes, "relay_from_peer": wire.in_bytes})
@@ -391,6 +465,7 @@ class InputTrace:
                 return await original(socket, **kwargs)
         finally:
             self.record(wire, "final", "exercise_ended")
+            self.finished = True
             events = await self.read(socket, kwargs["page_url"], kwargs["viewer_url"])
             print("RDP_CI_INPUT_TRACE=" + json.dumps({"observer":self.install_status,
                 "samples": self.samples, "browser":events}, sort_keys=True), flush=True)
@@ -657,8 +732,14 @@ async def run(raw):
                 await input_trace.install(ws, page_url, viewer_url, result[1])
                 return result
             async def observed_exercise(ws, **kwargs):
-                return await input_trace.exercise(ws, original=original_exercise,
-                    exercise_class=Exercise, wire=wire, **kwargs)
+                sampler = asyncio.create_task(sample_x11_pointer(env, input_trace, wire))
+                try:
+                    return await input_trace.exercise(ws, original=original_exercise,
+                        exercise_class=Exercise, wire=wire, **kwargs)
+                finally:
+                    sampler.cancel()
+                    await asyncio.gather(sampler,return_exceptions=True)
+                    print("RDP_CI_X11_TARGET_TRACE="+json.dumps(input_trace.x11_samples,sort_keys=True),flush=True)
             with patch.object(worker, "trusted_chrome", ci_browser), patch.object(worker, "subprocess", launcher), \
                     patch.object(worker, "source_geometry", observed_geometry), \
                     patch.object(worker, "exercise_native_functional", observed_exercise):
