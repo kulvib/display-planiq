@@ -94,6 +94,146 @@ def prepare_surface(directory):
     return path
 
 
+# Read-only post-failure DOM inspection. Only literal booleans, bounded numeric
+# dimensions and an allowlisted visible status leave the browser. No page text,
+# credentials, URL, screenshot, WebSocket payload or input is exported.
+READY_DIAGNOSTIC_EXPRESSION = r'''(() => {
+  const frames = document.querySelectorAll('iframe[title="ClientFlow Remote Desktop"]');
+  const result = {frame_count:frames.length, outer_visible:document.visibilityState==='visible'};
+  if(frames.length!==1)return result;
+  const f=frames[0], d=f.contentDocument,w=f.contentWindow;
+  result.inner_accessible=!!(d&&w);
+  if(!d||!w)return result;
+  result.inner_visible=d.visibilityState==='visible';
+  result.inner_complete=d.readyState==='complete';
+  const c=d.querySelector('#viewport > canvas#canvas'), v=d.getElementById('viewport'), s=d.getElementById('status');
+  result.canvas=!!c;result.viewport=!!v;result.status_present=!!s;
+  if(c){result.source_width=c.width;result.source_height=c.height;}
+  if(v){result.viewport_width=v.clientWidth;result.viewport_height=v.clientHeight;}
+  if(s){
+    result.status_hidden=s.hidden===true;
+    const value=s.textContent;
+    result.status_class=value==='Forbundet'?'connected':value==='Forbinder …'?'connecting':
+      value==='ClientFlow-forbindelsen blev afbrudt. Prøv igen.'?'viewer_failed':'other';
+  }
+  return result;
+})()'''
+
+GEOMETRY_KEYS = frozenset({"source_width", "source_height", "viewport_width", "viewport_height",
+    "left", "top", "width", "height", "viewport_left", "viewport_top", "unoccluded", "fullscreen"})
+READY_KEYS = frozenset({"frame_count", "outer_visible", "inner_accessible", "inner_visible",
+    "inner_complete", "canvas", "viewport", "status_present", "status_hidden", "status_class",
+    "source_width", "source_height", "viewport_width", "viewport_height"})
+CLIP_PHASES = frozenset({"surface", "source", "viewport", "coordinates", "mode", "scale",
+    "centering", "outer_viewport", "bounds", "sample"})
+
+
+def filtered_fields(value, keys):
+    if not isinstance(value, dict):
+        return None
+    clean = {}
+    for key in sorted(keys):
+        item = value.get(key)
+        if type(item) is bool or (type(item) in (int, float) and -10000000 <= item <= 10000000):
+            clean[key] = item
+        elif key == "status_class" and item in ("connected", "connecting", "viewer_failed", "other"):
+            clean[key] = item
+    return clean
+
+
+async def source_geometry_diagnostic(ws, page_url, viewer_url, *, identity, original):
+    """Record existing readiness RPC values; do not retry or relax the proof."""
+    base_rpc, base_clip = worker._rpc, worker._clip
+    report = {"frame_checks": 0, "dom_checks": 0, "dom_null": 0,
+              "clip_attempts": 0, "clip_successes": 0, "last_clip_phase": None}
+    context = None
+
+    async def traced_rpc(socket, ident, method, params=None):
+        nonlocal context
+        result = await base_rpc(socket, ident, method, params)
+        if method == "Page.getFrameTree":
+            report["frame_checks"] += 1
+        elif method == "Page.createIsolatedWorld":
+            raw = result.get("executionContextId")
+            if type(raw) is int and raw > 0:
+                context = raw
+        elif method == "Runtime.evaluate":
+            report["dom_checks"] += 1
+            value = filtered_fields(result.get("result", {}).get("value"), GEOMETRY_KEYS)
+            if value is None:
+                report["dom_null"] += 1
+            report["last_geometry"] = value
+        elif method == "Page.getLayoutMetrics":
+            report["last_layout"] = filtered_fields(result.get("cssVisualViewport"),
+                {"pageX", "pageY", "clientWidth", "clientHeight", "scale"})
+        return result
+
+    def traced_clip(value, metrics, source, **kwargs):
+        report["clip_attempts"] += 1
+        previous = kwargs.get("diagnostic")
+        def mark(phase):
+            if phase in CLIP_PHASES:
+                report["last_clip_phase"] = phase
+            if previous is not None:
+                previous(phase)
+        kwargs["diagnostic"] = mark
+        clip = base_clip(value, metrics, source, **kwargs)
+        report["clip_successes"] += 1
+        report["native_fits"] = source[0] <= value["viewport_width"] and source[1] <= value["viewport_height"]
+        return clip
+
+    try:
+        with patch.object(worker, "_rpc", traced_rpc), patch.object(worker, "_clip", traced_clip):
+            result = await original(ws, page_url, viewer_url, identity=identity)
+    except (ValueError, RuntimeError, TypeError, KeyError, asyncio.TimeoutError):
+        # Original readiness already failed. One bounded observation on the
+        # existing isolated world is diagnostic-only; the error still escapes.
+        if context is not None:
+            try:
+                raw = await asyncio.wait_for(base_rpc(ws, 900001, "Runtime.evaluate", {
+                    "expression": READY_DIAGNOSTIC_EXPRESSION, "contextId": context,
+                    "returnByValue": True, "silent": True, "awaitPromise": False}), .75)
+                report["post_failure_dom"] = filtered_fields(raw.get("result", {}).get("value"), READY_KEYS)
+            except Exception:
+                report["post_failure_dom"] = None
+        report["ready"] = False
+        raise
+    else:
+        report["ready"] = True
+        return result
+    finally:
+        print("RDP_CI_GEOMETRY_TRACE=" + json.dumps(report, sort_keys=True), flush=True)
+
+
+# FreeRDP log messages can contain usernames, paths and certificates. Export
+# only fixed diagnostic classes and the documented ERRCONNECT/STATE tokens.
+SHADOW_CLASSES = {
+    "tls_certificate": re.compile(r"\btls\b|certificate|x509", re.I),
+    "auth": re.compile(r"authenticat|logon|credssp|\bnla\b", re.I),
+    "protocol": re.compile(r"negotiat|capabilit|licens|activat|connection_state", re.I),
+    "graphics": re.compile(r"graphics|framebuffer|rdpgfx|surface|bitmap|xdamage|xfixes|xrandr", re.I),
+    "transport": re.compile(r"transport|peer_recv|disconnect|socket|connection reset|broken pipe", re.I),
+}
+
+
+def shadow_log_summary(raw):
+    # No raw log line ever leaves the temporary CI directory.
+    counts = {key: 0 for key in SHADOW_CLASSES}
+    levels = {key: 0 for key in ("ERROR", "WARN", "INFO", "DEBUG", "TRACE")}
+    states = set()
+    error_codes = set()
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        for level in levels:
+            if f"[{level}]" in line:
+                levels[level] += 1
+        for key, pattern in SHADOW_CLASSES.items():
+            if pattern.search(line):
+                counts[key] += 1
+        states.update(re.findall(r"\bCONNECTION_STATE_[A-Z0-9_]{1,48}\b", line))
+        error_codes.update(re.findall(r"\bERRCONNECT_[A-Z0-9_]{1,48}\b", line))
+    return {"levels": levels, "classes": counts, "states": sorted(states)[:24],
+            "error_codes": sorted(error_codes)[:24]}
+
 async def stop_process(process):
     if process is not None and process.returncode is None:
         try:
@@ -235,6 +375,7 @@ async def run(raw):
         surface = prepare_surface(root)
         sock = root / "shadow.sock"
         wm = peer = None
+        shadow_log = None
         wire = None
         processes = []
         real_spawn = subprocess.Popen
@@ -251,9 +392,15 @@ async def run(raw):
             else:
                 raise RuntimeError("window_manager_not_ready")
             stage("isolated_x11_window_manager_ready")
+            display_info = await asyncio.to_thread(subprocess.run, ["xdpyinfo"], env=env,
+                capture_output=True, timeout=4, check=True)
+            sizes = re.findall(rb"dimensions:\s+(\d+)x(\d+) pixels", display_info.stdout)
+            require(sizes == [(str(SIZE[0]).encode(), str(SIZE[1]).encode())], "ci_x11_size_differs")
+            stage("isolated_x11_dimensions_verified")
+            shadow_log = (root / "shadow.log").open("w+b")
             peer = await asyncio.create_subprocess_exec(shadow, "/ipc-socket:" + str(sock),
                 "-auth", "+may-view", "+may-interact", "/sec:tls", env=env,
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                stdin=subprocess.DEVNULL, stdout=shadow_log, stderr=subprocess.STDOUT)
             fingerprint = None
             for _ in range(100):
                 require(peer.returncode is None, "shadow_server_exited")
@@ -284,7 +431,12 @@ async def run(raw):
                 TimeoutExpired=subprocess.TimeoutExpired)
             # Patch only the worker module, not global subprocess.Popen; GTK
             # and the actual RDP server must retain their normal launch paths.
-            with patch.object(worker, "trusted_chrome", ci_browser), patch.object(worker, "subprocess", launcher):
+            original_geometry = worker.source_geometry
+            async def observed_geometry(ws, page_url, viewer_url, *, identity):
+                return await source_geometry_diagnostic(ws, page_url, viewer_url,
+                    identity=identity, original=original_geometry)
+            with patch.object(worker, "trusted_chrome", ci_browser), patch.object(worker, "subprocess", launcher), \
+                    patch.object(worker, "source_geometry", observed_geometry):
                 await asyncio.wait_for(worker.run_browser(wire, header, bodies, startup_timeout=90), 205)
             require(wire.browser_closed and wire.completed and len(processes) == 1
                     and processes[0].poll() is not None, "test_cleanup_unverified")
@@ -307,8 +459,18 @@ async def run(raw):
                     print(f"RDP_CI_RELAY_BYTES_IN={wire.in_bytes} OUT={wire.out_bytes}", flush=True)
                     await wire.close()
             finally:
-                await stop_process(peer)
-                await stop_process(wm)
+                try:
+                    await stop_process(peer)
+                    if shadow_log is not None:
+                        # Read only a bounded tail after process shutdown.
+                        shadow_log.seek(0, os.SEEK_END)
+                        shadow_log.seek(max(0, shadow_log.tell() - 65536))
+                        print("RDP_CI_SHADOW_LOG=" + json.dumps(shadow_log_summary(shadow_log.read(65536)),
+                            sort_keys=True), flush=True)
+                finally:
+                    if shadow_log is not None:
+                        shadow_log.close()
+                    await stop_process(wm)
 
 
 if __name__ == "__main__":

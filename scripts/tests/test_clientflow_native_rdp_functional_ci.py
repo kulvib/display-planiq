@@ -1,5 +1,8 @@
 """Host-free tests of the CI diagnostic harness, not functional RDP evidence."""
 import asyncio
+from contextlib import redirect_stdout
+import io
+import json
 from datetime import datetime, timedelta, timezone
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -35,6 +38,83 @@ class DiagnosticHarnessTests(unittest.TestCase):
             for valid in (pem, pem + b"\nPublic certificate description\n"):
                 path.write_bytes(valid)
                 self.assertEqual(ci.certificate_fingerprint(path), expected)
+
+    def test_geometry_diagnostic_preserves_failure_and_redacts_values(self):
+        async def run():
+            calls = []
+            async def rpc(_socket, _ident, method, params=None):
+                calls.append(method)
+                if method == "Page.createIsolatedWorld":
+                    return {"executionContextId": 7}
+                if method == "Runtime.evaluate":
+                    if params.get("expression") == ci.READY_DIAGNOSTIC_EXPRESSION:
+                        return {"result": {"value": {"status_class": "viewer_failed", "canvas": True,
+                            "source_width": 300, "secret": "NO_EXPORT", "status_hidden": False}}}
+                    return {"result": {"value": None}}
+                raise AssertionError(method)
+            def clip(*_a, **_kw):
+                raise AssertionError("must not run")
+            async def original(ws, _page, _viewer, *, identity):
+                self.assertEqual(identity, ("fixed",))
+                await ci.worker._rpc(ws, 1, "Page.createIsolatedWorld", {})
+                await ci.worker._rpc(ws, 2, "Runtime.evaluate", {"expression": "existing"})
+                raise RuntimeError("original readiness failure")
+            output = io.StringIO()
+            with patch.object(ci.worker, "_rpc", rpc, create=True), patch.object(ci.worker, "_clip", clip, create=True):
+                with redirect_stdout(output):
+                    with self.assertRaisesRegex(RuntimeError, "original readiness failure"):
+                        await ci.source_geometry_diagnostic(None, "page", "viewer", identity=("fixed",), original=original)
+                self.assertIs(ci.worker._rpc, rpc)
+                self.assertIs(ci.worker._clip, clip)
+            report = json.loads(output.getvalue().split("=", 1)[1])
+            self.assertFalse(report["ready"])
+            self.assertEqual(report["dom_null"], 1)
+            self.assertEqual(report["clip_attempts"], 0)
+            self.assertEqual(report["post_failure_dom"], {"canvas": True, "source_width": 300,
+                "status_class": "viewer_failed", "status_hidden": False})
+            self.assertNotIn("NO_EXPORT", output.getvalue())
+            self.assertEqual(calls, ["Page.createIsolatedWorld", "Runtime.evaluate", "Runtime.evaluate"])
+        asyncio.run(run())
+
+    def test_geometry_diagnostic_preserves_success_and_clip_rejection(self):
+        async def run(should_fail):
+            expected = object()
+            calls = []
+            async def rpc(*_a, **_kw):
+                raise AssertionError("no additional RPC on clip-only path")
+            def clip(value, metrics, source, **kwargs):
+                calls.append((value, metrics, source))
+                kwargs["diagnostic"]("scale")
+                if should_fail:
+                    raise ValueError("original clip error")
+                return expected
+            async def original(_ws, _page, _viewer, *, identity):
+                return ci.worker._clip({"viewport_width": 100, "viewport_height": 100}, {}, (100, 100))
+            output = io.StringIO()
+            with patch.object(ci.worker, "_rpc", rpc, create=True), patch.object(ci.worker, "_clip", clip, create=True):
+                with redirect_stdout(output):
+                    if should_fail:
+                        with self.assertRaisesRegex(ValueError, "original clip error"):
+                            await ci.source_geometry_diagnostic(None, "page", "viewer", identity=(), original=original)
+                    else:
+                        self.assertIs(await ci.source_geometry_diagnostic(None, "page", "viewer", identity=(), original=original), expected)
+            report = json.loads(output.getvalue().split("=", 1)[1])
+            self.assertEqual(report["ready"], not should_fail)
+            self.assertEqual(report["last_clip_phase"], "scale")
+            self.assertEqual(report["clip_attempts"], 1)
+            self.assertEqual(report["clip_successes"], 0 if should_fail else 1)
+            self.assertEqual(len(calls), 1)
+        asyncio.run(run(True))
+        asyncio.run(run(False))
+
+    def test_shadow_summary_never_prints_unstructured_log_content(self):
+        raw = b"[ERROR] TLS certificate ERRCONNECT_TLS_CONNECT_FAILED user=DO_NOT_EXPORT\n[INFO] CONNECTION_STATE_ACTIVE graphics\n"
+        report = ci.shadow_log_summary(raw)
+        self.assertEqual(report["levels"]["ERROR"], 1)
+        self.assertEqual(report["classes"]["tls_certificate"], 1)
+        self.assertEqual(report["error_codes"], ["ERRCONNECT_TLS_CONNECT_FAILED"])
+        self.assertEqual(report["states"], ["CONNECTION_STATE_ACTIVE"])
+        self.assertNotIn("DO_NOT_EXPORT", json.dumps(report))
 
     def test_platform_adapter_preserves_actual_input_challenge_and_source(self):
         source = ci.ROOT / "client/runtime/clientflow_runtime"

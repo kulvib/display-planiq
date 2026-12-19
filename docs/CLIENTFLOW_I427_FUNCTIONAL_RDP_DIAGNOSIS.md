@@ -53,3 +53,18 @@ runs separately on scoped PR changes. No change to release 1267, attempt
 counters, evidence readers, deployment, or official qualification. Do not
 merge or use this diagnostic as a physical PASS. Do not run another official
 attempt merely because the CI diagnostic is green.
+
+## I428 — first completed TLS/relay observation, readiness gap
+
+Run `50502898230` completed all four harness checks and verified the private
+X11 server certificate. The exact browser opened the RDP tunnel and exchanged
+34,598 inbound and 4,289 outbound bytes, but `source_geometry` failed before
+`root_mapped` or any gesture. This does not establish an RDP desktop or a
+physical input defect. The fixture therefore records allowlisted geometry
+fields from the existing readiness checks, the precise `_clip` stage (if
+reached), one bounded DOM observation only after readiness has failed, and
+sanitized FreeRDP server log classes. The original source-geometry function,
+physical marker lifecycle, timeout, and all success conditions remain in
+force. No secret, raw browser message, raw server log or RDP payload is printed.
+The failure is intentionally still a failing CI test until actual readiness
+and all gestures are demonstrated.
