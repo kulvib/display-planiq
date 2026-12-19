@@ -315,3 +315,51 @@ deprecation warnings around the external headers; its own compiler warnings
 remain errors. Added a preflight compile and exported-symbol check before
 building the archive or starting trials. No functional result inferred from
 the initial failed compile.
+
+## I437 — require actual receiver position readiness before the original arm click
+
+The corrected I436 workflow `50536388263` (head
+`73317205801907ab5d7366ae70b43d55d11c2f73`, merge checkout
+`4d10d32a1db38991e6259413cc92e7b1b5defedb`) observed **9/9 decoded center
+MOVE events not forwarded** by the real signed X11 shadow peer. All centered
+button events were forwarded. Every displaced trial delivered right MOVE,
+then filtered center MOVE; GTK actually received right-positioned button
+events. Three other trials failed with center press at window, no area
+capture, PRELIGHT=false. Original 1/3, duplicate-center 2/3, displaced 0/3.
+All nine traces valid, untruncated, no rejected records; 20 harness and 10 JS
+tests in all three jobs. This documents the CI boundary, not the physical
+GNOME Wayland implementation.
+
+I437 implements a candidate in both sides of the dedicated native functional
+qualification, not ordinary RD. The GTK challenge preserves the original
+six gesture codes and separate armed code, and adds distinct, bounded,
+seed-specific position codes (idle/right/center) in two auxiliary bands
+away from the established primary sample bands and center guide. Its
+original presentation marker is invariant under mere motion. Actual guarded
+local motion to the right establishes the approach; an actual center motion
+then establishes center readiness. Wrong button input, leave, invalid motion
+or moving away from the held center cancels the relevant readiness/press.
+Button coordinates alone cannot establish readiness; the original single
+neutral click and original armed marker are still mandatory. The pointer
+phase still advances only on the following actual leftward motion, and the
+other four original gestures and six original marker observations remain
+unchanged. No acceptance count, proof schema, geometry, login, cleanup,
+release policy, attempt or time limit is relaxed.
+
+The browser drives one guarded move right, waits for the matching auxiliary
+right code and original initial code in the **same actual screenshot**, at
+unchanged anchored geometry, then one guarded center move with the equivalent
+center check. It performs no click if either checkpoint fails. The decoder
+requires every bit at both auxiliary bands, independently of existing full
+primary-band checks. Auxiliary evidence never substitutes for the original
+arm, pointer, click, drag, scroll, keyboard, presentation or completion proof.
+The ordinary marker-only decoder retains its previous return schema and
+sampling. New stage names and failure classification remain content-free.
+The earlier CI-only blind extra-motion and hold interventions are retired;
+traces now observe the unmodified candidate exercise. Nine independent
+full trials (three fresh trials per three runners, separately seeded) use
+identical browser archive and strict native peer tracing, same timers,
+geometry and cleanup. All results, including failures, are retained.
+This draft changes candidate qualification runtime source but cannot affect
+installed release 1267 until an explicitly authorized release process.
+No merge, deployment, physical run, attempt reset, or physical PASS granted.

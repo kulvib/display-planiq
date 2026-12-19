@@ -37,9 +37,10 @@ def measure_pixels(pixels, *, width, height, stride, channels, marker):
                                  channels=channels,marker=marker)
 
 
-def measure_scaled_pixels(pixels, *, width, height, stride, channels, marker):
+def measure_scaled_pixels(pixels, *, width, height, stride, channels, marker, pointer_marker=None):
     """Match the same challenge on a proportionally scaled browser surface."""
-    if (not valid_marker(marker) or type(width) is not int or type(height) is not int
+    if (not valid_marker(marker) or (pointer_marker is not None and
+            (not valid_marker(pointer_marker) or pointer_marker == marker)) or type(width) is not int or type(height) is not int
             or not 192 <= width <= 512 or not 64 <= height <= 512
             or channels not in (3,4) or not width*channels <= stride <= width*channels+64
             or not (height-1)*stride+width*channels <= len(pixels) <= height*stride):
@@ -56,14 +57,15 @@ def measure_scaled_pixels(pixels, *, width, height, stride, channels, marker):
         return None
     # Match the entire random code at both ends of the fullscreen window.
     # The ordinary centered Shout label is intentionally outside these bands.
-    actual = []
-    for i in range(BITS):
-        x = (2 * i + 1) * width // (2 * BITS)
-        values = [bit(rgb(x + dx, y)) for y in (height//8, 7*height//8) for dx in (-2,0,2)]
-        if values[0] is None or any(v != values[0] for v in values):
-            actual = []
-            break
-        actual.append(values[0])
+    def match(expected, rows):
+        actual = []
+        for i in range(BITS):
+            x = (2 * i + 1) * width // (2 * BITS)
+            values = [bit(rgb(x + dx, y)) for y in rows for dx in (-2,0,2)]
+            if values[0] is None or any(v != values[0] for v in values):
+                return False
+            actual.append(values[0])
+        return "".join(actual) == expected
     low = [255,255,255]
     high = [0,0,0]
     for y in range(4,height,8):
@@ -71,8 +73,11 @@ def measure_scaled_pixels(pixels, *, width, height, stride, channels, marker):
             for i, v in enumerate(rgb(x,y)):
                 low[i] = min(low[i],v)
                 high[i] = max(high[i],v)
-    return {"marker_visible": "".join(actual) == marker,
-            "nonuniform": any(b-a >= 24 for a,b in zip(low,high,strict=True))}
+    result = {"marker_visible": match(marker, (height//8, 7*height//8)),
+              "nonuniform": any(b-a >= 24 for a,b in zip(low,high,strict=True))}
+    if pointer_marker is not None:
+        result["pointer_marker_visible"] = match(pointer_marker, (3*height//8, 5*height//8))
+    return result
 
 
 def measure_jpeg(frame, marker):

@@ -64,123 +64,15 @@ class DiagnosticHarnessTests(unittest.TestCase):
         for forbidden in ('KeyboardEvent', 'XTestFake', 'PTR_FLAGS_MOVE;', 'pointerX =', 'pointerY ='):
             self.assertNotIn(forbidden,source)
 
-    def test_arm_approach_only_varies_one_guarded_unpressed_move(self):
-        async def run(mode, reject_extra=False):
-            calls = []
-            wire = types.SimpleNamespace(out_bytes=1, in_bytes=1)
-            trace = ci.InputTrace(arm_approach=mode)
-            class Driver:
-                geometry = (10,20,800,400)
-                def point(self, geometry, target):
-                    x,y,w,h = geometry
-                    return (x+w*target[0], y+h*target[1])
-                def step(self, phase):
-                    self.phase = phase
-                async def rpc(self, method, params=None):
-                    calls.append((method, dict(params or {})))
-                    return {"ok": True}
-                async def mouse(self, kind, point, **kw):
-                    calls.append(("guard", self.phase, kind, point, dict(kw)))
-                    if reject_extra and len(calls) == 1:
-                        raise ValueError("original geometry guard rejected")
-                    return await self.rpc("Input.dispatchMouseEvent",
-                        {"type":kind, "x":point[0], "y":point[1], **kw})
-            old_mouse, old_rpc, old_step = Driver.mouse, Driver.rpc, Driver.step
-            driver=Driver()
-            center=driver.point(driver.geometry,ci.ARM)
-            right=driver.point(driver.geometry,ci.RIGHT)
-            async def original(_socket, **_kwargs):
-                driver.step("input_pointer_arm")
-                await driver.mouse("mouseMoved", center)
-                await driver.mouse("mousePressed", center, buttons=1, button="left", clickCount=1)
-                await driver.mouse("mouseReleased", center, button="left", clickCount=1)
-                driver.step("input_pointer")
-                await driver.mouse("mouseMoved", right)
-                return "unchanged"
-            with redirect_stdout(io.StringIO()) as output:
-                args=dict(original=original,exercise_class=Driver,wire=wire,page_url="p",viewer_url="v")
-                if reject_extra:
-                    with self.assertRaisesRegex(ValueError,"original geometry guard rejected"):
-                        await trace.exercise(None,**args)
-                else:
-                    self.assertEqual(await trace.exercise(None,**args),"unchanged")
-            self.assertIs(Driver.rpc,old_rpc)
-            self.assertIs(Driver.step,old_step)
-            self.assertIs(Driver.mouse,old_mouse)
-            expected=[("guard","input_pointer_arm","mouseMoved",center,{})]
-            if mode != "original":
-                extra = right if mode == "displaced" else center
-                expected.insert(0,("guard","input_pointer_arm","mouseMoved",extra,{}))
-            expected.extend([("guard","input_pointer_arm","mousePressed",center,
-                              {"buttons":1,"button":"left","clickCount":1}),
-                             ("guard","input_pointer_arm","mouseReleased",center,
-                              {"button":"left","clickCount":1}),
-                             ("guard","input_pointer","mouseMoved",right,{})])
-            self.assertEqual([x for x in calls if x[0]=="guard"],expected[:1] if reject_extra else expected)
-            if reject_extra:
-                self.assertEqual(len(calls),1)
-            else:
-                self.assertEqual(len(calls),2*len(expected))
-            report=json.loads(output.getvalue().split("=",1)[1])
-            self.assertEqual(report["arm_approach"],mode)
-            self.assertEqual(report["arm_approach_count"],0 if mode=="original" else 1)
-            self.assertEqual(report["arm_hold_count"],0)
-        for mode in ci.ARM_APPROACHES:
-            with self.subTest(mode=mode):
-                asyncio.run(run(mode))
-        asyncio.run(run("displaced",reject_extra=True))
-        with self.assertRaisesRegex(RuntimeError,"invalid_arm_approach"):
-            ci.InputTrace(arm_approach="unexpected")
-        with self.assertRaisesRegex(RuntimeError,"confounded_arm_variation"):
-            ci.InputTrace(arm_approach="displaced",arm_click_mode="held")
-
-    def test_initial_click_hold_varies_only_one_original_press(self):
-        async def run(mode):
-            calls = []
-            wire = types.SimpleNamespace(out_bytes=1, in_bytes=1)
-            trace = ci.InputTrace(arm_click_mode=mode)
-            class Driver:
-                def step(self, phase):
-                    self.phase = phase
-                async def rpc(self, method, params=None):
-                    calls.append((method, dict(params or {})))
-                    return {"ok": True}
-            old_step, old_rpc = Driver.step, Driver.rpc
-            press = {"type":"mousePressed","button":"left","buttons":1,"clickCount":1,"x":10,"y":20}
-            release = {"type":"mouseReleased","button":"left","buttons":0,"clickCount":1,"x":10,"y":20}
-            async def original(_socket, **_kwargs):
-                driver = Driver()
-                for phase in ("input_pointer_arm", "input_click"):
-                    driver.step(phase)
-                    self.assertEqual(await driver.rpc("Input.dispatchMouseEvent", press), {"ok":True})
-                    await driver.rpc("Page.getFrameTree")
-                    await driver.rpc("Input.dispatchMouseEvent", release)
-                return "unchanged"
-            async def sleep(seconds):
-                calls.append(("hold", seconds))
-            with redirect_stdout(io.StringIO()) as output, patch.object(ci.asyncio, "sleep", sleep):
-                self.assertEqual(await trace.exercise(None, original=original,
-                    exercise_class=Driver, wire=wire, page_url="page", viewer_url="viewer"), "unchanged")
-            self.assertIs(Driver.rpc,old_rpc)
-            self.assertIs(Driver.step,old_step)
-            expected = [("Input.dispatchMouseEvent", press)]
-            if mode == "held":
-                expected.append(("hold", ci.ARM_HOLD_SECONDS))
-            expected.extend([("Page.getFrameTree", {}), ("Input.dispatchMouseEvent", release),
-                             ("Input.dispatchMouseEvent", press), ("Page.getFrameTree", {}),
-                             ("Input.dispatchMouseEvent", release)])
-            self.assertEqual(calls,expected)
-            self.assertEqual(trace.arm_hold_count, 1 if mode == "held" else 0)
-            report=json.loads(output.getvalue().split("=",1)[1])
-            self.assertEqual(report["arm_click_mode"],mode)
-            self.assertEqual(report["arm_hold_count"],trace.arm_hold_count)
-            times=[x["monotonic_ms"] for x in report["samples"]]
-            self.assertEqual(times, sorted(times))
-        for mode in ci.ARM_CLICK_MODES:
-            with self.subTest(mode=mode):
-                asyncio.run(run(mode))
-        with self.assertRaisesRegex(RuntimeError, "invalid_arm_click_mode"):
-            ci.InputTrace(arm_click_mode="unexpected")
+    def test_successful_trace_requires_ordered_motion_checks_before_exact_single_click(self):
+        samples = [{"phase":phase,"kind":kind} for phase,kind in ci.POSITION_PREFLIGHT_TRACE]
+        self.assertTrue(ci.position_preflight_trace_ok(samples))
+        for index in range(len(samples)):
+            self.assertFalse(ci.position_preflight_trace_ok(samples[:index]+samples[index+1:]))
+            self.assertFalse(ci.position_preflight_trace_ok(samples[:index]+[samples[index]]+samples[index:]))
+        extra={"phase":"input_pointer_center","kind":"mousePressed_sent"}
+        self.assertFalse(ci.position_preflight_trace_ok(samples[:5]+[extra]+samples[5:]))
+        self.assertTrue(ci.position_preflight_trace_ok([{"phase":"presentation_initial_fit","kind":"phase_start"}]+samples))
 
     def test_native_capture_source_does_not_consume_or_inject_events(self):
         # The CI run compiles and executes the native implementation against

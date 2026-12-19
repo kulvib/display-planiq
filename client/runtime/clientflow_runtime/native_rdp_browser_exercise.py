@@ -14,13 +14,13 @@ from .browser_document import _rpc, _url_identity
 from .browser_pixels import require
 from .native_rdp_browser_observation import (_observe_native_surface, _tree, _clip,
                                             EXPRESSION, OBSERVATION_PHASES)
-from .native_rdp_input_challenge import markers, pointer_arm_marker, PHASES, LEFT, RIGHT, ARM, FUNCTIONAL_SECONDS
+from .native_rdp_input_challenge import markers, pointer_arm_marker, pointer_position_markers, PHASES, LEFT, RIGHT, ARM, FUNCTIONAL_SECONDS
 from .remote_desktop_visual_pattern import valid_marker
 
 STEP_SECONDS = 4
 TOTAL_SECONDS = 28
 
-EXERCISE_PHASES = frozenset(["initial","presentation_initial_fit","presentation_resolution_initial","presentation_native_control","presentation_native_pixels","presentation_native_state","presentation_zoom_control","presentation_zoom_pixels","presentation_zoom_state","presentation_fit_control","presentation_fit_pixels","presentation_fit_state","presentation_fullscreen_control","presentation_fullscreen_pixels","presentation_fullscreen_resolution","presentation_exit_fullscreen_control","presentation_exit_fullscreen_pixels","presentation_final_resolution","input_initial_pixels","input_pointer_arm","input_pointer_armed_pixels","input_pointer","input_pointer_pixels","input_click","input_click_pixels","input_drag","input_drag_pixels","input_scroll","input_scroll_pixels","input_keyboard","input_keyboard_pixels","final_anchor"])
+EXERCISE_PHASES = frozenset(["initial","presentation_initial_fit","presentation_resolution_initial","presentation_native_control","presentation_native_pixels","presentation_native_state","presentation_zoom_control","presentation_zoom_pixels","presentation_zoom_state","presentation_fit_control","presentation_fit_pixels","presentation_fit_state","presentation_fullscreen_control","presentation_fullscreen_pixels","presentation_fullscreen_resolution","presentation_exit_fullscreen_control","presentation_exit_fullscreen_pixels","presentation_final_resolution","input_initial_pixels","input_pointer_preposition","input_pointer_preposition_pixels","input_pointer_center","input_pointer_center_pixels","input_pointer_arm","input_pointer_armed_pixels","input_pointer","input_pointer_pixels","input_click","input_click_pixels","input_drag","input_drag_pixels","input_scroll","input_scroll_pixels","input_keyboard","input_keyboard_pixels","final_anchor"])
 
 # Fixed selectors within the uniquely identified production viewer panel.
 # No caller-controlled selector, JavaScript, destination or input.
@@ -89,7 +89,7 @@ class Exercise:
         self.tree = tree
         return tree
 
-    async def see(self, marker, *, mode="fit", zoom=100, fullscreen=False):
+    async def see(self, marker, *, mode="fit", zoom=100, fullscreen=False, pointer_marker=None):
         deadline = time.monotonic() + STEP_SECONDS
         last_rejection = None
         while time.monotonic() < deadline:
@@ -100,7 +100,8 @@ class Exercise:
                     _observe_native_surface(self.socket, page_url=self.page_url,
                         viewer_url=self.viewer_url, marker=marker, source=self.source,
                         mode=mode, zoom=zoom, expected_fullscreen=fullscreen,
-                        expected_tree=self.tree, diagnostic=self.observe_phase), timeout=2)
+                        expected_tree=self.tree, diagnostic=self.observe_phase,
+                        **({"pointer_marker":pointer_marker} if pointer_marker is not None else {})), timeout=2)
             except ValueError:
                 last_rejection = self.observation_phase
                 # A new frame may still be in transit. A changed document,
@@ -248,12 +249,26 @@ class Exercise:
             # recalculate a later gesture on an unreviewed surface.
             require(current == geometry)
 
-        # Presentation retains the initial code. A distinct armed checkpoint
-        # must be rendered by the local surface and observed through RDP
-        # before dispatching motion. An unchanged initial frame cannot
-        # acknowledge the neutral click or race ahead of local input.
-        self.step("input_pointer_arm")
+        # CDP acknowledgements do not establish native pointer delivery. The
+        # I436 decoded traces proved that a center move can be suppressed.
+        # Use a noncentral arrival and independently match each auxiliary
+        # position marker together with the unchanged original initial code
+        # in one real compositor image. No click until both are observed at
+        # the same geometry; no extra click, retry, or extended deadline.
+        position_codes = pointer_position_markers(seed)
+        self.step("input_pointer_preposition")
+        await self.mouse("mouseMoved", right)
+        self.step("input_pointer_preposition_pixels")
+        _, current = await self.see(codes[0], pointer_marker=position_codes["right"])
+        require(current == geometry)
+        self.step("input_pointer_center")
         await self.mouse("mouseMoved", middle)
+        self.step("input_pointer_center_pixels")
+        _, current = await self.see(codes[0], pointer_marker=position_codes["center"])
+        require(current == geometry)
+        # The original neutral click, armed checkpoint, actual pointer
+        # movement and remaining five gesture/marker proofs stay intact.
+        self.step("input_pointer_arm")
         await self.mouse("mousePressed", middle, buttons=1, button="left", clickCount=1)
         await self.mouse("mouseReleased", middle, button="left", clickCount=1)
         self.step("input_pointer_armed_pixels")

@@ -8,6 +8,13 @@ on:
       - 'scripts/native_rdp_gdk_trace.c'
       - 'scripts/native_rdp_peer_trace.c'
       - 'scripts/tests/test_clientflow_native_rdp_functional_ci.py'
+      - 'client/runtime/clientflow_runtime/native_rdp_input_*.py'
+      - 'client/runtime/clientflow_runtime/native_rdp_browser_*.py'
+      - 'client/runtime/clientflow_runtime/browser_pixels.py'
+      - 'client/runtime/clientflow_runtime/remote_desktop_visual_pattern.py'
+      - 'scripts/tests/test_clientflow_native_rdp_input_challenge.py'
+      - 'scripts/tests/test_clientflow_browser_pixels.py'
+      - 'scripts/tests/test_clientflow_browser_document.py'
       - 'frontend/public/native-rdp/transport-probe.js'
       - 'frontend/public/native-rdp/viewer.js'
       - 'frontend/tests/nativeRdpBinaryFlow63d42.test.mjs'
@@ -23,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [ABC, BCA, CAB]
+        runner: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,41 +90,36 @@ jobs:
           python -m pip check
       - name: Check diagnostic harness lifecycle and private relay
         run: python -B scripts/tests/test_clientflow_native_rdp_functional_ci.py
-      - name: Compare original, duplicate-center and displaced pointer approach
+      - name: Production gesture and independent position-marker regressions
+        run: |
+          python -m pytest -q scripts/tests/test_clientflow_native_rdp_input_challenge.py scripts/tests/test_clientflow_browser_pixels.py
+          python -m pytest -q scripts/tests/test_clientflow_browser_document.py -k pointer_motion_cannot_precede_independent_armed_checkpoint
+      - name: Verify the corrected full input and presentation exercise nine times
         shell: bash
         env:
-          ARM_ORDER: ${{ matrix.order }}
+          RUNNER_NUMBER: ${{ matrix.runner }}
         run: |
           set -Eeuo pipefail
           umask 077
           test "$(id -u)" != 0
-          case "$ARM_ORDER" in
-            ABC) modes=(original duplicate-center displaced) ;;
-            BCA) modes=(duplicate-center displaced original) ;;
-            CAB) modes=(displaced original duplicate-center) ;;
-            *) exit 2 ;;
-          esac
           archive="$RUNNER_TEMP/native-rdp-qualification.tar"
           digest="$(sha256sum "$archive" | cut -d' ' -f1)"
-          echo "APPROACH_STUDY_COMMIT=$(git rev-parse HEAD)"
-          echo "APPROACH_STUDY_ARCHIVE_SHA256=$digest"
+          echo "POSITION_STUDY_COMMIT=$(git rev-parse HEAD)"
+          echo "POSITION_STUDY_ARCHIVE_SHA256=$digest"
           failed=0
-          trial=0
-          for mode in "${modes[@]}"; do
-            trial=$((trial+1))
+          for trial in 1 2 3; do
             test "$(sha256sum "$archive" | cut -d' ' -f1)" = "$digest"
-            echo "APPROACH_TRIAL_START order=$ARM_ORDER trial=$trial approach=$mode"
+            echo "POSITION_TRIAL_START runner=$RUNNER_NUMBER trial=$trial"
             if timeout -k 10s 270s xvfb-run -a -s '-screen 0 2560x1080x24 -nolisten tcp' \
               python -B -u scripts/prove_clientflow_native_rdp_functional_ci.py \
-                --archive "$archive" --x11-target-sampler disabled --arm-click-mode immediate --arm-approach "$mode"
+                --archive "$archive" --x11-target-sampler disabled
             then
               rc=0
             else
               rc=$?
               failed=$((failed+1))
             fi
-            echo "APPROACH_TRIAL_RESULT order=$ARM_ORDER trial=$trial approach=$mode exit=$rc"
+            echo "POSITION_TRIAL_RESULT runner=$RUNNER_NUMBER trial=$trial exit=$rc"
           done
-          test "$trial" -eq 3
-          echo "APPROACH_STUDY_SUMMARY order=$ARM_ORDER trials=$trial failed=$failed"
+          echo "POSITION_STUDY_SUMMARY runner=$RUNNER_NUMBER trials=3 failed=$failed"
           test "$failed" -eq 0

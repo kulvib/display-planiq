@@ -48,6 +48,24 @@ def pointer_arm_marker(seed):
     raise ValueError("Unable to derive pointer-arm checkpoint")
 
 
+
+def pointer_position_markers(seed):
+    """Independent readiness codes; never gesture or release acceptance codes."""
+    used = set(markers(seed)) | {pointer_arm_marker(seed)}
+    result = {}
+    for position in ("idle", "right", "center"):
+        for retry in range(256):
+            digest = sha256(f"clientflow-rdp-position-v1:{seed}:{position}:{retry}".encode("ascii")).digest()
+            code = format(int.from_bytes(digest[:3], "big"), "024b")
+            if 6 <= code.count("1") <= 18 and code not in used:
+                used.add(code)
+                result[position] = code
+                break
+        else:
+            raise ValueError("Unable to derive pointer position checkpoint")
+    return result
+
+
 def point(x,y):
     if (type(x) not in (int,float) or type(y) not in (int,float)
             or not math.isfinite(x) or not math.isfinite(y)
@@ -87,6 +105,8 @@ class InputChallenge:
     def __init__(self,seed):
         self._markers=markers(seed)
         self._arm_marker=pointer_arm_marker(seed)
+        self._position_markers=pointer_position_markers(seed)
+        self._approach_right=False
         self._phase=0
         self._pressed=False
         self._drag_origin=None
@@ -105,10 +125,21 @@ class InputChallenge:
             return self._arm_marker
         return self._markers[self._phase]
 
+    @property
+    def pointer_marker(self):
+        # Auxiliary bands leave the original presentation and all six gesture
+        # markers intact. Only actual local events set this readiness state.
+        if self.phase != "pointer" or self._pointer_armed:
+            return None
+        target = "right" if self._approach_right and near(self._position, RIGHT) else (
+            "center" if self._approach_right and near(self._position, ARM) else "idle")
+        return self._position_markers[target]
+
     def _advance(self):
         if self.phase=="complete":
             return False
         self._phase+=1
+        self._approach_right=False
         self._pointer_armed=False
         self._pressed=False
         self._drag_origin=None
@@ -119,12 +150,23 @@ class InputChallenge:
     def motion(self,x,y):
         self._position=point(x,y)
         # Mapping/focus and unsolicited motion must not consume the initial
-        # presentation marker. Require a deliberate neutral click first.
-        if self.phase=="pointer" and self._pointer_armed and near(self._position,LEFT):
-            return self._advance()
+        # presentation marker. A real rightward arrival followed by a real
+        # center arrival establishes readiness, never a gesture PASS.
+        if self.phase=="pointer":
+            if self._pointer_armed:
+                if near(self._position,LEFT):
+                    return self._advance()
+            else:
+                if self._position is None:
+                    self._approach_right=False
+                elif near(self._position,RIGHT):
+                    self._approach_right=True
+                if not near(self._position,ARM):
+                    self._pressed=False
         return False
 
     def leave(self):
+        self._approach_right=False
         self._position=None
         self._pointer_armed=False
         self._pressed=False
@@ -134,8 +176,16 @@ class InputChallenge:
 
     def click_press(self,x,y,count):
         if self.phase=="pointer":
+            # A second press revokes previous arming. A button event cannot
+            # itself establish position: the local motion callback must have
+            # observed the ordered arrival at the original neutral target.
+            if self._pointer_armed:
+                self._approach_right=False
             self._pointer_armed=False
-            self._pressed=(type(count) is int and count==1 and near(point(x,y),ARM))
+            self._pressed=(self._approach_right and near(self._position,ARM)
+                           and type(count) is int and count==1 and near(point(x,y),ARM))
+            if not self._pressed:
+                self._approach_right=False
         elif self.phase=="click":
             self._pressed=(type(count) is int and count==1 and near(point(x,y),LEFT))
         return False
@@ -143,8 +193,10 @@ class InputChallenge:
     def click_release(self,x,y,count):
         if self.phase=="pointer":
             pressed,self._pressed=self._pressed,False
-            self._pointer_armed=(pressed and type(count) is int and count==1
-                                 and near(point(x,y),ARM))
+            self._pointer_armed=(pressed and self._approach_right and near(self._position,ARM)
+                                 and type(count) is int and count==1 and near(point(x,y),ARM))
+            if not self._pointer_armed:
+                self._approach_right=False
             # Arming exposes a separate checkpoint but never advances the
             # pointer phase or awards a gesture. A real motion must follow.
             return False

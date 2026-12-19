@@ -8,13 +8,13 @@ The real production exercise must observe every distinct compositor marker.
 """
 import argparse
 import asyncio
-from contextlib import ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shlex
+import secrets
 import shutil
 import stat
 import subprocess
@@ -39,9 +39,6 @@ SIZE = (2560, 1080)
 CI_BROWSER_VERTICAL_RESERVE = 64
 READY = b"CLIENTFLOW_RDP_INPUT_MAPPED_V1\n"
 COMPLETE = b"CLIENTFLOW_RDP_INPUT_COMPLETED_V1\n"
-ARM_HOLD_SECONDS = 0.150
-ARM_CLICK_MODES = ("immediate", "held")
-ARM_APPROACHES = ("original", "duplicate-center", "displaced")
 GDK_CAPTURE_LIBRARY = "native-rdp-gdk-trace.so"
 PEER_CAPTURE_LIBRARY = "native-rdp-peer-trace.so"
 PEER_TRACE_LIMIT = 65536
@@ -195,16 +192,18 @@ def prepare_surface(directory):
     require(code.count(old) == 1, "surface_action_changed")
     code = code.replace(old, old + '''            if trace:
                 print("CI_GTK_TRANSITION", action.__name__, challenge.phase,
-                      "marker_changed="+str(challenge.marker != before),
+                      "marker_changed="+str((challenge.marker, challenge.pointer_marker) != before),
                       "advanced="+str(advanced), file=sys.stderr, flush=True)
 ''', 1)
     old = "            marker=challenge.marker\n"
     require(code.count(old) == 1, "surface_draw_changed")
-    code = code.replace(old, old + '''            if paint_trace[0] != marker and paint_trace[1] < 64:
-                paint_trace[0] = marker
+    code = code.replace(old, old + '''            position = challenge.pointer_marker
+            if paint_trace[0] != (marker, position) and paint_trace[1] < 64:
+                paint_trace[0] = (marker, position)
                 paint_trace[1] += 1
+                readiness = next((name for name, code in challenge._position_markers.items() if code == position), "none")
                 print("CI_GTK_DRAW", challenge.phase, "armed="+str(challenge._pointer_armed),
-                      file=sys.stderr, flush=True)
+                      "position="+readiness, file=sys.stderr, flush=True)
 ''', 1)
     old = "        def draw(_area,cr,width,height):"
     require(code.count(old) == 1, "surface_draw_scope_changed")
@@ -212,11 +211,11 @@ def prepare_surface(directory):
     old = '        motion.connect("leave",lambda _c:_cancel_input(challenge, area.queue_draw))'
     require(code.count(old) == 1, "surface_leave_changed")
     code = code.replace(old, '''        def traced_leave(_controller):
-            before = challenge.marker
+            before = (challenge.marker, challenge.pointer_marker)
             _cancel_input(challenge, area.queue_draw)
             if trace_counts[0] < 64:
                 trace_counts[0] += 1
-                print("CI_GTK_LEAVE", challenge.phase, "marker_changed="+str(challenge.marker != before),
+                print("CI_GTK_LEAVE", challenge.phase, "marker_changed="+str((challenge.marker, challenge.pointer_marker) != before),
                       file=sys.stderr, flush=True)
         motion.connect("leave",traced_leave)''', 1)
     # This is the disposable fixture, not the physical GTK surface. The C
@@ -489,20 +488,36 @@ async def exercise_with_target_sampler(ws, *, target_sampler, env, trace, wire, 
         print("RDP_CI_X11_TARGET_TRACE=" + json.dumps(trace.x11_samples, sort_keys=True), flush=True)
 
 
+POSITION_PREFLIGHT_TRACE = (
+    ("input_pointer_preposition", "phase_start"),
+    ("input_pointer_preposition", "mouseMoved_sent"),
+    ("input_pointer_preposition", "mouseMoved_ack"),
+    ("input_pointer_preposition_pixels", "phase_start"),
+    ("input_pointer_center", "phase_start"),
+    ("input_pointer_center", "mouseMoved_sent"),
+    ("input_pointer_center", "mouseMoved_ack"),
+    ("input_pointer_center_pixels", "phase_start"),
+    ("input_pointer_arm", "phase_start"),
+    ("input_pointer_arm", "mousePressed_sent"),
+    ("input_pointer_arm", "mousePressed_ack"),
+    ("input_pointer_arm", "mouseReleased_sent"),
+    ("input_pointer_arm", "mouseReleased_ack"),
+    ("input_pointer_armed_pixels", "phase_start"),
+)
+
+
+def position_preflight_trace_ok(samples):
+    phases = {phase for phase, _ in POSITION_PREFLIGHT_TRACE}
+    actual = tuple((s["phase"], s["kind"]) for s in samples if s["phase"] in phases)
+    return actual == POSITION_PREFLIGHT_TRACE
+
+
 class InputTrace:
     """Correlate the existing exercise phases and CDP acknowledgements with
     content-blind relay totals, and read the actual passive browser events.
     Observations cannot authorize input or change the exercise result.
     """
-    def __init__(self, *, arm_click_mode="immediate", arm_approach="original"):
-        require(arm_click_mode in ARM_CLICK_MODES, "invalid_arm_click_mode")
-        require(arm_approach in ARM_APPROACHES, "invalid_arm_approach")
-        require(arm_approach == "original" or arm_click_mode == "immediate",
-                "confounded_arm_variation")
-        self.arm_click_mode = arm_click_mode
-        self.arm_hold_count = 0
-        self.arm_approach = arm_approach
-        self.arm_approach_count = 0
+    def __init__(self):
         self.context = None
         self.tree = None
         self.ident = 910000
@@ -575,55 +590,18 @@ class InputTrace:
             result = await base_rpc(driver, method, params)
             if observed:
                 self.record(wire, driver.phase, kind+"_ack")
-            # Vary just the initial single arm click in this CI experiment.
-            # The next original call still performs its full frame/geometry
-            # guard before releasing. No extra click, retry or deadline change.
-            if (self.arm_click_mode == "held" and observed and
-                    driver.phase == "input_pointer_arm" and kind == "mousePressed"):
-                require(self.arm_hold_count == 0 and params.get("button") == "left"
-                        and params.get("clickCount") == 1 and params.get("buttons") == 1,
-                        "unexpected_arm_click_contract")
-                self.arm_hold_count += 1
-                await asyncio.sleep(ARM_HOLD_SECONDS)
-                self.record(wire, driver.phase, "arm_hold_completed")
             return result
-
-        # Both extra-move conditions call the original guarded mouse method
-        # once, immediately before its original center move. The duplicated
-        # center is an equal-RPC control; only displaced changes position.
-        # Neither condition adds a press, retry, hold, or deadline change.
-        base_mouse = getattr(exercise_class, "mouse", None)
-
-        async def mouse(driver, kind, point, **mouse_kwargs):
-            if driver.phase == "input_pointer_arm" and kind == "mouseMoved":
-                require(self.arm_approach_count == 0 and not mouse_kwargs
-                        and point == driver.point(driver.geometry, ARM),
-                        "unexpected_arm_approach_contract")
-                extra = driver.point(driver.geometry,
-                    RIGHT if self.arm_approach == "displaced" else ARM)
-                self.arm_approach_count += 1
-                self.record(wire, driver.phase, "arm_approach_started")
-                await base_mouse(driver, "mouseMoved", extra)
-                self.record(wire, driver.phase, "arm_approach_completed")
-            return await base_mouse(driver, kind, point, **mouse_kwargs)
 
         self.record(wire, "initial", "exercise_started")
         try:
-            with ExitStack() as stack:
-                stack.enter_context(patch.object(exercise_class, "step", step))
-                stack.enter_context(patch.object(exercise_class, "rpc", rpc))
-                if self.arm_approach != "original":
-                    require(callable(base_mouse), "arm_approach_mouse_missing")
-                    stack.enter_context(patch.object(exercise_class, "mouse", mouse))
+            with patch.object(exercise_class, "step", step), patch.object(exercise_class, "rpc", rpc):
                 return await original(socket, **kwargs)
         finally:
             self.record(wire, "final", "exercise_ended")
             self.finished = True
             events = await self.read(socket, kwargs["page_url"], kwargs["viewer_url"])
             print("RDP_CI_INPUT_TRACE=" + json.dumps({"observer":self.install_status,
-                "samples": self.samples, "browser":events, "arm_click_mode":self.arm_click_mode,
-                "arm_hold_count":self.arm_hold_count, "arm_approach":self.arm_approach,
-                "arm_approach_count":self.arm_approach_count}, sort_keys=True), flush=True)
+                "samples": self.samples, "browser":events}, sort_keys=True), flush=True)
 
 
 # FreeRDP log messages can contain usernames, paths and certificates. Export
@@ -792,15 +770,9 @@ class FunctionalWire:
             await stop_process(self.fixture)
 
 
-async def run(raw, *, target_sampler, arm_click_mode, arm_approach):
+async def run(raw, *, target_sampler):
     require(target_sampler in ("enabled", "disabled"), "invalid_target_sampler_mode")
     print("NATIVE_RDP_FUNCTIONAL_CI_TARGET_SAMPLER=" + target_sampler, flush=True)
-    require(arm_click_mode in ARM_CLICK_MODES, "invalid_arm_click_mode")
-    print("NATIVE_RDP_FUNCTIONAL_CI_ARM_CLICK=" + arm_click_mode, flush=True)
-    require(arm_approach in ARM_APPROACHES, "invalid_arm_approach")
-    require(arm_approach == "original" or arm_click_mode == "immediate",
-            "confounded_arm_variation")
-    print("NATIVE_RDP_FUNCTIONAL_CI_ARM_APPROACH=" + arm_approach, flush=True)
     digest = hashlib.sha256(raw).hexdigest()
     bodies = assets.validate_archive(raw, size=len(raw), sha256=digest)
     shadow = shutil.which("freerdp-shadow-cli3")
@@ -873,7 +845,7 @@ async def run(raw, *, target_sampler, arm_click_mode, arm_approach):
                 xinput = None
             header = protocol.validate_header({"type": "job", "client_id": 37,
                 "session_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4()),
-                "seed": "a" * 64, "physical_display": {"width": SIZE[0], "height": SIZE[1]},
+                "seed": secrets.token_hex(32), "physical_display": {"width": SIZE[0], "height": SIZE[1]},
                 "asset_size": len(raw), "asset_sha256": digest, "deadline": time.monotonic() + 210})
             wire = FunctionalWire(header, sock, fingerprint, surface, env)
 
@@ -893,7 +865,7 @@ async def run(raw, *, target_sampler, arm_click_mode, arm_approach):
             original_geometry = worker.source_geometry
             original_exercise = worker.exercise_native_functional
             from clientflow_runtime.native_rdp_browser_exercise import Exercise
-            input_trace = InputTrace(arm_click_mode=arm_click_mode, arm_approach=arm_approach)
+            input_trace = InputTrace()
             async def observed_geometry(ws, page_url, viewer_url, *, identity):
                 result = await source_geometry_diagnostic(ws, page_url, viewer_url,
                     identity=identity, original=original_geometry)
@@ -908,10 +880,8 @@ async def run(raw, *, target_sampler, arm_click_mode, arm_approach):
                     patch.object(worker, "source_geometry", observed_geometry), \
                     patch.object(worker, "exercise_native_functional", observed_exercise):
                 await asyncio.wait_for(worker.run_browser(wire, header, bodies, startup_timeout=90), 205)
-            require(input_trace.arm_hold_count == (1 if arm_click_mode == "held" else 0),
-                    "arm_click_study_mode_not_exercised")
-            require(input_trace.arm_approach_count == (0 if arm_approach == "original" else 1),
-                    "arm_approach_study_mode_not_exercised")
+            require(position_preflight_trace_ok(input_trace.samples), "native_pointer_readiness_order_unverified")
+            stage("native_pointer_position_confirmed_before_original_click")
             require(wire.browser_closed and wire.completed and len(processes) == 1
                     and processes[0].poll() is not None, "test_cleanup_unverified")
             require(set(wire.result) == {"presentation", "input"}, "test_result_fields")
@@ -971,10 +941,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--x11-target-sampler", required=True, choices=("enabled", "disabled"))
-    parser.add_argument("--arm-click-mode", required=True, choices=ARM_CLICK_MODES)
-    parser.add_argument("--arm-approach", required=True, choices=ARM_APPROACHES)
     args = parser.parse_args()
     with args.archive.open("rb") as stream:
         raw = stream.read(assets.MAX_ARCHIVE + 1)
     require(0 < len(raw) <= assets.MAX_ARCHIVE, "archive_size")
-    asyncio.run(asyncio.wait_for(run(raw, target_sampler=args.x11_target_sampler, arm_click_mode=args.arm_click_mode, arm_approach=args.arm_approach), 245))
+    asyncio.run(asyncio.wait_for(run(raw, target_sampler=args.x11_target_sampler), 245))

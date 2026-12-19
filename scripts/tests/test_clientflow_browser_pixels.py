@@ -96,7 +96,7 @@ def test_native_rdp_canvas_modes_use_independent_geometry_and_fullscreen(source,
             rd._clip({**value,**changes},metrics,source,mode=mode,zoom=zoom,expected_fullscreen=fullscreen)
 
 
-@pytest.mark.parametrize("failure", ["none","navigation","inner_navigation","geometry","wrong_marker","wrong_nonuniform_marker","wrong_mode","wrong_fullscreen"])
+@pytest.mark.parametrize("failure", ["none","navigation","inner_navigation","geometry","wrong_marker","wrong_nonuniform_marker","wrong_mode","wrong_fullscreen","matching_pointer","wrong_pointer"])
 def test_native_rdp_observation_requires_matching_pixels_and_stable_frame_tree(monkeypatch, failure):
     import asyncio
     from clientflow_runtime import native_rdp_browser_observation as rd
@@ -116,8 +116,14 @@ def test_native_rdp_observation_requires_matching_pixels_and_stable_frame_tree(m
                  for bit in ("1"*24 if failure=="wrong_marker" else
                              "".join("1" if bit=="0" else "0" for bit in marker)
                              if failure=="wrong_nonuniform_marker" else marker))
+    pointer = "101100011010101001010110" if failure in ("matching_pointer","wrong_pointer") else None
+    if pointer is not None:
+        auxrow=b"".join(bytes((192,32,32) if bit=="0" else (32,32,192))*20 for bit in pointer)
+        scan=b"".join(b"\x00"+(auxrow if (.30<=y/height<.44 or (.56<=y/height<.70 and failure=="matching_pointer")) else row) for y in range(height))
+    else:
+        scan=(b"\x00"+row)*height
     raw=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",width,height,8,2,0,0,0)) \
-        +chunk(b"IDAT",zlib.compress((b"\x00"+row)*height))+chunk(b"IEND",b"")
+        +chunk(b"IDAT",zlib.compress(scan))+chunk(b"IEND",b"")
     calls=[]
     async def rpc(socket,ident,method,params=None):
         calls.append(method)
@@ -132,8 +138,8 @@ def test_native_rdp_observation_requires_matching_pixels_and_stable_frame_tree(m
     phases=[]
     run=lambda:asyncio.run(rd._observe_native_surface(None,page_url=outer,viewer_url=inner,marker=marker,
         source=(2560,1080),mode="native" if failure=="wrong_mode" else "zoom",zoom=50,
-        expected_fullscreen=failure!="wrong_fullscreen",diagnostic=phases.append))[0]
-    if failure=="none":
+        expected_fullscreen=failure!="wrong_fullscreen",diagnostic=phases.append,pointer_marker=pointer))[0]
+    if failure in ("none","matching_pointer"):
         result=run()
         assert result=={"source_width":2560,"source_height":1080,"display_width":1280,"display_height":540,
             "actual_compositor_challenge_match":True,"fullscreen":True,"display_mode":"zoom","zoom_percent":50}
@@ -145,6 +151,8 @@ def test_native_rdp_observation_requires_matching_pixels_and_stable_frame_tree(m
         assert phases[-1]=="marker_uniform"
     elif failure=="wrong_nonuniform_marker":
         assert phases[-1]=="marker_nonuniform_mismatch"
+    elif failure=="wrong_pointer":
+        assert phases[-1]=="pointer_marker_mismatch"
     assert not any(method.startswith(("Input.","Emulation.")) for method in calls)
 
 
@@ -161,7 +169,7 @@ def test_fixed_native_browser_input_driver_fails_closed(monkeypatch, failure):
     calls=[]
     observed=[]
     phases=driver.markers("a"*64)
-    expected=(phases[0],driver.pointer_arm_marker("a"*64),*phases[1:])
+    expected=(phases[0],phases[0],phases[0],driver.pointer_arm_marker("a"*64),*phases[1:])
     async def rpc(socket,ident,method,params=None):
         if method=="Page.getFrameTree":
             changed=failure=="initial_navigation" or (
@@ -199,8 +207,35 @@ def test_fixed_native_browser_input_driver_fails_closed(monkeypatch, failure):
         assert not calls
     else:
         # Navigation after the first actual event aborts immediately.
-        # Changed geometry on the independent armed marker aborts after
-        # neutral arming, before the real leftward pointer challenge.
-        assert len(calls)==(3 if failure=="moved_canvas" else 1)
+        # Changed geometry at the first preposition checkpoint aborts
+        # before the center move or any click.
+        assert len(calls)==1
         assert calls[0][0]=="Input.dispatchMouseEvent"
-        assert calls[0][1]["x"]==420 and calls[0][1]["y"]==230
+        assert calls[0][1]["x"]==580 and calls[0][1]["y"]==230
+
+
+def test_pointer_bands_require_same_frame_both_primary_and_position():
+    marker="010011100101010110101001"
+    auxiliary="101100011010101001010110"
+    width,height=480,202
+    def row(code):
+        return b"".join(bytes((192,32,32) if bit=="0" else (32,32,192))*20 for bit in code)
+    def capture(upper,lower,outer=marker):
+        scan=b"".join(b"\x00"+row(upper if .30<=y/height<.44 else
+            lower if .56<=y/height<.70 else outer) for y in range(height))
+        raw=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",width,height,8,2,0,0,0)) \
+            +chunk(b"IDAT",zlib.compress(scan))+chunk(b"IEND",b"")
+        return base64.b64encode(raw).decode()
+    clip={"width":2560,"height":1080}
+    for upper,lower,outer,primary_ok,pointer_ok in (
+        (auxiliary,auxiliary,marker,True,True),(auxiliary,marker,marker,True,False),
+        (marker,auxiliary,marker,True,False),(marker,marker,marker,True,False),
+        (auxiliary,auxiliary,"1"*24,False,True)):
+        result=pixels.observe_png(capture(upper,lower,outer),clip,marker=marker,pointer_marker=auxiliary)
+        assert result["marker_visible"] is primary_ok and result["pointer_marker_visible"] is pointer_ok
+    assert "pointer_marker_visible" not in pixels.observe_png(capture(auxiliary,auxiliary),clip,marker=marker)
+    for bad in (marker,"bad",True):
+        with pytest.raises(ValueError):
+            pixels.observe_png(capture(auxiliary,auxiliary),clip,marker=marker,pointer_marker=bad)
+    with pytest.raises(ValueError):
+        pixels.observe_png(capture(auxiliary,auxiliary),clip,pointer_marker=auxiliary)

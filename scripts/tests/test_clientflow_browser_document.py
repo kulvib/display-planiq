@@ -758,11 +758,12 @@ def test_owned_native_rdp_sequence_never_returns_partial_proof(monkeypatch, fail
     assert calls==expected
 
 
-@pytest.mark.parametrize("failure", ["missing_arm_pixels", "changed_arm_geometry"])
+@pytest.mark.parametrize("failure", ["missing_right_pixels", "changed_right_geometry",
+    "missing_center_pixels", "changed_center_geometry", "missing_arm_pixels", "changed_arm_geometry"])
 def test_pointer_motion_cannot_precede_independent_armed_checkpoint(failure):
     import asyncio
     from clientflow_runtime import native_rdp_browser_exercise as exercise
-    from clientflow_runtime.native_rdp_input_challenge import markers, pointer_arm_marker
+    from clientflow_runtime.native_rdp_input_challenge import markers, pointer_arm_marker, pointer_position_markers
 
     seed = "a" * 64
     geometry = {"left": 0, "top": 0, "width": 640, "height": 360}
@@ -770,8 +771,17 @@ def test_pointer_motion_cannot_precede_independent_armed_checkpoint(failure):
     driver = exercise.Exercise(None, page_url="http://127.0.0.1:1234/fixture",
         viewer_url="http://127.0.0.1:1234/native-rdp/viewer.html", source=(640, 360))
 
+    positions = pointer_position_markers(seed)
     async def see(marker, **kwargs):
-        calls.append(("see", marker))
+        pointer = kwargs.get("pointer_marker")
+        calls.append(("see", marker, pointer))
+        for target in ("right", "center"):
+            if pointer == positions[target]:
+                assert marker == markers(seed)[0]
+                if failure == f"missing_{target}_pixels":
+                    raise ValueError("Position checkpoint absent")
+                if failure == f"changed_{target}_geometry":
+                    return {}, {**geometry,"left":1}
         if marker == pointer_arm_marker(seed):
             if failure == "missing_arm_pixels":
                 raise ValueError("Armed checkpoint absent")
@@ -786,11 +796,20 @@ def test_pointer_motion_cannot_precede_independent_armed_checkpoint(failure):
     driver.mouse = mouse
     with pytest.raises(ValueError):
         asyncio.run(driver.input(seed))
-    assert driver.phase == "input_pointer_armed_pixels"
-    assert calls == [
-        ("see", markers(seed)[0]),
+    expected = [("see", markers(seed)[0], None),
+        ("mouseMoved", (480, 180)),
+        ("see", markers(seed)[0], positions["right"]),
         ("mouseMoved", (320, 180)),
+        ("see", markers(seed)[0], positions["center"]),
         ("mousePressed", (320, 180)),
         ("mouseReleased", (320, 180)),
-        ("see", pointer_arm_marker(seed)),
-    ]
+        ("see", pointer_arm_marker(seed), None)]
+    if "right" in failure:
+        assert driver.phase == "input_pointer_preposition_pixels"
+        assert calls == expected[:3]
+    elif "center" in failure:
+        assert driver.phase == "input_pointer_center_pixels"
+        assert calls == expected[:5]
+    else:
+        assert driver.phase == "input_pointer_armed_pixels"
+        assert calls == expected
