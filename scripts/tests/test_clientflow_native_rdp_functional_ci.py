@@ -21,6 +21,66 @@ import prove_clientflow_native_rdp_functional_ci as ci
 
 
 class DiagnosticHarnessTests(unittest.TestCase):
+    def test_initial_click_hold_varies_only_one_original_press(self):
+        async def run(mode):
+            calls = []
+            wire = types.SimpleNamespace(out_bytes=1, in_bytes=1)
+            trace = ci.InputTrace(arm_click_mode=mode)
+            class Driver:
+                def step(self, phase):
+                    self.phase = phase
+                async def rpc(self, method, params=None):
+                    calls.append((method, dict(params or {})))
+                    return {"ok": True}
+            old_step, old_rpc = Driver.step, Driver.rpc
+            press = {"type":"mousePressed","button":"left","buttons":1,"clickCount":1,"x":10,"y":20}
+            release = {"type":"mouseReleased","button":"left","buttons":0,"clickCount":1,"x":10,"y":20}
+            async def original(_socket, **_kwargs):
+                driver = Driver()
+                for phase in ("input_pointer_arm", "input_click"):
+                    driver.step(phase)
+                    self.assertEqual(await driver.rpc("Input.dispatchMouseEvent", press), {"ok":True})
+                    await driver.rpc("Page.getFrameTree")
+                    await driver.rpc("Input.dispatchMouseEvent", release)
+                return "unchanged"
+            async def sleep(seconds):
+                calls.append(("hold", seconds))
+            with redirect_stdout(io.StringIO()) as output, patch.object(ci.asyncio, "sleep", sleep):
+                self.assertEqual(await trace.exercise(None, original=original,
+                    exercise_class=Driver, wire=wire, page_url="page", viewer_url="viewer"), "unchanged")
+            self.assertIs(Driver.rpc,old_rpc)
+            self.assertIs(Driver.step,old_step)
+            expected = [("Input.dispatchMouseEvent", press)]
+            if mode == "held":
+                expected.append(("hold", ci.ARM_HOLD_SECONDS))
+            expected.extend([("Page.getFrameTree", {}), ("Input.dispatchMouseEvent", release),
+                             ("Input.dispatchMouseEvent", press), ("Page.getFrameTree", {}),
+                             ("Input.dispatchMouseEvent", release)])
+            self.assertEqual(calls,expected)
+            self.assertEqual(trace.arm_hold_count, 1 if mode == "held" else 0)
+            report=json.loads(output.getvalue().split("=",1)[1])
+            self.assertEqual(report["arm_click_mode"],mode)
+            self.assertEqual(report["arm_hold_count"],trace.arm_hold_count)
+            times=[x["monotonic_ms"] for x in report["samples"]]
+            self.assertEqual(times, sorted(times))
+        for mode in ci.ARM_CLICK_MODES:
+            with self.subTest(mode=mode):
+                asyncio.run(run(mode))
+        with self.assertRaisesRegex(RuntimeError, "invalid_arm_click_mode"):
+            ci.InputTrace(arm_click_mode="unexpected")
+
+    def test_native_capture_source_does_not_consume_or_inject_events(self):
+        # The CI run compiles and executes the native implementation against
+        # actual GTK. This local guard checks only the diagnostic constraints.
+        source = (Path(ci.__file__).resolve().parent / "native_rdp_gdk_trace.c").read_text()
+        self.assertIn("return FALSE; /* Never consume or claim the event. */", source)
+        self.assertIn("GTK_PHASE_CAPTURE", source)
+        self.assertIn("install_capture(GTK_WIDGET(window), &window_scope)", source)
+        self.assertIn("install_capture(area, &area_scope)", source)
+        for forbidden in ("return TRUE", "gtk_widget_grab_focus", "gtk_window_present",
+                          "g_signal_emit", "gdk_event_put", "gtk_gesture_set_state"):
+            self.assertNotIn(forbidden, source)
+
     def test_target_sampler_ab_preserves_exercise_results_and_cleanup(self):
         async def run(mode, should_fail):
             trace = types.SimpleNamespace(x11_samples=[])
@@ -305,6 +365,8 @@ assert.equal(Object.hasOwn(r.events[0],'clientX'),false);'''
             self.assertIn('def _wayland_display(): return "ci-x11-unused"', copied)
             self.assertIn('print("CI_GTK_CALLBACK", action.__name__', copied)
             self.assertIn('if not ready or not focused_surface()', copied)
+            self.assertIn('gdk_capture.clientflow_ci_attach_capture() != 1', copied)
+            self.assertIn('native-rdp-gdk-trace.so', copied)
             self.assertIn('advanced = action(*args)', copied)
             self.assertIn('if code==0 and ready and completed:', copied)
             self.assertEqual((path.parent / "native_rdp_input_challenge.py").read_bytes(),

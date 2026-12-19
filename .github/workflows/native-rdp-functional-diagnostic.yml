@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/native-rdp-functional-diagnostic.yml'
       - 'scripts/prove_clientflow_native_rdp_functional_ci.py'
+      - 'scripts/native_rdp_gdk_trace.c'
       - 'scripts/tests/test_clientflow_native_rdp_functional_ci.py'
       - 'frontend/public/native-rdp/transport-probe.js'
       - 'frontend/public/native-rdp/viewer.js'
@@ -17,11 +18,12 @@ permissions:
 jobs:
   private-x11-rdp:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 18
     strategy:
       fail-fast: false
       matrix:
-        order: [ABBA, BAAB]
+        order: [AB, BA]
+        replicate: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,12 +43,12 @@ jobs:
         run: |
           set -Eeuo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends freerdp3-shadow-x11 xvfb xauth x11-utils xinput xdotool openbox python3-gi python3-gi-cairo gir1.2-gtk-4.0
+          sudo apt-get install -y --no-install-recommends freerdp3-shadow-x11 xvfb xauth x11-utils xinput xdotool openbox python3-gi python3-gi-cairo gir1.2-gtk-4.0 libgtk-4-dev pkg-config gcc
           command -v freerdp-shadow-cli3
           command -v openbox
           command -v xvfb-run
           /usr/bin/python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_foreign("cairo"); from gi.repository import Gtk'
-          dpkg-query -W -f='${Package} ${Version}\n' freerdp3-shadow-x11 xvfb xinput xdotool openbox python3-gi python3-gi-cairo gir1.2-gtk-4.0
+          dpkg-query -W -f='${Package} ${Version}\n' freerdp3-shadow-x11 xvfb xinput xdotool openbox python3-gi python3-gi-cairo gir1.2-gtk-4.0 libgtk-4-dev pkg-config gcc
       - name: Build exact production browser archive
         working-directory: frontend
         shell: bash
@@ -66,40 +68,41 @@ jobs:
           python -m pip check
       - name: Check diagnostic harness lifecycle and private relay
         run: python -B scripts/tests/test_clientflow_native_rdp_functional_ci.py
-      - name: Compare actual Chromium, RDP shadow TLS and GTK with balanced observer order
+      - name: Compare actual GDK delivery and initial single click hold
         shell: bash
         env:
-          OBSERVER_ORDER: ${{ matrix.order }}
+          ARM_ORDER: ${{ matrix.order }}
+          ARM_REPLICATE: ${{ matrix.replicate }}
         run: |
           set -Eeuo pipefail
           umask 077
           test "$(id -u)" != 0
-          case "$OBSERVER_ORDER" in
-            ABBA) modes=(disabled enabled enabled disabled) ;;
-            BAAB) modes=(enabled disabled disabled enabled) ;;
+          case "$ARM_ORDER" in
+            AB) modes=(immediate held) ;;
+            BA) modes=(held immediate) ;;
             *) exit 2 ;;
           esac
           archive="$RUNNER_TEMP/native-rdp-qualification.tar"
           digest="$(sha256sum "$archive" | cut -d' ' -f1)"
-          echo "OBSERVER_STUDY_COMMIT=$(git rev-parse HEAD)"
-          echo "OBSERVER_STUDY_ARCHIVE_SHA256=$digest"
+          echo "ARM_STUDY_COMMIT=$(git rev-parse HEAD)"
+          echo "ARM_STUDY_ARCHIVE_SHA256=$digest"
           failed=0
           trial=0
           for mode in "${modes[@]}"; do
             trial=$((trial+1))
             test "$(sha256sum "$archive" | cut -d' ' -f1)" = "$digest"
-            echo "OBSERVER_TRIAL_START order=$OBSERVER_ORDER trial=$trial sampler=$mode"
+            echo "ARM_TRIAL_START order=$ARM_ORDER replicate=$ARM_REPLICATE trial=$trial arm_click=$mode"
             if timeout -k 10s 270s xvfb-run -a -s '-screen 0 2560x1080x24 -nolisten tcp' \
               python -B -u scripts/prove_clientflow_native_rdp_functional_ci.py \
-                --archive "$archive" --x11-target-sampler "$mode"
+                --archive "$archive" --x11-target-sampler disabled --arm-click-mode "$mode"
             then
               rc=0
             else
               rc=$?
               failed=$((failed+1))
             fi
-            echo "OBSERVER_TRIAL_RESULT order=$OBSERVER_ORDER trial=$trial sampler=$mode exit=$rc"
+            echo "ARM_TRIAL_RESULT order=$ARM_ORDER replicate=$ARM_REPLICATE trial=$trial arm_click=$mode exit=$rc"
           done
-          test "$trial" -eq 4
-          echo "OBSERVER_STUDY_SUMMARY order=$OBSERVER_ORDER trials=$trial failed=$failed"
+          test "$trial" -eq 2
+          echo "ARM_STUDY_SUMMARY order=$ARM_ORDER replicate=$ARM_REPLICATE trials=$trial failed=$failed"
           test "$failed" -eq 0

@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -37,6 +38,9 @@ SIZE = (2560, 1080)
 CI_BROWSER_VERTICAL_RESERVE = 64
 READY = b"CLIENTFLOW_RDP_INPUT_MAPPED_V1\n"
 COMPLETE = b"CLIENTFLOW_RDP_INPUT_COMPLETED_V1\n"
+ARM_HOLD_SECONDS = 0.150
+ARM_CLICK_MODES = ("immediate", "held")
+GDK_CAPTURE_LIBRARY = "native-rdp-gdk-trace.so"
 
 
 def require(value, stage):
@@ -76,6 +80,18 @@ def certificate_fingerprint(path):
         return x509.load_pem_x509_certificate(raw[start:end] + b"\n").fingerprint(hashes.SHA256()).hex()
     except (OSError, ValueError):
         return None
+
+
+def compile_gdk_capture(directory):
+    flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", "gtk4"],
+                                    text=True, timeout=10)
+    path = directory / GDK_CAPTURE_LIBRARY
+    subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    "-fPIC", "-shared", "-Wl,-z,defs",
+                    str(ROOT / "scripts/native_rdp_gdk_trace.c"), "-o", str(path),
+                    *shlex.split(flags)], timeout=30, check=True)
+    require(path.is_file() and not path.is_symlink(), "native_gdk_capture_library_missing")
+    stage("native_gdk_capture_library_built")
 
 
 def prepare_surface(directory):
@@ -137,6 +153,18 @@ def prepare_surface(directory):
                 print("CI_GTK_LEAVE", challenge.phase, "marker_changed="+str(challenge.marker != before),
                       file=sys.stderr, flush=True)
         motion.connect("leave",traced_leave)''', 1)
+    # This is the disposable fixture, not the physical GTK surface. The C
+    # callback observes native GDK delivery before the existing gestures and
+    # always returns FALSE. Avoid relying on old PyGObject's GdkEvent marshalling.
+    old = "        motion=Gtk.EventControllerMotion()"
+    require(code.count(old) == 1, "surface_capture_scope_changed")
+    code = code.replace(old, '''        import ctypes
+        gdk_capture = ctypes.CDLL(os.path.join(os.path.dirname(__file__), "native-rdp-gdk-trace.so"))
+        gdk_capture.clientflow_ci_attach_capture.argtypes = []
+        gdk_capture.clientflow_ci_attach_capture.restype = ctypes.c_int
+        if gdk_capture.clientflow_ci_attach_capture() != 1:
+            raise RuntimeError("native_gdk_capture_attach_failed")
+''' + old, 1)
     path = directory / "native_rdp_input_surface.py"
     compile(code, str(path), "exec")
     path.write_text(code, encoding="utf-8")
@@ -400,7 +428,10 @@ class InputTrace:
     content-blind relay totals, and read the actual passive browser events.
     Observations cannot authorize input or change the exercise result.
     """
-    def __init__(self):
+    def __init__(self, *, arm_click_mode="immediate"):
+        require(arm_click_mode in ARM_CLICK_MODES, "invalid_arm_click_mode")
+        self.arm_click_mode = arm_click_mode
+        self.arm_hold_count = 0
         self.context = None
         self.tree = None
         self.ident = 910000
@@ -440,7 +471,8 @@ class InputTrace:
         self.phase = phase
         if len(self.samples) < 96:
             self.samples.append({"phase": phase, "kind": kind,
-                "relay_to_peer": wire.out_bytes, "relay_from_peer": wire.in_bytes})
+                "relay_to_peer": wire.out_bytes, "relay_from_peer": wire.in_bytes,
+                "monotonic_ms": time.monotonic_ns() // 1_000_000})
 
     async def read(self, socket, page_url, viewer_url):
         if self.context is None:
@@ -472,6 +504,17 @@ class InputTrace:
             result = await base_rpc(driver, method, params)
             if observed:
                 self.record(wire, driver.phase, kind+"_ack")
+            # Vary just the initial single arm click in this CI experiment.
+            # The next original call still performs its full frame/geometry
+            # guard before releasing. No extra click, retry or deadline change.
+            if (self.arm_click_mode == "held" and observed and
+                    driver.phase == "input_pointer_arm" and kind == "mousePressed"):
+                require(self.arm_hold_count == 0 and params.get("button") == "left"
+                        and params.get("clickCount") == 1 and params.get("buttons") == 1,
+                        "unexpected_arm_click_contract")
+                self.arm_hold_count += 1
+                await asyncio.sleep(ARM_HOLD_SECONDS)
+                self.record(wire, driver.phase, "arm_hold_completed")
             return result
 
         self.record(wire, "initial", "exercise_started")
@@ -483,7 +526,8 @@ class InputTrace:
             self.finished = True
             events = await self.read(socket, kwargs["page_url"], kwargs["viewer_url"])
             print("RDP_CI_INPUT_TRACE=" + json.dumps({"observer":self.install_status,
-                "samples": self.samples, "browser":events}, sort_keys=True), flush=True)
+                "samples": self.samples, "browser":events, "arm_click_mode":self.arm_click_mode,
+                "arm_hold_count":self.arm_hold_count}, sort_keys=True), flush=True)
 
 
 # FreeRDP log messages can contain usernames, paths and certificates. Export
@@ -652,9 +696,11 @@ class FunctionalWire:
             await stop_process(self.fixture)
 
 
-async def run(raw, *, target_sampler):
+async def run(raw, *, target_sampler, arm_click_mode):
     require(target_sampler in ("enabled", "disabled"), "invalid_target_sampler_mode")
     print("NATIVE_RDP_FUNCTIONAL_CI_TARGET_SAMPLER=" + target_sampler, flush=True)
+    require(arm_click_mode in ARM_CLICK_MODES, "invalid_arm_click_mode")
+    print("NATIVE_RDP_FUNCTIONAL_CI_ARM_CLICK=" + arm_click_mode, flush=True)
     digest = hashlib.sha256(raw).hexdigest()
     bodies = assets.validate_archive(raw, size=len(raw), sha256=digest)
     shadow = shutil.which("freerdp-shadow-cli3")
@@ -670,6 +716,7 @@ async def run(raw, *, target_sampler):
             path.mkdir(mode=0o700)
             env[key] = str(path)
         env.update(GDK_BACKEND="x11", GTK_A11Y="none", XDG_SESSION_TYPE="x11")
+        compile_gdk_capture(root)
         surface = prepare_surface(root)
         sock = root / "shadow.sock"
         wm = peer = xinput = None
@@ -741,7 +788,7 @@ async def run(raw, *, target_sampler):
             original_geometry = worker.source_geometry
             original_exercise = worker.exercise_native_functional
             from clientflow_runtime.native_rdp_browser_exercise import Exercise
-            input_trace = InputTrace()
+            input_trace = InputTrace(arm_click_mode=arm_click_mode)
             async def observed_geometry(ws, page_url, viewer_url, *, identity):
                 result = await source_geometry_diagnostic(ws, page_url, viewer_url,
                     identity=identity, original=original_geometry)
@@ -756,6 +803,8 @@ async def run(raw, *, target_sampler):
                     patch.object(worker, "source_geometry", observed_geometry), \
                     patch.object(worker, "exercise_native_functional", observed_exercise):
                 await asyncio.wait_for(worker.run_browser(wire, header, bodies, startup_timeout=90), 205)
+            require(input_trace.arm_hold_count == (1 if arm_click_mode == "held" else 0),
+                    "arm_click_study_mode_not_exercised")
             require(wire.browser_closed and wire.completed and len(processes) == 1
                     and processes[0].poll() is not None, "test_cleanup_unverified")
             require(set(wire.result) == {"presentation", "input"}, "test_result_fields")
@@ -809,8 +858,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--x11-target-sampler", required=True, choices=("enabled", "disabled"))
+    parser.add_argument("--arm-click-mode", required=True, choices=ARM_CLICK_MODES)
     args = parser.parse_args()
     with args.archive.open("rb") as stream:
         raw = stream.read(assets.MAX_ARCHIVE + 1)
     require(0 < len(raw) <= assets.MAX_ARCHIVE, "archive_size")
-    asyncio.run(asyncio.wait_for(run(raw, target_sampler=args.x11_target_sampler), 245))
+    asyncio.run(asyncio.wait_for(run(raw, target_sampler=args.x11_target_sampler, arm_click_mode=args.arm_click_mode), 245))

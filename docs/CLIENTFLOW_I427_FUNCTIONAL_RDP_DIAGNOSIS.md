@@ -185,3 +185,41 @@ the job fails if any of its four trials fails. Both jobs run independently
 without fail-fast cancellation. The comparison can establish an association
 with this observer under the tested CI environment, not physical causality.
 No physical attempts, release, approval, deployment or evidence mutation.
+
+## I434 — discriminate native GDK delivery and initial click duration
+
+Run `50533165418` used the same PR merge commit
+`2ec931132f4c53f403f3f475405504b674412316` and byte-identical archive on both
+runners (SHA256 `df6eae83027bc992a932c6524fc9e0ed8787e4574b9adeddcc17eeb7d6b48880`).
+All 15 harness and 10 JS tests passed in both jobs. ABBA exits 1,1,0,0;
+BAAB exits 1,1,0,1. Target sampler disabled 2/4 PASS, enabled 1/4 PASS.
+All five failures were the identical arm-marker mismatch. Trusted center
+canvas button events and raw X11 button press/release were observed in every
+failed trial, but no GTK click press/release callback (three had only a
+motion callback). All three full successes had the original GTK center
+single click, armed redraw and subsequent original gestures/presentation.
+This shows the sampler is neither necessary nor sufficient in these trials.
+
+The next controlled experiment instruments the native GTK capture phase at
+the unique fixture window and drawing area, independently of the gesture
+callbacks. A small C helper is compiled against the signed distribution GTK4
+development packages only in the private CI harness; it avoids GdkEvent
+marshalling through older PyGObject releases. Both observers preserve
+propagation (return FALSE), export only bounded fixed event kinds, primary
+button, active/focused/surface-match booleans and timing, and never inject
+input or change focus. Binding is fail-closed to the unique expected window
+and its drawing area. Missing capture records alone cannot identify a
+physical failure. Existing callbacks/marker checks remain intact.
+
+The target sampler is disabled in all eight new trials. Four independent
+runners each build one archive and run a matched pair in order AB or BA
+(two repetitions per order). A uses the original immediate click; B adds
+a single 150 ms hold **after** the original initial arm press CDP ack and
+**before** the original release's existing frame/geometry guard. The hold is
+a diagnostic contrast, not an asserted fix or a new production timeout.
+No other gestures, click count, coordinates, frame checks, marker criteria,
+deadlines, or input paths change. Both modes employ identical native capture.
+The CDP trace records monotonic time and exact hold count. Every trial runs
+once in a fresh private Xvfb/peer/browser/GTK environment; all exits retained.
+Even eight successes would remain CI-only, not physical Wayland qualification.
+No release, merge, runtime mutation, or official qualification attempt.
