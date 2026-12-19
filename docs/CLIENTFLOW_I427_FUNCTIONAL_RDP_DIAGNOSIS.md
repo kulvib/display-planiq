@@ -306,3 +306,12 @@ trace; missing traces do not count as evidence. All nine fresh controlled
 trials retain previous unmodified exercise, geometry, gate and deadline
 requirements. No change to production WASM or ClientFlow runtime, release,
 attempt counters, Render or qualification status.
+
+Initial I436 workflow `50536164654` reached native observer compilation but
+the signed WinPR headers expose BSD socket typedefs and system fd_set, and
+FreeRDP headers themselves reference deprecated declarations. The C observer
+now enables those system types and scopes suppression of header-only
+deprecation warnings around the external headers; its own compiler warnings
+remain errors. Added a preflight compile and exported-symbol check before
+building the archive or starting trials. No functional result inferred from
+the initial failed compile.

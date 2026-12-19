@@ -1,6 +1,7 @@
 /* Hosted CI only. Observe the actual decoded mouse callback and the shadow
  * backend callback without altering coordinates, flags, results, or timing
  * policy. Loaded only into the single private X11 shadow peer. */
+#define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include <dlfcn.h>
 #include <errno.h>
@@ -10,12 +11,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/select.h>
 #include <time.h>
 #include <unistd.h>
+/* Signed distribution headers contain deprecated declarations internally.
+ * Scope the suppression only to those headers; our code remains -Werror. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #include <freerdp/freerdp.h>
 #include <freerdp/input.h>
 #include <freerdp/peer.h>
 #include <freerdp/server/shadow.h>
+#pragma GCC diagnostic pop
 
 #define LIMIT 128U
 #define WIDTH 2560U
