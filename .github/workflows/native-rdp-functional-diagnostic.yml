@@ -6,6 +6,9 @@ on:
       - '.github/workflows/native-rdp-functional-diagnostic.yml'
       - 'scripts/prove_clientflow_native_rdp_functional_ci.py'
       - 'scripts/tests/test_clientflow_native_rdp_functional_ci.py'
+      - 'frontend/public/native-rdp/transport-probe.js'
+      - 'frontend/public/native-rdp/viewer.js'
+      - 'frontend/tests/nativeRdpBinaryFlow63d42.test.mjs'
   workflow_dispatch:
 
 permissions:
@@ -47,6 +50,7 @@ jobs:
           set -Eeuo pipefail
           test "$(node --version)" = 'v24.21.0'
           test "$(npm --version)" = '11.19.0'
+          node --test tests/nativeRdpBinaryFlow63d42.test.mjs
           npm ci
           node scripts/buildNativeRdpQualification.mjs "$RUNNER_TEMP/native-rdp-browser"
           python ../scripts/build_native_rdp_qualification_archive.py --root "$RUNNER_TEMP/native-rdp-browser" --output "$RUNNER_TEMP/native-rdp-qualification.tar"

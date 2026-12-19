@@ -68,3 +68,29 @@ physical marker lifecycle, timeout, and all success conditions remain in
 force. No secret, raw browser message, raw server log or RDP payload is printed.
 The failure is intentionally still a failing CI test until actual readiness
 and all gestures are demonstrated.
+
+## I429 — independently reproduced lost transport status transition
+
+Run `50504201477` passed seven harness tests and recorded 127 null readiness
+observations without reaching `_clip`. After transport had exchanged 34,598
+inbound and 4,289 outbound bytes, the real iframe still showed `connecting`
+with `status_hidden=false`. The 2560×1080 canvas also exceeded the observed
+1067-pixel viewport height. Server logs did not establish a specific TLS or
+RDP protocol failure. This does not reproduce the physical input-marker
+failure, because it precedes the GTK exercise.
+
+Two distinct deterministic regressions explain how bidirectional transport
+progress can be lost even with correct packet counters. The probe drops
+callbacks within one second and never flushes the pending observation on
+its timer. The viewer then suppresses the first bidirectional observation
+if less than three seconds have elapsed since the previous report. The new
+tests fail on those exact source paths independently, and an integrated
+test runs both actual JS files with a controlled clock and fake socket.
+The probe now flushes only coalesced pending observations; the viewer reports
+the initial bidirectional transition before applying its existing telemetry
+throttle. No transport deadlines, security controls, input evidence or
+physical acceptance conditions are changed. `Forbundet` remains a transport
+status, not a proof of desktop painting or physical input. The public
+viewer/probe code changes are draft-only and must not be deployed without
+review and the normal release process. The CI display size and original
+geometry checks remain unchanged pending the next real run.
