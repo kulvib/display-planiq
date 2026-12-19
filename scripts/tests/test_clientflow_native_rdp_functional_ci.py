@@ -21,6 +21,49 @@ import prove_clientflow_native_rdp_functional_ci as ci
 
 
 class DiagnosticHarnessTests(unittest.TestCase):
+    def test_decoded_peer_trace_correlates_before_and_after_without_guessing(self):
+        prefix = b"CF_PEER_STATUS=CONTEXT_BOUND\nCF_PEER_STATUS=BOUND\n"
+        def event(scope, seq, move, button, down, region="center"):
+            return (f"CF_PEER_EVENT scope={scope} seq={seq} monotonic_ms=100 move={move} "
+                    f"primary={button} down={down} wheel=0 region={region}\n").encode()
+        d1 = event("decoded",1,1,0,0,"right")
+        f1 = event("forwarded",1,1,0,0,"right")
+        d2 = event("decoded",2,1,0,0)
+        d3 = event("decoded",3,0,1,1)
+        f3 = event("forwarded",3,0,1,1)
+        raw = prefix + d1 + f1 + d2 + d3 + f3
+        report = ci.peer_trace_summary(raw)
+        self.assertTrue(report["valid"])
+        self.assertEqual((report["decoded"], report["forwarded"]),(3,2))
+        self.assertEqual([e["seq"] for e in report["events"] if e["scope"]=="forwarded"],[1,3])
+        self.assertTrue(report["events"][2]["move"])
+        self.assertEqual(report["events"][2]["region"],"center")
+        for bad in (raw + b"SECRET_INPUT\n", prefix + d1 + d2 + f1,
+                    prefix + d1 + f1 + f1, raw + b"CF_PEER_STATUS=OVERFLOW\n",
+                    raw + b"CF_PEER_STATUS=ADDITIONAL_PEER\n", d1 + f1, prefix, prefix+d1):
+            with self.subTest(bad=bad):
+                clean = ci.peer_trace_summary(bad)
+                self.assertFalse(clean["valid"])
+                self.assertNotIn("SECRET_INPUT",json.dumps(clean))
+        with tempfile.TemporaryFile() as stream:
+            stream.write(raw); stream.flush()
+            offset = stream.tell()
+            self.assertTrue(ci.read_peer_trace(stream)["valid"])
+            self.assertEqual(stream.tell(),offset)
+            stream.write(b"x" * (ci.PEER_TRACE_LIMIT+1)); stream.flush()
+            self.assertFalse(ci.read_peer_trace(stream)["valid"])
+
+    def test_decoded_peer_hooks_forward_original_arguments_and_results(self):
+        source = (Path(ci.__file__).resolve().parent / "native_rdp_peer_trace.c").read_text()
+        self.assertIn('return original_forwarded(subsystem, client, flags, x, y);',source)
+        self.assertIn('BOOL result = original_decoded(input, flags, x, y);',source)
+        self.assertIn('peer->context->input->MouseEvent = decoded;',source)
+        self.assertIn('subsystem->MouseEvent = forwarded;',source)
+        self.assertIn('dlsym(RTLD_NEXT, "freerdp_peer_context_new_ex")',source)
+        self.assertIn('sequence = prior;',source)
+        for forbidden in ('KeyboardEvent', 'XTestFake', 'PTR_FLAGS_MOVE;', 'pointerX =', 'pointerY ='):
+            self.assertNotIn(forbidden,source)
+
     def test_arm_approach_only_varies_one_guarded_unpressed_move(self):
         async def run(mode, reject_extra=False):
             calls = []

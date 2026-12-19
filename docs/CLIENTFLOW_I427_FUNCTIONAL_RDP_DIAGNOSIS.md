@@ -265,3 +265,44 @@ between actual preposition motion, area delivery and the complete exercise
 would support an isolated correction candidate; it is not physical Wayland
 evidence. Every failing trial remains visible. No deployment/release/attempt
 or qualification state mutation.
+
+## I436 — decoded input and shadow-forwarded input at the same native boundary
+
+I435 run `50534856603` used merge commit
+`7af2f1c4f03f858bab94c7252ddfd9eff3b14206` and the same verified browser
+archive SHA256 `df6eae83027bc992a932c6524fc9e0ed8787e4574b9adeddcc17eeb7d6b48880`.
+Every job passed 18 harness and 10 JS tests. Original approach 1/3, duplicate
+center 2/3, displaced 0/3 complete functional PASS. All six failed at the
+original arm marker. In displaced trials the trusted DOM observed movement
+right and then center and a center click; GTK received right move and right
+press/release with no intervening center motion. The other failures had center
+clicks in native window capture but no area capture or gesture callback.
+Neither extra motion is a reliable correction.
+
+The pinned upstream FreeRDP source `65bcca1913a28cbdd7eb913599f692bd2b707991`
+(`server/shadow/shadow_input.c`, `shadow_input_mouse_event`) can remove
+PTR_FLAGS_MOVE and skip forwarding if the input coordinate equals the
+subsystem's pointer position. `server/shadow/X11/x11_shadow.c` only changes
+X11 pointer position when PTR_FLAGS_MOVE is present. This is a concrete
+candidate for stale positioning in this **X11 lab**, not a demonstrated
+cause, and not an assertion about physical GNOME/Wayland behavior. The
+actual signed Ubuntu package is used, not a substituted upstream binary.
+
+I436 uses the private peer's exported `freerdp_peer_context_new_ex` call
+from the shadow library to wrap its original Initialize callback. The
+original initialization must succeed, and the peer context size must match
+the installed shadow header. The observer then wraps the original decoded
+`rdpInput::MouseEvent` callback and its actual shadow subsystem `MouseEvent`
+callback. Both receive precisely the original arguments and their unchanged
+return values propagate; no keyboard data, credentials, raw coordinates,
+input injection, or policy changes. Same-thread sequence IDs distinguish
+actual forwarding from skipped or changed flags. The only output is bounded
+fixed classifications, coarse position and monotonic time through a private
+inherited regular file FD. No preload is applied to GTK, browser, or any
+physical client. CI verifies the signed installed core/shadow/development
+package versions match and the shadow import symbol exists dynamically.
+A complete functional CI PASS additionally requires an actual valid bound
+trace; missing traces do not count as evidence. All nine fresh controlled
+trials retain previous unmodified exercise, geometry, gate and deadline
+requirements. No change to production WASM or ClientFlow runtime, release,
+attempt counters, Render or qualification status.

@@ -43,6 +43,8 @@ ARM_HOLD_SECONDS = 0.150
 ARM_CLICK_MODES = ("immediate", "held")
 ARM_APPROACHES = ("original", "duplicate-center", "displaced")
 GDK_CAPTURE_LIBRARY = "native-rdp-gdk-trace.so"
+PEER_CAPTURE_LIBRARY = "native-rdp-peer-trace.so"
+PEER_TRACE_LIMIT = 65536
 
 
 def require(value, stage):
@@ -94,6 +96,68 @@ def compile_gdk_capture(directory):
                     *shlex.split(flags)], timeout=30, check=True)
     require(path.is_file() and not path.is_symlink(), "native_gdk_capture_library_missing")
     stage("native_gdk_capture_library_built")
+
+
+
+def compile_peer_capture(directory):
+    flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", "freerdp3", "freerdp-shadow3"],
+                                    text=True, timeout=10)
+    path = directory / PEER_CAPTURE_LIBRARY
+    subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    "-fPIC", "-shared", "-Wl,-z,defs",
+                    str(ROOT / "scripts/native_rdp_peer_trace.c"), "-o", str(path),
+                    *shlex.split(flags), "-ldl"], timeout=30, check=True)
+    require(path.is_file() and not path.is_symlink(), "native_peer_capture_library_missing")
+    stage("native_peer_capture_library_built")
+    return path
+
+
+PEER_EVENT = re.compile(rb"CF_PEER_EVENT scope=(decoded|forwarded) seq=([1-9][0-9]{0,2}) "
+    rb"monotonic_ms=([0-9]{1,16}) move=([01]) primary=([01]) down=([01]) wheel=([01]) "
+    rb"region=(left|center|right|inside_other|outside|not_applicable)")
+PEER_STATUSES = {b"CONTEXT_BOUND", b"BOUND", b"ADDITIONAL_PEER", b"UNEXPECTED_PEER_CONTEXT",
+                 b"UNEXPECTED_INPUT_CONTEXT", b"UNEXPECTED_SHADOW_CONTEXT", b"OVERFLOW"}
+
+
+def peer_trace_summary(raw):
+    statuses, events = [], []
+    rejected = 0
+    for line in raw.splitlines():
+        if line.startswith(b"CF_PEER_STATUS=") and line[15:] in PEER_STATUSES:
+            statuses.append(line[15:].decode("ascii"))
+            continue
+        match = PEER_EVENT.fullmatch(line)
+        if not match or int(match[2]) > 128 or len(events) >= 256:
+            rejected += 1
+            continue
+        events.append({"scope": match[1].decode("ascii"), "seq": int(match[2]),
+            "monotonic_ms": int(match[3]), "move": bool(int(match[4])),
+            "primary": bool(int(match[5])), "down": bool(int(match[6])),
+            "wheel": bool(int(match[7])), "region": match[8].decode("ascii")})
+    decoded = [e["seq"] for e in events if e["scope"] == "decoded"]
+    forwarded = [e["seq"] for e in events if e["scope"] == "forwarded"]
+    ordered = True
+    last_decoded = 0
+    for event in events:
+        if event["scope"] == "decoded":
+            last_decoded = event["seq"]
+        elif event["seq"] != last_decoded:
+            ordered = False
+    valid = (ordered and statuses == ["CONTEXT_BOUND", "BOUND"] and rejected == 0 and bool(decoded)
+             and bool(forwarded) and decoded == list(range(1, len(decoded)+1))
+             and len(set(forwarded)) == len(forwarded) and set(forwarded) <= set(decoded))
+    return {"statuses": statuses[:8], "rejected": rejected, "valid": valid,
+            "events": events, "decoded": len(decoded), "forwarded": len(forwarded)}
+
+
+def read_peer_trace(stream):
+    # Do not seek the open file description shared with the writer.
+    raw = os.pread(stream.fileno(), PEER_TRACE_LIMIT + 1, 0)
+    report = peer_trace_summary(raw[:PEER_TRACE_LIMIT])
+    report["truncated"] = len(raw) > PEER_TRACE_LIMIT
+    if report["truncated"]:
+        report["valid"] = False
+    return report
 
 
 def prepare_surface(directory):
@@ -753,10 +817,11 @@ async def run(raw, *, target_sampler, arm_click_mode, arm_approach):
             env[key] = str(path)
         env.update(GDK_BACKEND="x11", GTK_A11Y="none", XDG_SESSION_TYPE="x11")
         compile_gdk_capture(root)
+        peer_capture = compile_peer_capture(root)
         surface = prepare_surface(root)
         sock = root / "shadow.sock"
         wm = peer = xinput = None
-        shadow_log = xinput_log = None
+        shadow_log = xinput_log = peer_log = None
         wire = None
         processes = []
         real_spawn = subprocess.Popen
@@ -779,9 +844,13 @@ async def run(raw, *, target_sampler, arm_click_mode, arm_approach):
             require(sizes == [(str(SIZE[0]).encode(), str(SIZE[1]).encode())], "ci_x11_size_differs")
             stage("isolated_x11_dimensions_verified")
             shadow_log = (root / "shadow.log").open("w+b")
+            peer_log = (root / "peer-trace.log").open("x+b", buffering=0)
+            require("LD_PRELOAD" not in env, "unexpected_inherited_preload")
+            peer_env = dict(env, LD_PRELOAD=str(peer_capture), CF_CI_PEER_TRACE_FD=str(peer_log.fileno()))
             peer = await asyncio.create_subprocess_exec(shadow, "/ipc-socket:" + str(sock),
-                "-auth", "+may-view", "+may-interact", "/sec:tls", env=env,
-                stdin=subprocess.DEVNULL, stdout=shadow_log, stderr=subprocess.STDOUT)
+                "-auth", "+may-view", "+may-interact", "/sec:tls", env=peer_env,
+                pass_fds=(peer_log.fileno(),), stdin=subprocess.DEVNULL,
+                stdout=shadow_log, stderr=subprocess.STDOUT)
             fingerprint = None
             for _ in range(100):
                 require(peer.returncode is None, "shadow_server_exited")
@@ -857,6 +926,7 @@ async def run(raw, *, target_sampler, arm_click_mode, arm_approach):
                 and (presentation["confirmed_display_width"], presentation["confirmed_display_height"]) == SIZE,
                 "missing_actual_presentation_observation")
             require(wire.in_bytes > 0 and wire.out_bytes > 0, "missing_real_rdp_traffic")
+            require(read_peer_trace(peer_log)["valid"], "decoded_peer_trace_unverified")
             stage("REAL_BROWSER_RDP_GTK_REGRESSION_PASS_PHYSICAL_QUALIFICATION_FALSE")
         finally:
             try:
@@ -866,6 +936,9 @@ async def run(raw, *, target_sampler, arm_click_mode, arm_approach):
             finally:
                 try:
                     await stop_process(peer)
+                    if peer_log is not None:
+                        print("RDP_CI_DECODED_PEER_TRACE=" + json.dumps(read_peer_trace(peer_log),
+                            sort_keys=True), flush=True)
                     if shadow_log is not None:
                         # Read only a bounded tail after process shutdown.
                         shadow_log.seek(0, os.SEEK_END)
@@ -873,6 +946,8 @@ async def run(raw, *, target_sampler, arm_click_mode, arm_approach):
                         print("RDP_CI_SHADOW_LOG=" + json.dumps(shadow_log_summary(shadow_log.read(65536)),
                             sort_keys=True), flush=True)
                 finally:
+                    if peer_log is not None:
+                        peer_log.close()
                     if shadow_log is not None:
                         shadow_log.close()
                     try:
