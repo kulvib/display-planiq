@@ -21,6 +21,76 @@ import prove_clientflow_native_rdp_functional_ci as ci
 
 
 class DiagnosticHarnessTests(unittest.TestCase):
+    def test_arm_approach_only_varies_one_guarded_unpressed_move(self):
+        async def run(mode, reject_extra=False):
+            calls = []
+            wire = types.SimpleNamespace(out_bytes=1, in_bytes=1)
+            trace = ci.InputTrace(arm_approach=mode)
+            class Driver:
+                geometry = (10,20,800,400)
+                def point(self, geometry, target):
+                    x,y,w,h = geometry
+                    return (x+w*target[0], y+h*target[1])
+                def step(self, phase):
+                    self.phase = phase
+                async def rpc(self, method, params=None):
+                    calls.append((method, dict(params or {})))
+                    return {"ok": True}
+                async def mouse(self, kind, point, **kw):
+                    calls.append(("guard", self.phase, kind, point, dict(kw)))
+                    if reject_extra and len(calls) == 1:
+                        raise ValueError("original geometry guard rejected")
+                    return await self.rpc("Input.dispatchMouseEvent",
+                        {"type":kind, "x":point[0], "y":point[1], **kw})
+            old_mouse, old_rpc, old_step = Driver.mouse, Driver.rpc, Driver.step
+            driver=Driver()
+            center=driver.point(driver.geometry,ci.ARM)
+            right=driver.point(driver.geometry,ci.RIGHT)
+            async def original(_socket, **_kwargs):
+                driver.step("input_pointer_arm")
+                await driver.mouse("mouseMoved", center)
+                await driver.mouse("mousePressed", center, buttons=1, button="left", clickCount=1)
+                await driver.mouse("mouseReleased", center, button="left", clickCount=1)
+                driver.step("input_pointer")
+                await driver.mouse("mouseMoved", right)
+                return "unchanged"
+            with redirect_stdout(io.StringIO()) as output:
+                args=dict(original=original,exercise_class=Driver,wire=wire,page_url="p",viewer_url="v")
+                if reject_extra:
+                    with self.assertRaisesRegex(ValueError,"original geometry guard rejected"):
+                        await trace.exercise(None,**args)
+                else:
+                    self.assertEqual(await trace.exercise(None,**args),"unchanged")
+            self.assertIs(Driver.rpc,old_rpc)
+            self.assertIs(Driver.step,old_step)
+            self.assertIs(Driver.mouse,old_mouse)
+            expected=[("guard","input_pointer_arm","mouseMoved",center,{})]
+            if mode != "original":
+                extra = right if mode == "displaced" else center
+                expected.insert(0,("guard","input_pointer_arm","mouseMoved",extra,{}))
+            expected.extend([("guard","input_pointer_arm","mousePressed",center,
+                              {"buttons":1,"button":"left","clickCount":1}),
+                             ("guard","input_pointer_arm","mouseReleased",center,
+                              {"button":"left","clickCount":1}),
+                             ("guard","input_pointer","mouseMoved",right,{})])
+            self.assertEqual([x for x in calls if x[0]=="guard"],expected[:1] if reject_extra else expected)
+            if reject_extra:
+                self.assertEqual(len(calls),1)
+            else:
+                self.assertEqual(len(calls),2*len(expected))
+            report=json.loads(output.getvalue().split("=",1)[1])
+            self.assertEqual(report["arm_approach"],mode)
+            self.assertEqual(report["arm_approach_count"],0 if mode=="original" else 1)
+            self.assertEqual(report["arm_hold_count"],0)
+        for mode in ci.ARM_APPROACHES:
+            with self.subTest(mode=mode):
+                asyncio.run(run(mode))
+        asyncio.run(run("displaced",reject_extra=True))
+        with self.assertRaisesRegex(RuntimeError,"invalid_arm_approach"):
+            ci.InputTrace(arm_approach="unexpected")
+        with self.assertRaisesRegex(RuntimeError,"confounded_arm_variation"):
+            ci.InputTrace(arm_approach="displaced",arm_click_mode="held")
+
     def test_initial_click_hold_varies_only_one_original_press(self):
         async def run(mode):
             calls = []
@@ -77,6 +147,10 @@ class DiagnosticHarnessTests(unittest.TestCase):
         self.assertIn("GTK_PHASE_CAPTURE", source)
         self.assertIn("install_capture(GTK_WIDGET(window), &window_scope)", source)
         self.assertIn("install_capture(area, &area_scope)", source)
+        self.assertIn("gtk_widget_pick(", source)
+        self.assertIn("gtk_widget_compute_point(", source)
+        self.assertIn("area_region=%s picked=%s", source)
+        self.assertNotIn("%f",source)
         for forbidden in ("return TRUE", "gtk_widget_grab_focus", "gtk_window_present",
                           "g_signal_emit", "gdk_event_put", "gtk_gesture_set_state"):
             self.assertNotIn(forbidden, source)

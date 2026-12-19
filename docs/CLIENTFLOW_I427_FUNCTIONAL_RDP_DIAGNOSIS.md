@@ -223,3 +223,45 @@ The CDP trace records monotonic time and exact hold count. Every trial runs
 once in a fresh private Xvfb/peer/browser/GTK environment; all exits retained.
 Even eight successes would remain CI-only, not physical Wayland qualification.
 No release, merge, runtime mutation, or official qualification attempt.
+
+## I435 — verify pointer reposition against equal-RPC and original controls
+
+I434 run `50534048390` checked out PR merge commit
+`ac321ad7d34d2664085ed9a2899ba8050edfccf6` and built byte-identical archive
+SHA256 `df6eae83027bc992a932c6524fc9e0ed8787e4574b9adeddcc17eeb7d6b48880`
+on all four runners. All 17 harness tests and ten JS tests passed in every
+job; all eight native C builds and capture attachments succeeded. Immediate
+click: 1/4 complete PASS, held click: 2/4 complete PASS, five identical
+arm-marker failures. In every failure both primary events reached the active
+and focused GTK window's native capture with a matching surface, but not the
+drawing area's capture or click callbacks. Every complete success delivered
+both events to both scopes and produced the original armed marker followed
+by all remaining gesture and presentation evidence. The failed trials
+recorded a window motion event with event_ms=0 after the first press (or
+after the release). A hold of 150 ms was not a sufficient or necessary fix.
+
+This suggests a pointer targeting/position transition rather than missing
+transport. It does not prove a specific GTK cache bug. Compare three
+conditions on three independent runners using cyclic order ABC/BCA/CAB:
+A unchanged original arm approach, B one extra guarded move to the same
+center, C one extra guarded move to the original challenge RIGHT position
+before the original center move. B and C have identical extra RPC count;
+only C changes the position. All use the original immediate click and
+disabled target sampler, identical native capture and unchanged timeouts.
+The original production mouse method, including all frame/geometry guards,
+is called for extra moves. No extra presses, retries or new gesture gates;
+the unarmed challenge cannot advance on preposition motion. Modes are
+validated and exact extra move count is checked on success. Each run is
+fresh, once only, with unchanged required compositor markers and cleanup.
+
+Native capture now classifies real event positions after the documented
+surface-to-widget and widget-to-child transforms, checks containment and
+the GTK pick result at that event coordinate, and records targetability
+and PRELIGHT. These read-only classifications are diagnostic, not the
+cached actual target or acceptance evidence; no coordinates/IDs are exported.
+Window/area capture and original callbacks are still independently logged.
+All three conditions use the same instrumentation. A consistent association
+between actual preposition motion, area delivery and the complete exercise
+would support an isolated correction candidate; it is not physical Wayland
+evidence. Every failing trial remains visible. No deployment/release/attempt
+or qualification state mutation.

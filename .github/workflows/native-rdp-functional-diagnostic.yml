@@ -18,12 +18,11 @@ permissions:
 jobs:
   private-x11-rdp:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 24
     strategy:
       fail-fast: false
       matrix:
-        order: [AB, BA]
-        replicate: [1, 2]
+        order: [ABC, BCA, CAB]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,41 +67,41 @@ jobs:
           python -m pip check
       - name: Check diagnostic harness lifecycle and private relay
         run: python -B scripts/tests/test_clientflow_native_rdp_functional_ci.py
-      - name: Compare actual GDK delivery and initial single click hold
+      - name: Compare original, duplicate-center and displaced pointer approach
         shell: bash
         env:
           ARM_ORDER: ${{ matrix.order }}
-          ARM_REPLICATE: ${{ matrix.replicate }}
         run: |
           set -Eeuo pipefail
           umask 077
           test "$(id -u)" != 0
           case "$ARM_ORDER" in
-            AB) modes=(immediate held) ;;
-            BA) modes=(held immediate) ;;
+            ABC) modes=(original duplicate-center displaced) ;;
+            BCA) modes=(duplicate-center displaced original) ;;
+            CAB) modes=(displaced original duplicate-center) ;;
             *) exit 2 ;;
           esac
           archive="$RUNNER_TEMP/native-rdp-qualification.tar"
           digest="$(sha256sum "$archive" | cut -d' ' -f1)"
-          echo "ARM_STUDY_COMMIT=$(git rev-parse HEAD)"
-          echo "ARM_STUDY_ARCHIVE_SHA256=$digest"
+          echo "APPROACH_STUDY_COMMIT=$(git rev-parse HEAD)"
+          echo "APPROACH_STUDY_ARCHIVE_SHA256=$digest"
           failed=0
           trial=0
           for mode in "${modes[@]}"; do
             trial=$((trial+1))
             test "$(sha256sum "$archive" | cut -d' ' -f1)" = "$digest"
-            echo "ARM_TRIAL_START order=$ARM_ORDER replicate=$ARM_REPLICATE trial=$trial arm_click=$mode"
+            echo "APPROACH_TRIAL_START order=$ARM_ORDER trial=$trial approach=$mode"
             if timeout -k 10s 270s xvfb-run -a -s '-screen 0 2560x1080x24 -nolisten tcp' \
               python -B -u scripts/prove_clientflow_native_rdp_functional_ci.py \
-                --archive "$archive" --x11-target-sampler disabled --arm-click-mode "$mode"
+                --archive "$archive" --x11-target-sampler disabled --arm-click-mode immediate --arm-approach "$mode"
             then
               rc=0
             else
               rc=$?
               failed=$((failed+1))
             fi
-            echo "ARM_TRIAL_RESULT order=$ARM_ORDER replicate=$ARM_REPLICATE trial=$trial arm_click=$mode exit=$rc"
+            echo "APPROACH_TRIAL_RESULT order=$ARM_ORDER trial=$trial approach=$mode exit=$rc"
           done
-          test "$trial" -eq 2
-          echo "ARM_STUDY_SUMMARY order=$ARM_ORDER replicate=$ARM_REPLICATE trials=$trial failed=$failed"
+          test "$trial" -eq 3
+          echo "APPROACH_STUDY_SUMMARY order=$ARM_ORDER trials=$trial failed=$failed"
           test "$failed" -eq 0

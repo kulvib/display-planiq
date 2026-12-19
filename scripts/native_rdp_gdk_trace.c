@@ -1,6 +1,7 @@
 /* Isolated hosted-CI diagnostic only. Native callbacks avoid GdkEvent
  * marshalling through old PyGObject releases. Never inject or consume input. */
 #include <gtk/gtk.h>
+#include <math.h>
 
 typedef struct {
     const char *name;
@@ -44,12 +45,50 @@ static gboolean capture(GtkEventControllerLegacy *controller,
     GtkWindow *window = GTK_WINDOW(root);
     GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(window));
     GtkWidget *area = gtk_window_get_child(window);
+    /* Classify the actual event coordinate in the area, not cursor position
+     * sampled after dispatch. Pick is a read-only comparison with delivery,
+     * not the cached pointer target itself. Export no raw positions or IDs. */
+    gboolean surface_match = surface != NULL && gdk_event_get_surface(event) == surface;
+    gboolean known = FALSE;
+    gboolean inside = FALSE;
+    const char *region = "unknown";
+    const char *picked = "unknown";
+    double sx, sy;
+    if (surface_match && area != NULL && gdk_event_get_position(event, &sx, &sy)
+            && isfinite(sx) && isfinite(sy)) {
+        double tx, ty;
+        gtk_native_get_surface_transform(GTK_NATIVE(window), &tx, &ty);
+        if (isfinite(sx + tx) && isfinite(sy + ty) &&
+                fabs(sx + tx) <= 65536 && fabs(sy + ty) <= 65536) {
+            graphene_point_t at_window = GRAPHENE_POINT_INIT((float)(sx + tx), (float)(sy + ty));
+            graphene_point_t at_area;
+            GtkWidget *hit = gtk_widget_pick(GTK_WIDGET(window), at_window.x, at_window.y,
+                                             GTK_PICK_DEFAULT);
+            picked = hit == area ? "area" : hit == GTK_WIDGET(window) ? "window" :
+                     hit == NULL ? "none" : "other";
+            int width = gtk_widget_get_width(area), height = gtk_widget_get_height(area);
+            if (width > 0 && height > 0 && gtk_widget_compute_point(GTK_WIDGET(window), area,
+                                                                   &at_window, &at_area)
+                    && isfinite(at_area.x) && isfinite(at_area.y)) {
+                known = TRUE;
+                inside = gtk_widget_contains(area, at_area.x, at_area.y);
+                double x = at_area.x / width, y = at_area.y / height;
+                region = !inside ? "outside" :
+                         fabs(y - .5) <= .09 && fabs(x - .5) <= .045 ? "center" :
+                         fabs(y - .5) <= .09 && fabs(x - .75) <= .045 ? "right" :
+                         fabs(y - .5) <= .09 && fabs(x - .25) <= .045 ? "left" :
+                         "inside_other";
+            }
+        }
+    }
     g_printerr("CI_GDK_CAPTURE scope=%s kind=%s primary=%d active=%d focused=%d surface_match=%d "
-               "monotonic_ms=%" G_GINT64_FORMAT " event_ms=%u\n",
+               "monotonic_ms=%" G_GINT64_FORMAT " event_ms=%u position_known=%d area_inside=%d "
+               "area_region=%s picked=%s area_targetable=%d area_prelight=%d\n",
                scope->name, kind, primary, gtk_window_is_active(window),
-               area != NULL && gtk_widget_has_focus(area),
-               surface != NULL && gdk_event_get_surface(event) == surface,
-               g_get_monotonic_time() / 1000, (unsigned int)gdk_event_get_time(event));
+               area != NULL && gtk_widget_has_focus(area), surface_match,
+               g_get_monotonic_time() / 1000, (unsigned int)gdk_event_get_time(event),
+               known, inside, region, picked, area != NULL && gtk_widget_get_can_target(area),
+               area != NULL && (gtk_widget_get_state_flags(area) & GTK_STATE_FLAG_PRELIGHT) != 0);
     return FALSE; /* Never consume or claim the event. */
 }
 

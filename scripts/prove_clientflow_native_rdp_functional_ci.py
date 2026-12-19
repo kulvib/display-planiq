@@ -8,6 +8,7 @@ The real production exercise must observe every distinct compositor marker.
 """
 import argparse
 import asyncio
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -29,7 +30,7 @@ import uuid
 from prove_clientflow_native_rdp_browser_start import (
     ROOT, assets, worker, protocol, root_sealer, ci_browser,
 )
-from clientflow_runtime.native_rdp_input_challenge import FUNCTIONAL_SECONDS, PHASES
+from clientflow_runtime.native_rdp_input_challenge import ARM, RIGHT, FUNCTIONAL_SECONDS, PHASES
 
 SIZE = (2560, 1080)
 # This CI runner measured a 1067-pixel viewer viewport with the worker's
@@ -40,6 +41,7 @@ READY = b"CLIENTFLOW_RDP_INPUT_MAPPED_V1\n"
 COMPLETE = b"CLIENTFLOW_RDP_INPUT_COMPLETED_V1\n"
 ARM_HOLD_SECONDS = 0.150
 ARM_CLICK_MODES = ("immediate", "held")
+ARM_APPROACHES = ("original", "duplicate-center", "displaced")
 GDK_CAPTURE_LIBRARY = "native-rdp-gdk-trace.so"
 
 
@@ -428,10 +430,15 @@ class InputTrace:
     content-blind relay totals, and read the actual passive browser events.
     Observations cannot authorize input or change the exercise result.
     """
-    def __init__(self, *, arm_click_mode="immediate"):
+    def __init__(self, *, arm_click_mode="immediate", arm_approach="original"):
         require(arm_click_mode in ARM_CLICK_MODES, "invalid_arm_click_mode")
+        require(arm_approach in ARM_APPROACHES, "invalid_arm_approach")
+        require(arm_approach == "original" or arm_click_mode == "immediate",
+                "confounded_arm_variation")
         self.arm_click_mode = arm_click_mode
         self.arm_hold_count = 0
+        self.arm_approach = arm_approach
+        self.arm_approach_count = 0
         self.context = None
         self.tree = None
         self.ident = 910000
@@ -517,9 +524,33 @@ class InputTrace:
                 self.record(wire, driver.phase, "arm_hold_completed")
             return result
 
+        # Both extra-move conditions call the original guarded mouse method
+        # once, immediately before its original center move. The duplicated
+        # center is an equal-RPC control; only displaced changes position.
+        # Neither condition adds a press, retry, hold, or deadline change.
+        base_mouse = getattr(exercise_class, "mouse", None)
+
+        async def mouse(driver, kind, point, **mouse_kwargs):
+            if driver.phase == "input_pointer_arm" and kind == "mouseMoved":
+                require(self.arm_approach_count == 0 and not mouse_kwargs
+                        and point == driver.point(driver.geometry, ARM),
+                        "unexpected_arm_approach_contract")
+                extra = driver.point(driver.geometry,
+                    RIGHT if self.arm_approach == "displaced" else ARM)
+                self.arm_approach_count += 1
+                self.record(wire, driver.phase, "arm_approach_started")
+                await base_mouse(driver, "mouseMoved", extra)
+                self.record(wire, driver.phase, "arm_approach_completed")
+            return await base_mouse(driver, kind, point, **mouse_kwargs)
+
         self.record(wire, "initial", "exercise_started")
         try:
-            with patch.object(exercise_class, "step", step), patch.object(exercise_class, "rpc", rpc):
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(exercise_class, "step", step))
+                stack.enter_context(patch.object(exercise_class, "rpc", rpc))
+                if self.arm_approach != "original":
+                    require(callable(base_mouse), "arm_approach_mouse_missing")
+                    stack.enter_context(patch.object(exercise_class, "mouse", mouse))
                 return await original(socket, **kwargs)
         finally:
             self.record(wire, "final", "exercise_ended")
@@ -527,7 +558,8 @@ class InputTrace:
             events = await self.read(socket, kwargs["page_url"], kwargs["viewer_url"])
             print("RDP_CI_INPUT_TRACE=" + json.dumps({"observer":self.install_status,
                 "samples": self.samples, "browser":events, "arm_click_mode":self.arm_click_mode,
-                "arm_hold_count":self.arm_hold_count}, sort_keys=True), flush=True)
+                "arm_hold_count":self.arm_hold_count, "arm_approach":self.arm_approach,
+                "arm_approach_count":self.arm_approach_count}, sort_keys=True), flush=True)
 
 
 # FreeRDP log messages can contain usernames, paths and certificates. Export
@@ -696,11 +728,15 @@ class FunctionalWire:
             await stop_process(self.fixture)
 
 
-async def run(raw, *, target_sampler, arm_click_mode):
+async def run(raw, *, target_sampler, arm_click_mode, arm_approach):
     require(target_sampler in ("enabled", "disabled"), "invalid_target_sampler_mode")
     print("NATIVE_RDP_FUNCTIONAL_CI_TARGET_SAMPLER=" + target_sampler, flush=True)
     require(arm_click_mode in ARM_CLICK_MODES, "invalid_arm_click_mode")
     print("NATIVE_RDP_FUNCTIONAL_CI_ARM_CLICK=" + arm_click_mode, flush=True)
+    require(arm_approach in ARM_APPROACHES, "invalid_arm_approach")
+    require(arm_approach == "original" or arm_click_mode == "immediate",
+            "confounded_arm_variation")
+    print("NATIVE_RDP_FUNCTIONAL_CI_ARM_APPROACH=" + arm_approach, flush=True)
     digest = hashlib.sha256(raw).hexdigest()
     bodies = assets.validate_archive(raw, size=len(raw), sha256=digest)
     shadow = shutil.which("freerdp-shadow-cli3")
@@ -788,7 +824,7 @@ async def run(raw, *, target_sampler, arm_click_mode):
             original_geometry = worker.source_geometry
             original_exercise = worker.exercise_native_functional
             from clientflow_runtime.native_rdp_browser_exercise import Exercise
-            input_trace = InputTrace(arm_click_mode=arm_click_mode)
+            input_trace = InputTrace(arm_click_mode=arm_click_mode, arm_approach=arm_approach)
             async def observed_geometry(ws, page_url, viewer_url, *, identity):
                 result = await source_geometry_diagnostic(ws, page_url, viewer_url,
                     identity=identity, original=original_geometry)
@@ -805,6 +841,8 @@ async def run(raw, *, target_sampler, arm_click_mode):
                 await asyncio.wait_for(worker.run_browser(wire, header, bodies, startup_timeout=90), 205)
             require(input_trace.arm_hold_count == (1 if arm_click_mode == "held" else 0),
                     "arm_click_study_mode_not_exercised")
+            require(input_trace.arm_approach_count == (0 if arm_approach == "original" else 1),
+                    "arm_approach_study_mode_not_exercised")
             require(wire.browser_closed and wire.completed and len(processes) == 1
                     and processes[0].poll() is not None, "test_cleanup_unverified")
             require(set(wire.result) == {"presentation", "input"}, "test_result_fields")
@@ -859,8 +897,9 @@ if __name__ == "__main__":
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--x11-target-sampler", required=True, choices=("enabled", "disabled"))
     parser.add_argument("--arm-click-mode", required=True, choices=ARM_CLICK_MODES)
+    parser.add_argument("--arm-approach", required=True, choices=ARM_APPROACHES)
     args = parser.parse_args()
     with args.archive.open("rb") as stream:
         raw = stream.read(assets.MAX_ARCHIVE + 1)
     require(0 < len(raw) <= assets.MAX_ARCHIVE, "archive_size")
-    asyncio.run(asyncio.wait_for(run(raw, target_sampler=args.x11_target_sampler, arm_click_mode=args.arm_click_mode), 245))
+    asyncio.run(asyncio.wait_for(run(raw, target_sampler=args.x11_target_sampler, arm_click_mode=args.arm_click_mode, arm_approach=args.arm_approach), 245))
