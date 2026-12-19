@@ -11,6 +11,8 @@ from cryptography.x509.oid import NameOID
 from pathlib import Path
 import sys
 import tempfile
+import subprocess
+import types
 import unittest
 from unittest.mock import patch
 
@@ -19,6 +21,100 @@ import prove_clientflow_native_rdp_functional_ci as ci
 
 
 class DiagnosticHarnessTests(unittest.TestCase):
+    def test_browser_event_trace_exports_only_allowlisted_observations(self):
+        value = {"events":[{"kind":"mousedown", "canvas":True, "center":True,
+                            "button":0, "buttons":1, "raw":"DO_NOT_EXPORT"},
+                           {"kind":"keydown", "key":"DO_NOT_EXPORT"},
+                           {"kind":[], "button":0},
+                           {"kind":"mouseup", "canvas":"DO_NOT_EXPORT", "button":99}],
+                 "dropped":2, "canvas_focused":False, "password":"DO_NOT_EXPORT"}
+        clean = ci.filter_input_trace(value)
+        self.assertEqual(clean, {"events":[{"kind":"mousedown", "canvas":True,
+                                          "center":True, "button":0, "buttons":1},
+                                         {"kind":"mouseup"}], "dropped":2, "canvas_focused":False})
+        self.assertIsNone(ci.filter_input_trace({"events":None}))
+        self.assertEqual(len(ci.filter_input_trace({"events":[{"kind":"focus"}]*100})["events"]),96)
+        self.assertNotIn("DO_NOT_EXPORT",json.dumps(clean))
+
+    def test_passive_inner_frame_capture_never_dispatches_or_focuses(self):
+        script = r'''const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
+const canvas={getBoundingClientRect:()=>({left:10,top:20,width:200,height:100}),
+  focus(){throw Error('must not focus')},dispatchEvent(){throw Error('must not dispatch')}};
+const listeners=new Map(),doc={querySelector:()=>canvas,querySelectorAll:()=>[canvas],
+  activeElement:canvas,hasFocus:()=>true,addEventListener:(name,fn,opts)=>{
+    assert.equal(opts.passive,true);assert.equal(opts.capture,true);listeners.set(name,fn);
+  }};
+const context=vm.createContext({document:doc});
+assert.equal(vm.runInContext(fs.readFileSync(0,'utf8'),context),true);
+assert.equal(listeners.size,10);
+assert.equal(listeners.has('keydown'),false);
+const e={type:'mousedown',clientX:110,clientY:70,isTrusted:true,target:canvas,button:0,buttons:1,
+  preventDefault(){throw Error('must not suppress')},stopPropagation(){throw Error('must not suppress')}};
+for(let i=0;i<100;i++)listeners.get('mousedown')(e);
+const r=vm.runInContext('globalThis.__cfCiInputTrace()',context);
+assert.equal(r.events.length,96);assert.equal(r.dropped,4);assert.equal(r.events[0].center,true);
+assert.equal(r.events[0].canvas,true);assert.equal(r.events[0].trusted,true);
+assert.equal(Object.hasOwn(r.events[0],'clientX'),false);'''
+        result = subprocess.run(["node","-e",script], input=ci.INPUT_TRACE_INSTALL, text=True,
+                                capture_output=True, timeout=5)
+        self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_cdp_trace_anchors_frame_and_preserves_original_exercise_error(self):
+        async def run():
+            tree=(("outer","loader","test"),"inner","loader")
+            calls=[]
+            async def rpc(_socket, _ident, method, params=None):
+                calls.append((method,params))
+                if method=="Page.getFrameTree": return {}
+                if method=="Page.createIsolatedWorld":
+                    self.assertEqual(params["frameId"],"inner")
+                    return {"executionContextId":7}
+                if method=="Runtime.evaluate":
+                    value=True if params["expression"]==ci.INPUT_TRACE_INSTALL else {"events":[{"kind":"mousedown","trusted":True}]}
+                    return {"result":{"value":value}}
+                raise AssertionError(method)
+            trace=ci.InputTrace()
+            wire=types.SimpleNamespace(out_bytes=10,in_bytes=20)
+            class Driver:
+                def step(self,phase): self.phase=phase
+                async def rpc(self,method,params=None):
+                    wire.out_bytes+=4
+                    return {"ok":True}
+            old_step,old_rpc=Driver.step,Driver.rpc
+            async def original(_socket,**_kwargs):
+                driver=Driver()
+                driver.step("input_pointer_arm")
+                self.assertEqual(await driver.rpc("Input.dispatchMouseEvent",{"type":"mousePressed","x":10}),{"ok":True})
+                driver.step("input_pointer_armed_pixels")
+                raise ValueError("original marker mismatch")
+            output=io.StringIO()
+            with patch.object(ci.worker,"_rpc",rpc,create=True),patch.object(ci.worker,"_tree",lambda *_:tree,create=True),patch.object(ci.worker,"_url_identity",lambda x:x,create=True):
+                await trace.install(None,"page","viewer",tree)
+                with redirect_stdout(output):
+                    with self.assertRaisesRegex(ValueError,"original marker mismatch"):
+                        await trace.exercise(None,original=original,exercise_class=Driver,wire=wire,page_url="page",viewer_url="viewer")
+            self.assertIs(Driver.step,old_step)
+            self.assertIs(Driver.rpc,old_rpc)
+            result=json.loads(output.getvalue().split("=",1)[1])
+            self.assertEqual(result["observer"],"installed")
+            self.assertEqual(result["browser"]["events"],[{"kind":"mousedown","trusted":True}])
+            self.assertEqual([v["kind"] for v in result["samples"]],
+                ["exercise_started","phase_start","mousePressed_sent","mousePressed_ack","phase_start","exercise_ended"])
+            self.assertEqual(result["samples"][2]["relay_to_peer"],10)
+            self.assertEqual(result["samples"][3]["relay_to_peer"],14)
+            self.assertTrue(all("x" not in v for v in result["samples"]))
+            self.assertTrue(all(method in ("Page.getFrameTree","Page.createIsolatedWorld","Runtime.evaluate") for method,_ in calls))
+        asyncio.run(run())
+
+    def test_x11_trace_only_counts_known_pointer_event_names(self):
+        raw=b"EVENT type 15 (RawButtonPress)\n  detail: 1\n  secret: DO_NOT_EXPORT\nEVENT type 16 (RawButtonRelease)\nEVENT type 13 (RawKeyPress)\nEVENT type 9 (FocusIn)\n"
+        result=ci.x11_input_summary(raw)
+        self.assertEqual(result["RawButtonPress"],1)
+        self.assertEqual(result["RawButtonRelease"],1)
+        self.assertEqual(result["FocusIn"],1)
+        self.assertNotIn("RawKeyPress",result)
+        self.assertNotIn("DO_NOT_EXPORT",json.dumps(result))
+
     def test_only_disposable_browser_window_receives_vertical_reserve(self):
         args = ["chrome", "--headless=new", "--window-size=2880,1440", "about:blank"]
         self.assertEqual(ci.ci_window_args(args),

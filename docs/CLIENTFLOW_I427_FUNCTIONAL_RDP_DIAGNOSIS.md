@@ -109,3 +109,29 @@ the exact framebuffer and all production geometry and physical acceptance
 rules. The next real browser run must still prove native fit and actual
 GTK marker input; it cannot grant physical qualification. No production
 worker/browser sizing or physical environment is changed.
+
+## I431 — trace the reproduced physical-failure boundary
+
+Run `50505063127` passed all ten JS and eight harness checks, established
+native-fit readiness with a 2858×1131 viewport and an actual 2560×1080
+framebuffer, and reached the GTK mapped/painted protocol. It independently
+reproduced `input_pointer_armed_pixels / marker_nonuniform_mismatch`, the
+same stage and observation as the three exhausted physical attempts. There
+was no recorded positive GTK callback; the reason is not yet established.
+
+This diagnostic adds a strictly bounded, passive event observer in the
+verified inner iframe's isolated CDP world, installed before the GTK
+challenge begins. It never dispatches input, changes focus or prevents
+events. It records only fixed event kinds, trusted/canvas/focus/center
+booleans and bounded mouse button fields. It samples content-blind relay
+byte totals alongside the existing exercise phases and CDP acknowledgements.
+The private X11 root has a passive XI2 event monitor; only fixed pointer
+and focus aggregate counts are exported, not raw logs, coordinates or
+keys. The disposable GTK copy records fixed callback/guard, center/single
+classification, marker transition and redraw/leave states without exposing
+marker values or changing the guard, challenge, geometry, event order,
+deadlines or completion contract. Missing diagnostic data proves no absence
+of input. These data are diagnostic only and never satisfy a qualification
+gate. No production source changes beyond the already reviewed draft status
+fixes, no physical attempts, credentials, Render writes, evidence mutation,
+or release promotion.

@@ -93,13 +93,50 @@ def prepare_surface(directory):
     # names, booleans and phase are logged; no key values or screen contents.
     old = "            nonlocal final_at\n            if not ready or not focused_surface() or time.monotonic()-started>=HARD_SECONDS:"
     new = '''            nonlocal final_at
-            if action.__name__ != "motion":
+            trace = (action.__name__ != "motion" or challenge.phase == "pointer") and trace_counts[0] < 64
+            if trace:
+                trace_counts[0] += 1
+                center = (action.__name__ in ("click_press", "click_release", "motion")
+                          and len(args) >= 2 and abs(args[0] - ARM[0]) <= .045
+                          and abs(args[1] - ARM[1]) <= .09)
+                single = action.__name__ in ("click_press", "click_release") and len(args) == 3 and args[2] == 1
                 print("CI_GTK_CALLBACK", action.__name__, challenge.phase,
                       "ready="+str(ready), "focused="+str(focused_surface()),
-                      file=sys.stderr, flush=True)
+                      "center="+str(center), "single="+str(single), file=sys.stderr, flush=True)
             if not ready or not focused_surface() or time.monotonic()-started>=HARD_SECONDS:'''
     require(code.count(old) == 1, "surface_guard_changed")
     code = code.replace(old, new, 1)
+    old = "        def guarded(action,*args):"
+    require(code.count(old) == 1, "surface_trace_scope_changed")
+    code = code.replace(old, "        trace_counts = [0]\n" + old, 1)
+    old = "            advanced = action(*args)\n"
+    require(code.count(old) == 1, "surface_action_changed")
+    code = code.replace(old, old + '''            if trace:
+                print("CI_GTK_TRANSITION", action.__name__, challenge.phase,
+                      "marker_changed="+str(challenge.marker != before),
+                      "advanced="+str(advanced), file=sys.stderr, flush=True)
+''', 1)
+    old = "            marker=challenge.marker\n"
+    require(code.count(old) == 1, "surface_draw_changed")
+    code = code.replace(old, old + '''            if paint_trace[0] != marker and paint_trace[1] < 64:
+                paint_trace[0] = marker
+                paint_trace[1] += 1
+                print("CI_GTK_DRAW", challenge.phase, "armed="+str(challenge._pointer_armed),
+                      file=sys.stderr, flush=True)
+''', 1)
+    old = "        def draw(_area,cr,width,height):"
+    require(code.count(old) == 1, "surface_draw_scope_changed")
+    code = code.replace(old, "        paint_trace = [None, 0]\n" + old, 1)
+    old = '        motion.connect("leave",lambda _c:_cancel_input(challenge, area.queue_draw))'
+    require(code.count(old) == 1, "surface_leave_changed")
+    code = code.replace(old, '''        def traced_leave(_controller):
+            before = challenge.marker
+            _cancel_input(challenge, area.queue_draw)
+            if trace_counts[0] < 64:
+                trace_counts[0] += 1
+                print("CI_GTK_LEAVE", challenge.phase, "marker_changed="+str(challenge.marker != before),
+                      file=sys.stderr, flush=True)
+        motion.connect("leave",traced_leave)''', 1)
     path = directory / "native_rdp_input_surface.py"
     compile(code, str(path), "exec")
     path.write_text(code, encoding="utf-8")
@@ -217,6 +254,148 @@ async def source_geometry_diagnostic(ws, page_url, viewer_url, *, identity, orig
         print("RDP_CI_GEOMETRY_TRACE=" + json.dumps(report, sort_keys=True), flush=True)
 
 
+# Read-only, passive event capture in the verified inner frame's isolated
+# world. Never focus, click, dispatch, suppress, or modify any element.
+INPUT_EVENTS = frozenset({"pointermove", "pointerdown", "pointerup", "pointercancel",
+                          "mousemove", "mousedown", "mouseup", "click", "focus", "blur"})
+INPUT_TRACE_INSTALL = r'''(() => {
+  const c=document.querySelector('#viewport > canvas#canvas');
+  if(!c||document.querySelectorAll('#canvas').length!==1)return false;
+  const events=[], cap=96;
+  let dropped=0;
+  const names=['pointermove','pointerdown','pointerup','pointercancel','mousemove',
+    'mousedown','mouseup','click','focus','blur'];
+  const observe=e=>{
+    if(events.length>=cap){dropped++;return;}
+    const r=c.getBoundingClientRect();
+    const x=(e.clientX-r.left)/r.width,y=(e.clientY-r.top)/r.height;
+    const pos=Number.isFinite(x)&&Number.isFinite(y);
+    events.push({kind:e.type,trusted:e.isTrusted===true,canvas:e.target===c,
+      focused:document.activeElement===c,document_focused:document.hasFocus(),
+      center:pos&&Math.abs(x-.5)<=.045&&Math.abs(y-.5)<=.09,
+      in_canvas:pos&&x>=0&&x<=1&&y>=0&&y<=1,
+      button:Number.isInteger(e.button)?e.button:-1,
+      buttons:Number.isInteger(e.buttons)?e.buttons:0});
+  };
+  for(const name of names)document.addEventListener(name,observe,{capture:true,passive:true});
+  globalThis.__cfCiInputTrace=()=>({events:events.slice(),dropped,
+    canvas_focused:document.activeElement===c,document_focused:document.hasFocus()});
+  return true;
+})()'''
+INPUT_TRACE_READ = "typeof globalThis.__cfCiInputTrace==='function'?globalThis.__cfCiInputTrace():null"
+INPUT_BOOLEAN = frozenset({"trusted", "canvas", "focused", "document_focused", "center", "in_canvas"})
+
+
+def filter_input_trace(value):
+    """Export only a fixed event vocabulary, booleans and bounded buttons."""
+    if not isinstance(value, dict) or not isinstance(value.get("events"), list):
+        return None
+    result = {"events": []}
+    for event in value["events"][:96]:
+        if not isinstance(event, dict) or not isinstance(event.get("kind"), str) or event["kind"] not in INPUT_EVENTS:
+            continue
+        clean = {"kind": event["kind"]}
+        for key in INPUT_BOOLEAN:
+            if type(event.get(key)) is bool:
+                clean[key] = event[key]
+        for key in ("button", "buttons"):
+            if type(event.get(key)) is int and -1 <= event[key] <= 31:
+                clean[key] = event[key]
+        result["events"].append(clean)
+    for key in ("document_focused", "canvas_focused"):
+        if type(value.get(key)) is bool:
+            result[key] = value[key]
+    if type(value.get("dropped")) is int and 0 <= value["dropped"] <= 1000000:
+        result["dropped"] = value["dropped"]
+    return result
+
+
+class InputTrace:
+    """Correlate the existing exercise phases and CDP acknowledgements with
+    content-blind relay totals, and read the actual passive browser events.
+    Observations cannot authorize input or change the exercise result.
+    """
+    def __init__(self):
+        self.context = None
+        self.tree = None
+        self.ident = 910000
+        self.install_status = "not_started"
+        self.samples = []
+
+    async def rpc(self, socket, method, params=None):
+        self.ident += 1
+        return await asyncio.wait_for(worker._rpc(socket, self.ident, method, params), .75)
+
+    async def anchored(self, socket, page_url, viewer_url, expected):
+        tree = worker._tree(await self.rpc(socket, "Page.getFrameTree"),
+                            worker._url_identity(page_url), viewer_url)
+        require(tree == expected, "input_trace_tree_changed")
+
+    async def install(self, socket, page_url, viewer_url, tree):
+        try:
+            await self.anchored(socket, page_url, viewer_url, tree)
+            world = await self.rpc(socket, "Page.createIsolatedWorld", {
+                "frameId": tree[1], "worldName": "clientflow-ci-passive-input-observer"})
+            context = world.get("executionContextId")
+            require(type(context) is int and context > 0, "input_trace_world")
+            reply = await self.rpc(socket, "Runtime.evaluate", {"contextId": context,
+                "expression": INPUT_TRACE_INSTALL, "returnByValue": True, "silent": True})
+            require("exceptionDetails" not in reply and reply.get("result", {}).get("value") is True,
+                    "input_trace_not_installed")
+            await self.anchored(socket, page_url, viewer_url, tree)
+            self.context, self.tree = context, tree
+            self.install_status = "installed"
+        except Exception:
+            self.install_status = "unavailable"
+
+    def record(self, wire, phase, kind):
+        if len(self.samples) < 96:
+            self.samples.append({"phase": phase, "kind": kind,
+                "relay_to_peer": wire.out_bytes, "relay_from_peer": wire.in_bytes})
+
+    async def read(self, socket, page_url, viewer_url):
+        if self.context is None:
+            return None
+        try:
+            await self.anchored(socket, page_url, viewer_url, self.tree)
+            reply = await self.rpc(socket, "Runtime.evaluate", {"contextId": self.context,
+                "expression": INPUT_TRACE_READ, "returnByValue": True, "silent": True})
+            require("exceptionDetails" not in reply, "input_trace_read_failed")
+            await self.anchored(socket, page_url, viewer_url, self.tree)
+            return filter_input_trace(reply.get("result", {}).get("value"))
+        except Exception:
+            return None
+
+    async def exercise(self, socket, *, original, exercise_class, wire, **kwargs):
+        base_step, base_rpc = exercise_class.step, exercise_class.rpc
+
+        def step(driver, phase):
+            result = base_step(driver, phase)
+            self.record(wire, driver.phase, "phase_start")
+            return result
+
+        async def rpc(driver, method, params=None):
+            kind = (params or {}).get("type")
+            observed = method == "Input.dispatchMouseEvent" and kind in (
+                "mouseMoved", "mousePressed", "mouseReleased", "mouseWheel")
+            if observed:
+                self.record(wire, driver.phase, kind+"_sent")
+            result = await base_rpc(driver, method, params)
+            if observed:
+                self.record(wire, driver.phase, kind+"_ack")
+            return result
+
+        self.record(wire, "initial", "exercise_started")
+        try:
+            with patch.object(exercise_class, "step", step), patch.object(exercise_class, "rpc", rpc):
+                return await original(socket, **kwargs)
+        finally:
+            self.record(wire, "final", "exercise_ended")
+            events = await self.read(socket, kwargs["page_url"], kwargs["viewer_url"])
+            print("RDP_CI_INPUT_TRACE=" + json.dumps({"observer":self.install_status,
+                "samples": self.samples, "browser":events}, sort_keys=True), flush=True)
+
+
 # FreeRDP log messages can contain usernames, paths and certificates. Export
 # only fixed diagnostic classes and the documented ERRCONNECT/STATE tokens.
 SHADOW_CLASSES = {
@@ -245,6 +424,21 @@ def shadow_log_summary(raw):
         error_codes.update(re.findall(r"\bERRCONNECT_[A-Z0-9_]{1,48}\b", line))
     return {"levels": levels, "classes": counts, "states": sorted(states)[:24],
             "error_codes": sorted(error_codes)[:24]}
+
+
+X11_EVENT_NAMES = frozenset({"RawButtonPress", "RawButtonRelease", "ButtonPress", "ButtonRelease",
+                             "RawMotion", "Motion", "Enter", "Leave", "FocusIn", "FocusOut"})
+
+
+def x11_input_summary(raw):
+    # xinput's raw log is private and can include device IDs, coordinates,
+    # and key codes. Only aggregate fixed pointer/focus event names leave CI.
+    counts = dict.fromkeys(sorted(X11_EVENT_NAMES), 0)
+    for kind in re.findall(rb"(?m)^[ \t]*EVENT type\s+\d+\s+\(([A-Za-z]+)\)", raw):
+        value = kind.decode("ascii")
+        if value in counts:
+            counts[value] += 1
+    return counts
 
 async def stop_process(process):
     if process is not None and process.returncode is None:
@@ -386,8 +580,8 @@ async def run(raw):
         env.update(GDK_BACKEND="x11", GTK_A11Y="none", XDG_SESSION_TYPE="x11")
         surface = prepare_surface(root)
         sock = root / "shadow.sock"
-        wm = peer = None
-        shadow_log = None
+        wm = peer = xinput = None
+        shadow_log = xinput_log = None
         wire = None
         processes = []
         real_spawn = subprocess.Popen
@@ -425,6 +619,14 @@ async def run(raw):
             require(sock.is_socket() and stat.S_ISSOCK(sock.lstat().st_mode), "shadow_private_socket_not_ready")
             require(fingerprint is not None, "shadow_complete_certificate_not_ready")
             stage("real_shadow_tls_certificate_pinned")
+            # Passive monitor of the disposable X11 root, not an input source.
+            # Failure to obtain this supporting trace cannot create a PASS.
+            xinput_log = (root / "xinput.log").open("w+b")
+            try:
+                xinput = await asyncio.create_subprocess_exec("stdbuf", "-oL", "xinput", "test-xi2", "--root",
+                    env=env, stdin=subprocess.DEVNULL, stdout=xinput_log, stderr=subprocess.STDOUT)
+            except OSError:
+                xinput = None
             header = protocol.validate_header({"type": "job", "client_id": 37,
                 "session_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4()),
                 "seed": "a" * 64, "physical_display": {"width": SIZE[0], "height": SIZE[1]},
@@ -445,11 +647,21 @@ async def run(raw):
             # Patch only the worker module, not global subprocess.Popen; GTK
             # and the actual RDP server must retain their normal launch paths.
             original_geometry = worker.source_geometry
+            original_exercise = worker.exercise_native_functional
+            from clientflow_runtime.native_rdp_browser_exercise import Exercise
+            input_trace = InputTrace()
             async def observed_geometry(ws, page_url, viewer_url, *, identity):
-                return await source_geometry_diagnostic(ws, page_url, viewer_url,
+                result = await source_geometry_diagnostic(ws, page_url, viewer_url,
                     identity=identity, original=original_geometry)
+                # Install before the GTK challenge's original clock starts.
+                await input_trace.install(ws, page_url, viewer_url, result[1])
+                return result
+            async def observed_exercise(ws, **kwargs):
+                return await input_trace.exercise(ws, original=original_exercise,
+                    exercise_class=Exercise, wire=wire, **kwargs)
             with patch.object(worker, "trusted_chrome", ci_browser), patch.object(worker, "subprocess", launcher), \
-                    patch.object(worker, "source_geometry", observed_geometry):
+                    patch.object(worker, "source_geometry", observed_geometry), \
+                    patch.object(worker, "exercise_native_functional", observed_exercise):
                 await asyncio.wait_for(worker.run_browser(wire, header, bodies, startup_timeout=90), 205)
             require(wire.browser_closed and wire.completed and len(processes) == 1
                     and processes[0].poll() is not None, "test_cleanup_unverified")
@@ -483,7 +695,20 @@ async def run(raw):
                 finally:
                     if shadow_log is not None:
                         shadow_log.close()
-                    await stop_process(wm)
+                    try:
+                        alive = xinput is not None and xinput.returncode is None
+                        await stop_process(xinput)
+                        if xinput_log is not None:
+                            xinput_log.seek(0, os.SEEK_END)
+                            size = xinput_log.tell()
+                            xinput_log.seek(max(0, size - 65536))
+                            print("RDP_CI_X11_TRACE=" + json.dumps({"monitor_alive_before_cleanup":alive,
+                                "truncated":size > 65536, "events":x11_input_summary(xinput_log.read(65536))},
+                                sort_keys=True), flush=True)
+                    finally:
+                        if xinput_log is not None:
+                            xinput_log.close()
+                        await stop_process(wm)
 
 
 if __name__ == "__main__":
