@@ -19,6 +19,17 @@ import prove_clientflow_native_rdp_functional_ci as ci
 
 
 class DiagnosticHarnessTests(unittest.TestCase):
+    def test_only_disposable_browser_window_receives_vertical_reserve(self):
+        args = ["chrome", "--headless=new", "--window-size=2880,1440", "about:blank"]
+        self.assertEqual(ci.ci_window_args(args),
+                         ["chrome", "--headless=new", "--window-size=2880,1504", "about:blank"])
+        self.assertEqual(ci.SIZE, (2560, 1080))
+        self.assertEqual(args[2], "--window-size=2880,1440")
+        for invalid in (args[:2], args + ["--window-size=100,100"],
+                        ["chrome", "--window-size=2880,1441"]):
+            with self.assertRaisesRegex(RuntimeError, "ci_window_size_binding"):
+                ci.ci_window_args(invalid)
+
     def test_certificate_must_be_complete_unique_and_parseable(self):
         key = ec.generate_private_key(ec.SECP256R1())
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ci-only")])

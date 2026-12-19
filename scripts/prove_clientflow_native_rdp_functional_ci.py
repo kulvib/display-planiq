@@ -31,6 +31,10 @@ from prove_clientflow_native_rdp_browser_start import (
 from clientflow_runtime.native_rdp_input_challenge import FUNCTIONAL_SECONDS, PHASES
 
 SIZE = (2560, 1080)
+# This CI runner measured a 1067-pixel viewer viewport with the worker's
+# 1440-pixel requested browser height. Keep the 1080-pixel framebuffer and
+# reserve another 64 pixels only in the disposable headless browser window.
+CI_BROWSER_VERTICAL_RESERVE = 64
 READY = b"CLIENTFLOW_RDP_INPUT_MAPPED_V1\n"
 COMPLETE = b"CLIENTFLOW_RDP_INPUT_COMPLETED_V1\n"
 
@@ -42,6 +46,14 @@ def require(value, stage):
 
 def stage(name):
     print("NATIVE_RDP_FUNCTIONAL_CI_STAGE=" + name, flush=True)
+
+
+def ci_window_args(args):
+    original = f"--window-size={SIZE[0]+320},{SIZE[1]+360}"
+    require(args.count(original) == 1 and sum(a.startswith("--window-size=") for a in args) == 1,
+            "ci_window_size_binding")
+    return [f"--window-size={SIZE[0]+320},{SIZE[1]+360+CI_BROWSER_VERTICAL_RESERVE}"
+            if a == original else a for a in args]
 
 
 def certificate_fingerprint(path):
@@ -421,6 +433,7 @@ async def run(raw):
 
             def spawn(args, **kwargs):
                 require("--no-sandbox" not in args and args[-1] == "about:blank", "test_browser_launcher")
+                args = ci_window_args(args)
                 process = real_spawn([args[0], "--no-sandbox", "--no-proxy-server",
                     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
                     *args[1:]], **kwargs)

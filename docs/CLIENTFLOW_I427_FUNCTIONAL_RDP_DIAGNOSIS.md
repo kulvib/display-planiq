@@ -94,3 +94,18 @@ status, not a proof of desktop painting or physical input. The public
 viewer/probe code changes are draft-only and must not be deployed without
 review and the normal release process. The CI display size and original
 geometry checks remain unchanged pending the next real run.
+
+## I430 — actual CI confirmation of status fix and independent geometry gap
+
+Run `50504753101` passed the ten JavaScript transport/viewer tests and seven
+harness checks. Its real Chromium iframe now reached `connected` and
+`status_hidden=true`; 120 geometry clips succeeded (previously zero).
+Still, the worker correctly denied native readiness: the unchanged 2560×1080
+framebuffer was fitted to 2529×1067 in a 2858×1067 viewport. The 2880×1440
+requested Chrome window had an observed outer CSS viewport of 2880×1297.
+The 13-pixel native-height shortfall is separately observable. The CI-only
+launcher therefore allocates 64 additional vertical pixels while keeping
+the exact framebuffer and all production geometry and physical acceptance
+rules. The next real browser run must still prove native fit and actual
+GTK marker input; it cannot grant physical qualification. No production
+worker/browser sizing or physical environment is changed.
