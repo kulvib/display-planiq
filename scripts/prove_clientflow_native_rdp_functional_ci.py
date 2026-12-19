@@ -14,7 +14,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import ssl
 import stat
 import subprocess
 import sys
@@ -22,6 +21,8 @@ import tempfile
 import time
 import types
 from unittest.mock import patch
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
 import uuid
 
 from prove_clientflow_native_rdp_browser_start import (
@@ -41,6 +42,28 @@ def require(value, stage):
 
 def stage(name):
     print("NATIVE_RDP_FUNCTIONAL_CI_STAGE=" + name, flush=True)
+
+
+def certificate_fingerprint(path):
+    """Accept only one complete parseable public certificate, never a partial file."""
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        raw = path.read_bytes()
+        if len(raw) > 65536:
+            return None
+        # FreeRDP may create the path before writing the complete PEM, or
+        # append public descriptive text. Parse the exact certificate block.
+        begins, ends = b"-----BEGIN CERTIFICATE-----", b"-----END CERTIFICATE-----"
+        if raw.count(begins) != 1 or raw.count(ends) != 1:
+            return None
+        start = raw.index(begins)
+        end = raw.index(ends) + len(ends)
+        if end <= start:
+            return None
+        return x509.load_pem_x509_certificate(raw[start:end] + b"\n").fingerprint(hashes.SHA256()).hex()
+    except (OSError, ValueError):
+        return None
 
 
 def prepare_surface(directory):
@@ -231,16 +254,17 @@ async def run(raw):
             peer = await asyncio.create_subprocess_exec(shadow, "/ipc-socket:" + str(sock),
                 "-auth", "+may-view", "+may-interact", "/sec:tls", env=env,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            cert = None
+            fingerprint = None
             for _ in range(100):
                 require(peer.returncode is None, "shadow_server_exited")
                 found = list(root.rglob("shadow.crt"))
                 if sock.is_socket() and len(found) == 1:
-                    cert = found[0]
-                    break
+                    fingerprint = certificate_fingerprint(found[0])
+                    if fingerprint is not None:
+                        break
                 await asyncio.sleep(.2)
-            require(cert is not None and stat.S_ISSOCK(sock.lstat().st_mode), "shadow_private_socket_not_ready")
-            fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text("ascii"))).hexdigest()
+            require(sock.is_socket() and stat.S_ISSOCK(sock.lstat().st_mode), "shadow_private_socket_not_ready")
+            require(fingerprint is not None, "shadow_complete_certificate_not_ready")
             stage("real_shadow_tls_certificate_pinned")
             header = protocol.validate_header({"type": "job", "client_id": 37,
                 "session_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4()),

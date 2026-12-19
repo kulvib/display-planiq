@@ -1,5 +1,10 @@
 """Host-free tests of the CI diagnostic harness, not functional RDP evidence."""
 import asyncio
+from datetime import datetime, timedelta, timezone
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from pathlib import Path
 import sys
 import tempfile
@@ -11,6 +16,26 @@ import prove_clientflow_native_rdp_functional_ci as ci
 
 
 class DiagnosticHarnessTests(unittest.TestCase):
+    def test_certificate_must_be_complete_unique_and_parseable(self):
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ci-only")])
+        now = datetime.now(timezone.utc)
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                .public_key(key.public_key()).serial_number(1)
+                .not_valid_before(now - timedelta(minutes=1))
+                .not_valid_after(now + timedelta(minutes=1)).sign(key, hashes.SHA256()))
+        pem = cert.public_bytes(serialization.Encoding.PEM)
+        expected = cert.fingerprint(hashes.SHA256()).hex()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "shadow.crt"
+            self.assertIsNone(ci.certificate_fingerprint(path))
+            for broken in (pem[:len(pem)//2], pem + pem, b"not a certificate"):
+                path.write_bytes(broken)
+                self.assertIsNone(ci.certificate_fingerprint(path))
+            for valid in (pem, pem + b"\nPublic certificate description\n"):
+                path.write_bytes(valid)
+                self.assertEqual(ci.certificate_fingerprint(path), expected)
+
     def test_platform_adapter_preserves_actual_input_challenge_and_source(self):
         source = ci.ROOT / "client/runtime/clientflow_runtime"
         original = (source / "native_rdp_input_surface.py").read_bytes()
