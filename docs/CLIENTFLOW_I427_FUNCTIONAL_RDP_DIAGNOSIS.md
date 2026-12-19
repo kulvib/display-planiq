@@ -1,0 +1,225 @@
+# I427 — functional RDP evidence gap, independent CI diagnostic
+
+## Evidence and scope
+
+Authoritative reviewed main: `c6e8d775b7e34006ac33de4cdc84dbd55537f44f`.
+The 2026-12-19 live workflow run `50486421173` reported 29 PASS, four
+NOT_OBSERVED, zero FAIL. Release 1267 remains installed; its three
+current-epoch official RD attempts have been exhausted. All three reached
+`root_mapped` and stopped at `input_pointer_armed_pixels` with
+`marker_nonuniform_mismatch`. Transport alone cannot prove input. A separate
+ordinary physical manual diagnostic demonstrated the five gestures, not an
+authenticated qualification receipt. Repeating the CDP click with verified
+canvas focus still did not advance the arm marker. A startup-instrumentation
+variant stopped before confirming ordinary RD geometry. None establishes a
+specific underlying FreeRDP, compositor or GTK defect.
+
+The three native functional gates require the same independent root, browser
+and relay completion journal. The fourth gate also requires a trusted
+ordinary operator receipt with actual simultaneous RD and Livestream,
+playback and tab visibility. Machine-only media overlap is supporting evidence,
+not a substitute. See `clientflow_automated_qualification.py` and
+`clientflow_native_rdp_qualification.py`.
+
+The existing Chromium startup proof ends at the first RDP negotiation bytes;
+its coordinated proof uses a stand-in RD page and synthetic HLS. The current
+focus regression verifies DOM focus rather than a delivered physical input.
+This leaves the browser-to-RDP-to-input test boundary uncovered.
+
+## New test lane
+
+The new PR-scoped CI diagnostic runs the exact production-built RDP browser,
+pinned WASM, actual dedicated headless Chromium and unchanged Python browser
+exercise. A real FreeRDP shadow TLS server shares a disposable Xvfb desktop.
+Its only listener is a Unix socket under a private temporary directory; test
+credentials and a synthetic root authorization are used solely on that
+isolated socket. No Render, physical client, production credentials, or
+release authority are used. The disposable GTK surface is copied from source;
+only its platform lookup is adapted to X11, plus a bounded fixed-action trace
+before the existing input guard. Real event handlers, geometry checks, marker
+state machine, actual image observations, completion and deadlines remain.
+No result is injected into the official journal. The X11 setup is **not**
+claimed to match the physical Ubuntu GNOME Wayland environment.
+
+If the independent test fails before connection or mapping, report the
+fixture stage and fix only the fixture. If it reproduces the same input
+failure, compare actual callback evidence against the browser stage. If it
+passes, this narrows the physical investigation to differences between the
+X11 test and GNOME/Wayland/host environment, without proving causation. No
+root-cause patch is justified by any of these results alone.
+
+No existing CI gate is weakened, removed or replaced; the additional workflow
+runs separately on scoped PR changes. No change to release 1267, attempt
+counters, evidence readers, deployment, or official qualification. Do not
+merge or use this diagnostic as a physical PASS. Do not run another official
+attempt merely because the CI diagnostic is green.
+
+## I428 — first completed TLS/relay observation, readiness gap
+
+Run `50502898230` completed all four harness checks and verified the private
+X11 server certificate. The exact browser opened the RDP tunnel and exchanged
+34,598 inbound and 4,289 outbound bytes, but `source_geometry` failed before
+`root_mapped` or any gesture. This does not establish an RDP desktop or a
+physical input defect. The fixture therefore records allowlisted geometry
+fields from the existing readiness checks, the precise `_clip` stage (if
+reached), one bounded DOM observation only after readiness has failed, and
+sanitized FreeRDP server log classes. The original source-geometry function,
+physical marker lifecycle, timeout, and all success conditions remain in
+force. No secret, raw browser message, raw server log or RDP payload is printed.
+The failure is intentionally still a failing CI test until actual readiness
+and all gestures are demonstrated.
+
+## I429 — independently reproduced lost transport status transition
+
+Run `50504201477` passed seven harness tests and recorded 127 null readiness
+observations without reaching `_clip`. After transport had exchanged 34,598
+inbound and 4,289 outbound bytes, the real iframe still showed `connecting`
+with `status_hidden=false`. The 2560×1080 canvas also exceeded the observed
+1067-pixel viewport height. Server logs did not establish a specific TLS or
+RDP protocol failure. This does not reproduce the physical input-marker
+failure, because it precedes the GTK exercise.
+
+Two distinct deterministic regressions explain how bidirectional transport
+progress can be lost even with correct packet counters. The probe drops
+callbacks within one second and never flushes the pending observation on
+its timer. The viewer then suppresses the first bidirectional observation
+if less than three seconds have elapsed since the previous report. The new
+tests fail on those exact source paths independently, and an integrated
+test runs both actual JS files with a controlled clock and fake socket.
+The probe now flushes only coalesced pending observations; the viewer reports
+the initial bidirectional transition before applying its existing telemetry
+throttle. No transport deadlines, security controls, input evidence or
+physical acceptance conditions are changed. `Forbundet` remains a transport
+status, not a proof of desktop painting or physical input. The public
+viewer/probe code changes are draft-only and must not be deployed without
+review and the normal release process. The CI display size and original
+geometry checks remain unchanged pending the next real run.
+
+## I430 — actual CI confirmation of status fix and independent geometry gap
+
+Run `50504753101` passed the ten JavaScript transport/viewer tests and seven
+harness checks. Its real Chromium iframe now reached `connected` and
+`status_hidden=true`; 120 geometry clips succeeded (previously zero).
+Still, the worker correctly denied native readiness: the unchanged 2560×1080
+framebuffer was fitted to 2529×1067 in a 2858×1067 viewport. The 2880×1440
+requested Chrome window had an observed outer CSS viewport of 2880×1297.
+The 13-pixel native-height shortfall is separately observable. The CI-only
+launcher therefore allocates 64 additional vertical pixels while keeping
+the exact framebuffer and all production geometry and physical acceptance
+rules. The next real browser run must still prove native fit and actual
+GTK marker input; it cannot grant physical qualification. No production
+worker/browser sizing or physical environment is changed.
+
+## I431 — trace the reproduced physical-failure boundary
+
+Run `50505063127` passed all ten JS and eight harness checks, established
+native-fit readiness with a 2858×1131 viewport and an actual 2560×1080
+framebuffer, and reached the GTK mapped/painted protocol. It independently
+reproduced `input_pointer_armed_pixels / marker_nonuniform_mismatch`, the
+same stage and observation as the three exhausted physical attempts. There
+was no recorded positive GTK callback; the reason is not yet established.
+
+This diagnostic adds a strictly bounded, passive event observer in the
+verified inner iframe's isolated CDP world, installed before the GTK
+challenge begins. It never dispatches input, changes focus or prevents
+events. It records only fixed event kinds, trusted/canvas/focus/center
+booleans and bounded mouse button fields. It samples content-blind relay
+byte totals alongside the existing exercise phases and CDP acknowledgements.
+The private X11 root has a passive XI2 event monitor; only fixed pointer
+and focus aggregate counts are exported, not raw logs, coordinates or
+keys. The disposable GTK copy records fixed callback/guard, center/single
+classification, marker transition and redraw/leave states without exposing
+marker values or changing the guard, challenge, geometry, event order,
+deadlines or completion contract. Missing diagnostic data proves no absence
+of input. These data are diagnostic only and never satisfy a qualification
+gate. No production source changes beyond the already reviewed draft status
+fixes, no physical attempts, credentials, Render writes, evidence mutation,
+or release promotion.
+
+## I432 — narrow diagnosis to X11 window delivery
+
+Run `50507667181` passed 12 harness checks and the ten JS tests. Native fit
+and initial GTK marker paint succeeded. Chromium's passive observer recorded
+trusted center-canvas `pointerdown`, `mousedown`, `pointerup`, `mouseup` and
+`click`, with both frame and canvas focused. Relay outbound totals advanced
+from 4356 to 4452 during the arm sequence. The isolated X11 observer recorded
+one raw button press and one raw button release, with zero observed raw motion.
+No GTK callback or armed draw was recorded. The unchanged exercise failed at
+`input_pointer_armed_pixels / marker_nonuniform_mismatch`. This locates the
+observable gap after raw X11 button reception but before the recorded GTK
+challenge callback in this CI reproducer. It does not identify the physical
+GNOME/Wayland root cause or the X11 window receiving the button.
+
+The next CI-only trace uses read-only `xdotool`/`xwininfo` queries against the
+unique, visible fixture title. In a bounded independent coroutine it samples
+pointer location relative to the fixture, exact client/descendant/frame target,
+window focus and EWMH active window, alongside the exercise phase before and
+after the sample and opaque relay byte totals. A location over a WM frame is
+distinct from proof of event delivery; a missing/ambiguous window is explicitly
+unidentified. No pointer movement, input injection, active-window change,
+raw coordinates, window IDs, or arbitrary titles are exported. The original
+input sequence and clock are untouched; this observation does not add a gate.
+
+## I433 — controlled observer comparison (CI only)
+
+The two executions of run `50508142838` (attempts 1 and 2, same commit
+`372b0e4ca050cad513684e1946e2533997822748`) both completed all original
+functional input and presentation observations, including the actual GTK
+compositor challenge and cleanup, with 13 harness checks and ten JS tests.
+The only new change from I431 affecting the exercise environment was the
+independent target sampler and its X11 query dependency; no production
+functional-input repair was demonstrated. A repeatable failure followed by
+two successes is not proof of a root cause or proof that the sampler itself
+is required, and none of these X11 runs grants physical Wayland qualification.
+
+To isolate that diagnostic variable, two separate hosted runners execute
+balanced sequences A-B-B-A and B-A-A-B, A being target sampler disabled and
+B being enabled. Each worker builds one archive and verifies its hash before
+every trial. Each trial starts a fresh private X server, shadow peer,
+browser and GTK fixture through unchanged initialization and strict
+functional checks. All other diagnostic hooks, dependencies and geometry
+are identical within each runner. The sampler mode is explicit and validated;
+disabled mode creates no target-sampling task. Every trial runs once and
+exports its actual exit code. A failure is retained, not retried until green;
+the job fails if any of its four trials fails. Both jobs run independently
+without fail-fast cancellation. The comparison can establish an association
+with this observer under the tested CI environment, not physical causality.
+No physical attempts, release, approval, deployment or evidence mutation.
+
+## I434 — discriminate native GDK delivery and initial click duration
+
+Run `50533165418` used the same PR merge commit
+`2ec931132f4c53f403f3f475405504b674412316` and byte-identical archive on both
+runners (SHA256 `df6eae83027bc992a932c6524fc9e0ed8787e4574b9adeddcc17eeb7d6b48880`).
+All 15 harness and 10 JS tests passed in both jobs. ABBA exits 1,1,0,0;
+BAAB exits 1,1,0,1. Target sampler disabled 2/4 PASS, enabled 1/4 PASS.
+All five failures were the identical arm-marker mismatch. Trusted center
+canvas button events and raw X11 button press/release were observed in every
+failed trial, but no GTK click press/release callback (three had only a
+motion callback). All three full successes had the original GTK center
+single click, armed redraw and subsequent original gestures/presentation.
+This shows the sampler is neither necessary nor sufficient in these trials.
+
+The next controlled experiment instruments the native GTK capture phase at
+the unique fixture window and drawing area, independently of the gesture
+callbacks. A small C helper is compiled against the signed distribution GTK4
+development packages only in the private CI harness; it avoids GdkEvent
+marshalling through older PyGObject releases. Both observers preserve
+propagation (return FALSE), export only bounded fixed event kinds, primary
+button, active/focused/surface-match booleans and timing, and never inject
+input or change focus. Binding is fail-closed to the unique expected window
+and its drawing area. Missing capture records alone cannot identify a
+physical failure. Existing callbacks/marker checks remain intact.
+
+The target sampler is disabled in all eight new trials. Four independent
+runners each build one archive and run a matched pair in order AB or BA
+(two repetitions per order). A uses the original immediate click; B adds
+a single 150 ms hold **after** the original initial arm press CDP ack and
+**before** the original release's existing frame/geometry guard. The hold is
+a diagnostic contrast, not an asserted fix or a new production timeout.
+No other gestures, click count, coordinates, frame checks, marker criteria,
+deadlines, or input paths change. Both modes employ identical native capture.
+The CDP trace records monotonic time and exact hold count. Every trial runs
+once in a fresh private Xvfb/peer/browser/GTK environment; all exits retained.
+Even eight successes would remain CI-only, not physical Wayland qualification.
+No release, merge, runtime mutation, or official qualification attempt.
