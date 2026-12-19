@@ -1,0 +1,55 @@
+# I427 — functional RDP evidence gap, independent CI diagnostic
+
+## Evidence and scope
+
+Authoritative reviewed main: `c6e8d775b7e34006ac33de4cdc84dbd55537f44f`.
+The 2026-12-19 live workflow run `50486421173` reported 29 PASS, four
+NOT_OBSERVED, zero FAIL. Release 1267 remains installed; its three
+current-epoch official RD attempts have been exhausted. All three reached
+`root_mapped` and stopped at `input_pointer_armed_pixels` with
+`marker_nonuniform_mismatch`. Transport alone cannot prove input. A separate
+ordinary physical manual diagnostic demonstrated the five gestures, not an
+authenticated qualification receipt. Repeating the CDP click with verified
+canvas focus still did not advance the arm marker. A startup-instrumentation
+variant stopped before confirming ordinary RD geometry. None establishes a
+specific underlying FreeRDP, compositor or GTK defect.
+
+The three native functional gates require the same independent root, browser
+and relay completion journal. The fourth gate also requires a trusted
+ordinary operator receipt with actual simultaneous RD and Livestream,
+playback and tab visibility. Machine-only media overlap is supporting evidence,
+not a substitute. See `clientflow_automated_qualification.py` and
+`clientflow_native_rdp_qualification.py`.
+
+The existing Chromium startup proof ends at the first RDP negotiation bytes;
+its coordinated proof uses a stand-in RD page and synthetic HLS. The current
+focus regression verifies DOM focus rather than a delivered physical input.
+This leaves the browser-to-RDP-to-input test boundary uncovered.
+
+## New test lane
+
+The new PR-scoped CI diagnostic runs the exact production-built RDP browser,
+pinned WASM, actual dedicated headless Chromium and unchanged Python browser
+exercise. A real FreeRDP shadow TLS server shares a disposable Xvfb desktop.
+Its only listener is a Unix socket under a private temporary directory; test
+credentials and a synthetic root authorization are used solely on that
+isolated socket. No Render, physical client, production credentials, or
+release authority are used. The disposable GTK surface is copied from source;
+only its platform lookup is adapted to X11, plus a bounded fixed-action trace
+before the existing input guard. Real event handlers, geometry checks, marker
+state machine, actual image observations, completion and deadlines remain.
+No result is injected into the official journal. The X11 setup is **not**
+claimed to match the physical Ubuntu GNOME Wayland environment.
+
+If the independent test fails before connection or mapping, report the
+fixture stage and fix only the fixture. If it reproduces the same input
+failure, compare actual callback evidence against the browser stage. If it
+passes, this narrows the physical investigation to differences between the
+X11 test and GNOME/Wayland/host environment, without proving causation. No
+root-cause patch is justified by any of these results alone.
+
+No existing CI gate is weakened, removed or replaced; the additional workflow
+runs separately on scoped PR changes. No change to release 1267, attempt
+counters, evidence readers, deployment, or official qualification. Do not
+merge or use this diagnostic as a physical PASS. Do not run another official
+attempt merely because the CI diagnostic is green.
