@@ -315,11 +315,19 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
       const w=f.contentWindow,d=f.contentDocument,c=d.getElementById('canvas');
       c.width=2560;c.height=1080;
       const ctx=c.getContext('2d');
-      function paint(marker){
+      function paint(marker,pointerMarker=null){
         for(let i=0;i<marker.length;i++){
+          const left=Math.floor(i*c.width/24);
+          const width=Math.floor((i+1)*c.width/24)-left;
           ctx.fillStyle=marker[i]==='0'?'#c02020':'#2020c0';
-          ctx.fillRect(Math.floor(i*c.width/24),0,
-            Math.floor((i+1)*c.width/24)-Math.floor(i*c.width/24),c.height);
+          ctx.fillRect(left,0,width,c.height);
+          if(pointerMarker!==null){
+            ctx.fillStyle=pointerMarker[i]==='0'?'#c02020':'#2020c0';
+            for(const [top,bottom] of [[.30,.44],[.56,.70]]){
+              ctx.fillRect(left,Math.floor(top*c.height),width,
+                Math.floor(bottom*c.height)-Math.floor(top*c.height));
+            }
+          }
         }
       }
       paint('MARKER');
@@ -373,7 +381,8 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
             const response=await fetch('/fixture/event',{method:'POST',
               headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
             if(!response.ok)throw Error('Synthetic event refused');
-            paint((await response.json()).marker);
+            const result=await response.json();
+            paint(result.marker,result.pointer_marker);
           });
         },{passive:false});
       }
@@ -440,7 +449,7 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
                         action(data["space"],data["unmodified"])
                     else:
                         raise ValueError("Unexpected synthetic event")
-                    raw=json.dumps({"marker":challenge.marker}).encode("ascii")
+                    raw=json.dumps({"marker":challenge.marker, "pointer_marker":challenge.pointer_marker}).encode("ascii")
                 self.send_response(200)
                 self.send_header("Content-Type","application/json")
                 self.send_header("Content-Length",str(len(raw)))
