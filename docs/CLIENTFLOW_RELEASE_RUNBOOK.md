@@ -2761,3 +2761,29 @@ component verification (APPROVED_RECOVERY_COMPONENTS=PASS_NOT_AUTHORIZED:2),
 all applicable green PR CI and green main CI before one coordinated deployment.
 The static review grants no physical PASS, rotation, deletion or promotion
 and does not bypass existing authenticated arm, retention or live gates.
+
+
+### 69F-I442 — exact 1268 recovery and local pair registration
+
+Closed revision 18 was merged by #633 to
+9d745786ad18ba0426fa83b006f182be82fca3b6 (main CI 50609271588 PASS).
+1268 source 278d7db9bf3aa06501c741f338f83f25df3a02fd, approved archive
+50607809044 and independent general audit 50608064697. Retain
+1255/1267/1268; do not promote or make 1268 ordinarily installable.
+Local pair audit 50608670951, job 156159804405, artifact 17358967682,
+ZIP SHA256 73c517b01891e8fdbc91b47ddf75e58b89e3f859eb0f7919e43b319f62c1a93c
+independently downloaded and checked against artifact metadata and job report.
+The audit checkout 8ba76da063700ca2f4860eaf18d5dcdbef121b2e has the same
+Git tree (1034531fc5b3717dff7fd5cb1580c2b896464337) as #633 merged main.
+Register exactly 1267 -> 1268 recovery and 1268 -> 1266 -> 1268 local
+return cycle, with 1267 the Server predecessor. Both original Git
+guard/unit component bytes match the existing SHA256 pins. Require the
+real archive CI to independently verify extracted components for both
+1267 and 1268 and emit APPROVED_RECOVERY_COMPONENTS=PASS_NOT_AUTHORIZED:2.
+No client source, registry, artifact, catalog, security policy, PASS criteria,
+attempt counter or runtime authority is changed by this registration PR.
+Full applicable PR CI and green main push CI are required before separately
+authorized coordinated deployment. Confirm fresh protected live inventory,
+capacity, lock/journal consistency and the closed startup rotation receipt;
+then use the existing machine arm and qualification path. This is not a
+physical PASS, installation, rollback, rotation or ordinary promotion.
