@@ -133,6 +133,19 @@ REVIEW_PINS = (
         "guard_sha256": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
         "unit_sha256": "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
     },
+    # 69F-I442: closed revision 18, exact original 1267/1268 components.
+    # Archive CI must independently verify both extracted component sets.
+    # Existing authenticated arm and live qualification gates remain required.
+    {
+        "registry_sha256": "a2fb720c230b374a6a9a141421df194da5e6e730a78b754d2b9b86baa4bb1255",
+        "source_release_id": "clientflow-1.4.17-seq-1267",
+        "target_release_id": "clientflow-1.4.18-seq-1268",
+        "source_bundle_sha256": "496c4343e86211e00f45a4e9c1e7b100a8c2e4c0d6238b70471bd2058b0eb09d",
+        "target_bundle_sha256": "5db03f1d6702c4021b6d4f35a5babbb641d91e63a37dc5b012e16598949b091d",
+        "target_source_commit": "278d7db9bf3aa06501c741f338f83f25df3a02fd",
+        "guard_sha256": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
+        "unit_sha256": "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
+    },
 )
 KEYS = {"registry_sha256", "source_release_id", "target_release_id",
         "source_bundle_sha256", "target_bundle_sha256", "target_source_commit",
