@@ -23,6 +23,43 @@ import prove_clientflow_native_rdp_functional_ci as ci
 
 
 class DiagnosticHarnessTests(unittest.TestCase):
+    def test_focus_fixture_waits_for_exact_viewer_before_starting_any_trial(self):
+        from unittest.mock import AsyncMock
+        import prove_clientflow_native_rdp_focus as focus
+
+        page="http://localhost:12345/qualification.html"
+        viewer="http://localhost:12345/native-rdp/viewer.html"
+        identity=("outer","loader")
+        tree=((*identity,page),"inner","inner-loader")
+
+        async def run():
+            geometry=AsyncMock(return_value=(focus.SOURCE,tree))
+            read=AsyncMock(side_effect=[False,True])
+            anchor=AsyncMock(return_value=tree)
+            driver=types.SimpleNamespace(tree=None,anchor=anchor)
+            with patch.object(focus,"source_geometry",geometry), \
+                    patch.object(focus,"Exercise",return_value=driver), \
+                    patch.object(focus,"evaluate",read):
+                result=await focus.wait_fixture_ready(None,page,viewer,identity)
+                self.assertEqual(result,tree)
+                self.assertEqual(driver.tree,tree)
+                geometry.assert_awaited_once_with(None,page,viewer,identity=identity)
+                self.assertEqual(read.await_count,2)
+                anchor.assert_awaited_once()
+
+            with patch.object(focus,"source_geometry",AsyncMock(return_value=((640,360),tree))):
+                with self.assertRaisesRegex(ValueError,"Unexpected focus fixture framebuffer"):
+                    await focus.wait_fixture_ready(None,page,viewer,identity)
+
+            driver.anchor=AsyncMock(side_effect=ValueError("changed frame"))
+            with patch.object(focus,"source_geometry",AsyncMock(return_value=(focus.SOURCE,tree))), \
+                    patch.object(focus,"Exercise",return_value=driver), \
+                    patch.object(focus,"evaluate",AsyncMock(return_value=True)):
+                with self.assertRaisesRegex(ValueError,"changed frame"):
+                    await focus.wait_fixture_ready(None,page,viewer,identity)
+
+        asyncio.run(run())
+
     def test_decoded_peer_trace_correlates_before_and_after_without_guessing(self):
         prefix = b"CF_PEER_STATUS=CONTEXT_BOUND\nCF_PEER_STATUS=BOUND\n"
         def event(scope, seq, move, button, down, region="center"):

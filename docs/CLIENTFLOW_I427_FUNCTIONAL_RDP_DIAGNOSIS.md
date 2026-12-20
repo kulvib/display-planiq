@@ -414,3 +414,37 @@ failure. A Python-only lane can report the JavaScript observer test as
 dependency-skipped rather than failing before JS execution. All Python
 and full functional RDP tests are unchanged. No product, physical gate,
 release, proof or runtime change.
+
+### I439 — cross-check the full CI fixture before successor source preparation
+
+The fourth nine-trial native RDP diagnostic series in `50539033289`
+again passed every actual private X11 shadow/GTK trial, bringing I437/I438
+to 36/36 complete engineering regressions. The Node observer dependency
+routing passed in the full backend CI `50539033237`; the sole failed proof
+lane in that run was the synthetic focus fixture in frontend core
+(job `155942438306`). It failed before the first control trial's first
+pixel check because the owned top-level page had committed but the exact
+viewer child frame had not appeared in Page.getFrameTree. This is
+consistent with asynchronous iframe startup, not evidence of a failed
+RDP gesture or the physical GNOME mechanism.
+
+The focus fixture now reuses the actual worker's bounded stable
+source-geometry preflight before starting any trial, checks the exact
+framebuffer, waits up to five seconds for its two synthetic documents
+and fixed fixture functions, and binds **all eight original trials** to
+that exact anchored frame tree. Any later frame change fails closed.
+No production startup timer, input, focus, pixel, trial deadline, gate,
+proof schema or release authority is changed. The new unit case verifies
+delayed readiness and stops for wrong framebuffer or changed frame.
+The actual Chromium focus control/treated trials remain mandatory.
+
+Henrik authorized only preparation of an immutable successor draft,
+not a new build, merge, technical approval, publication, deployment,
+registration or installation. Reviewed registry revision 17 is closed
+and has highest identity 1.4.17/1267, retained 1255/1266/1267. The
+registry implies proposed source identity 1.4.18/1268 under the version-
+neutral candidate contract. Exact archive/tag/build collision checks
+and applicable reviewed predecessor admission remain mandatory before
+any build. Do not alter 1267, existing archive, locks, attempt history,
+acceptance or ordinary order authority. The successor draft source
+identity will be prepared after full green CI. No physical PASS added.
