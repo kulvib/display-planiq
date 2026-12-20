@@ -141,3 +141,14 @@ physical observation is 29/33 (four NOT_OBSERVED, zero FAIL), on 1267.
 See the [RD diagnostic evidence and scope](docs/CLIENTFLOW_I427_FUNCTIONAL_RDP_DIAGNOSIS.md)
 and [release runbook](docs/CLIENTFLOW_RELEASE_RUNBOOK.md). CI proofs are not
 physical evidence; the independent 33-gate contract remains unchanged.
+
+### I446 — proposed immutable successor source (draft only)
+
+The proposed engineering source identity is ClientFlow 1.4.19 / 1269.
+The reviewed closed registry still targets 1268. No existing archive,
+registry, install or promotion authority is changed. The actual I445
+RD geometry correction is already merged and CI-verified, but not
+installed in the immutable 1268 runtime. The latest 1268 observation
+was 27/33 PASS, six NOT_OBSERVED and zero FAIL on 2026-12-20 at
+12:35:12 UTC. These proofs do not qualify a new installation. See
+[technical evidence](docs/CLIENTFLOW_I427_FUNCTIONAL_RDP_DIAGNOSIS.md).
