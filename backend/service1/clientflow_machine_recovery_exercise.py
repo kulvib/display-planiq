@@ -146,6 +146,19 @@ REVIEW_PINS = (
         "guard_sha256": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
         "unit_sha256": "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
     },
+    # Closed revision 19, exact original 1268/1269 components.
+    # Archive CI must independently verify both extracted component sets.
+    # Existing authenticated arm and live qualification gates remain required.
+    {
+        "registry_sha256": "68bb06f8392ff8674b759fed1e29e1bf4db62ef1185a0ac526324c85a5720b02",
+        "source_release_id": "clientflow-1.4.18-seq-1268",
+        "target_release_id": "clientflow-1.4.19-seq-1269",
+        "source_bundle_sha256": "5db03f1d6702c4021b6d4f35a5babbb641d91e63a37dc5b012e16598949b091d",
+        "target_bundle_sha256": "c422e83e5c892739fa2f71bb8c4a1454b86bd901b04f74a6bc727ba49161b801",
+        "target_source_commit": "fb146e6ba85b897acca42b34280935cbe6e25656",
+        "guard_sha256": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
+        "unit_sha256": "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
+    },
 )
 KEYS = {"registry_sha256", "source_release_id", "target_release_id",
         "source_bundle_sha256", "target_bundle_sha256", "target_source_commit",
