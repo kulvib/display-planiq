@@ -448,3 +448,25 @@ and applicable reviewed predecessor admission remain mandatory before
 any build. Do not alter 1267, existing archive, locks, attempt history,
 acceptance or ordinary order authority. The successor draft source
 identity will be prepared after full green CI. No physical PASS added.
+
+## I440 — immutable successor source preparation only
+
+The fifth independent 9/9 private X11 diagnostic series (50603784693)
+recorded nine REAL_BROWSER_RDP_GTK_REGRESSION_PASS_PHYSICAL_QUALIFICATION_FALSE
+results across jobs 156144416760, 156144417029 and 156144417056 on exact head
+91974c0a2745f891777322f345494e9b60951d5c, all with the same signed position
+study archive SHA256 df6eae83027bc992a932c6524fc9e0ed8787e4574b9adeddcc17eeb7d6b48880.
+Together with the preceding four series this is 45/45 isolated actual browser
+regressions, not GNOME physical acceptance. The source-only version proposal
+is 1.4.18 / 1268. The closed predecessor registry, catalog, security policy,
+release locks, physical installation, attempts, gate predicates and ordinary
+release authority are not modified. Candidate source must pass its own CI;
+a later separately authorized build must pass canonical collision checks.
+No new physical PASS is claimed.
+
+Exact I439 prerequisite PR workflows completed successfully: CI 50603784716,
+PostgreSQL 50603784694, reproducible FreeRDP WASM 50603784695 and the
+fifth native RD diagnostic 50603784693. Frontend core job 156144417402
+recorded FOCUS_FIXTURE_FRAME_AND_SCRIPTS_READY=PASS and
+NATIVE_RDP_QUALIFICATION_FOCUS_CHROMIUM=4/4_PASS, explicitly fixture-only.
+These precede the candidate metadata commit and do not certify its own CI.

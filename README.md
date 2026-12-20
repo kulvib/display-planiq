@@ -131,3 +131,13 @@ See `docs/PLANIQ_DISPLAY_68J8_QUALITY_REVIEW.md` for the scoped findings, eviden
 Current release readiness and the limits of historical recovery proofs: see [`68J-10 release readiness`](docs/PLANIQ_DISPLAY_68J10_RELEASE_READINESS.md). Do not use the historical 62B/62E release pins as a current backup inventory.
 
 69F-I43I publishes the exact closed corrective 1257 registry and source-reviewed machine activation gates after 69F-I43H live preflight. It is not ordinary release authorization or physical acceptance; see the release runbook.
+
+### I440 — proposed immutable successor source (draft only)
+
+The proposed engineering source identity is ClientFlow 1.4.18 / 1268.
+The reviewed closed registry still targets 1267; this change does not
+publish, register, approve, install or deploy a release. The last official
+physical observation is 29/33 (four NOT_OBSERVED, zero FAIL), on 1267.
+See the [RD diagnostic evidence and scope](docs/CLIENTFLOW_I427_FUNCTIONAL_RDP_DIAGNOSIS.md)
+and [release runbook](docs/CLIENTFLOW_RELEASE_RUNBOOK.md). CI proofs are not
+physical evidence; the independent 33-gate contract remains unchanged.
