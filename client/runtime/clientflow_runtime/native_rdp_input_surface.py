@@ -23,9 +23,9 @@ COMPLETE = "CLIENTFLOW_RDP_INPUT_COMPLETED_V1"
 
 def _cancel_input(challenge, redraw):
     """Revocation never requires a focused or ready surface."""
-    before = challenge.marker
+    before = (challenge.marker, challenge.pointer_marker)
     challenge.leave()
-    if challenge.marker != before:
+    if (challenge.marker, challenge.pointer_marker) != before:
         redraw()
 
 
@@ -73,6 +73,18 @@ def main():
                 x=i*width/24
                 cr.rectangle(x,0,(i+1)*width/24-x,height)
                 cr.fill()
+            # Separate auxiliary readiness bands, away from the original
+            # 1/8 and 7/8 samples and the center guide. Neither presentation
+            # nor any gesture marker changes on mere preposition motion.
+            pointer_marker=challenge.pointer_marker
+            if pointer_marker is not None:
+                for i,bit in enumerate(pointer_marker):
+                    cr.set_source_rgb(*((192/255,32/255,32/255) if bit=="0"
+                                          else (32/255,32/255,192/255)))
+                    x=i*width/24
+                    for y in (.30,.56):
+                        cr.rectangle(x,y*height,(i+1)*width/24-x,.14*height)
+                        cr.fill()
             # Center guide only, leaving both visual verification bands clear.
             for x,y in (LEFT,ARM,RIGHT):
                 cr.set_source_rgb(1,1,1)
@@ -95,11 +107,11 @@ def main():
             nonlocal final_at
             if not ready or not focused_surface() or time.monotonic()-started>=HARD_SECONDS:
                 return False
-            before = challenge.marker
+            before = (challenge.marker, challenge.pointer_marker)
             advanced = action(*args)
             # Arming, cancellation and phase changes all require a redraw.
             # Only actual completion starts the final hold timer.
-            if challenge.marker != before:
+            if (challenge.marker, challenge.pointer_marker) != before:
                 area.queue_draw()
             if advanced and challenge.phase == "complete":
                 final_at=time.monotonic()

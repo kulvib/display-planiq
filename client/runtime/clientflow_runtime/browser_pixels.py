@@ -40,11 +40,13 @@ def _paeth(a, b, c):
     return a if pa <= pb and pa <= pc else b if pb <= pc else c
 
 
-def observe_png(encoded, clip, *, marker=None):
+def observe_png(encoded, clip, *, marker=None, pointer_marker=None):
     """Strictly decode the bounded screenshot; optionally match a visual challenge."""
+    require(pointer_marker is None or marker is not None)
     if marker is not None:
         from .remote_desktop_visual_pattern import valid_marker, measure_scaled_pixels
-        require(valid_marker(marker))
+        require(valid_marker(marker) and (pointer_marker is None or
+                (valid_marker(pointer_marker) and pointer_marker != marker)))
     require(isinstance(encoded, str) and 0 < len(encoded) <= MAX_BASE64_BYTES)
     raw = base64.b64decode(encoded, validate=True)
     require(len(raw) <= MAX_PNG_BYTES and raw.startswith(b"\x89PNG\r\n\x1a\n"))
@@ -118,5 +120,5 @@ def observe_png(encoded, clip, *, marker=None):
               "nonuniform": any(b - a >= 16 for a, b in zip(low, high, strict=True))}
     if challenge_pixels is not None:
         result.update(measure_scaled_pixels(challenge_pixels,width=width,height=height,
-                      stride=stride,channels=channels,marker=marker))
+                      stride=stride,channels=channels,marker=marker,pointer_marker=pointer_marker))
     return result

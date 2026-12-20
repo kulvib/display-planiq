@@ -62,7 +62,7 @@ def _tree(result, expected_page, expected_viewer):
     return outer, inner["id"], inner["loaderId"]
 
 
-OBSERVATION_PHASES = frozenset(["not_started","frame_anchor","document_identity","frame_tree_before","isolated_world","geometry_before_dom","geometry_before_layout","screenshot","png_decode_and_marker","geometry_after_dom","geometry_after_layout","frame_tree_after","stable_geometry","marker_match","marker_uniform","marker_nonuniform_mismatch","geometry_before_surface","geometry_before_source","geometry_before_viewport","geometry_before_coordinates","geometry_before_mode","geometry_before_scale","geometry_before_centering","geometry_before_outer_viewport","geometry_before_bounds","geometry_before_sample","geometry_after_surface","geometry_after_source","geometry_after_viewport","geometry_after_coordinates","geometry_after_mode","geometry_after_scale","geometry_after_centering","geometry_after_outer_viewport","geometry_after_bounds","geometry_after_sample"])
+OBSERVATION_PHASES = frozenset(["not_started","frame_anchor","document_identity","frame_tree_before","isolated_world","geometry_before_dom","geometry_before_layout","screenshot","png_decode_and_marker","geometry_after_dom","geometry_after_layout","frame_tree_after","stable_geometry","marker_match","marker_uniform","marker_nonuniform_mismatch","pointer_marker_mismatch","geometry_before_surface","geometry_before_source","geometry_before_viewport","geometry_before_coordinates","geometry_before_mode","geometry_before_scale","geometry_before_centering","geometry_before_outer_viewport","geometry_before_bounds","geometry_before_sample","geometry_after_surface","geometry_after_source","geometry_after_viewport","geometry_after_coordinates","geometry_after_mode","geometry_after_scale","geometry_after_centering","geometry_after_outer_viewport","geometry_after_bounds","geometry_after_sample"])
 
 
 def _clip(value, metrics, source, *, mode="fit", zoom=100, expected_fullscreen=None,
@@ -120,7 +120,7 @@ def _clip(value, metrics, source, *, mode="fit", zoom=100, expected_fullscreen=N
 
 async def _observe_native_surface(socket, *, page_url, viewer_url, marker, source,
                                   mode="fit", zoom=100, expected_fullscreen=None,
-                                  expected_tree=None, diagnostic=None):
+                                  expected_tree=None, diagnostic=None, pointer_marker=None):
     """Read an exact fully visible RDP canvas twice around a real CDP pixel capture.
 
     The socket is an existing caller-owned dedicated Chrome page connection;
@@ -133,7 +133,9 @@ async def _observe_native_surface(socket, *, page_url, viewer_url, marker, sourc
             diagnostic(phase)
 
     mark("document_identity")
-    require(valid_marker(marker) and isinstance(source,tuple) and len(source)==2)
+    require(valid_marker(marker) and isinstance(source,tuple) and len(source)==2
+            and (pointer_marker is None or
+                 (valid_marker(pointer_marker) and pointer_marker != marker)))
     outer_url,inner_url=_url_identity(page_url),_url_identity(viewer_url)
     require(outer_url[:3]==inner_url[:3]
             and inner_url[3:]==("/native-rdp/viewer.html","",""))
@@ -163,7 +165,8 @@ async def _observe_native_surface(socket, *, page_url, viewer_url, marker, sourc
     screenshot=await _rpc(socket,105,"Page.captureScreenshot",
         {"format":"png","fromSurface":True,"captureBeyondViewport":False,"clip":clip})
     mark("png_decode_and_marker")
-    proof=observe_png(screenshot.get("data"),clip,marker=marker)
+    proof=observe_png(screenshot.get("data"),clip,marker=marker,
+                      **({"pointer_marker":pointer_marker} if pointer_marker is not None else {}))
     del screenshot
     after_value,after_clip=await geometry(106,"geometry_after")
     mark("frame_tree_after")
@@ -176,6 +179,9 @@ async def _observe_native_surface(socket, *, page_url, viewer_url, marker, sourc
         require(False)
     if proof["marker_visible"] is not True:
         mark("marker_nonuniform_mismatch")
+        require(False)
+    if pointer_marker is not None and proof.get("pointer_marker_visible") is not True:
+        mark("pointer_marker_mismatch")
         require(False)
     summary = {"source_width":source[0],"source_height":source[1],
             "display_width":value["width"],"display_height":value["height"],

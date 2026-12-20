@@ -10,6 +10,11 @@ from clientflow_runtime import native_rdp_input_challenge as q
 SEED="a"*64
 
 
+def arrive(c):
+    assert not c.motion(*q.RIGHT)
+    assert not c.motion(*q.ARM)
+
+
 def test_challenge_is_exact_distinct_balanced_and_seed_bound():
     first=q.markers(SEED)
     assert first==q.markers(SEED)
@@ -26,6 +31,7 @@ def test_ordered_local_input_receives_one_distinct_marker_per_step():
     seen=[c.marker]
     assert c.phase=="pointer"
     assert not c.motion(.25,.5)
+    arrive(c)
     assert not c.click_press(.5,.5,1)
     assert not c.click_release(.5,.5,1)
     assert c.marker==q.pointer_arm_marker(SEED)
@@ -66,6 +72,7 @@ def test_out_of_order_wrong_position_and_incomplete_gestures_cannot_pass():
     assert not c.click_release(.5,.5,1)
     c.leave()
     assert not c.motion(.25,.5)
+    arrive(c)
     assert not c.click_press(.5,.5,1)
     assert not c.click_release(.5,.5,1)
     assert c.motion(.25,.5)
@@ -141,6 +148,7 @@ def test_presentation_marker_stays_fixed_until_deliberate_arming_and_pointer():
         assert c.marker==initial and c.phase=="pointer"
     assert not c.click_release(*q.ARM,1)
     assert not c.motion(*q.LEFT)
+    arrive(c)
     assert not c.click_press(*q.ARM,1)
     assert not c.click_release(*q.ARM,1)
     assert c.marker==q.pointer_arm_marker(SEED)
@@ -210,19 +218,23 @@ def test_arm_checkpoint_is_distinct_bound_and_revoked_on_leave_or_new_press():
         c = q.InputChallenge(seed)
         assert not c.click_release(*q.ARM, 1)
         assert c.marker == initial[0]
+        arrive(c)
         c.click_press(*q.ARM, 1)
         assert not c.click_release(*q.RIGHT, 1)
         assert c.marker == initial[0]
+        arrive(c)
         c.click_press(*q.ARM, 1)
         assert not c.click_release(*q.ARM, 1)
         assert c.marker == armed and c.phase == "pointer"
         c.leave()
         assert c.marker == initial[0] and not c.motion(*q.LEFT)
+        arrive(c)
         c.click_press(*q.ARM, 1)
         c.click_release(*q.ARM, 1)
         assert c.marker == armed
         c.click_press(*q.RIGHT, 1)
         assert c.marker == initial[0] and not c.motion(*q.LEFT)
+        arrive(c)
         c.click_press(*q.ARM, 1)
         c.click_release(*q.ARM, 1)
         assert c.motion(*q.LEFT)
@@ -239,6 +251,7 @@ def test_surface_cancellation_revokes_armed_marker_without_positive_input_guard(
     redraw = lambda: redraws.append(challenge.marker)
     surface._cancel_input(challenge, redraw)
     assert redraws == []
+    arrive(challenge)
     challenge.click_press(*q.ARM, 1)
     challenge.click_release(*q.ARM, 1)
     assert challenge.marker == q.pointer_arm_marker(SEED)
@@ -248,3 +261,54 @@ def test_surface_cancellation_revokes_armed_marker_without_positive_input_guard(
     assert not challenge.motion(*q.LEFT)
     surface._cancel_input(challenge, redraw)
     assert redraws == [initial]
+
+
+def test_position_checkpoints_are_seed_bound_and_disjoint_from_acceptance_markers():
+    for seed in (SEED, "b"*64, "0"*64):
+        codes=q.pointer_position_markers(seed)
+        assert set(codes)=={"idle","right","center"}
+        assert len(set(codes.values()) | set(q.markers(seed)) | {q.pointer_arm_marker(seed)})==10
+        assert all(len(v)==24 and 6<=v.count("1")<=18 for v in codes.values())
+    assert q.pointer_position_markers(SEED)!=q.pointer_position_markers("b"*64)
+
+
+def test_first_press_requires_ordered_actual_arrival_and_rejects_stale_position():
+    codes=q.pointer_position_markers(SEED)
+    c=q.InputChallenge(SEED)
+    initial=c.marker
+    assert c.pointer_marker==codes["idle"]
+    assert not c.motion(*q.ARM) and c.pointer_marker==codes["idle"]
+    c.click_press(*q.ARM,1); c.click_release(*q.ARM,1)
+    assert c.marker==initial
+    assert not c.motion(*q.RIGHT) and c.pointer_marker==codes["right"]
+    assert c.marker==initial
+    # Center button coordinates alone cannot establish the arrival.
+    c.click_press(*q.ARM,1); c.click_release(*q.ARM,1)
+    assert c.marker==initial and c.pointer_marker==codes["idle"]
+    arrive(c)
+    assert c.pointer_marker==codes["center"] and c.marker==initial
+    c.leave()
+    assert c.pointer_marker==codes["idle"]
+    c.click_press(*q.ARM,1); c.click_release(*q.ARM,1)
+    assert c.marker==initial
+    arrive(c)
+    c.click_press(*q.ARM,1)
+    c.motion(*q.LEFT)
+    c.motion(*q.ARM)
+    c.click_release(*q.ARM,1)
+    assert c.marker==initial
+    arrive(c)
+    assert c.pointer_marker==codes["center"]
+    c.click_press(*q.ARM,1); c.click_release(*q.ARM,1)
+    assert c.marker==q.pointer_arm_marker(SEED) and c.pointer_marker is None
+    assert c.motion(*q.LEFT) and c.marker==q.markers(SEED)[1]
+
+
+def test_surface_cancellation_redraws_auxiliary_position_even_when_primary_unchanged():
+    from clientflow_runtime import native_rdp_input_surface as surface
+    c=q.InputChallenge(SEED)
+    initial=c.marker
+    arrive(c)
+    redraws=[]
+    surface._cancel_input(c,lambda: redraws.append(c.pointer_marker))
+    assert redraws==[q.pointer_position_markers(SEED)["idle"]] and c.marker==initial

@@ -42,10 +42,15 @@
     const snapshot = () => ({ ...state });
     // Exact packet counters, but only one diagnostic UI callback per second.
     let lastProgressAt = -Infinity;
+    let progressPending = false;
     const update = () => {
       if (stopped) return;
       const at = now();
-      if (at - lastProgressAt < 1000) return;
+      if (at - lastProgressAt < 1000) {
+        progressPending = true;
+        return;
+      }
+      progressPending = false;
       lastProgressAt = at;
       options.onProgress(snapshot());
     };
@@ -72,6 +77,9 @@
       } else if (elapsed >= 20000 && state.toAgentBytes > 0 &&
                  state.fromAgentBytes === 0) {
         fail("RDP-data blev sendt, men GNOME svarede ikke inden 20 sekunder. Kontrollér agentens TCP- og WSS-tællere.");
+      } else if (progressPending) {
+        // Flush the final coalesced packet counts even if no more data arrives.
+        update();
       }
     };
     class RdpSocket extends BaseWebSocket {

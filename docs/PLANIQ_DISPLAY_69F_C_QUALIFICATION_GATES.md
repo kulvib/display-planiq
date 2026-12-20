@@ -10,6 +10,17 @@ The original 69F-C historical design note is preserved verbatim below;
 its private staging and human acceptance instructions are superseded for
 the current ordinary workflow.
 
+## I440 qualification checkpoint (2026-12-20, source-only)
+
+The last official 1267 observation (workflow 50486421173, artifact 17308933310)
+recorded 29 PASS, four NOT_OBSERVED and zero FAIL. Three native RD gates
+share the missing genuine functional root/browser/relay exercise; concurrent
+Livestream and ordinary RD also requires the independent trusted operator
+browser receipt. The proposed 1268 candidate is not installed or accepted.
+The independent CI input regression is engineering evidence only, not a
+physical PASS; all 33 predicates and their freshness, boot, installation,
+authority and deployment binding requirements remain exactly as below.
+
 ## Canonical gate inventory
 
 The ordered identifiers are taken from

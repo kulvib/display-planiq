@@ -19,7 +19,7 @@ from prove_clientflow_native_rdp_browser_start import ci_browser
 
 from websockets.legacy.client import connect
 from clientflow_runtime.native_rdp_qualification_worker import (
-    page_server, wait_cdp, navigate_owned_page, confirm_owned_page, retire,
+    page_server, wait_cdp, navigate_owned_page, confirm_owned_page, source_geometry, retire,
 )
 from clientflow_runtime.native_rdp_browser_exercise import Exercise
 from clientflow_runtime.native_rdp_input_challenge import markers, ARM
@@ -102,8 +102,35 @@ async def evaluate(ex,expr):
         raise RuntimeError("Fixture evaluation failed")
     return result["result"]["value"]
 
-async def trial(ws,page,viewer,enabled):
+async def wait_fixture_ready(ws,page,viewer,identity):
+    # Outer navigation commits before the viewer iframe and module scripts
+    # necessarily finish loading. Reuse the production worker's read-only,
+    # bounded pre-mapping geometry preflight; do not retry an exercise or
+    # relax its frame fence, input, or pixel checks.
+    source,tree=await source_geometry(ws,page,viewer,identity=identity)
+    if source!=SOURCE:
+        raise ValueError("Unexpected focus fixture framebuffer")
     ex=Exercise(ws,page_url=page,viewer_url=viewer,source=SOURCE)
+    ex.tree=tree
+    async def ready():
+        while True:
+            result=await evaluate(ex,"""(() => {
+              const f=document.getElementById('frame'), d=f?.contentDocument;
+              return document.readyState==='complete' && d?.readyState==='complete'
+                && typeof window.fixtureFocus==='function'
+                && typeof f.contentWindow.resetFixture==='function'
+                && Array.isArray(f.contentWindow.events);
+            })()""")
+            if result is True:
+                await ex.anchor()
+                return tree
+            await asyncio.sleep(.1)
+    return await asyncio.wait_for(ready(),timeout=5)
+
+
+async def trial(ws,page,viewer,enabled,*,tree):
+    ex=Exercise(ws,page_url=page,viewer_url=viewer,source=SOURCE)
+    ex.tree=tree
     await ex.see(MARKER)
     assert await evaluate(ex,"window.fixtureFocus("+json.dumps(enabled)+")") is True
     await ex.click_control("fullscreen")
@@ -178,10 +205,12 @@ async def main():
                     identity=await navigate_owned_page(ws,page)
                     assert await wait_cdp(process,profile,page,startup_timeout=60)==url
                     await confirm_owned_page(ws,page,identity)
+                    tree=await wait_fixture_ready(ws,page,viewer,identity)
+                    print("FOCUS_FIXTURE_FRAME_AND_SCRIPTS_READY=PASS",flush=True)
                     control=corrected=0
                     for i in range(4):
-                        control+=int(await asyncio.wait_for(trial(ws,page,viewer,False),16))
-                        corrected+=int(await asyncio.wait_for(trial(ws,page,viewer,True),16))
+                        control+=int(await asyncio.wait_for(trial(ws,page,viewer,False,tree=tree),16))
+                        corrected+=int(await asyncio.wait_for(trial(ws,page,viewer,True,tree=tree),16))
                     print(f"FOCUS_ORIGINAL_CONTROL={control}/4")
                     assert corrected==4
                     print("NATIVE_RDP_QUALIFICATION_FOCUS_CHROMIUM=4/4_PASS")

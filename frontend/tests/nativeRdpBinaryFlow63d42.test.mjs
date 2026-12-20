@@ -187,3 +187,108 @@ test("bidirectional RDP remains open beyond 45 seconds without manual confirmati
   assert.equal(probe.snapshot().visibleConfirmed, false);
   probe.dispose();
 });
+
+test("rapid bidirectional handshake progress is delivered even if the peer then goes quiet", () => {
+  const h = harness();
+  const probe = h.install();
+  const ws = new h.root.WebSocket(
+    "wss://api.example.test/api/remote-desktop/browser/3/native-rdp/test/ws", h.protocol);
+  ws.emit("open");
+  h.clock(10);
+  ws.send(new Uint8Array([1, 2]));
+  h.clock(20);
+  ws.emit("message", new Uint8Array([3, 4]).buffer);
+  assert.equal(h.signals.length, 1);
+  assert.equal(probe.snapshot().toAgentBytes, 2);
+  assert.equal(probe.snapshot().fromAgentBytes, 2);
+  h.clock(1000);
+  h.tick();
+  assert.equal(h.signals.length, 2);
+  assert.equal(h.signals[1].toAgentBytes, 2);
+  assert.equal(h.signals[1].fromAgentBytes, 2);
+  assert.equal(h.signals[1].visibleConfirmed, false);
+  for (const at of [2000, 3000, 20000]) {
+    h.clock(at);
+    h.tick();
+  }
+  assert.equal(h.signals.length, 2);
+  assert.deepEqual(h.failures, []);
+  probe.dispose();
+});
+
+test("pending progress is discarded after disposal or protocol failure", () => {
+  for (const variant of ["dispose", "failure"]) {
+    const h = harness();
+    const probe = h.install();
+    const ws = new h.root.WebSocket(
+      "wss://api.example.test/api/remote-desktop/browser/3/native-rdp/test/ws", h.protocol);
+    ws.emit("open");
+    h.clock(10);
+    ws.send(new Uint8Array([1]));
+    if (variant === "dispose") probe.dispose();
+    else ws.emit("message", "not binary");
+    h.clock(1000);
+    h.tick();
+    assert.equal(h.signals.length, 1, variant);
+    assert.equal(h.failures.length, variant === "failure" ? 1 : 0);
+    assert.ok(h.wasCleared());
+    probe.dispose();
+  }
+});
+
+test("the actual viewer publishes the first bidirectional transition before its telemetry throttle", () => {
+  const viewer = fs.readFileSync(new URL("../public/native-rdp/viewer.js", import.meta.url), "utf8");
+  let now = 100000;
+  let tick = () => {};
+  const messages = [];
+  const listeners = new Map();
+  class Socket {
+    bufferedAmount = 0;
+    listeners = new Map();
+    addEventListener(type, cb) { this.listeners.set(type, cb); }
+    emit(type, data) { this.listeners.get(type)?.({ data }); }
+    send() {}
+    close() {}
+  }
+  const canvas = { tagName: "CANVAS", addEventListener() {} };
+  const status = { hidden: false, textContent: "" };
+  const parent = { postMessage: value => messages.push(value) };
+  const url = "wss://api.example.test/api/remote-desktop/browser/3/native-rdp/12345678-1234-1234-1234-123456789abc/ws";
+  const window = {
+    WebSocket: Socket, parent, location: { origin: "https://display.example.test" },
+    crossOriginIsolated: true, addEventListener: (type, cb) => listeners.set(type, cb),
+    setInterval: cb => { tick = cb; return 1; }, clearInterval: () => {},
+    PlanIQNativeRdpViewport: { install: () => ({ dispose() {} }) },
+  };
+  const document = { getElementById: id => ({ canvas, status, viewport: {} })[id],
+    querySelector: () => canvas, createElement: () => ({}), body: { appendChild() {} } };
+  const context = vm.createContext({ window, document, URL, SharedArrayBuffer, ArrayBuffer, Uint8Array,
+    Date: { now: () => now }, setTimeout: () => 1, clearTimeout() {} });
+  vm.runInContext(source, context);
+  vm.runInContext(viewer, context);
+  listeners.get("message")({ source: parent, origin: window.location.origin, data: {
+    type: "planiq-native-rdp-start", tunnelUrl: url, ticket: "A".repeat(43),
+    subprotocol: "planiq-ws-ticket", username: "ci-only", password: "ci-only",
+    fingerprint: Array(32).fill("aa").join(":"),
+  } });
+  const ws = new window.WebSocket(url, ["binary"]);
+  ws.emit("open");
+  assert.equal(status.hidden, false);
+  now += 10;
+  ws.send(new Uint8Array([1]));
+  now += 10;
+  ws.emit("message", new Uint8Array([2]).buffer);
+  assert.equal(status.hidden, false);
+  now = 101000;
+  tick();
+  assert.equal(status.textContent, "Forbundet");
+  assert.equal(status.hidden, true);
+  assert.equal(messages.filter(x => x.type === "planiq-native-rdp-status" && x.message === "Forbundet").length, 1);
+  // Later telemetry is still throttled and idle traffic produces no user activity.
+  now = 101100;
+  ws.emit("message", new Uint8Array([3]).buffer);
+  now = 102000;
+  tick();
+  assert.equal(messages.filter(x => x.type === "planiq-native-rdp-status" && x.message === "Forbundet").length, 1);
+  assert.equal(messages.filter(x => x.type === "planiq-native-rdp-user-activity").length, 0);
+});

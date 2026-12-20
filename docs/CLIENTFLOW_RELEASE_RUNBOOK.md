@@ -7,6 +7,20 @@ defines the safety and evidence requirements, and the [canonical procedure](../C
 describes the underlying build and transaction contracts. Historical phase notes are evidence,
 not instructions to repeat old pins or pilot operations. This runbook does not itself grant authority.
 
+## December 20, 2026 — I440 draft-only source checkpoint
+
+Proposed next source identity: 1.4.18 / 1268. Registry revision 17 remains
+closed on 1267, with retained releases 1255/1266/1267 unchanged. Source
+preparation is not archive identity reservation or a build admission. The
+canonical exact duplicate-build/archive check, reviewed predecessor and
+applicable CI admission remain mandatory before a future authorized build.
+No merge, build, approval, publication, registration, deployment, installation,
+ordinary distribution or reset of qualification attempts is authorized by this
+checkpoint. The latest official physical report (50486421173) remains 29/33
+on 1267; no test result may be transferred to another runtime or release.
+See [I427–I440 regression evidence](CLIENTFLOW_I427_FUNCTIONAL_RDP_DIAGNOSIS.md).
+The dated historical checkpoints below are retained as such.
+
 ## 1. Operator boundary and release identities
 
 - GitHub main is source of truth; review actual main, exact green CI, Render and installed-client

@@ -145,7 +145,8 @@
         onProgress: (stats) => {
           if (failed || stats.openedAt === null) return;
           const now = Date.now();
-          if (now - lastProgressReport < 3000 &&
+          // Never suppress the first observed bidirectional state transition.
+          if (bidirectionalTraffic && now - lastProgressReport < 3000 &&
               stats.toAgentBytes > 0 && stats.fromAgentBytes > 0) return;
           lastProgressReport = now;
           // These indicators measure browser-local responsiveness, NOT RDP RTT.
