@@ -2787,3 +2787,30 @@ authorized coordinated deployment. Confirm fresh protected live inventory,
 capacity, lock/journal consistency and the closed startup rotation receipt;
 then use the existing machine arm and qualification path. This is not a
 physical PASS, installation, rollback, rotation or ordinary promotion.
+
+### Exact 1269 recovery and local pair registration
+
+Closed revision 19 was merged by #637 to
+efef44e3dd7694c05e2b112e952e0af04074d78f (main CI 50634865773 PASS).
+1269 source fb146e6ba85b897acca42b34280935cbe6e25656, approved archive
+50631819402 and independent general audit 50632641422. Retain
+1255/1268/1269; do not promote or make 1269 ordinarily installable.
+Both Render deployments are live at the merged commit; startup logged
+DISPLAY_FLEET_SUCCESSOR=COMPLETE with the exact revision-19 fingerprint.
+Local pair audit 50634362551, job 156240160324, artifact 17369671014,
+ZIP SHA256 51b4d065b204e5ebf89694d0d971dd7ad097c81a242479ed652faa33d40e2b23
+independently downloaded and checked against artifact metadata and job report.
+The audit checkout 26e4a543cfd4ff1cf6834da7accb2e1fc385345a and merged main
+have the same five changed paths and blob identities versus the common base.
+Register exactly 1268 -> 1269 recovery and 1269 -> 1267 -> 1269 local
+return cycle, with 1268 the Server predecessor. Both original Git
+guard/unit component bytes match the existing SHA256 pins. Require the
+real archive CI to independently verify extracted components for both
+1268 and 1269 and emit APPROVED_RECOVERY_COMPONENTS=PASS_NOT_AUTHORIZED:2.
+No client source, registry, artifact, catalog, security policy, PASS criteria,
+attempt counter or runtime authority is changed by this registration PR.
+Full applicable PR CI and green main push CI are required before separately
+authorized coordinated deployment. Confirm fresh protected live inventory,
+capacity, lock/journal consistency and the closed startup rotation receipt;
+then use the existing machine arm and qualification path. This is not a
+physical PASS, installation, rollback, rotation or ordinary promotion.
