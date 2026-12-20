@@ -58,6 +58,8 @@ PENDING_PHASES = frozenset({
     "visual_admission", "active_binding", "active_generation",
     "active_geometry", "snapshot_binding", "snapshot_geometry",
     "snapshot_publication", "snapshot_assets", "snapshot_sequence", "snapshot_cache",
+    "active_claim", "active_credential", "active_viewer",
+    "asset_descriptor", "asset_read", "asset_digest",
 })
 FAILURE_PHASES = PENDING_PHASES | frozenset({
     "unclassified", "worker_failed", "scope_removed", "job_deadline",
@@ -317,7 +319,8 @@ def context(session,client_id,*,runtime_commit,now,execution=False):
         require(qualification_clients(session,policy,{client_id})=={client_id},
                 "Browser job not in exact reviewed release exercise")
     with _phase("live_same_boot"):
-        live = observe_live_runtime(session,client_id,policy,now)
+        live = observe_live_runtime(session,client_id,policy,now,
+            **({"execution_observation": True} if execution else {}))
         require(live[0]["state"]=="PASS", "Live installation identity differs")
     # A verified sleep is not a failed browser or permission to wake it.
     # Do not issue/claim/continue a graphical machine job while asleep.
@@ -644,24 +647,31 @@ def _require_job_geometry(session,row,generation,now):
 
 def _validate_running(session,row,credential,claim,now,*,verify_geometry=True):
     from . import livestream_v2 as ls
-    require(row is not None and row.command_type==COMMAND and row.state==RUNNING
-        and row.claim_token_digest and isinstance(claim,str)
-        and secrets.compare_digest(row.claim_token_digest,digest(claim.encode("ascii")))
-        and row.lease_expires_at is not None and utc(now)<utc(row.lease_expires_at)
-        and utc(now)<_deadline(row),"Browser qualification claim unavailable")
+    with _phase("active_claim"):
+        require(row is not None and row.command_type==COMMAND and row.state==RUNNING
+            and row.claim_token_digest and isinstance(claim,str)
+            and secrets.compare_digest(row.claim_token_digest,digest(claim.encode("ascii")))
+            and row.lease_expires_at is not None and utc(now)<utc(row.lease_expires_at)
+            and utc(now)<_deadline(row),"Browser qualification claim unavailable")
     bound = row.payload["binding"]
-    _credential(bound,credential)
-    require(_viewer(session,row).ended_at is None,"Qualification viewer already ended")
-    require(context(session,row.client_id,runtime_commit=bound["runtime_commit"],now=now,execution=True)==bound,
-            "Browser qualification installation changed")
-    generation = ls.current_generation(session,row.client_id)
-    require(generation is not None and generation.id==row.payload["generation_id"]
-        and generation.state=="running" and not ls.explicit_stop_latched(session,row.client_id),
-        "Browser qualification generation changed")
+    with _phase("active_credential"):
+        _credential(bound,credential)
+    with _phase("active_viewer"):
+        require(_viewer(session,row).ended_at is None,"Qualification viewer already ended")
+    with _phase("active_binding"):
+        require(context(session,row.client_id,runtime_commit=bound["runtime_commit"],now=now,execution=True)==bound,
+                "Browser qualification installation changed")
+    with _phase("active_generation"):
+        generation = ls.current_generation(session,row.client_id)
+        require(generation is not None and generation.id==row.payload["generation_id"]
+            and generation.state=="running" and not ls.explicit_stop_latched(session,row.client_id),
+            "Browser qualification generation changed")
     if verify_geometry:
-        require(ls.active_viewer_count(session,row.client_id)==1,
-                "Qualification viewer no longer exclusive")
-        _require_job_geometry(session,row,generation,now)
+        with _phase("active_viewer"):
+            require(ls.active_viewer_count(session,row.client_id)==1,
+                    "Qualification viewer no longer exclusive")
+        with _phase("active_geometry"):
+            _require_job_geometry(session,row,generation,now)
     return generation
 
 
@@ -702,22 +712,31 @@ def claim(session,credential,now):
 
 def read_asset(session,row,credential,claim_token,name,now,*,asset_root=ASSET_ROOT):
     from .routers.livestream_media import safe_client_dir
+    started=time.monotonic()
     managed.lock_system_client(session,credential.client_id)
     session.refresh(row)
     _validate_running(session,row,credential,claim_token,now)
-    snap=row.payload["snapshot"]
-    descriptor=next((x for x in snap["assets"] if x["name"]==name),None)
-    require(descriptor is not None,"Unlisted browser qualification asset")
-    if name=="index.m3u8":
-        raw=snap["playlist"].encode("ascii")
-    elif name in {"hls.js","frame.mjs","proof.mjs"}:
-        raw=read_regular(asset_root,name,2*1024*1024)
-    elif "snapshot_memory" in row.payload:
-        require(row.payload["snapshot_memory"] is True,"Invalid immutable snapshot marker")
-        raw=_snapshot_media.read(row.id,row.payload["generation_id"],snap,name)
-    else:
-        raw=read_regular(Path(safe_client_dir(str(row.client_id))),snap["media"][name],MAX_ITEM)
-    require(asset(name,raw)==descriptor,"Browser qualification media rotated or changed")
+    with _phase("asset_descriptor"):
+        snap=row.payload["snapshot"]
+        descriptor=next((x for x in snap["assets"] if x["name"]==name),None)
+        require(descriptor is not None,"Unlisted browser qualification asset")
+    with _phase("asset_read"):
+        if name=="index.m3u8":
+            raw=snap["playlist"].encode("ascii")
+        elif name in {"hls.js","frame.mjs","proof.mjs"}:
+            raw=read_regular(asset_root,name,2*1024*1024)
+        elif "snapshot_memory" in row.payload:
+            require(row.payload["snapshot_memory"] is True,"Invalid immutable snapshot marker")
+            raw=_snapshot_media.read(row.id,row.payload["generation_id"],snap,name)
+        else:
+            raw=read_regular(Path(safe_client_dir(str(row.client_id))),snap["media"][name],MAX_ITEM)
+    with _phase("asset_digest"):
+        require(asset(name,raw)==descriptor,"Browser qualification media rotated or changed")
+    # A fresh execution observation cannot extend the pre-existing claim/job.
+    with _phase("active_claim"):
+        finished=utc(now)+timedelta(seconds=time.monotonic()-started)
+        require(finished<min(utc(row.lease_expires_at),_deadline(row)),
+                "Browser qualification claim unavailable")
     return raw
 
 

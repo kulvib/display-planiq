@@ -39,7 +39,10 @@ def actual(monkeypatch):
         "pending_rollbacks": [], "pending_recoveries": [],
         "rollback_queue": {"complete": True, "rollback_authorized": False,
             "delivery_enabled": False, "observed_at": int(NOW.timestamp()), "entries": []}}
-    monkeypatch.setattr(projection, "load_client_with_presence_rows", lambda s, cid, now: (client, presence, rows))
+    def load(s, cid, *, now, durable_only):
+        assert durable_only is True and now == NOW
+        return client, presence, rows
+    monkeypatch.setattr(projection, "load_client_with_presence_rows", load)
     monkeypatch.setattr(projection, "_project_control_room_hot_read", lambda *args: control)
     monkeypatch.setattr(projection, "reader", lambda s: lambda: release)
     calls = []
@@ -201,3 +204,14 @@ def test_verified_empty_queue_allows_both_delivery_modes_without_inventing_order
         surface = projection.observe_release_surface(session, POLICY, EPOCH, SCOPE, now=NOW)
         assert surface["active_rollbacks_count"] == 0
         assert "rollback_queue" not in surface  # no raw queue or authority exposed
+
+def test_projection_denial_phase_is_visible_without_private_payload(actual, monkeypatch, caplog):
+    session, _, _, _ = actual
+    caplog.set_level("INFO", logger="uvicorn.error")
+    def denied(*a, **k):
+        raise ValueError("private diagnostic detail")
+    monkeypatch.setattr(projection,"compare_release",denied)
+    with pytest.raises(ValueError):
+        projection.observe(session,POLICY,EPOCH,BOUND,SCOPE,now=NOW)
+    assert "machine_browser_projection_pending phase=release_surface" in caplog.text
+    assert "private diagnostic detail" not in caplog.text

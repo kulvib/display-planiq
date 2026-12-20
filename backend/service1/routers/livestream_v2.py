@@ -1,6 +1,8 @@
 """HTTP boundary for the isolated ClientFlow 1.2 Livestream control plane."""
 from __future__ import annotations
 
+import logging
+
 from typing import Any, Optional
 import asyncio
 
@@ -390,6 +392,11 @@ def browser_qualification_media(client_id:int,job_id:str,name:str,body:RenewBody
         try:
             data=browser_qualification.read_asset(session,row,credential,body.claim_token,name,datetime.now(timezone.utc))
         except browser_qualification.DENIED as exc:
+            # Do not expose claim values, asset names, raw exceptions, or
+            # installation identifiers. The fixed internal phase is sufficient.
+            logging.getLogger("uvicorn.error").info(
+                "machine_browser_qualification_media_denied phase=%s",
+                browser_qualification.pending_phase(exc))
             raise HTTPException(409,"Exact browser qualification media unavailable") from exc
     response=Response(data,media_type="application/octet-stream")
     _no_cache(response)

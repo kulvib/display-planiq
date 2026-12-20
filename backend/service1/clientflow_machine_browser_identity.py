@@ -88,7 +88,6 @@ def live_scope(commit, *, journal=False):
     if (observed is None or observed.get("observed_client_count") != 1
             or observed.get("qualification_scope", {}).get("mode") != "reviewed_release_exercise"):
         raise Pending("Exact qualification observation unavailable")
-    now = datetime.now(timezone.utc)
     try:
         with engine.connect() as conn, conn.begin():
             conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ " +
@@ -111,6 +110,10 @@ def live_scope(commit, *, journal=False):
                 cid = next(iter(selected))
                 if journal:
                     managed.lock_system_client(session, cid)
+                # The repeatable-read snapshot was pinned by the fleet SELECT.
+                # A server report committed during connection/lock setup may
+                # postdate the request arrival but not this sampled snapshot.
+                now = datetime.now(timezone.utc)
                 epoch, exact_policy = resolve(session, cid, execution=True)
                 if (exact_policy.target != policy.target
                         or exact_policy.target["target_release_id"] != observed["release_id"]

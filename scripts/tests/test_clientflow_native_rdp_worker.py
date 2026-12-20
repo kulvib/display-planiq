@@ -793,3 +793,69 @@ def test_coordinated_ci_uses_same_executable_launcher_as_js_without_host_ownersh
     else:
         with pytest.raises(RuntimeError):
             fixture.ci_media_browser()
+
+@pytest.mark.parametrize("change", ["stable","resized","replaced","expired","partial"])
+def test_mapping_reanchors_only_before_first_proof_on_same_tree(monkeypatch, capsys, change):
+    """Regression: two stable pre-map samples can precede a negotiated resize."""
+    import time
+    from clientflow_runtime import native_rdp_browser_observation as obs
+    page="http://localhost:12345/qualification.html"
+    viewer="http://localhost:12345/native-rdp/viewer.html"
+    outer={"id":"outer","loaderId":"loader","url":page}
+    inner={"id":"inner","loaderId":"child","parentId":"outer","url":viewer}
+    tree={"frameTree":{"frame":outer,"childFrames":[{"frame":inner}]}}
+    mapped=False
+    calls=0
+    async def rpc(_socket,ident,method,params=None):
+        nonlocal calls
+        calls+=1
+        if method=="Page.getFrameTree":
+            if mapped and change=="replaced":
+                return {"frameTree":{"frame":outer,"childFrames":[
+                    {"frame":dict(inner,loaderId="replacement")}]}}
+            return tree
+        if method=="Page.createIsolatedWorld":
+            return {"executionContextId":1}
+        if method=="Page.getLayoutMetrics":
+            return {"cssVisualViewport":{"pageX":0,"pageY":0,"clientWidth":2400,
+                    "clientHeight":1600,"scale":1}}
+        assert method=="Runtime.evaluate"
+        width,height=(1920,1080) if mapped and change in {"resized","partial"} else (1024,768)
+        return {"result":{"value":{"source_width":width,"source_height":height,
+            "left":(2200-width)/2+(50 if mapped and change=="partial" else 0),
+            "top":(1400-height)/2,"width":width,"height":height,
+            "viewport_left":0,"viewport_top":0,"viewport_width":2200,
+            "viewport_height":1400,"unoccluded":True,"fullscreen":False}}}
+    monkeypatch.setattr(worker,"_rpc",rpc)
+    async def run():
+        nonlocal mapped
+        pre,anchor=await worker.source_geometry(None,page,viewer,identity=("outer","loader"))
+        assert pre==(1024,768) and anchor==obs._tree(tree,worker._url_identity(page),viewer)
+        mapped=True
+        before=calls
+        deadline=time.monotonic()+(.4 if change=="partial" else 2)
+        if change=="expired":
+            deadline=time.monotonic()-1
+        args=dict(identity=("outer","loader"),tree=anchor,initial_source=pre,deadline=deadline)
+        if change in {"replaced","expired","partial"}:
+            with pytest.raises((ValueError,RuntimeError,asyncio.TimeoutError)):
+                await worker.mapped_source_geometry(None,page,viewer,**args)
+            if change=="expired":
+                assert calls==before
+            return
+        final=await worker.mapped_source_geometry(None,page,viewer,**args)
+        assert final==((1920,1080) if change=="resized" else pre)
+        # The old source contract still rejects a changed framebuffer during
+        # presentation/input: only the pre-proof binding was moved.
+        if change=="resized":
+            response=await rpc(None,0,"Runtime.evaluate")
+            metrics=await rpc(None,1,"Page.getLayoutMetrics")
+            with pytest.raises(ValueError):
+                obs._clip(response["result"]["value"],metrics,pre)
+            assert obs._clip(response["result"]["value"],metrics,final)["width"]==1920
+    asyncio.run(run())
+    out=capsys.readouterr().err
+    if change in {"stable","resized"}:
+        assert "CLIENTFLOW_NATIVE_RDP_MAPPED_GEOMETRY=1024x768->" in out
+    else:
+        assert "CLIENTFLOW_NATIVE_RDP_MAPPED_GEOMETRY=" not in out

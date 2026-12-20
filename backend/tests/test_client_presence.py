@@ -186,3 +186,28 @@ def test_qualification_snapshot_ignores_process_local_heartbeat_after_observatio
     rows[0][1].revoked_at = now
     assert client_presence.load_client_presence(
         session, client, now=now, durable_only=True).status.reason == "credential_inactive"
+
+def test_machine_control_projection_uses_durable_rows_without_changing_normal_reads(monkeypatch):
+    from types import SimpleNamespace
+    now = datetime(2026, 8, 22, 12, 1, 0)
+    stamp = now - timedelta(seconds=30)
+    client = _client()
+    rows = [(client, _status(domain, reported_at=stamp), _credential(domain))
+            for domain in ("status", "display", "system")]
+    session = SimpleNamespace(exec=lambda _: SimpleNamespace(all=lambda: rows))
+    monkeypatch.setattr(client_presence, "ephemeral_last_seen",
+                        lambda *_: now + timedelta(milliseconds=1))
+    _, normal, _ = client_presence.load_client_with_presence_rows(session, client.id, now=now)
+    assert normal.status.reason == "future_reported_at"
+    _, durable, loaded = client_presence.load_client_with_presence_rows(
+        session, client.id, now=now, durable_only=True)
+    assert set(loaded) == {(client.id, d) for d in ("status", "display", "system")}
+    for d in ("status", "display", "system"):
+        value = getattr(durable, d)
+        assert value.is_online and value.reported_at == value.status_reported_at == stamp
+    # A real future or expired durable timestamp remains a denial.
+    for delta, reason in ((1, "future_reported_at"), (-PRESENCE_TIMEOUT_SECONDS, "status_stale")):
+        rows[0][1].reported_at = now + timedelta(seconds=delta)
+        _, invalid, _ = client_presence.load_client_with_presence_rows(
+            session, client.id, now=now, durable_only=True)
+        assert invalid.status.reason == reason

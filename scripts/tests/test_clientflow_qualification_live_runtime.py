@@ -675,3 +675,47 @@ def test_calendar_revision_pending_reasons_are_bounded_and_non_authorizing():
         row={"not_observed": 2, "fail": 0}) == reasons
     with pytest.raises(ValueError):
         calendar_diagnostic_counts(reasons, count=2, row={"not_observed": 1, "fail": 1})
+
+@pytest.mark.parametrize("damage", [None, "future", "stale", "wrong_boot", "revoked"])
+def test_execution_reads_choose_clock_after_durable_samples_without_loosening_identity(monkeypatch, sample, damage):
+    presence, desired = sample
+    completed=NOW-timedelta(minutes=10)
+    observed=NOW+timedelta(seconds=2)
+    reported=NOW+timedelta(seconds=1)
+    events=[]
+    monkeypatch.setattr(live.managed,"require_physical_target",lambda *a:None)
+    monkeypatch.setattr(live.managed,"latest_order",lambda *a:SimpleNamespace(completed_at=completed))
+    def durable_presence(*args, **kwargs):
+        assert kwargs=={"now":None,"durable_only":True}
+        events.append("shared_read")
+        presence.status.status_reported_at=reported
+        return presence
+    monkeypatch.setattr(live,"load_client_presence",durable_presence)
+    session=SimpleNamespace(get=lambda model,key: (
+        SimpleNamespace(status="approved",deleted_at=None) if model is live.Client else desired))
+    def isolated_samples(*args):
+        events.append("isolated_read")
+        for domain in ("livestream","remote_desktop","terminal"):
+            credential=SimpleNamespace(id="fixture",client_id=3,domain=domain,
+                revoked_at=None,created_at=completed,token_version=1)
+            row=SimpleNamespace(client_id=3,observed_state="online",boot_id=BOOT,
+                agent_version="1.4.5",reported_at=reported,updated_at=reported,
+                schema_version=1,credential_id="fixture",status_payload={})
+            if domain=="livestream":
+                row.status_payload[live.LIVESTREAM_STATUS_BINDING]=live.livestream_status_binding(credential)
+                # Reproduce a DB update after the request clock but before the
+                # observation clock. Genuine future/stale/wrong identity still denies.
+                if damage=="future": row.updated_at=observed+timedelta(seconds=1)
+                if damage=="stale": row.updated_at=observed-timedelta(seconds=121)
+                if damage=="wrong_boot": row.boot_id="wrong"
+                if damage=="revoked": credential.revoked_at=NOW
+            yield domain,(row,[credential],True,[])
+    monkeypatch.setattr(live,"_isolated_domain_samples",isolated_samples)
+    def clock():
+        assert events==["isolated_read","shared_read"]
+        return observed
+    monkeypatch.setattr(live,"_execution_observation_time",clock)
+    checks=live.observe_live_runtime(session,3,POLICY,NOW,execution_observation=True)
+    assert checks[0]["state"]==("PASS" if damage is None else "FAIL")
+    assert checks[0]["evidence"]["isolated_domains"][0]["state"]==("PASS" if damage is None else "FAIL")
+    assert checks[0]["evidence"]["isolated_domains"][0]["functional_test_verified"] is False

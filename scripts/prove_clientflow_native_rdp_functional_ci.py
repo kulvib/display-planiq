@@ -282,7 +282,7 @@ def filtered_fields(value, keys):
     return clean
 
 
-async def source_geometry_diagnostic(ws, page_url, viewer_url, *, identity, original):
+async def source_geometry_diagnostic(ws, page_url, viewer_url, *, identity, original, **geometry_options):
     """Record existing readiness RPC values; do not retry or relax the proof."""
     base_rpc, base_clip = worker._rpc, worker._clip
     report = {"frame_checks": 0, "dom_checks": 0, "dom_null": 0,
@@ -325,7 +325,7 @@ async def source_geometry_diagnostic(ws, page_url, viewer_url, *, identity, orig
 
     try:
         with patch.object(worker, "_rpc", traced_rpc), patch.object(worker, "_clip", traced_clip):
-            result = await original(ws, page_url, viewer_url, identity=identity)
+            result = await original(ws, page_url, viewer_url, identity=identity, **geometry_options)
     except (ValueError, RuntimeError, TypeError, KeyError, asyncio.TimeoutError):
         # Original readiness already failed. One bounded observation on the
         # existing isolated world is diagnostic-only; the error still escapes.
@@ -865,11 +865,13 @@ async def run(raw, *, target_sampler):
             original_exercise = worker.exercise_native_functional
             from clientflow_runtime.native_rdp_browser_exercise import Exercise
             input_trace = InputTrace()
-            async def observed_geometry(ws, page_url, viewer_url, *, identity):
+            async def observed_geometry(ws, page_url, viewer_url, *, identity, **geometry_options):
                 result = await source_geometry_diagnostic(ws, page_url, viewer_url,
-                    identity=identity, original=original_geometry)
-                # Install before the GTK challenge's original clock starts.
-                await input_trace.install(ws, page_url, viewer_url, result[1])
+                    identity=identity, original=original_geometry, **geometry_options)
+                # Install exactly once, before the GTK challenge's original clock starts.
+                # Post-map geometry must keep the original isolated document anchor.
+                if geometry_options.get("expected_tree") is None:
+                    await input_trace.install(ws, page_url, viewer_url, result[1])
                 return result
             async def observed_exercise(ws, **kwargs):
                 return await exercise_with_target_sampler(
