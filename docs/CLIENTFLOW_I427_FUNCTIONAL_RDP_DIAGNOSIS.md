@@ -536,3 +536,41 @@ changes source/tests/documentation only: no release version, archive,
 registry, authority, deployment, promotion, physical test or attempt
 reset. The calendar gate still requires its genuine scheduled cycle.
 Do not infer physical causes or new PASS from the synthetic regressions.
+
+## I446 — immutable successor source preparation only
+
+PR 635 passed its full CI (50620154473), PostgreSQL smoke (50620154502)
+and all three Native RDP functional diagnostic jobs (50620154460).
+Merged main c15a8adbc3a928bfbca24e2d6bb19249496597e7 passed CI
+50620677611. Exact Render frontend and backend deployments are live
+on that commit. Automatic build admission 50621162643 reported
+NO_NEW_BUILD_ELIGIBLE_SOURCE; the installed and approved release 1268
+does not include the new worker. Do not patch its signed runtime.
+
+Post-deployment official observations advanced from 25/33 on the
+previous deployment to 27/33 PASS, zero FAIL and six NOT_OBSERVED
+(2026-12-20 12:35:12 UTC). The recovered gates are
+livestream_actual_frames_and_proportions and browser_release_administration.
+The independent signed browser read is verified=1/not_observed=0/
+unavailable=0. Remaining gates are calendar_scheduled_sleep_wake_reboot,
+livestream_tab_visibility_and_concurrent_remote_desktop,
+remote_desktop_connect_and_login,
+remote_desktop_pointer_click_drag_scroll_keyboard,
+remote_desktop_zoom_fullscreen_resolution and
+system_network_diagnostics_configuration_updates.
+This is physical 1268 evidence, not successor qualification.
+
+Henrik authorized candidate preparation only. Reviewed predecessor
+registry revision 18 remains closed, retains 1255/1267/1268 and has
+highest identity 1.4.18/1268. The proposed next source identity is
+1.4.19/1269; the visible GitHub tag/release inventory contains no
+matching version or sequence. Canonical automated build admission
+must independently recheck all source, archive, CI and remote inventory
+requirements before any unsigned build; no build attempt is reset.
+The candidate modifies version metadata and documentation only and
+preserves the already merged I445 implementation and all prior code,
+platform input pins, reviewed registry, security policy, gate predicates
+and attempt history. No merge, installation, promotion, ordinary
+distribution or physical grant is authorized by this source draft.
+An actual new installation must re-establish identity-bound evidence,
+including the genuine calendar lifecycle.
