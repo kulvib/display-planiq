@@ -166,7 +166,11 @@ def observe_release_surface(session, policy, epoch, scope, *, now, projected=Non
 
 def verified_control_projection(session, policy, bound, scope, *, now):
     cid = scope["client_id"]
-    client, presence, rows = load_client_with_presence_rows(session, cid, now=now)
+    # A heartbeat after this repeatable-read snapshot is not the selected
+    # status payload and cannot either renew or invalidate its evidence.
+    # Ordinary operator hot reads retain their existing ephemeral semantics.
+    client, presence, rows = load_client_with_presence_rows(
+        session, cid, now=now, durable_only=True)
     require(client is not None and client.id == cid and client.deleted_at is None
             and client.status == "approved" and presence is not None)
     desired = session.get(DisplayDesiredConfiguration, cid)
@@ -212,5 +216,5 @@ def observe(session, policy, epoch, bound, scope, *, now):
         phase="response_encoding"
         return jsonable_encoder({"control": public, "release": fleet})
     except (ValueError,RuntimeError,OSError,TypeError,KeyError,AttributeError):
-        logging.getLogger(__name__).info("machine_browser_projection_pending phase=%s",phase)
+        logging.getLogger("uvicorn.error").info("machine_browser_projection_pending phase=%s",phase)
         raise

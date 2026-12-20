@@ -134,7 +134,7 @@ def local_ticket(ws,ticket):
  
 STARTUP_PHASES=frozenset({"chrome_launch","debugger_ready","page_navigated","control_open",
     "browser_key","envelope_delivered","rdp_open","relay_ready","first_rdp_bytes",
-    "source_geometry","root_mapped","exercise_complete","result_sent","stop_received",
+    "source_geometry","root_mapped","mapped_source_geometry_pending","mapped_source_geometry","exercise_complete","result_sent","stop_received",
     "cdp_closed","browser_retired","profile_removed","relay_closed","http_closed","browser_closed_sent",
     "control_closed","rdp_closed","control_failed","rdp_failed","worker_failed","coordinated_pending"})
 
@@ -454,7 +454,7 @@ async def confirm_owned_page(ws,page_url,identity):
     require(_frame(frame)==(*identity,_url_identity(page_url)))
 
 
-async def source_geometry(ws,page_url,viewer_url,*,identity):
+async def source_geometry(ws,page_url,viewer_url,*,identity,expected_tree=None,settle_seconds=20):
     """Fence the physical mapping to an already stable, fully visible fit.
 
     Transport-ready is not a negotiated framebuffer or proof of a paint.
@@ -462,9 +462,10 @@ async def source_geometry(ws,page_url,viewer_url,*,identity):
     tree, and validate the same geometry contract used after root mapping.
     The actual marker is still required independently by the exercise.
     """
-    deadline=time.monotonic()+20
+    require(type(settle_seconds) in (int,float) and 0<settle_seconds<=20)
+    deadline=time.monotonic()+settle_seconds
     ident=10
-    tree_anchor=None
+    tree_anchor=expected_tree
     previous=None
     async def rpc(method,params=None):
         nonlocal ident
@@ -509,6 +510,29 @@ async def source_geometry(ws,page_url,viewer_url,*,identity):
         previous=candidate
         await asyncio.sleep(.15)
     raise RuntimeError("Stable complete RDP canvas not available")
+
+
+async def mapped_source_geometry(ws,page_url,viewer_url,*,identity,tree,initial_source,deadline):
+    """One final source anchor after authenticated mapping, before any proof.
+
+    GNOME/FreeRDP can negotiate a different framebuffer during root mapping.
+    The initial fit is an admission/resource check, not pixel evidence. The
+    original document tree cannot change; the source is frozen for every
+    subsequent marker, presentation, input and coordinated media observation.
+    Consume the existing physical deadline, never extend the mapping lease.
+    """
+    remaining=min(4,deadline-time.monotonic())
+    require(remaining>0)
+    source,confirmed=await asyncio.wait_for(
+        source_geometry(ws,page_url,viewer_url,identity=identity,
+                        expected_tree=tree,settle_seconds=remaining),
+        timeout=remaining)
+    require(confirmed==tree and time.monotonic()<deadline)
+    # Both sizes passed the bounded integer geometry contract. No content.
+    print("CLIENTFLOW_NATIVE_RDP_MAPPED_GEOMETRY="
+          f"{initial_source[0]}x{initial_source[1]}->{source[0]}x{source[1]}",
+          file=sys.stderr,flush=True)
+    return source
 
 
 # Two real tabs in the same disposable Chrome, after independently verified
@@ -868,6 +892,12 @@ async def run_browser(wire,header,assets,*,startup_timeout=35):
                         await wire.send({"type":"begin"})
                         deadline=await local.wait(local.mapped,12)
                         startup_phase("root_mapped")
+                        startup_phase("mapped_source_geometry_pending")
+                        source=await local.wait(mapped_source_geometry(
+                            ws,page_url,viewer_url,identity=identity,tree=tree,
+                            initial_source=source,deadline=deadline),
+                            max(0,deadline-time.monotonic()))
+                        startup_phase("mapped_source_geometry")
                         result=await local.wait(exercise_native_functional(ws,page_url=page_url,
                             viewer_url=viewer_url,source=source,seed=header["seed"],
                             physical_display=physical,deadline=deadline,

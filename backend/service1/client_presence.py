@@ -222,6 +222,7 @@ def load_client_with_presence_rows(
     client_id: int,
     *,
     now: datetime | None = None,
+    durable_only: bool = False,
 ) -> tuple[Client | None, ClientPresence | None, dict[tuple[int, str], ClientDomainStatus]]:
     """Load one Client plus all shared-domain presence evidence in one SELECT.
 
@@ -271,6 +272,7 @@ def load_client_with_presence_rows(
         row_by_key=row_by_key,
         credential_by_key=credential_by_key,
         now=now,
+        durable_only=durable_only,
     )
     return client, presence, row_by_key
 

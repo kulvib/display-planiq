@@ -456,8 +456,8 @@ def _livestream_publication(row, generations, *, client_id, now, completed_at):
             "actual_browser_frames_verified": False, "native_proportions_verified": False}
 
 
-def _observe_isolated_domains(session, client_id, policy, now, completed_at, boot):
-    result = []
+def _isolated_domain_samples(session, client_id):
+    """Load bounded server-stamped identity rows before choosing an execution clock."""
     for domain, status_model, credential_model, client_model in (
         ("livestream", LivestreamV2AgentStatus, LivestreamV2Credential, None),
         ("remote_desktop", RemoteDesktopAgentStatus, RemoteDesktopCredential, RemoteDesktopClient),
@@ -472,14 +472,29 @@ def _observe_isolated_domains(session, client_id, policy, now, completed_at, boo
             credentials = session.exec(select(credential_model).where(
                 credential_model.client_id == client_id, credential_model.revoked_at.is_(None)
             ).limit(2)).all()
-            evidence = _isolated_identity(domain, row, credentials, client_id=client_id,
-                boot=boot, version=policy.target["target_version"], now=now,
-                completed_at=completed_at, approved=approved)
+            generations = []
             if domain == "livestream":
                 generations = session.exec(select(LivestreamV2Generation).where(
                     LivestreamV2Generation.client_id == client_id,
                     LivestreamV2Generation.state.in_(("starting", "running", "stopping")),
                 ).limit(2)).all()
+            yield domain, (row, credentials, approved, generations)
+        except DENIED:
+            yield domain, None
+
+
+def _observe_isolated_domains(session, client_id, policy, now, completed_at, boot, *, samples=None):
+    result = []
+    if samples is None:
+        samples = _isolated_domain_samples(session, client_id)
+    for domain, sample in samples:
+        try:
+            managed.require(sample is not None, "Isolated domain sample unavailable")
+            row, credentials, approved, generations = sample
+            evidence = _isolated_identity(domain, row, credentials, client_id=client_id,
+                boot=boot, version=policy.target["target_version"], now=now,
+                completed_at=completed_at, approved=approved)
+            if domain == "livestream":
                 try:
                     evidence["media_publication"] = _livestream_publication(row, generations,
                         client_id=client_id, now=now, completed_at=completed_at)
@@ -490,7 +505,6 @@ def _observe_isolated_domains(session, client_id, policy, now, completed_at, boo
         except DENIED:
             result.append({"domain": domain, "state": "FAIL", "functional_test_verified": False})
     return result
-
 
 CALENDAR_GATE = "calendar_scheduled_sleep_wake_reboot"
 CALENDAR_SLEEP_KEYS = frozenset({"schema_version", "client_id", "credential_id", "revision",
@@ -662,7 +676,11 @@ def _observe_calendar(session, client, presence, checks, now, completed_at):
         return {"state": "FAIL", "diagnostic": "calendar_evidence_invalid"}
 
 
-def observe_live_runtime(session, client_id, policy, now):
+def _execution_observation_time():
+    return datetime.now(timezone.utc)
+
+
+def observe_live_runtime(session, client_id, policy, now, *, execution_observation=False):
     """Use existing credential-bound presence and desired configuration only."""
     try:
         client = session.get(Client, client_id)
@@ -678,14 +696,28 @@ def observe_live_runtime(session, client_id, policy, now):
         # The API process has ephemeral heartbeats unavailable to the independent
         # qualification subprocess. Both must evaluate the same credential-bound
         # durable samples at the same observation instant.
-        presence = load_client_presence(session, client, now=now, durable_only=True)
+        # Execution is a new observation, not an historical report at a
+        # caller timestamp captured before SQL/lock acquisition. Read all six
+        # durable domain snapshots before fixing the server observation clock.
+        # The shared presence loader with now=None samples after its SELECT.
+        # Keep the original deterministic clock for read-only qualification.
+        # No client-provided timestamp, skew allowance or freshness bound changes.
+        samples = (list(_isolated_domain_samples(session, client_id))
+                   if execution_observation else None)
+        presence = load_client_presence(session, client,
+            now=None if execution_observation else now, durable_only=True)
         desired = session.get(DisplayDesiredConfiguration, client_id)
+        if execution_observation:
+            sampled_at = _execution_observation_time()
+            managed.require(sampled_at >= utc(now), "Server observation clock regressed")
+            now = sampled_at
         checks = evaluate_live_runtime(presence, policy, desired, now, latest.completed_at)
         # Keep the canonical live inventory. Expand the existing same-boot
         # gate rather than conflating isolated agents with functional tests.
         if checks[0]["state"] == "PASS":
             isolated = _observe_isolated_domains(session, client_id, policy, now,
-                latest.completed_at, checks[0]["evidence"]["boot_id"])
+                latest.completed_at, checks[0]["evidence"]["boot_id"],
+                **({"samples": samples} if execution_observation else {}))
             evidence = checks[0]["evidence"]
             evidence["isolated_domains"] = isolated
             evidence["domains"].extend(row["domain"] for row in isolated if row["state"] == "PASS")

@@ -470,3 +470,69 @@ fifth native RD diagnostic 50603784693. Frontend core job 156144417402
 recorded FOCUS_FIXTURE_FRAME_AND_SCRIPTS_READY=PASS and
 NATIVE_RDP_QUALIFICATION_FOCUS_CHROMIUM=4/4_PASS, explicitly fixture-only.
 These precede the candidate metadata commit and do not certify its own CI.
+
+## I445 — physical 1268 mapping boundary and independent read consistency
+
+Read-only I443 on Viborg1 on 2026-12-20 at 11:16:13 UTC verified
+installed 1268 (all five expected source SHA256 values match). Two
+physical native RDP attempts reached source_geometry and root_mapped,
+then stopped at presentation_initial_fit / geometry_before_source
+(10:55:06 and 11:06:18 UTC). Render subsequently reports
+rd_attempts_exhausted, not a successful third functional proof.
+The previous 1267 pointer-marker failure has **not** been physically
+retested past the new, earlier geometry boundary. The log does not
+contain the actual pre/post-map dimensions; a resize is a reproduced
+code-level failure mode, not a claim about a measured physical size.
+
+The original worker used a preliminary stable source measured before
+the authenticated root mapping as the final source for the GTK marker
+and every subsequent presentation/input check. A later negotiation
+therefore fails the exact geometry comparison irrespective of marker
+content. Retain the preliminary fully visible fit/resource admission,
+then on the same document tree establish two identical complete
+post-map geometry observations before the first visual proof or input.
+Limit this step to four seconds within the **original** root deadline,
+keep the original document/tree identities and fail closed for partial,
+unstable or replaced surfaces. Freeze the resulting dimensions for all
+unchanged presentation, marker, input and coordinated media checks.
+Record bounded numeric preliminary/final dimensions, not content.
+The regression supplies synthetic 1024x768 -> 1920x1080 to demonstrate
+the old comparison rejection and new correctly anchored comparison;
+these are not measured Viborg1 dimensions. Full repository CI and the
+real existing isolated browser functional fixture remain required.
+
+Render reports two Livestream closures live_same_boot (10:55:51 and
+11:01:15 UTC) and a third proof.mjs HTTP 409 followed by worker_failed
+(11:07:13-14 UTC). Media DENIED was intentionally generic externally:
+the exact historical third rejection cannot be reconstructed from
+these logs. A server-owned presence timestamp can be written after
+the caller captured now but before its SQL read. This reproducible
+clock-ordering defect rejects a valid, newly sampled durable status
+as future. For LS execution only, read bounded durable domain rows
+before selecting the actual server observation clock; preserve the
+common boot, version, credential, freshness, installation and
+configuration checks, and retain deterministic caller-time read-only
+observations. Log only allowlisted media-denial phases internally;
+no raw exception, credential, asset name or content is added.
+Do not extend an existing media claim/job during validation.
+
+The independent scheduled keyless workflow 50617878625, job
+156188657895, succeeded but reported MACHINE_BROWSER_READ=PENDING
+at initial_read (11:14:52 UTC); Render recorded application_projection.
+Do not equate workflow success with a verified signed receipt.
+The existing projection presence helper included process-local
+heartbeats that postdated the chosen repeatable-read snapshot. Keep
+the normal operator hot-read default; the scoped machine browser
+uses the same application projection/comparators with durable,
+credential-bound status rows, and its repeatable-read observation
+clock is sampled after the snapshot is pinned. Genuine stale/future
+durable payloads remain denied. Log only the existing fixed
+projection phase via uvicorn.error. No human receipt is fabricated.
+
+Last observed official 1268 qualification: 25/33 PASS, 0 FAIL,
+8 NOT_OBSERVED (11:26:57 UTC, main e7253d7c2a6c337d28cba8b871851edc8f36f702).
+The two physical rollback/return cycles remain complete. This draft
+changes source/tests/documentation only: no release version, archive,
+registry, authority, deployment, promotion, physical test or attempt
+reset. The calendar gate still requires its genuine scheduled cycle.
+Do not infer physical causes or new PASS from the synthetic regressions.

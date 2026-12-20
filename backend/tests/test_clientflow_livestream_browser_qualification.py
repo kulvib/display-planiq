@@ -242,7 +242,7 @@ def test_context_reports_actual_denied_admission_stage(monkeypatch, phase):
     monkeypatch.setattr(q,"resolve",resolve)
     monkeypatch.setattr(q,"qualification_clients",
         lambda *a: set() if phase=="exercise_scope" else {27})
-    def live(*a):
+    def live(*a, **kwargs):
         rows=[{"state":"PASS"} for _ in range(6)]
         if phase=="live_same_boot":
             rows[0]["state"]="FAIL"
@@ -325,7 +325,7 @@ def test_completed_display_sleep_blocks_graphical_job_but_not_read_only_observer
     monkeypatch.setattr(q,"qualification_clients",lambda *a:{27})
     rows=[{"state":"PASS"} for _ in range(6)]
     rows[1]={"state":"NOT_OBSERVED","diagnostic":"planned_display_sleep"}
-    monkeypatch.setattr(live_module,"observe_live_runtime",lambda *a:rows)
+    monkeypatch.setattr(live_module,"observe_live_runtime",lambda *a, **kwargs:rows)
     for execution,expected in ((True,"display_sleep"),(False,"livestream_credential")):
         with pytest.raises(q.BrowserQualificationPending) as caught:
             q.context(session,27,runtime_commit="a"*40,now=datetime.now(timezone.utc),
@@ -657,12 +657,19 @@ def test_real_running_asset_boundary_preserves_all_authority_and_exact_media(
     if damage=="retired": cache.discard(row.id)
     name=next(iter(media))
     if damage:
-        with pytest.raises(ValueError):
+        expected = {"claim":"active_claim", "credential":"active_credential",
+            "expired":"active_claim", "generation":"active_generation",
+            "geometry":"active_geometry", "viewer":"active_viewer",
+            "stop":"active_generation", "other_viewer":"active_viewer",
+            "retired":"asset_read"}[damage]
+        with pytest.raises(q.BrowserQualificationPending) as caught:
             q.read_asset(db,row,credential,claim,name,now)
+        assert q.pending_phase(caught.value) == expected
     else:
         assert q.read_asset(db,row,credential,claim,name,now)==media[name]
-        with pytest.raises(ValueError):
+        with pytest.raises(q.BrowserQualificationPending) as caught:
             q.read_asset(db,row,credential,claim,"unlisted",now)
+        assert q.pending_phase(caught.value) == "asset_descriptor"
 
 
 @pytest.mark.parametrize("retired",[False,True])
@@ -811,3 +818,30 @@ def test_browser_loop_wakes_only_after_waiting_tick(monkeypatch, waiting):
             await main.browser_qualification_loop(wake)
         assert wake.is_set() is waiting
     asyncio.run(exercise())
+
+def test_proof_module_denial_distinguishes_digest_from_geometry(immutable_running_job, tmp_path):
+    db,row,credential,claim,now,cache,media,viewer,status,generation=immutable_running_job
+    exact=b"immutable proof module"
+    snap=row.payload["snapshot"]
+    snap["assets"]=[x for x in snap["assets"] if x["name"]!="proof.mjs"]+[q.asset("proof.mjs",exact)]
+    path=tmp_path/"proof.mjs"
+    path.write_bytes(exact)
+    assert q.read_asset(db,row,credential,claim,"proof.mjs",now,asset_root=tmp_path)==exact
+    path.write_bytes(b"private different bytes")
+    with pytest.raises(q.BrowserQualificationPending) as caught:
+        q.read_asset(db,row,credential,claim,"proof.mjs",now,asset_root=tmp_path)
+    assert str(caught.value)=="asset_digest"
+    status.status_payload["capture_geometry"]["width"]=1280
+    with pytest.raises(q.BrowserQualificationPending) as caught:
+        q.read_asset(db,row,credential,claim,"proof.mjs",now,asset_root=tmp_path)
+    assert str(caught.value)=="active_geometry"
+    assert row.state==q.RUNNING and getattr(row,"result",None) is None
+
+def test_asset_read_cannot_outlive_current_claim(monkeypatch, immutable_running_job):
+    db,row,credential,claim,now,cache,media,viewer,status,generation=immutable_running_job
+    elapsed=iter((100., 131.))
+    monkeypatch.setattr(q,"time",SimpleNamespace(monotonic=lambda:next(elapsed)))
+    with pytest.raises(q.BrowserQualificationPending) as caught:
+        q.read_asset(db,row,credential,claim,next(iter(media)),now)
+    assert q.pending_phase(caught.value)=="active_claim"
+    assert row.state==q.RUNNING
