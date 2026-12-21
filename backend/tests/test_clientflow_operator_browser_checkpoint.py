@@ -91,18 +91,50 @@ def test_relay_checkpoint_rejects_foreign_login_client_and_closed_tunnel(monkeyp
     for user,binding,version in [(8,"binding",1),(7,"other",1),(7,"binding",2)]:
         with pytest.raises(ValueError):
             relay.operator_checkpoint_identity(3,user,binding,version)
-    tunnel.closed.set()
-    with pytest.raises(ValueError):
+    from service1.clientflow_operator_checkpoint_diagnostics import denial_reason
+    cases = [
+        (tunnel, "agent", None, "relay_sockets"),
+        (tunnel, "observation_attempted", False, "relay_traffic"),
+        (tunnel.browser_to_agent, "frames", 0, "relay_traffic"),
+        (tunnel.agent_to_browser, "frames", 0, "relay_traffic"),
+        (tunnel, "control_channel", object(), "relay_control"),
+        (control, "credential_id", "foreign", "relay_credential"),
+        (control, "token_version", 3, "relay_credential"),
+        (browser, "native_rdp_managed_request_id", "foreign", "relay_managed_request"),
+        (browser, "native_rdp_managed_ready", False, "relay_managed_channel"),
+        (browser, "native_rdp_managed_channel", object(), "relay_managed_channel"),
+        (browser, "native_idle", SimpleNamespace(expired=lambda now: True), "relay_idle"),
+    ]
+    for owner, name, value, reason in cases:
+        previous = getattr(owner, name)
+        monkeypatch.setattr(owner, name, value)
+        with pytest.raises(ValueError) as failed:
+            relay.operator_checkpoint_identity(3,7,"binding",1)
+        assert denial_reason(failed.value) == reason
+        monkeypatch.setattr(owner, name, previous)
+        assert relay.operator_checkpoint_identity(3,7,"binding",1) == ("sid","tid","credential",2)
+    tunnel.ready.clear()
+    with pytest.raises(ValueError) as failed:
         relay.operator_checkpoint_identity(3,7,"binding",1)
+    assert denial_reason(failed.value) == "relay_sockets"
+    tunnel.ready.set()
+    tunnel.closed.set()
+    with pytest.raises(ValueError) as failed:
+        relay.operator_checkpoint_identity(3,7,"binding",1)
+    assert denial_reason(failed.value) == "relay_sockets"
 
 @pytest.mark.parametrize("case,expected",[
     ("valid",200), ("no_token",401), ("ordinary",403), ("revoked",401),
-    ("read_write",409), ("relay_changed",409), ("non_production",503),
+    ("read_write",409), ("relay_changed",409), ("relay_not_ready",409),
+    ("projection_denied",409), ("database_error",409), ("non_production",503),
 ])
-def test_mounted_checkpoint_http_admission_and_transaction(case, expected, monkeypatch):
+def test_mounted_checkpoint_http_admission_and_transaction(case, expected, monkeypatch, caplog):
     """Exercise the actual HTTP handler; substitute only external IO in CI."""
     from contextlib import nullcontext
     from fastapi import FastAPI, HTTPException
+    from sqlalchemy.exc import SQLAlchemyError
+    import logging
+    caplog.set_level(logging.INFO, logger="service1.clientflow_operator_checkpoint_diagnostics")
     from service1 import auth, db, rate_limit
     from service1.clientflow_machine_install import DB_URL
     from service1.routers import clientflow_release_administration as route
@@ -127,6 +159,8 @@ def test_mounted_checkpoint_http_admission_and_transaction(case, expected, monke
     sql = []
     def execute(statement):
         sql.append(str(statement))
+        if case=="database_error":
+            raise SQLAlchemyError("secret SQL fixture")
         return SimpleNamespace(scalar_one=lambda: "off" if case=="read_write" else "on")
     connection = SimpleNamespace(begin=lambda: nullcontext(), execute=execute)
     monkeypatch.setattr(db, "engine", SimpleNamespace(
@@ -135,10 +169,17 @@ def test_mounted_checkpoint_http_admission_and_transaction(case, expected, monke
     session = SimpleNamespace(get=lambda *args: actor)
     monkeypatch.setattr(route, "Session", lambda **kwargs: nullcontext(session))
     identities = iter([None, ("sid","tid","cred",1) if case=="relay_changed" else None])
-    monkeypatch.setattr(relay, "operator_checkpoint_identity", lambda *args: next(identities))
+    def identity(*args):
+        if case=="relay_not_ready":
+            raise ValueError("Native relay control channel differs")
+        return next(identities)
+    monkeypatch.setattr(relay, "operator_checkpoint_identity", identity)
     observed = []
     def observe(session, client_id, **kwargs):
         observed.append((client_id, kwargs))
+        if case=="projection_denied":
+            kwargs["trace"].mark("control_projection")
+            raise ValueError("private projection fixture")
         return {"physical_qualification": False, "promotion_authorized": False,
                 "deployment_authorized": False}
     monkeypatch.setattr(checkpoint, "observe", observe)
@@ -147,7 +188,24 @@ def test_mounted_checkpoint_http_admission_and_transaction(case, expected, monke
     headers = {} if case=="no_token" else {"Authorization":"Bearer test-only-token"}
     response = client.get(path, headers=headers)
     assert response.status_code == expected
-    assert bool(observed) == (case in {"valid","relay_changed"})
+    assert bool(observed) == (case in {"valid","relay_changed","projection_denied"})
+    denials = [row.getMessage() for row in caplog.records
+               if row.getMessage().startswith("operator_browser_checkpoint_denied ")]
+    reasons = {
+        "read_write": ("snapshot_configure", "snapshot_not_read_only"),
+        "relay_changed": ("relay_after", "relay_replaced"),
+        "relay_not_ready": ("relay_before", "relay_control"),
+        "projection_denied": ("control_projection", "validation_denied"),
+        "database_error": ("snapshot_configure", "database_unavailable"),
+    }
+    if case in reasons:
+        phase, reason = reasons[case]
+        assert len(denials) == 1
+        assert denials[0].startswith(f"operator_browser_checkpoint_denied phase={phase} reason={reason} ")
+        assert response.json() == {"detail": "Live-kvalifikationens aktuelle evidens mangler"}
+        assert "fixture" not in denials[0]
+    else:
+        assert not denials
     if case=="valid":
         assert sql == ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
                        "SET LOCAL statement_timeout = '10s'",
@@ -229,3 +287,48 @@ def test_pending_media_diagnostics_are_content_free():
     assert checkpoint._media_pending_reason(ValueError("Generation media evidence incomplete")) == "media_publication_incomplete"
     assert checkpoint._media_pending_reason(ValueError("Producer and uploader do not corroborate published media")) == "media_agent_corroboration_missing"
     assert checkpoint._media_pending_reason(ValueError("untrusted-sensitive-detail")) == "media_validation_denied"
+
+
+@pytest.mark.parametrize("case,phase,reason", [
+    ("rd_missing", "rd_binding", "rd_binding_missing"),
+    ("ls_missing", "ls_binding", "ls_binding_missing"),
+    ("admin_missing", "release_projection", "release_projection_missing"),
+    ("control_missing", "control_projection", "control_projection_missing"),
+    ("valid", None, None),
+])
+def test_actual_observation_trace_preserves_independent_projection_gates(case, phase, reason, monkeypatch, caplog):
+    import logging
+    from service1.clientflow_operator_checkpoint_diagnostics import CheckpointTrace
+    from scripts import clientflow_qualification_control_room as control
+    from scripts import clientflow_qualification_release_administration as admin
+    caplog.set_level(logging.INFO, logger="service1.clientflow_operator_checkpoint_diagnostics")
+    rd, ls = bindings()
+    rd["client_id"] = ls["client_id"] = 3
+    now = datetime.now(timezone.utc)
+    epoch = SimpleNamespace(id=rd["deployment_id"], completed_at=now)
+    policy = SimpleNamespace(revision=1, enabled=False)
+    monkeypatch.setattr(checkpoint, "resolve", lambda *args: (epoch, policy))
+    monkeypatch.setattr(checkpoint.rd, "context", lambda *args, **kwargs: None if case=="rd_missing" else rd)
+    monkeypatch.setattr(checkpoint.ls, "context", lambda *args, **kwargs: None if case=="ls_missing" else ls)
+    monkeypatch.setattr(admin, "reader", lambda *args: lambda: {})
+    monkeypatch.setattr(admin, "compare_projection", lambda *args, **kwargs: None if case=="admin_missing" else {})
+    monkeypatch.setattr(control, "observe", lambda *args, **kwargs: None if case=="control_missing" else {})
+    trace = CheckpointTrace()
+    def observe():
+        return checkpoint.observe(object(), 3, user_id=7, auth_binding="b"*64,
+            runtime_commit="a"*40, now=now, relay=None, trace=trace)
+    if case=="valid":
+        actual = observe()
+        assert actual["rd_present"] is False and actual["rd"] is None
+        assert actual["control_room_projection_verified"] is True
+        assert actual["release_administration_projection_verified"] is True
+        assert not actual["physical_qualification"] and not actual["promotion_authorized"]
+        assert not actual["deployment_authorized"]
+        assert "trace" not in actual
+    else:
+        with pytest.raises(ValueError) as failed:
+            observe()
+        trace.denied(failed.value)
+        assert any(row.getMessage().startswith(
+            f"operator_browser_checkpoint_denied phase={phase} reason={reason} ")
+                   for row in caplog.records)

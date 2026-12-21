@@ -1434,3 +1434,62 @@ merge, green main CI and deployment, the actual release-1267 worker must
 still independently complete the unchanged GTK challenge and coordinated
 live proofs on the new runtime. Do not copy previous-runtime evidence
 or reset attempts; I364 remains in force.
+
+## I497 — ordinary checkpoint failure isolation and bounded overlap
+
+Observed on the 1.4.19 / sequence 1269 test installation (Viborg1, 2026-12-21):
+I494 completed ordinary login, a stable fitted 2560×1080 RDP canvas and an
+actual 27.101–27.185 second bounded hidden interval. The last checkpoint
+returned HTTP 409 three times before browser retirement. I495 independently
+confirmed a single ordinary RDP session with a valid one-hour lease and a
+transport observation, closed only when the browser disconnected. I496
+confirmed all seven current runtime checks, both credential bindings, the
+shared installation epoch, both server projections and the historical
+transport receipt against the current identity. Those later reads cannot
+reconstruct the failed request's live relay/snapshot. They do not prove the
+historical cause and do not award a gate: 28/33 remained the authoritative
+qualification result.
+
+The ordinary checkpoint GET retains its original authorization, read-only
+repeatable-read isolation, DB timeouts, rate limit, live relay checks before
+and after the snapshot, signature/envelope and generic HTTP 409 response.
+A request-local trace records a fixed phase, a fixed reason code and elapsed
+milliseconds on denial. It distinguishes missing/changed relay channels and
+credentials, installation/binding/projection/transport/media checks, snapshot
+setup/cleanup and seal failures. Only known SQLSTATE classifications are
+logged; arbitrary messages, exception details, identity, challenge, SQL and
+payloads never enter the trace or the public response. A pending optional
+media sample remains optional for a final checkpoint; both overlap
+checkpoints still require actual matching progressing media.
+
+The attended runner incorporates the verified I492/I494 exact token POST
+observation (canonical frontend proxy or API only), one normal auth boot
+reload requiring a new completed authenticated GET, stable same-document
+canvas geometry matching fresh reported dimensions, and conservative measured
+27–30 second tab switch. No login/session token body is read. It also labels
+each checkpoint attempt with a fixed outcome and time, and observes the
+System panel's existing measured automatic refresh during the remaining
+absolute-viewing interval after the long-hidden resume. The Livestream and
+System sections are siblings in the same page. Absolute expiry is still
+sampled on the visible page using the original navigation/heartbeat time
+bracket, actual retirement and frozen-frame canvas. Both independent bounded
+observations must finish before the real restart click, and either failure
+prevents signature submission. Afterwards the same RD document and real
+restarted playback, all remaining rendered Control Room reads, and the same
+four independently sealed checkpoints are still required. This overlaps
+waiting rather than shortening the required 180 seconds or asserting a
+particular improvement on the live workstation.
+
+Physical RD failure review: the existing machine exercise already demands
+the original marker plus a fresh independent pointer-position band in one
+compositor image; it does not issue the neutral click until right/center
+motion is proved. `pointer_marker_mismatch` does not identify whether the
+presentation is stale or the pointer delivery failed. `geometry_before_source`
+rejects a canvas whose source dimensions do not match the independently
+bound display dimensions, prior to capturing pixels. The regression matrix
+now explicitly proves before/after source mismatch and missing pointer
+evidence fail closed without an extra input event. No physical input,
+geometry tolerance, attempt budget, kiosk code, client bundle, release
+ledger or release authorization is modified. The older diverged #627 branch
+is not merged or cherry-picked wholesale. No new physical attempt, release,
+merge or deployment is implied by this source review or its tests.

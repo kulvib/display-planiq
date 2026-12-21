@@ -181,17 +181,24 @@ def operator_checkpoint_identity(client_id, user_id, auth_binding, user_token_ve
             or active.user_token_version != user_token_version):
         raise ValueError("Native relay belongs to a different login")
     control = CONTROL_AGENTS.get(client_id)
-    if (tunnel.closed.is_set() or not tunnel.ready.is_set() or tunnel.agent is None
-            or not tunnel.observation_attempted or not tunnel.browser_to_agent.frames
-            or not tunnel.agent_to_browser.frames or control is None
-            or control is not tunnel.control_channel
-            or str(control.credential_id) != tunnel.agent_credential_id
-            or control.token_version != tunnel.agent_token_version
-            or active.native_rdp_managed_request_id != tunnel.managed_request_id
-            or not active.native_rdp_managed_ready
-            or active.native_rdp_managed_channel is not control
-            or (active.native_idle is not None and active.native_idle.expired(time.monotonic()))):
-        raise ValueError("Native relay not currently ready")
+    # Keep every original readiness predicate, but distinguish fixed internal
+    # reasons so a generic checkpoint 409 can be diagnosed without identities.
+    if tunnel.closed.is_set() or not tunnel.ready.is_set() or tunnel.agent is None:
+        raise ValueError("Native relay sockets not ready")
+    if (not tunnel.observation_attempted or not tunnel.browser_to_agent.frames
+            or not tunnel.agent_to_browser.frames):
+        raise ValueError("Native relay observation pending")
+    if control is None or control is not tunnel.control_channel:
+        raise ValueError("Native relay control channel differs")
+    if (str(control.credential_id) != tunnel.agent_credential_id
+            or control.token_version != tunnel.agent_token_version):
+        raise ValueError("Native relay agent credential differs")
+    if active.native_rdp_managed_request_id != tunnel.managed_request_id:
+        raise ValueError("Native relay managed request differs")
+    if not active.native_rdp_managed_ready or active.native_rdp_managed_channel is not control:
+        raise ValueError("Native relay managed channel not ready")
+    if active.native_idle is not None and active.native_idle.expired(time.monotonic()):
+        raise ValueError("Native relay idle deadline expired")
     return (tunnel.session_id, tid, tunnel.agent_credential_id, tunnel.agent_token_version)
 
 

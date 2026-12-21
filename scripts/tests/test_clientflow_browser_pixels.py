@@ -96,7 +96,7 @@ def test_native_rdp_canvas_modes_use_independent_geometry_and_fullscreen(source,
             rd._clip({**value,**changes},metrics,source,mode=mode,zoom=zoom,expected_fullscreen=fullscreen)
 
 
-@pytest.mark.parametrize("failure", ["none","navigation","inner_navigation","geometry","wrong_marker","wrong_nonuniform_marker","wrong_mode","wrong_fullscreen","matching_pointer","wrong_pointer"])
+@pytest.mark.parametrize("failure", ["none","navigation","inner_navigation","geometry","wrong_source_before","wrong_source_after","wrong_marker","wrong_nonuniform_marker","wrong_mode","wrong_fullscreen","matching_pointer","wrong_pointer"])
 def test_native_rdp_observation_requires_matching_pixels_and_stable_frame_tree(monkeypatch, failure):
     import asyncio
     from clientflow_runtime import native_rdp_browser_observation as rd
@@ -130,7 +130,10 @@ def test_native_rdp_observation_requires_matching_pixels_and_stable_frame_tree(m
         if method=="Page.getFrameTree": return tree(ident==108)
         if method=="Page.createIsolatedWorld": return {"executionContextId":2}
         if method=="Runtime.evaluate":
-            return {"result":{"value":{**geometry, "left":1 if ident==106 and failure=="geometry" else 0}}}
+            mismatched_source = failure == "wrong_source_before" or (
+                ident == 106 and failure == "wrong_source_after")
+            return {"result":{"value":{**geometry, "left":1 if ident==106 and failure=="geometry" else 0,
+                "source_width":300 if mismatched_source else geometry["source_width"]}}}
         if method=="Page.getLayoutMetrics": return metrics
         if method=="Page.captureScreenshot": return {"data":base64.b64encode(raw).decode()}
         pytest.fail("unexpected CDP action")
@@ -153,11 +156,17 @@ def test_native_rdp_observation_requires_matching_pixels_and_stable_frame_tree(m
         assert phases[-1]=="marker_nonuniform_mismatch"
     elif failure=="wrong_pointer":
         assert phases[-1]=="pointer_marker_mismatch"
+    elif failure=="wrong_source_before":
+        assert phases[-1]=="geometry_before_source"
+        assert "Page.captureScreenshot" not in calls
+    elif failure=="wrong_source_after":
+        assert phases[-1]=="geometry_after_source"
+        assert calls.count("Page.captureScreenshot")==1
     assert not any(method.startswith(("Input.","Emulation.")) for method in calls)
 
 
 
-@pytest.mark.parametrize("failure", ["initial_navigation", "wrong_marker", "moved_canvas", "moved_before_pointer", "navigation_after_pointer"])
+@pytest.mark.parametrize("failure", ["initial_navigation", "wrong_marker", "moved_canvas", "moved_before_pointer", "navigation_after_pointer", "pointer_position_missing"])
 def test_fixed_native_browser_input_driver_fails_closed(monkeypatch, failure):
     import asyncio
     from clientflow_runtime import native_rdp_browser_exercise as driver
@@ -192,6 +201,11 @@ def test_fixed_native_browser_input_driver_fails_closed(monkeypatch, failure):
     async def see(socket, **kwargs):
         if failure=="wrong_marker":
             raise ValueError("wrong marker")
+        if failure=="pointer_position_missing" and kwargs.get("pointer_marker") is not None:
+            # The first synthetic preposition move does not prove delivery.
+            # A missing pixel observation must never trigger the neutral click.
+            kwargs["diagnostic"]("pointer_marker_mismatch")
+            raise ValueError("missing position marker")
         index=len(observed)
         assert kwargs["marker"]==expected[index]
         observed.append(index)
