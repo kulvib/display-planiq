@@ -19,8 +19,18 @@ from .remote_desktop_visual_pattern import valid_marker
 
 STEP_SECONDS = 4
 TOTAL_SECONDS = 28
+# Fixed, bounded path; keep all existing observation and exercise deadlines.
+# I471 observed a ~375 ms physical arrival, not a decoded protocol cause.
+POINTER_PATH_STEPS = 16
+POINTER_PATH_INTERVAL = .025
+POINTER_ENTRY = (.875, .125)
+# I471 observed continuous in-zone physical motion, and I474 observed no
+# unsolicited events after its 250 ms settle. These are engineering inputs,
+# not a proven explanation of the I472 loss or physical acceptance.
+POINTER_TARGET_OFFSETS = (-.020, .020, -.015, .015, -.010, .010, -.005, 0)
+POINTER_SETTLE_SECONDS = .250
 
-EXERCISE_PHASES = frozenset(["initial","presentation_initial_fit","presentation_resolution_initial","presentation_native_control","presentation_native_pixels","presentation_native_state","presentation_zoom_control","presentation_zoom_pixels","presentation_zoom_state","presentation_fit_control","presentation_fit_pixels","presentation_fit_state","presentation_fullscreen_control","presentation_fullscreen_pixels","presentation_fullscreen_resolution","presentation_exit_fullscreen_control","presentation_exit_fullscreen_pixels","presentation_final_resolution","input_initial_pixels","input_pointer_preposition","input_pointer_preposition_pixels","input_pointer_center","input_pointer_center_pixels","input_pointer_arm","input_pointer_armed_pixels","input_pointer","input_pointer_pixels","input_click","input_click_pixels","input_drag","input_drag_pixels","input_scroll","input_scroll_pixels","input_keyboard","input_keyboard_pixels","final_anchor"])
+EXERCISE_PHASES = frozenset(["initial","presentation_initial_fit","presentation_resolution_initial","presentation_native_control","presentation_native_pixels","presentation_native_state","presentation_zoom_control","presentation_zoom_pixels","presentation_zoom_state","presentation_fit_control","presentation_fit_pixels","presentation_fit_state","presentation_fullscreen_control","presentation_fullscreen_pixels","presentation_fullscreen_resolution","presentation_exit_fullscreen_control","presentation_exit_fullscreen_pixels","presentation_final_resolution","input_initial_pixels","input_focus_handoff","input_pointer_preposition","input_pointer_preposition_pixels","input_pointer_center","input_pointer_center_pixels","input_pointer_arm","input_pointer_armed_pixels","input_pointer","input_pointer_pixels","input_click","input_click_pixels","input_drag","input_drag_pixels","input_scroll","input_scroll_pixels","input_keyboard","input_keyboard_pixels","final_anchor"])
 
 # Fixed selectors within the uniquely identified production viewer panel.
 # No caller-controlled selector, JavaScript, destination or input.
@@ -49,6 +59,26 @@ CONTROL_EXPRESSION = """(() => {
 })()"""
 
 
+# Fixed isolated-world expressions on the already anchored viewer only.
+# These hand focus to a disposable machine browser; never dispatch a click,
+# bring a background tab to the foreground or inspect credentials.
+OUTER_FOCUS = "document.hasFocus() && document.visibilityState==='visible'"
+FOCUS_HANDOFF = """(() => {
+  const c=document.querySelector('#viewport > canvas#canvas');
+  if(!c||document.querySelectorAll('#canvas').length!==1||
+     document.visibilityState!=='visible')return false;
+  window.focus();
+  c.focus({preventScroll:true});
+  return document.hasFocus() && document.activeElement===c;
+})()"""
+FOCUS_READ = """(() => {
+  const c=document.querySelector('#viewport > canvas#canvas');
+  return !!c && document.querySelectorAll('#canvas').length===1 &&
+    document.visibilityState==='visible' && document.hasFocus() &&
+    document.activeElement===c;
+})()"""
+
+
 
 class Exercise:
     def __init__(self, socket, *, page_url, viewer_url, source):
@@ -65,6 +95,7 @@ class Exercise:
                 and source[0]*source[1] <= 32*1024*1024)
         self.tree = None
         self.geometry = None
+        self._input_focus_context = None
         self.ident = 1000
         self.phase = "initial"
         self.observation_phase = "not_started"
@@ -89,9 +120,12 @@ class Exercise:
         self.tree = tree
         return tree
 
-    async def see(self, marker, *, mode="fit", zoom=100, fullscreen=False, pointer_marker=None):
+    async def see(self, marker, *, mode="fit", zoom=100, fullscreen=False,
+                  pointer_marker=None, stable_pointer=False):
+        require(not stable_pointer or (pointer_marker is not None and self.geometry is not None))
         deadline = time.monotonic() + STEP_SECONDS
         last_rejection = None
+        matched = 0
         while time.monotonic() < deadline:
             self.observe_phase("frame_anchor")
             await self.anchor()
@@ -103,6 +137,7 @@ class Exercise:
                         expected_tree=self.tree, diagnostic=self.observe_phase,
                         **({"pointer_marker":pointer_marker} if pointer_marker is not None else {})), timeout=2)
             except ValueError:
+                matched = 0
                 last_rejection = self.observation_phase
                 # A new frame may still be in transit. A changed document,
                 # failed RPC timeout or missing frame-tree identity never retries.
@@ -110,6 +145,18 @@ class Exercise:
                 await asyncio.sleep(.1)
                 continue
             require(tree == self.tree)
+            if stable_pointer:
+                # Two successive exact seed-bound observations at the same
+                # anchored geometry. A mismatch breaks the sequence. No new
+                # dispatch or deadline is created by a rejected capture.
+                require(geometry == self.geometry)
+                if time.monotonic() >= deadline:
+                    break
+                matched += 1
+                if matched < 2:
+                    last_rejection = None
+                    await asyncio.sleep(.1)
+                    continue
             return result, geometry
         if last_rejection is not None:
             self.observe_phase(last_rejection)
@@ -130,13 +177,71 @@ class Exercise:
         require(current == self.geometry)
         await self.anchor()
 
+    async def focus_value(self, context, expression):
+        reply = await self.rpc("Runtime.evaluate", {"expression":expression,
+            "contextId":context,"returnByValue":True,"silent":True,"awaitPromise":False})
+        require("exceptionDetails" not in reply
+                and reply.get("result",{}).get("value") is True)
+
+    async def handoff_input_focus(self):
+        # The initial seed-bound image and its geometry have already passed.
+        # Fail closed if either document, surface or focus is unavailable.
+        await self.guard_input_surface()
+        tree = await self.anchor()
+        self.observe_phase("input_focus_outer")
+        world = await self.rpc("Page.createIsolatedWorld", {
+            "frameId":tree[0][0],"worldName":"clientflow-rdp-input-focus"})
+        outer = world.get("executionContextId")
+        require(type(outer) is int and outer > 0)
+        await self.focus_value(outer, OUTER_FOCUS)
+        self.observe_phase("input_focus_inner")
+        world = await self.rpc("Page.createIsolatedWorld", {
+            "frameId":tree[1],"worldName":"clientflow-rdp-input-focus"})
+        inner = world.get("executionContextId")
+        require(type(inner) is int and inner > 0 and inner != outer)
+        await self.anchor()
+        await self.focus_value(inner, FOCUS_HANDOFF)
+        await self.guard_input_surface()
+        await self.focus_value(inner, FOCUS_READ)
+        self._input_focus_context = inner
+
     async def dispatch(self, method, **params):
         await self.guard_input_surface()
+        # The input exercise must establish this context before any gesture.
+        # The standalone focus diagnostic also uses mouse() to test its
+        # presentation-only first-click behavior without this handoff.
+        if self._input_focus_context is not None:
+            self.observe_phase("input_focus_inner")
+            await self.focus_value(self._input_focus_context, FOCUS_READ)
         await self.rpc(method, params)
 
     async def mouse(self, kind, point, *, buttons=0, button="none", **extra):
         await self.dispatch("Input.dispatchMouseEvent", type=kind, x=point[0],
                             y=point[1], buttons=buttons, button=button, **extra)
+
+    async def move_path(self, start, end, *, buttons=0, button="none"):
+        # A CDP acknowledgement is not evidence that the remote GTK handler
+        # received motion. Use distinct interior points at a bounded cadence
+        # rather than two nearly simultaneous absolute displacements.
+        # Each event retains the original document and geometry guard.
+        require(start != end)
+        for index in range(1, POINTER_PATH_STEPS + 1):
+            fraction = index / POINTER_PATH_STEPS
+            target = end if index == POINTER_PATH_STEPS else tuple(
+                a + (b-a)*fraction for a,b in zip(start,end))
+            await asyncio.sleep(POINTER_PATH_INTERVAL)
+            await self.mouse("mouseMoved", self.point(self.geometry,target),
+                             buttons=buttons, button=button)
+
+    async def settle_pointer_target(self, target):
+        # Distinct unpressed moves strictly inside the existing target zone.
+        # Finish exactly at the original target before verifying its pixels.
+        require(target in (RIGHT, ARM))
+        x, y = target
+        for offset in POINTER_TARGET_OFFSETS:
+            await asyncio.sleep(POINTER_PATH_INTERVAL)
+            await self.mouse("mouseMoved", self.point(self.geometry,(x+offset,y)))
+        await asyncio.sleep(POINTER_SETTLE_SECONDS)
 
     @staticmethod
     def point(geometry, normalized):
@@ -237,8 +342,12 @@ class Exercise:
     async def input(self, seed):
         codes = markers(seed)
         self.step("input_initial_pixels")
-        _, geometry = await self.see(codes[0])
+        position_codes = pointer_position_markers(seed)
+        _, geometry = await self.see(codes[0], pointer_marker=position_codes["idle"])
         self.geometry = geometry
+        self.step("input_focus_handoff")
+        await self.handoff_input_focus()
+        require(self._input_focus_context is not None)
         left = self.point(geometry, LEFT)
         middle = self.point(geometry, ARM)
         right = self.point(geometry, RIGHT)
@@ -255,16 +364,25 @@ class Exercise:
         # position marker together with the unchanged original initial code
         # in one real compositor image. No click until both are observed at
         # the same geometry; no extra click, retry, or extended deadline.
-        position_codes = pointer_position_markers(seed)
         self.step("input_pointer_preposition")
-        await self.mouse("mouseMoved", right)
+        # Enter the canvas at a distinct, already hit-tested neutral location
+        # before the rightward arrival. A pointer entering a surface may only
+        # establish crossing state; the right checkpoint needs actual motion.
+        # All dispatches retain the same frame and geometry guard. Neither
+        # the entry event nor CDP acknowledgement counts as pixel evidence.
+        await self.mouse("mouseMoved", self.point(geometry, POINTER_ENTRY))
+        await self.move_path(POINTER_ENTRY, RIGHT)
+        await self.settle_pointer_target(RIGHT)
         self.step("input_pointer_preposition_pixels")
-        _, current = await self.see(codes[0], pointer_marker=position_codes["right"])
+        _, current = await self.see(codes[0], pointer_marker=position_codes["right"],
+                                    stable_pointer=True)
         require(current == geometry)
         self.step("input_pointer_center")
-        await self.mouse("mouseMoved", middle)
+        await self.move_path(RIGHT, ARM)
+        await self.settle_pointer_target(ARM)
         self.step("input_pointer_center_pixels")
-        _, current = await self.see(codes[0], pointer_marker=position_codes["center"])
+        _, current = await self.see(codes[0], pointer_marker=position_codes["center"],
+                                    stable_pointer=True)
         require(current == geometry)
         # The original neutral click, armed checkpoint, actual pointer
         # movement and remaining five gesture/marker proofs stay intact.
@@ -275,7 +393,7 @@ class Exercise:
         _, current = await self.see(pointer_arm_marker(seed))
         require(current == geometry)
         self.step("input_pointer")
-        await self.mouse("mouseMoved", left)
+        await self.move_path(ARM, LEFT)
         self.step("input_pointer_pixels")
         await next_marker(1)
         self.step("input_click")
@@ -285,9 +403,9 @@ class Exercise:
         await next_marker(2)
         self.step("input_drag")
         await self.mouse("mousePressed", left, buttons=1, button="left", clickCount=1)
-        await self.mouse("mouseMoved", middle, buttons=1, button="left")
+        await self.move_path(LEFT, ARM, buttons=1, button="left")
         await asyncio.sleep(.15)
-        await self.mouse("mouseMoved", right, buttons=1, button="left")
+        await self.move_path(ARM, RIGHT, buttons=1, button="left")
         await self.mouse("mouseReleased", right, button="left", clickCount=1)
         self.step("input_drag_pixels")
         await next_marker(3)

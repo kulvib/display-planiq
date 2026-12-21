@@ -454,7 +454,7 @@ async def confirm_owned_page(ws,page_url,identity):
     require(_frame(frame)==(*identity,_url_identity(page_url)))
 
 
-async def source_geometry(ws,page_url,viewer_url,*,identity,expected_tree=None,settle_seconds=20):
+async def source_geometry(ws,page_url,viewer_url,*,identity,expected_tree=None,settle_seconds=20,expected_source=None):
     """Fence the physical mapping to an already stable, fully visible fit.
 
     Transport-ready is not a negotiated framebuffer or proof of a paint.
@@ -494,6 +494,9 @@ async def source_geometry(ws,page_url,viewer_url,*,identity,expected_tree=None,s
             value=reply.get("result",{}).get("value")
             require("exceptionDetails" not in reply and isinstance(value,dict))
             source=(value.get("source_width"),value.get("source_height"))
+            # After root mapping the authenticated physical display identity
+            # is independent of the canvas. A stable placeholder is not proof.
+            require(expected_source is None or source == expected_source)
             metrics=await rpc("Page.getLayoutMetrics")
             clip=_clip(value,metrics,source,expected_fullscreen=False)
             # Do not spend the physical challenge lifetime on a browser that
@@ -512,7 +515,7 @@ async def source_geometry(ws,page_url,viewer_url,*,identity,expected_tree=None,s
     raise RuntimeError("Stable complete RDP canvas not available")
 
 
-async def mapped_source_geometry(ws,page_url,viewer_url,*,identity,tree,initial_source,deadline):
+async def mapped_source_geometry(ws,page_url,viewer_url,*,identity,tree,initial_source,deadline,physical_display):
     """One final source anchor after authenticated mapping, before any proof.
 
     GNOME/FreeRDP can negotiate a different framebuffer during root mapping.
@@ -525,9 +528,9 @@ async def mapped_source_geometry(ws,page_url,viewer_url,*,identity,tree,initial_
     require(remaining>0)
     source,confirmed=await asyncio.wait_for(
         source_geometry(ws,page_url,viewer_url,identity=identity,
-                        expected_tree=tree,settle_seconds=remaining),
+                        expected_tree=tree,settle_seconds=remaining,expected_source=physical_display),
         timeout=remaining)
-    require(confirmed==tree and time.monotonic()<deadline)
+    require(confirmed==tree and source==physical_display and time.monotonic()<deadline)
     # Both sizes passed the bounded integer geometry contract. No content.
     print("CLIENTFLOW_NATIVE_RDP_MAPPED_GEOMETRY="
           f"{initial_source[0]}x{initial_source[1]}->{source[0]}x{source[1]}",
@@ -895,7 +898,7 @@ async def run_browser(wire,header,assets,*,startup_timeout=35):
                         startup_phase("mapped_source_geometry_pending")
                         source=await local.wait(mapped_source_geometry(
                             ws,page_url,viewer_url,identity=identity,tree=tree,
-                            initial_source=source,deadline=deadline),
+                            initial_source=source,deadline=deadline,physical_display=physical),
                             max(0,deadline-time.monotonic()))
                         startup_phase("mapped_source_geometry")
                         result=await local.wait(exercise_native_functional(ws,page_url=page_url,
