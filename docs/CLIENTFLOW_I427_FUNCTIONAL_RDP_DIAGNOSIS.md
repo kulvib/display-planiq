@@ -666,3 +666,53 @@ No production input, timing, markers, physical mapping, peer decoding,
 authorization, evidence, admission, attempt budget or release code was
 changed in I508. This is not a physical PASS or permission to merge,
 deploy, reset attempts, or install a successor.
+
+## I512 — immutable successor source preparation only
+
+PR 640 exact head `9cfb82aa51b5e10f62e224f3954bd8771d635f32`
+passed complete CI 50818395294, PostgreSQL smoke 50818395379 and all
+three jobs of Native RDP functional diagnostic 50818395419. All nine
+private X11 real browser/RDP/GTK trials observed the entire gesture
+sequence, exact independent readiness stages, 276 CDP samples and 210
+passive browser events with zero dropped events; both browser focus
+checks remained true. Every trial reported
+REAL_BROWSER_RDP_GTK_REGRESSION_PASS_PHYSICAL_QUALIFICATION_FALSE.
+This is engineering/CI evidence, never actual GNOME/Wayland physical
+qualification, human attestation or promotion authority.
+
+Squash-merged main `d820f642ae3e9fa5a1d1672556bb0d06afef06a8`
+has the identical reviewed candidate tree
+`fcd1f21a7de4a3327bd64a7c1e647eb51020d058` and passed push CI
+50820063748. Automatic build admission 50821037986 reported
+NO_NEW_BUILD_ELIGIBLE_SOURCE because the version/sequence remained
+1.4.19/1269. Both current Render deployments remain on
+`b0aedb8a119ae31776c360612227e54f83a033c6`; auto-deploy is off.
+Do not patch the installed, immutable 1269 runtime (archive source
+`fb146e6ba85b897acca42b34280935cbe6e25656`). The latest official
+physical observation I504 was 29/33 PASS, zero FAIL and four
+NOT_OBSERVED: the three native RDP functional gates and
+livestream_tab_visibility_and_concurrent_remote_desktop. All three
+automatic RDP attempts for the preceding physical epoch are retained.
+
+Henrik authorized only source preparation of the possible immutable
+successor. The exact predecessor registry revision 19 is unchanged,
+closed, targets 1269, retains 1255/1268/1269, and has highest approved
+identity 1.4.19/1269. The proposed next source identity is
+1.4.20/1270; the visible GitHub tag, release and asset inventory has
+no collision. Update only the two canonical source identity fields,
+this evidence note, README and their checksum entries, preserving all
+production I507/I508 changes, platform inputs, security policy,
+reviewed registry, archives, existing gate predicates, build controls
+and attempt history. Canonical automated build admission must
+independently recheck reviewed predecessor, complete source integrity,
+remote inventory, prior build attempt, platform and exact green main
+CI before dispatching an unsigned build.
+
+No merge, build dispatch, signing, release publication, deployment,
+registration, installation, promotion, physical test or attempt reset
+is authorized by this source draft. Existing release locks remain
+closed. Any later immutable installation requires separately
+authorized canonical technical review, genuine current-identity
+qualification evidence and all original recovery and release
+interlocks. Earlier 29/33 observations are not automatically transferred
+to a new source or installation epoch.
