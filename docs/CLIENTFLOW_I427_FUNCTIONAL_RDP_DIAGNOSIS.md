@@ -574,3 +574,59 @@ and attempt history. No merge, installation, promotion, ordinary
 distribution or physical grant is authorized by this source draft.
 An actual new installation must re-establish identity-bound evidence,
 including the genuine calendar lifecycle.
+
+## I507 — physical input readiness, source-only candidate
+
+Baseline main and both live deployments:
+`b0aedb8a119ae31776c360612227e54f83a033c6`. Installed Viborg1
+(client 3) remains ClientFlow 1.4.19/1269. I503 produced the verified
+signed operator-browser receipt; I504's read-only audit observed
+29/33 PASS, zero FAIL and four NOT_OBSERVED (the three native RDP
+functional gates and coordinated livestream/RDP). I505 observed the
+three automatic RDP attempts: one accepted 300x150 as the post-mapping
+source then failed at geometry_before_source; two reached the
+2560x1080 framebuffer but stopped at pointer_marker_mismatch in
+input_pointer_preposition_pixels. No attempt reset is authorized.
+
+I475 in the preceding conversation is evidence of a successful
+individual diagnostic on the ordinary authenticated, focused Mac
+browser against the physical GTK surface (Dec 20 2026 UTC), not an
+automatic machine qualification. The recovered diagnostic's 13 literal
+source substitutions reproduce the candidate input code exactly:
+original exercise SHA-256
+`38bad2916ba9f57b1bff938be95926d9cab1c079176370b5eca354bfbff24428`,
+I475 intermediate candidate
+`8621c88af0f00787513d7471831460fee678462771d8618592ba72220d308f34`.
+The physical journal observed right, center, armed, left, click, drag,
+scroll, keyboard and complete at the genuine focused GTK surface;
+the diagnostic explicitly did not grant physical qualification.
+The evidence does not isolate a unique browser/SDL/transport cause.
+
+This source candidate integrates the exact bounded I475 movement path
+and two consecutive same-geometry primary+auxiliary pixel observations
+for right and center, plus the independently observed initial idle
+marker and one explicit focus handoff to the exact anchored inner
+canvas. An already visible, focused outer document is a prerequisite.
+All gesture dispatches in the exercise require the unchanged document,
+full geometry and inner focus; focus loss stops rather than retries or
+sends additional focus/click events. The original seed-bound six
+markers, neutral armed checkpoint, original source/presentation checks,
+real drag/scroll/key state machine, root completion and cleanup remain
+mandatory. No evidence is synthesized by focus or CDP acknowledgements.
+The machine worker's existing post-map four-second maximum now waits
+for two stable fits of the independently bound physical display size;
+a stable default framebuffer cannot become the final source anchor.
+The pre-map resource check remains separate, and the original frame
+tree, physical lifetime, step deadlines and retry budget stay fixed.
+
+Regression coverage includes stable placeholders, delayed negotiated
+size, changed/expired/partial geometry, focus loss before or during
+gesture dispatch, initial idle and independent armed checkpoint failures,
+consecutive marker samples including rejection/reset, and every
+original ordered challenge transition. The existing actual Chromium
+synthetic compositor and private native RDP CI lanes remain required;
+they are not physical evidence. Source-only draft: no version, archive,
+release orders, registry, server deployment, live client installation,
+promotion, attempt reset, or gate predicate changes. Genuine independent
+physical qualification and all original release interlocks remain
+required.

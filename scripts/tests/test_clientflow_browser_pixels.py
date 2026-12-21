@@ -166,7 +166,7 @@ def test_native_rdp_observation_requires_matching_pixels_and_stable_frame_tree(m
 
 
 
-@pytest.mark.parametrize("failure", ["initial_navigation", "wrong_marker", "moved_canvas", "moved_before_pointer", "navigation_after_pointer", "pointer_position_missing"])
+@pytest.mark.parametrize("failure", ["initial_navigation", "wrong_marker", "moved_canvas", "moved_before_pointer", "navigation_after_pointer", "pointer_position_missing", "outer_unfocused", "inner_handoff_failed", "focus_lost_after_pointer", "idle_missing"])
 def test_fixed_native_browser_input_driver_fails_closed(monkeypatch, failure):
     import asyncio
     from clientflow_runtime import native_rdp_browser_exercise as driver
@@ -178,7 +178,8 @@ def test_fixed_native_browser_input_driver_fails_closed(monkeypatch, failure):
     calls=[]
     observed=[]
     phases=driver.markers("a"*64)
-    expected=(phases[0],phases[0],phases[0],driver.pointer_arm_marker("a"*64),*phases[1:])
+    positions=driver.pointer_position_markers("a"*64)
+    focus_checks=[]
     async def rpc(socket,ident,method,params=None):
         if method=="Page.getFrameTree":
             changed=failure=="initial_navigation" or (
@@ -188,8 +189,18 @@ def test_fixed_native_browser_input_driver_fails_closed(monkeypatch, failure):
                 "childFrames":[{"frame":{"id":"inner","loaderId":"inner-loader",
                   "parentId":"outer","url":inner}}]}}
         if method=="Page.createIsolatedWorld":
-            return {"executionContextId":2}
+            return {"executionContextId":3 if params["frameId"]=="inner" else 2}
         if method=="Runtime.evaluate":
+            expression=params["expression"]
+            if expression in (driver.OUTER_FOCUS,driver.FOCUS_HANDOFF,driver.FOCUS_READ):
+                assert params["contextId"]==(2 if expression==driver.OUTER_FOCUS else 3)
+                focus_checks.append(expression)
+                value=not (
+                    (expression==driver.OUTER_FOCUS and failure=="outer_unfocused") or
+                    (expression==driver.FOCUS_HANDOFF and failure=="inner_handoff_failed") or
+                    (expression==driver.FOCUS_READ and failure=="focus_lost_after_pointer" and bool(calls)))
+                return {"result":{"value":value}}
+            assert expression==driver.EXPRESSION
             return {"result":{"value":{**geometry,
                 "left":101 if failure=="moved_before_pointer" else 100}}}
         if method=="Page.getLayoutMetrics":
@@ -201,31 +212,42 @@ def test_fixed_native_browser_input_driver_fails_closed(monkeypatch, failure):
     async def see(socket, **kwargs):
         if failure=="wrong_marker":
             raise ValueError("wrong marker")
-        if failure=="pointer_position_missing" and kwargs.get("pointer_marker") is not None:
+        pointer=kwargs.get("pointer_marker")
+        if ((failure=="pointer_position_missing" and pointer==positions["right"]) or
+            (failure=="idle_missing" and pointer==positions["idle"])):
             # The first synthetic preposition move does not prove delivery.
             # A missing pixel observation must never trigger the neutral click.
             kwargs["diagnostic"]("pointer_marker_mismatch")
             raise ValueError("missing position marker")
         index=len(observed)
-        assert kwargs["marker"]==expected[index]
+        assert kwargs["marker"]==phases[0]
+        assert pointer==(positions["idle"] if index==0 else positions["right"])
         observed.append(index)
         current={**geometry,"left":101 if index and failure=="moved_canvas" else 100}
         return {},current,kwargs["expected_tree"]
     monkeypatch.setattr(driver,"_rpc",rpc)
     monkeypatch.setattr(driver,"_observe_native_surface",see)
     monkeypatch.setattr(driver,"STEP_SECONDS",.25)
+    monkeypatch.setattr(driver,"POINTER_PATH_INTERVAL",0)
+    monkeypatch.setattr(driver,"POINTER_SETTLE_SECONDS",0)
     with pytest.raises(ValueError):
         asyncio.run(driver.exercise_native_input(None,page_url=outer,viewer_url=inner,
                     source=(640,360),seed="a"*64))
-    if failure in ("initial_navigation","wrong_marker","moved_before_pointer"):
+    if failure in ("initial_navigation","wrong_marker","moved_before_pointer",
+                   "outer_unfocused","inner_handoff_failed","idle_missing"):
         assert not calls
-    else:
-        # Navigation after the first actual event aborts immediately.
-        # Changed geometry at the first preposition checkpoint aborts
-        # before the center move or any click.
+    elif failure in ("navigation_after_pointer","focus_lost_after_pointer"):
         assert len(calls)==1
-        assert calls[0][0]=="Input.dispatchMouseEvent"
-        assert calls[0][1]["x"]==580 and calls[0][1]["y"]==230
+    else:
+        # All 25 fixed preposition moves are permitted, but a missing or
+        # displaced right observation must never permit a click or center move.
+        assert len(calls)==25
+    if calls:
+        assert all(method=="Input.dispatchMouseEvent" and params["type"]=="mouseMoved"
+                   and params["buttons"]==0 for method,params in calls)
+        assert calls[0][1]["x"]==660 and calls[0][1]["y"]==95
+        assert focus_checks[:3]==[driver.OUTER_FOCUS,driver.FOCUS_HANDOFF,driver.FOCUS_READ]
+        assert focus_checks.count(driver.FOCUS_HANDOFF)==1
 
 
 def test_pointer_bands_require_same_frame_both_primary_and_position():
@@ -253,3 +275,117 @@ def test_pointer_bands_require_same_frame_both_primary_and_position():
             pixels.observe_png(capture(auxiliary,auxiliary),clip,marker=marker,pointer_marker=bad)
     with pytest.raises(ValueError):
         pixels.observe_png(capture(auxiliary,auxiliary),clip,pointer_marker=auxiliary)
+
+
+@pytest.mark.parametrize("case", ["consecutive", "interrupted", "changed_geometry", "changed_tree"])
+def test_stable_pointer_requires_two_consecutive_same_surface_images(monkeypatch, case):
+    import asyncio
+    from clientflow_runtime import native_rdp_browser_exercise as ex
+    driver=ex.Exercise(None,page_url="http://127.0.0.1:8123/clients/3",
+        viewer_url="http://127.0.0.1:8123/native-rdp/viewer.html",source=(640,360))
+    driver.geometry={"left":100,"top":50,"width":640,"height":360}
+    tree=(("outer","loader",driver.outer),"inner","child")
+    driver.tree=tree
+    samples=[]
+    async def anchor():
+        return tree
+    async def observe(socket,**kwargs):
+        assert kwargs["expected_tree"]==tree
+        assert kwargs["pointer_marker"]==ex.pointer_position_markers("a"*64)["right"]
+        samples.append(len(samples)+1)
+        if case=="interrupted" and len(samples)==2:
+            kwargs["diagnostic"]("pointer_marker_mismatch")
+            raise ValueError("Auxiliary marker mismatch")
+        if len(samples)==2 and case=="changed_geometry":
+            return {},dict(driver.geometry,left=101),tree
+        if len(samples)==2 and case=="changed_tree":
+            return {},driver.geometry,(tree[0],"inner","other")
+        return {},dict(driver.geometry),tree
+    driver.anchor=anchor
+    monkeypatch.setattr(ex,"_observe_native_surface",observe)
+    async def run():
+        return await driver.see(ex.markers("a"*64)[0],
+            pointer_marker=ex.pointer_position_markers("a"*64)["right"],stable_pointer=True)
+    if case in {"changed_geometry","changed_tree"}:
+        with pytest.raises(ValueError):
+            asyncio.run(run())
+        assert len(samples)==2
+    else:
+        _,geometry=asyncio.run(run())
+        assert geometry==driver.geometry
+        assert len(samples)==(4 if case=="interrupted" else 2)
+
+
+def test_fixed_path_drives_all_original_challenge_phases(monkeypatch):
+    """State-machine regression, not compositor or physical transport evidence."""
+    import asyncio
+    from clientflow_runtime import native_rdp_browser_exercise as ex
+    from clientflow_runtime import native_rdp_input_challenge as q
+    seed="a"*64
+    challenge=q.InputChallenge(seed)
+    driver=ex.Exercise(None,page_url="http://127.0.0.1:8123/clients/3",
+        viewer_url="http://127.0.0.1:8123/native-rdp/viewer.html",source=(640,360))
+    geometry={"left":0,"top":0,"width":640,"height":360}
+    seen=[]
+    drag_moves=[]
+    mouse_moves=[]
+    origin=None
+    async def see(marker,**kwargs):
+        assert marker==challenge.marker
+        pointer=kwargs.get("pointer_marker")
+        if pointer is not None:
+            assert pointer==challenge.pointer_marker
+            if pointer!=q.pointer_position_markers(seed)["idle"]:
+                assert kwargs["stable_pointer"] is True
+        seen.append((marker,pointer))
+        return {},geometry
+    async def focus():
+        assert seen==[(q.markers(seed)[0],q.pointer_position_markers(seed)["idle"])]
+        driver._input_focus_context=1
+    async def mouse(kind,point,*,buttons=0,button="none",**extra):
+        nonlocal origin
+        assert driver._input_focus_context==1
+        x,y=point[0]/640,point[1]/360
+        if kind=="mouseMoved":
+            mouse_moves.append((x,y,buttons))
+            challenge.motion(x,y)
+            if origin is not None:
+                assert buttons==1 and button=="left"
+                drag_moves.append((x,y))
+                challenge.drag_update(x-origin[0],y-origin[1])
+        elif kind=="mousePressed":
+            assert buttons==1 and button=="left" and extra["clickCount"]==1
+            if challenge.phase=="drag":
+                origin=(x,y)
+                challenge.drag_begin(x,y)
+            else:
+                challenge.click_press(x,y,1)
+        elif kind=="mouseReleased":
+            assert buttons==0 and button=="left" and extra["clickCount"]==1
+            if origin is not None:
+                challenge.drag_end(x-origin[0],y-origin[1])
+                origin=None
+            else:
+                challenge.click_release(x,y,1)
+        else:
+            assert kind=="mouseWheel" and extra=={"deltaX":0,"deltaY":120}
+            challenge.scroll(0,1)
+    async def dispatch(method,**params):
+        assert method=="Input.dispatchKeyEvent" and params["code"]=="Space"
+        assert params["key"]==" "
+        (challenge.key_press if params["type"]=="keyDown" else challenge.key_release)(True,True)
+    driver.see=see
+    driver.handoff_input_focus=focus
+    driver.mouse=mouse
+    driver.dispatch=dispatch
+    monkeypatch.setattr(ex,"POINTER_PATH_INTERVAL",0)
+    monkeypatch.setattr(ex,"POINTER_SETTLE_SECONDS",0)
+    result=asyncio.run(driver.input(seed))
+    assert challenge.phase=="complete"
+    assert result["input_phases_observed"]==list(q.PHASES[:-1])
+    assert result["challenge_markers_observed"]==6
+    assert [marker for marker,_ in seen]==[
+        q.markers(seed)[0],q.markers(seed)[0],q.markers(seed)[0],
+        q.pointer_arm_marker(seed),*q.markers(seed)[1:]]
+    assert len(mouse_moves)==1+16+8+16+8+16+32
+    assert len(drag_moves)==32 and drag_moves[15]==q.ARM and drag_moves[-1]==q.RIGHT

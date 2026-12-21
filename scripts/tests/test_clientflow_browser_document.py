@@ -330,7 +330,7 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
           }
         }
       }
-      paint('MARKER');
+      paint('MARKER','INITIAL_AUX');
       d.getElementById('status').hidden=true;
       const presentation=w.PlanIQNativeRdpViewport.install({canvas:c,viewport:d.getElementById('viewport')});
       // CI-only synthetic canvas and shipped CSS sizing controller. No
@@ -354,7 +354,7 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
         document.fullscreenElement?'Afslut fuldskærm':'Fuldskærm'));
       window.fixturePresentation=(width,height,mode,percent)=>{
         c.width=width;c.height=height;
-        paint('MARKER');
+        paint('MARKER','INITIAL_AUX');
         choose(mode,percent);
       };
       // This adapter exists only in the isolated CI fixture. Never put it in
@@ -388,7 +388,7 @@ def test_actual_native_rdp_browser_compositor_challenge(tmp_path):
       }
       c.focus();
     },{once:true});
-    </script>""".replace("MARKER",marker).encode()
+    </script>""".replace("MARKER",marker).replace("INITIAL_AUX",challenge.pointer_marker).encode()
     assets=ROOT/"frontend/public/native-rdp"
     allowed={"viewer.html","viewer.js","viewport-fit.js","https-port.js","transport-probe.js"}
 
@@ -769,7 +769,7 @@ def test_owned_native_rdp_sequence_never_returns_partial_proof(monkeypatch, fail
 
 @pytest.mark.parametrize("failure", ["missing_right_pixels", "changed_right_geometry",
     "missing_center_pixels", "changed_center_geometry", "missing_arm_pixels", "changed_arm_geometry"])
-def test_pointer_motion_cannot_precede_independent_armed_checkpoint(failure):
+def test_pointer_motion_cannot_precede_independent_armed_checkpoint(failure, monkeypatch):
     import asyncio
     from clientflow_runtime import native_rdp_browser_exercise as exercise
     from clientflow_runtime.native_rdp_input_challenge import markers, pointer_arm_marker, pointer_position_markers
@@ -779,6 +779,8 @@ def test_pointer_motion_cannot_precede_independent_armed_checkpoint(failure):
     calls = []
     driver = exercise.Exercise(None, page_url="http://127.0.0.1:1234/fixture",
         viewer_url="http://127.0.0.1:1234/native-rdp/viewer.html", source=(640, 360))
+    monkeypatch.setattr(exercise,"POINTER_PATH_INTERVAL",0)
+    monkeypatch.setattr(exercise,"POINTER_SETTLE_SECONDS",0)
 
     positions = pointer_position_markers(seed)
     async def see(marker, **kwargs):
@@ -786,6 +788,7 @@ def test_pointer_motion_cannot_precede_independent_armed_checkpoint(failure):
         calls.append(("see", marker, pointer))
         for target in ("right", "center"):
             if pointer == positions[target]:
+                assert kwargs["stable_pointer"] is True
                 assert marker == markers(seed)[0]
                 if failure == f"missing_{target}_pixels":
                     raise ValueError("Position checkpoint absent")
@@ -798,27 +801,44 @@ def test_pointer_motion_cannot_precede_independent_armed_checkpoint(failure):
         assert marker == markers(seed)[0]
         return {}, geometry
 
+    async def focus():
+        assert driver.geometry == geometry
+        driver._input_focus_context = 1
+        calls.append(("focus",))
+
     async def mouse(kind, point, **kwargs):
         calls.append((kind, point))
 
     driver.see = see
+    driver.handoff_input_focus = focus
     driver.mouse = mouse
     with pytest.raises(ValueError):
         asyncio.run(driver.input(seed))
-    expected = [("see", markers(seed)[0], None),
-        ("mouseMoved", (480, 180)),
-        ("see", markers(seed)[0], positions["right"]),
-        ("mouseMoved", (320, 180)),
-        ("see", markers(seed)[0], positions["center"]),
-        ("mousePressed", (320, 180)),
-        ("mouseReleased", (320, 180)),
-        ("see", pointer_arm_marker(seed), None)]
+
+    def path(start,end):
+        return [("mouseMoved",driver.point(geometry,tuple(
+            a+(b-a)*i/16 for a,b in zip(start,end,strict=True)))) for i in range(1,17)]
+
+    def settle(target):
+        return [("mouseMoved",driver.point(geometry,(target[0]+delta,target[1])))
+                for delta in (-.020,.020,-.015,.015,-.010,.010,-.005,0)]
+
+    entry,right,center=(.875,.125),(.75,.5),(.5,.5)
+    expected = [("see", markers(seed)[0], positions["idle"]),("focus",),
+                ("mouseMoved",driver.point(geometry,entry))]
+    expected += path(entry,right)+settle(right)
+    expected += [("see", markers(seed)[0], positions["right"])]
     if "right" in failure:
         assert driver.phase == "input_pointer_preposition_pixels"
-        assert calls == expected[:3]
-    elif "center" in failure:
-        assert driver.phase == "input_pointer_center_pixels"
-        assert calls == expected[:5]
-    else:
-        assert driver.phase == "input_pointer_armed_pixels"
         assert calls == expected
+        return
+    expected += path(right,center)+settle(center)
+    expected += [("see", markers(seed)[0], positions["center"])]
+    if "center" in failure:
+        assert driver.phase == "input_pointer_center_pixels"
+        assert calls == expected
+        return
+    expected += [("mousePressed", (320, 180)),("mouseReleased", (320, 180)),
+                 ("see", pointer_arm_marker(seed), None)]
+    assert driver.phase == "input_pointer_armed_pixels"
+    assert calls == expected
