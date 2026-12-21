@@ -152,3 +152,17 @@ installed in the immutable 1268 runtime. The latest 1268 observation
 was 27/33 PASS, six NOT_OBSERVED and zero FAIL on 2026-12-20 at
 12:35:12 UTC. These proofs do not qualify a new installation. See
 [technical evidence](docs/CLIENTFLOW_I427_FUNCTIONAL_RDP_DIAGNOSIS.md).
+
+### I512 — proposed immutable successor source (draft only)
+
+The proposed engineering source identity is ClientFlow 1.4.20 / 1270.
+Reviewed registry revision 19 remains closed and targets 1269. The
+I507 native RDP input/focus/physical geometry correction and I508
+diagnostic reconciliation are merged and CI-verified, including all
+nine private X11 native RDP trials. They are not installed in immutable
+release 1269. The latest official 1269 observation (I504) was 29/33
+PASS, four NOT_OBSERVED and zero FAIL. No physical PASS is inferred
+for the successor. This source proposal changes no archive, registry,
+release, installation or promotion authority. See the [technical
+evidence](docs/CLIENTFLOW_I427_FUNCTIONAL_RDP_DIAGNOSIS.md) and
+[release runbook](docs/CLIENTFLOW_RELEASE_RUNBOOK.md).
