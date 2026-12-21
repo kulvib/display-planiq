@@ -870,6 +870,7 @@ async def live_browser_checkpoint(
     from ..clientflow_machine_install import DB_URL
     from ..rate_limit import enforce_key_rate_limit
     from .. import clientflow_operator_browser_checkpoint as checkpoint
+    from ..clientflow_operator_checkpoint_diagnostics import CheckpointTrace
     from .native_rdp_tunnel import operator_checkpoint_identity
 
     _require_actor(request, user)
@@ -884,14 +885,19 @@ async def live_browser_checkpoint(
     binding = get_access_token_session_binding(token, user)
     user_id, version = int(user.id), int(user.token_version or 0)
 
+    trace = CheckpointTrace()
+
     def read(relay):
+        trace.mark("snapshot_acquire")
         with engine.connect() as conn:
             with conn.begin():
+                trace.mark("snapshot_configure")
                 conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
                 conn.execute(text("SET LOCAL statement_timeout = '10s'"))
                 conn.execute(text("SET LOCAL lock_timeout = '2s'"))
                 if conn.execute(text("SHOW transaction_read_only")).scalar_one() != "on":
                     raise ValueError("Read-only checkpoint transaction required")
+                trace.mark("snapshot_auth")
                 with Session(bind=conn, autoflush=False) as session:
                     current = session.get(User, user_id)
                     if current is None or not current.is_active or not current.is_superadmin:
@@ -899,23 +905,30 @@ async def live_browser_checkpoint(
                     verified = require_active_browser_auth_session_binding(session, token=token, user=current)
                     if verified != binding or int(current.token_version or 0) != version:
                         raise HTTPException(401, "Sessionen er ændret")
-                    return checkpoint.observe(session, client_id, user_id=user_id,
+                    trace.mark("snapshot_observe")
+                    result = checkpoint.observe(session, client_id, user_id=user_id,
                         auth_binding=binding, runtime_commit=runtime,
-                        now=datetime.now(timezone.utc), relay=relay)
+                        now=datetime.now(timezone.utc), relay=relay, trace=trace)
+                    trace.mark("snapshot_release")
+                    return result
 
     try:
         # The in-memory relay/control registries are event-loop owned.
         # The blocking PostgreSQL work runs in a worker; reject replacement
         # or closure during that observation rather than exporting stale data.
+        trace.mark("relay_before")
         relay = operator_checkpoint_identity(client_id, user_id, binding, version)
         result = await run_in_threadpool(read, relay)
+        trace.mark("relay_after")
         if operator_checkpoint_identity(client_id, user_id, binding, version) != relay:
             raise ValueError("Native relay changed during checkpoint")
         if challenge is not None:
+            trace.mark("seal")
             from .. import clientflow_operator_browser_receipt as receipt
             return receipt.seal(challenge,result)
         return result
-    except (*checkpoint.DENIED, SQLAlchemyError):
+    except (*checkpoint.DENIED, SQLAlchemyError) as exc:
+        trace.denied(exc, database=isinstance(exc, SQLAlchemyError))
         raise HTTPException(409, "Live-kvalifikationens aktuelle evidens mangler") from None
 
 

@@ -51,12 +51,19 @@ def epoch_digest(rd_bound, ls_bound, revision):
     return digest(["operator-epoch-v1", rd_bound, ls_bound, revision])
 
 
-def ordinary_rd(session, bound, user_id, relay, *, now):
+def _mark(trace, phase):
+    if trace is not None:
+        trace.mark(phase)
+
+
+def ordinary_rd(session, bound, user_id, relay, *, now, trace=None):
     if relay is None:
         return None
+    _mark(trace, "rd_credential")
     sid, tid, credential_id, token_version = relay
     require(credential_id == bound["credential_id"] and token_version == bound["token_version"],
             "Live relay credential changed")
+    _mark(trace, "rd_session")
     row = session.get(RemoteDesktopSession, sid)
     require(row is not None and row.id == sid and row.client_id == bound["client_id"]
             and row.requested_by_user_id == user_id
@@ -65,18 +72,20 @@ def ordinary_rd(session, bound, user_id, relay, *, now):
     # The canonical receipt primary key is the tunnel ID (rd.record).
     # Never select an old receipt or truncate a reconnecting session's
     # history to its earliest three transport events.
+    _mark(trace, "rd_receipt")
     receipt = session.get(RemoteDesktopSessionEvent, tid)
     if receipt is None:
         _pending("native_transport_receipt_missing")
         return None
     require(receipt.id == tid, "Native relay receipt identity differs")
+    _mark(trace, "rd_transport")
     proof = rd.verify(row, receipt, bound, now=now)
     require(proof["encrypted_bidirectional_transport_observed"] is True,
             "Ordinary relay observation missing")
     return digest(["operator-rd-v1", sid, tid])
 
 
-def observe(session, client_id, *, user_id, auth_binding, runtime_commit, now, relay):
+def observe(session, client_id, *, user_id, auth_binding, runtime_commit, now, relay, trace=None):
     from scripts.clientflow_qualification_control_room import observe as control_room
     from scripts.clientflow_qualification_release_administration import reader, compare_projection
 
@@ -84,21 +93,31 @@ def observe(session, client_id, *, user_id, auth_binding, runtime_commit, now, r
             "Exact client and actor required")
     require(isinstance(auth_binding, str) and len(auth_binding) == 64,
             "Active browser session required")
+    _mark(trace, "installation")
     epoch, policy = resolve(session, client_id)
+    _mark(trace, "rd_binding")
     rd_bound = rd.context(session, client_id, runtime_commit=runtime_commit, now=now)
+    require(isinstance(rd_bound, dict), "Current RD binding missing")
+    _mark(trace, "ls_binding")
     ls_bound = ls.context(session, client_id, runtime_commit=runtime_commit, now=now)
+    require(isinstance(ls_bound, dict), "Current Livestream binding missing")
+    _mark(trace, "shared_epoch")
     identity = epoch_digest(rd_bound, ls_bound, policy.revision)
     require(rd_bound["deployment_id"] == epoch.id and policy.enabled is False,
             "Exact closed installation required")
+    _mark(trace, "release_projection")
     admin = compare_projection(reader(session)(), policy, client_id=client_id,
                                completed_at=epoch.completed_at, now=now)
+    require(admin is not None, "Live release projection not verified")
+    _mark(trace, "control_projection")
     control = control_room(session, client_id, policy, now=now,
                            completed_at=epoch.completed_at, boot=rd_bound["boot_id"])
-    require(admin is not None and control is not None,
-            "Live administrative projections not verified")
-    rd_identity = ordinary_rd(session, rd_bound, user_id, relay, now=now)
+    require(control is not None, "Live control projection not verified")
+    _mark(trace, "rd_projection")
+    rd_identity = ordinary_rd(session, rd_bound, user_id, relay, now=now, trace=trace)
     media = None
     if rd_identity is not None:
+        _mark(trace, "media_sample")
         try:
             candidate = overlap.sample(session, rd_bound, now=now)
         except DENIED as exc:
@@ -108,9 +127,11 @@ def observe(session, client_id, *, user_id, auth_binding, runtime_commit, now, r
             if candidate is None:
                 _pending("media_binding_missing")
         if candidate is not None:
+            _mark(trace, "media_binding")
             require(candidate["binding"] == ls_bound, "Livestream credential differs")
             media = {"generation": digest(["operator-media-v1", candidate["generation_id"]]),
                      "sequence": candidate["sequence"]}
+    _mark(trace, "snapshot_result")
     return {"schema_version": 2, "client_id": client_id, "runtime_commit": runtime_commit,
             "epoch": identity,
             "session": digest(["operator-session-v1", auth_binding, identity, user_id]),

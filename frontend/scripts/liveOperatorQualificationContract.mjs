@@ -136,6 +136,36 @@ export function checkpointReady(value,phase,expected=null) {
   return true;
 }
 
+
+// Report only bounded, content-free status. The existing readiness predicate
+// remains the sole admission decision (including epoch and media comparisons).
+export function checkpointAttemptOutcome(value,phase,expected=null) {
+  if(checkpointReady(value,phase,expected))return "ready";
+  if(value===null)return "server_pending";
+  if(!value.rd_present||value.rd===null)return "rd_pending";
+  if(!value.media)return "media_pending";
+  return "media_advance_pending";
+}
+
+// System-panel rendering and the absolute viewer deadline are independent
+// same-document observations. Drain both bounded tasks before any restart
+// click or signature, even if one failed. Never substitute one for the other.
+export async function observeExpiryAndSystem({observeExpiry,observeSystem,report=()=>{}}) {
+  const tasks=[["absolute_expiry",observeExpiry],["system_refresh",observeSystem]];
+  const results=await Promise.allSettled(tasks.map(async ([phase,observe])=>{
+    try {
+      const result=await observe();
+      report({phase,result:"observed"});
+      return result;
+    } catch(error) {
+      report({phase,result:"not_observed"});
+      throw error;
+    }
+  }));
+  for(const result of results)if(result.status==="rejected")throw result.reason;
+  return results[1].value;
+}
+
 // Intercept release-namespace writes before network dispatch, including
 // the same-origin proxy. Only one exact evidence POST may be armed by
 // the trusted runner after its observations have completed.
@@ -167,10 +197,16 @@ export function createReleaseWriteGuard({origin,apiOrigin,clientId}) {
   }};
 }
 
-function operationKey(url,method,apiOrigin,clientId) {
+function operationKey(url,method,apiOrigin,clientId,origin) {
   try {
     const u=new URL(url);
-    if(u.origin!==apiOrigin || u.username || u.password)return null;
+    if(u.username || u.password)return null;
+    // Normal sign-in uses the canonical frontend same-origin API rewrite.
+    // Admit only the exact token POST at either configured origin; never
+    // broaden any of the authenticated read/operation paths.
+    if(method==="POST"&&(url===apiOrigin+"/api/auth/token" ||
+      (typeof origin==="string"&&url===origin+"/api/auth/token")))return "ordinary_login";
+    if(u.origin!==apiOrigin)return null;
     const paths=method==="GET"?new Map([
       ["/api/auth/me","auth"],
       ["/api/clients/"+clientId+"/chrome-status","control_room"],
@@ -248,14 +284,14 @@ export function requireViewerRetirement(rows,viewer,reason,earliest,latest) {
   return terminal;
 }
 
-export function createLiveNetworkObservation({apiOrigin,clientId,now=()=>performance.now()}) {
+export function createLiveNetworkObservation({origin,apiOrigin,clientId,now=()=>performance.now()}) {
   const pending=new Map(),latest=new Map(),first=new Map(),bodyRequests=new Map();
   const viewerJournal=[];
   let viewerOverflow=false;
   let sequence=0,watchedReceipt=null,orderWriteSeen=false;
   function keyFor(url,verb){
     if(watchedReceipt&&verb==="GET"&&url===apiOrigin+watchedReceipt.path)return "order_receipt";
-    return operationKey(url,verb,apiOrigin,clientId);
+    return operationKey(url,verb,apiOrigin,clientId,origin);
   }
   function observe(method,params) {
     const id=params?.requestId;
@@ -275,6 +311,8 @@ export function createLiveNetworkObservation({apiOrigin,clientId,now=()=>perform
       if(!key)return;
       if(pending.size>=256)pending.delete(pending.keys().next().value);
       const row={key,verb,sequence:++sequence,startedAt:now(),responded:false};
+      // The channel is an enum, not retained request or response content.
+      if(key==="ordinary_login")row.loginChannel=params.request.url===apiOrigin+"/api/auth/token"?"api":"frontend";
       if(key==="viewer_heartbeat"||key==="viewer_leave"){
         if(viewerJournal.length>=128)viewerOverflow=true;
         else{
@@ -290,7 +328,9 @@ export function createLiveNetworkObservation({apiOrigin,clientId,now=()=>perform
       const row=pending.get(id);
       if(!row)return;
       if(!freshResponse(params.response)||
-        keyFor(params.response.url,row.verb)!==row.key){
+        keyFor(params.response.url,row.verb)!==row.key||
+        (row.key==="ordinary_login"&&row.loginChannel!==
+          (params.response.url===apiOrigin+"/api/auth/token"?"api":"frontend"))){
         pending.delete(id);return;
       }
       row.responded=true;
@@ -348,6 +388,76 @@ export function hiddenDuration({hideStarted,hiddenObserved,showStarted,visibleOb
   assert.ok(hideStarted<=hiddenObserved && hiddenObserved<=showStarted && showStarted<=visibleObserved);
   return {minimum:showStarted-hiddenObserved,maximum:visibleObserved-hideStarted};
 }
+export async function observeShortTabSwitch({activateOther,requireHidden,activateClient,now,sleep,report=()=>{}}) {
+  const hideStarted=now();
+  const [,hiddenObserved]=await Promise.all([
+    activateOther(),(async()=>{await requireHidden();return now();})()
+  ]);
+  const target=hiddenObserved+27100;
+  while(now()<target)await sleep(Math.max(1,Math.ceil(target-now())));
+  const showStarted=now();
+  await activateClient();
+  const visibleObserved=now();
+  const bounds=hiddenDuration({hideStarted,hiddenObserved,showStarted,visibleObserved});
+  report({...bounds,hideConfirmationMs:hiddenObserved-hideStarted,showConfirmationMs:visibleObserved-showStarted});
+  assert.ok(bounds.minimum>=27000&&bounds.maximum<30000,"Short switch exceeded boundary");
+  return bounds;
+}
+
+export async function waitForOrdinaryLogin({network,locationState,reload,now,sleep,origin,report=()=>{},progress=()=>{}}) {
+  const end=now()+300000;
+  let bootMark=null,bootEnd=null,loginReported=false;
+  while(now()<end&&(bootEnd===null||now()<bootEnd)) {
+    const location=await locationState();
+    assert.equal(location.origin,origin,"Ordinary login left canonical origin");
+    const protectedRoute=!location.hash&&((location.pathname==="/"&&!location.search)||
+      (location.pathname==="/administration"&&location.search==="?section=clientflow-releases"));
+    const loginObserved=network.after("ordinary_login");
+    if(loginObserved&&!loginReported){loginReported=true;progress("LOGIN_POST_OBSERVED");}
+    if(protectedRoute&&network.after("auth",bootMark??0)) {
+      report({authenticated_read_verified:true,reloaded:bootMark!==null});
+      return;
+    }
+    if(bootMark===null&&protectedRoute&&loginObserved) {
+      bootMark=network.mark();
+      bootEnd=Math.min(end,now()+30000);
+      progress("AUTH_BOOT_REQUESTED");
+      await reload();
+    }
+    await sleep(200);
+  }
+  throw Error("Ordinary authenticated browser observation deadline exceeded");
+}
+
+export function reportedRdpGeometry(value,clientId) {
+  assert.equal(value?.client_id,clientId,"RD geometry client differs");
+  const width=value.display_resolution_current_width,height=value.display_resolution_current_height;
+  assert.ok(Number.isSafeInteger(width)&&Number.isSafeInteger(height)&&width>=16&&height>=16&&
+    width<=8192&&height<=8192&&width*height<=32*1024*1024,"Invalid reported RD dimensions");
+  return {width,height};
+}
+export function createRdpReadiness(expected,now=()=>performance.now()) {
+  let epoch=null,firstAt=null,count=0;
+  return sample=>{
+    if(epoch!==null)assert.ok(sample?.connected===true&&sample.documentEpoch===epoch,
+      "RD document or connection changed during readiness");
+    if(!sameRdp(sample,sample)){firstAt=null;count=0;return false;}
+    if(epoch===null)epoch=sample.documentEpoch;
+    if(sample.width!==expected.width||sample.height!==expected.height||sample.fitReady!==true) {
+      firstAt=null;count=0;return false;
+    }
+    if(firstAt===null)firstAt=now();
+    count++;
+    return count>=3&&now()-firstAt>=1500?sample:false;
+  };
+}
+export function rdpComparison(first,last) {
+  return {sample_present:Boolean(last),connected:last?.connected===true,
+    same_document:Boolean(first&&last&&first.documentEpoch===last.documentEpoch),
+    initial_size:first?[first.width,first.height]:null,
+    observed_size:last?[last.width,last.height]:null};
+}
+
 export function expiryWindow(navigationAt,heartbeatAt) {
   assert.ok(Number.isFinite(navigationAt)&&Number.isFinite(heartbeatAt)&&
     navigationAt<=heartbeatAt&&heartbeatAt-navigationAt<=30000,

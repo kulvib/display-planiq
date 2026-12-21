@@ -13,7 +13,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {performance} from "node:perf_hooks";
-import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl,requireTrustedHistoryAdmission,checkpointReady,checkpointResponsePending,requireLiveOperatorDeployment,liveOperatorChromeEnvironment,verifyLiveOperatorPreflight} from "./liveOperatorQualificationContract.mjs";
+import {parseLiveArguments,createLiveNetworkObservation,advancingVideo,sameRdp,liveReport,validateCheckpoint,sameCheckpoint,hiddenDuration,expiryWindow,createReleaseWriteGuard,requireViewerHeartbeat,requireViewerRetirement,liveOperatorEvidenceUrl,requireTrustedHistoryAdmission,checkpointResponsePending,requireLiveOperatorDeployment,liveOperatorChromeEnvironment,verifyLiveOperatorPreflight,observeShortTabSwitch,waitForOrdinaryLogin,reportedRdpGeometry,createRdpReadiness,rdpComparison,checkpointAttemptOutcome,observeExpiryAndSystem} from "./liveOperatorQualificationContract.mjs";
 
 import {controlProjection,newerControl,diagnosticsProjection,releaseProjection,sameRelease,
   assertAdministrativeObservations} from "./liveOperatorAdministrativeEvidence.mjs";
@@ -152,9 +152,17 @@ const videoExpression=`(()=>{const v=document.querySelector("#livestream-video")
   return v?{ready:v.readyState>=2&&!v.paused&&!v.ended,time:v.currentTime,
   width:v.videoWidth,height:v.videoHeight}:null;})()`;
 const rdpExpression=`(()=>{try{const f=document.querySelector('iframe[title="ClientFlow Remote Desktop"]');
-  const d=f?.contentDocument,c=d?.getElementById("canvas"),s=d?.getElementById("status");
-  return c&&s?{connected:s.hidden===true,documentEpoch:f.contentWindow.performance.timeOrigin,
-  width:c.width,height:c.height}:null;}catch{return null;}})()`;
+  const d=f?.contentDocument,c=d?.getElementById("canvas"),s=d?.getElementById("status"),v=d?.getElementById("viewport");
+  if(!c||!s||!v||d.location.origin!==location.origin||d.location.pathname!=="/native-rdp/viewer.html"||
+    d.location.search||d.location.hash||c.tagName!=="CANVAS"||!v.contains(c))return null;
+  const scale=Math.min(1,v.clientWidth/c.width,v.clientHeight/c.height);
+  const w=Math.max(1,Math.floor(c.width*scale)),h=Math.max(1,Math.floor(c.height*scale));
+  const rect=c.getBoundingClientRect();
+  const fitReady=document.visibilityState==="visible"&&v.clientWidth>0&&v.clientHeight>0&&
+    c.style.getPropertyValue("--rdp-fit-width")===w+"px"&&c.style.getPropertyValue("--rdp-fit-height")===h+"px"&&
+    Math.abs(rect.width-w)<=1&&Math.abs(rect.height-h)<=1;
+  return {connected:s.hidden===true,documentEpoch:f.contentWindow.performance.timeOrigin,
+  width:c.width,height:c.height,fitReady};}catch{return null;}})()`;
 // Two compositor-presented video frames from the same real element. A seek,
 // a resolved play() promise or media-clock movement alone is insufficient.
 const videoFramesExpression=`(()=>new Promise(resolve=>{
@@ -184,7 +192,16 @@ async function videoAdvances(page,ms=12000) {
   },ms);
 }
 async function rdpReady(page) {
-  return until(async()=>{const r=await read(page,rdpExpression);return sameRdp(r,r)?r:false;},90000);
+  const expected=reportedRdpGeometry((await freshProjection(page,"control_room",0,20000)).value,args.clientId);
+  const ready=createRdpReadiness(expected,()=>performance.now());
+  const stable=await until(async()=>ready(await read(page,rdpExpression)),90000);
+  console.error("I492_RD_STABLE="+JSON.stringify({width:stable.width,height:stable.height}));
+  return stable;
+}
+async function requirePreservedRdp(page,initial,message="RD connection changed") {
+  const observed=await read(page,rdpExpression);
+  console.error("I492_RD_COMPARISON="+JSON.stringify(rdpComparison(initial,observed)));
+  assert.ok(sameRdp(initial,observed),message);
 }
 async function overlay(page) {
   return read(page,`(()=>{const e=document.querySelector('[data-testid="desktop-livestream-restart"]');
@@ -215,9 +232,26 @@ async function checkpoint(page) {
   return result;
 }
 async function liveCheckpoint(page,phase,expected=null) {
+  const started=performance.now();
+  let attempt=0;
   return until(async()=>{
-    const result=await checkpoint(page);
-    if(checkpointReady(result,phase,expected))return result;
+    const attemptStarted=performance.now();
+    ++attempt;
+    let result,outcome;
+    try {
+      result=await checkpoint(page);
+      outcome=checkpointAttemptOutcome(result,phase,expected);
+    } catch(error) {
+      // No response body, request URL, challenge, or exception text.
+      console.error("I497_CHECKPOINT_ATTEMPT="+JSON.stringify({phase,attempt,
+        outcome:"denied",elapsed_ms:Math.round(performance.now()-attemptStarted),
+        total_ms:Math.round(performance.now()-started)}));
+      throw error;
+    }
+    console.error("I497_CHECKPOINT_ATTEMPT="+JSON.stringify({phase,attempt,outcome,
+      elapsed_ms:Math.round(performance.now()-attemptStarted),
+      total_ms:Math.round(performance.now()-started)}));
+    if(outcome==="ready")return result;
     await delay(3000);
     return false;
   },30000);
@@ -357,6 +391,58 @@ async function controlTab(page,tab,content,readKey) {
       &&document.body.innerText.includes(${JSON.stringify(content)});})()`),15000);
   return freshProjection(page,readKey,mark,25000);
 }
+async function observeAbsoluteExpiry(page,deadline,resumedViewer) {
+  // The actual application start is bracketed by navigation and the first
+  // completed heartbeat's request start, not by the first displayed frame.
+  // Never claim an exact wall-clock boundary from this interval alone.
+  const expiryMark=page.network.mark();
+  assert.ok(performance.now()<deadline.earliest-1000,"Insufficient time to observe expiry");
+  let lastVisibleAt=performance.now();
+  await until(async()=>{
+    const state=await read(page,`(()=>{const e=document.querySelector('[data-testid="desktop-livestream-restart"]');
+      return {visible:document.visibilityState==="visible",
+        expired:Boolean(e&&e.getClientRects().length&&e.textContent.trim()==="Start livestream")};})()`);
+    assert.equal(state?.visible,true,"Absolute expiry page became hidden");
+    if(state.expired)return true;
+    lastVisibleAt=performance.now();
+    return false;
+  },Math.max(1,deadline.latest-performance.now()));
+  const expiredAt=performance.now();
+  assert.ok(lastVisibleAt>=deadline.earliest-1000&&expiredAt>=deadline.earliest&&
+    expiredAt<=deadline.latest,"Absolute expiry not bounded by original viewing period");
+  const stopped=await read(page,videoExpression);
+  assert.ok(!stopped?.ready,"Expired video still playing");
+  await until(()=>page.network.viewerRequestsSince(expiryMark).some(row=>row.completedAt!==null&&
+    row.key==="viewer_leave"&&row.viewer?.source==="desktop_absolute_timeout"),10000);
+  requireViewerRetirement(page.network.viewerRequestsSince(expiryMark),resumedViewer,
+    "desktop_absolute_timeout",deadline.earliest,deadline.latest);
+  assert.ok(await read(page,`(()=>{const e=document.querySelector('[data-testid="desktop-livestream-restart"]');
+    const canvases=[...e.parentElement.children].filter(c=>c.tagName==="CANVAS"&&c.getAttribute("aria-hidden")==="true");
+    return canvases.some(c=>c.width>=16&&c.height>=16&&c.getClientRects().length>0);})()`),
+    "Frozen frame canvas not present");
+}
+
+async function observeSystemRefresh(page) {
+  const firstSystem=controlProjection((await controlTab(page,"System","Opdateringer","control_room")).value,args.clientId);
+  await matchSystem(page,firstSystem);
+  let refreshMarkSystem=page.network.mark();
+  // Stable fallback is 60s. The automatic proof has one total deadline,
+  // not a shorter per-read deadline nested inside a longer retry loop.
+  const refreshDeadline=performance.now()+70000;
+  let nextSystem=null;
+  while(performance.now()<refreshDeadline){
+    const result=await freshProjection(page,"control_room",refreshMarkSystem,
+      refreshDeadline-performance.now());
+    refreshMarkSystem=result.sequence;
+    const model=controlProjection(result.value,args.clientId);
+    assert.ok(model.boot===firstSystem.boot&&model.version===firstSystem.version,"Client epoch changed");
+    if(newerControl(firstSystem,model)){nextSystem=model;break;}
+  }
+  assert.ok(nextSystem&&performance.now()<=refreshDeadline,"Automatic measured refresh deadline exceeded");
+  await matchSystem(page,nextSystem);
+  return nextSystem;
+}
+
 let controller;
 try {
   requireLiveOperatorDeployment(args);
@@ -364,8 +450,10 @@ try {
   if(signerPath)signer=await loadSigner(signerPath);
   stage="pre_login_frontend_identity";
   await verifyLiveOperatorPreflight(args);
+  stage="pre_login_profile";
   profile=await mkdtemp(join(tmpdir(),"planiq-live-operator-"));
   const chromeEnvironment=liveOperatorChromeEnvironment(process.env);
+  stage="pre_login_chromium";
   browser=spawn(args.chrome,["--no-first-run","--no-default-browser-check",
     "--disable-background-networking","--remote-debugging-address=127.0.0.1",
     "--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:"ignore",env:chromeEnvironment});
@@ -375,6 +463,7 @@ try {
     try{const p=Number((await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0]);
       return Number.isInteger(p)&&p>0&&p<65536?p:false;}catch{return false;}
   },20000);
+  stage="pre_login_debugger";
   controller=await connect((await loopback("/json/version")).webSocketDebuggerUrl);
   stage="ordinary_login";
   const release=await openPage(controller,"/administration?section=clientflow-releases");
@@ -383,10 +472,11 @@ try {
   console.error("Log ind normalt på display.planiq.dk i det separate Chrome-vindue. Ingen adgangskode eller token læses af værktøjet.");
   // A normal login can redirect to home on the canonical origin. Do not
   // navigate until auth/me has actually succeeded; abort foreign login.
-  await until(async()=>{
-    assert.equal(await release.evaluate("location.origin"),args.origin,"Ordinary login left canonical origin");
-    return release.network.after("auth");
-  },300000);
+  await waitForOrdinaryLogin({network:release.network,origin:args.origin,
+    locationState:()=>release.evaluate("({origin:location.origin,pathname:location.pathname,search:location.search,hash:location.hash})"),
+    reload:()=>release.send("Page.reload",{ignoreCache:true}),now:()=>performance.now(),sleep:delay,
+    progress:value=>console.error("I494_LOGIN_PHASE="+value),
+    report:value=>console.error("I492_LOGIN="+JSON.stringify(value))});
   const releaseMark=release.network.mark();
   await release.send("Page.navigate",{url:args.origin+release.path});
   stage="release_administration";
@@ -415,6 +505,7 @@ try {
   stage="rd_connection";
   const rd=await openPage(controller,"/remote-desktop/"+args.clientId);
   await until(()=>owned(rd),20000);
+  await activate(controller,rd);
   const initialRd=await rdpReady(rd);
   observations.rd_connection=true;
   stage="livestream_initial_playback";
@@ -427,29 +518,22 @@ try {
   await until(()=>client.network.after("viewer_heartbeat"),15000);
   const initialViewer=requireViewerHeartbeat(client.network.viewerRequestsSince());
   const deadline=expiryWindow(client.navigationAt,client.network.first("viewer_heartbeat").startedAt);
-  assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed");
+  await requirePreservedRdp(rd,initialRd);
   observations.livestream_initial_playback=true;
   stage="server_first_overlap";
   const first=await liveCheckpoint(client,"overlap",baseline);
   assert.ok(sameCheckpoint(baseline,first),"Server epoch changed");
   stage="short_real_tab_switch";
   const shortMark=client.network.mark();
-  const hideStarted=performance.now();
-  await activate(controller,rd);
-  await requireHidden(client);
-  const hiddenObserved=performance.now();
-  await delay(27000);
-  const showStarted=performance.now();
-  await activate(controller,client);
-  const visibleObserved=performance.now();
-  const short=hiddenDuration({hideStarted,hiddenObserved,showStarted,visibleObserved});
-  assert.ok(short.minimum>=27000&&short.maximum<30000,"Short switch exceeded boundary");
+  await observeShortTabSwitch({activateOther:()=>activate(controller,rd),
+    requireHidden:()=>requireHidden(client),activateClient:()=>activate(controller,client),
+    now:()=>performance.now(),sleep:delay,report:value=>console.error("I492_SHORT_BOUNDS="+JSON.stringify(value))});
   assert.equal(await overlay(client),false);
   await videoAdvances(client);
   await until(()=>client.network.viewerRequestsSince(shortMark).some(row=>row.completedAt!==null&&
     row.key==="viewer_heartbeat"&&row.viewer?.source.startsWith("desktop_visible:")),10000);
   requireViewerHeartbeat(client.network.viewerRequestsSince(shortMark),{previous:initialViewer,mode:"warm"});
-  assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed");
+  await requirePreservedRdp(rd,initialRd);
   observations.short_real_tab_switch=true;
   stage="server_second_overlap";
   const last=await liveCheckpoint(client,"overlap",first);
@@ -479,59 +563,28 @@ try {
   const resumedViewer=requireViewerHeartbeat(client.network.viewerRequestsSince(resumeMark),
     {previous:initialViewer,mode:"resume"});
   observations.hidden_timeout_and_resume=true;
+  stage="absolute_timeout_and_system_refresh";
+  // The Livestream section and the Control Room tabs are siblings on this
+  // same visible page. Both checks are real and bounded, neither restarts the
+  // viewer. Use the natural absolute-viewing wait for System's measured
+  // automatic refresh, rather than holding RD open for another serial wait.
+  const firstSystem=await observeExpiryAndSystem({
+    observeExpiry:()=>observeAbsoluteExpiry(client,deadline,resumedViewer),
+    observeSystem:()=>observeSystemRefresh(client),
+    report:value=>console.error("I497_PARALLEL_OBSERVATION="+JSON.stringify(value))
+  });
   stage="absolute_timeout_and_restart";
-  // The actual application start is bracketed by navigation and the first
-  // completed heartbeat's request start, not by the first displayed frame.
-  // Never claim an exact wall-clock boundary from this interval alone.
-  const expiryMark=client.network.mark();
-  assert.ok(performance.now()<deadline.earliest-1000,"Insufficient time to observe expiry");
-  let lastVisibleAt=performance.now();
-  await until(async()=>{
-    if(await overlay(client))return true;
-    lastVisibleAt=performance.now();
-    return false;
-  },Math.max(1,deadline.latest-performance.now()));
-  const expiredAt=performance.now();
-  assert.ok(lastVisibleAt>=deadline.earliest-1000&&expiredAt>=deadline.earliest&&
-    expiredAt<=deadline.latest,"Absolute expiry not bounded by original viewing period");
-  const stopped=await read(client,videoExpression);
-  assert.ok(!stopped?.ready,"Expired video still playing");
-  await until(()=>client.network.viewerRequestsSince(expiryMark).some(row=>row.completedAt!==null&&
-    row.key==="viewer_leave"&&row.viewer?.source==="desktop_absolute_timeout"),10000);
-  requireViewerRetirement(client.network.viewerRequestsSince(expiryMark),resumedViewer,
-    "desktop_absolute_timeout",deadline.earliest,deadline.latest);
-  assert.ok(await read(client,`(()=>{const e=document.querySelector('[data-testid="desktop-livestream-restart"]');
-    const canvases=[...e.parentElement.children].filter(c=>c.tagName==="CANVAS"&&c.getAttribute("aria-hidden")==="true");
-    return canvases.some(c=>c.width>=16&&c.height>=16&&c.getClientRects().length>0);})()`),
-    "Frozen frame canvas not present");
-  assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed");
+  await requirePreservedRdp(rd,initialRd);
   const restartMark=client.network.mark();
   await click(client,'[data-testid="desktop-livestream-restart"]',"Start livestream");
   await videoAdvances(client,30000);
   await until(()=>client.network.after("viewer_heartbeat",restartMark),10000);
   assert.equal(await overlay(client),false);
   requireViewerHeartbeat(client.network.viewerRequestsSince(restartMark),{previous:resumedViewer,mode:"restart"});
-  assert.ok(sameRdp(initialRd,await read(rd,rdpExpression)),"RD connection changed during restart");
+  await requirePreservedRdp(rd,initialRd,"RD connection changed during restart");
   observations.absolute_timeout_and_restart=true;
   observations.rd_connection_preserved=true;
   stage="control_room";
-  const firstSystem=controlProjection((await controlTab(client,"System","Opdateringer","control_room")).value,args.clientId);
-  await matchSystem(client,firstSystem);
-  let refreshMarkSystem=client.network.mark();
-  // Stable fallback is 60s. The automatic proof has one total deadline,
-  // not a shorter per-read deadline nested inside a longer retry loop.
-  const refreshDeadline=performance.now()+70000;
-  let nextSystem=null;
-  while(performance.now()<refreshDeadline){
-    const result=await freshProjection(client,"control_room",refreshMarkSystem,
-      refreshDeadline-performance.now());
-    refreshMarkSystem=result.sequence;
-    const model=controlProjection(result.value,args.clientId);
-    assert.ok(model.boot===firstSystem.boot&&model.version===firstSystem.version,"Client epoch changed");
-    if(newerControl(firstSystem,model)){nextSystem=model;break;}
-  }
-  assert.ok(nextSystem&&performance.now()<=refreshDeadline,"Automatic measured refresh deadline exceeded");
-  await matchSystem(client,nextSystem);
   administrativeObservations.control_system_and_update_values=true;
   administrativeObservations.control_automatic_refresh=true;
   observations.control_room_system=true;
