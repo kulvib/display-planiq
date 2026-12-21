@@ -4,13 +4,17 @@ Server-side support for functional qualification, never browser acceptance.
 No synthetic principal, new API, writes, credentials or sensitive values in
 the evidence. The caller owns the read-only, repeatable-read transaction.
 """
+import logging
+
 from sqlmodel import select
 from service1.client_domain_models import ClientCommand, DisplayDesiredConfiguration
 from service1.client_presence import load_client_with_presence_rows
 from service1.routers.clients import _project_control_room_hot_read
 from scripts.clientflow_qualification_live_runtime import (
-    evaluate_live_runtime, timestamp, utc,
+    CHECKS, evaluate_live_runtime, timestamp, utc,
 )
+
+logger = logging.getLogger(__name__)
 
 ACTIVE_NETWORK_FIELDS = ("active_network_type", "active_network_interface", "active_network_ip")
 
@@ -154,14 +158,26 @@ def observe_manual_power(session, client_id, presence, *, completed_at, now):
 
 
 def observe(session, client_id, policy, *, now, completed_at, boot):
-    client,presence,rows=load_client_with_presence_rows(session,client_id,now=now)
+    # The checkpoint's repeatable-read snapshot and observation clock are
+    # fixed. A later process-local heartbeat carries no durable payload and
+    # must neither invalidate nor refresh this authenticated observation.
+    client,presence,rows=load_client_with_presence_rows(
+        session,client_id,now=now,durable_only=True)
     require(client is not None and client.id==client_id
             and client.deleted_at is None and client.status=="approved"
             and presence is not None)
     desired=session.get(DisplayDesiredConfiguration,client_id)
     live=evaluate_live_runtime(presence,policy,desired,now,completed_at)
-    if any(row["state"]!="PASS" for row in live):
-        return None
+    for row in live:
+        if row["state"] != "PASS":
+            # Never log payloads, private network values or arbitrary
+            # diagnostic text. Report only the first failing canonical gate.
+            check, state = row.get("check"), row.get("state")
+            check = check if type(check) is str and check in CHECKS else "unknown"
+            state = state if type(state) is str and state in ("FAIL", "NOT_OBSERVED") else "unknown"
+            target = logger if logger.isEnabledFor(logging.INFO) else logging.getLogger("uvicorn.error")
+            target.info("control_room_live_prerequisite_pending check=%s state=%s", check, state)
+            return None
     require(live[0]["evidence"]["boot_id"]==boot)
     # This function is the same projection invoked after normal authorization
     # by GET /clients/{id}/chrome-status. No HTTP principal is fabricated.
