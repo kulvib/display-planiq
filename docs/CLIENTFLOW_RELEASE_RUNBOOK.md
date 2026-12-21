@@ -2814,3 +2814,38 @@ authorized coordinated deployment. Confirm fresh protected live inventory,
 capacity, lock/journal consistency and the closed startup rotation receipt;
 then use the existing machine arm and qualification path. This is not a
 physical PASS, installation, rollback, rotation or ordinary promotion.
+
+### I533: Exact 1270 recovery and local pair registration
+
+Closed revision 20 was merged by #642 to
+8e04d2575f64eeb9af17b7a0245d3a53013fdb58 (main CI 50857956542 PASS).
+1270 source 3f20487c2c957b453435f290115d79a5cc80ff54, approved archive
+50852527066 and independent general audit 50854586289. Retain
+1255/1269/1270; no ordinary install, promotion or policy opening.
+Both Render deployments were verified live at that merge commit; startup
+logged DISPLAY_FLEET_SUCCESSOR=COMPLETE for the revision-20 fingerprint
+648b5faa7353be616f45b019fb03709da264c5e6c07e10b5c0f9e6aba57b2cd5.
+The attended read-only I532-B audit verified all three retained TARs,
+both 1269/1270 recovery component byte sets, closed database revision 20,
+online durable 1269 installation (client 3), no database blockers and the
+exact 1269/1270 policy; the exercise was not yet registered. Both original
+Git guard/unit blobs were independently confirmed identical.
+
+Local pair audit 50857011889, job 156968519506, artifact 17460679822,
+ZIP SHA256 3950eabd1b7ec119778bae2639037d8f641342b58506bffdbe13a3b0b8c5b866
+was independently downloaded and checked against artifact metadata and
+the job report. The audit checkout 27ff3837d3716ce9885baec37225d448762125f3
+and merged main have the identical Git tree
+569d71c12524d1a63d9be2bd616d640167403a8f.
+Register exactly 1269 -> 1270 recovery and 1270 -> 1268 -> 1270 local
+return cycle, with 1269 the Server predecessor. Archive CI must
+independently reverify the actual extracted recovery components for both
+1269 and 1270 (APPROVED_RECOVERY_COMPONENTS=PASS_NOT_AUTHORIZED:2).
+No client source, registry, artifact, catalog, security policy, PASS
+criteria, attempt counter or ordinary runtime authority changes.
+Full applicable PR CI and green main CI are required before separately
+authorized coordinated deployment. Confirm fresh protected live inventory,
+capacity, lock/journal consistency and the closed rotation receipt;
+then use the existing machine arm and qualification path. This isolated
+archive evidence and registration are not a physical PASS or authorization
+to promote, deploy, roll back or rotate.

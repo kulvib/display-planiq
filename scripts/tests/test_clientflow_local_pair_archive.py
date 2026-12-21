@@ -134,6 +134,7 @@ def test_general_local_archive_workflow_is_non_authorizing_and_credential_separa
     ("clientflow-1.4.17-seq-1267", "clientflow-1.4.16-seq-1266", "clientflow-1.4.15-seq-1265"),
     ("clientflow-1.4.18-seq-1268", "clientflow-1.4.17-seq-1267", "clientflow-1.4.16-seq-1266"),
     ("clientflow-1.4.19-seq-1269", "clientflow-1.4.18-seq-1268", "clientflow-1.4.17-seq-1267"),
+    ("clientflow-1.4.20-seq-1270", "clientflow-1.4.19-seq-1269", "clientflow-1.4.18-seq-1268"),
 ])
 def test_recovery_components_are_exact_and_tampering_denied(tmp_path, source_id, previous_id, local_id):
     import hashlib
