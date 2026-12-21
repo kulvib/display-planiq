@@ -350,10 +350,14 @@ async def source_geometry_diagnostic(ws, page_url, viewer_url, *, identity, orig
 # world. Never focus, click, dispatch, suppress, or modify any element.
 INPUT_EVENTS = frozenset({"pointermove", "pointerdown", "pointerup", "pointercancel",
                           "mousemove", "mousedown", "mouseup", "click", "focus", "blur"})
+# I507 records 210 passive browser events in the hosted RDP fixture and
+# over 250 CDP samples. Preserve the whole fixed-length exercise while
+# keeping both diagnostics strictly bounded and content-blind.
+INPUT_TRACE_LIMIT = 384
 INPUT_TRACE_INSTALL = r'''(() => {
   const c=document.querySelector('#viewport > canvas#canvas');
   if(!c||document.querySelectorAll('#canvas').length!==1)return false;
-  const events=[], cap=96;
+  const events=[], cap=TRACE_LIMIT;
   let dropped=0;
   const names=['pointermove','pointerdown','pointerup','pointercancel','mousemove',
     'mousedown','mouseup','click','focus','blur'];
@@ -373,7 +377,7 @@ INPUT_TRACE_INSTALL = r'''(() => {
   globalThis.__cfCiInputTrace=()=>({events:events.slice(),dropped,
     canvas_focused:document.activeElement===c,document_focused:document.hasFocus()});
   return true;
-})()'''
+})()'''.replace("TRACE_LIMIT", str(INPUT_TRACE_LIMIT))
 INPUT_TRACE_READ = "typeof globalThis.__cfCiInputTrace==='function'?globalThis.__cfCiInputTrace():null"
 INPUT_BOOLEAN = frozenset({"trusted", "canvas", "focused", "document_focused", "center", "in_canvas"})
 
@@ -383,7 +387,7 @@ def filter_input_trace(value):
     if not isinstance(value, dict) or not isinstance(value.get("events"), list):
         return None
     result = {"events": []}
-    for event in value["events"][:96]:
+    for event in value["events"][:INPUT_TRACE_LIMIT]:
         if not isinstance(event, dict) or not isinstance(event.get("kind"), str) or event["kind"] not in INPUT_EVENTS:
             continue
         clean = {"kind": event["kind"]}
@@ -487,14 +491,22 @@ async def exercise_with_target_sampler(ws, *, target_sampler, env, trace, wire, 
         print("RDP_CI_X11_TARGET_TRACE=" + json.dumps(trace.x11_samples, sort_keys=True), flush=True)
 
 
+# Independently pin the successful I475/I507 readiness sequence. The
+# preposition has one entry + 16 path moves + eight target-settle moves;
+# center has 16 path moves + eight settle moves. Every dispatch must have
+# its matching acknowledgement before the next dispatch. Neither focus
+# handoff nor either image checkpoint may dispatch an input event.
+def _movement_trace(phase, count):
+    return ((phase, "phase_start"),) + (
+        (phase, "mouseMoved_sent"), (phase, "mouseMoved_ack")) * count
+
+
 POSITION_PREFLIGHT_TRACE = (
-    ("input_pointer_preposition", "phase_start"),
-    ("input_pointer_preposition", "mouseMoved_sent"),
-    ("input_pointer_preposition", "mouseMoved_ack"),
+    ("input_initial_pixels", "phase_start"),
+    ("input_focus_handoff", "phase_start"),
+) + _movement_trace("input_pointer_preposition", 25) + (
     ("input_pointer_preposition_pixels", "phase_start"),
-    ("input_pointer_center", "phase_start"),
-    ("input_pointer_center", "mouseMoved_sent"),
-    ("input_pointer_center", "mouseMoved_ack"),
+) + _movement_trace("input_pointer_center", 24) + (
     ("input_pointer_center_pixels", "phase_start"),
     ("input_pointer_arm", "phase_start"),
     ("input_pointer_arm", "mousePressed_sent"),
@@ -505,7 +517,9 @@ POSITION_PREFLIGHT_TRACE = (
 )
 
 
-def position_preflight_trace_ok(samples):
+def position_preflight_trace_ok(samples, *, dropped):
+    if type(dropped) is not int or dropped != 0:
+        return False
     phases = {phase for phase, _ in POSITION_PREFLIGHT_TRACE}
     actual = tuple((s["phase"], s["kind"]) for s in samples if s["phase"] in phases)
     return actual == POSITION_PREFLIGHT_TRACE
@@ -522,6 +536,7 @@ class InputTrace:
         self.ident = 910000
         self.install_status = "not_started"
         self.samples = []
+        self.dropped = 0
         self.phase = "initial"
         self.finished = False
         self.x11_samples = []
@@ -554,10 +569,12 @@ class InputTrace:
 
     def record(self, wire, phase, kind):
         self.phase = phase
-        if len(self.samples) < 96:
+        if len(self.samples) < INPUT_TRACE_LIMIT:
             self.samples.append({"phase": phase, "kind": kind,
                 "relay_to_peer": wire.out_bytes, "relay_from_peer": wire.in_bytes,
                 "monotonic_ms": time.monotonic_ns() // 1_000_000})
+        else:
+            self.dropped += 1
 
     async def read(self, socket, page_url, viewer_url):
         if self.context is None:
@@ -600,7 +617,7 @@ class InputTrace:
             self.finished = True
             events = await self.read(socket, kwargs["page_url"], kwargs["viewer_url"])
             print("RDP_CI_INPUT_TRACE=" + json.dumps({"observer":self.install_status,
-                "samples": self.samples, "browser":events}, sort_keys=True), flush=True)
+                "samples": self.samples, "dropped":self.dropped, "browser":events}, sort_keys=True), flush=True)
 
 
 # FreeRDP log messages can contain usernames, paths and certificates. Export
@@ -881,7 +898,8 @@ async def run(raw, *, target_sampler):
                     patch.object(worker, "source_geometry", observed_geometry), \
                     patch.object(worker, "exercise_native_functional", observed_exercise):
                 await asyncio.wait_for(worker.run_browser(wire, header, bodies, startup_timeout=90), 205)
-            require(position_preflight_trace_ok(input_trace.samples), "native_pointer_readiness_order_unverified")
+            require(position_preflight_trace_ok(input_trace.samples, dropped=input_trace.dropped),
+                    "native_pointer_readiness_order_unverified")
             stage("native_pointer_position_confirmed_before_original_click")
             require(wire.browser_closed and wire.completed and len(processes) == 1
                     and processes[0].poll() is not None, "test_cleanup_unverified")

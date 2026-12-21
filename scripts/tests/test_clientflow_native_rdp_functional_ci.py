@@ -105,13 +105,93 @@ class DiagnosticHarnessTests(unittest.TestCase):
 
     def test_successful_trace_requires_ordered_motion_checks_before_exact_single_click(self):
         samples = [{"phase":phase,"kind":kind} for phase,kind in ci.POSITION_PREFLIGHT_TRACE]
-        self.assertTrue(ci.position_preflight_trace_ok(samples))
+        self.assertTrue(ci.position_preflight_trace_ok(samples, dropped=0))
+        self.assertFalse(ci.position_preflight_trace_ok(samples, dropped=1))
+        self.assertFalse(ci.position_preflight_trace_ok(samples, dropped=False))
+        self.assertEqual(len(samples),110)
         for index in range(len(samples)):
-            self.assertFalse(ci.position_preflight_trace_ok(samples[:index]+samples[index+1:]))
-            self.assertFalse(ci.position_preflight_trace_ok(samples[:index]+[samples[index]]+samples[index:]))
-        extra={"phase":"input_pointer_center","kind":"mousePressed_sent"}
-        self.assertFalse(ci.position_preflight_trace_ok(samples[:5]+[extra]+samples[5:]))
-        self.assertTrue(ci.position_preflight_trace_ok([{"phase":"presentation_initial_fit","kind":"phase_start"}]+samples))
+            self.assertFalse(ci.position_preflight_trace_ok(samples[:index]+samples[index+1:], dropped=0))
+            self.assertFalse(ci.position_preflight_trace_ok(samples[:index]+[samples[index]]+samples[index:], dropped=0))
+        for phase in ("input_initial_pixels", "input_focus_handoff", "input_pointer_center",
+                      "input_pointer_preposition_pixels", "input_pointer_center_pixels",
+                      "input_pointer_armed_pixels"):
+            extra={"phase":phase,"kind":"mousePressed_sent"}
+            self.assertFalse(ci.position_preflight_trace_ok(samples[:5]+[extra]+samples[5:], dropped=0))
+        self.assertTrue(ci.position_preflight_trace_ok(
+            [{"phase":"presentation_initial_fit","kind":"phase_start"}]+samples, dropped=0))
+        # A trace with all the right motion counts but an early ack or click
+        # still cannot pass. The original one-move contract also fails.
+        wrong_order=list(samples)
+        wrong_order[3],wrong_order[4]=wrong_order[4],wrong_order[3]
+        self.assertFalse(ci.position_preflight_trace_ok(wrong_order, dropped=0))
+        old_trace=[]
+        seen=set()
+        for sample in samples:
+            identity=(sample["phase"],sample["kind"])
+            if identity[0] in ("input_pointer_preposition","input_pointer_center") and identity in seen:
+                continue
+            seen.add(identity)
+            old_trace.append(sample)
+        self.assertFalse(ci.position_preflight_trace_ok(old_trace, dropped=0))
+
+    def test_real_fixed_path_fits_complete_ci_trace_and_matches_exact_contract(self):
+        from clientflow_runtime import native_rdp_browser_exercise as ex
+
+        async def run():
+            seed="a"*64
+            geometry={"left":0,"top":0,"width":640,"height":360}
+            trace=ci.InputTrace()
+            wire=types.SimpleNamespace(out_bytes=1,in_bytes=2)
+
+            async def see(driver, marker, **kwargs):
+                return {},geometry
+            async def handoff(driver):
+                driver._input_focus_context=1
+            async def guard(driver):
+                pass
+            async def focus_value(driver, context, expression):
+                self.assertEqual(context,1)
+                self.assertEqual(expression,ex.FOCUS_READ)
+            async def rpc(driver, method, params=None):
+                self.assertIn(method,("Input.dispatchMouseEvent","Input.dispatchKeyEvent"))
+                return {}
+
+            async def original(socket, **kwargs):
+                driver=ex.Exercise(socket,page_url=kwargs["page_url"],viewer_url=kwargs["viewer_url"],
+                                   source=(640,360))
+                return await driver.input(seed)
+
+            # Run production input() through the actual CI recorder. Only the
+            # CDP transport, pixel observation and focus/geometry dependencies
+            # are substituted; this is not physical or compositor evidence.
+            output=io.StringIO()
+            with patch.object(ex.Exercise,"see",see), patch.object(ex.Exercise,"handoff_input_focus",handoff), \
+                    patch.object(ex.Exercise,"guard_input_surface",guard), patch.object(ex.Exercise,"focus_value",focus_value), \
+                    patch.object(ex.Exercise,"rpc",rpc), patch.object(ex,"POINTER_PATH_INTERVAL",0), \
+                    patch.object(ex,"POINTER_SETTLE_SECONDS",0), redirect_stdout(output):
+                result=await trace.exercise(None,original=original,exercise_class=ex.Exercise,wire=wire,
+                    page_url="http://127.0.0.1:8123/clients/3",
+                    viewer_url="http://127.0.0.1:8123/native-rdp/viewer.html")
+            self.assertEqual(result["challenge_markers_observed"],6)
+            self.assertGreater(len(trace.samples),96)
+            self.assertLess(len(trace.samples),ci.INPUT_TRACE_LIMIT)
+            self.assertEqual(trace.dropped,0)
+            self.assertTrue(ci.position_preflight_trace_ok(trace.samples,dropped=trace.dropped))
+            for phase,count in (("input_pointer_preposition",25),("input_pointer_center",24),
+                                ("input_pointer",16),("input_drag",32)):
+                self.assertEqual(sum(s["phase"]==phase and s["kind"]=="mouseMoved_sent"
+                                     for s in trace.samples),count)
+            self.assertEqual(trace.samples[-1]["kind"],"exercise_ended")
+            self.assertEqual(json.loads(output.getvalue().split("=",1)[1])["dropped"],0)
+
+            # Overflow after an otherwise matching preflight must fail closed;
+            # it cannot silently discard the end of the exercise.
+            for _ in range(ci.INPUT_TRACE_LIMIT):
+                trace.record(wire,"final","exercise_ended")
+            self.assertEqual(len(trace.samples),ci.INPUT_TRACE_LIMIT)
+            self.assertGreater(trace.dropped,0)
+            self.assertFalse(ci.position_preflight_trace_ok(trace.samples,dropped=trace.dropped))
+        asyncio.run(run())
 
     def test_native_capture_source_does_not_consume_or_inject_events(self):
         # The CI run compiles and executes the native implementation against
@@ -190,7 +270,8 @@ class DiagnosticHarnessTests(unittest.TestCase):
                                           "center":True, "button":0, "buttons":1},
                                          {"kind":"mouseup"}], "dropped":2, "canvas_focused":False})
         self.assertIsNone(ci.filter_input_trace({"events":None}))
-        self.assertEqual(len(ci.filter_input_trace({"events":[{"kind":"focus"}]*100})["events"]),96)
+        self.assertEqual(len(ci.filter_input_trace({"events":[{"kind":"focus"}]*210})["events"]),210)
+        self.assertEqual(len(ci.filter_input_trace({"events":[{"kind":"focus"}]*388})["events"]),384)
         self.assertNotIn("DO_NOT_EXPORT",json.dumps(clean))
 
     def test_passive_inner_frame_capture_never_dispatches_or_focuses(self):
@@ -215,9 +296,9 @@ assert.equal(listeners.size,10);
 assert.equal(listeners.has('keydown'),false);
 const e={type:'mousedown',clientX:110,clientY:70,isTrusted:true,target:canvas,button:0,buttons:1,
   preventDefault(){throw Error('must not suppress')},stopPropagation(){throw Error('must not suppress')}};
-for(let i=0;i<100;i++)listeners.get('mousedown')(e);
+for(let i=0;i<388;i++)listeners.get('mousedown')(e);
 const r=vm.runInContext('globalThis.__cfCiInputTrace()',context);
-assert.equal(r.events.length,96);assert.equal(r.dropped,4);assert.equal(r.events[0].center,true);
+assert.equal(r.events.length,384);assert.equal(r.dropped,4);assert.equal(r.events[0].center,true);
 assert.equal(r.events[0].canvas,true);assert.equal(r.events[0].trusted,true);
 assert.equal(Object.hasOwn(r.events[0],'clientX'),false);'''
         result = subprocess.run([node,"-e",script], input=ci.INPUT_TRACE_INSTALL, text=True,
@@ -262,6 +343,7 @@ assert.equal(Object.hasOwn(r.events[0],'clientX'),false);'''
             self.assertIs(Driver.rpc,old_rpc)
             result=json.loads(output.getvalue().split("=",1)[1])
             self.assertEqual(result["observer"],"installed")
+            self.assertEqual(result["dropped"],0)
             self.assertEqual(result["browser"]["events"],[{"kind":"mousedown","trusted":True}])
             self.assertEqual([v["kind"] for v in result["samples"]],
                 ["exercise_started","phase_start","mousePressed_sent","mousePressed_ack","phase_start","exercise_ended"])

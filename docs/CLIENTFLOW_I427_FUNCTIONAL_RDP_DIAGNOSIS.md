@@ -630,3 +630,39 @@ release orders, registry, server deployment, live client installation,
 promotion, attempt reset, or gate predicate changes. Genuine independent
 physical qualification and all original release interlocks remain
 required.
+
+### I508 — hosted diagnostic trace contract reconciliation
+
+PR 640 head `2a76fdd169a3360b4a65dc6e48d449acaf3dbe26`:
+regular CI 50816448978 and PostgreSQL smoke 50816449135 succeeded.
+Native RDP functional diagnostic 50816449109 failed in all three
+matrix jobs (nine trials). Every trial reached the actual GTK
+all-gestures-completed stage, mapped 2560x1080 to 2560x1080, and retained
+a valid decoded peer trace (104 decoded and 104 forwarded events).
+Every trial then failed the CI-only readiness trace assertion
+`native_pointer_readiness_order_unverified`. The old recorder retained
+96 CDP samples, ending during preposition (23 sends, 22 acks), and the
+passive browser event buffer retained 96 of 210 events. In addition
+to truncation, the exact old expectation still allowed only one
+preposition and one center movement. The previous run therefore did
+not produce a complete regression PASS.
+
+Reconcile only the CI harness and its dedicated tests with the actual
+I507 path: exactly 25 preposition moves (entry + 16 path + eight settle)
+and 24 center moves (16 path + eight settle), each with ordered send/ack,
+initial idle and focus stages, and unchanged independent image stages
+and the single original neutral click. The diagnostic rejects omitted,
+duplicated, reordered or premature dispatches, including overflow.
+The passive and CDP recording limits stay finite (384 each); only the
+existing allowlisted, content-blind fields are captured. The complete
+production input method is now exercised through the real diagnostic
+recorder in a host-free regression test, with mocked CDP/pixel/focus
+dependencies, to detect this contract mismatch before hosted runs.
+The local environment passed all 20 runnable harness tests including
+the Node observer; its sandbox denied AF_UNIX creation for the one
+existing socket test. Full hosted CI remains mandatory.
+
+No production input, timing, markers, physical mapping, peer decoding,
+authorization, evidence, admission, attempt budget or release code was
+changed in I508. This is not a physical PASS or permission to merge,
+deploy, reset attempts, or install a successor.
