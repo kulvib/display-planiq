@@ -144,3 +144,109 @@ def test_private_active_network_values_require_current_authenticated_status(fiel
     elif damage=="oversize": p[field]=status[field]="x"*256
     with pytest.raises(ValueError):
         compare_projection(p,presence,desired,**kwargs)
+
+
+@pytest.mark.parametrize("damage,gate", [
+    ("none", None),
+    ("stale_durable", "live_domains_same_boot"),
+    ("future_durable", "live_domains_same_boot"),
+    ("revoked", "live_domains_same_boot"),
+    ("wrong_boot", "live_domains_same_boot"),
+    ("not_fullscreen", "live_kiosk_runtime_and_fullscreen"),
+])
+def test_control_room_observe_uses_exact_durable_snapshot(monkeypatch, caplog, damage, gate):
+    """I547: a new process-local heartbeat cannot invalidate or renew a snapshot."""
+    from datetime import datetime, timedelta
+    from service1 import client_presence
+    from scripts import clientflow_qualification_control_room as control
+    from scripts import clientflow_qualification_live_runtime as live
+
+    projection, source, desired, kwargs = fixture()
+    now = datetime.fromisoformat(projection["client_time_utc"])
+    boot = "11111111-2222-4333-8444-555555555555"
+    version = kwargs["version"]
+    client = SimpleNamespace(id=kwargs["client_id"], status="approved", deleted_at=None)
+    policy = SimpleNamespace(target={"target_version": version})
+    desired.schema_version = live.DISPLAY_DESIRED_SCHEMA
+    desired.revision = 5
+    status = source.status.status_payload
+    status["services"].update({unit: "active" for unit in live.CRITICAL_UNITS})
+    display = {"runtime": {
+        "schema_version": 1, "state": "running", "browser_requested": True,
+        "browser_pid": 123, "browser_fullscreen": "fullscreen",
+        "browser_fullscreen_updated_at": now.timestamp(), "configuration_revision": 5,
+        "configuration_schema_version": live.DISPLAY_CONFIGURATION_SCHEMA,
+        "browser_refresh_interval_sec": desired.browser_refresh_interval_sec,
+    }, "kiosk_lockdown": {
+        "schema_version": 1, "desired": True, "status": "applied",
+        "enforcement": {"ok": True},
+    }}
+    system = source.system.status_payload
+    system["broker_socket"] = True
+    system["ubuntu_update_inventory"].update(schema_version=1, provider="apt-cache")
+    system["firmware"]["provider"] = "fwupd"
+
+    rows = []
+    for domain, payload in (("status", status), ("display", display), ("system", system)):
+        projection["presence"][domain]["boot_id"] = boot
+        credential = SimpleNamespace(
+            id="fixture-" + domain, client_id=client.id, domain=domain, revoked_at=None)
+        row = SimpleNamespace(
+            client_id=client.id, domain=domain, credential_id=credential.id,
+            observed_state="online", reported_at=now - timedelta(seconds=15),
+            agent_version=version, boot_id=boot, status_payload=payload)
+        rows.append((client, row, credential))
+    if damage == "stale_durable":
+        rows[0][1].reported_at = now - timedelta(seconds=live.PRESENCE_TIMEOUT_SECONDS + 1)
+    elif damage == "future_durable":
+        rows[0][1].reported_at = now + timedelta(seconds=1)
+    elif damage == "revoked":
+        rows[0][2].revoked_at = now
+    elif damage == "wrong_boot":
+        rows[1][1].boot_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+    elif damage == "not_fullscreen":
+        display["runtime"]["browser_fullscreen"] = "windowed"
+
+    session = SimpleNamespace(
+        exec=lambda _: SimpleNamespace(all=lambda: rows),
+        get=lambda *_: desired,
+    )
+    monkeypatch.setattr(client_presence, "ephemeral_last_seen",
+        lambda domain, client_id: now + timedelta(milliseconds=500)
+        if domain == "status" and client_id == client.id else None)
+
+    # Ordinary UI presence remains unchanged and is not qualified evidence.
+    if damage == "none":
+        _, normal, _ = client_presence.load_client_with_presence_rows(
+            session, client.id, now=now)
+        assert normal.status.reason == "future_reported_at"
+
+    calls = []
+    def project(s, c, presence, loaded):
+        assert s is session and c is client
+        assert set(loaded) == {(client.id, name) for name in ("status", "display", "system")}
+        assert all(getattr(presence, name).is_online for name in ("status", "display", "system"))
+        calls.append(True)
+        return projection
+
+    # Only the external projection and unrelated manual power history are
+    # substituted; presence evaluation, all seven live checks and the exact
+    # projection comparison are the real production qualification functions.
+    monkeypatch.setattr(control, "_project_control_room_hot_read", project)
+    monkeypatch.setattr(control, "observe_manual_power", lambda *a, **k: None)
+    with caplog.at_level("INFO", logger=control.__name__):
+        result = control.observe(
+            session, client.id, policy, now=now,
+            completed_at=now - timedelta(minutes=10), boot=boot)
+
+    if damage == "none":
+        assert calls == [True]
+        assert result["system_projection_verified"] is True
+        assert result["network_projection_verified"] is True
+        assert result["browser_ui_verified"] is False
+        assert result["realtime_browser_refresh_verified"] is False
+        assert "control_room_live_prerequisite_pending" not in caplog.text
+    else:
+        assert result is None and not calls
+        assert f"control_room_live_prerequisite_pending check={gate} state=FAIL" in caplog.text
+        assert "private.example" not in caplog.text and "192.0.2.1" not in caplog.text
