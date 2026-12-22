@@ -1,9 +1,9 @@
 {
   "active": {
     "enabled": false,
-    "revision": 20,
+    "revision": 21,
     "source_release_id": "clientflow-1.4.5-seq-1255",
-    "target_release_id": "clientflow-1.4.20-seq-1270"
+    "target_release_id": "clientflow-1.4.21-seq-1271"
   },
   "archived_qualification_ids": [
     "clientflow-1.4.3-seq-1253"
@@ -995,12 +995,59 @@
         "target_release_sequence": 1270,
         "target_version": "1.4.20"
       }
+    },
+    {
+      "approval": {
+        "approval_run_id": 51094912149,
+        "github_release_tag": "clientflow-1.4.21-1271-approved-transport",
+        "installer_sha256": "317e11d8e91b46db640db05a1ef82a61384ee3546cfcccac4b7dd2eafcd76fe8"
+      },
+      "release": {
+        "artifact_type": "runtime_release",
+        "install_modes": [
+          "in_place_update"
+        ],
+        "installable": false,
+        "max_current_version": "1.4.20",
+        "min_current_version": "1.4.0",
+        "release_id": "clientflow-1.4.21-seq-1271",
+        "release_sequence": 1271,
+        "requires_explicit_downgrade": false,
+        "requires_reboot": true,
+        "revision": "clientflow-1.4.21-seq-1271",
+        "rollback_allowed": false,
+        "status": "supported",
+        "ubuntu_compatibility": {
+          "architecture": "amd64",
+          "certified_versions": [
+            "26.04"
+          ],
+          "desktop": "gnome",
+          "display_stack": "wayland",
+          "maximum_certified_version": "26.04",
+          "minimum_lts_version": "26.04",
+          "policy": "ubuntu-desktop-lts-minimum",
+          "requires_platform_preflight": true
+        },
+        "update_allowed": true,
+        "version": "1.4.21"
+      },
+      "snapshot": {
+        "bundle_sha256": "47dc3dd292521cf89b99fc0e5f1c19aa03d58ccb992e6f93239fdaab5d105c02",
+        "bundle_size": 235202560,
+        "release_approval_reference": "ClientFlow/clientflow-1.4.21-seq-1271/build-51088970559/matrix-51091041363",
+        "release_candidate_sha256": "f897062e57398395094770161c5d978c07ce48cf2c9274e234be606473bc1cda",
+        "source_commit": "3e3f11875cc783433386a4f9afa62384bfdd9580",
+        "target_release_id": "clientflow-1.4.21-seq-1271",
+        "target_release_sequence": 1271,
+        "target_version": "1.4.21"
+      }
     }
   ],
   "retained_release_ids": [
     "clientflow-1.4.5-seq-1255",
-    "clientflow-1.4.19-seq-1269",
-    "clientflow-1.4.20-seq-1270"
+    "clientflow-1.4.20-seq-1270",
+    "clientflow-1.4.21-seq-1271"
   ],
   "schema_version": 1,
   "transitions": [
@@ -1883,6 +1930,106 @@
       "revision": 20,
       "source_release_id": "clientflow-1.4.19-seq-1269",
       "target_release_id": "clientflow-1.4.20-seq-1270"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.0-seq-1250",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.1-seq-1251",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.2-seq-1252",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.4-seq-1254",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.5-seq-1255",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.6-seq-1256",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.7-seq-1257",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.8-seq-1258",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.9-seq-1259",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.10-seq-1260",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.11-seq-1261",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.12-seq-1262",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.13-seq-1263",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.14-seq-1264",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.15-seq-1265",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.16-seq-1266",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.17-seq-1267",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.18-seq-1268",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.19-seq-1269",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
+    },
+    {
+      "revision": 21,
+      "source_release_id": "clientflow-1.4.20-seq-1270",
+      "target_release_id": "clientflow-1.4.21-seq-1271"
     }
   ]
 }
