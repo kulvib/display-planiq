@@ -166,3 +166,15 @@ for the successor. This source proposal changes no archive, registry,
 release, installation or promotion authority. See the [technical
 evidence](docs/CLIENTFLOW_I427_FUNCTIONAL_RDP_DIAGNOSIS.md) and
 [release runbook](docs/CLIENTFLOW_RELEASE_RUNBOOK.md).
+
+### I574 — proposed immutable successor source (draft only)
+
+ClientFlow 1.4.21 / 1271 is the proposed next engineering source identity.
+Reviewed registry revision 20 remains closed, targeting 1.4.20 / 1270.
+On 2026-12-22, actual physical-client qualification on 1270 was independently
+observed as 33/33 PASS in GitHub runs 51079555941 and 51079655057. The
+ordinary signed-browser fallback supplied the final observations; the new
+unattended version-2 machine receipts still require fresh successor-runtime
+observation and separate review before they can satisfy the ordinary gates.
+See the [release runbook](docs/CLIENTFLOW_RELEASE_RUNBOOK.md). This source
+proposal grants no release, installation, promotion or deployment authority.

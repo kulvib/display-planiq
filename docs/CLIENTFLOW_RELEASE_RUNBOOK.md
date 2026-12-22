@@ -3184,3 +3184,48 @@ functional criteria and authorize any separate admission-contract change
 explicitly. This package cannot prove normal interactive login or make
 human-order permissions pass from a machine read. No new physical
 qualification, deployment, promotion or calendar admission is claimed.
+
+### I574 — 1270 full qualification and proposed immutable 1271 source
+
+Before source preparation, exact current main and both active Render services
+were verified at `fe8d36ed1937dbec15b7cb1c155f1993cd052fa2` (I569/#645),
+with successful main CI 51033741253. The active physical client 3 (Viborg1)
+was observed on immutable 1.4.20/1270; its registry archive source is
+`3f20487c2c957b453435f290115d79a5cc80ff54`.
+
+The I572 actual ordinary signed browser run used the exact deployed commits,
+verified login, and obtained HTTP 200 on historical order discovery, the
+server checkpoints and final signed receipt submission at 14:14:12 UTC on
+2026-12-22. No historical order was manufactured. GitHub keyless live
+evidence runs 51079555941 (manual, 14:15:48 UTC) and 51079655057 (scheduled,
+14:17:12 UTC) independently reported all 33 required gates PASS, zero FAIL,
+zero NOT_OBSERVED and one observed client. The latter reported a completed
+calendar impact review at 14:18:38 UTC: calendar PASS, not deferred,
+qualification review complete and promotion not authorized. Both runs
+reported ordinary_path_observed=1 and review_ready=0 in the separate
+unattended-browser diagnostic. This is genuine current 1270 qualification,
+not proof that the new unattended producer has satisfied ordinary gates.
+
+The reviewed registry remains disabled at revision 20, targets 1270 and
+retains 1255/1269/1270. The proposed next source identity is 1.4.21/1271.
+Only the canonical version/sequence, this runbook, README and corresponding
+manifest entries advance in this draft; all merged I569 code remains intact.
+No claim is made here that a release tag, asset or build can be reused; the
+canonical automated build admission must independently verify the complete
+remote inventory, prior build attempts, reviewed predecessor, compatibility,
+source integrity and exact green main CI before an unsigned build can start.
+No registry/catalog, security policy, platform input, attempt budget, gate
+predicate, signer, installed runtime or deployment permission changes.
+
+After an independently reviewed candidate is eventually installed through
+its authorized canonical lifecycle, collect fresh version-2 unattended
+browser diagnostic evidence before ordinary VM login, as specified by
+I569-F. Review the real coordinated RD/HLS and Control Room shared-window
+observations and exact Releases proof; no gate is passed merely because
+the diagnostic is review_ready. Keep the ordinary fallback and all 33
+acceptance requirements. Calendar impact is tracked separately but not
+removed. Do not copy previous PASS values into the successor epoch.
+
+This draft is source preparation only: no merge, build dispatch, signing,
+archive publication, registration, installation, promotion, deployment or
+attempt reset is authorized by the source proposal.
