@@ -27,7 +27,7 @@ from .local_control_room_assets import ENTRY, OBSERVER, MAX_FILES, MAX_ARCHIVE, 
 from .native_rdp_qualification_worker import wait_cdp, retire
 from .native_rdp_qualification_wire import Wire
 from .socket_activation import activated_socket
-from .local_control_room_wire import validate_job, decode_projection, projection_digest, validate_result
+from .local_control_room_wire import validate_job, decode_projection, projection_digest, validate_result, validate_domains
 
 READ_PATH = "/control-projection.json"
 MAX_PROJECTION = 16384
@@ -172,14 +172,18 @@ def local_server(assets, reads):
 
 
 async def render_check(ws, observer, context, projection, url, *, deadline):
-    expression = ("(()=>{" + observer + "\nreturn ClientFlowLocalObservation.observe("
+    expression = ("(()=>{" + observer + "\nreturn ClientFlowLocalObservation.observeDomains("
                   + projection.decode("ascii") + "," + json.dumps(url) + ");})()")
     while time.monotonic() < deadline:
         result = await _rpc(ws, 20, "Runtime.evaluate", {"expression": expression,
                             "contextId": context, "returnByValue": True, "silent": True})
         require("exceptionDetails" not in result)
-        if result.get("result", {}).get("value") is True:
-            return
+        value = result.get("result", {}).get("value")
+        if isinstance(value, dict):
+            try:
+                return validate_domains(value)
+            except ValueError:
+                pass
         await asyncio.sleep(.2)
     raise ValueError("Local Control Room render not observed")
 
@@ -232,13 +236,14 @@ async def run_browser(assets, first, read_second, *, deadline, startup_timeout=3
                                            {"frameId": blank["id"], "worldName": "clientflow-local-control-observation"})
                         context = world["executionContextId"]
                         require(type(context) is int and context > 0)
-                        await render_check(ws, observer, context, reads.first, url,
+                        first_domains = await render_check(ws, observer, context, reads.first, url,
                                            deadline=min(deadline, time.monotonic()+18))
+                        require(_frame(await _rpc(ws, 23, "Page.getFrameTree")) == expected)
                         reads.mark_first()
                         while reads.last is None:
                             require(process.poll() is None)
                             await asyncio.sleep(.2)
-                        await render_check(ws, observer, context, reads.last, url,
+                        last_domains = await render_check(ws, observer, context, reads.last, url,
                                            deadline=min(deadline, time.monotonic()+10))
                         expression = ("(()=>{" + observer + "\nreturn ClientFlowLocalObservation.pair("
                                       + reads.first.decode("ascii") + "," + reads.last.decode("ascii") + ");})()")
@@ -254,7 +259,9 @@ async def run_browser(assets, first, read_second, *, deadline, startup_timeout=3
         thread.join(timeout=3)
         server.server_close()
         require(not thread.is_alive())
-    return {"rendered_first": True, "rendered_second": True, "measured_pair": True,
+    return {"schema_version": 2, "first_domains": first_domains, "last_domains": last_domains,
+            "same_document_verified": True,
+            "rendered_first": True, "rendered_second": True, "measured_pair": True,
             "cleanup_verified": True, "browser_qualification": False, "physical_qualification": False,
             "deployment_authorized": False, "promotion_authorized": False,
             "first_projection_sha256": projection_digest(json.loads(reads.first)),

@@ -22,6 +22,7 @@ from service1.clientflow_rotation_planning import fingerprint
 from service1.clientflow_qualification_summary import (
     RECOVERY_SCOPE_FIELDS, KIOSK_DIAGNOSTIC_STATES, CALENDAR_GATE,
     CALENDAR_DIAGNOSTIC_STATES, RD_GATE, RD_DIAGNOSTIC_STATES, aggregate_counts, recovery_gate_state,
+    UNATTENDED_CANDIDATE_STATES, unattended_browser_candidate,
 )
 
 
@@ -115,6 +116,7 @@ def summarize(report, *, runtime_commit, release):
             "checks": {row["check"]: row["state"] for row in rows},
             "kiosk_diagnostic": diagnostic, "calendar_diagnostic": calendar_diagnostic,
             "rd_diagnostic": rd_diagnostic,
+            "unattended_browser_candidate": unattended_browser_candidate(rows),
             "recovery_observation": recovery_observation(report, release),
             "blockers": blockers, "all_required_checks_passed": not blockers,
             "promotion_authorized": False, "deployment_authorized": False}
@@ -226,6 +228,9 @@ def observe_runtime():
                 "observed_at": observed_at.isoformat(),
                 "operator_browser_readiness": browser_readiness,
                 "isolated_browser_read_receipts": isolated_reads,
+                "unattended_browser_candidate": {
+                    state: sum(r["unattended_browser_candidate"] == state for r in reports)
+                    for state in UNATTENDED_CANDIDATE_STATES},
                 "checks": {check: {"pass": sum(r["checks"][check] == "PASS" for r in reports),
                                    "fail": sum(r["checks"][check] == "FAIL" for r in reports),
                                    "not_observed": sum(r["checks"][check] == "NOT_OBSERVED" for r in reports)}

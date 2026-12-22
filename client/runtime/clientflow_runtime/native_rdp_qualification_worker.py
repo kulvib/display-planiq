@@ -7,6 +7,7 @@ shell, arbitrary URL, screenshot persistence or user impersonation.
 import asyncio
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import json
+import math
 import os
 from pathlib import Path
 import pwd
@@ -637,6 +638,17 @@ def coordinated_root(viewer):
     return viewer.rsplit("-",1)[0].split("-")[-1]
 
 
+def short_hidden_bounds_ms(hide_started, hidden_observed, show_started, visible_observed):
+    """Conservative bracket of actual CDP visibility, not command duration."""
+    stamps = (hide_started, hidden_observed, show_started, visible_observed)
+    require(all(type(v) in (int, float) and math.isfinite(v) for v in stamps)
+            and 0 <= hide_started <= hidden_observed <= show_started <= visible_observed)
+    minimum = math.floor((show_started-hidden_observed)*1000)
+    maximum = math.ceil((visible_observed-hide_started)*1000)
+    require(27000 <= minimum <= maximum < 30000)
+    return {"minimum": minimum, "maximum": maximum}
+
+
 async def coordinated_browser_exercise(rd,*,profile,rd_url,rd_identity,viewer_url,rd_source,rd_tree,physical,retire_viewer):
     """Observe actual CDP tab switches, decoded video and restart in owned Chrome.
 
@@ -748,15 +760,19 @@ async def coordinated_browser_exercise(rd,*,profile,rd_url,rd_identity,viewer_ur
                         and coordinated_root(root)==root.rsplit("-",1)[1])
                 await asyncio.to_thread(coordinated_targets,port,rd_id,ls_id,rd_url,ls_url)
 
-                hidden=time.monotonic()
+                hide_started=time.monotonic()
                 await activate(rd,rd_id,ls)
+                hidden_observed=time.monotonic()
                 await rd_geometry()
-                await asyncio.sleep(max(0,26-(time.monotonic()-hidden)))
+                await asyncio.sleep(max(0,hidden_observed+27.1-time.monotonic()))
+                show_started=time.monotonic()
                 await activate(ls,ls_id,rd)
-                short_ms=round((time.monotonic()-hidden)*1000)
-                require(24000<=short_ms<30000)
+                visible_observed=time.monotonic()
+                short_bounds=short_hidden_bounds_ms(
+                    hide_started,hidden_observed,show_started,visible_observed)
                 (same,same_generation),same_geometry=await playing(ls)
-                require((same,same_generation,same_geometry)==(root,generation,geometry))
+                require((same,same_generation,same_geometry)==(root,generation,geometry)
+                        and _frame(await rpc(ls,"Page.getFrameTree"))==ls_identity)
 
                 hidden=time.monotonic()
                 await activate(rd,rd_id,ls)
@@ -766,7 +782,8 @@ async def coordinated_browser_exercise(rd,*,profile,rd_url,rd_identity,viewer_ur
                 require(29000<=long_ms<=37000)
                 await activate(ls,ls_id,rd)
                 (child,child_generation),child_geometry=await playing(ls,root)
-                require(coordinated_root(child)==coordinated_root(root) and child_geometry==geometry)
+                require(coordinated_root(child)==coordinated_root(root) and child_geometry==geometry
+                        and _frame(await rpc(ls,"Page.getFrameTree"))==ls_identity)
                 await until(lambda:state_phase(ls,"expired"),185)
                 absolute_ms=round((time.monotonic()-started)*1000)
                 require(177000<=absolute_ms<=185000)
@@ -789,10 +806,11 @@ async def coordinated_browser_exercise(rd,*,profile,rd_url,rd_identity,viewer_ur
                 await retire_viewer()
                 await activate(rd,rd_id,ls)
                 await rd_geometry()
-                return {"root":root,"child":child,"restart":restart,
+                return {"schema_version":2,"root":root,"child":child,"restart":restart,
                     "generations":[generation,child_generation,restart_generation],
                     "video_geometry":{"width":geometry[0],"height":geometry[1]},
-                    "short_hidden_ms":short_ms,"long_hidden_ms":long_ms,"absolute_ms":absolute_ms}
+                    "short_hidden_ms":short_bounds["maximum"],"short_hidden_bounds_ms":short_bounds,
+                    "long_hidden_ms":long_ms,"absolute_ms":absolute_ms}
         finally:
             # Close only the tab created by this routine, then restore owned RD.
             await rpc(rd,"Target.closeTarget",{"targetId":ls_id})

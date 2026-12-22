@@ -317,6 +317,10 @@ def finalize(caller_identity, report, signature):
             require(result.get("isolated_automatic_refresh_verified") is True
                     and result.get("machine_order_history_rendered_verified") is True
                     and result.get("machine_release_surface_rendered_verified") is True)
+        # The journal transaction has exited successfully; request only a
+        # new independent observation, not an upgrade of receipt authority.
+        from .clientflow_qualification_evidence_snapshot import request_refresh
+        request_refresh()
         return {"schema_version": 4, "isolated_browser_read_receipt_verified": True,
                 "isolated_automatic_refresh_verified": True, "machine_order_history_rendered_verified": True,
                 "machine_release_surface_rendered_verified": True,

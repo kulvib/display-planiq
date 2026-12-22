@@ -429,3 +429,39 @@ def test_close_journal_cannot_precede_actual_owned_viewer_retirement(monkeypatch
     lane.close(session,3,SID,now=at(3))
     assert rows[-1].event_type==lane.CLOSE
     assert lane.utc(rows[-1].created_at)==ended
+
+
+@pytest.mark.parametrize("damage", ["none","too_short","cutoff","reversed","bool",
+    "point","unknown_field","missing_bounds","unknown_version","legacy_with_bounds","server_disagrees"])
+def test_versioned_bounded_visibility_requires_real_server_chronology(damage):
+    binding=deepcopy(BINDING)
+    binding["rd"]["physical_display"]={"width":2560,"height":1080}
+    rows=trace()
+    rows[0].details["binding"]=rows[-1].details["binding"]=binding
+    generations=[str(uuid.uuid4()) for _ in range(3)]
+    for row in rows:
+        if row.event_type==lane.TRANSITION and row.details["operation"]=="heartbeat":
+            row.details["generation_id"]=generations[[ROOT,CHILD,RESTART].index(row.details["viewer_id"])]
+    value={"schema_version":2,"root":ROOT,"child":CHILD,"restart":RESTART,"generations":generations,
+        "video_geometry":{"width":1280,"height":540},"short_hidden_ms":27200,
+        "short_hidden_bounds_ms":{"minimum":27100,"maximum":27200},
+        "long_hidden_ms":30000,"absolute_ms":180000}
+    bounds=value["short_hidden_bounds_ms"]
+    if damage=="too_short": bounds["minimum"]=26999
+    if damage=="cutoff": bounds["maximum"]=value["short_hidden_ms"]=30000
+    if damage=="reversed": bounds["minimum"]=27300
+    if damage=="bool": bounds["minimum"]=True
+    if damage=="point": value["short_hidden_ms"]=27100
+    if damage=="unknown_field": bounds["extra"]=1
+    if damage=="missing_bounds": value.pop("short_hidden_bounds_ms")
+    if damage=="unknown_version": value["schema_version"]=3
+    if damage=="legacy_with_bounds": value.pop("schema_version")
+    if damage=="server_disagrees": rows[2].created_at=at(24)
+    if damage=="none":
+        result=lane.verify_browser_receipt(value,rows,sid=SID,binding=binding,now=at(200))
+        assert result=={"browser_receipt_matches_server":True,
+            "coordinated_browser_receipt_version":2,"bounded_short_tab_switch_reverified":True,
+            "physical_qualification":False,"promotion_authorized":False,"deployment_authorized":False}
+    else:
+        with pytest.raises(ValueError):
+            lane.verify_browser_receipt(value,rows,sid=SID,binding=binding,now=at(200))

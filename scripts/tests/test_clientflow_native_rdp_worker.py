@@ -868,3 +868,17 @@ def test_mapping_reanchors_only_before_first_proof_on_same_tree(monkeypatch, cap
         assert "CLIENTFLOW_NATIVE_RDP_MAPPED_GEOMETRY=1024x768->" in out
     else:
         assert "CLIENTFLOW_NATIVE_RDP_MAPPED_GEOMETRY=" not in out
+
+
+def test_short_tab_switch_bounds_round_outward_and_require_both_visibility_acknowledgements():
+    assert worker.short_hidden_bounds_ms(0,0,27,27)=={"minimum":27000,"maximum":27000}
+    assert worker.short_hidden_bounds_ms(0,.1002,27.2007,27.2992)=={
+        "minimum":27100,"maximum":27300}
+    for stamps in (
+        (0,1,27,28), # outer duration alone never proves 27 seconds hidden
+        (0,1,28,30), # upper bound reaches actual cutoff
+        (0,2,1,28), (0,0,29,28), (-1,0,27,28),
+        (0,0,float("inf"),float("inf")), (0,False,27,28),
+    ):
+        with pytest.raises(ValueError):
+            worker.short_hidden_bounds_ms(*stamps)

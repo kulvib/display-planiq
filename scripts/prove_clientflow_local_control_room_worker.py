@@ -44,9 +44,11 @@ def sample(sequence):
                                 "services": {k: "active" for k in ("service_clientflow_status",
                                      "service_browser_guard_status", "service_remote_terminal_status",
                                      "service_remote_desktop_status")}},
-                "ubuntu_update_inventory": {"state": "known", "error": None, "update_count": 0},
+                "ubuntu_update_inventory": {"state": "known", "error": None,
+                                            "update_count": 0 if sequence == 1 else 3},
                 "firmware": {"supported": True, "error": None, "stale": False,
-                             "update_count": 0, "update_available": False}}}
+                             "update_count": 0 if sequence == 1 else 1,
+                             "update_available": sequence == 2}}}
 
 
 async def prove(raw):
@@ -88,7 +90,10 @@ async def prove(raw):
             if not task.done():
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-    assert result == {"rendered_first": True, "rendered_second": True, "measured_pair": True,
+    domains = {k: True for k in ("system", "network", "configuration", "diagnostics", "update_inventory")}
+    assert result == {"schema_version": 2, "first_domains": domains, "last_domains": domains,
+                      "same_document_verified": True,
+                      "rendered_first": True, "rendered_second": True, "measured_pair": True,
                       "cleanup_verified": True, "browser_qualification": False, "physical_qualification": False,
                       "deployment_authorized": False, "promotion_authorized": False,
                       "first_projection_sha256": projection_digest(sample(1)),

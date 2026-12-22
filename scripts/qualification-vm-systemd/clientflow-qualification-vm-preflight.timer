@@ -1,0 +1,11 @@
+# Enable only on the separately approved engineering host after physical review.
+[Unit]
+Description=ClientFlow one-shot qualification VM preflight after boot
+
+[Timer]
+OnBootSec=45s
+AccuracySec=5s
+Unit=clientflow-qualification-vm-preflight.service
+
+[Install]
+WantedBy=timers.target

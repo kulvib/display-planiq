@@ -1,0 +1,18 @@
+# Explicit engineering installation only; never part of a general client bundle.
+[Unit]
+Description=ClientFlow approved qualification VM boot preflight
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/var/lib/clientflow-qualification-vm/admin/qualification-preflight.json
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/bin/python3 -I -B /opt/clientflow-qualification-tools/clientflow_qualification_vm.py --boot-config
+TimeoutStartSec=330
+NoNewPrivileges=yes
+# The tool needs the existing root SSH key, systemd manager and the VM data
+# directory; the QEMU process itself runs as clientflow-qualvm, not root.

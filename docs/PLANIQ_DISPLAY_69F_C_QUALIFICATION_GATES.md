@@ -207,3 +207,48 @@ authenticated private artifact serving, a release-bound bounded fault exercise
 on the real immutable candidate, and controlled transition to the normal
 three-package registry. No candidate bytes or future edge registered yet.
 No production merge/deploy or physical test until these gates are complete.
+
+## I569 — two diagnostic tracks, unchanged full qualification contract
+
+The approved acceleration design distinguishes the 32 ordinary checks from
+the one actual scheduled sleep/wake/reboot check. The initial
+`qualification_tracks` view validates the complete existing report before
+subtracting exactly the calendar gate from ordinary diagnostic totals.
+Empty or invalid coverage cannot pass. Calendar PASS, FAIL and NOT_OBSERVED
+remain distinct, and the original full 33-gate counts and blockers remain
+authoritative. These track diagnostics do not grant any release authority.
+The formal admission split requires separate dependency-aware calendar
+impact verification, including fail-closed handling of uncertain impact.
+A calendar-related change still requires a genuine current cross-day cycle.
+See I569 in the [release runbook](CLIENTFLOW_RELEASE_RUNBOOK.md) for the
+verified baseline, remaining automation and timing goals.
+
+I569-B adds the independent calendar-impact review in the existing keyless
+workflow. Only a verified unchanged comparison of both immutable source
+trees to the documented 1270/0019945a calendar baseline can defer a
+NOT_OBSERVED calendar for ordinary qualification review. Changed or
+unclassified paths, unavailable Git objects, and actual calendar FAIL
+cannot be excused. The 33-gate contract and authorization flags still
+remain unchanged. The decision has its own artifact, not a calendar PASS
+or release authorization.
+
+I569-E strengthens the existing supporting coordinated machine evidence
+with a versioned, conservatively bounded 27–30 second actual tab switch
+and independent server chronology, and adds exact shared ordinary System
+read values to the local Control Room's two real browser reads. This is
+not an ordinary interactive login or a change to any official PASS
+predicate. See the runbook for compatibility and the remaining evidence
+boundary. The authenticated ordinary signed browser requirement and
+all release authority interlocks remain in force.
+
+I569-F versions the private local Control Room receipt to require exact
+five-domain rendered observations on both measured reads, document
+continuity and the existing independently reverified lease/asset/pair
+bindings. The coordinated v2 tab-switch and private read pair must be
+linked inside the same authenticated RD/HLS child window for the
+separate `unattended_browser_candidate.review_ready` diagnostic.
+The reviewed machine Releases receipt and independent live/RD/frame
+checks must also PASS. This diagnostic is not an alternative PASS path;
+it deliberately leaves both ordinary browser gates NOT_OBSERVED until
+the remaining equivalence and authority review is separately approved.
+Legacy supporting proofs remain readable, but cannot claim review-ready.

@@ -2849,3 +2849,338 @@ capacity, lock/journal consistency and the closed rotation receipt;
 then use the existing machine arm and qualification path. This isolated
 archive evidence and registration are not a physical PASS or authorization
 to promote, deploy, roll back or rotate.
+
+### I569 — 33/33 live qualification baseline and accelerated qualification design
+
+On 2026-12-22, the independent Render runtime observer recorded **33 of 33
+gates PASS, zero FAIL, zero NOT_OBSERVED and no blockers** for the single
+reviewed physical exercise, Viborg1 (client 3), installed
+`clientflow-1.4.20-seq-1270` under runtime
+`0019945a9107533b784cb674980d2f81faa3ce98`. Main CI
+[50879282501](https://github.com/kulvib/display-planiq/actions/runs/50879282501)
+succeeded on that exact commit; frontend and backend were both live on it.
+The keyless live workflow
+[50993000510](https://github.com/kulvib/display-planiq/actions/runs/50993000510)
+completed the independently scoped Releases observation. I567 recovered the
+existing isolated VM over strict known-host SSH. The normal authenticated
+browser observation submitted its receipt successfully at 06:53:05 UTC
+(07:53:05 CET); HTTP 200 alone was not counted as qualification. The full
+read-only server observer recorded 33/33 at 06:56:04 UTC (07:56:04 CET) and
+07:02:37 UTC (08:02:37 CET). Fifteen consecutive observations through
+08:27:52 UTC (09:27:52 CET) retained all 33 passes, including the actual
+cross-day calendar sleep/wake/reboot gate. The observer log retained
+`promotion_authorized=false`. These are historical observations for the
+exact installation and runtime, not an authorization or evidence for its
+successor. No private actor/session/key/credential material is recorded.
+
+The agreed target is an ordinary 32-gate live qualification plus an
+independently reported natural 1-gate calendar cycle; the full 33-gate
+report remains available. A normal release must not wait for an unrelated
+calendar cycle once a separately reviewed release admission contract can
+establish calendar impact. Calendar, sleep, wake, reboot and relevant
+dependencies require fresh real calendar evidence when affected; unknown
+impact fails closed. A prior proof is historical, not a PASS for another
+installation. Never simulate a calendar transition or move the system
+clock to pass. The existing verifier explicitly requires a local day
+boundary. Canonical full completion and release/promotion/deployment
+authority are unchanged by this initial implementation.
+
+The initial implementation adds independent ordinary/calendar diagnostic
+counts, full-count preservation, elapsed observer duration, and coalesced
+post-commit refresh requests for the trusted ordinary browser, verified
+scoped machine Releases receipt and native RD functional journal. The
+existing serial maintenance loop consumes requests on its next successful
+pass, without increasing the baseline poll frequency, overlapping release
+observers, starting release orders, or treating notification as evidence.
+The normal periodic observer remains the restart/missed-notification
+fallback. Timing depends on actual maintenance and observer duration; it is
+not a 60-second end-to-end guarantee. Existing authorization, cooldown,
+lease, cleanup, receipt and freshness predicates are unchanged.
+
+Before marking this package complete: implement the exact reviewed
+calendar-impact admission contract (including transitive dependencies and
+unknown impact); add boot-aware least-privilege unattended browser
+execution with actual ordinary-equivalent UI/media/Control Room evidence;
+automate local test-environment recovery without weakening the signer or
+authentication boundary; replace fixed idle waits with bounded readiness
+coordination where independently verified; quantify per-lane/critical-path
+timing, preserve CI proof coverage and tune CI from measured job durations.
+Do not declare unattended operation or a successor ready based on these
+initial diagnostics. Target ordinary 32/32 in 10–15 minutes once
+installation/recovery prerequisites exist; measure end-to-end at physical
+client after the final reviewed package deploy. The next intended general
+candidate is 1.4.21-seq-1271, not yet built, registered, promoted or deployed.
+Keep the registry closed and three-release retention unchanged.
+
+#### I569-B — source-bound ordinary/calendar review
+
+The green draft CI following the scheduler regression fix is
+[51013960341](https://github.com/kulvib/display-planiq/actions/runs/51013960341).
+The canonical keyless live workflow now additionally preserves a separate
+non-authorizing calendar-impact review of its validated same-job Render
+snapshot. This is not a second source of PASS and does not replace the
+original evidence artifact. Compare complete immutable Git trees for both
+the actual registered bundle source (baseline 1270:
+`3f20487c2c957b453435f290115d79a5cc80ff54`) and deployed main
+(baseline `0019945a9107533b784cb674980d2f81faa3ce98`), using the observed
+33/33 baseline documented above. Only explicitly independent source-only
+docs/tests/tools, checksum metadata and a verified paired increasing
+release-version/sequence-only change are excluded from impact. All unknown,
+shared runtime, lifecycle, package, dependency, infrastructure and
+workflow changes require fresh calendar proof. Renames are tree deletions
+and additions; unsafe modes/symlinks and missing/mismatched objects never
+justify deferral. No generic token or new workflow authority is granted.
+The decision validates the full current report and preserves an actual
+calendar FAIL as a blocker. If all 32 ordinary gates pass and calendar
+remains NOT_OBSERVED, a fully verified unchanged impact permits ordinary
+review completion while still reporting full 33-gate completion false.
+A known-good historical cycle is never copied into the current report.
+When ordinary evidence is incomplete or a current real calendar PASS is
+already present, no Git fetch is needed. The workflow retains its existing
+scope, time bounds, original evidence artifact and periodic trigger.
+
+This is a deliberately conservative initial impact policy. In particular
+the I569 automation package changes shared backend and workflow code and
+is expected to require its own real next calendar cycle; future
+independent changes can qualify without waiting. The impact report does
+not arm a release, approve promotion or alter the registry. A future real
+calendar success that changes protected surfaces needs a separately
+reviewed baseline update, not automatic trust in an arbitrary historical
+report. The unattended actual-browser producer and physical time budget
+are still open.
+
+#### I569-C — repeatable engineering VM recovery and preflight
+
+The physical I567 recovery and I568 ordinary signed browser observation
+used the existing dedicated KVM/QEMU guest on test installation Viborg1
+(client 3). The transient VM unit disappears on host reboot. Do not
+rebuild the guest, regenerate its signer, or install a second VM merely
+because the unit is not present.
+
+`scripts/clientflow_qualification_vm.py` consolidates the recurring host
+recovery and guest preflight into one explicitly invoked engineering
+entry point. It is not a general ClientFlow client component or a
+privileged public endpoint. Run only a separately reviewed, verified copy
+as root on the authorized qualification host. Example for the observed
+1270/0019945 baseline (not a command to install or promote a successor):
+
+```bash
+sudo -n /usr/bin/python3 -I -B scripts/clientflow_qualification_vm.py \
+  --release clientflow-1.4.20-seq-1270 \
+  --runtime-commit 0019945a9107533b784cb674980d2f81faa3ce98 \
+  --guest-source /opt/planiq-qualification-i501-source \
+  --source-digest 2be9c23b37f372f29ac2de564d965147dede4b44168f2c9dfdc76acf1ad32d92
+```
+
+For a new deployment independently obtain the exact current deployed
+frontend/backend commit and the SHA-256 of the sorted ten-file runner
+manifest from the reviewed source. Do not reuse the example identities
+without checking them. The program does not download, update or trust
+unreviewed guest code. The required existing Node version is v24.21.0
+and the existing Chromium snap and private qualifier temp directory
+must be available.
+
+The exclusive root lock prevents concurrent tool invocations. Verify
+the active release before and after preparation; reuse only a running
+qualification unit on the expected unprivileged user. Start the fixed
+VM configuration only when its transient unit is missing, its account
+has no process, and the loopback SSH and Unix socket have no listener.
+Remove only an owned stale mode-0700 socket. Keep VNC local and SSH
+host-key pinned with batch authentication and forwarding disabled.
+The guest checks the exact ten root-owned non-writable regular source
+files, checksum, syntax, Node, Chromium, signer metadata (never key
+contents), private temp directory, X11 readiness, and real deployed
+frontend identity as the unprivileged qualifier. No ordinary
+credentials, cookies, browser profile or database data are inspected.
+Output is a bounded JSON readiness result or a fixed failure reason;
+no failure produces qualification evidence. A failed preflight leaves
+the existing VM alone for diagnosis rather than rebuilding or repeatedly
+restarting it.
+
+This replaces the recovery/preflight heredoc logic with source-tested
+tooling; it does not yet provision this tool on Viborg1, enable boot
+activation, launch the trusted browser, inject ordinary login, or
+submit receipts. Ordinary browser login and independent admission
+still apply. An authorized physical verification is needed before
+enabling unattended boot orchestration. Future automatic execution must
+retain the exact source pin and the real ordinary-equivalent UI
+evidence boundary; a machine read token must not become an ordinary
+user session. Local tests exercise recovery/reuse, ownership, path and
+digest rejection, pinned SSH, lock contention, failure and release
+recheck without a physical VM. The root/guest tool is independent of
+the client runtime and has no registry, retention or gate authority.
+
+#### I569-D — opt-in boot recovery, exact pin generation and source rehydration
+
+I569-C passed exact PR CI 51019459068 and PostgreSQL smoke 51019459062.
+The engineering tool now has a read-only pin derivation mode. On a
+reviewed Git checkout use the exact deployed main commit (not a branch,
+moving tag or worktree content):
+
+```bash
+python3 -I -B scripts/clientflow_qualification_vm.py \
+  --pin-from-git . --runtime-commit "$RENDER_GIT_COMMIT"
+```
+
+This checks the immutable commit, regular blob inventory, byte bounds
+and each of the ten source hashes against the same commit's
+SHA256SUMS.txt. The canonical keyless evidence workflow now preserves
+the resulting non-authorizing source pins as a separate same-job
+artifact, only after it has seen a validated snapshot for its exact main
+commit. The artifact includes the commit-specific guest source path
+and aggregate digest; it does not contain any machine ID, credential,
+signer, physical evidence or release permission. Verify the associated
+actual deployed commit and release identity before approving any job.
+
+After a separately authorized physical test, install the reviewed
+root-owned tool at
+`/opt/clientflow-qualification-tools/clientflow_qualification_vm.py`
+and the two engineering-only unit files in
+`scripts/qualification-vm-systemd/` into the host systemd unit directory.
+These files are not included in the general client unit set. Keep the
+tool and parent directory root-owned and non-writable by other users.
+Create the private root-owned mode-0600
+`/var/lib/clientflow-qualification-vm/admin/qualification-preflight.json`
+on Viborg1 only. Its exact schema is:
+
+```json
+{
+  "schema_version": 1,
+  "client_id": 3,
+  "machine_id": "REPLACE_WITH_THIS_HOSTS_LOCAL_MACHINE_ID",
+  "release_id": "clientflow-1.4.20-seq-1270",
+  "runtime_commit": "0019945a9107533b784cb674980d2f81faa3ce98",
+  "guest_source": "/opt/planiq-qualification-i501-source",
+  "source_digest": "2be9c23b37f372f29ac2de564d965147dede4b44168f2c9dfdc76acf1ad32d92",
+  "recover_pinned_source": false
+}
+```
+
+The example identities refer to the observed historical 1270 baseline,
+not automatically to a current deployment. Obtain the actual host's
+machine-id locally; never send it to GitHub or chat. For the new
+commit-specific directory use the derived matching pins and explicitly
+set recover_pinned_source true if source recovery is authorized. The
+tool will refuse wrong host, wrong client, invalid/missing/extra fields,
+unsafe config metadata, release mismatch, existing invalid source, or
+an existing wrong/failed VM unit. It will not read user credentials.
+
+The boot timer is disabled unless expressly enabled on that host; it
+fires once 45 seconds after each boot and starts a network-ordered
+oneshot, not an ordinary boot-critical service or recurring retry
+loop. It uses the previously reviewed VM ownership and loopback host
+key checks. The guest source recovery mode only fills a missing
+directory: fetch the fixed ten paths from the exact approved GitHub
+commit over TLS without redirects or proxies, bound each download,
+verify the full independently supplied digest in a private stage,
+then atomically rename with no replacement. An existing invalid
+directory is never deleted or overwritten. A guest-side hard timeout,
+host-side timeout, bounded X11 readiness wait and systemd service
+deadline contain failure; a readiness result now includes measured
+SSH-ready and total preflight milliseconds. No credentials or signer
+contents are copied and downloaded source is checked before execution
+as the existing unprivileged qualifier.
+
+Physical installation and activation are expressly separate. First
+start only the preflight service manually and validate its JSON result
+and unchanged active release; then, if authorized, enable the timer at
+the next boot. Disable that timer to stop automatic preparation.
+Changing release/runtime requires a freshly reviewed host-bound job;
+the CI pin artifact alone cannot update the host or enable this unit.
+No timer, service or host job is installed by this PR. No ordinary
+browser launch, login, signed receipt, release mutation or physical
+PASS is granted by preflight. The ordinary-equivalent unattended
+browser trust and exact live functional evidence remain unresolved.
+
+### I569-E — stronger unattended machine browser evidence
+
+The existing coordinated native RD and local HLS Chromium exercise now
+records a version-2 supporting receipt. A conservative lower bound is
+measured from confirmed hidden visibility to the beginning of reactivation;
+the upper bound spans the start of hiding through confirmed visible
+visibility. Round the lower bound down and the upper bound up in
+milliseconds, require 27,000 <= minimum <= maximum < 30,000, and correlate
+the bracket with the independent server viewer timeline (existing three
+second transport tolerance). A slow visibility acknowledgement cannot turn
+a too-short or too-long real hidden interval into a green observation.
+The same native RD document, initial HLS document, generation on short
+resume, and HLS document on long resume/restart remain required. The
+existing real hidden timeout, 180-second absolute expiry and restart remain
+unchanged. Legacy receipts remain independently readable as supporting
+evidence and cannot assert the new bounded observation. A legacy server
+may decline the new optional coordinated receipt; the separately committed
+functional RD receipt still has its existing contract. Deploy the reviewed
+server support before qualifying a successor with the v2 worker.
+
+The private local Control Room now renders the ordinary System operational
+rows and the read-only portions of ordinary ClientFlow, Ubuntu and firmware
+update cards using their actual shared presentation primitives. The local
+separate CDP observer checks the unique rendered values for connection,
+uptime, last seen, installed versions and exact two update counts on each
+of its two independently measured reads, including legitimate zero.
+The existing real-Chromium CI proof now changes the synthetic inventory
+from 0/0 to 3/1 across refresh; it does not produce physical evidence.
+No new projection fields, generic API, order controls, ordinary session
+or permissions are introduced. Ordinary update controller actions, target
+selection, existing layout and permissions remain unchanged.
+
+Neither change substitutes for a genuine ordinary signed operator browser
+receipt. The official gate observer deliberately still reports supporting
+machine-only concurrency as NOT_OBSERVED (and rejects malformed evidence).
+The next review must explicitly evaluate the remaining ordinary UI and
+trust boundaries, including exact release administration, before any
+unattended evidence can satisfy a gate. Fresh physical qualification is
+required on the installed successor; no new PASS, promotion, deployment or
+calendar exemption is asserted by this implementation.
+
+### I569-F — shared-window unattended evidence review, no new PASS authority
+
+I569-E.1 exact PR CI 51028787469 and PostgreSQL smoke 51028787615
+completed successfully. The next increment versions the private local
+Control Room receipt. Both independently supplied projections are checked
+in the real disposable browser's isolated CDP world, with five exact
+content-free domain outcomes (System, Network, Configuration, Diagnostics,
+update inventory). The ordinary shared Network connection heading is now
+checked too. Both reads must agree with the exact selected client and
+the advancing measured pair; the same browser document is independently
+checked before marking the first read and at the end. Only five booleans
+per read, document continuity and existing projection digests cross the
+worker wire. The server verifies both sets and the existing lease,
+credential, archive digest, journal chronology and publication history.
+Legacy receipts and workers remain accepted as *supporting-only*, not
+version-2 evidence. The old boolean DOM observer remains available on
+the new archive for installed v1 workers. A v2 worker requires the
+reviewed matching server archive; deploy server support before installing
+the successor runtime. No generic API, human session or authority added.
+
+The completed private result now requests the existing coalesced observer
+refresh **after** the transaction commits; no refresh on refusal or failed
+commit. This removes a possible wait until periodic reconciliation without
+shortening the 20-second automatic read separation, actual measured Status
+checkpoint or media/RD timeouts.
+
+The independent runtime observer, keyless aggregate and logs expose
+`unattended_browser_candidate` with bounded per-client counts:
+review_ready, ordinary_path_observed, prerequisites_pending,
+machine_release_pending, coordinated_receipt_pending,
+control_room_receipt_pending, shared_window_pending, failed.
+Review-ready requires all seven live checks and the four independent
+native functional RD / expected-content Livestream gates PASS; the
+existing machine Releases proof PASS (not the human historical order
+path); version-2 real bounded coordinated tab-switch proof; independently
+verified private five-domain rendered pairs and digest/continuity; and
+both local reads inside the exact coordinated RD/HLS child's server media
+window. The two remaining ordinary gates must still be NOT_OBSERVED;
+a mixed or legacy result cannot qualify as an unattended candidate. The
+validated counts never alter blockers, gate totals, or any authority.
+
+For the next physical reviewed successor, first collect this diagnostic
+without performing a new ordinary VM login, leaving the known-good
+ordinary signed-browser method available as fallback. If review_ready
+is not observed, use the specific pending reason to diagnose the actual
+lane; do not reset attempts or manufacture a result. If it is observed,
+review the full machine evidence against the documented ordinary
+functional criteria and authorize any separate admission-contract change
+explicitly. This package cannot prove normal interactive login or make
+human-order permissions pass from a machine read. No new physical
+qualification, deployment, promotion or calendar admission is claimed.

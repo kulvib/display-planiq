@@ -1670,6 +1670,9 @@ def _persist_functional_qualification(job, result):
                 session.commit()
         except Exception as exc:
             logger.info("machine_native_rdp_media_overlap_pending reason=%s", type(exc).__name__)
+    # All available committed journal results are ready for a fresh read.
+    from ..clientflow_qualification_evidence_snapshot import request_refresh
+    request_refresh()
 
 
 async def _run_functional_qualification(channel, runtime_commit):

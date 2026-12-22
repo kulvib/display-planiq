@@ -1,6 +1,6 @@
 import React from "react";
 import {Box, Grid, Stack, TextField, Typography} from "@mui/material";
-import {formatDiagnosticValue, hasDiagnosticValue, networkConnectionLabel, networkStatusLevel} from "../../utils/controlRoomReadValues.mjs";
+import {formatDiagnosticValue, hasDiagnosticValue, networkConnectionLabel, networkStatusLevel, operationalSystemRows} from "../../utils/controlRoomReadValues.mjs";
 
 const BORDER = "rgba(148, 163, 184, 0.24)";
 const TEXT = "#f8fafc";
@@ -129,6 +129,33 @@ export function ControlRoomInfoRow({label,value,copy=false,color,CopyControl,pro
         {value||"ukendt"}
       </Typography>
       {copy&&CopyControl?<CopyControl value={value}/>:null}
+    </Box>
+  );
+}
+
+export function ControlRoomSystemOperationalRows({client,clientOnline,uptime,lastSeen,observe=false}) {
+  return operationalSystemRows({client,clientOnline,uptime,lastSeen}).map(({proofKey,...row})=>
+    <ControlRoomInfoRow key={proofKey} {...row} proofKey={observe?proofKey:undefined}/>);
+}
+
+// Shared read-only value display of the ordinary update cards. Action
+// controls and permission decisions stay in their ordinary controllers.
+export function ControlRoomUpdateValues({installedLabel,installed,targetLabel,target,statusColor,
+  installedProofKey,targetProofKey}) {
+  const hasTarget = target !== null && target !== undefined && target !== "—";
+  const hasInstalled = installed !== null && installed !== undefined;
+  return (
+    <Box sx={{ display: "grid", gridTemplateColumns: hasInstalled && hasTarget ? "minmax(0,1fr) minmax(0,1fr)" : "minmax(0,1fr)", gap: 1 }}>
+      {hasInstalled && <Box sx={{ minWidth: 0 }}>
+        <Typography variant="caption" sx={{ color: MUTED }}>{installedLabel}</Typography>
+        <Typography variant="h6" component="div" data-testid={installedProofKey?"local-control-"+installedProofKey:undefined}
+          sx={{ fontWeight: 850, color: TEXT, overflowWrap: "anywhere" }}>{installed}</Typography>
+      </Box>}
+      {hasTarget && <Box sx={{ minWidth: 0 }}>
+        <Typography variant="caption" sx={{ color: MUTED }}>{targetLabel}</Typography>
+        <Box data-testid={targetProofKey?"local-control-"+targetProofKey:undefined}
+          sx={{ minWidth: 0, color: statusColor, fontWeight: 850, fontSize: "1.25rem", overflowWrap: "anywhere" }}>{target}</Box>
+      </Box>}
     </Box>
   );
 }

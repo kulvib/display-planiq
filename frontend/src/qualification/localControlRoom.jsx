@@ -2,9 +2,9 @@
 import React,{useEffect,useState} from "react";
 import {createRoot} from "react-dom/client";
 import {Box,Grid,Stack,Typography} from "@mui/material";
-import {ControlRoomDiagnosticRow,BrowserRefreshIntervalField,ActiveNetworkFields,KioskUrlField,NetworkConnectionHeading}
+import {ControlRoomDiagnosticRow,BrowserRefreshIntervalField,ActiveNetworkFields,KioskUrlField,NetworkConnectionHeading,ControlRoomSystemOperationalRows,ControlRoomUpdateValues}
   from "../pages/clientdetailspage/ControlRoomReadPrimitives";
-import {restrictedControlRows,localMediaDiagnosticRows} from "../utils/controlRoomReadValues.mjs";
+import {restrictedControlRows,localMediaDiagnosticRows,localSystemUpdateValues} from "../utils/controlRoomReadValues.mjs";
 import {localControlOrigin,readLocalControlProjection,readLocalControlRefresh,verifyLocalControlPair,LOCAL_CONTROL_REFRESH_MS} from "./localControlRoomContract.mjs";
 
 function LocalControlRoom(){
@@ -48,10 +48,14 @@ function LocalControlRoom(){
     <Stack spacing={2}>
       <Typography variant="h5">ClientFlow · Lokal læsekvalifikation</Typography>
       {control&&<>
+        <ControlRoomSystemOperationalRows client={control} clientOnline={control.presence.is_online}
+          uptime={control.diagnostics.uptime} observe/>
+        {localSystemUpdateValues(control).map(row=><ControlRoomUpdateValues
+          key={row.installedProofKey||row.targetProofKey} {...row} statusColor="#f8fafc"/>)}
         <Grid container spacing={1}>
           {[...restrictedControlRows(control),...localMediaDiagnosticRows(sample.media)].map(row=><ControlRoomDiagnosticRow key={row.proofKey} row={row} level={row.level}/>)}
         </Grid>
-        <NetworkConnectionHeading client={control} clientOnline={true}/>
+        <NetworkConnectionHeading client={control} clientOnline={control.presence.is_online} proofKey="local_connection_heading"/>
         <ActiveNetworkFields client={sample.private_fields} observe/>
         <KioskUrlField value={sample.private_fields.kiosk_url} disabled observe/>
         <BrowserRefreshIntervalField value={String(control.browser_refresh_interval_sec)} disabled proofKey="refresh_interval"/>

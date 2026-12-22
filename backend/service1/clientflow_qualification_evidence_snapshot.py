@@ -21,6 +21,7 @@ HISTORY_STATES = (
 KEY_STATES = ("configured", "missing", "invalid")
 _lock = threading.Lock()
 _snapshot = None
+_refresh_requested = False
 
 
 def require(ok, message):
@@ -56,12 +57,28 @@ def project(report, *, commit, now):
     # credentials, or raw observations. Preserve the recovery-scope contract.
     keys = ("runtime_commit", "source_commit", "release_id", "observed_at", "observed_client_count",
             "checks", "release_recovery", "qualification_scope", "blockers", "all_required_checks_passed",
-            "kiosk_diagnostics", "calendar_diagnostics", "rd_diagnostics", "isolated_browser_read_receipts", "promotion_authorized", "deployment_authorized")
+            "kiosk_diagnostics", "calendar_diagnostics", "rd_diagnostics", "isolated_browser_read_receipts", "unattended_browser_candidate", "promotion_authorized", "deployment_authorized")
     result = {key: deepcopy(report[key]) for key in keys if key in report}
     result["qualification_counts"] = counts
     result["operator_browser_readiness"] = deepcopy(readiness)
     result["mode"] = "read_only_oidc_qualification_evidence"
     return result
+
+
+def request_refresh():
+    """Coalesce committed evidence notifications, not a proof or authority."""
+    global _refresh_requested
+    with _lock:
+        _refresh_requested = True
+
+
+def take_refresh_request():
+    """Consume before starting an observer; concurrent notifications survive."""
+    global _refresh_requested
+    with _lock:
+        requested = _refresh_requested
+        _refresh_requested = False
+        return requested
 
 
 def clear():

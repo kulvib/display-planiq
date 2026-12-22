@@ -349,6 +349,19 @@ def test_durable_worker_receipt_reverified_after_media_stops(journal):
     proof = verify()
     assert proof["media_history_reverified"] is True and proof["exact_projection_digests_verified"] is True
     assert proof["physical_qualification"] is False
+    assert "local_control_receipt_version" not in proof
+    versioned = deepcopy(row)
+    versioned.details["result"].update(schema_version=2, same_document_verified=True,
+        first_domains=dict.fromkeys(local.RESULT_DOMAINS, True),
+        last_domains=dict.fromkeys(local.RESULT_DOMAINS, True))
+    proof_v2 = verify(versioned)
+    assert proof_v2["local_control_receipt_version"] == 2
+    assert proof_v2["rendered_domain_pair_receipt_reverified"] is True
+    assert proof_v2["same_document_receipt_reverified"] is True
+    assert proof_v2["physical_qualification"] is False
+    versioned.details["result"]["last_domains"]["network"] = False
+    with pytest.raises(identity.Denied):
+        verify(versioned)
     for field in ("first_projection_sha256", "last_projection_sha256"):
         wrong = deepcopy(row)
         wrong.details["result"][field] = "f"*64
@@ -385,3 +398,103 @@ def test_control_room_retry_uses_only_current_durable_read_budget(journal,monkey
     assert not eligible(NOW)
     monkeypatch.setattr(local,"current_observation_scope",lambda *a,**k:None)
     assert not eligible(NOW)
+
+
+def test_versioned_local_worker_requires_exact_domain_and_document_receipts():
+    from copy import deepcopy
+    legacy = {**{k: True for k in local.RESULT_TRUE}, **{k: False for k in local.RESULT_FALSE},
+              **{k: "a"*64 for k in local.RESULT_DIGESTS}}
+    result = dict(legacy, schema_version=2, same_document_verified=True,
+                  first_domains=dict.fromkeys(local.RESULT_DOMAINS, True),
+                  last_domains=dict.fromkeys(local.RESULT_DOMAINS, True))
+    assert local.validate_worker_result(legacy) == legacy
+    assert local.validate_worker_result(result) == result
+    for phase in ("first_domains", "last_domains"):
+        for name in local.RESULT_DOMAINS:
+            for replacement in (False, 1, None):
+                invalid = deepcopy(result)
+                invalid[phase][name] = replacement
+                with pytest.raises(identity.Denied):
+                    local.validate_worker_result(invalid)
+    for invalid in (dict(result, schema_version=3), dict(result, schema_version=True),
+                    dict(result, same_document_verified=False), dict(result, promotion_authorized=True),
+                    {**legacy, "first_domains": result["first_domains"]}):
+        with pytest.raises(identity.Denied):
+            local.validate_worker_result(invalid)
+
+
+def test_local_control_room_http_body_preserves_both_worker_versions():
+    from copy import deepcopy
+    from pydantic import ValidationError
+    from service1.routers.shared_domain import LocalControlResultBody
+
+    legacy = {**{k: True for k in local.RESULT_TRUE}, **{k: False for k in local.RESULT_FALSE},
+              **{k: "a"*64 for k in local.RESULT_DIGESTS}}
+    result = dict(legacy, schema_version=2, same_document_verified=True,
+                  first_domains=dict.fromkeys(local.RESULT_DOMAINS, True),
+                  last_domains=dict.fromkeys(local.RESULT_DOMAINS, True))
+
+    def decode(payload):
+        return LocalControlResultBody.model_validate_json(json.dumps({
+            "lease": "1"*64, "asset_sha256": "a"*64, "result": payload})).result
+
+    for valid in (legacy, result):
+        decoded = decode(valid)
+        assert local.validate_worker_result(decoded) == valid
+    invalid = deepcopy(result)
+    invalid["first_domains"]["unexpected"] = True
+    with pytest.raises(ValidationError):
+        decode(invalid)
+    invalid = deepcopy(result)
+    invalid["last_domains"]["network"] = "true"
+    with pytest.raises(ValidationError):
+        decode(invalid)
+    with pytest.raises(ValidationError):
+        decode(dict(result, unexpected=True))
+    with pytest.raises(identity.Denied):
+        local.validate_worker_result(decode(dict(result, schema_version=True)))
+
+
+@pytest.mark.parametrize("stage", ["committed", "denied", "commit_failed"])
+def test_worker_result_refresh_is_requested_only_after_successful_scope_commit(monkeypatch, stage):
+    from contextlib import contextmanager
+    from fastapi import HTTPException
+    from service1 import db, clientflow_qualification_evidence_snapshot as snapshot
+
+    events = []
+    @contextmanager
+    def session(*args):
+        yield None
+
+    @contextmanager
+    def scope(*args, **kwargs):
+        assert kwargs["journal"] is True
+        yield None, None, None, {}, SCOPE, NOW
+        if stage == "commit_failed":
+            raise RuntimeError("fixture commit failure")
+        events.append("committed")
+
+    def accept(*args, **kwargs):
+        events.append("validated")
+        if stage == "denied":
+            raise identity.Denied("fixture denied")
+
+    monkeypatch.setattr(db, "IS_PRODUCTION", True)
+    monkeypatch.setenv("RENDER_GIT_COMMIT", SCOPE["runtime_commit"])
+    monkeypatch.setattr(local, "Session", session)
+    monkeypatch.setattr(local, "require_shared_agent_context", lambda *a, **k: SimpleNamespace(credential=object()))
+    monkeypatch.setattr(identity, "live_scope", scope)
+    monkeypatch.setattr(local.projection, "verified_control_projection", lambda *a, **k: (None, None, None, {}))
+    monkeypatch.setattr(local, "scope_for_status", lambda *a, **k: SCOPE)
+    monkeypatch.setattr(local, "accept_worker_result", accept)
+    monkeypatch.setattr(snapshot, "request_refresh", lambda: events.append("refresh"))
+    result = {**{k: True for k in local.RESULT_TRUE}, **{k: False for k in local.RESULT_FALSE},
+              **{k: "a"*64 for k in local.RESULT_DIGESTS}}
+    if stage == "committed":
+        assert local.http_result(3, "Bearer fixture", "1"*64, "e"*64, result).status_code == 200
+        assert events == ["validated", "committed", "refresh"]
+    else:
+        with pytest.raises(HTTPException) as exc:
+            local.http_result(3, "Bearer fixture", "1"*64, "e"*64, result)
+        assert exc.value.status_code == (403 if stage == "denied" else 503)
+        assert events == ["validated"]

@@ -79,3 +79,30 @@ def test_control_room_retry_only_for_explicit_prelease_pending(monkeypatch,failu
     scheduler._run(hinted)
     assert scheduler.next_at==expected
     assert scheduler.maybe_start(ready=False,full_checkpoint=True) is False
+
+
+def test_versioned_result_requires_both_exact_rendered_domain_sets_and_document():
+    from copy import deepcopy
+    legacy = {**{k: True for k in wire.TRUE_FIELDS}, **{k: False for k in wire.FALSE_FIELDS},
+              **{k: "a"*64 for k in wire.DIGEST_FIELDS}}
+    valid = dict(legacy, schema_version=2, same_document_verified=True,
+                 first_domains=dict.fromkeys(wire.DOMAINS, True),
+                 last_domains=dict.fromkeys(wire.DOMAINS, True))
+    assert wire.validate_result(legacy) == legacy
+    assert wire.validate_result(valid) == valid
+    changes = [dict(valid, schema_version=1), dict(valid, schema_version=True),
+               dict(valid, same_document_verified=False), dict(valid, physical_qualification=True)]
+    for phase in ("first_domains", "last_domains"):
+        for name in wire.DOMAINS:
+            bad = deepcopy(valid)
+            bad[phase][name] = False
+            changes.append(bad)
+            bad = deepcopy(valid)
+            del bad[phase][name]
+            changes.append(bad)
+        bad = deepcopy(valid)
+        bad[phase]["extra"] = True
+        changes.append(bad)
+    for bad in changes:
+        with pytest.raises(ValueError):
+            wire.validate_result(bad)

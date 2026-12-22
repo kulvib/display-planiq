@@ -384,7 +384,9 @@ def observe_machine_qualification_once() -> None:
     import re
     import subprocess
     import sys
+    from time import monotonic
     from . import clientflow_qualification_evidence_snapshot as snapshot
+    started = monotonic()
     snapshot.clear()  # Never serve an older observation after a failed refresh.
     release_logger = logging.getLogger("uvicorn.error")
     script = Path("/opt/display/scripts/clientflow_qualification_runtime_observer.py")
@@ -411,7 +413,7 @@ def observe_machine_qualification_once() -> None:
                 or not isinstance(blockers, list) or len(blockers) > 100
                 or any(not isinstance(b, str) or not re.fullmatch(r"[a-z0-9_]{1,100}", b) for b in blockers)):
             return
-        from .clientflow_qualification_summary import aggregate_counts
+        from .clientflow_qualification_summary import aggregate_counts, qualification_tracks
         counts = aggregate_counts(report)
         if report.get("qualification_counts") != counts:
             return
@@ -429,6 +431,13 @@ def observe_machine_qualification_once() -> None:
                             deployed, rid, ",".join(blockers) or "none",
                             counts["observed_clients"], counts["required_gates"],
                             gates["pass"], gates["fail"], gates["not_observed"])
+        tracks = qualification_tracks(report)
+        ordinary = tracks["ordinary"]
+        release_logger.info("machine_qualification_tracks runtime=%s release=%s ordinary_required_gates=%s ordinary_pass=%s ordinary_fail=%s ordinary_not_observed=%s calendar=%s full_observation_pass=%s duration_ms=%s promotion_authorized=false",
+                            deployed, rid, ordinary["required_gates"], ordinary["gate_counts"]["pass"],
+                            ordinary["gate_counts"]["fail"], ordinary["gate_counts"]["not_observed"],
+                            tracks["calendar"]["state"], tracks["full_observation_pass"],
+                            int((monotonic() - started) * 1000))
         diagnostic = report.get("kiosk_diagnostics")
         if diagnostic:
             release_logger.info("machine_qualification_kiosk_diagnostics runtime=%s release=%s reasons=%s",
@@ -445,6 +454,10 @@ def observe_machine_qualification_once() -> None:
         if reads is not None:
             release_logger.info("machine_qualification_isolated_browser_reads runtime=%s release=%s verified=%s not_observed=%s unavailable=%s",
                                 deployed, rid, reads["verified"], reads["not_observed"], reads["unavailable"])
+        candidate = report.get("unattended_browser_candidate")
+        if candidate is not None:
+            release_logger.info("machine_qualification_unattended_browser_candidate runtime=%s release=%s states=%s promotion_authorized=false",
+                                deployed, rid, ",".join(f"{key}:{candidate[key]}" for key in sorted(candidate)))
         scope = report.get("qualification_scope")
         if scope is not None:
             release_logger.info("machine_qualification_scope runtime=%s release=%s scope=reviewed_release_exercise approved_fleet_count=%s observed_qualification_clients=%s",
@@ -570,9 +583,16 @@ async def release_inventory_maintenance_loop() -> None:
             # The historical post-rotation inventory may no longer match after
             # installation or recovery. The independent read-only qualifier must
             # still observe the new actual state after an API restart.
-            if scans == 2 or scans % 5 == 0:
+            periodic = scans == 2 or scans % 5 == 0
+            if periodic:
                 await asyncio.to_thread(attempt_machine_install_once)
                 await asyncio.to_thread(attempt_machine_rollback_cycle_once)
+            # Advance the independent read-only measurement on the next normal
+            # maintenance pass after committed evidence. The same serial loop
+            # bounds load; periodic observation remains the loss/restart fallback.
+            from .clientflow_qualification_evidence_snapshot import take_refresh_request
+            requested = take_refresh_request()
+            if periodic or requested:
                 await asyncio.to_thread(observe_machine_qualification_once)
         except asyncio.CancelledError:
             raise
