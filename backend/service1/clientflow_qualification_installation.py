@@ -71,3 +71,49 @@ def resolve(session, client_id, *, execution=False):
         require_restored_target_tail(session, client, epoch, policy)
     managed.require_physical_target(session, client_id, policy)
     return epoch, policy
+
+
+class ExecutionObservation:
+    """One locked coordinated request, never a reusable qualification receipt.
+
+    Installation and same-boot observation are shared; credentials, capabilities,
+    release exercise scope, journals and media eligibility remain independent.
+    """
+    def __init__(self, session, client_id, runtime_commit, now):
+        self._session = session
+        self._transaction = session.get_transaction()
+        managed.require(self._transaction is not None and self._transaction.is_active,
+                        "Locked execution transaction required")
+        self._identity = (client_id, runtime_commit, now)
+        self._resolved = None
+        self._live = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._session = self._transaction = self._resolved = self._live = None
+
+    def _check(self, session, client_id, runtime_commit, now, execution):
+        managed.require(execution is True and session is self._session
+                        and self._transaction is not None and self._transaction.is_active
+                        and session.get_transaction() is self._transaction
+                        and (client_id, runtime_commit, now) == self._identity
+                        and os.environ.get("RENDER_GIT_COMMIT") == runtime_commit,
+                        "Coordinated execution observation scope differs")
+
+    def installation(self, session, client_id, *, runtime_commit, now, execution):
+        self._check(session, client_id, runtime_commit, now, execution)
+        if self._resolved is None:
+            self._resolved = resolve(session, client_id, execution=True)
+        return self._resolved
+
+    def live(self, session, client_id, *, runtime_commit, now, execution):
+        from scripts.clientflow_qualification_live_runtime import observe_live_runtime
+
+        _, policy = self.installation(session, client_id, runtime_commit=runtime_commit,
+                                      now=now, execution=execution)
+        if self._live is None:
+            self._live = observe_live_runtime(session, client_id, policy, now,
+                                              execution_observation=True)
+        return self._live

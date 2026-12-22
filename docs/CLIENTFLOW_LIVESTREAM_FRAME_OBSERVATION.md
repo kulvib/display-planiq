@@ -49,3 +49,29 @@ qualification path; do not reset attempts, replay historical receipts as current
 re-arm the completed recovery exercise or loosen any gate. This correction
 does not by itself prove the cause of the historical 409 or the missing live
 browser receipts and does not change calendar or promotion authority.
+
+
+### Coordinated admission request cost (I588)
+
+ClientFlow 1.4.21-seq-1271 has a six-second agent HTTP request timeout.
+Two native RDP exercises completed independently on 2026-12-22, but
+the coordinated endpoint returned HTTP 499 after approximately six seconds.
+A successful independent RDP exercise is not simultaneous Livestream proof.
+
+Within each locked coordinated backend request, resolve the exact installation
+and evaluate the current authenticated same-boot evidence once. The shared
+observation is bound to the session, active transaction, client, runtime commit
+and request time; it is discarded on leaving the scope. It is not a cache across
+requests, a replacement for credential or proof validation, or a historical
+observation. RDP and Livestream capabilities, exact relay ownership, the
+independent visual and decoded media journals, release exercise scope,
+quiescence, exclusivity and retirement checks still apply. The original journal
+timestamp bounds and read-only observation behavior are unchanged.
+
+Server logs record fixed phase names and elapsed milliseconds
+(`clientflow_coordinated_phase` including total admission time). Compare with the
+HTTP request duration to identify time outside admission.
+They contain no credentials, request payloads or client/session identifiers.
+The installed client and its timeout are unchanged. Actual latency and the
+coordinated PASS must be confirmed again against the deployed runtime; source
+optimizations alone do not claim qualification or authorize promotion.

@@ -299,7 +299,7 @@ def snapshot(directory,generation,*,asset_root=ASSET_ROOT,sequence_floor=None,co
         "sequence":sequence,"manifest_sha256":digest(raw)}
 
 
-def context(session,client_id,*,runtime_commit,now,execution=False):
+def context(session,client_id,*,runtime_commit,now,execution=False,observation=None):
     from scripts.clientflow_qualification_live_runtime import observe_live_runtime
     require(isinstance(runtime_commit,str) and re.fullmatch(r"[a-f0-9]{40}",runtime_commit),
             "Exact backend runtime required")
@@ -313,15 +313,19 @@ def context(session,client_id,*,runtime_commit,now,execution=False):
             or status.status_payload[CAPABILITY]!=1):
         return None
     with _phase("installation_identity"):
-        latest,policy = resolve(session,client_id,execution=execution)
+        latest,policy = (resolve(session,client_id,execution=execution) if observation is None
+                         else observation.installation(session,client_id,runtime_commit=runtime_commit,
+                                                       now=now,execution=execution))
     if policy.target["target_release_sequence"] < FIRST_SCOPED_SEQUENCE:
         return None
     with _phase("exercise_scope"):
         require(qualification_clients(session,policy,{client_id})=={client_id},
                 "Browser job not in exact reviewed release exercise")
     with _phase("live_same_boot"):
-        live = observe_live_runtime(session,client_id,policy,now,
-            **({"execution_observation": True} if execution else {}))
+        live = (observe_live_runtime(session,client_id,policy,now,
+                **({"execution_observation": True} if execution else {})) if observation is None
+                else observation.live(session,client_id,runtime_commit=runtime_commit,
+                                      now=now,execution=execution))
         require(live[0]["state"]=="PASS", "Live installation identity differs")
     # A verified sleep is not a failed browser or permission to wake it.
     # Do not issue/claim/continue a graphical machine job while asleep.
@@ -590,7 +594,7 @@ def stage_visual_snapshot(session,rd_row,rd_bound,proof,now):
     session.add(row)
 
 
-def verify_visual_binding(session,row,*,now,completed_at,execution=False):
+def verify_visual_binding(session,row,*,now,completed_at,execution=False,observation=None):
     """Revalidate the independent server-owned visual journal on claim/finish/read.
 
     Fresh execution identity is distinct from the original journal time bounds.
@@ -606,7 +610,8 @@ def verify_visual_binding(session,row,*,now,completed_at,execution=False):
     bound=row.payload["binding"]
     with _phase("visual_identity"):
         rd_bound=visual.context(session,row.client_id,runtime_commit=bound["runtime_commit"],now=now,
-            **({"execution": True} if execution else {}))
+            **({"execution": True} if execution else {}),
+            **({"observation": observation} if observation is not None else {}))
         require(rd_bound is not None and all(bound[k]==rd_bound[k] for k in SHARED_VISUAL_BINDING),
                 "Visual browser installation or boot differs")
     rd_row=session.get(RemoteDesktopSession,marker["session_id"])
@@ -785,8 +790,10 @@ def finish(session,row,credential,claim_token,now,*,result=None):
         close(session,row,now,success=True,result=proof)
 
 
-def observe(session,client_id,*,runtime_commit,now):
-    bound=context(session,client_id,runtime_commit=runtime_commit,now=now)
+def observe(session,client_id,*,runtime_commit,now,execution=False,observation=None):
+    options = {**({"execution": True} if execution else {}),
+               **({"observation": observation} if observation is not None else {})}
+    bound=context(session,client_id,runtime_commit=runtime_commit,now=now,**options)
     if bound is None:
         return None
     rows=_jobs(session,bound)
@@ -806,9 +813,10 @@ def observe(session,client_id,*,runtime_commit,now):
             "Missing server-normalized actual browser proof")
     normalized=validate_result(row,{"job_id":row.id,"nonce":row.payload["nonce"],**stored})
     require(normalized==stored,"Browser qualification result differs")
-    sid,restored_after=verify_visual_binding(session,row,now=now,completed_at=row.completed_at)
+    sid,restored_after=verify_visual_binding(session,row,now=now,completed_at=row.completed_at,**options)
     from . import clientflow_visual_shout_qualification as visual
-    if not visual.surface_after(session,client_id,now=now,after=restored_after):
+    if not visual.surface_after(session,client_id,now=now,after=restored_after,
+            **options, **({"runtime_commit": runtime_commit} if observation is not None else {})):
         return None
     return {"job_id":row.id,"deployment_id":bound["deployment_id"],"boot_id":bound["boot_id"],
         "runtime_commit":runtime_commit,"generation_id":stored["generation_id"],

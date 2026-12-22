@@ -85,14 +85,17 @@ class Challenge:
                 **{key:message[key] for key in TIMINGS}}
 
 
-def context(session, client_id, *, runtime_commit, now, execution=False):
+def context(session, client_id, *, runtime_commit, now, execution=False, observation=None):
     from .clientflow_qualification_installation import resolve
     from .clientflow_machine_recovery_exercise import FIRST_SCOPED_SEQUENCE, qualification_clients
     current = rd_binding(session,client_id,runtime_commit=runtime_commit,now=now,
-                         execution=execution,capability=CAPABILITY)
+                         execution=execution,capability=CAPABILITY,
+                         **({"observation": observation} if observation is not None else {}))
     if current is None:
         return None
-    _,policy = resolve(session,client_id,execution=execution)
+    _,policy = (resolve(session,client_id,execution=execution) if observation is None
+                else observation.installation(session,client_id,runtime_commit=runtime_commit,
+                                              now=now,execution=execution))
     if policy.target["target_release_sequence"] < FIRST_SCOPED_SEQUENCE:
         return None
     require(qualification_clients(session,policy,{client_id}) == {client_id},
@@ -100,11 +103,17 @@ def context(session, client_id, *, runtime_commit, now, execution=False):
     return current
 
 
-def surface_after(session, client_id, *, now, after=None):
+def surface_after(session, client_id, *, now, after=None, runtime_commit=None,
+                  execution=False, observation=None):
     from .clientflow_qualification_installation import resolve
     from scripts.clientflow_qualification_live_runtime import observe_live_runtime
-    _,policy = resolve(session,client_id)
-    live = observe_live_runtime(session,client_id,policy,now)
+    if observation is None:
+        _,policy = resolve(session,client_id,**({"execution": True} if execution else {}))
+        live = observe_live_runtime(session,client_id,policy,now,
+            **({"execution_observation": True} if execution else {}))
+    else:
+        live = observation.live(session,client_id,runtime_commit=runtime_commit,
+                                now=now,execution=execution)
     if not all(live[i]["state"] == "PASS" for i in (0,1,2,5)):
         return False
     document = live[1].get("evidence",{}).get("browser_document",{})
