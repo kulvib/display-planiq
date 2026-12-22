@@ -117,3 +117,54 @@ test("ordinary System values and local exact update values preserve zero, measur
   assert.equal(updateCountValue(null),"Ukendt");
   assert.equal(updateCountValue(0),0);
 });
+
+test("versioned DOM observer reports only five exact domain booleans and rejects a wrong value in each domain",async()=>{
+  const {observe,observeDomains}=await import("../src/qualification/localControlRoomDomObservation.mjs");
+  const {restrictedControlRows,localMediaDiagnosticRows,formatDiagnosticValue,operationalSystemRows,
+    localSystemUpdateValues,networkConnectionLabel}=await import("../src/utils/controlRoomReadValues.mjs");
+  const value=local(1),control=value.control,fields=new Map();
+  const node=(text,extra={})=>({innerText:String(text),getClientRects:()=>[{}],...extra});
+  const put=(key,text,extra)=>fields.set(key,node(text,extra));
+  const root=node("",{dataset:{phase:"observed",sequence:"1"},contains:e=>[...fields.values()].includes(e)});
+  fields.set("local-control-surface",root);
+  for(const row of operationalSystemRows({client:control,clientOnline:true,uptime:control.diagnostics.uptime}))
+    put("local-control-"+row.proofKey,row.value);
+  for(const row of localSystemUpdateValues(control)){
+    if(row.installedProofKey)put("local-control-"+row.installedProofKey,row.installed);
+    if(row.targetProofKey)put("local-control-"+row.targetProofKey,row.target);
+  }
+  for(const row of [...restrictedControlRows(control),...localMediaDiagnosticRows(value.media)])
+    put("machine-"+row.proofKey,formatDiagnosticValue(row.value,row.fallback||"ukendt"),{dataset:{level:row.level||"neutral"}});
+  put("machine-local_connection_heading",networkConnectionLabel(control,true));
+  for(const key of ["active_network_type","active_network_ip","active_network_interface"])
+    put("local-control-"+key,value.private_fields[key]);
+  put("local-control-kiosk_url","",{tagName:"INPUT",disabled:true,value:value.private_fields.kiosk_url});
+  put("machine-refresh_interval","",{tagName:"INPUT",disabled:true,value:String(control.browser_refresh_interval_sec)});
+  const prior={document:globalThis.document,location:globalThis.location,getComputedStyle:globalThis.getComputedStyle};
+  Object.assign(globalThis,{location:loc,document:{visibilityState:"visible",querySelectorAll:selector=>{
+    const key=/^\[data-testid="([^"]+)"\]$/.exec(selector)?.[1];
+    return fields.has(key)?[fields.get(key)]:[];
+  }},getComputedStyle:()=>({display:"block",visibility:"visible",opacity:"1"})});
+  try{
+    const good={system:true,network:true,configuration:true,diagnostics:true,update_inventory:true};
+    assert.deepEqual(observeDomains(value,loc.href),good);
+    assert.equal(observe(value,loc.href),true);
+    for(const [domain,key,property] of [
+      ["system","local-control-system_uptime","innerText"],
+      ["network","machine-local_connection_heading","innerText"],
+      ["network","local-control-active_network_ip","innerText"],
+      ["configuration","local-control-kiosk_url","value"],
+      ["diagnostics","machine-client_time_utc","innerText"],
+      ["update_inventory","local-control-system_ubuntu_count","innerText"],
+    ]){
+      const element=fields.get(key),before=element[property];
+      element[property]="wrong";
+      assert.deepEqual(observeDomains(value,loc.href),{...good,[domain]:false});
+      assert.equal(observe(value,loc.href),false);
+      element[property]=before;
+    }
+    globalThis.document.visibilityState="hidden";
+    assert.equal(observeDomains(value,loc.href),null);
+    assert.equal(observe(value,loc.href),false);
+  }finally{Object.assign(globalThis,prior);}
+});

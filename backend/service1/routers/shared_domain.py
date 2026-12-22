@@ -1,7 +1,7 @@
 """HTTP boundary for the retained status/display/system ClientFlow domains."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 import time
 
 
@@ -453,7 +453,11 @@ class LocalControlResultBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     lease: str = Field(pattern=r"^[a-f0-9]{64}$", min_length=64, max_length=64)
     asset_sha256: str = Field(pattern=r"^[a-f0-9]{64}$", min_length=64, max_length=64)
-    result: dict[str, bool | str] = Field(min_length=10, max_length=10)
+    # Both the installed legacy worker and the versioned domain-pair worker use
+    # this route. The transport additionally enforces the exact keys and values.
+    result: dict[str, bool | str | int | Annotated[
+        dict[str, bool], Field(min_length=5, max_length=5)
+    ]] = Field(min_length=10, max_length=14)
 
 
 @router.post("/status-agent/clients/{client_id}/qualification/control-room/result", include_in_schema=False)

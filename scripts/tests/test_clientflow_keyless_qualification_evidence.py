@@ -186,3 +186,18 @@ def test_runner_logs_only_validated_aggregate_browser_readiness(monkeypatch, tmp
     assert "runtime_commit" not in lines[2]
     assert (tmp_path / "outputs").read_text() == "observed=true\n"
     assert json.loads((tmp_path / "clientflow-live-qualification-evidence.json").read_text()) == projected
+
+
+def test_unattended_candidate_counts_are_exported_without_promoting_or_accepting_fake_ready():
+    from service1.clientflow_qualification_summary import UNATTENDED_CANDIDATE_STATES
+    value = report()
+    value["unattended_browser_candidate"] = dict.fromkeys(UNATTENDED_CANDIDATE_STATES, 0)
+    value["unattended_browser_candidate"]["prerequisites_pending"] = 1
+    projected = snapshot.project(value, commit=HEAD, now=datetime.now(timezone.utc))
+    assert runner.validate(projected, HEAD)["gate_counts"]["pass"] == 0
+    assert projected["unattended_browser_candidate"] == value["unattended_browser_candidate"]
+    assert projected["promotion_authorized"] is projected["deployment_authorized"] is False
+    projected["unattended_browser_candidate"]["prerequisites_pending"] = 0
+    projected["unattended_browser_candidate"]["review_ready"] = 1
+    with pytest.raises(ValueError):
+        runner.validate(projected, HEAD)

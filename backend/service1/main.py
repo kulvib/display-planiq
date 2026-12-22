@@ -454,6 +454,10 @@ def observe_machine_qualification_once() -> None:
         if reads is not None:
             release_logger.info("machine_qualification_isolated_browser_reads runtime=%s release=%s verified=%s not_observed=%s unavailable=%s",
                                 deployed, rid, reads["verified"], reads["not_observed"], reads["unavailable"])
+        candidate = report.get("unattended_browser_candidate")
+        if candidate is not None:
+            release_logger.info("machine_qualification_unattended_browser_candidate runtime=%s release=%s states=%s promotion_authorized=false",
+                                deployed, rid, ",".join(f"{key}:{candidate[key]}" for key in sorted(candidate)))
         scope = report.get("qualification_scope")
         if scope is not None:
             release_logger.info("machine_qualification_scope runtime=%s release=%s scope=reviewed_release_exercise approved_fleet_count=%s observed_qualification_clients=%s",

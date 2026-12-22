@@ -3132,3 +3132,55 @@ trust boundaries, including exact release administration, before any
 unattended evidence can satisfy a gate. Fresh physical qualification is
 required on the installed successor; no new PASS, promotion, deployment or
 calendar exemption is asserted by this implementation.
+
+### I569-F — shared-window unattended evidence review, no new PASS authority
+
+I569-E.1 exact PR CI 51028787469 and PostgreSQL smoke 51028787615
+completed successfully. The next increment versions the private local
+Control Room receipt. Both independently supplied projections are checked
+in the real disposable browser's isolated CDP world, with five exact
+content-free domain outcomes (System, Network, Configuration, Diagnostics,
+update inventory). The ordinary shared Network connection heading is now
+checked too. Both reads must agree with the exact selected client and
+the advancing measured pair; the same browser document is independently
+checked before marking the first read and at the end. Only five booleans
+per read, document continuity and existing projection digests cross the
+worker wire. The server verifies both sets and the existing lease,
+credential, archive digest, journal chronology and publication history.
+Legacy receipts and workers remain accepted as *supporting-only*, not
+version-2 evidence. The old boolean DOM observer remains available on
+the new archive for installed v1 workers. A v2 worker requires the
+reviewed matching server archive; deploy server support before installing
+the successor runtime. No generic API, human session or authority added.
+
+The completed private result now requests the existing coalesced observer
+refresh **after** the transaction commits; no refresh on refusal or failed
+commit. This removes a possible wait until periodic reconciliation without
+shortening the 20-second automatic read separation, actual measured Status
+checkpoint or media/RD timeouts.
+
+The independent runtime observer, keyless aggregate and logs expose
+`unattended_browser_candidate` with bounded per-client counts:
+review_ready, ordinary_path_observed, prerequisites_pending,
+machine_release_pending, coordinated_receipt_pending,
+control_room_receipt_pending, shared_window_pending, failed.
+Review-ready requires all seven live checks and the four independent
+native functional RD / expected-content Livestream gates PASS; the
+existing machine Releases proof PASS (not the human historical order
+path); version-2 real bounded coordinated tab-switch proof; independently
+verified private five-domain rendered pairs and digest/continuity; and
+both local reads inside the exact coordinated RD/HLS child's server media
+window. The two remaining ordinary gates must still be NOT_OBSERVED;
+a mixed or legacy result cannot qualify as an unattended candidate. The
+validated counts never alter blockers, gate totals, or any authority.
+
+For the next physical reviewed successor, first collect this diagnostic
+without performing a new ordinary VM login, leaving the known-good
+ordinary signed-browser method available as fallback. If review_ready
+is not observed, use the specific pending reason to diagnose the actual
+lane; do not reset attempts or manufacture a result. If it is observed,
+review the full machine evidence against the documented ordinary
+functional criteria and authorize any separate admission-contract change
+explicitly. This package cannot prove normal interactive login or make
+human-order permissions pass from a machine read. No new physical
+qualification, deployment, promotion or calendar admission is claimed.

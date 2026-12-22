@@ -72,7 +72,7 @@ def validate(result, head):
                 "observed_client_count", "checks", "blockers", "all_required_checks_passed",
                 "promotion_authorized", "deployment_authorized", "qualification_counts",
                 "operator_browser_readiness"}
-    optional = {"release_recovery", "qualification_scope", "kiosk_diagnostics", "calendar_diagnostics", "rd_diagnostics", "isolated_browser_read_receipts"}
+    optional = {"release_recovery", "qualification_scope", "kiosk_diagnostics", "calendar_diagnostics", "rd_diagnostics", "isolated_browser_read_receipts", "unattended_browser_candidate"}
     require(required <= set(result) <= required | optional)
     require(result.get("mode") == "read_only_oidc_qualification_evidence"
             and result.get("runtime_commit") == head
@@ -109,6 +109,9 @@ def main():
     # aggregate historical receipt counts. Do not log any other snapshot data.
     print("OPERATOR_BROWSER_READINESS=" + json.dumps(
         result["operator_browser_readiness"], sort_keys=True, allow_nan=False))
+    if "unattended_browser_candidate" in result:
+        print("UNATTENDED_BROWSER_CANDIDATE=" + json.dumps(
+            result["unattended_browser_candidate"], sort_keys=True, allow_nan=False))
     return 0
 
 

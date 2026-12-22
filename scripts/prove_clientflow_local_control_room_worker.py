@@ -90,7 +90,10 @@ async def prove(raw):
             if not task.done():
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-    assert result == {"rendered_first": True, "rendered_second": True, "measured_pair": True,
+    domains = {k: True for k in ("system", "network", "configuration", "diagnostics", "update_inventory")}
+    assert result == {"schema_version": 2, "first_domains": domains, "last_domains": domains,
+                      "same_document_verified": True,
+                      "rendered_first": True, "rendered_second": True, "measured_pair": True,
                       "cleanup_verified": True, "browser_qualification": False, "physical_qualification": False,
                       "deployment_authorized": False, "promotion_authorized": False,
                       "first_projection_sha256": projection_digest(sample(1)),

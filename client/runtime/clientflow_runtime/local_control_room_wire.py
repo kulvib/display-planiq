@@ -14,6 +14,14 @@ MAX_PROJECTION = 16384
 TRUE_FIELDS = {"rendered_first", "rendered_second", "measured_pair", "cleanup_verified"}
 FALSE_FIELDS = {"browser_qualification", "physical_qualification", "deployment_authorized", "promotion_authorized"}
 DIGEST_FIELDS = {"first_projection_sha256", "last_projection_sha256"}
+DOMAINS = {"system", "network", "configuration", "diagnostics", "update_inventory"}
+V2_FIELDS = {"schema_version", "first_domains", "last_domains", "same_document_verified"}
+
+
+def validate_domains(value):
+    require(isinstance(value, dict) and set(value) == DOMAINS
+            and all(v is True for v in value.values()))
+    return dict(value)
 
 
 def projection_digest(value):
@@ -48,8 +56,14 @@ def decode_projection(raw, sequence):
 
 
 def validate_result(value):
-    require(isinstance(value, dict) and set(value) == TRUE_FIELDS | FALSE_FIELDS | DIGEST_FIELDS
+    legacy = TRUE_FIELDS | FALSE_FIELDS | DIGEST_FIELDS
+    require(isinstance(value, dict) and set(value) in (legacy, legacy | V2_FIELDS)
             and all(value[k] is True for k in TRUE_FIELDS)
             and all(value[k] is False for k in FALSE_FIELDS)
             and all(isinstance(value[k], str) and re.fullmatch(r"[a-f0-9]{64}", value[k]) for k in DIGEST_FIELDS))
+    if "schema_version" in value:
+        require(type(value["schema_version"]) is int and value["schema_version"] == 2
+                and value["same_document_verified"] is True)
+        validate_domains(value["first_domains"])
+        validate_domains(value["last_domains"])
     return value

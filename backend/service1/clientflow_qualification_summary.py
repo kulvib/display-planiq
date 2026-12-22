@@ -139,6 +139,92 @@ def recovery_gate_state(count, row, scope):
     return "pass" if scope["verified"] else "fail"
 
 
+UNATTENDED_CANDIDATE_STATES = (
+    "review_ready", "ordinary_path_observed", "prerequisites_pending",
+    "machine_release_pending", "coordinated_receipt_pending",
+    "control_room_receipt_pending", "shared_window_pending", "failed",
+)
+COORDINATED_GATE = "livestream_tab_visibility_and_concurrent_remote_desktop"
+CONTROL_ROOM_GATE = "system_network_diagnostics_configuration_updates"
+RELEASE_BROWSER_GATE = "browser_release_administration"
+UNATTENDED_PREREQUISITES = (*LIVE_REQUIRED, RD_GATE,
+    "remote_desktop_pointer_click_drag_scroll_keyboard",
+    "remote_desktop_zoom_fullscreen_resolution", "livestream_actual_frames_and_proportions")
+
+
+def unattended_browser_candidate(rows):
+    """Explain the remaining unattended browser evidence, not a PASS.
+
+    Consume only the in-process independently evaluated client rows. Never
+    accept an external candidate flag or reuse another client's receipts.
+    """
+    checks = {row["check"]: row for row in rows}
+    coordinated, control, release = (checks[name] for name in
+                                     (COORDINATED_GATE, CONTROL_ROOM_GATE, RELEASE_BROWSER_GATE))
+    relevant = (*UNATTENDED_PREREQUISITES, COORDINATED_GATE, CONTROL_ROOM_GATE, RELEASE_BROWSER_GATE)
+    if any(checks[name]["state"] == "FAIL" for name in relevant):
+        return "failed"
+    if coordinated["state"] == control["state"] == "PASS":
+        return "ordinary_path_observed"
+    if any(checks[name]["state"] != "PASS" for name in UNATTENDED_PREREQUISITES):
+        return "prerequisites_pending"
+    # The independent OIDC Releases receipt must have passed the exact
+    # machine-only presentation and closed-history comparison, not a
+    # human order receipt or projection by itself.
+    if (release["state"] != "PASS"
+            or release.get("source") != "authenticated_machine_release_surface_and_closed_order_journal"):
+        return "machine_release_pending"
+    if coordinated["state"] != "NOT_OBSERVED" or control["state"] != "NOT_OBSERVED":
+        # A mixed manual/machine result is not an unattended candidate.
+        return "prerequisites_pending"
+    support = coordinated.get("supporting_evidence")
+    if (coordinated.get("source") != "authenticated_coordinated_machine_browser_and_rd_journal"
+            or not isinstance(support, dict)
+            or type(support.get("coordinated_browser_receipt_version")) is not int
+            or support["coordinated_browser_receipt_version"] != 2
+            or not all(support.get(k) is True for k in (
+                "browser_receipt_matches_server", "bounded_short_tab_switch_reverified"))
+            or not all(support.get(k) is False for k in (
+                "physical_qualification", "promotion_authorized", "deployment_authorized"))):
+        return "coordinated_receipt_pending"
+    evidence = control.get("supporting_evidence")
+    local = evidence.get("local_browser") if isinstance(evidence, dict) else None
+    projection = evidence.get("projection") if isinstance(evidence, dict) else None
+    if (control.get("source") != "authenticated_control_room_projection_only"
+            or not isinstance(projection, dict)
+            or not all(projection.get(k) is True for k in (
+                "system_projection_verified", "network_projection_verified", "diagnostics_projection_verified",
+                "configuration_projection_verified", "update_inventory_projection_verified"))
+            or not isinstance(local, dict)
+            or type(local.get("local_control_receipt_version")) is not int
+            or local["local_control_receipt_version"] != 2
+            or not all(local.get(k) is True for k in (
+                "local_control_read_pair_reverified", "local_control_worker_result_reverified",
+                "exact_projection_digests_verified", "media_history_reverified",
+                "rendered_domain_pair_receipt_reverified", "same_document_receipt_reverified"))
+            or not all(local.get(k) is False for k in (
+                "browser_qualification", "physical_qualification", "promotion_authorized", "deployment_authorized"))):
+        return "control_room_receipt_pending"
+    if not all(local.get(k) is True for k in (
+            "coordinated_rd_livestream_control_pair_reverified", "coordinated_bounded_tab_switch_reverified")):
+        return "shared_window_pending"
+    return "review_ready"
+
+
+def unattended_candidate_counts(value, *, count, checks):
+    """Bounded diagnostic, never an alternative qualification/admission."""
+    if (not isinstance(value, dict) or set(value) != set(UNATTENDED_CANDIDATE_STATES)
+            or any(type(n) is not int or not 0 <= n <= count for n in value.values())
+            or sum(value.values()) != count
+            or any(value["review_ready"] > checks[name]["pass"]
+                   for name in (*UNATTENDED_PREREQUISITES, RELEASE_BROWSER_GATE))
+            or any(value["review_ready"] > checks[name]["not_observed"]
+                   or value["ordinary_path_observed"] > checks[name]["pass"]
+                   for name in (COORDINATED_GATE, CONTROL_ROOM_GATE))):
+        raise ValueError("Invalid unattended browser candidate coverage")
+    return value
+
+
 def aggregate_counts(report):
     """Validate full fleet coverage before reporting gate or client counts.
 
@@ -196,6 +282,8 @@ def aggregate_counts(report):
                 or any(type(n) is not int or not 0 <= n <= count for n in reads.values())
                 or sum(reads.values()) != count):
             raise ValueError("Invalid isolated browser receipt coverage")
+    if "unattended_browser_candidate" in report:
+        unattended_candidate_counts(report["unattended_browser_candidate"], count=count, checks=checks)
     if (report["blockers"] != sorted(blockers)
             or report["all_required_checks_passed"] is not
                 (count > 0 and gates["pass"] == len(expected))):

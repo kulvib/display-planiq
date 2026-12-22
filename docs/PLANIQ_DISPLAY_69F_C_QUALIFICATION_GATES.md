@@ -240,3 +240,15 @@ not an ordinary interactive login or a change to any official PASS
 predicate. See the runbook for compatibility and the remaining evidence
 boundary. The authenticated ordinary signed browser requirement and
 all release authority interlocks remain in force.
+
+I569-F versions the private local Control Room receipt to require exact
+five-domain rendered observations on both measured reads, document
+continuity and the existing independently reverified lease/asset/pair
+bindings. The coordinated v2 tab-switch and private read pair must be
+linked inside the same authenticated RD/HLS child window for the
+separate `unattended_browser_candidate.review_ready` diagnostic.
+The reviewed machine Releases receipt and independent live/RD/frame
+checks must also PASS. This diagnostic is not an alternative PASS path;
+it deliberately leaves both ordinary browser gates NOT_OBSERVED until
+the remaining equivalence and authority review is separately approved.
+Legacy supporting proofs remain readable, but cannot claim review-ready.

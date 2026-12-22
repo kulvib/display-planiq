@@ -344,15 +344,25 @@ def http_assets(client_id, authorization, lease):
 
 RESULT_ACTION = "clientflow_local_control_room_worker_result_v1"
 RESULT_TRUE = {"rendered_first", "rendered_second", "measured_pair", "cleanup_verified"}
+RESULT_DOMAINS = {"system", "network", "configuration", "diagnostics", "update_inventory"}
+RESULT_V2 = {"schema_version", "first_domains", "last_domains", "same_document_verified"}
 RESULT_FALSE = {"browser_qualification", "physical_qualification", "deployment_authorized", "promotion_authorized"}
 RESULT_DIGESTS = {"first_projection_sha256", "last_projection_sha256"}
 
 
 def validate_worker_result(result):
-    require(isinstance(result, dict) and set(result) == RESULT_TRUE | RESULT_FALSE | RESULT_DIGESTS
+    legacy = RESULT_TRUE | RESULT_FALSE | RESULT_DIGESTS
+    require(isinstance(result, dict) and set(result) in (legacy, legacy | RESULT_V2)
             and all(result[k] is True for k in RESULT_TRUE)
             and all(result[k] is False for k in RESULT_FALSE)
             and all(isinstance(result[k], str) and DIGEST.fullmatch(result[k]) for k in RESULT_DIGESTS))
+    if "schema_version" in result:
+        require(type(result["schema_version"]) is int and result["schema_version"] == 2
+                and result["same_document_verified"] is True)
+        for key in ("first_domains", "last_domains"):
+            domains = result[key]
+            require(isinstance(domains, dict) and set(domains) == RESULT_DOMAINS
+                    and all(v is True for v in domains.values()))
     return dict(result)
 
 
@@ -440,6 +450,10 @@ def http_result(client_id, authorization, lease, asset_sha256, result):
         raise HTTPException(403, "Local qualification denied") from None
     except Exception:
         raise HTTPException(503, "Local qualification unavailable") from None
+    # The scope transaction has committed. Refresh through the existing
+    # coalesced observer, never while a receipt is uncommitted.
+    from .clientflow_qualification_evidence_snapshot import request_refresh
+    request_refresh()
     return JSONResponse({"recorded": True, **{k: False for k in RESULT_FALSE}},
                         headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
 
@@ -488,10 +502,17 @@ def verify_result_row(session, row, scope, *, now, completed_at, asset_sha256):
             and type(generation.last_sequence) is int and generation.last_sequence >= b["sequence"]
             and all(t is None or stamp(last["sampled_at"]) <= utc(t) <= utc(now)
                     for t in (generation.stopped_at, generation.superseded_at)))
-    return {"local_control_read_pair_reverified": True, "local_control_worker_result_reverified": True,
+    verified = {"local_control_read_pair_reverified": True, "local_control_worker_result_reverified": True,
             "exact_projection_digests_verified": True, "media_history_reverified": True,
             "client_id": scope["client_id"], "release_id": scope["release_id"],
             "runtime_commit": scope["runtime_commit"], **{k: False for k in RESULT_FALSE}}
+    if value["result"].get("schema_version") == 2:
+        # The exact archive and both projection digests have been checked.
+        # This is a reverified worker receipt, not a server-side DOM claim.
+        verified.update(local_control_receipt_version=2,
+                        rendered_domain_pair_receipt_reverified=True,
+                        same_document_receipt_reverified=True)
+    return verified
 
 
 def current_observation_scope(session, client_id, *, runtime_commit, now):
@@ -562,4 +583,9 @@ def observe(session, client_id, *, runtime_commit, now, functional=None):
                 runtime_commit=runtime_commit,now=now,control_pair=(value["first"],value["last"]))
             verified["coordinated_rd_livestream_control_pair_reverified"]=bool(
                 linked and linked.get("coordinated_rd_livestream_control_pair_reverified") is True)
+            if verified.get("local_control_receipt_version") == 2:
+                verified["coordinated_bounded_tab_switch_reverified"]=bool(
+                    linked and linked.get("coordinated_browser_receipt_version") == 2
+                    and linked.get("bounded_short_tab_switch_reverified") is True
+                    and verified["coordinated_rd_livestream_control_pair_reverified"])
     return verified

@@ -55,7 +55,7 @@ function LocalControlRoom(){
         <Grid container spacing={1}>
           {[...restrictedControlRows(control),...localMediaDiagnosticRows(sample.media)].map(row=><ControlRoomDiagnosticRow key={row.proofKey} row={row} level={row.level}/>)}
         </Grid>
-        <NetworkConnectionHeading client={control} clientOnline={true}/>
+        <NetworkConnectionHeading client={control} clientOnline={control.presence.is_online} proofKey="local_connection_heading"/>
         <ActiveNetworkFields client={sample.private_fields} observe/>
         <KioskUrlField value={sample.private_fields.kiosk_url} disabled observe/>
         <BrowserRefreshIntervalField value={String(control.browser_refresh_interval_sec)} disabled proofKey="refresh_interval"/>
