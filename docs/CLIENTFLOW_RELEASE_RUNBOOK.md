@@ -3229,3 +3229,47 @@ removed. Do not copy previous PASS values into the successor epoch.
 This draft is source preparation only: no merge, build dispatch, signing,
 archive publication, registration, installation, promotion, deployment or
 attempt reset is authorized by the source proposal.
+
+### I577: Exact 1271 recovery and local pair registration
+
+Closed revision 21 was merged by #647 to
+fe8b56890d76108c3793c91a5aeada7c880eb5dd (main CI 51109975223 PASS).
+1271 source 3e3f11875cc783433386a4f9afa62384bfdd9580, canonical
+build 51088970559, compatibility matrix 51091041363, approval
+51094912149, approved archive 51101340204 and independent general audit
+51104247485. Retain 1255/1270/1271; registry remains disabled.
+Both Render deployments were observed live at that merge commit.
+I575 read-only audit verified three retained TAR identities, closed
+database revision 21, online durable 1270 installation (client 3),
+no database blockers, exact source/target policy and no prior recovery
+review for 1271. I576 verified all four guard/unit bytes directly in
+the two retained approved TARs against the original Git component SHA256
+values; both original Git blobs are identical in 1270 and 1271.
+Registry raw file SHA256:
+dee621ce1ab8b1029a34a8b889c938d1a122531fea1d1cb40a83ee54819057b7.
+Reviewed registry fingerprint:
+6f82bd0623d48f30c435bba55a9a8ad4bc6438b11bfefaf786c4a31d67136120.
+
+Local pair audit 51108542636, job 157822380249, artifact 17567474317,
+ZIP SHA256 0e562a3bd01f8db41973229d6daeaaea8cbcdd459f61ccf379c552bff2afa376
+independently downloaded and checked against artifact metadata and the
+job report. The five successor proposal files are byte-identical between
+audit checkout 4d6923f2e1a37344856fa29739e0e3edf9ff8348 and merged main.
+Register only the exact 1270 -> 1271 recovery and 1271 -> 1269 -> 1271
+local return cycle, with 1270 the Server predecessor. Archive CI must
+independently reverify actual extracted recovery components for both
+1270 and 1271 (APPROVED_RECOVERY_COMPONENTS=PASS_NOT_AUTHORIZED:2).
+No client source, registry, artifact, catalog, security policy, PASS
+criteria, attempt counter or ordinary runtime authority changes.
+
+Full applicable PR CI and green main CI are required before separately
+authorized coordinated deployment. Confirm fresh protected live inventory,
+capacity, lock/journal consistency and the closed rotation receipt;
+then use the existing machine arm and qualification path. This isolated
+archive evidence and registration are not a physical PASS or authority
+to promote, deploy, roll back or rotate. Collect unattended version-2
+browser evidence on the actual 1271 installation first. Preserve the
+ordinary fallback and full 33-gate contract; historical 1270 evidence
+does not qualify the successor. Unattended release-chain transitions
+and admission evidence collection still need a separately reviewed
+automation improvement; this registration does not change those flows.

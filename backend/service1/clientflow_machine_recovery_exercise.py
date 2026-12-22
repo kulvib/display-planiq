@@ -172,6 +172,19 @@ REVIEW_PINS = (
         "guard_sha256": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
         "unit_sha256": "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
     },
+    # I575/I576: closed revision 21; original 1270/1271 Git and retained TAR
+    # guard/unit bytes independently verified. Archive CI must reverify both.
+    # Authenticated arm and all live qualification gates remain required.
+    {
+        "registry_sha256": "6f82bd0623d48f30c435bba55a9a8ad4bc6438b11bfefaf786c4a31d67136120",
+        "source_release_id": "clientflow-1.4.20-seq-1270",
+        "target_release_id": "clientflow-1.4.21-seq-1271",
+        "source_bundle_sha256": "314d4b45ab60e8906a6a56e279f3c817c5461a6a0c60496953940b457d5e99e4",
+        "target_bundle_sha256": "47dc3dd292521cf89b99fc0e5f1c19aa03d58ccb992e6f93239fdaab5d105c02",
+        "target_source_commit": "3e3f11875cc783433386a4f9afa62384bfdd9580",
+        "guard_sha256": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
+        "unit_sha256": "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
+    },
 )
 KEYS = {"registry_sha256", "source_release_id", "target_release_id",
         "source_bundle_sha256", "target_bundle_sha256", "target_source_commit",
