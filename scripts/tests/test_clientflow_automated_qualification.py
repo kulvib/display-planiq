@@ -478,7 +478,7 @@ def test_release_admin_support_never_promotes_browser_gate(monkeypatch, observed
     assert not report["promotion_authorized"]
 
 
-@pytest.mark.parametrize("scenario",["absent","coordinated","invalid_session","invalid_receipt"])
+@pytest.mark.parametrize("scenario",["absent","coordinated","coordinated_v2","invalid_session","invalid_receipt"])
 def test_server_media_overlap_never_awards_browser_concurrency(monkeypatch, observed, scenario):
     from service1 import clientflow_native_rdp_qualification as native
     from service1 import clientflow_coordinated_viewer as coordinated
@@ -507,7 +507,9 @@ def test_server_media_overlap_never_awards_browser_concurrency(monkeypatch, obse
         return []
     monkeypatch.setattr(coordinated,"events",events)
     monkeypatch.setattr(overlap,"observe",lambda *a,**k:proof)
-    if scenario=="coordinated":
+    if scenario=="coordinated_v2":
+        coordinated_proof.update(coordinated_browser_receipt_version=2,bounded_short_tab_switch_reverified=True)
+    if scenario in {"coordinated","coordinated_v2"}:
         monkeypatch.setattr(coordinated,"observe_browser_receipt",lambda *a,**k:coordinated_proof)
     if scenario=="invalid_receipt":
         def invalid(*a,**k):
@@ -519,7 +521,7 @@ def test_server_media_overlap_never_awards_browser_concurrency(monkeypatch, obse
         assert row["state"]=="FAIL" and "supporting_evidence" not in row
     else:
         assert row["state"]=="NOT_OBSERVED"
-        assert row["supporting_evidence"]==(coordinated_proof if scenario=="coordinated" else proof)
+        assert row["supporting_evidence"]==(coordinated_proof if scenario in {"coordinated","coordinated_v2"} else proof)
     assert reads==([sid] if scenario=="absent" else [])
     assert not report["promotion_authorized"]
 

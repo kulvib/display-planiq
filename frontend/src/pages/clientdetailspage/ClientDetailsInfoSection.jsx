@@ -45,8 +45,8 @@ import { summarizeServiceLevels } from "../../utils/serviceHealthSummary.mjs";
 import { ubuntuInventoryView, ubuntuInstallAllowed, firmwareInventoryView, diagnosticServiceLevel, livestreamDiagnosticsView } from "../../utils/controlRoomPresentation.mjs";
 import { calendarRebootView } from "./calendarRebootStatus.mjs";
 import ClientFlowHistoryOnDemand from "./ClientFlowHistoryOnDemand";
-import {formatDateTime, formatUptime, normalizeNetworkStatus, networkStatusLevel, hasDiagnosticValue, formatDiagnosticValue, formatDiagnosticBoolean, formatDiagnosticDate, clientVersionLabel, fullscreenDiagnosticRow, chromePackageView, criticalServiceRows as sharedCriticalServiceRows} from "../../utils/controlRoomReadValues.mjs";
-import {ControlRoomDiagnosticRow, DiagnosticStatusDot, BrowserRefreshIntervalField, NetworkConnectionHeading, ControlRoomInfoRow, ActiveNetworkFields, KioskUrlField} from "./ControlRoomReadPrimitives";
+import {formatDateTime, formatUptime, normalizeNetworkStatus, networkStatusLevel, hasDiagnosticValue, formatDiagnosticValue, formatDiagnosticBoolean, formatDiagnosticDate, clientVersionLabel, fullscreenDiagnosticRow, chromePackageView, criticalServiceRows as sharedCriticalServiceRows, installedClientflowVersion, installedUbuntuVersion, updateCountValue} from "../../utils/controlRoomReadValues.mjs";
+import {ControlRoomDiagnosticRow, DiagnosticStatusDot, BrowserRefreshIntervalField, NetworkConnectionHeading, ControlRoomInfoRow, ActiveNetworkFields, KioskUrlField, ControlRoomSystemOperationalRows, ControlRoomUpdateValues} from "./ControlRoomReadPrimitives";
 
 const UKEDAGE = ["Søndag", "Mandag", "Tirsdag", "Onsdag", "Torsdag", "Fredag", "Lørdag"];
 
@@ -176,21 +176,11 @@ function UpdateStepTimeline({ steps, currentIndex = -1, terminal = false, error 
 // Shared visual contract for all three update mechanisms. Data, permission
 // and actual command states remain owned by their respective controllers.
 function UpdateSummary({ title, installedLabel, installed, targetLabel, target, status, statusColor, action, helper }) {
-  const hasTarget = target !== null && target !== undefined && target !== "—";
-  const hasInstalled = installed !== null && installed !== undefined;
   return (
     <Stack spacing={1.2}>
       <Typography variant="subtitle2" sx={{ color: TEXT, fontWeight: 950 }}>{title}</Typography>
-      <Box sx={{ display: "grid", gridTemplateColumns: hasInstalled && hasTarget ? "minmax(0,1fr) minmax(0,1fr)" : "minmax(0,1fr)", gap: 1 }}>
-        {hasInstalled && <Box sx={{ minWidth: 0 }}>
-          <Typography variant="caption" sx={{ color: MUTED }}>{installedLabel}</Typography>
-          <Typography variant="h6" component="div" sx={{ fontWeight: 850, color: TEXT, overflowWrap: "anywhere" }}>{installed}</Typography>
-        </Box>}
-        {hasTarget && <Box sx={{ minWidth: 0 }}>
-          <Typography variant="caption" sx={{ color: MUTED }}>{targetLabel}</Typography>
-          <Box sx={{ minWidth: 0, color: statusColor, fontWeight: 850, fontSize: "1.25rem", overflowWrap: "anywhere" }}>{target}</Box>
-        </Box>}
-      </Box>
+      <ControlRoomUpdateValues installedLabel={installedLabel} installed={installed}
+        targetLabel={targetLabel} target={target} statusColor={statusColor}/>
       <Stack direction="row" alignItems="center" spacing={0.75} role="status">
         <Box aria-hidden="true" sx={{ width: 8, height: 8, flexShrink: 0, borderRadius: "50%", bgcolor: statusColor }} />
         <Typography variant="body2" sx={{ color: statusColor, fontWeight: 750, overflowWrap: "anywhere" }}>{status}</Typography>
@@ -484,7 +474,7 @@ function ClientFlowUpdateControl({ refreshRevision, clientId, clientVersion, cli
       <UpdateSummary
         title="ClientFlow-opdatering"
         installedLabel="Installeret version"
-        installed={installedVersion ? String(installedVersion).replace(/^v/i, "") : "Ukendt"}
+        installed={installedClientflowVersion(installedVersion)}
         targetLabel="Målversion"
         target={targetVersionLabel || "—"}
         status={statusText}
@@ -891,7 +881,7 @@ function UbuntuUpdateControl({ client, clientOnline, showSnackbar, onStarted, cl
     !inProgress &&
     (clientflowUpdateInProgress || client?.pending_firmware_update === true || String(client?.state || "").trim().toLowerCase() === "updating");
   const finished = phase === "success" || phase === "up_to_date" || phase === "error";
-  const ubuntuVersion = client?.ubuntu_version || "ukendt";
+  const ubuntuVersion = installedUbuntuVersion(client);
   const message = getUbuntuHumanMessage(client, localStatus);
   const error = localStatus.error || (phase === "error" ? message : "");
 
@@ -1109,7 +1099,7 @@ function UbuntuUpdateControl({ client, clientOnline, showSnackbar, onStarted, cl
         installedLabel="Installeret Ubuntu"
         installed={ubuntuVersion}
         targetLabel="Tilgængelige pakker"
-        target={updateCount === null ? "Ukendt" : updateCount}
+        target={updateCountValue(updateCount)}
         status={inProgress || phase === "error" || otherUpdateInProgress ? statusText : inventoryView.label}
         statusColor={inProgress || phase === "error" || otherUpdateInProgress ? statusColor : inventoryView.level === "ok" ? "#22c55e" : inventoryView.level === "warn" ? "#fbbf24" : MUTED}
         helper={client?.ubuntu_update_inventory?.checked_at ? "Kontrolleret: " + formatUpdateDateTime(client.ubuntu_update_inventory.checked_at) : null}
@@ -1825,7 +1815,7 @@ function FirmwareUpdateControl({ client, clientOnline, showSnackbar, onStarted, 
         installedLabel="Registrerede enheder"
         installed={null}
         targetLabel="Tilgængelige opdateringer"
-        target={updateCount === null ? "Ukendt" : updateCount}
+        target={updateCountValue(updateCount)}
         status={statusText}
         statusColor={updateAvailable && !disabled ? "#22c55e" : statusColor}
         helper={firmware?.checked_at ? "Kontrolleret: " + formatUpdateDateTime(firmware.checked_at) : null}
@@ -1864,9 +1854,7 @@ function SystemPanel({ client, uptime, lastSeen, clientOnline, showSnackbar, onU
           md: 5
         }}>
         <DataPanel title="Drift">
-          <InfoRow label="Forbindelse" value={clientOnline === true ? "Online" : clientOnline === false ? "Offline" : "Ukendt"} color={clientOnline === true ? "#22c55e" : clientOnline === false ? "#f87171" : MUTED} />
-          <InfoRow label="Oppetid" value={formatUptime(uptime ?? client?.uptime)} />
-          <InfoRow label="Sidst set" value={formatDateTime(lastSeen || client?.presence?.status?.reported_at, true)} />
+          <ControlRoomSystemOperationalRows client={client} clientOnline={clientOnline} uptime={uptime} lastSeen={lastSeen}/>
           <Box component="details" sx={{ mt: 1 }}>
             <Box component="summary" sx={{ cursor: "pointer", color: MUTED, fontSize: "0.8rem" }}>Tekniske driftsoplysninger</Box>
             <InfoRow label="Intern tilstand" value={client?.state || "ukendt"} />

@@ -439,6 +439,17 @@ def verify_trace(rows, *, sid, binding, now, timings=None):
             "physical_qualification": False, "promotion_authorized": False, "deployment_authorized": False}
 
 
+def validate_short_hidden_bounds(value, short_hidden_ms, server_short_ms):
+    require(isinstance(value, dict) and set(value) == {"minimum", "maximum"}
+            and all(type(v) is int for v in value.values())
+            and 27000 <= value["minimum"] <= value["maximum"] < 30000
+            and type(short_hidden_ms) is int and short_hidden_ms == value["maximum"]
+            and type(server_short_ms) is int
+            and value["minimum"]-RECEIPT_TOLERANCE_SECONDS*1000 <= server_short_ms
+                <= value["maximum"]+RECEIPT_TOLERANCE_SECONDS*1000,
+            "Bounded browser hidden interval differs from authenticated server chronology")
+
+
 def verify_browser_receipt(value, rows, *, sid, binding, now):
     """Correlate the owned browser receipt with the independent server trace.
 
@@ -447,9 +458,17 @@ def verify_browser_receipt(value, rows, *, sid, binding, now):
     """
     timings={}
     verify_trace(rows,sid=sid,binding=binding,now=now,timings=timings)
-    require(isinstance(value,dict) and set(value)=={"root","child","restart","generations",
-        "video_geometry","short_hidden_ms","long_hidden_ms","absolute_ms"},
+    legacy_fields={"root","child","restart","generations",
+        "video_geometry","short_hidden_ms","long_hidden_ms","absolute_ms"}
+    require(isinstance(value,dict),"Exact coordinated browser receipt required")
+    version=value.get("schema_version",1)
+    require((set(value)==legacy_fields and version==1) or
+        (type(version) is int and version==2
+         and set(value)==legacy_fields|{"schema_version","short_hidden_bounds_ms"}),
         "Exact coordinated browser receipt required")
+    if version==2:
+        validate_short_hidden_bounds(value["short_hidden_bounds_ms"],value["short_hidden_ms"],
+                                     timings["short_hidden_ms"])
     root,child,restart=(value[k] for k in ("root","child","restart"))
     require(root_id(root)==root and root_id(child)==root and child!=root
             and root_id(restart)==restart and restart!=root,"Browser viewer identity differs")
@@ -473,8 +492,11 @@ def verify_browser_receipt(value, rows, *, sid, binding, now):
         require(type(value[field]) is int and low<=value[field]<=high
                 and abs(value[field]-timings[field])<=RECEIPT_TOLERANCE_SECONDS*1000,
                 "Browser lifecycle timing differs from authenticated server chronology")
-    return {"browser_receipt_matches_server":True,"physical_qualification":False,
+    result={"browser_receipt_matches_server":True,"physical_qualification":False,
             "promotion_authorized":False,"deployment_authorized":False}
+    if version==2:
+        result.update(coordinated_browser_receipt_version=2,bounded_short_tab_switch_reverified=True)
+    return result
 
 
 

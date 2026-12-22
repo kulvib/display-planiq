@@ -231,3 +231,12 @@ unclassified paths, unavailable Git objects, and actual calendar FAIL
 cannot be excused. The 33-gate contract and authorization flags still
 remain unchanged. The decision has its own artifact, not a calendar PASS
 or release authorization.
+
+I569-E strengthens the existing supporting coordinated machine evidence
+with a versioned, conservatively bounded 27–30 second actual tab switch
+and independent server chronology, and adds exact shared ordinary System
+read values to the local Control Room's two real browser reads. This is
+not an ordinary interactive login or a change to any official PASS
+predicate. See the runbook for compatibility and the remaining evidence
+boundary. The authenticated ordinary signed browser requirement and
+all release authority interlocks remain in force.

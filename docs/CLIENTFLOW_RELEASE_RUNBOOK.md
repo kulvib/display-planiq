@@ -3091,3 +3091,44 @@ No timer, service or host job is installed by this PR. No ordinary
 browser launch, login, signed receipt, release mutation or physical
 PASS is granted by preflight. The ordinary-equivalent unattended
 browser trust and exact live functional evidence remain unresolved.
+
+### I569-E — stronger unattended machine browser evidence
+
+The existing coordinated native RD and local HLS Chromium exercise now
+records a version-2 supporting receipt. A conservative lower bound is
+measured from confirmed hidden visibility to the beginning of reactivation;
+the upper bound spans the start of hiding through confirmed visible
+visibility. Round the lower bound down and the upper bound up in
+milliseconds, require 27,000 <= minimum <= maximum < 30,000, and correlate
+the bracket with the independent server viewer timeline (existing three
+second transport tolerance). A slow visibility acknowledgement cannot turn
+a too-short or too-long real hidden interval into a green observation.
+The same native RD document, initial HLS document, generation on short
+resume, and HLS document on long resume/restart remain required. The
+existing real hidden timeout, 180-second absolute expiry and restart remain
+unchanged. Legacy receipts remain independently readable as supporting
+evidence and cannot assert the new bounded observation. A legacy server
+may decline the new optional coordinated receipt; the separately committed
+functional RD receipt still has its existing contract. Deploy the reviewed
+server support before qualifying a successor with the v2 worker.
+
+The private local Control Room now renders the ordinary System operational
+rows and the read-only portions of ordinary ClientFlow, Ubuntu and firmware
+update cards using their actual shared presentation primitives. The local
+separate CDP observer checks the unique rendered values for connection,
+uptime, last seen, installed versions and exact two update counts on each
+of its two independently measured reads, including legitimate zero.
+The existing real-Chromium CI proof now changes the synthetic inventory
+from 0/0 to 3/1 across refresh; it does not produce physical evidence.
+No new projection fields, generic API, order controls, ordinary session
+or permissions are introduced. Ordinary update controller actions, target
+selection, existing layout and permissions remain unchanged.
+
+Neither change substitutes for a genuine ordinary signed operator browser
+receipt. The official gate observer deliberately still reports supporting
+machine-only concurrency as NOT_OBSERVED (and rejects malformed evidence).
+The next review must explicitly evaluate the remaining ordinary UI and
+trust boundaries, including exact release administration, before any
+unattended evidence can satisfy a gate. Fresh physical qualification is
+required on the installed successor; no new PASS, promotion, deployment or
+calendar exemption is asserted by this implementation.

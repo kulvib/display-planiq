@@ -51,6 +51,36 @@ export function formatUptime(value) {
   return `${mins} min. ${secs} sek.`;
 }
 
+// Shared, read-only ordinary System rows; the local caller uses measured
+// status telemetry, not a manufactured operator session.
+export function operationalSystemRows({client,clientOnline,uptime,lastSeen}) {
+  return [
+    {proofKey:"system_connection",label:"Forbindelse",
+      value:clientOnline===true?"Online":clientOnline===false?"Offline":"Ukendt",
+      color:clientOnline===true?"#22c55e":clientOnline===false?"#f87171":"rgba(203, 213, 225, 0.68)"},
+    {proofKey:"system_uptime",label:"Oppetid",value:formatUptime(uptime??client?.uptime)},
+    {proofKey:"system_last_seen",label:"Sidst set",value:formatDateTime(lastSeen||client?.presence?.status?.reported_at,true)},
+  ];
+}
+
+export const installedClientflowVersion = version => version ? String(version).replace(/^v/i,"") : "Ukendt";
+export const installedUbuntuVersion = client => client?.ubuntu_version || "ukendt";
+export const updateCountValue = count => count === null ? "Ukendt" : count;
+
+// No target version, order controls or mutation callbacks in the private
+// machine read: this is only the ordinary installed/inventory display.
+export function localSystemUpdateValues(control) {
+  return [
+    {installedLabel:"Installeret version",installed:installedClientflowVersion(control.client_version),
+      installedProofKey:"system_installed_version"},
+    {installedLabel:"Installeret Ubuntu",installed:installedUbuntuVersion(control),
+      installedProofKey:"system_ubuntu_version",targetLabel:"Tilgængelige pakker",
+      target:updateCountValue(ubuntuInventoryView(control).count),targetProofKey:"system_ubuntu_count"},
+    {targetLabel:"Tilgængelige opdateringer",target:updateCountValue(firmwareInventoryView(control).count),
+      targetProofKey:"system_firmware_count"},
+  ];
+}
+
 export function normalizeNetworkStatus(value) {
   return String(value || "").trim().toLowerCase();
 }

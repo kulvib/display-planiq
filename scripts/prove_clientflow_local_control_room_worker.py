@@ -44,9 +44,11 @@ def sample(sequence):
                                 "services": {k: "active" for k in ("service_clientflow_status",
                                      "service_browser_guard_status", "service_remote_terminal_status",
                                      "service_remote_desktop_status")}},
-                "ubuntu_update_inventory": {"state": "known", "error": None, "update_count": 0},
+                "ubuntu_update_inventory": {"state": "known", "error": None,
+                                            "update_count": 0 if sequence == 1 else 3},
                 "firmware": {"supported": True, "error": None, "stale": False,
-                             "update_count": 0, "update_available": False}}}
+                             "update_count": 0 if sequence == 1 else 1,
+                             "update_available": sequence == 2}}}
 
 
 async def prove(raw):

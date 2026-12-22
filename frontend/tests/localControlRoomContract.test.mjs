@@ -90,3 +90,30 @@ test("local media evidence requires fresh running publication and the same advan
     assert.throws(()=>verifyLocalControlPair(local(1),value));
   }
 });
+
+test("ordinary System values and local exact update values preserve zero, measured counts and time",async()=>{
+  const {operationalSystemRows,localSystemUpdateValues,formatDateTime,installedClientflowVersion,
+    updateCountValue}=await import("../src/utils/controlRoomReadValues.mjs");
+  const first=local(1),last=local(2);
+  first.control.ubuntu_update_inventory.update_count=0;
+  Object.assign(first.control.firmware,{update_count:0,update_available:false});
+  last.control.ubuntu_update_inventory.update_count=3;
+  Object.assign(last.control.firmware,{update_count:1,update_available:true});
+  validateLocalControlProjection(first,1);validateLocalControlProjection(last,2);
+  const rows=operationalSystemRows({client:first.control,clientOnline:true,uptime:"120"});
+  assert.deepEqual(rows.map(({proofKey,value})=>[proofKey,value]),[
+    ["system_connection","Online"],["system_uptime","2 min. 0 sek."],
+    ["system_last_seen",formatDateTime(first.control.presence.status.reported_at,true)]]);
+  const later=operationalSystemRows({client:last.control,clientOnline:true,uptime:"240"});
+  assert.notEqual(rows[1].value,later[1].value);
+  assert.notEqual(rows[2].value,later[2].value);
+  assert.equal(operationalSystemRows({clientOnline:false})[0].value,"Offline");
+  assert.equal(operationalSystemRows({clientOnline:null})[0].value,"Ukendt");
+  const values=sample=>localSystemUpdateValues(sample.control);
+  assert.deepEqual(values(first).map(row=>[row.installed,row.target]),[
+    [first.control.client_version,undefined],[first.control.ubuntu_version,0],[undefined,0]]);
+  assert.deepEqual(values(last).map(row=>row.target),[undefined,3,1]);
+  assert.equal(installedClientflowVersion("v1.4.20"),"1.4.20");
+  assert.equal(updateCountValue(null),"Ukendt");
+  assert.equal(updateCountValue(0),0);
+});
