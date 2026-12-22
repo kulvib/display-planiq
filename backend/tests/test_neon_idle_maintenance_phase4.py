@@ -108,10 +108,16 @@ def test_refresh_cleanup_failed_commit_rolls_back_deletion() -> None:
     engine.dispose()
 
 
-def test_qualification_observation_is_independent_of_historical_postcheck(monkeypatch):
-    """A failed historical inventory match must not starve live observations."""
+def _qualification_maintenance_events(monkeypatch, *, notifications=(), during_observer=()):
+    """Exercise the actual serial maintenance loop with isolated notifications."""
     import asyncio
     import pytest
+    from service1 import clientflow_qualification_evidence_snapshot as snapshot
+    from service1.routers import remote_desktop_v2, terminal
+
+    # Other receipt tests legitimately request a refresh in this process.
+    # A test of a fresh scheduler cannot depend on their execution order.
+    monkeypatch.setattr(snapshot, "_refresh_requested", False)
     events = []
     scans = 0
 
@@ -121,24 +127,57 @@ def test_qualification_observation_is_independent_of_historical_postcheck(monkey
         scans += 1
         if scans == 6:
             raise asyncio.CancelledError
+        if scans in notifications:
+            snapshot.request_refresh()
+            snapshot.request_refresh()
 
     async def thread(fn):
         return fn()
 
+    def observe():
+        events.append(("qualification", scans))
+        if scans in during_observer:
+            snapshot.request_refresh()
+
+    async def terminal_tick():
+        events.append(("terminal", scans))
+
+    async def file_tick():
+        events.append(("file", scans))
+
+    monkeypatch.setattr(terminal, "terminal_qualification_tick", terminal_tick)
+    monkeypatch.setattr(remote_desktop_v2, "file_qualification_tick", file_tick)
     monkeypatch.setattr(main.asyncio, "sleep", sleep)
     monkeypatch.setattr(main.asyncio, "to_thread", thread)
     monkeypatch.setattr(main, "maintain_release_inventory_once", lambda: events.append(("inventory", scans)))
     monkeypatch.setattr(main, "observe_next_rotation_once", lambda: events.append(("postcheck", scans)) or False)
     monkeypatch.setattr(main, "attempt_machine_install_once", lambda: events.append(("installation", scans)))
     monkeypatch.setattr(main, "attempt_machine_rollback_cycle_once", lambda: events.append(("rollback_cycle", scans)))
-    monkeypatch.setattr(main, "observe_machine_qualification_once", lambda: events.append(("qualification", scans)))
+    monkeypatch.setattr(main, "observe_machine_qualification_once", observe)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(main.release_inventory_maintenance_loop())
     assert [scan for kind, scan in events if kind == "inventory"] == [1, 2, 3, 4, 5]
+    assert [scan for kind, scan in events if kind == "terminal"] == [1, 2, 3, 4, 5]
+    assert [scan for kind, scan in events if kind == "file"] == [1, 2, 3, 4, 5]
     assert [scan for kind, scan in events if kind == "postcheck"] == [2, 5]
     assert [scan for kind, scan in events if kind == "installation"] == [2, 5]
     assert [scan for kind, scan in events if kind == "rollback_cycle"] == [2, 5]
-    assert [scan for kind, scan in events if kind == "qualification"] == [2, 5]
+    return [scan for kind, scan in events if kind == "qualification"]
+
+
+def test_qualification_observation_is_independent_of_historical_postcheck(monkeypatch):
+    """A failed historical inventory match must not starve live observations."""
+    assert _qualification_maintenance_events(monkeypatch) == [2, 5]
+
+
+def test_qualification_observation_refresh_does_not_accelerate_release_mutations(monkeypatch):
+    """Duplicate signals coalesce; a signal on a periodic pass does not double-run."""
+    assert _qualification_maintenance_events(monkeypatch, notifications=(1, 2, 4)) == [1, 2, 4, 5]
+
+
+def test_qualification_observation_refresh_requested_during_observer_is_retained(monkeypatch):
+    """A new committed receipt arriving during the observation reaches the next pass."""
+    assert _qualification_maintenance_events(monkeypatch, during_observer=(2,)) == [2, 3, 5]
 
 
 def test_machine_outcome_observer_remains_visible_without_new_creation_proof(monkeypatch, caplog):
