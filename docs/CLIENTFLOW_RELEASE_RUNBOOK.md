@@ -2948,3 +2948,64 @@ calendar success that changes protected surfaces needs a separately
 reviewed baseline update, not automatic trust in an arbitrary historical
 report. The unattended actual-browser producer and physical time budget
 are still open.
+
+#### I569-C — repeatable engineering VM recovery and preflight
+
+The physical I567 recovery and I568 ordinary signed browser observation
+used the existing dedicated KVM/QEMU guest on test installation Viborg1
+(client 3). The transient VM unit disappears on host reboot. Do not
+rebuild the guest, regenerate its signer, or install a second VM merely
+because the unit is not present.
+
+`scripts/clientflow_qualification_vm.py` consolidates the recurring host
+recovery and guest preflight into one explicitly invoked engineering
+entry point. It is not a general ClientFlow client component or a
+privileged public endpoint. Run only a separately reviewed, verified copy
+as root on the authorized qualification host. Example for the observed
+1270/0019945 baseline (not a command to install or promote a successor):
+
+```bash
+sudo -n /usr/bin/python3 -I -B scripts/clientflow_qualification_vm.py \
+  --release clientflow-1.4.20-seq-1270 \
+  --runtime-commit 0019945a9107533b784cb674980d2f81faa3ce98 \
+  --guest-source /opt/planiq-qualification-i501-source \
+  --source-digest 2be9c23b37f372f29ac2de564d965147dede4b44168f2c9dfdc76acf1ad32d92
+```
+
+For a new deployment independently obtain the exact current deployed
+frontend/backend commit and the SHA-256 of the sorted ten-file runner
+manifest from the reviewed source. Do not reuse the example identities
+without checking them. The program does not download, update or trust
+unreviewed guest code. The required existing Node version is v24.21.0
+and the existing Chromium snap and private qualifier temp directory
+must be available.
+
+The exclusive root lock prevents concurrent tool invocations. Verify
+the active release before and after preparation; reuse only a running
+qualification unit on the expected unprivileged user. Start the fixed
+VM configuration only when its transient unit is missing, its account
+has no process, and the loopback SSH and Unix socket have no listener.
+Remove only an owned stale mode-0700 socket. Keep VNC local and SSH
+host-key pinned with batch authentication and forwarding disabled.
+The guest checks the exact ten root-owned non-writable regular source
+files, checksum, syntax, Node, Chromium, signer metadata (never key
+contents), private temp directory, X11 readiness, and real deployed
+frontend identity as the unprivileged qualifier. No ordinary
+credentials, cookies, browser profile or database data are inspected.
+Output is a bounded JSON readiness result or a fixed failure reason;
+no failure produces qualification evidence. A failed preflight leaves
+the existing VM alone for diagnosis rather than rebuilding or repeatedly
+restarting it.
+
+This replaces the recovery/preflight heredoc logic with source-tested
+tooling; it does not yet provision this tool on Viborg1, enable boot
+activation, launch the trusted browser, inject ordinary login, or
+submit receipts. Ordinary browser login and independent admission
+still apply. An authorized physical verification is needed before
+enabling unattended boot orchestration. Future automatic execution must
+retain the exact source pin and the real ordinary-equivalent UI
+evidence boundary; a machine read token must not become an ordinary
+user session. Local tests exercise recovery/reuse, ownership, path and
+digest rejection, pinned SSH, lock contention, failure and release
+recheck without a physical VM. The root/guest tool is independent of
+the client runtime and has no registry, retention or gate authority.
