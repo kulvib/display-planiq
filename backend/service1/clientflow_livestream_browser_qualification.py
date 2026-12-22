@@ -60,6 +60,7 @@ PENDING_PHASES = frozenset({
     "snapshot_publication", "snapshot_assets", "snapshot_sequence", "snapshot_cache",
     "active_claim", "active_credential", "active_viewer",
     "asset_descriptor", "asset_read", "asset_digest",
+    "visual_identity", "visual_journal", "result_validation", "result_cleanup",
 })
 FAILURE_PHASES = PENDING_PHASES | frozenset({
     "unclassified", "worker_failed", "scope_removed", "job_deadline",
@@ -589,8 +590,12 @@ def stage_visual_snapshot(session,rd_row,rd_bound,proof,now):
     session.add(row)
 
 
-def verify_visual_binding(session,row,*,now,completed_at):
-    """Revalidate the independent server-owned visual journal on finish/read."""
+def verify_visual_binding(session,row,*,now,completed_at,execution=False):
+    """Revalidate the independent server-owned visual journal on claim/finish/read.
+
+    Fresh execution identity is distinct from the original journal time bounds.
+    Historical observation never advances its supplied clock.
+    """
     from . import clientflow_visual_shout_qualification as visual
     from .remote_desktop_session_models import RemoteDesktopSession
     marker=row.payload["visual"]
@@ -599,9 +604,11 @@ def verify_visual_binding(session,row,*,now,completed_at):
             and type(marker["sequence_floor"]) is int and marker["sequence_floor"]>=0,
             "Visual browser marker binding differs")
     bound=row.payload["binding"]
-    rd_bound=visual.context(session,row.client_id,runtime_commit=bound["runtime_commit"],now=now)
-    require(rd_bound is not None and all(bound[k]==rd_bound[k] for k in SHARED_VISUAL_BINDING),
-            "Visual browser installation or boot differs")
+    with _phase("visual_identity"):
+        rd_bound=visual.context(session,row.client_id,runtime_commit=bound["runtime_commit"],now=now,
+            **({"execution": True} if execution else {}))
+        require(rd_bound is not None and all(bound[k]==rd_bound[k] for k in SHARED_VISUAL_BINDING),
+                "Visual browser installation or boot differs")
     rd_row=session.get(RemoteDesktopSession,marker["session_id"])
     starts=visual.events(session,marker["session_id"],visual.START)
     proofs=visual.events(session,marker["session_id"],visual.PROOF)
@@ -676,39 +683,52 @@ def _validate_running(session,row,credential,claim,now,*,verify_geometry=True):
 
 
 def claim(session,credential,now):
+    started=time.monotonic()
     managed.lock_system_client(session,credential.client_id)
-    rows = session.exec(select(LivestreamV2Command).where(LivestreamV2Command.client_id==credential.client_id,
-        LivestreamV2Command.command_type==COMMAND,LivestreamV2Command.state==READY).limit(2)).all()
-    require(len(rows)<=1,"Ambiguous browser qualification jobs")
+    with _phase("job_history"):
+        rows = session.exec(select(LivestreamV2Command).where(LivestreamV2Command.client_id==credential.client_id,
+            LivestreamV2Command.command_type==COMMAND,LivestreamV2Command.state==READY).limit(2)).all()
+        require(len(rows)<=1,"Ambiguous browser qualification jobs")
     if not rows:
         return None
     row=rows[0]
-    bound=row.payload["binding"]
-    _credential(bound,credential)
-    require(utc(now)<_deadline(row)
-        and context(session,row.client_id,runtime_commit=bound["runtime_commit"],now=now,execution=True)==bound,
-        "Expired or changed browser qualification job")
+    with _phase("active_credential"):
+        bound=row.payload["binding"]
+        _credential(bound,credential)
+    with _phase("active_claim"):
+        require(utc(now)<_deadline(row),"Expired browser qualification job")
+    with _phase("active_binding"):
+        require(context(session,row.client_id,runtime_commit=bound["runtime_commit"],now=now,execution=True)==bound,
+                "Changed browser qualification job")
     from . import livestream_v2 as ls
-    generation=ls.current_generation(session,row.client_id)
-    require(_viewer(session,row).ended_at is None and generation is not None
-            and generation.id==row.payload["generation_id"] and generation.state=="running"
-            and not ls.explicit_stop_latched(session,row.client_id),"Browser qualification generation changed")
-    require(ls.active_viewer_count(session,row.client_id)==1,
-            "Qualification viewer no longer exclusive")
-    _require_job_geometry(session,row,generation,now)
-    verify_visual_binding(session,row,now=now,completed_at=now)
+    with _phase("active_generation"):
+        generation=ls.current_generation(session,row.client_id)
+        require(generation is not None and generation.id==row.payload["generation_id"]
+                and generation.state=="running" and not ls.explicit_stop_latched(session,row.client_id),
+                "Browser qualification generation changed")
+    with _phase("active_viewer"):
+        require(_viewer(session,row).ended_at is None and ls.active_viewer_count(session,row.client_id)==1,
+                "Qualification viewer no longer exclusive")
+    with _phase("active_geometry"):
+        _require_job_geometry(session,row,generation,now)
+    with _phase("visual_journal"):
+        verify_visual_binding(session,row,now=now,completed_at=now,execution=True)
     if not _snapshot_available(row):
         close(session,row,now,reason="snapshot_retired")
         return None
+    expires=min(_deadline(row),utc(now)+timedelta(seconds=CLAIM_SECONDS))
+    # Identity revalidation can use a fresh server observation, never a new lease.
+    with _phase("active_claim"):
+        require(utc(now)+timedelta(seconds=time.monotonic()-started)<expires,
+                "Browser qualification claim unavailable")
     raw=secrets.token_urlsafe(32)
     row.claim_token_digest=digest(raw.encode("ascii"))
-    row.lease_expires_at=min(_deadline(row),utc(now)+timedelta(seconds=CLAIM_SECONDS)).replace(tzinfo=None)
+    row.lease_expires_at=expires.replace(tzinfo=None)
     row.state=RUNNING
     row.attempts=1
     row.updated_at=utc(now).replace(tzinfo=None)
     session.add(row)
     return {"header":_header(row),"claim_token":raw}
-
 
 def read_asset(session,row,credential,claim_token,name,now,*,asset_root=ASSET_ROOT):
     from .routers.livestream_media import safe_client_dir
@@ -741,17 +761,28 @@ def read_asset(session,row,credential,claim_token,name,now,*,asset_root=ASSET_RO
 
 
 def finish(session,row,credential,claim_token,now,*,result=None):
+    started=time.monotonic()
     managed.lock_system_client(session,credential.client_id)
     session.refresh(row)
     # A failed job may still close after source geometry changed; success may not.
     _validate_running(session,row,credential,claim_token,now,verify_geometry=result is not None)
     if result is None:
-        close(session,row,now)
+        with _phase("result_cleanup"):
+            close(session,row,now)
         return
-    managed.require_quiescent_release_authority(session,now=now)
-    verify_visual_binding(session,row,now=now,completed_at=now)
-    proof=validate_result(row,result)
-    close(session,row,now,success=True,result=proof)
+    with _phase("quiescence"):
+        managed.require_quiescent_release_authority(session,now=now)
+    with _phase("visual_journal"):
+        verify_visual_binding(session,row,now=now,completed_at=now,execution=True)
+    with _phase("result_validation"):
+        proof=validate_result(row,result)
+    # Preserve the original claim/job deadline through all revalidation.
+    with _phase("active_claim"):
+        finished=utc(now)+timedelta(seconds=time.monotonic()-started)
+        require(finished<min(utc(row.lease_expires_at),_deadline(row)),
+                "Browser qualification claim unavailable")
+    with _phase("result_cleanup"):
+        close(session,row,now,success=True,result=proof)
 
 
 def observe(session,client_id,*,runtime_commit,now):

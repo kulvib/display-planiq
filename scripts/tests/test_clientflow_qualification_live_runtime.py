@@ -719,3 +719,58 @@ def test_execution_reads_choose_clock_after_durable_samples_without_loosening_id
     assert checks[0]["state"]==("PASS" if damage is None else "FAIL")
     assert checks[0]["evidence"]["isolated_domains"][0]["state"]==("PASS" if damage is None else "FAIL")
     assert checks[0]["evidence"]["isolated_domains"][0]["functional_test_verified"] is False
+
+
+@pytest.mark.parametrize("execution,damage,accepted", [
+    (True,None,True),(False,None,False),(True,"future",False),
+    (True,"stale",False),(True,"boot",False),(True,"credential",False)])
+def test_rd_binding_uses_execution_observation_clock_without_relaxing_identity(
+        monkeypatch,sample,execution,damage,accepted):
+    from service1 import clientflow_rd_qualification_binding as rd
+
+    presence,desired=sample
+    completed=NOW-timedelta(minutes=10)
+    observed=NOW+timedelta(seconds=2)
+    reported=NOW+timedelta(seconds=1)
+    policy=SimpleNamespace(target={**POLICY.target,
+        "target_release_id":"fixture-release","bundle_sha256":"b"*64})
+    order=SimpleNamespace(id="fixture-order",completed_at=completed)
+    status=SimpleNamespace(status_payload={"visual":1},credential_id="fixture",
+        boot_id=BOOT,agent_version="1.4.5")
+    credential=SimpleNamespace(id="fixture",token_version=1)
+    if damage=="credential":
+        status.credential_id="different"
+    if damage=="boot":
+        status.boot_id="different"
+
+    def durable_presence(*args,**kwargs):
+        assert kwargs=={"now":None if execution else NOW,"durable_only":True}
+        presence.status.status_reported_at=(
+            observed+timedelta(seconds=1) if damage=="future" else
+            observed-timedelta(seconds=121) if damage=="stale" else reported)
+        return presence
+
+    monkeypatch.setattr(rd,"resolve",lambda *a,**kw:(order,policy))
+    monkeypatch.setattr(live.managed,"require_physical_target",lambda *a:None)
+    monkeypatch.setattr(live.managed,"latest_order",lambda *a:order)
+    monkeypatch.setattr(live,"load_client_presence",durable_presence)
+    monkeypatch.setattr(live,"_isolated_domain_samples",lambda *a:[])
+    monkeypatch.setattr(live,"_observe_isolated_domains",lambda *a,**kw:[])
+    monkeypatch.setattr(live,"_observe_calendar",lambda *a,**kw:None)
+    monkeypatch.setattr(live,"_execution_observation_time",lambda:observed)
+    session=SimpleNamespace(
+        get=lambda model,key: desired if model is live.DisplayDesiredConfiguration
+            else SimpleNamespace(status="approved",deleted_at=None),
+        exec=lambda *_:SimpleNamespace(one_or_none=lambda:status,all=lambda:[credential]))
+
+    def observe():
+        return rd.binding(session,3,runtime_commit="a"*40,now=NOW,
+            execution=execution,capability="visual")
+
+    if accepted:
+        bound=observe()
+        assert bound["boot_id"]==BOOT and bound["credential_id"]=="fixture"
+        assert bound["installation_completed_at"]==completed.isoformat()
+    else:
+        with pytest.raises(ValueError):
+            observe()

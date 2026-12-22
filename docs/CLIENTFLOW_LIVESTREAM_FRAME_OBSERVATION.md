@@ -19,3 +19,33 @@ same module with generated video and a hidden/resumed lifecycle. It is
 synthetic browser regression, not live ClientFlow evidence. The automatic
 livestream functional gates remain unchanged until authenticated live
 qualification can independently verify the full required behavior.
+
+
+## I587 — execution observation and bounded browser denial diagnostics
+
+On 1271, the automatic rollback/reinstall cycle completed and the independent
+runtime observer reported 29/33 (29/32 ordinary, calendar separate), with
+three ordinary browser/media checks and the calendar cycle not observed.
+A browser job downloaded its authenticated HLS assets but its completion and
+failure submissions returned HTTP 409; later the claim expired. The historic
+response did not identify which acceptance condition rejected it.
+
+The shared RD binding must use the existing server-sampled execution observation
+clock when called for execution. A deterministic regression reproduces rejection
+of a valid durable report committed after the caller's timestamp; read-only
+observation retains its exact cutoff. The HLS claim and completion revalidate
+the independent visual journal in execution mode, without changing its original
+chronology, challenge, exact installation/boot/credential binding or media
+contract. Both endpoints retain the original server-owned lease and job
+deadline, including validation elapsed time.
+
+Claim, completion and failure denial logs expose only an allowlisted phase
+(or unclassified), not request data, token values, raw exception strings,
+screen contents or identities. The HTTP responses remain fail-closed and
+generic. Retain the three-attempt bound, cooldown, physical proof requirements,
+explicit stop, server lock, closed authority and ordinary fallback.
+A new exact backend epoch can be observed through the existing automatic
+qualification path; do not reset attempts, replay historical receipts as current,
+re-arm the completed recovery exercise or loosen any gate. This correction
+does not by itself prove the cause of the historical 409 or the missing live
+browser receipts and does not change calendar or promotion authority.

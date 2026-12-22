@@ -366,9 +366,16 @@ def test_exact_visual_binding_rejects_wrong_purpose_generation_floor_and_install
     proof=SimpleNamespace(actor_user_id=None,credential_id=None,event_type=visual.PROOF,
         remote_desktop_session_id=sid,created_at=rd_row.disconnected_at,details={"binding":rd_bound,**result})
     db.get=lambda *args:rd_row
-    monkeypatch.setattr(visual,"context",lambda *a,**k:rd_bound)
+    execution_modes=[]
+    def visual_context(*a, **k):
+        execution_modes.append(k.get("execution",False))
+        assert k["now"] == now
+        return rd_bound
+    monkeypatch.setattr(visual,"context",visual_context)
     monkeypatch.setattr(visual,"events",lambda _s,_sid,kind:[start if kind==visual.START else proof])
     assert q.verify_visual_binding(db,row,now=now,completed_at=now)==(sid,rd_row.disconnected_at)
+    assert q.verify_visual_binding(db,row,now=now,completed_at=now,execution=True)==(sid,rd_row.disconnected_at)
+    assert execution_modes==[False,True]
     for field,value in (("challenge_sha256","0"*64),("sequence_floor",42)):
         previous=row.payload["visual"][field]
         row.payload["visual"][field]=value
@@ -845,3 +852,116 @@ def test_asset_read_cannot_outlive_current_claim(monkeypatch, immutable_running_
         q.read_asset(db,row,credential,claim,next(iter(media)),now)
     assert q.pending_phase(caught.value)=="active_claim"
     assert row.state==q.RUNNING
+
+
+@pytest.mark.parametrize("operation", ["claim","finish"])
+def test_visual_execution_revalidation_preserves_original_journal_clock(monkeypatch, immutable_running_job, operation):
+    db,row,credential,claim,now,cache,_,_,_,_=immutable_running_job
+    calls=[]
+    def visual(*a, **kw):
+        calls.append(kw)
+    monkeypatch.setattr(q,"verify_visual_binding",visual)
+    monkeypatch.setattr(q.managed,"require_quiescent_release_authority",lambda *a,**kw:None)
+    if operation=="claim":
+        row.state=q.READY
+        row.claim_token_digest=None
+        row.lease_expires_at=None
+        row.attempts=0
+        assert q.claim(db,credential,now) is not None
+        assert row.lease_expires_at==min(q._deadline(row),now+timedelta(seconds=q.CLAIM_SECONDS)).replace(tzinfo=None)
+    else:
+        _,_,result=fixture()
+        result={**result,"job_id":row.id,"asset_sha256":q._fingerprint(q._header(row))}
+        q.finish(db,row,credential,claim,now,result=result)
+        assert row.state==q.VERIFIED and row.completed_at==now.replace(tzinfo=None)
+    assert calls==[{"now":now,"completed_at":now,"execution":True}]
+
+
+@pytest.mark.parametrize("operation", ["claim","finish"])
+def test_visual_execution_cannot_grant_or_complete_after_original_deadline(monkeypatch, immutable_running_job, operation):
+    db,row,credential,claim,now,cache,_,_,_,_=immutable_running_job
+    monkeypatch.setattr(q.managed,"require_quiescent_release_authority",lambda *a,**kw:None)
+    elapsed=iter((100., 101.))
+    monkeypatch.setattr(q,"time",SimpleNamespace(monotonic=lambda:next(elapsed)))
+    if operation=="claim":
+        row.state=q.READY
+        row.created_at=now-timedelta(seconds=q.JOB_SECONDS-0.5)
+        row.claim_token_digest=None
+        row.lease_expires_at=None
+        row.attempts=0
+        call=lambda:q.claim(db,credential,now)
+    else:
+        row.lease_expires_at=now+timedelta(milliseconds=500)
+        _,_,result=fixture()
+        result={**result,"job_id":row.id,"asset_sha256":q._fingerprint(q._header(row))}
+        call=lambda:q.finish(db,row,credential,claim,now,result=result)
+    with pytest.raises(q.BrowserQualificationPending) as caught:
+        call()
+    assert q.pending_phase(caught.value)=="active_claim"
+    assert row.state==(q.READY if operation=="claim" else q.RUNNING)
+    assert getattr(row,"result",None) is None
+    if operation=="claim":
+        assert row.claim_token_digest is None and row.attempts==0
+
+
+@pytest.mark.parametrize("damage,phase", [
+    ("quiescence","quiescence"),("journal","visual_journal"),("identity","visual_identity"),
+    ("result","result_validation"),("cleanup","result_cleanup")])
+def test_finish_diagnostic_stage_preserves_rejection_and_redacts(monkeypatch, immutable_running_job, damage, phase):
+    db,row,credential,claim,now,cache,_,_,_,_=immutable_running_job
+    _,_,result=fixture()
+    result={**result,"job_id":row.id,"asset_sha256":q._fingerprint(q._header(row))}
+    def denied(*a,**kw):
+        raise ValueError("private credential and journal")
+    def identity_denied(*a,**kw):
+        raise q.BrowserQualificationPending("visual_identity")
+    monkeypatch.setattr(q.managed,"require_quiescent_release_authority",denied if damage=="quiescence" else lambda *a,**kw:None)
+    if damage in ("journal","identity"):
+        monkeypatch.setattr(q,"verify_visual_binding",identity_denied if damage=="identity" else denied)
+    if damage=="result":
+        result["nonce"]="b"*64
+    if damage=="cleanup":
+        monkeypatch.setattr(q,"close",denied)
+    with pytest.raises(q.BrowserQualificationPending) as caught:
+        q.finish(db,row,credential,claim,now,result=result)
+    assert q.pending_phase(caught.value)==phase
+    assert "private" not in str(caught.value)
+    assert row.state==q.RUNNING and getattr(row,"result",None) is None
+
+
+@pytest.mark.parametrize("operation,phase,detail", [
+    ("claim","visual_identity","Browser qualification unavailable"),
+    ("complete","result_validation","Actual browser qualification differs"),
+    ("fail","active_generation","Browser qualification no longer active")])
+@pytest.mark.parametrize("classified",[True,False])
+def test_browser_route_denial_logs_only_fixed_phase(monkeypatch,caplog,operation,phase,detail,classified):
+    from fastapi import HTTPException, Response
+    from service1.routers import livestream_v2 as router
+    state=[]
+    class MockSession:
+        def __init__(self,*args): pass
+        def __enter__(self): return self
+        def __exit__(self,*args): pass
+        def rollback(self): state.append("rollback")
+        def commit(self): pytest.fail("A denied request must never commit")
+    def denied(*a,**kw):
+        if classified:
+            with q._phase(phase):
+                raise ValueError("private nonce and credential")
+        raise ValueError("private nonce and credential")
+    monkeypatch.setattr(router,"Session",MockSession)
+    monkeypatch.setattr(router,"require_agent_token",lambda *a,**kw:object())
+    monkeypatch.setattr(router,"_browser_job",lambda *a:object())
+    monkeypatch.setattr(q,"claim" if operation=="claim" else "finish",denied)
+    body=SimpleNamespace(claim_token="private-claim-token",result={})
+    with caplog.at_level("INFO",logger="uvicorn.error"):
+        with pytest.raises(HTTPException) as caught:
+            endpoint=getattr(router,"browser_qualification_"+operation)
+            if operation=="claim":
+                endpoint(27,Response(),authorization="private-token")
+            else:
+                endpoint(27,"private-job",body,authorization="private-token")
+    assert caught.value.status_code==409 and caught.value.detail==detail
+    assert state==["rollback"]
+    assert f"machine_browser_qualification_{operation}_denied phase={phase if classified else 'unclassified'}" in caplog.text
+    assert "private" not in caplog.text
