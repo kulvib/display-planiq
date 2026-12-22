@@ -3009,3 +3009,85 @@ user session. Local tests exercise recovery/reuse, ownership, path and
 digest rejection, pinned SSH, lock contention, failure and release
 recheck without a physical VM. The root/guest tool is independent of
 the client runtime and has no registry, retention or gate authority.
+
+#### I569-D — opt-in boot recovery, exact pin generation and source rehydration
+
+I569-C passed exact PR CI 51019459068 and PostgreSQL smoke 51019459062.
+The engineering tool now has a read-only pin derivation mode. On a
+reviewed Git checkout use the exact deployed main commit (not a branch,
+moving tag or worktree content):
+
+```bash
+python3 -I -B scripts/clientflow_qualification_vm.py \
+  --pin-from-git . --runtime-commit "$RENDER_GIT_COMMIT"
+```
+
+This checks the immutable commit, regular blob inventory, byte bounds
+and each of the ten source hashes against the same commit's
+SHA256SUMS.txt. The canonical keyless evidence workflow now preserves
+the resulting non-authorizing source pins as a separate same-job
+artifact, only after it has seen a validated snapshot for its exact main
+commit. The artifact includes the commit-specific guest source path
+and aggregate digest; it does not contain any machine ID, credential,
+signer, physical evidence or release permission. Verify the associated
+actual deployed commit and release identity before approving any job.
+
+After a separately authorized physical test, install the reviewed
+root-owned tool at
+`/opt/clientflow-qualification-tools/clientflow_qualification_vm.py`
+and the two engineering-only unit files in
+`scripts/qualification-vm-systemd/` into the host systemd unit directory.
+These files are not included in the general client unit set. Keep the
+tool and parent directory root-owned and non-writable by other users.
+Create the private root-owned mode-0600
+`/var/lib/clientflow-qualification-vm/admin/qualification-preflight.json`
+on Viborg1 only. Its exact schema is:
+
+```json
+{
+  "schema_version": 1,
+  "client_id": 3,
+  "machine_id": "REPLACE_WITH_THIS_HOSTS_LOCAL_MACHINE_ID",
+  "release_id": "clientflow-1.4.20-seq-1270",
+  "runtime_commit": "0019945a9107533b784cb674980d2f81faa3ce98",
+  "guest_source": "/opt/planiq-qualification-i501-source",
+  "source_digest": "2be9c23b37f372f29ac2de564d965147dede4b44168f2c9dfdc76acf1ad32d92",
+  "recover_pinned_source": false
+}
+```
+
+The example identities refer to the observed historical 1270 baseline,
+not automatically to a current deployment. Obtain the actual host's
+machine-id locally; never send it to GitHub or chat. For the new
+commit-specific directory use the derived matching pins and explicitly
+set recover_pinned_source true if source recovery is authorized. The
+tool will refuse wrong host, wrong client, invalid/missing/extra fields,
+unsafe config metadata, release mismatch, existing invalid source, or
+an existing wrong/failed VM unit. It will not read user credentials.
+
+The boot timer is disabled unless expressly enabled on that host; it
+fires once 45 seconds after each boot and starts a network-ordered
+oneshot, not an ordinary boot-critical service or recurring retry
+loop. It uses the previously reviewed VM ownership and loopback host
+key checks. The guest source recovery mode only fills a missing
+directory: fetch the fixed ten paths from the exact approved GitHub
+commit over TLS without redirects or proxies, bound each download,
+verify the full independently supplied digest in a private stage,
+then atomically rename with no replacement. An existing invalid
+directory is never deleted or overwritten. A guest-side hard timeout,
+host-side timeout, bounded X11 readiness wait and systemd service
+deadline contain failure; a readiness result now includes measured
+SSH-ready and total preflight milliseconds. No credentials or signer
+contents are copied and downloaded source is checked before execution
+as the existing unprivileged qualifier.
+
+Physical installation and activation are expressly separate. First
+start only the preflight service manually and validate its JSON result
+and unchanged active release; then, if authorized, enable the timer at
+the next boot. Disable that timer to stop automatic preparation.
+Changing release/runtime requires a freshly reviewed host-bound job;
+the CI pin artifact alone cannot update the host or enable this unit.
+No timer, service or host job is installed by this PR. No ordinary
+browser launch, login, signed receipt, release mutation or physical
+PASS is granted by preflight. The ordinary-equivalent unattended
+browser trust and exact live functional evidence remain unresolved.

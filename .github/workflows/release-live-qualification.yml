@@ -68,3 +68,21 @@ jobs:
           path: ${{ runner.temp }}/clientflow-calendar-impact-review.json
           if-no-files-found: error
           retention-days: 7
+
+      - name: Derive non-authorizing qualification VM source pins
+        if: steps.evidence.outputs.observed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I -B scripts/clientflow_qualification_vm.py \
+            --pin-from-git . --runtime-commit "$GITHUB_SHA" \
+            > "$RUNNER_TEMP/clientflow-qualification-vm-source-pins.json"
+
+      - name: Preserve qualification VM source pins
+        if: steps.evidence.outputs.observed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: clientflow-qualification-vm-source-pins-${{ github.sha }}
+          path: ${{ runner.temp }}/clientflow-qualification-vm-source-pins.json
+          if-no-files-found: error
+          retention-days: 7

@@ -130,6 +130,16 @@ def test_workflow_grants_no_release_or_repository_write_authority():
     assert observations[0]["with"]["name"] != reviews[0]["with"]["name"]
     assert reviews[0]["if"] == "steps.evidence.outputs.observed == 'true'"
 
+    derivations = [step for step in steps if step.get("name") == "Derive non-authorizing qualification VM source pins"]
+    pins = [step for step in steps if step.get("name") == "Preserve qualification VM source pins"]
+    assert len(derivations) == len(pins) == 1
+    assert derivations[0]["if"] == pins[0]["if"] == reviews[0]["if"]
+    assert '--pin-from-git . --runtime-commit "$GITHUB_SHA"' in derivations[0]["run"]
+    assert "--boot-config" not in derivations[0]["run"]
+    assert "--recover-pinned-source" not in derivations[0]["run"]
+    assert pins[0]["with"]["path"].endswith("/clientflow-qualification-vm-source-pins.json")
+    assert pins[0]["with"]["name"] not in (observations[0]["with"]["name"], reviews[0]["with"]["name"])
+
 
 def test_runner_rejects_mismatched_counts_and_pending(monkeypatch):
     projected = snapshot.project(report(), commit=HEAD, now=datetime.now(timezone.utc))
