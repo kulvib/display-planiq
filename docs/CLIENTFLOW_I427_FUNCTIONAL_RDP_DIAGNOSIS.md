@@ -759,3 +759,25 @@ a fresh physical current-identity proof remain separate requirements.
 This source change neither patches installed 1271 nor changes its release
 identity or approved artifacts. No successor build, release, registration,
 deployment, promotion, qualification PASS, or attempt reset is implied.
+
+### I596 — pre-release proof through the actual HTTPS reader
+
+The existing Chromium qualification fixture previously called its synthetic
+media producer directly, bypassing the agent HTTPS reader. Keep its exact
+owned-document, decoded-frame, short-hidden, hidden-expiry, absolute-expiry
+and restart assertions, but route admission, viewer/media operations and
+retirement through the real candidate agent request against a loopback-only
+HTTPS fixture. Its private temporary trust anchor is explicitly trusted
+with hostname and certificate verification enabled. Every response is
+actually HTTP/1.1 chunked without Content-Length. Synthetic credentials,
+media and geometry are never sent outside the runner; no installed runtime,
+production database, release authority or physical proof is touched.
+
+Local A/B through this real TLS fixture reproduced the original reader's
+rejection after fixture admission (zero viewers). The I595 reader accepted
+admission, heartbeat, manifest and segment, leave and close, retiring all
+three owned fixture viewers. The full Chromium lifecycle through this
+transport is independently required by the existing coordinated Python
+worker CI job; it is not an additional physical or production test, and it
+still cannot establish how Render framed the actual physical response.
+No version or sequence bump is part of this test-only change.
