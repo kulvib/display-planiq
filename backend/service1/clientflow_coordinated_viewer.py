@@ -5,7 +5,10 @@ ordinary user, generic media capability, new RDP grant or PASS. The caller
 must own the existing authenticated live relay, and the same client lock
 serializes every actual viewer mutation with ordinary Livestream operations.
 """
+from contextlib import contextmanager
 from datetime import datetime, timedelta
+import logging
+import time
 from pathlib import Path
 import re
 from types import SimpleNamespace
@@ -19,9 +22,28 @@ from . import clientflow_native_rdp_qualification as rd
 from . import livestream_v2 as media
 from .clientflow_file_qualification import events, server_event
 from .clientflow_rd_qualification_binding import require, utc
+from .clientflow_qualification_installation import ExecutionObservation
 from .livestream_v2_models import LivestreamV2Generation, LivestreamV2Viewer
 from .remote_desktop_session_models import RemoteDesktopSession, RemoteDesktopSessionEvent
 from .routers.livestream_media import manifest_generation, safe_client_dir
+
+logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _timed(phase, *, always=False):
+    """Fixed server phases only; no request IDs, tokens, bodies or exceptions."""
+    started = time.monotonic()
+    ok = False
+    try:
+        yield
+        ok = True
+    finally:
+        elapsed = round((time.monotonic() - started) * 1000)
+        if always or not ok or elapsed >= 500:
+            logger.info("clientflow_coordinated_phase phase=%s outcome=%s elapsed_ms=%d",
+                        phase, "complete" if ok else "denied", elapsed)
+
 
 START = rd.COORDINATED_VIEWER_START
 TRANSITION = rd.COORDINATED_VIEWER_TRANSITION
@@ -108,7 +130,7 @@ def append(session, sid, kind, value, rows, *, now):
     return row
 
 
-def exact_relay(session, job, *, now):
+def exact_relay(session, job, *, now, observation=None):
     """No caller-provided transport success can substitute for the live relay."""
     from .routers import native_rdp_tunnel as relay
 
@@ -129,11 +151,14 @@ def exact_relay(session, job, *, now):
             and utc(now) < utc(row.expires_at) and len(starts) == len(transports) == 1
             and transports[0].id == job.tunnel_id, "Current native relay journal unavailable")
     rd._functional_transport(row, starts[0], transports[0], job.bound, now=now)
-    bound = rd.functional_context(session, job.client_id,
-        runtime_commit=job.bound["runtime_commit"], now=now, execution=True)
-    require(bound == job.bound, "Current native installation differs")
-    ls_bound = marker.context(session, job.client_id,
-        runtime_commit=bound["runtime_commit"], now=now, execution=True)
+    options = {"observation": observation} if observation is not None else {}
+    with _timed("rd_identity"):
+        bound = rd.functional_context(session, job.client_id,
+            runtime_commit=job.bound["runtime_commit"], now=now, execution=True, **options)
+        require(bound == job.bound, "Current native installation differs")
+    with _timed("ls_identity"):
+        ls_bound = marker.context(session, job.client_id,
+            runtime_commit=bound["runtime_commit"], now=now, execution=True, **options)
     from .clientflow_qualification_media_overlap import SHARED
     require(ls_bound is not None and all(ls_bound[k] == bound[k] for k in SHARED),
             "Current Livestream installation differs")
@@ -158,30 +183,44 @@ def exclusive(session, cid, sid, *, now):
 
 def admit(session, job, *, now):
     """Called internally by a future explicitly coordinated worker only."""
-    managed.lock_system_client(session, job.client_id)
-    _, binding = exact_relay(session, job, now=now)
-    managed.require_quiescent_release_authority(session, now=now)
+    with _timed("admit_total", always=True):
+        with _timed("client_lock", always=True):
+            managed.lock_system_client(session, job.client_id)
+        with ExecutionObservation(session, job.client_id, job.bound["runtime_commit"], now) as observation:
+            return _admit_locked(session, job, now=now, observation=observation)
+
+
+def _admit_locked(session, job, *, now, observation):
+    with _timed("relay", always=True):
+        _, binding = exact_relay(session, job, now=now, observation=observation)
+    with _timed("quiescence", always=True):
+        managed.require_quiescent_release_authority(session, now=now)
     rows = journal(session, job.session_id)
     require(not rows and not marker.has_active_job(session, job.client_id)
             and not media.explicit_stop_latched(session, job.client_id),
             "Livestream qualification lane occupied")
-    proof = marker.observe(session, job.client_id, runtime_commit=job.bound["runtime_commit"], now=now)
+    with _timed("marker_journal", always=True):
+        proof = marker.observe(session, job.client_id, runtime_commit=job.bound["runtime_commit"],
+                               now=now, execution=True, observation=observation)
     require(proof is not None and proof.get("actual_browser_frames_verified") is True
             and proof.get("expected_content_verified") is True
             and proof.get("deployment_id") == job.bound["deployment_id"]
             and proof.get("boot_id") == job.bound["boot_id"],
             "Independent decoded marker proof required")
-    exclusive(session, job.client_id, job.session_id, now=now)
-    require(not viewer_rows(session, job.client_id, job.session_id)
-            and media.current_generation(session, job.client_id) is None,
-            "Prior media generation must retire before coordinated start")
-    append(session, job.session_id, START, {"binding": binding}, rows, now=now)
+    with _timed("exclusive_and_append", always=True):
+        exclusive(session, job.client_id, job.session_id, now=now)
+        require(not viewer_rows(session, job.client_id, job.session_id)
+                and media.current_generation(session, job.client_id) is None,
+                "Prior media generation must retire before coordinated start")
+        append(session, job.session_id, START, {"binding": binding}, rows, now=now)
     return binding
 
 
 def current_lane(session, job, *, now):
-    managed.lock_system_client(session, job.client_id)
-    _, binding = exact_relay(session, job, now=now)
+    with _timed("client_lock"):
+        managed.lock_system_client(session, job.client_id)
+    with ExecutionObservation(session, job.client_id, job.bound["runtime_commit"], now) as observation:
+        _, binding = exact_relay(session, job, now=now, observation=observation)
     managed.require_quiescent_release_authority(session, now=now)
     rows = journal(session, job.session_id)
     require(rows and rows[-1].event_type != CLOSE

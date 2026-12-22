@@ -465,3 +465,116 @@ def test_versioned_bounded_visibility_requires_real_server_chronology(damage):
     else:
         with pytest.raises(ValueError):
             lane.verify_browser_receipt(value,rows,sid=SID,binding=binding,now=at(200))
+
+
+def test_execution_observation_is_exact_and_expires(monkeypatch):
+    from service1 import clientflow_qualification_installation as installation
+    from scripts import clientflow_qualification_live_runtime as runtime
+
+    commit = "a"*40
+    monkeypatch.setenv("RENDER_GIT_COMMIT", commit)
+    tx = SimpleNamespace(is_active=True)
+    session = SimpleNamespace(get_transaction=lambda: tx)
+    resolved = (object(), object())
+    live = [{"state": "PASS"}]
+    calls = []
+
+    def resolve(actual, client_id, *, execution):
+        assert actual is session and client_id == 3 and execution is True
+        calls.append("resolve")
+        return resolved
+
+    def observe(actual, client_id, policy, now, *, execution_observation):
+        assert actual is session and client_id == 3 and policy is resolved[1]
+        assert now == NOW and execution_observation is True
+        calls.append("live")
+        return live
+
+    monkeypatch.setattr(installation, "resolve", resolve)
+    monkeypatch.setattr(runtime, "observe_live_runtime", observe)
+    scope = dict(runtime_commit=commit, now=NOW, execution=True)
+    with installation.ExecutionObservation(session, 3, commit, NOW) as evidence:
+        for _ in range(5):
+            assert evidence.installation(session, 3, **scope) is resolved
+            assert evidence.live(session, 3, **scope) is live
+        assert calls == ["resolve", "live"]
+        for wrong_session, wrong_client, wrong_scope in (
+            (object(), 3, scope),
+            (session, 4, scope),
+            (session, 3, {**scope, "now": at(1)}),
+            (session, 3, {**scope, "runtime_commit": "b"*40}),
+            (session, 3, {**scope, "execution": False}),
+        ):
+            with pytest.raises(ValueError, match="scope differs"):
+                evidence.live(wrong_session, wrong_client, **wrong_scope)
+        tx.is_active = False
+        with pytest.raises(ValueError, match="scope differs"):
+            evidence.live(session, 3, **scope)
+        tx.is_active = True
+        with monkeypatch.context() as mp:
+            mp.setattr(session, "get_transaction", lambda: SimpleNamespace(is_active=True))
+            with pytest.raises(ValueError, match="scope differs"):
+                evidence.live(session, 3, **scope)
+    with pytest.raises(ValueError, match="scope differs"):
+        evidence.live(session, 3, **scope)
+    with installation.ExecutionObservation(session, 3, commit, NOW) as next_request:
+        next_request.live(session, 3, **scope)
+    assert calls == ["resolve", "live", "resolve", "live"]
+
+
+def test_admission_shares_only_locked_execution_observation(monkeypatch):
+    from service1 import clientflow_qualification_installation as installation
+    from scripts import clientflow_qualification_live_runtime as runtime
+
+    commit = "a"*40
+    monkeypatch.setenv("RENDER_GIT_COMMIT", commit)
+    tx = SimpleNamespace(is_active=True)
+    session = SimpleNamespace(get_transaction=lambda: tx)
+    job = SimpleNamespace(client_id=3, session_id=SID,
+        bound={"runtime_commit": commit, "deployment_id": "d", "boot_id": "b"})
+    calls = []
+    observed = []
+    resolved = (object(), object())
+    live = [{"state": "PASS"}]
+    monkeypatch.setattr(lane.managed, "lock_system_client", lambda *a: calls.append("lock"))
+    monkeypatch.setattr(installation, "resolve", lambda *a, **k: (calls.append("resolve"), resolved)[1])
+    monkeypatch.setattr(runtime, "observe_live_runtime", lambda *a, **k: (calls.append("live"), live)[1])
+
+    def sample(actual, *, now, observation):
+        assert actual is session and now == NOW
+        observed.append(observation)
+        opts = dict(runtime_commit=commit, now=now, execution=True)
+        assert observation.installation(session, 3, **opts) is resolved
+        assert observation.live(session, 3, **opts) is live
+
+    def relay(actual, actual_job, *, now, observation):
+        assert actual_job is job
+        sample(actual, now=now, observation=observation)
+        return None, BINDING
+
+    def marker(actual, client, *, runtime_commit, now, execution, observation):
+        assert client == 3 and runtime_commit == commit and execution is True
+        sample(actual, now=now, observation=observation)
+        return {"actual_browser_frames_verified": True, "expected_content_verified": True,
+                "deployment_id": "d", "boot_id": "b"}
+
+    monkeypatch.setattr(lane, "exact_relay", relay)
+    monkeypatch.setattr(lane.marker, "observe", marker)
+    monkeypatch.setattr(lane.managed, "require_quiescent_release_authority",
+                        lambda *a, **k: calls.append("quiescence"))
+    monkeypatch.setattr(lane, "journal", lambda *a: [])
+    monkeypatch.setattr(lane.marker, "has_active_job", lambda *a: False)
+    monkeypatch.setattr(lane.media, "explicit_stop_latched", lambda *a: False)
+    monkeypatch.setattr(lane, "exclusive", lambda *a, **k: calls.append("exclusive"))
+    monkeypatch.setattr(lane, "viewer_rows", lambda *a: [])
+    monkeypatch.setattr(lane.media, "current_generation", lambda *a: None)
+    monkeypatch.setattr(lane, "append", lambda *a, **k: calls.append("append"))
+    assert lane.admit(session, job, now=NOW) == BINDING
+    assert observed[0] is observed[1]
+    assert calls == ["lock", "resolve", "live", "quiescence", "exclusive", "append"]
+    with pytest.raises(ValueError, match="scope differs"):
+        observed[0].live(session, 3, runtime_commit=commit, now=NOW, execution=True)
+    monkeypatch.setattr(lane.marker, "observe", lambda *a, **k: None)
+    with pytest.raises(ValueError, match="Independent decoded marker proof required"):
+        lane.admit(session, job, now=NOW)
+    assert calls.count("append") == 1

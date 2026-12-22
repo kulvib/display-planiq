@@ -135,17 +135,20 @@ def is_functional_probe(row):
             and getattr(row, "user_agent", None) == FUNCTIONAL_REASON)
 
 
-def functional_context(session, client_id, *, runtime_commit, now, execution=False):
+def functional_context(session, client_id, *, runtime_commit, now, execution=False, observation=None):
     from .clientflow_qualification_installation import resolve
     from .clientflow_machine_recovery_exercise import FIRST_SCOPED_SEQUENCE, qualification_clients
     if execution:
         require(os.environ.get("RENDER_GIT_COMMIT") == runtime_commit,
                 "Exact running backend required for functional RDP")
     bound = binding(session, client_id, runtime_commit=runtime_commit, now=now,
-                    execution=execution, capability=FUNCTIONAL_CAPABILITY, functional=True)
+                    execution=execution, capability=FUNCTIONAL_CAPABILITY, functional=True,
+                    **({"observation": observation} if observation is not None else {}))
     if bound is None:
         return None
-    _, policy = resolve(session, client_id, execution=execution)
+    _, policy = (resolve(session, client_id, execution=execution) if observation is None
+                 else observation.installation(session, client_id, runtime_commit=runtime_commit,
+                                               now=now, execution=execution))
     if policy.target["target_release_sequence"] < FIRST_SCOPED_SEQUENCE:
         return None
     require(qualification_clients(session, policy, {client_id}) == {client_id},

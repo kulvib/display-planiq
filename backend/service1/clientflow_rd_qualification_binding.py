@@ -20,7 +20,7 @@ def utc(value):
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
-def binding(session, client_id, *, runtime_commit, now, execution=False, capability, functional=False):
+def binding(session, client_id, *, runtime_commit, now, execution=False, capability, functional=False, observation=None):
     from scripts.clientflow_qualification_live_runtime import observe_live_runtime
 
     require(isinstance(runtime_commit, str) and re.fullmatch(r"[a-f0-9]{40}", runtime_commit),
@@ -33,12 +33,15 @@ def binding(session, client_id, *, runtime_commit, now, execution=False, capabil
         value = status.status_payload.get(capability)
         if type(value) is not int or value != 1:
             return None
-    latest, policy = resolve(session, client_id, execution=execution)
-    # The request clock can predate concurrently committed durable reports.
-    # Only execution may sample the server clock after loading those reports;
-    # historical/read-only observations retain their original exact cutoff.
-    live = observe_live_runtime(session, client_id, policy, now,
-        **({"execution_observation": True} if execution else {}))
+    if observation is None:
+        latest, policy = resolve(session, client_id, execution=execution)
+        # Historical/read-only observations retain their original exact cutoff.
+        live = observe_live_runtime(session, client_id, policy, now,
+            **({"execution_observation": True} if execution else {}))
+    else:
+        scope = dict(runtime_commit=runtime_commit, now=now, execution=execution)
+        latest, policy = observation.installation(session, client_id, **scope)
+        live = observation.live(session, client_id, **scope)
     require(live and live[0]["state"] == "PASS", "Current authenticated same-boot evidence missing")
     geometry = None
     if functional:
