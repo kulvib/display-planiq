@@ -2849,3 +2849,65 @@ capacity, lock/journal consistency and the closed rotation receipt;
 then use the existing machine arm and qualification path. This isolated
 archive evidence and registration are not a physical PASS or authorization
 to promote, deploy, roll back or rotate.
+
+### I569 — 33/33 live qualification baseline and accelerated qualification design
+
+On 2026-12-22, the independent Render runtime observer recorded **33 of 33
+gates PASS, zero FAIL, zero NOT_OBSERVED and no blockers** for the single
+reviewed physical exercise, Viborg1 (client 3), installed
+`clientflow-1.4.20-seq-1270` under runtime
+`0019945a9107533b784cb674980d2f81faa3ce98`. Main CI
+[50879282501](https://github.com/kulvib/display-planiq/actions/runs/50879282501)
+succeeded on that exact commit; frontend and backend were both live on it.
+The keyless live workflow
+[50993000510](https://github.com/kulvib/display-planiq/actions/runs/50993000510)
+completed the independently scoped Releases observation. I567 recovered the
+existing isolated VM over strict known-host SSH. The normal authenticated
+browser observation submitted its receipt successfully at 06:53:05 UTC
+(07:53:05 CET); HTTP 200 alone was not counted as qualification. The full
+read-only server observer recorded 33/33 at 06:56:04 UTC (07:56:04 CET) and
+07:02:37 UTC (08:02:37 CET). Fifteen consecutive observations through
+08:27:52 UTC (09:27:52 CET) retained all 33 passes, including the actual
+cross-day calendar sleep/wake/reboot gate. The observer log retained
+`promotion_authorized=false`. These are historical observations for the
+exact installation and runtime, not an authorization or evidence for its
+successor. No private actor/session/key/credential material is recorded.
+
+The agreed target is an ordinary 32-gate live qualification plus an
+independently reported natural 1-gate calendar cycle; the full 33-gate
+report remains available. A normal release must not wait for an unrelated
+calendar cycle once a separately reviewed release admission contract can
+establish calendar impact. Calendar, sleep, wake, reboot and relevant
+dependencies require fresh real calendar evidence when affected; unknown
+impact fails closed. A prior proof is historical, not a PASS for another
+installation. Never simulate a calendar transition or move the system
+clock to pass. The existing verifier explicitly requires a local day
+boundary. Canonical full completion and release/promotion/deployment
+authority are unchanged by this initial implementation.
+
+The initial implementation adds independent ordinary/calendar diagnostic
+counts, full-count preservation, elapsed observer duration, and coalesced
+post-commit refresh requests for the trusted ordinary browser, verified
+scoped machine Releases receipt and native RD functional journal. The
+existing serial maintenance loop consumes requests on its next successful
+pass, without increasing the baseline poll frequency, overlapping release
+observers, starting release orders, or treating notification as evidence.
+The normal periodic observer remains the restart/missed-notification
+fallback. Timing depends on actual maintenance and observer duration; it is
+not a 60-second end-to-end guarantee. Existing authorization, cooldown,
+lease, cleanup, receipt and freshness predicates are unchanged.
+
+Before marking this package complete: implement the exact reviewed
+calendar-impact admission contract (including transitive dependencies and
+unknown impact); add boot-aware least-privilege unattended browser
+execution with actual ordinary-equivalent UI/media/Control Room evidence;
+automate local test-environment recovery without weakening the signer or
+authentication boundary; replace fixed idle waits with bounded readiness
+coordination where independently verified; quantify per-lane/critical-path
+timing, preserve CI proof coverage and tune CI from measured job durations.
+Do not declare unattended operation or a successor ready based on these
+initial diagnostics. Target ordinary 32/32 in 10–15 minutes once
+installation/recovery prerequisites exist; measure end-to-end at physical
+client after the final reviewed package deploy. The next intended general
+candidate is 1.4.21-seq-1271, not yet built, registered, promoted or deployed.
+Keep the registry closed and three-release retention unchanged.

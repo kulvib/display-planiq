@@ -21,6 +21,7 @@ HISTORY_STATES = (
 KEY_STATES = ("configured", "missing", "invalid")
 _lock = threading.Lock()
 _snapshot = None
+_refresh_requested = False
 
 
 def require(ok, message):
@@ -62,6 +63,22 @@ def project(report, *, commit, now):
     result["operator_browser_readiness"] = deepcopy(readiness)
     result["mode"] = "read_only_oidc_qualification_evidence"
     return result
+
+
+def request_refresh():
+    """Coalesce committed evidence notifications, not a proof or authority."""
+    global _refresh_requested
+    with _lock:
+        _refresh_requested = True
+
+
+def take_refresh_request():
+    """Consume before starting an observer; concurrent notifications survive."""
+    global _refresh_requested
+    with _lock:
+        requested = _refresh_requested
+        _refresh_requested = False
+        return requested
 
 
 def clear():

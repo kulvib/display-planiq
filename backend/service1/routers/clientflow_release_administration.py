@@ -1072,7 +1072,11 @@ async def live_browser_receipt(
         relay=operator_checkpoint_identity(client_id,user_id,binding,version)
         if relay is None:
             raise ValueError("No current ordinary relay")
-        return await run_in_threadpool(write,relay)
+        result = await run_in_threadpool(write,relay)
+        # Notification is emitted only after the trusted journal commit.
+        from ..clientflow_qualification_evidence_snapshot import request_refresh
+        request_refresh()
+        return result
     except (*receipt.DENIED, SQLAlchemyError):
         raise HTTPException(409,"Browserkvitteringen kunne ikke verificeres") from None
 

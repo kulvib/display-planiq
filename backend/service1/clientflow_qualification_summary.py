@@ -202,3 +202,31 @@ def aggregate_counts(report):
         raise ValueError("Fleet blocker or completion counts differ")
     return {"observed_clients": count, "required_gates": len(expected),
             "gate_counts": gates, "client_check_counts": totals}
+
+
+def qualification_tracks(report):
+    """Split a validated full observation for diagnostics, never admission.
+
+    No required gate is removed from the canonical report. In particular a
+    pending or failed calendar remains visible and full completion is false.
+    """
+    full = aggregate_counts(report)
+    count = full["observed_clients"]
+    row = report["checks"][CALENDAR_GATE]
+    calendar = ("fail" if row["fail"] else
+                "pass" if count and row["pass"] == count else "not_observed")
+    ordinary = dict(full["gate_counts"])
+    ordinary[calendar] -= 1
+    ordinary_required = full["required_gates"] - 1
+    return {
+        "ordinary": {
+            "required_gates": ordinary_required,
+            "gate_counts": ordinary,
+            "blockers": [name for name in report["blockers"] if name != CALENDAR_GATE],
+            "all_observed_pass": count > 0 and ordinary["pass"] == ordinary_required,
+        },
+        "calendar": {"state": calendar, "diagnostics": dict(report.get("calendar_diagnostics", {}))},
+        "full_observation_pass": report["all_required_checks_passed"],
+        "promotion_authorized": False,
+        "deployment_authorized": False,
+    }

@@ -207,3 +207,18 @@ authenticated private artifact serving, a release-bound bounded fault exercise
 on the real immutable candidate, and controlled transition to the normal
 three-package registry. No candidate bytes or future edge registered yet.
 No production merge/deploy or physical test until these gates are complete.
+
+## I569 — two diagnostic tracks, unchanged full qualification contract
+
+The approved acceleration design distinguishes the 32 ordinary checks from
+the one actual scheduled sleep/wake/reboot check. The initial
+`qualification_tracks` view validates the complete existing report before
+subtracting exactly the calendar gate from ordinary diagnostic totals.
+Empty or invalid coverage cannot pass. Calendar PASS, FAIL and NOT_OBSERVED
+remain distinct, and the original full 33-gate counts and blockers remain
+authoritative. These track diagnostics do not grant any release authority.
+The formal admission split requires separate dependency-aware calendar
+impact verification, including fail-closed handling of uncertain impact.
+A calendar-related change still requires a genuine current cross-day cycle.
+See I569 in the [release runbook](CLIENTFLOW_RELEASE_RUNBOOK.md) for the
+verified baseline, remaining automation and timing goals.
