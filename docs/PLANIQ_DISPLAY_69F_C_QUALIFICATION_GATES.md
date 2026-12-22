@@ -222,3 +222,12 @@ impact verification, including fail-closed handling of uncertain impact.
 A calendar-related change still requires a genuine current cross-day cycle.
 See I569 in the [release runbook](CLIENTFLOW_RELEASE_RUNBOOK.md) for the
 verified baseline, remaining automation and timing goals.
+
+I569-B adds the independent calendar-impact review in the existing keyless
+workflow. Only a verified unchanged comparison of both immutable source
+trees to the documented 1270/0019945a calendar baseline can defer a
+NOT_OBSERVED calendar for ordinary qualification review. Changed or
+unclassified paths, unavailable Git objects, and actual calendar FAIL
+cannot be excused. The 33-gate contract and authorization flags still
+remain unchanged. The decision has its own artifact, not a calendar PASS
+or release authorization.

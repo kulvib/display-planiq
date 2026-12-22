@@ -2911,3 +2911,40 @@ installation/recovery prerequisites exist; measure end-to-end at physical
 client after the final reviewed package deploy. The next intended general
 candidate is 1.4.21-seq-1271, not yet built, registered, promoted or deployed.
 Keep the registry closed and three-release retention unchanged.
+
+#### I569-B — source-bound ordinary/calendar review
+
+The green draft CI following the scheduler regression fix is
+[51013960341](https://github.com/kulvib/display-planiq/actions/runs/51013960341).
+The canonical keyless live workflow now additionally preserves a separate
+non-authorizing calendar-impact review of its validated same-job Render
+snapshot. This is not a second source of PASS and does not replace the
+original evidence artifact. Compare complete immutable Git trees for both
+the actual registered bundle source (baseline 1270:
+`3f20487c2c957b453435f290115d79a5cc80ff54`) and deployed main
+(baseline `0019945a9107533b784cb674980d2f81faa3ce98`), using the observed
+33/33 baseline documented above. Only explicitly independent source-only
+docs/tests/tools, checksum metadata and a verified paired increasing
+release-version/sequence-only change are excluded from impact. All unknown,
+shared runtime, lifecycle, package, dependency, infrastructure and
+workflow changes require fresh calendar proof. Renames are tree deletions
+and additions; unsafe modes/symlinks and missing/mismatched objects never
+justify deferral. No generic token or new workflow authority is granted.
+The decision validates the full current report and preserves an actual
+calendar FAIL as a blocker. If all 32 ordinary gates pass and calendar
+remains NOT_OBSERVED, a fully verified unchanged impact permits ordinary
+review completion while still reporting full 33-gate completion false.
+A known-good historical cycle is never copied into the current report.
+When ordinary evidence is incomplete or a current real calendar PASS is
+already present, no Git fetch is needed. The workflow retains its existing
+scope, time bounds, original evidence artifact and periodic trigger.
+
+This is a deliberately conservative initial impact policy. In particular
+the I569 automation package changes shared backend and workflow code and
+is expected to require its own real next calendar cycle; future
+independent changes can qualify without waiting. The impact report does
+not arm a release, approve promotion or alter the registry. A future real
+calendar success that changes protected surfaces needs a separately
+reviewed baseline update, not automatic trust in an arbitrary historical
+report. The unattended actual-browser producer and physical time budget
+are still open.

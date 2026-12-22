@@ -121,6 +121,14 @@ def test_workflow_grants_no_release_or_repository_write_authority():
     assert workflow["jobs"]["observe"]["permissions"] == {"contents": "read", "id-token": "write"}
     assert workflow["on"]["schedule"]
     assert runner.AUDIENCE == endpoint.QUALIFICATION_AUDIENCE
+    steps = workflow["jobs"]["observe"]["steps"]
+    observations = [step for step in steps if step.get("name") == "Preserve non-authorizing qualification observation"]
+    reviews = [step for step in steps if step.get("name") == "Preserve non-authorizing calendar impact review"]
+    assert len(observations) == len(reviews) == 1
+    assert observations[0]["with"]["path"].endswith("/clientflow-live-qualification-evidence.json")
+    assert reviews[0]["with"]["path"].endswith("/clientflow-calendar-impact-review.json")
+    assert observations[0]["with"]["name"] != reviews[0]["with"]["name"]
+    assert reviews[0]["if"] == "steps.evidence.outputs.observed == 'true'"
 
 
 def test_runner_rejects_mismatched_counts_and_pending(monkeypatch):
