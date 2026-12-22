@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime,timezone
 import hashlib
 import json
+import logging
 import os
 import pwd
 import re
@@ -28,7 +29,13 @@ from .native_rdp_input_challenge import FUNCTIONAL_SECONDS
 from .native_rdp_qualification_assets import validate_archive
 from .native_rdp_qualification_wire import (CAPABILITY,SOCKET,Wire,capability,canonical_uuid,
                                            validate_header,require,trusted_socket,TOKEN,MAX_MEDIA,MAX_FRAME,
-                                           coordinated_value,coordinated_mime)
+                                           coordinated_value,coordinated_mime,_pairs,_constant)
+
+
+# This is the logger configured by the owning remote-desktop agent. The
+# module logger would otherwise inherit the unconfigured root logger and
+# drop the INFO records in the installed systemd service.
+logger=logging.getLogger("clientflow.remote-desktop")
 
 
 @dataclass
@@ -79,6 +86,76 @@ def fetch_assets(transport,ssl_context,order):
     return raw
 
 
+class CoordinatedResponseRejected(ValueError):
+    """Content-free rejection stage, not a remote body or exception message."""
+
+    STAGES=frozenset({"duplicate_header","status","mime","content_encoding",
+                      "framing","size","body_read","body_size","ack_schema"})
+
+    def __init__(self,stage):
+        super().__init__(stage if isinstance(stage,str) and stage in self.STAGES else "response")
+
+
+def read_coordinated_response(response,expected_mime,limit):
+    """Accept unambiguous length-framed or decoded chunked HTTP responses.
+
+    The HTTPS transport may replace Content-Length with chunked framing.
+    Check the actual decoder and read at most the fixed operation budget plus
+    one byte. Never accept ambiguous framing, implicit EOF framing, compressed
+    content or incomplete bodies as an agent reply.
+    """
+    def header(name):
+        values=response.headers.get_all(name,[])
+        if len(values)>1:
+            raise CoordinatedResponseRejected("duplicate_header")
+        return values[0] if values else None
+
+    if response.status!=200:
+        raise CoordinatedResponseRejected("status")
+    mime=header("Content-Type")
+    if mime!=expected_mime:
+        raise CoordinatedResponseRejected("mime")
+    encoding=header("Content-Encoding")
+    if encoding is not None and encoding.strip().lower()!="identity":
+        raise CoordinatedResponseRejected("content_encoding")
+    length=header("Content-Length")
+    transfer=header("Transfer-Encoding")
+    if transfer is not None:
+        if (length is not None or transfer.strip().lower()!="chunked"
+                or response.chunked is not True):
+            raise CoordinatedResponseRejected("framing")
+        framing="chunked"
+        size=None
+    else:
+        if (length is None or response.chunked or not length.isascii()
+                or not length.isdecimal() or len(length)>9):
+            raise CoordinatedResponseRejected("framing")
+        size=int(length)
+        if not 0<size<=limit:
+            raise CoordinatedResponseRejected("size")
+        framing="content_length"
+    try:
+        raw=response.read((size if size is not None else limit)+1)
+    except Exception:
+        raise CoordinatedResponseRejected("body_read") from None
+    if (type(raw) is not bytes or not 0<len(raw)<=limit
+            or (size is not None and len(raw)!=size)):
+        raise CoordinatedResponseRejected("body_size")
+    return raw,mime,framing
+
+
+def validate_coordinated_ack(operation,raw):
+    """An authenticated control acknowledgement still needs the exact schema."""
+    if operation not in {"admit","close"}:
+        return
+    key="admitted" if operation=="admit" else "closed"
+    try:
+        value=json.loads(raw,object_pairs_hook=_pairs,parse_constant=_constant)
+        require(isinstance(value,dict) and set(value)=={key} and value[key] is True)
+    except Exception:
+        raise CoordinatedResponseRejected("ack_schema") from None
+
+
 def coordinated_request(transport, ssl_context, order, value):
     """Fixed agent-only HTTPS lane; no URLs or credentials from the browser."""
     order = validate_order(order)
@@ -95,17 +172,25 @@ def coordinated_request(transport, ssl_context, order, value):
     path = f"/api/remote-desktop-agent/clients/{cid}/native-qualification/{order['session_id']}/coordinated"
     headers = {"Authorization":"Bearer "+transport.access_token(),
         "X-ClientFlow-Qualification":order["browser_grant"],
-        "X-ClientFlow-Request":order["request_id"],"Cache-Control":"no-store","Content-Type":"application/json"}
+        "X-ClientFlow-Request":order["request_id"],"Cache-Control":"no-store",
+        "Content-Type":"application/json","Accept-Encoding":"identity"}
     opener = build_opener(HTTPSHandler(context=ssl_context),NoRedirect())
     limit = MAX_MEDIA if operation == "media" else 1024
     expected_mime = coordinated_mime(value)
-    with opener.open(Request(origin+path,data=body,headers=headers,method="POST"),timeout=6) as response:
-        mime = response.headers.get("Content-Type")
-        size = response.headers.get("Content-Length","")
-        require(response.status == 200 and mime == expected_mime and size.isascii() and size.isdecimal()
-                and len(size)<=9 and 0<int(size)<=limit)
-        raw = response.read(int(size)+1)
-    require(len(raw)==int(size))
+    try:
+        with opener.open(Request(origin+path,data=body,headers=headers,method="POST"),timeout=6) as response:
+            raw,mime,framing=read_coordinated_response(response,expected_mime,limit)
+        validate_coordinated_ack(operation,raw)
+    except CoordinatedResponseRejected as exc:
+        logger.info("machine_coordinated_http operation=%s outcome=denied stage=%s",
+                    operation,str(exc))
+        raise
+    except Exception:
+        logger.info("machine_coordinated_http operation=%s outcome=denied stage=request",operation)
+        raise
+    if operation in {"admit","close"}:
+        logger.info("machine_coordinated_http operation=%s outcome=complete framing=%s",
+                    operation,framing)
     return raw,mime
 
 

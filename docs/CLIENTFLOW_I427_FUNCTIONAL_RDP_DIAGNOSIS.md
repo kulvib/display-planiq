@@ -716,3 +716,46 @@ authorized canonical technical review, genuine current-identity
 qualification evidence and all original recovery and release
 interlocks. Earlier 29/33 observations are not automatically transferred
 to a new source or installation epoch.
+
+## I595 — coordinated admission HTTP framing and content-free phase evidence
+
+Physical audit I594 on 2026-12-22 in the current 1271 installation
+(`3e3f11875cc783433386a4f9afa62384bfdd9580`; deployed runtime
+`376fe9b557ee6026c28b8444ff7e98ecaf0d1429`) independently verified
+functional RDP. Its earlier completed session contained a server-owned
+coordinated START and CLOSE, zero viewer transitions, zero viewer rows,
+and no coordinated browser receipt. The next attempt likewise received a
+200 admission response immediately before its relay retired. The latest
+reviewed observation is 30/33 PASS (calendar and the two coordinated
+browser/control-room gates remain NOT_OBSERVED). HTTP status alone does
+not establish that the agent accepted the response or that the browser ran.
+The exact production response framing is not captured; the production root
+cause remains unproved.
+
+An isolated real standard-library HTTP decoder fixture reproduced a
+specific transport incompatibility: the existing agent rejects a valid
+200 chunked admission acknowledgement without Content-Length. The new
+reader permits exactly one unambiguous length-framed or decoded chunked
+response within the original operation-specific byte cap. It rejects
+ambiguous/duplicate framing, unsupported encodings, wrong media types,
+implicit EOF framing, empty, oversized and truncated bodies. Control
+admission/close acknowledgements must still be exact boolean JSON; no
+operation, URL, token, identity, authorization, lease, viewer, timing,
+physical proof, or server receipt validation contract is changed.
+
+The agent writes fixed operation, response outcome, framing or rejection
+stage through the existing remote-desktop service logger. The browser
+worker emits fixed milestones from admission to tab creation, activation,
+playback, short switch, hidden/absolute expiry, restart and retirement.
+No raw headers, response bodies, credentials, URLs, session identifiers
+or exception messages are introduced into those diagnostics. The original
+pending/cleanup semantics and independent functional RD proof remain.
+
+Regression coverage exercises the real HTTP parser with fixed-length and
+chunked JSON/HLS/transport-stream/MP4 bodies, bounds and framing rejection,
+acknowledgement integrity, existing agent request ownership and correlated
+worker admission/close. The complete CI, real browser/runtime exercise and
+a fresh physical current-identity proof remain separate requirements.
+This source change neither patches installed 1271 nor changes its release
+identity or approved artifacts. No successor build, release, registration,
+deployment, promotion, qualification PASS, or attempt reset is implied.

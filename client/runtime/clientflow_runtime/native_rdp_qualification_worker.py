@@ -137,7 +137,13 @@ STARTUP_PHASES=frozenset({"chrome_launch","debugger_ready","page_navigated","con
     "browser_key","envelope_delivered","rdp_open","relay_ready","first_rdp_bytes",
     "source_geometry","root_mapped","mapped_source_geometry_pending","mapped_source_geometry","exercise_complete","result_sent","stop_received",
     "cdp_closed","browser_retired","profile_removed","relay_closed","http_closed","browser_closed_sent",
-    "control_closed","rdp_closed","control_failed","rdp_failed","worker_failed","coordinated_pending"})
+    "control_closed","rdp_closed","control_failed","rdp_failed","worker_failed","coordinated_pending",
+    "coordinated_budget_pending","coordinated_admit_requested","coordinated_admitted",
+    "coordinated_target_created","coordinated_targets_verified","coordinated_tab_activated",
+    "coordinated_navigation_complete","coordinated_capability_verified","coordinated_playback_verified",
+    "coordinated_short_switch_verified","coordinated_hidden_expiry_verified","coordinated_resumed",
+    "coordinated_absolute_expiry_verified","coordinated_restart_verified","coordinated_close_requested",
+    "coordinated_closed","coordinated_browser_observed"})
 
 
 def startup_phase(phase):
@@ -220,8 +226,9 @@ class LocalBrowser:
             require(result is not None)
             raw,mime=result
             if operation in {"admit","close"}:
-                expected={"admitted":True} if operation=="admit" else {"closed":True}
-                require(json.loads(raw,object_pairs_hook=_pairs,parse_constant=_constant)==expected)
+                key="admitted" if operation=="admit" else "closed"
+                ack=json.loads(raw,object_pairs_hook=_pairs,parse_constant=_constant)
+                require(isinstance(ack,dict) and set(ack)=={key} and ack[key] is True)
                 self.coordinated_active=operation=="admit"
             return raw,mime
 
@@ -723,12 +730,14 @@ async def coordinated_browser_exercise(rd,*,profile,rd_url,rd_identity,viewer_ur
         ls_id=(await rpc(rd,"Target.createTarget",{"url":"about:blank","background":True}))["targetId"]
         require(isinstance(ls_id,str) and ls_id!=rd_id)
         try:
+            startup_phase("coordinated_target_created")
             async def lookup():
                 try:
                     return await asyncio.to_thread(coordinated_targets,port,rd_id,ls_id,rd_url,"about:blank")
                 except (ValueError,OSError,KeyError):
                     return None
             socket_url=await until(lookup,5)
+            startup_phase("coordinated_targets_verified")
             async with connect(socket_url,open_timeout=2,close_timeout=1,max_size=65536) as ls:
                 async def activate(peer,target,other):
                     await rpc(peer,"Target.activateTarget",{"targetId":target})
@@ -736,6 +745,7 @@ async def coordinated_browser_exercise(rd,*,profile,rd_url,rd_identity,viewer_ur
                     await until(lambda:visible(other,"hidden"),5)
 
                 await activate(ls,ls_id,rd)
+                startup_phase("coordinated_tab_activated")
                 before=(await rpc(ls,"Page.getFrameTree"))["frameTree"]
                 require(before["frame"]["url"]=="about:blank" and not before.get("childFrames"))
                 started=time.monotonic()
@@ -743,6 +753,7 @@ async def coordinated_browser_exercise(rd,*,profile,rd_url,rd_identity,viewer_ur
                 require(not nav.get("errorText") and not nav.get("isDownload")
                         and nav["frameId"]==before["frame"]["id"] and nav.get("loaderId"))
                 ls_identity=(nav["frameId"],nav["loaderId"],_url_identity(ls_url))
+                startup_phase("coordinated_navigation_complete")
                 # Probe actual codec and isolation support before waiting for
                 # playback. Browser startup alone proves neither.
                 async def capability():
@@ -755,10 +766,12 @@ async def coordinated_browser_exercise(rd,*,profile,rd_url,rd_identity,viewer_ur
                     print("CLIENTFLOW_NATIVE_RDP_COORDINATED_CAPABILITY_PENDING="+
                           json.dumps(capabilities,sort_keys=True,separators=(",",":")),file=sys.stderr,flush=True)
                     raise ValueError("Coordinated browser lacks required media capability")
+                startup_phase("coordinated_capability_verified")
                 (root,generation),geometry=await playing(ls)
                 require(_frame(await rpc(ls,"Page.getFrameTree"))==ls_identity
                         and coordinated_root(root)==root.rsplit("-",1)[1])
                 await asyncio.to_thread(coordinated_targets,port,rd_id,ls_id,rd_url,ls_url)
+                startup_phase("coordinated_playback_verified")
 
                 hide_started=time.monotonic()
                 await activate(rd,rd_id,ls)
@@ -773,6 +786,7 @@ async def coordinated_browser_exercise(rd,*,profile,rd_url,rd_identity,viewer_ur
                 (same,same_generation),same_geometry=await playing(ls)
                 require((same,same_generation,same_geometry)==(root,generation,geometry)
                         and _frame(await rpc(ls,"Page.getFrameTree"))==ls_identity)
+                startup_phase("coordinated_short_switch_verified")
 
                 hidden=time.monotonic()
                 await activate(rd,rd_id,ls)
@@ -780,13 +794,16 @@ async def coordinated_browser_exercise(rd,*,profile,rd_url,rd_identity,viewer_ur
                 await until(lambda:state_phase(ls,"inactive"),37)
                 long_ms=round((time.monotonic()-hidden)*1000)
                 require(29000<=long_ms<=37000)
+                startup_phase("coordinated_hidden_expiry_verified")
                 await activate(ls,ls_id,rd)
                 (child,child_generation),child_geometry=await playing(ls,root)
                 require(coordinated_root(child)==coordinated_root(root) and child_geometry==geometry
                         and _frame(await rpc(ls,"Page.getFrameTree"))==ls_identity)
+                startup_phase("coordinated_resumed")
                 await until(lambda:state_phase(ls,"expired"),185)
                 absolute_ms=round((time.monotonic()-started)*1000)
                 require(177000<=absolute_ms<=185000)
+                startup_phase("coordinated_absolute_expiry_verified")
                 button=await evaluate(ls,COORDINATED_RESTART_EXPRESSION)
                 require(isinstance(button,dict) and set(button)=={"x","y","width","height"}
                         and (button["width"],button["height"])==geometry
@@ -801,6 +818,7 @@ async def coordinated_browser_exercise(rd,*,profile,rd_url,rd_identity,viewer_ur
                 require(coordinated_root(restart)!=coordinated_root(root)
                         and coordinated_root(restart)==restart.rsplit("-",1)[1] and restart_geometry==geometry
                         and _frame(await rpc(ls,"Page.getFrameTree"))==ls_identity)
+                startup_phase("coordinated_restart_verified")
                 # Retire the machine viewer before hiding the restarted tab.
                 # Otherwise the browser emits an extra hidden transition.
                 await retire_viewer()
@@ -929,20 +947,27 @@ async def run_browser(wire,header,assets,*,startup_timeout=35):
                         if coordinated_budget(header["deadline"],time.monotonic()):
                             async def retire_viewer():
                                 if local.coordinated_active:
+                                    startup_phase("coordinated_close_requested")
                                     await local.coordinated({"operation":"close"})
+                                    startup_phase("coordinated_closed")
                             try:
+                                startup_phase("coordinated_admit_requested")
                                 await local.coordinated({"operation":"admit"})
+                                startup_phase("coordinated_admitted")
                                 receipt=await local.wait(coordinated_browser_exercise(ws,
                                     profile=profile,rd_url=page_url,rd_identity=identity,
                                     viewer_url=viewer_url,rd_source=source,rd_tree=tree,physical=physical,
                                     retire_viewer=retire_viewer),COORDINATED_BROWSER_SECONDS+2)
                                 result["coordinated"]=receipt
+                                startup_phase("coordinated_browser_observed")
                             except (Exception,asyncio.TimeoutError):
                                 # A missing optional media observation does not fabricate a
                                 # receipt. Broken RD or uncertain cleanup still fail closed.
                                 startup_phase("coordinated_pending")
                             finally:
                                 await retire_viewer()
+                        else:
+                            startup_phase("coordinated_budget_pending")
                         await local.publish_result(result)
                         await local.wait(local.stopped.wait(),12)
                     startup_phase("cdp_closed")
