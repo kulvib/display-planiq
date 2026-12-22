@@ -380,6 +380,9 @@ def browser_qualification_claim(client_id:int,response:Response,authorization:Op
             return {"offer":offer}
         except browser_qualification.DENIED as exc:
             session.rollback()
+            logging.getLogger("uvicorn.error").info(
+                "machine_browser_qualification_claim_denied phase=%s",
+                browser_qualification.pending_phase(exc))
             raise HTTPException(409,"Browser qualification unavailable") from exc
 
 
@@ -414,6 +417,9 @@ def browser_qualification_complete(client_id:int,job_id:str,body:CompleteBody,
             session.commit()
         except browser_qualification.DENIED as exc:
             session.rollback()
+            logging.getLogger("uvicorn.error").info(
+                "machine_browser_qualification_complete_denied phase=%s",
+                browser_qualification.pending_phase(exc))
             raise HTTPException(409,"Actual browser qualification differs") from exc
     return {"ok":True}
 
@@ -429,6 +435,9 @@ def browser_qualification_fail(client_id:int,job_id:str,body:RenewBody,
             session.commit()
         except browser_qualification.DENIED as exc:
             session.rollback()
+            logging.getLogger("uvicorn.error").info(
+                "machine_browser_qualification_fail_denied phase=%s",
+                browser_qualification.pending_phase(exc))
             raise HTTPException(409,"Browser qualification no longer active") from exc
     return {"ok":True}
 

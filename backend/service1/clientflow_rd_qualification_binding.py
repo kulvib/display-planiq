@@ -34,7 +34,11 @@ def binding(session, client_id, *, runtime_commit, now, execution=False, capabil
         if type(value) is not int or value != 1:
             return None
     latest, policy = resolve(session, client_id, execution=execution)
-    live = observe_live_runtime(session, client_id, policy, now)
+    # The request clock can predate concurrently committed durable reports.
+    # Only execution may sample the server clock after loading those reports;
+    # historical/read-only observations retain their original exact cutoff.
+    live = observe_live_runtime(session, client_id, policy, now,
+        **({"execution_observation": True} if execution else {}))
     require(live and live[0]["state"] == "PASS", "Current authenticated same-boot evidence missing")
     geometry = None
     if functional:
