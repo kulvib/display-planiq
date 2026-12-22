@@ -2,9 +2,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import { normalizeClientflowReleaseCatalog, selectableClientflowUpdateReleases, compatibleClientflowUpdateReleases, managedUpdateNotice } from "../src/pages/clientdetailspage/clientflowCatalogOptions.mjs";
+import { updateCountValue } from "../src/utils/controlRoomReadValues.mjs";
 
 const infoSource = fs.readFileSync(
   new URL("../src/pages/clientdetailspage/ClientDetailsInfoSection.jsx", import.meta.url),
+  "utf8",
+);
+const readPrimitivesSource = fs.readFileSync(
+  new URL("../src/pages/clientdetailspage/ControlRoomReadPrimitives.jsx", import.meta.url),
   "utf8",
 );
 const apiSource = fs.readFileSync(new URL("../src/api/api.js", import.meta.url), "utf8");
@@ -136,11 +141,24 @@ test("managed update presentation never derives a denial from the closed public 
 
 
 test("compact update summaries preserve real guards, unknown counts and explicit refresh", () => {
-  assert.match(infoSource, /target !== "—"/);
-  assert.match(infoSource, /hasTarget && <Box/);
+  // The actual ordinary cards delegate their read-only value display to
+  // the shared primitive. Keep both the delegation and the original guard
+  // under test rather than looking for the old inline JSX.
+  assert.match(infoSource, /<ControlRoomUpdateValues installedLabel=\{installedLabel\} installed=\{installed\}\s+targetLabel=\{targetLabel\} target=\{target\} statusColor=\{statusColor\}/);
+  const values = readPrimitivesSource.slice(
+    readPrimitivesSource.indexOf("export function ControlRoomUpdateValues("),
+    readPrimitivesSource.indexOf("export function ActiveNetworkFields("),
+  );
+  assert.match(values, /const hasTarget = target !== null && target !== undefined && target !== "—";/);
+  assert.match(values, /hasTarget && <Box/);
+  assert.match(values, /\{target\}<\/Box>/);
   assert.match(infoSource, /!disabled \|\| inProgress \|\| starting \|\| polling/);
   assert.match(infoSource, /isSuperadmin && \(!disabled \|\| inProgress \|\| starting\)/);
-  assert.match(infoSource, /target=\{updateCount === null \? "Ukendt" : updateCount\}/);
+  // Both Ubuntu and firmware cards use the exact shared count conversion.
+  assert.equal((infoSource.match(/target=\{updateCountValue\(updateCount\)\}/g) || []).length, 2);
+  assert.equal(updateCountValue(null), "Ukendt");
+  assert.equal(updateCountValue(0), 0);
+  assert.equal(updateCountValue(3), 3);
   assert.match(infoSource, /setRefreshRevision\(value => value \+ 1\)/);
   assert.match(infoSource, /lastRefreshRevision.current !== refreshRevision/);
   const base = {catalogReady:true, managedEligible:false, isSuperadmin:true, clientOnline:true, installedVersion:"1.4.4", inProgress:false};
