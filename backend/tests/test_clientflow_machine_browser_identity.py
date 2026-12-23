@@ -196,8 +196,13 @@ def test_final_receipt_binds_actual_server_responses_and_original_oidc(scope, mo
                    datetime.now(timezone.utc)-timedelta(seconds=1),
                    datetime.now(timezone.utc)])
     @contextmanager
-    def live(commit, *, journal=False):
+    def live(commit, *, journal=False, journal_client_id=None, journal_expires_at=None):
         assert commit == HEAD
+        if journal:
+            assert journal_client_id == SCOPE["client_id"]
+            assert journal_expires_at == lease["expires_at"]
+        else:
+            assert journal_client_id is journal_expires_at is None
         yield None, None, None, None, dict(scope), next(stamps)
 
     monkeypatch.setattr(identity, "live_scope", live)
@@ -287,3 +292,68 @@ def test_second_read_requires_elapsed_time_and_new_durable_status(scope, monkeyp
         read(2)
     assert identity._verified is None
     assert "machine_browser_read_pending phase=automatic_refresh_advance sequence=2" in caplog.text
+
+
+@pytest.mark.parametrize("outcome", ["once", "twice", "expired", "post_yield", "disconnect"])
+def test_journal_scope_retry_is_prewrite_bounded_and_never_reenters_consumer(monkeypatch, outcome):
+    from contextlib import contextmanager
+    from sqlalchemy.exc import DBAPIError
+
+    events = []
+    tick = [1_000]
+    monkeypatch.setattr(identity.time, "time", lambda: tick[0])
+
+    @contextmanager
+    def transaction(commit, *, journal, journal_client_id):
+        assert (commit, journal, journal_client_id) == (HEAD, True, 3)
+        events.append("enter")
+        try:
+            n = events.count("enter")
+            if outcome in {"once", "twice", "expired"} and (n == 1 or outcome == "twice"):
+                if outcome == "expired":
+                    tick[0] = 1_030
+                raise identity._ClientLockConflict("fixture prewrite conflict")
+            if outcome == "disconnect":
+                raise DBAPIError("select", {}, RuntimeError("fixture"), connection_invalidated=True)
+            yield "transaction"
+            if outcome == "post_yield":
+                raise identity._ClientLockConflict("fixture uncertain commit")
+        finally:
+            events.append("exit")
+
+    monkeypatch.setattr(identity, "_live_scope_once", transaction)
+    def consume():
+        with identity.live_scope(HEAD, journal=True, journal_client_id=3,
+                                 journal_expires_at=1_030) as txn:
+            assert txn == "transaction"
+            events.append("journal")
+
+    if outcome == "once":
+        consume()
+        assert events == ["enter", "exit", "enter", "journal", "exit"]
+    else:
+        error = DBAPIError if outcome == "disconnect" else identity.Pending
+        with pytest.raises(error):
+            consume()
+        expected = {
+            "twice": ["enter", "exit", "enter", "exit"],
+            "expired": ["enter", "exit"],
+            "post_yield": ["enter", "journal", "exit"],
+            "disconnect": ["enter", "exit"],
+        }
+        assert events == expected[outcome]
+
+
+@pytest.mark.parametrize("code,invalidated,retryable", [
+    ("40001", False, True), ("40001", True, False), ("55P03", False, False),
+    ("57014", False, False), ("40P01", False, False), ("08006", False, False),
+])
+def test_journal_lock_classifies_only_definite_serialization_failure(code, invalidated, retryable):
+    from sqlalchemy.exc import DBAPIError
+    class DriverError(Exception):
+        pgcode = code
+    error = DBAPIError("select", {}, DriverError(), connection_invalidated=invalidated)
+    def lock(*_):
+        raise error
+    with pytest.raises(identity._ClientLockConflict if retryable else DBAPIError):
+        identity._lock_journal_client(object(), 3, lock)

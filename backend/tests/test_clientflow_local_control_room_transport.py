@@ -134,6 +134,8 @@ def test_http_read_keeps_scope_denial_nonretryable(monkeypatch):
 
     @contextmanager
     def scope(*args, **kwargs):
+        if kwargs.get("journal"):
+            assert kwargs["journal_client_id"] == 3
         try:
             yield None, None, None, {}, {**SCOPE, "client_id": 4}, NOW
         except (ValueError, RuntimeError) as exc:
@@ -468,7 +470,7 @@ def test_worker_result_refresh_is_requested_only_after_successful_scope_commit(m
 
     @contextmanager
     def scope(*args, **kwargs):
-        assert kwargs["journal"] is True
+        assert kwargs["journal"] is True and kwargs["journal_client_id"] == 3
         yield None, None, None, {}, SCOPE, NOW
         if stage == "commit_failed":
             raise RuntimeError("fixture commit failure")

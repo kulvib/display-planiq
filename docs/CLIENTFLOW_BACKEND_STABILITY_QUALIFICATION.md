@@ -121,3 +121,28 @@ coordinated and same-document Control Room receipt contracts, 30-second /
 Neither the new regressions nor a machine receipt constitute an ordinary PASS.
 Compare actual runtime and database telemetry after the next reviewed
 deployment; do not infer savings or capacity from synthetic tests.
+
+## Post-656 receipt serialization follow-up (2026-12-23)
+
+On `0206863921aae79e0e0dddeace92ee1c6aeb96b9`, the ordinary observer
+recorded 29/32 at 18:31:03 and again at 18:37:34 UTC (zero FAIL; calendar
+not observed). Livestream actual decoded frames and native RD regenerated.
+The canonical GitHub job 51404897635 verified its ephemeral key at
+18:34:58 UTC, then failed at 18:36:20 UTC on the final read-receipt
+HTTP 503. PostgreSQL explicitly reported a concurrent-update serialization
+failure at `SELECT client.id ... FOR UPDATE`. The fleet SELECT previously
+established the repeatable-read snapshot before taking the client lock.
+The same shared scope is used by private Control Room read/result writers.
+
+Take the lock first, using only the verified internal runner lease's client
+or the independently authenticated Status client. Revalidate the exact
+unique reviewed fleet/exercise, installation, scope and credentials in the
+same repeatable-read transaction. If that first lock reports SQLSTATE 40001
+without connection invalidation, unwind its whole transaction and retry
+once with a fresh transaction; do not retry an uncertain flush/commit or
+anything after the validated scope has been yielded. The original signed
+lease is consumed exactly once, with its original expiry. Local read/worker
+expiry and journal validation remain unchanged. No new writes, polls,
+database tier, pool change, schema or client release. Require unit tests
+and isolated real-PostgreSQL competing Client update regression, then
+the ordinary post-deployment observer. The 29/32 is not a new 32/32 claim.

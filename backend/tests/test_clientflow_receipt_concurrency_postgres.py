@@ -342,3 +342,99 @@ def test_native_transport_snapshot_and_real_journal_commit(isolated_postgres, mo
     assert native_rdp_tunnel._persist_transport(sid, 1, retired, datetime.now(timezone.utc)) == "denied"
     with Session(engine) as reader:
         assert reader.get(RemoteDesktopSessionEvent, retired["tunnel_id"]) is None
+
+
+@pytest.mark.parametrize("conflicts", [0, 1, 2])
+def test_machine_browser_receipt_client_lock_uses_fresh_postgres_transaction(
+        isolated_postgres, monkeypatch, conflicts):
+    """I657: actual 40001 from competing Client updates; journal is once-only.
+
+    Reproduce the stale repeatable-read snapshot before the real row lock on
+    demand. The production resolver must discard the aborted transaction,
+    reacquire the authenticated client's lock and recheck all scope selection
+    before its single consumer is entered. No qualification is minted.
+    """
+    from types import SimpleNamespace
+    from sqlmodel import select
+    from service1 import (
+        clientflow_machine_browser_identity as identity,
+        clientflow_machine_recovery_exercise as exercise,
+        clientflow_managed_rollout as managed,
+        clientflow_qualification_evidence_snapshot as snapshot,
+        clientflow_qualification_installation as installation,
+        clientflow_native_rdp_qualification as rd,
+        clientflow_livestream_browser_qualification as ls,
+        clientflow_operator_browser_checkpoint as checkpoint,
+    )
+
+    engine, _ = isolated_postgres
+    commit = "a" * 40
+    policy = SimpleNamespace(enabled=False, revision=1, target={
+        "target_release_sequence": exercise.FIRST_SCOPED_SEQUENCE,
+        "target_release_id": "ci-release", "source_commit": "b" * 40})
+    epoch = SimpleNamespace(id="ci-epoch")
+    events, transactions = [], []
+    monkeypatch.setattr(db, "engine", engine)
+    monkeypatch.setattr(db, "IS_PRODUCTION", True)
+    monkeypatch.setenv("DATABASE_URL", clientflow_machine_install.DB_URL)
+    monkeypatch.setenv("RENDER_GIT_COMMIT", commit)
+    monkeypatch.setattr(snapshot, "read", lambda _: {
+        "observed_client_count": 1, "qualification_scope": {"mode": "reviewed_release_exercise"},
+        "release_id": "ci-release", "source_commit": "b" * 40})
+    monkeypatch.setattr(clientflow_machine_install, "current_install_policy", lambda: policy)
+
+    def choose(session, actual_policy, approved):
+        assert actual_policy is policy and approved == {3}
+        # In production the authenticated client is locked before the
+        # reviewed fleet selection, not after a snapshot-pinning fleet read.
+        assert events[-1] == "locked"
+        events.append("selected")
+        return {3}
+
+    monkeypatch.setattr(exercise, "qualification_clients", choose)
+    monkeypatch.setattr(installation, "resolve", lambda *a, **k: (epoch, policy))
+    monkeypatch.setattr(managed, "require_quiescent_release_authority", lambda *a, **k: None)
+    monkeypatch.setattr(rd, "context", lambda *a, **k: {"deployment_id": epoch.id})
+    monkeypatch.setattr(ls, "context", lambda *a, **k: {"deployment_id": epoch.id})
+    monkeypatch.setattr(checkpoint, "epoch_digest", lambda *a: "c" * 64)
+
+    def actual_lock(session, client_id):
+        assert client_id == 3
+        assert session.exec(text("SHOW transaction_isolation")).one()[0] == "repeatable read"
+        assert session.exec(text("SHOW transaction_read_only")).one()[0] == "off"
+        transactions.append(session)
+        n = len(transactions)
+        events.append("lock")
+        if n <= conflicts:
+            # Pin this isolated attempt's snapshot then commit a concurrent
+            # change via a genuinely different PostgreSQL connection.
+            assert session.exec(select(Client.id).where(Client.id == 3)).one() == 3
+            with Session(engine) as writer:
+                writer.get(Client, 3).name = f"ci-concurrent-{n}"
+                writer.commit()
+        lock_system_client(session, client_id)
+        events.append("locked")
+
+    monkeypatch.setattr(managed, "lock_system_client", actual_lock)
+
+    def consume():
+        with identity.live_scope(commit, journal=True, journal_client_id=3,
+                                 journal_expires_at=int(time.time())+30) as (session, _, _, _, scope, _):
+            assert scope["client_id"] == 3
+            events.append("journal")
+            # A CI-only write standing in for the once-only consumer.
+            session.get(Client, 3).name = "ci-recorded-once"
+            session.flush()
+
+    if conflicts == 2:
+        with pytest.raises(identity.Pending):
+            consume()
+        assert events == ["lock", "lock"]
+    else:
+        consume()
+        assert events == ["lock"] * (conflicts + 1) + ["locked", "selected", "journal"]
+    assert len({id(tx) for tx in transactions}) == len(transactions)
+    with Session(engine) as session:
+        assert session.get(Client, 3).name == ("ci-concurrent-2" if conflicts == 2 else "ci-recorded-once")
+        # No aborted or successful attempt may retain the row lock.
+        lock_system_client(session, 3)
