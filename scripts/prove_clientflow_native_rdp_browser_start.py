@@ -7,6 +7,7 @@ network, real GNOME login, machine deployment, release PASS or secret logging.
 """
 import argparse
 import bisect
+from collections import deque
 import asyncio
 from contextlib import contextmanager, ExitStack
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,7 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -523,6 +525,86 @@ def prove_coordinated_rollover(raw,folder):
     print("COORDINATED_CI_CURRENT_MANIFEST_ROLLOVER=PASS_SYNTHETIC",flush=True)
 
 
+# I606: bounded synthetic transport and media-clock diagnostics. Keep the
+# exact worker, its deadlines, current-manifest rule and observation result.
+# No page identity, grant, URL, exception text or raw payload is exported.
+CI_MEDIA_SAMPLE_EXPRESSION="""(()=>{
+  const v=document.getElementById("coordinated-video");
+  const e=document.querySelector('[data-testid="coordinated-livestream"]');
+  if(!v)return null;
+  const ranges=(r)=>Array.from({length:Math.min(r.length,8)},(_,i)=>
+    [r.start(i),r.end(i)]);
+  const q=v.getVideoPlaybackQuality();
+  return {phase:e?.dataset.phase,visible:document.visibilityState==="visible",
+    paused:v.paused,seeking:v.seeking,ready:v.readyState,network:v.networkState,
+    time:v.currentTime,rate:v.playbackRate,frames:q.totalVideoFrames,
+    dropped:q.droppedVideoFrames,buffered:ranges(v.buffered),seekable:ranges(v.seekable)};
+})()"""
+
+
+def compact_media_sample(value):
+    if not isinstance(value,dict):
+        return None
+    def number(x):
+        return round(x,3) if type(x) in (int,float) and 0<=x<=1_000_000 and math.isfinite(x) else None
+    phase=value.get("phase")
+    result={"phase":phase if isinstance(phase,str) and phase in {
+        "waiting","playing","failed","inactive","expired"} else "unknown"}
+    for key in ("visible","paused","seeking"):
+        result[key]=value.get(key) if type(value.get(key)) is bool else None
+    for key in ("ready","network","time","rate","frames","dropped"):
+        result[key]=number(value.get(key))
+    for key in ("buffered","seekable"):
+        raw=value.get(key)
+        result[key]=[[number(x) for x in pair] for pair in raw[:8]
+            if isinstance(pair,list) and len(pair)==2] if isinstance(raw,list) else []
+    return result
+
+
+class CoordinatedCITrace:
+    def __init__(self):
+        self.started=time.monotonic()
+        self.lock=threading.Lock()
+        self.rows=deque(maxlen=400)
+        self.index=0
+
+    def add(self,event,**fields):
+        with self.lock:
+            self.index+=1
+            self.rows.append({"event":event,"ms":round((time.monotonic()-self.started)*1000),**fields})
+
+    def write(self):
+        with self.lock:
+            rows=list(self.rows)
+            omitted=self.index-len(rows)
+        print("COORDINATED_CI_TRACE_OMITTED="+str(omitted),flush=True)
+        for row in rows:
+            print("COORDINATED_CI_TRACE="+json.dumps(row,sort_keys=True,separators=(",",":")),flush=True)
+
+    @staticmethod
+    def kind(value):
+        op=value["operation"]
+        return ("manifest" if value["name"]=="index.m3u8" else "segment") if op=="media" else op
+
+    def transport(self,request,fixture,value):
+        kind=self.kind(value)
+        started=time.monotonic()
+        with fixture.lock:
+            before=fixture.counts["playlist_rollover_denied"]
+        outcome="denied"
+        try:
+            result=request(value)
+            outcome="complete"
+            return result
+        finally:
+            with fixture.lock:
+                stale=fixture.counts["playlist_rollover_denied"]>before
+                span=fixture._published_span(time.monotonic()) if fixture.started is not None else None
+            self.add("https",kind=kind,outcome=outcome,stale=stale,
+                     elapsed_ms=round((time.monotonic()-started)*1000),
+                     publication_span=list(span) if span is not None else None)
+
+
 class FixtureWorkerWire:
     """Synthetic local peer; keep the exact worker serialization and reply checks.
 
@@ -594,15 +676,28 @@ async def prove_coordinated(raw):
             "publication_samples":len(PUBLISHED_TAIL_PROFILE),
             "response_duration_samples":len(RESPONSE_MS_PROFILE)},sort_keys=True),flush=True)
         request=stack.enter_context(coordinated_https_fixture(fixture,folder,raw))
-        wire=FixtureWorkerWire(request)
+        trace=CoordinatedCITrace()
+        wire=FixtureWorkerWire(lambda value:trace.transport(request,fixture,value))
         loop=asyncio.get_running_loop()
         def coordinated_http(value):
+            kind=trace.kind(value)
+            started=time.monotonic()
+            outcome="denied"
             future=asyncio.run_coroutine_threadsafe(wire.local.coordinated(value),loop)
             try:
-                return future.result(timeout=8)
+                result=future.result(timeout=8)
+                outcome="complete"
+                return result
+            except TimeoutError:
+                outcome="timeout"
+                future.cancel()
+                raise
             except BaseException:
                 future.cancel()
                 raise
+            finally:
+                trace.add("local_http",kind=kind,outcome=outcome,
+                          elapsed_ms=round((time.monotonic()-started)*1000))
         server=worker.page_server(bodies,coordinated_http)
         origin=f"http://localhost:{server.server_port}"
         server.ws_origin=f"ws://localhost:{server.server_port}"
@@ -653,7 +748,28 @@ async def prove_coordinated(raw):
                             assert fixture.challenge_state=="denied", "No rollover denial before short-switch observation"
                     real_phase(phase)
 
-                with patch.object(worker,"source_geometry",geometry), patch.object(worker,"startup_phase",observed_phase):
+                # Add one small DOM sample to an existing CDP state query,
+                # at most once per second. Return the original state unchanged.
+                real_rpc=worker._rpc
+                last_sample=-float("inf")
+                async def observed_rpc(peer,ident,method,params=None):
+                    nonlocal last_sample
+                    if (method!="Runtime.evaluate" or not params
+                            or params.get("expression")!=worker.COORDINATED_STATE_EXPRESSION
+                            or time.monotonic()-last_sample<1):
+                        return await real_rpc(peer,ident,method,params)
+                    last_sample=time.monotonic()
+                    combined=dict(params,expression="(()=>{const state=("+
+                        params["expression"]+");let detail=null;try{detail=("+
+                        CI_MEDIA_SAMPLE_EXPRESSION+");}catch{}return {state,detail};})()")
+                    result=await real_rpc(peer,ident,method,combined)
+                    value=result.get("result",{}).get("value")
+                    if isinstance(value,dict) and set(value)=={"state","detail"}:
+                        trace.add("video",sample=compact_media_sample(value["detail"]))
+                        result["result"]["value"]=value["state"]
+                    return result
+
+                with patch.object(worker,"source_geometry",geometry), patch.object(worker,"startup_phase",observed_phase), patch.object(worker,"_rpc",observed_rpc):
                     result=await worker.coordinated_browser_exercise(rd,profile=profile,
                         rd_url=page_url,rd_identity=identity,viewer_url=viewer_url,rd_source=source,
                         rd_tree=tree,physical=source,retire_viewer=retire_viewer)
@@ -690,7 +806,18 @@ async def prove_coordinated(raw):
             # Fixed aggregate fixture counters only; never export URLs,
             # viewer IDs, media bytes, browser console content or credentials.
             print("COORDINATED_CI_HTTP="+json.dumps(fixture.counts,sort_keys=True),flush=True)
-            await asyncio.wait_for(wire.settle(),timeout=8)
+            # Do not let a secondary cleanup failure obscure the original
+            # browser observation failure. A successful body still requires
+            # the original exact settle assertion and deadline.
+            primary_failure=sys.exc_info()[0] is not None
+            try:
+                await asyncio.wait_for(wire.settle(),timeout=8)
+            except Exception:
+                print("COORDINATED_CI_CLEANUP_PENDING",flush=True)
+                if not primary_failure:
+                    raise
+            finally:
+                trace.write()
     print("COORDINATED_REAL_HTTPS_CHUNKED=PASS (verified loopback TLS and exact agent)")
     print("COORDINATED_REAL_PYTHON_WORKER=PASS (synthetic HLS and RD stand-in only; physical qualification=false)")
 
