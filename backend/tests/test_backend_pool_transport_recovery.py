@@ -267,6 +267,55 @@ def test_pool_contention_does_not_block_loop_and_revocation_is_rechecked(databas
     asyncio.run(exercise())
 
 
+def test_terminal_session_traffic_is_never_forwarded_to_replacement_agent(monkeypatch):
+    old_socket, new_socket, browser_socket = object(), object(), object()
+    original = terminal.DomainClientConnection(
+        connection_id="original", client_id=73, credential_id="cred",
+        token_version=5, websocket=old_socket)
+    replacement = terminal.DomainClientConnection(
+        connection_id="replacement", client_id=73, credential_id="cred",
+        token_version=5, websocket=new_socket)
+    registry = {73: original}
+    observed = []
+    replace_after_first = False
+
+    async def send(socket, payload):
+        observed.append((socket, payload["type"]))
+        if replace_after_first and socket is old_socket:
+            registry[73] = replacement
+
+    monkeypatch.setattr(terminal, "DOMAIN_CLIENTS", registry)
+    monkeypatch.setattr(terminal, "_send_json", send)
+
+    async def exercise():
+        nonlocal replace_after_first
+        monkeypatch.setattr(terminal, "LOCK", asyncio.Lock())
+        payload = {"type": "close", "session_id": "original-session"}
+        assert not await terminal._send_to_domain_agent(73, payload)
+        assert not observed
+        assert await terminal._send_to_domain_agent(
+            73, payload, expected_connection_id="original")
+        registry[73] = replacement
+        assert not await terminal._send_to_domain_agent(
+            73, payload, expected_connection_id="original")
+        assert not await terminal._send_to_domain_agent(
+            73, payload, expected_connection=original)
+        assert observed == [(old_socket, "close")]
+
+        # A multi-message staged script must never hop to a new agent halfway.
+        registry[73] = original
+        replace_after_first = True
+        browser = SimpleNamespace(client_id=73, agent_session_id="original-session",
+                                  agent_connection_id="original", websocket=browser_socket)
+        assert not await terminal._stage_script_v2(browser, filename="fixture.sh",
+                                                   content_b64="eA==")
+        assert observed == [(old_socket, "close"), (old_socket, "input"),
+                            (browser_socket, "error")]
+        assert registry[73] is replacement
+
+    asyncio.run(exercise())
+
+
 def test_pool_pressure_snapshot_is_query_free(database, monkeypatch):
     engine, _ = database
     monkeypatch.setattr(db, "engine", engine)

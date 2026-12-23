@@ -341,7 +341,19 @@ class TerminalV2ContractTests(unittest.TestCase):
         self.assertIn("agent_close_sent: bool = False", router)
         self.assertIn("and not browser.agent_close_sent", router)
         self.assertIn("browser.agent_close_sent = await _send_to_domain_agent", router)
-        self.assertIn("if domain_conn and not removed_browser.agent_close_sent", router)
+        self.assertIn("if not removed_browser.agent_close_sent:", router)
+        self.assertIn("removed_browser.agent_close_sent = await _send_to_domain_agent", router)
+        # Both explicit and final close must remain idempotent and bound to the
+        # original socket. All browser/agent session sends must be bound.
+        calls = [node for node in ast.walk(ast.parse(router))
+                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                 and node.func.id == "_send_to_domain_agent"]
+        self.assertGreaterEqual(len(calls), 8)
+        for call in calls:
+            self.assertTrue({"expected_connection", "expected_connection_id"} &
+                            {kw.arg for kw in call.keywords}, ast.unparse(call))
+        self.assertIn("expected_connection_id=removed_browser.agent_connection_id", router)
+        self.assertIn("expected_connection_id=browser.agent_connection_id", router)
 
 
 

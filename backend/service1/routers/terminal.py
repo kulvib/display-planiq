@@ -446,10 +446,17 @@ def _get_terminal_domain_credential_from_ws(websocket: WebSocket, *, client_id: 
 
 
 async def _send_to_domain_agent(client_id: int, payload: dict[str, Any], *,
-                                expected_connection: DomainClientConnection | None = None) -> bool:
+                                expected_connection: DomainClientConnection | None = None,
+                                expected_connection_id: str | None = None) -> bool:
+    # Session traffic must always target the exact authenticated agent that
+    # owned the session. A new socket for the same client is not that agent.
+    if expected_connection is None and not expected_connection_id:
+        return False
     async with LOCK:
         conn = DOMAIN_CLIENTS.get(client_id)
-    if conn is None or (expected_connection is not None and conn is not expected_connection):
+    if (conn is None
+            or (expected_connection is not None and conn is not expected_connection)
+            or (expected_connection_id is not None and conn.connection_id != expected_connection_id)):
         return False
     try:
         await _send_json(conn.websocket, payload)
@@ -655,6 +662,7 @@ async def terminal_domain_agent_ws(websocket: WebSocket, client_id: int):
                 await _send_to_domain_agent(
                     client_id,
                     {"type": "resize", "session_id": session_id, "cols": browser.cols, "rows": browser.rows},
+                    expected_connection=conn,
                 )
     except WebSocketDisconnect:
         pass
@@ -852,7 +860,8 @@ async def _stage_script_v2(browser: BrowserSession, *, filename: str, content_b6
 
     clean_name = "".join(ch for ch in filename if ch.isalnum() or ch in "._-").strip(".-")[:80] or "clipboard.sh"
     agent_session_id = browser.agent_session_id
-    if not agent_session_id:
+    agent_connection_id = browser.agent_connection_id
+    if not agent_session_id or not agent_connection_id:
         await _send_json(browser.websocket, {"type": "error", "message": "Terminalsessionen er ikke aktiv"})
         return False
     remote_path = f"/tmp/clientflow-{agent_session_id[:12]}-{clean_name}"
@@ -871,6 +880,7 @@ async def _stage_script_v2(browser: BrowserSession, *, filename: str, content_b6
         if not await _send_to_domain_agent(
             browser.client_id,
             {"type": "input", "session_id": agent_session_id, "data": piece, "encoding": "utf-8"},
+            expected_connection_id=agent_connection_id,
         ):
             await _send_json(browser.websocket, {"type": "error", "message": "Scriptet kunne ikke stages på klienten."})
             return False
@@ -1228,7 +1238,8 @@ async def terminal_browser_ws(
                 if browser.agent_session_id == deadline.session_id and not browser.agent_close_sent:
                     try:
                         browser.agent_close_sent = await asyncio.wait_for(_send_to_domain_agent(
-                            client_id, {"type": "close", "session_id": deadline.session_id}), timeout=3)
+                            client_id, {"type": "close", "session_id": deadline.session_id},
+                            expected_connection_id=browser.agent_connection_id), timeout=3)
                     except asyncio.TimeoutError:
                         pass
                 await _close_with_reason(websocket, code, "Terminalsession afsluttet")
@@ -1408,6 +1419,7 @@ async def terminal_browser_ws(
                     sent = await _send_to_domain_agent(
                         client_id,
                         {"type": "input", "session_id": browser.agent_session_id, "data": data, "encoding": "utf-8"},
+                        expected_connection_id=browser.agent_connection_id,
                     )
                     deadline = browser.deadline
                     if sent and deadline:
@@ -1427,6 +1439,7 @@ async def terminal_browser_ws(
                     await _send_to_domain_agent(
                         client_id,
                         {"type": "resize", "session_id": browser.agent_session_id, "cols": cols, "rows": rows},
+                        expected_connection_id=browser.agent_connection_id,
                     )
                 else:
                     await _send_json(websocket, {"type": "error", "message": "Terminalsessionen er ikke aktiv"})
@@ -1437,6 +1450,7 @@ async def terminal_browser_ws(
                     browser.agent_close_sent = await _send_to_domain_agent(
                         client_id,
                         {"type": "close", "session_id": browser.agent_session_id},
+                        expected_connection_id=browser.agent_connection_id,
                     )
                 continue
 
@@ -1484,7 +1498,6 @@ async def terminal_browser_ws(
                 pass
         async with LOCK:
             removed_browser = BROWSERS.pop(session_id, None)
-            domain_conn = DOMAIN_CLIENTS.get(client_id)
 
         logger.info(
             "terminal_browser_disconnected client_id=%s session_id=%s connection_type=terminal_browser user_id=%s mode=%s protocol=%s",
@@ -1496,13 +1509,11 @@ async def terminal_browser_ws(
             async with LOCK:
                 if V2_SESSIONS.get(agent_session_id) is removed_browser:
                     V2_SESSIONS.pop(agent_session_id, None)
-            if (domain_conn and domain_conn.connection_id == removed_browser.agent_connection_id
-                    and not removed_browser.agent_close_sent):
-                try:
-                    await _send_json(domain_conn.websocket, {"type": "close", "session_id": agent_session_id})
-                    removed_browser.agent_close_sent = True
-                except Exception:
-                    pass
+            if not removed_browser.agent_close_sent:
+                removed_browser.agent_close_sent = await _send_to_domain_agent(
+                    client_id, {"type": "close", "session_id": agent_session_id},
+                    expected_connection_id=removed_browser.agent_connection_id,
+                )
             def persist_browser_close():
                 with Session(engine) as session:
                     mark_browser_terminal_closed(session, session_id=agent_session_id, user_id=int(user.id))
