@@ -1,3 +1,4 @@
+import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -93,7 +94,21 @@ def test_livestream_browser_hold_requires_active_platform_client():
     router = read("service1/routers/livestream_v2.py")
     assert "from ..models import Client" in router
     assert "def _require_active_platform_client" in router
-    assert router.count("_require_active_platform_client(int(client_id))") >= 3
+    # Do not require the former redundant inventory SELECT. Require the exact
+    # authorized inventory row to pass the active-client guard before any
+    # viewer/command DB work, with the original control-role check for commands.
+    functions = {node.name: node for node in ast.parse(router).body
+                 if isinstance(node, ast.FunctionDef)}
+    for name, authorized_row in {
+        "browser_viewer_heartbeat": "require_hls_access(user, client_id)",
+        "browser_viewer_status": "require_hls_access(user, client_id)",
+        "browser_command": "_require_browser_control_access(user, client_id)",
+    }.items():
+        assert ast.unparse(functions[name].body[0]) == (
+            f"_require_active_platform_client({authorized_row})"
+        ), name
+    # Complemented by executable disabled/deleted/missing/foreign-client
+    # regressions with a real one-connection pool in the transport test.
 
 
 def test_remote_desktop_cleanup_preserves_actual_close_reason():

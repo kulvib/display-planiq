@@ -54,15 +54,35 @@ def test_ordinary_rd_requires_exact_live_tunnel_and_server_receipt(monkeypatch):
         checkpoint.ordinary_rd(session, rd, 7, identity, now=now)
 
 
-def test_checkpoint_is_on_the_production_managed_router_only():
+@pytest.mark.parametrize("endpoint,method", [
+    ("live-browser-checkpoint", "GET"),
+    ("live-browser-order-receipts", "GET"),
+    ("live-browser-receipt", "POST"),
+])
+def test_checkpoint_is_on_the_production_managed_router_only(endpoint, method):
     from service1.routers import clientflow_release_administration as route
-    from service1.auth import get_current_superadmin_user, oauth2_scheme
-    path = "/clientflow/release-administration/live-browser-checkpoint/{client_id}"
+    from service1.auth import (
+        get_current_superadmin_user, get_current_superadmin_user_for_io, oauth2_scheme,
+    )
+    from service1.db import get_session
+
+    path = "/clientflow/release-administration/" + endpoint + "/{client_id}"
     matches = [r for r in route.managed_router.routes if r.path == path]
-    assert len(matches) == 1 and matches[0].methods == {"GET"}
+    assert len(matches) == 1 and matches[0].methods == {method}
     assert not any(r.path == path for r in route.router.routes)
-    dependencies = {d.call for d in matches[0].dependant.dependencies}
-    assert {get_current_superadmin_user, oauth2_scheme} <= dependencies
+
+    # The I/O boundary must inherit the canonical superadmin authentication,
+    # not replace it; its cached request DB session must be the same one.
+    dependencies = {d.call: d for d in matches[0].dependant.dependencies}
+    assert {get_current_superadmin_user_for_io, oauth2_scheme} <= dependencies.keys()
+    release = dependencies[get_current_superadmin_user_for_io]
+    nested = {d.call: d for d in release.dependencies}
+    assert {get_current_superadmin_user, get_session} <= nested.keys()
+    canonical = {d.call: d for d in nested[get_current_superadmin_user].dependencies}
+    assert {oauth2_scheme, get_session} <= canonical.keys()
+    assert nested[get_session].use_cache and canonical[get_session].use_cache
+    assert nested[get_session].call is canonical[get_session].call is get_session
+    assert nested[get_session].scope == canonical[get_session].scope
 
 
 def test_relay_checkpoint_rejects_foreign_login_client_and_closed_tunnel(monkeypatch):
@@ -124,14 +144,14 @@ def test_relay_checkpoint_rejects_foreign_login_client_and_closed_tunnel(monkeyp
     assert denial_reason(failed.value) == "relay_sockets"
 
 @pytest.mark.parametrize("case,expected",[
-    ("valid",200), ("no_token",401), ("ordinary",403), ("revoked",401),
+    ("valid",200), ("no_token",401), ("canonical_denied",403), ("ordinary",403), ("revoked",401),
     ("read_write",409), ("relay_changed",409), ("relay_not_ready",409),
     ("projection_denied",409), ("database_error",409), ("non_production",503),
 ])
 def test_mounted_checkpoint_http_admission_and_transaction(case, expected, monkeypatch, caplog):
     """Exercise the actual HTTP handler; substitute only external IO in CI."""
     from contextlib import nullcontext
-    from fastapi import FastAPI, HTTPException
+    from fastapi import Depends, FastAPI, HTTPException
     from sqlalchemy.exc import SQLAlchemyError
     import logging
     caplog.set_level(logging.INFO, logger="service1.clientflow_operator_checkpoint_diagnostics")
@@ -145,7 +165,21 @@ def test_mounted_checkpoint_http_admission_and_transaction(case, expected, monke
     app.include_router(route.managed_router, prefix="/api")
     actor = SimpleNamespace(id=7, is_superadmin=case!="ordinary",
                             is_active=True, token_version=1)
-    app.dependency_overrides[auth.get_current_superadmin_user] = lambda: actor
+    auth_sessions = []
+    def auth_session():
+        resource = SimpleNamespace(closed=False)
+        def close():
+            resource.closed = True
+        resource.close = close
+        auth_sessions.append(resource)
+        yield resource
+    def canonical_user(session=Depends(db.get_session)):
+        assert auth_sessions == [session] and not session.closed
+        if case == "canonical_denied":
+            raise HTTPException(403, "Canonical superadmin denied")
+        return actor
+    app.dependency_overrides[db.get_session] = auth_session
+    app.dependency_overrides[auth.get_current_superadmin_user] = canonical_user
     monkeypatch.setattr(db, "IS_PRODUCTION", case!="non_production")
     monkeypatch.setenv("DATABASE_URL", DB_URL)
     monkeypatch.setenv("RENDER_GIT_COMMIT", "a"*40)
@@ -163,9 +197,14 @@ def test_mounted_checkpoint_http_admission_and_transaction(case, expected, monke
             raise SQLAlchemyError("secret SQL fixture")
         return SimpleNamespace(scalar_one=lambda: "off" if case=="read_write" else "on")
     connection = SimpleNamespace(begin=lambda: nullcontext(), execute=execute)
+    def connect():
+        # A separate transaction must not acquire its connection until the
+        # shared request authentication session has returned its checkout.
+        assert len(auth_sessions) == 1 and auth_sessions[0].closed
+        return nullcontext(connection)
     monkeypatch.setattr(db, "engine", SimpleNamespace(
         dialect=SimpleNamespace(name="postgresql"),
-        connect=lambda: nullcontext(connection)))
+        connect=connect))
     session = SimpleNamespace(get=lambda *args: actor)
     monkeypatch.setattr(route, "Session", lambda **kwargs: nullcontext(session))
     identities = iter([None, ("sid","tid","cred",1) if case=="relay_changed" else None])
@@ -189,6 +228,8 @@ def test_mounted_checkpoint_http_admission_and_transaction(case, expected, monke
     response = client.get(path, headers=headers)
     assert response.status_code == expected
     assert bool(observed) == (case in {"valid","relay_changed","projection_denied"})
+    if case == "canonical_denied":
+        assert sql == []
     denials = [row.getMessage() for row in caplog.records
                if row.getMessage().startswith("operator_browser_checkpoint_denied ")]
     reasons = {

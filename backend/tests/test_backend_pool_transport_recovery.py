@@ -21,7 +21,7 @@ os.environ.setdefault("FRONTEND_URL", "http://localhost:5173")
 os.environ.setdefault("CORS_ALLOW_ORIGINS", "http://localhost:5173")
 
 import pytest
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Response
 from sqlalchemy import event, text
 from sqlalchemy.pool import QueuePool
 from sqlmodel import Session, SQLModel, create_engine
@@ -183,6 +183,61 @@ def test_independent_io_auth_releases_checkout_and_hls_inventory_guard_uses_one_
                 SimpleNamespace(id=12, is_superadmin=False, is_admin=False,
                                 role="viewer", organization_id=-123), "73")
         assert denied.value.status_code == 403
+    finally:
+        event.remove(engine, "before_cursor_execute", on_read)
+
+
+@pytest.mark.parametrize("endpoint", ["heartbeat", "status", "command"])
+@pytest.mark.parametrize("state,expected", [
+    ("disabled", 403), ("deleted", 403), ("missing", 404), ("foreign_org", 403),
+])
+def test_browser_lifecycle_denial_is_checked_before_domain_work_in_one_read(
+    database, monkeypatch, endpoint, state, expected,
+):
+    engine, _ = database
+    monkeypatch.setattr(livestream_media, "engine", engine)
+    user = SimpleNamespace(id=11, is_superadmin=True, is_active=True, token_version=7)
+    client_id = "73"
+    if state in {"disabled", "deleted"}:
+        with Session(engine) as session:
+            row = session.get(Client, 73)
+            if state == "disabled":
+                row.status = "disabled"
+            else:
+                row.deleted_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            session.add(row)
+            session.commit()
+    elif state == "missing":
+        client_id = "999"
+    else:
+        user = SimpleNamespace(id=12, is_superadmin=False, is_admin=False,
+                               role="bruger", organization_id=-123)
+
+    def unexpected_domain_session(*args, **kwargs):
+        pytest.fail("Denied client must not open a Livestream domain session")
+    monkeypatch.setattr(livestream_v2, "Session", unexpected_domain_session)
+    reads = []
+    def on_read(_conn, _cursor, sql, _params, _ctx, _many):
+        if sql.lstrip().upper().startswith("SELECT"):
+            reads.append(sql)
+    event.listen(engine, "before_cursor_execute", on_read)
+    try:
+        with pytest.raises(HTTPException) as denied:
+            if endpoint == "heartbeat":
+                livestream_v2.browser_viewer_heartbeat(
+                    client_id, livestream_v2.ViewerHeartbeatBody(viewer_id="fixture"),
+                    Response(), user=user, token="fixture",
+                )
+            elif endpoint == "status":
+                livestream_v2.browser_viewer_status(client_id, Response(), user=user)
+            else:
+                livestream_v2.browser_command(
+                    client_id, livestream_v2.BrowserCommandBody(action="livestream_start"),
+                    Response(), user=user,
+                )
+        assert denied.value.status_code == expected
+        assert len(reads) == 1
+        assert engine.pool.checkedout() == 0
     finally:
         event.remove(engine, "before_cursor_execute", on_read)
 
