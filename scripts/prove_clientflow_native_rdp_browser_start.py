@@ -6,6 +6,7 @@ Only the root authorization and credentials are synthetic. No external
 network, real GNOME login, machine deployment, release PASS or secret logging.
 """
 import argparse
+import bisect
 import asyncio
 from contextlib import contextmanager, ExitStack
 from datetime import datetime, timedelta, timezone
@@ -35,6 +36,7 @@ from clientflow_runtime import native_rdp_qualification_assets as assets  # noqa
 from clientflow_runtime import native_rdp_qualification_agent as agent  # noqa: E402
 from clientflow_runtime import native_rdp_qualification_worker as worker  # noqa: E402
 from clientflow_runtime import native_rdp_qualification_wire as protocol  # noqa: E402
+from clientflow_runtime.livestream_uploader import LOW_LATENCY_SEGMENT_WINDOW  # noqa: E402
 
 
 def root_sealer():
@@ -184,14 +186,44 @@ async def prove(raw):
     print("NATIVE_RDP_REAL_BROWSER_WORKER_START=PASS")
 
 
+# I604: relative, anonymized 23 Dec physical publication and response timing.
+# Sequence is the publisher's uploaded manifest-tail sequence, not a decoded
+# historical manifest. Startup and the continuation beyond the capture are
+# synthetic; no production URL, request ID, credential or media is replayed.
+PUBLISHED_TAIL_PROFILE=(
+    (4.71, 1), (6.77, 3), (9.64, 5), (12.58, 8), (16.47, 11),
+    (19.92, 15), (22.44, 18), (27.41, 21), (31.98, 26), (35.3, 31),
+    (36.57, 34), (38.88, 35), (40.57, 37), (44.2, 39), (49.2, 43),
+    (56.07, 48), (63.11, 55), (64.49, 61), (65.46, 63), (66.23, 64),
+    (68.02, 65), (68.85, 66), (69.63, 67), (70.47, 68), (71.28, 69),
+    (73.08, 70), (74.68, 72), (75.97, 73), (76.77, 74), (77.58, 75),
+    (78.38, 76), (79.37, 77), (80.28, 78), (81.08, 79), (82.46, 80),
+    (84.58, 81), (85.69, 83), (86.48, 84), (87.27, 85), (88.09, 86),
+    (89.57, 87), (90.37, 88), (91.18, 89), (91.98, 90), (93.37, 91),
+)
+RESPONSE_MS_PROFILE=(
+    807, 732, 627, 704, 890, 664, 805, 1811, 678, 796,
+    1151, 750, 724, 727, 1259, 714, 858, 743, 705, 698,
+    729, 668, 679, 692, 1791, 1402, 683, 723, 727, 799,
+    1090, 657, 695, 689, 697, 721, 1264, 709, 658, 714,
+    1925, 816, 665, 661, 740, 698, 789, 1329, 648, 688,
+    671, 724, 3395, 3937, 2291,
+)
+
+
 class CoordinatedFixture:
     """Synthetic HLS only; actual Python orchestration and browser are unmocked."""
 
     generation="12345678-1234-4234-8234-123456789abc"
 
-    def __init__(self,folder,*,response_delay=0.0,challenge_short_switch=False):
+    def __init__(self,folder,*,response_delay=0.0,challenge_short_switch=False,replay_publication=False):
         self.folder=folder
         self.response_delay=response_delay
+        self.replay_publication=replay_publication
+        self.response_index=0
+        self.profile_stamps=tuple(t for t,_ in PUBLISHED_TAIL_PROFILE)
+        if replay_publication:
+            assert LOW_LATENCY_SEGMENT_WINDOW>=2
         self.challenge_state="waiting" if challenge_short_switch else "disabled"
         self.advertised=set()
         self.lock=threading.Lock()
@@ -210,11 +242,37 @@ class CoordinatedFixture:
                 self.counts["denied"]+=1
             raise
 
+    def delay(self,operation):
+        if operation=="close":
+            return 0
+        with self.lock:
+            if not self.replay_publication:
+                return self.response_delay
+            number=self.response_index
+            self.response_index+=1
+            return RESPONSE_MS_PROFILE[number]/1000 if number<len(RESPONSE_MS_PROFILE) else self.response_delay
+
+    def _published_span(self,now):
+        if not self.replay_publication:
+            base=min(225,max(0,int(now-self.started)))
+            return base,base+7
+        elapsed=max(0,now-self.started)
+        index=bisect.bisect_right(self.profile_stamps,elapsed)-1
+        if index<0:
+            return None
+        tail=PUBLISHED_TAIL_PROFILE[index][1]
+        if index==len(PUBLISHED_TAIL_PROFILE)-1:
+            tail=min(239,tail+int(elapsed-self.profile_stamps[-1]))
+        return max(0,tail-LOW_LATENCY_SEGMENT_WINDOW+1),tail
+
     def _playlist(self,now):
-        base=min(225,max(0,int(now-self.started)))
+        span=self._published_span(now)
+        if span is None:
+            raise ValueError("Fixture manifest not published yet")
+        base,tail=span
         lines=["#EXTM3U","#EXT-X-VERSION:3","#EXT-X-TARGETDURATION:1",
                "#EXT-X-MEDIA-SEQUENCE:"+str(base)]
-        for n in range(base,base+8):
+        for n in range(base,tail+1):
             lines.extend(("#EXTINF:1.0,",f"g-{self.generation}-segment-{n:09d}.ts"))
         return ("\n".join(lines)+"\n").encode("ascii")
 
@@ -255,7 +313,11 @@ class CoordinatedFixture:
                             self.challenge_state="armed"
                         lease["source"]=source
                         self.events.append((viewer,source,now))
-                result={"viewer_id":viewer,"generation_id":self.generation,"generation_state":"running"}
+                # Synthetic readiness becomes running when the first media
+                # is actually published. This does not claim the historical
+                # heartbeat body was recorded.
+                state="running" if self._published_span(now) is not None else "starting"
+                result={"viewer_id":viewer,"generation_id":self.generation,"generation_state":state}
                 self.counts["heartbeat"]+=1
             elif operation=="leave":
                 lease=self.leases[viewer]
@@ -277,7 +339,12 @@ class CoordinatedFixture:
                     return playlist,"application/vnd.apple.mpegurl"
                 match=re.fullmatch("g-"+re.escape(self.generation)+r"-(segment-[0-9]{9}\.ts)",name)
                 assert match is not None
-                if self.challenge_state=="armed" and len(self.leases)==1 and name.encode("ascii") in self.advertised:
+                if (self.challenge_state=="armed" and len(self.leases)==1
+                        and name.encode("ascii") in self.advertised
+                        and (not self.replay_publication or name.encode("ascii") not in playlist)):
+                    # The empirical profile must naturally roll over the
+                    # segment. Only the standalone regular fixture may model
+                    # an injected publication race.
                     # Model a single publication race: the browser has actually
                     # read this segment in a playlist, and the same generation
                     # advances before it asks for the bytes. Keep files intact.
@@ -357,8 +424,9 @@ def coordinated_https_fixture(fixture,folder,raw):
                 assert len(body)==length
                 value=protocol.coordinated_value(json.loads(body,
                     object_pairs_hook=protocol._pairs,parse_constant=protocol._constant))
-                if value["operation"]!="close" and fixture.response_delay:
-                    time.sleep(fixture.response_delay)
+                delay=fixture.delay(value["operation"])
+                if delay:
+                    time.sleep(delay)
                 data,mime=fixture.request(value)
                 assert mime==protocol.coordinated_mime(value)
                 assert type(data) is bytes and 0<len(data)<=(
@@ -508,14 +576,23 @@ async def prove_coordinated(raw):
         await asyncio.to_thread(subprocess.run,["ffmpeg","-hide_banner","-loglevel","error",
             "-f","lavfi","-i","testsrc2=size=320x180:rate=10","-t","240","-an","-c:v","libx264",
             "-preset","ultrafast","-pix_fmt","yuv420p","-g","10","-keyint_min","10","-sc_threshold","0",
+            "-b:v","4500k","-minrate","4500k","-maxrate","4500k","-bufsize","9000k",
+            "-x264-params","nal-hrd=cbr",
             "-bf","0","-f","hls","-hls_time","1","-hls_list_size","0",
             "-hls_segment_filename",str(folder/"segment-%09d.ts"),str(folder/"all.m3u8")],
             check=True,timeout=60)
         await asyncio.to_thread(prove_coordinated_rollover,raw,folder)
-        # I603: observed live successful request median was 724 ms (46
-        # HTTP 200 responses); approximate that *constant* server-side cost
-        # without pretending to replay the full live network or DB workload.
-        fixture=CoordinatedFixture(folder,response_delay=.72,challenge_short_switch=True)
+        # I604: match the publisher's actual trimmed window and relative
+        # publication replay, plus the observed ordered request-duration
+        # samples. The operation mix is synthetic, not a raw live replay.
+        # Beyond the captured profile continue with a regular 1s publication
+        # and representative 0.72s response delay to complete the lifecycle.
+        fixture=CoordinatedFixture(folder,response_delay=.72,challenge_short_switch=True,
+                                   replay_publication=True)
+        print("COORDINATED_CI_REPLAY="+json.dumps({
+            "published_window":LOW_LATENCY_SEGMENT_WINDOW,
+            "publication_samples":len(PUBLISHED_TAIL_PROFILE),
+            "response_duration_samples":len(RESPONSE_MS_PROFILE)},sort_keys=True),flush=True)
         request=stack.enter_context(coordinated_https_fixture(fixture,folder,raw))
         wire=FixtureWorkerWire(request)
         loop=asyncio.get_running_loop()
