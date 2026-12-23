@@ -3273,3 +3273,59 @@ ordinary fallback and full 33-gate contract; historical 1270 evidence
 does not qualify the successor. Unattended release-chain transitions
 and admission evidence collection still need a separately reviewed
 automation improvement; this registration does not change those flows.
+
+### I597 — 1272 immutable successor source preparation
+
+PR #651 builds on main `376fe9b557ee6026c28b8444ff7e98ecaf0d1429`
+and the exact I596 source `afed39da7bfe6d924f9ed8a83a53673c2eb93f7d`.
+CI 51168491201 and PostgreSQL smoke 51168491150 completed successfully.
+The coordinated worker job 158031950739 explicitly reported
+`COORDINATED_REAL_HTTPS_CHUNKED=PASS` and
+`COORDINATED_REAL_PYTHON_WORKER=PASS`. It exercised the real candidate
+HTTPS reader under certificate and hostname verification, plus actual
+Chromium playback, short tab switch, hidden and absolute expiry, restart
+and viewer retirement. Its HLS and RD are synthetic fixture stand-ins;
+it is not a physical PASS or proof of the actual Render response framing.
+See I595/I596 in CLIENTFLOW_I427_FUNCTIONAL_RDP_DIAGNOSIS.md.
+
+I589 observed physical 1271 at 30/33 PASS, zero FAIL and three
+NOT_OBSERVED (coordinated RD/livestream, Control Room and calendar).
+I594 independently confirmed functional RDP but not the coordinated
+browser receipt. No historical qualification is copied into 1272.
+
+The reviewed registry remains disabled at revision 21, retains
+1255/1270/1271 and has 1271 as its reviewed high-water. Its exact bytes
+and predecessor chain are preserved. The unchanged generic candidate
+admission contract was executed locally on the new version/sequence and
+exact fetched review dependencies: 21 ordinary archive sources and
+22 reviewed registrations, with closed catalog and platform/security
+policy intact. The existing unpublished-inventory checker accepted
+the observed GitHub inventory of 46 tag names, 46 releases and 46
+release asset names (no 1272 collision). These are point-in-time
+source-preparation observations, not build authority.
+
+Advance only client/VERSION (1.4.22), client/release/release-input.json
+(sequence 1272), documentation and corresponding source checksums on
+this branch. Preserve existing I595/I596 runtime and test changes.
+The full required PR CI must pass again on the resulting commit before
+separate merge approval. On green exact main CI the canonical automatic
+build admission must independently repeat source, complete remote
+inventory and prior build attempt checks. Only proceed via the canonical
+unsigned build, compatibility matrix, approval/immutable archive,
+independent general archive audit, reconciliation, closed successor
+review and exact recovery/local-pair registration. If any workflow
+handoff is absent, inspect the actual run and its admission conditions;
+do not infer success, overwrite artifacts or bypass a missing stage.
+
+After authorized deployment and installation through the established
+recovery lifecycle, independently observe fresh unattended browser,
+coordinated RD/HLS and shared Control Room proof on Viborg1 (client 3).
+Use the new content-free phase logs to identify any remaining blocker;
+retain ordinary signed-browser fallback as a distinct proof path.
+The ordinary target is 32/32 with calendar tracked separately (all 33
+existing qualification checks and their acceptance predicates remain).
+Do not reset attempts, weaken timing/authentication, or treat synthetic
+CI or the green workflow conclusion alone as a physical PASS.
+
+This source proposal grants no merge, build dispatch, signing, archive,
+registration, promotion, installation, deployment or release authority.
