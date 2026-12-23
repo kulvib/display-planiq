@@ -146,3 +146,54 @@ expiry and journal validation remain unchanged. No new writes, polls,
 database tier, pool change, schema or client release. Require unit tests
 and isolated real-PostgreSQL competing Client update regression, then
 the ordinary post-deployment observer. The 29/32 is not a new 32/32 claim.
+
+## I658 end-to-end media transfer and receipt recovery (2026-12-23)
+
+On deployed main `235e14c8a325e6dd75f2db568b14efc5d41321d0`, Viborg1
+(1272 / 1.4.22) exhausted three attempts in the same boot/installation
+epoch. The 18:59 UTC worker failure coincided with the eighth sequential
+media request ending HTTP 499 after the aggregate agent transfer deadline,
+with 7 successful requests and no browser resource exhaustion. The 19:05 UTC
+attempt was denied by viewer exclusivity; that denial is required. The
+19:12 UTC attempt fetched all 8 assets, then the socket worker deactivated
+successfully at 19:12:51 UTC. No complete/fail request reached Render before
+claim expiry. The exact third failure cause is not established by the logs.
+
+* Transfer the exact ordered snapshot in one authenticated media-bundle
+  request, one client lock, one current execution identity check, and one
+  bounded database transaction. Every listed asset is independently
+  digest/size checked by server, agent and isolated worker. Both ends retain
+  24 MiB/8 MiB total/item guards; close the database session before returning
+  bytes. No new storage, schema, idle polling, credential or connection pool.
+  A legacy backend's missing endpoint (404/405) alone permits fallback to
+  the existing per-asset path. No fallback on an explicit denial. One
+  transient batch redelivery is allowed only within the original aggregate
+  13-second transfer budget. Verify the finite bytes before opening the
+  socket worker, whose existing 12-second idle and 15-second transfer limits
+  remain unchanged.
+* The final receipt has at most one exact retry on transient transport or
+  server failure, within a conservative local budget and the original
+  independently enforced 60-second lease/180-second job deadline. A
+  process-local one-entry digest ticket cannot create evidence: only the
+  exact already committed VERIFIED row, matching live authenticated
+  credential, claim digest, historical epoch, result and original deadline
+  may be acknowledged without another write. A rolled-back transaction
+  requires full validation on retry. Do not send a contradictory failure
+  after an uncertain completion. The existing observer and journal remain
+  authoritative; a restart loses the transient acknowledgment only.
+* Fixed content-free local agent phase logs distinguish media, socket, result,
+  source geometry, completion delivery and failure delivery. No raw screen,
+  claim token, credential, result values or exception text is logged.
+* Require the original qualification criteria, viewer exclusivity, three
+  attempts per epoch, cooldown, RD/Livestream simultaneous receipt and
+  same-document Control Room proof, and all current release safeguards.
+  The next candidate needs new installed client bytes; source identity
+  1.4.23/1273 is proposed against closed registry revision 22. Automatic
+  green-main admission must independently verify inventory and all predecessor
+  gates; source preparation is not build, promotion, installation or deployment
+  approval. Validate real PostgreSQL rollback/commit/replay, exact byte
+  contracts, denial and legacy compatibility, failures before and after the
+  worker, and the complete required CI suite. Then measure actual database
+  transactions, media/receipt latency and ordinary 32-gate evidence on the
+  exact reviewed deployment/client release. Calendar remains separately
+  required for 33/33. No historical or synthetic proof is counted as a PASS.

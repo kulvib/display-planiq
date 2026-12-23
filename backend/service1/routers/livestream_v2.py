@@ -406,6 +406,24 @@ def browser_qualification_media(client_id:int,job_id:str,name:str,body:RenewBody
     return response
 
 
+@router.post("/livestream-agent/clients/{client_id}/qualification-browser/{job_id}/media-bundle")
+def browser_qualification_media_bundle(client_id:int,job_id:str,body:RenewBody,
+                                       authorization:Optional[str]=Header(default=None)):
+    with Session(engine) as session:
+        credential=require_agent_token(session,authorization,client_id=client_id)
+        row=_browser_job(session,client_id,job_id)
+        try:
+            data=browser_qualification.read_bundle(session,row,credential,body.claim_token,datetime.now(timezone.utc))
+        except browser_qualification.DENIED as exc:
+            logging.getLogger("uvicorn.error").info(
+                "machine_browser_qualification_bundle_denied phase=%s",
+                browser_qualification.pending_phase(exc))
+            raise HTTPException(409,"Exact browser qualification media unavailable") from exc
+    response=Response(data,media_type="application/octet-stream")
+    _no_cache(response)
+    return response
+
+
 @router.post("/livestream-agent/clients/{client_id}/qualification-browser/{job_id}/complete")
 def browser_qualification_complete(client_id:int,job_id:str,body:CompleteBody,
                                    authorization:Optional[str]=Header(default=None)):

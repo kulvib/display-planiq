@@ -105,6 +105,19 @@ def verify_asset(item, data):
     return data
 
 
+def unpack_bundle(header, data):
+    """Validate all exact ordered bytes before forwarding any to the worker."""
+    validate_header(header)
+    require(isinstance(data,bytes) and len(data)==sum(item["size"] for item in header["assets"]))
+    offset=0
+    view=memoryview(data)
+    for item in header["assets"]:
+        end=offset+item["size"]
+        require(hashlib.sha256(view[offset:end]).hexdigest()==item["sha256"])
+        offset=end
+    return view
+
+
 def asset_fingerprint(header):
     return hashlib.sha256(json.dumps(header["assets"],sort_keys=True,separators=(",",":"),
         ensure_ascii=True).encode("ascii")).hexdigest()

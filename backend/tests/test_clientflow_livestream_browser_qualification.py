@@ -1058,3 +1058,277 @@ def test_marker_publication_clock_after_samples_preserves_original_budget(monkey
     with caplog.at_level("INFO",logger="uvicorn.error"):
         assert q.visual_candidate(db,3,runtime_commit="a"*40,now=now) is None
     assert "phase=marker_budget" in caplog.text and row.state==q.WAITING
+
+
+def complete_bundle_fixture(immutable_running_job,tmp_path):
+    db,row,credential,claim,now,cache,media,*_=immutable_running_job
+    snap=row.payload["snapshot"]
+    cache.discard(row.id)
+    modules={name:("exact-"+name).encode() for name in ("hls.js","frame.mjs","proof.mjs")}
+    for name,value in modules.items():
+        (tmp_path/name).write_bytes(value)
+    snap["assets"]=[q.asset(name,value) for name,value in modules.items()]+snap["assets"]
+    cache.store(row.id,GEN,snap,media,ttl=30)
+    assets={**modules,"index.m3u8":snap["playlist"].encode("ascii"),**media}
+    return b"".join(assets[item["name"]] for item in snap["assets"])
+
+
+@pytest.mark.parametrize("damage",[None,"claim","credential","expired","generation",
+    "geometry","viewer","stop","other_viewer","retired","digest","descriptor","oversize"])
+def test_bundle_revalidates_once_and_preserves_every_asset_boundary(
+        monkeypatch,immutable_running_job,tmp_path,damage):
+    from service1 import livestream_v2 as ls
+    db,row,credential,claim,now,cache,media,viewer,status,generation=immutable_running_job
+    expected=complete_bundle_fixture(immutable_running_job,tmp_path)
+    original=q.context
+    contexts=[]
+    def context(*a,**kw):
+        contexts.append(1)
+        return original(*a,**kw)
+    monkeypatch.setattr(q,"context",context)
+    if damage=="claim": claim="wrong"
+    if damage=="credential": credential.id="other"
+    if damage=="expired": row.lease_expires_at=now
+    if damage=="generation": generation.id=str(uuid.uuid4())
+    if damage=="geometry": status.status_payload["capture_geometry"]["width"]=1280
+    if damage=="viewer": viewer.ended_at=now
+    if damage=="stop": monkeypatch.setattr(ls,"explicit_stop_latched",lambda *_:True)
+    if damage=="other_viewer": monkeypatch.setattr(ls,"active_viewer_count",lambda *_:2)
+    if damage=="retired": cache.discard(row.id)
+    if damage=="digest": (tmp_path/"proof.mjs").write_bytes(b"bad")
+    if damage=="descriptor": row.payload["snapshot"]["assets"][0]["name"]="secret"
+    if damage=="oversize": monkeypatch.setattr(q,"MAX_TOTAL",len(expected)-1)
+    if damage:
+        with pytest.raises(q.BrowserQualificationPending):
+            q.read_bundle(db,row,credential,claim,now,asset_root=tmp_path)
+        assert len(contexts)<=1
+    else:
+        assert q.read_bundle(db,row,credential,claim,now,asset_root=tmp_path)==expected
+        assert bytes(wire.unpack_bundle(q._header(row),expected))==expected
+        assert len(contexts)==1
+    assert row.state==q.RUNNING and not getattr(row,"result",None)
+
+
+@pytest.mark.parametrize("damage",["truncated","extra","corrupt","reordered","descriptor"])
+def test_bundle_client_checks_every_byte_before_worker(damage):
+    row,header,_=fixture()
+    parts=[("asset-"+item["name"]).encode() for item in header["assets"]]
+    header["assets"]=[q.asset(item["name"],part) for item,part in zip(header["assets"],parts)]
+    data=b"".join(parts)
+    assert bytes(wire.unpack_bundle(header,data))==data
+    if damage=="truncated": data=data[:-1]
+    if damage=="extra": data+=b"x"
+    if damage=="corrupt": data=b"x"+data[1:]
+    if damage=="reordered": data=b"".join(parts[::-1])
+    if damage=="descriptor": header["assets"][0]["sha256"]="0"*64
+    with pytest.raises(ValueError):
+        wire.unpack_bundle(header,data)
+
+
+@pytest.mark.parametrize("damage",[None,"claim","credential","revoked","proof","epoch",
+                                    "deadline","restart","rolled_back","persisted_result","failed"])
+def test_completion_redelivery_acknowledges_only_original_durable_proof(
+        monkeypatch,immutable_running_job,damage):
+    db,row,credential,claim,now,cache,media,viewer,status,generation=immutable_running_job
+    _,_,result=fixture()
+    result={**result,"job_id":row.id,"asset_sha256":q._fingerprint(q._header(row))}
+    monkeypatch.setattr(q,"_completion_ack",q.CompletionAcknowledgment())
+    monkeypatch.setattr(q.managed,"require_quiescent_release_authority",lambda *a,**kw:None)
+    writes=[]
+    db.add=writes.append
+    expires=row.lease_expires_at
+    q.finish(db,row,credential,claim,now,result=result)
+    assert row.state==q.VERIFIED and len(writes)==2
+    assert row.claim_token_digest is None and row.lease_expires_at is None
+    completed=row.completed_at
+    if damage=="claim": claim="different"
+    if damage=="credential": credential.token_version=2
+    if damage=="revoked": credential.revoked_at=now
+    if damage=="proof": result={**result,"metrics":{**result["metrics"],"media_advance_ms":301}}
+    if damage=="epoch": row.payload["binding"]["runtime_commit"]="b"*40
+    if damage=="deadline": now=expires
+    if damage=="restart": monkeypatch.setattr(q,"_completion_ack",q.CompletionAcknowledgment())
+    if damage=="rolled_back": row.state=q.RUNNING
+    if damage=="failed": row.state=q.FAILED
+    if damage=="persisted_result": row.result={**row.result,"metrics":{**row.result["metrics"],"media_advance_ms":302}}
+    # No fresh visual proof can be manufactured on a duplicate.
+    monkeypatch.setattr(q,"verify_visual_binding",lambda *a,**kw:pytest.fail("Duplicate performed new proof"))
+    if damage is None:
+        q.finish(db,row,credential,claim,now,result=result)
+    else:
+        with pytest.raises(q.BrowserQualificationPending):
+            q.finish(db,row,credential,claim,now,result=result)
+    assert len(writes)==2 and row.completed_at==completed
+
+
+@pytest.mark.parametrize("status,expected_paths",[
+    (None,["/media-bundle"]), (404,["/media-bundle"]+["/media"]*7),
+    (405,["/media-bundle"]+["/media"]*7), (409,["/media-bundle"]),
+    (403,["/media-bundle"]), (503,["/media-bundle","/media-bundle"])])
+def test_agent_batch_negotiation_and_bounded_retry(monkeypatch,status,expected_paths):
+    from clientflow_runtime import livestream_browser_agent as agent
+    row,header,_=fixture()
+    parts={item["name"]:("asset-"+item["name"]).encode() for item in header["assets"]}
+    header["assets"]=[q.asset(name,data) for name,data in parts.items()]
+    calls=[]
+    def request(method,path,**kw):
+        route="/media-bundle" if path.endswith("/media-bundle") else "/media"
+        calls.append(route)
+        assert 0<kw["timeout"]<=13
+        assert kw["max_response_bytes"]>0
+        if len(calls)==1 and status:
+            raise agent.TransportError("private",status_code=status)
+        data=b"".join(parts.values()) if route=="/media-bundle" else parts[path.rsplit("/",1)[1]]
+        return SimpleNamespace(body=data)
+    transport=SimpleNamespace(request=request)
+    monkeypatch.setattr(agent.time,"monotonic",lambda:100.)
+    call=lambda:agent.fetch_media(transport,"/job",{"claim_token":"private"},header,113.)
+    if status in (409,403):
+        with pytest.raises(agent.TransportError):
+            call()
+    else:
+        assert bytes(call())==b"".join(parts.values())
+    assert calls==expected_paths
+
+
+@pytest.mark.parametrize("first,expected,success",[
+    (None,1,True),(503,2,True),(408,2,True),(409,1,False),(403,1,False),
+    ("socket",2,True),("malformed",2,True),("expired",1,False),("persistent",2,False)])
+def test_agent_final_receipt_redelivery_preserves_exact_payload_and_original_budget(
+        monkeypatch,capsys,first,expected,success):
+    from clientflow_runtime import livestream_browser_agent as agent
+    row,header,result=fixture()
+    calls=[]
+    clock=[100.]
+    monkeypatch.setattr(agent.time,"monotonic",lambda:clock[0])
+    monkeypatch.setattr(agent,"require_job_geometry",lambda *_:None)
+    def submit(method,path,**kw):
+        calls.append((path,kw["json_body"],kw["timeout"]))
+        if first=="persistent" or (len(calls)==1 and first is not None):
+            if first=="socket": raise OSError("private")
+            if first=="malformed": return {"ok":False}
+            if first=="expired":
+                clock[0]=155.
+                raise OSError("private")
+            raise agent.TransportError("private",status_code=503 if first=="persistent" else first)
+        return {"ok":True}
+    transport=SimpleNamespace(json_request=submit)
+    call=lambda:agent.submit_completion(transport,"/job",{"claim_token":"private"},header,result,155.)
+    if success:
+        call()
+    else:
+        with pytest.raises(agent.CompletionUncertain):
+            call()
+    assert len(calls)==expected
+    assert all(path=="/job/complete" and data=={"claim_token":"private","result":result}
+               and 0<timeout<=8 for path,data,timeout in calls)
+    assert "private" not in capsys.readouterr().out
+
+
+def test_agent_validates_snapshot_before_socket_activation(monkeypatch):
+    from clientflow_runtime import livestream_browser_agent as agent
+    row,header,result=fixture()
+    phases=[]
+    monkeypatch.setattr(agent,"require_job_geometry",lambda *_:phases.append("geometry"))
+    def fetch(*a):
+        phases.append("fetch")
+        raise ValueError("private")
+    monkeypatch.setattr(agent,"fetch_media",fetch)
+    monkeypatch.setattr(agent.socket,"socket",lambda *_:pytest.fail("Unverified media activated worker"))
+    transport=SimpleNamespace(credential=SimpleNamespace(client_id=27))
+    with pytest.raises(ValueError):
+        agent.run_job(transport,{"header":header,"claim_token":"x"*32})
+    assert phases==["geometry","fetch"]
+
+
+def test_agent_uncertain_completion_never_sends_contradictory_failure(monkeypatch,tmp_path):
+    from clientflow_runtime import livestream_browser_agent as agent
+    _,header,_=fixture()
+    producer=tmp_path/"producer.json"
+    producer.write_text('{"state":"running"}')
+    monkeypatch.setattr(agent,"PRODUCER_STATUS_PATH",producer)
+    monkeypatch.setattr(agent,"capability",lambda:1)
+    def uncertain(*a):
+        raise agent.CompletionUncertain("private")
+    monkeypatch.setattr(agent,"run_job",uncertain)
+    requests=[]
+    def request(method,path,**kw):
+        requests.append(path)
+        assert path.endswith("/claim")
+        return {"offer":{"header":header,"claim_token":"x"*32}}
+    stopped=SimpleNamespace(wait=lambda _:bool(requests))
+    agent.worker(SimpleNamespace(credential=SimpleNamespace(client_id=27),json_request=request),stopped)
+    assert len(requests)==1
+
+
+def test_bounded_http_media_body_does_not_read_unbounded_response(monkeypatch):
+    from clientflow_runtime import net
+    import io
+    calls=[]
+    class Response(io.BytesIO):
+        status=200
+        headers={}
+        def read(self,size=-1):
+            calls.append(size)
+            return super().read(size)
+    transport=object.__new__(net.DomainTransport)
+    transport._ssl_context=None
+    monkeypatch.setattr(net,"urlopen",lambda *a,**kw:Response(b"a"*100))
+    with pytest.raises(net.TransportError,match="exceeds exact media bound"):
+        transport._raw_request("POST","https://example.invalid",body=b"",headers={},timeout=1,max_response_bytes=8)
+    assert calls==[9]
+    response=transport._raw_request("POST","https://example.invalid",body=b"",headers={},timeout=1,max_response_bytes=100)
+    assert response.body==b"a"*100 and calls[-1]==101
+
+
+def test_agent_complete_socket_wire_and_receipt_handoff(monkeypatch):
+    """Actual framed local socket bytes and result handoff, simulated browser."""
+    from clientflow_runtime import livestream_browser_agent as agent
+    import socket
+    import threading
+    row,header,result=fixture()
+    parts={item["name"]:("asset-"+item["name"]).encode() for item in header["assets"]}
+    header["assets"]=[q.asset(name,data) for name,data in parts.items()]
+    result["asset_sha256"]=wire.asset_fingerprint(header)
+    left,right=socket.socketpair()
+    right.settimeout(3)
+    errors=[]
+    calls=[]
+    class Connected:
+        def __enter__(self): return self
+        def __exit__(self,*a): left.close()
+        def connect(self,path): calls.append("connect")
+        def settimeout(self,timeout): left.settimeout(timeout)
+        def sendall(self,data): left.sendall(data)
+        def recv(self,n): return left.recv(n)
+    def worker():
+        try:
+            with right:
+                actual=wire.validate_header(wire.read_json(right))
+                assert actual==header
+                for item in actual["assets"]:
+                    assert wire.verify_asset(item,wire.recv_exact(right,item["size"]))==parts[item["name"]]
+                wire.send_json(right,{"ok":True,"result":result})
+        except Exception as exc:
+            errors.append(exc)
+    thread=threading.Thread(target=worker,daemon=True)
+    thread.start()
+    monkeypatch.setattr(agent.socket,"socket",lambda *_:Connected())
+    monkeypatch.setattr(agent,"require_job_geometry",lambda *_:calls.append("geometry"))
+    def media(method,path,**kw):
+        assert path.endswith("/media-bundle")
+        calls.append("media")
+        return SimpleNamespace(body=b"".join(parts.values()))
+    def receipt(method,path,**kw):
+        assert path.endswith("/complete")
+        assert kw["json_body"]=={"claim_token":"x"*32,"result":result}
+        calls.append("receipt")
+        return {"ok":True}
+    try:
+        agent.run_job(SimpleNamespace(credential=SimpleNamespace(client_id=27),
+            request=media,json_request=receipt),{"header":header,"claim_token":"x"*32})
+    finally:
+        left.close()
+        thread.join(timeout=4)
+    assert not thread.is_alive() and not errors
+    assert calls==["geometry","media","geometry","connect","geometry","geometry","receipt"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
+from http.client import HTTPException
 import random
 import ssl
 import threading
@@ -71,22 +72,31 @@ class DomainTransport:
         body: bytes | None,
         headers: dict[str, str],
         timeout: float,
+        max_response_bytes: int | None = None,
     ) -> HttpResponse:
+        def read_body(response):
+            if max_response_bytes is None:
+                return response.read()
+            value=response.read(max_response_bytes+1)
+            if len(value)>max_response_bytes:
+                raise TransportError("HTTP response exceeds exact media bound",retryable=False)
+            return value
+
         request = Request(url=url, data=body, method=method.upper(), headers=headers)
         try:
             with urlopen(request, timeout=timeout, context=self._ssl_context) as response:
                 return HttpResponse(
                     status_code=int(response.status),
-                    body=response.read(),
+                    body=read_body(response),
                     headers={key.lower(): value for key, value in response.headers.items()},
                 )
         except HTTPError as exc:
             return HttpResponse(
                 status_code=int(exc.code),
-                body=exc.read(),
+                body=read_body(exc),
                 headers={key.lower(): value for key, value in exc.headers.items()},
             )
-        except (OSError, URLError, TimeoutError) as exc:
+        except (OSError, URLError, TimeoutError, HTTPException) as exc:
             raise TransportError(f"HTTP-transport fejlede: {exc}", retryable=True) from exc
 
     def access_token(self, *, force_refresh: bool = False) -> str:
@@ -173,7 +183,10 @@ class DomainTransport:
         headers: dict[str, str] | None = None,
         expected: tuple[int, ...] = (200,),
         timeout: float = DEFAULT_HTTP_TIMEOUT,
+        max_response_bytes: int | None = None,
     ) -> HttpResponse:
+        if max_response_bytes is not None and (type(max_response_bytes) is not int or max_response_bytes<=0):
+            raise ValueError("Invalid HTTP response bound")
         if json_body is not None and data is not None:
             raise ValueError("HTTP-request kan ikke have både JSON og rå bytes")
         body = data
@@ -188,10 +201,11 @@ class DomainTransport:
         if headers:
             merged_headers.update(headers)
         url = f"{self.credential.backend_url}{path}"
-        response = self._raw_request(method, url, body=body, headers=merged_headers, timeout=timeout)
+        bounded={} if max_response_bytes is None else {"max_response_bytes":max_response_bytes}
+        response = self._raw_request(method, url, body=body, headers=merged_headers, timeout=timeout, **bounded)
         if response.status_code == 401:
             merged_headers["Authorization"] = f"Bearer {self.access_token(force_refresh=True)}"
-            response = self._raw_request(method, url, body=body, headers=merged_headers, timeout=timeout)
+            response = self._raw_request(method, url, body=body, headers=merged_headers, timeout=timeout, **bounded)
         if response.status_code not in expected:
             detail = ""
             try:
