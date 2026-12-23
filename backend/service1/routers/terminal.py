@@ -41,6 +41,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 from sqlmodel import Session, select
 from ..blocking_transaction import run_blocking_transaction
 
@@ -51,7 +52,7 @@ from ..auth import (
     validate_browser_auth_session_binding,
 )
 from ..client_activity import end_activity_lease, maintain_activity_lease
-from ..db import engine, get_session
+from ..db import database_pool_pressure, engine, get_session
 from ..db_hotpath_telemetry import instrument_websocket_recheck
 from ..models import User
 from ..observability import log_safe_exception
@@ -222,6 +223,7 @@ class BrowserSession:
     auth_session_binding: Optional[str] = None
     admin_step_up_failures: int = 0
     deadline: TerminalDeadline | None = None
+    agent_connection_id: str | None = None
 
 
 # ClientFlow 1.2 has one Terminal-domain agent per client. There is no legacy
@@ -443,10 +445,18 @@ def _get_terminal_domain_credential_from_ws(websocket: WebSocket, *, client_id: 
             return None
 
 
-async def _send_to_domain_agent(client_id: int, payload: dict[str, Any]) -> bool:
+async def _send_to_domain_agent(client_id: int, payload: dict[str, Any], *,
+                                expected_connection: DomainClientConnection | None = None,
+                                expected_connection_id: str | None = None) -> bool:
+    # Session traffic must always target the exact authenticated agent that
+    # owned the session. A new socket for the same client is not that agent.
+    if expected_connection is None and not expected_connection_id:
+        return False
     async with LOCK:
         conn = DOMAIN_CLIENTS.get(client_id)
-    if conn is None:
+    if (conn is None
+            or (expected_connection is not None and conn is not expected_connection)
+            or (expected_connection_id is not None and conn.connection_id != expected_connection_id)):
         return False
     try:
         await _send_json(conn.websocket, payload)
@@ -520,7 +530,7 @@ def terminal_agent_event(
 async def terminal_domain_agent_ws(websocket: WebSocket, client_id: int):
     """ClientFlow 1.2 Terminal agent. One isolated agent serves user+admin sessions."""
     await websocket.accept()
-    credential = _get_terminal_domain_credential_from_ws(websocket, client_id=client_id)
+    credential = await run_blocking_transaction(_get_terminal_domain_credential_from_ws, websocket, client_id=client_id)
     if credential is None:
         await _close_with_reason(websocket, 4401, "Ugyldigt Terminal-domænetoken")
         return
@@ -528,11 +538,6 @@ async def terminal_domain_agent_ws(websocket: WebSocket, client_id: int):
     connection_id = uuid.uuid4().hex
     async with LOCK:
         old = DOMAIN_CLIENTS.get(client_id)
-        if old is not None:
-            try:
-                await old.websocket.close(code=4400, reason="Ny Terminal-agent forbandt")
-            except Exception:
-                pass
         DOMAIN_CLIENTS[client_id] = DomainClientConnection(
             connection_id=connection_id,
             client_id=client_id,
@@ -540,6 +545,11 @@ async def terminal_domain_agent_ws(websocket: WebSocket, client_id: int):
             token_version=int(credential.token_version),
             websocket=websocket,
         )
+    if old is not None:
+        try:
+            await old.websocket.close(code=4400, reason="Ny Terminal-agent forbandt")
+        except Exception:
+            pass
 
     logger.info(
         "terminal_v2_agent_connected client_id=%s credential_id=%s connection_id=%s",
@@ -559,7 +569,9 @@ async def terminal_domain_agent_ws(websocket: WebSocket, client_id: int):
             )
             if receive_task not in done:
                 conn = DOMAIN_CLIENTS.get(client_id)
-                if conn is None or conn.websocket is not websocket or not _terminal_agent_connection_valid(conn):
+                if (conn is None or conn.websocket is not websocket
+                        or not await run_blocking_transaction(_terminal_agent_connection_valid, conn)
+                        or DOMAIN_CLIENTS.get(client_id) is not conn):
                     await _close_with_reason(websocket, 4401, "Terminal credential er ikke længere gyldigt")
                     return
                 next_auth_recheck = time.monotonic() + TERMINAL_AGENT_AUTH_RECHECK_SECONDS
@@ -569,7 +581,9 @@ async def terminal_domain_agent_ws(websocket: WebSocket, client_id: int):
             receive_task = asyncio.create_task(websocket.receive_text())
             if time.monotonic() >= next_auth_recheck:
                 conn = DOMAIN_CLIENTS.get(client_id)
-                if conn is None or conn.websocket is not websocket or not _terminal_agent_connection_valid(conn):
+                if (conn is None or conn.websocket is not websocket
+                        or not await run_blocking_transaction(_terminal_agent_connection_valid, conn)
+                        or DOMAIN_CLIENTS.get(client_id) is not conn):
                     await _close_with_reason(websocket, 4401, "Terminal credential er ikke længere gyldigt")
                     return
                 next_auth_recheck = time.monotonic() + TERMINAL_AGENT_AUTH_RECHECK_SECONDS
@@ -594,7 +608,10 @@ async def terminal_domain_agent_ws(websocket: WebSocket, client_id: int):
                     continue
             async with LOCK:
                 browser = V2_SESSIONS.get(session_id)
-            if browser is None or browser.client_id != client_id or browser.protocol != "v2":
+            if (browser is None or browser.client_id != client_id or browser.protocol != "v2"
+                    or browser.agent_connection_id != connection_id
+                    or conn is None or conn.websocket is not websocket
+                    or DOMAIN_CLIENTS.get(client_id) is not conn):
                 continue
 
             outgoing: dict[str, Any] | None = None
@@ -636,6 +653,7 @@ async def terminal_domain_agent_ws(websocket: WebSocket, client_id: int):
                         V2_SESSIONS.pop(session_id, None)
                     if browser.agent_session_id == session_id:
                         browser.agent_session_id = None
+                        browser.agent_connection_id = None
                         browser.deadline = None
 
             if msg_type == "ready":
@@ -644,10 +662,13 @@ async def terminal_domain_agent_ws(websocket: WebSocket, client_id: int):
                 await _send_to_domain_agent(
                     client_id,
                     {"type": "resize", "session_id": session_id, "cols": browser.cols, "rows": browser.rows},
+                    expected_connection=conn,
                 )
     except WebSocketDisconnect:
         pass
     except Exception as exc:
+        if isinstance(exc, SQLAlchemyTimeoutError):
+            logger.warning("terminal_database_pool_pressure counters=%s", database_pool_pressure())
         log_safe_exception(
             logger, exc, event="terminal_v2_agent_ws_failed", level=logging.ERROR,
             client_id=client_id, connection_id=connection_id, connection_type="terminal_domain_agent"
@@ -667,21 +688,28 @@ async def terminal_domain_agent_ws(websocket: WebSocket, client_id: int):
             orphaned = [
                 (session_id, browser)
                 for session_id, browser in V2_SESSIONS.items()
-                if browser.client_id == client_id
+                if browser.client_id == client_id and browser.agent_connection_id == connection_id
             ]
             for session_id, browser in orphaned:
                 V2_SESSIONS.pop(session_id, None)
                 if browser.agent_session_id == session_id:
                     browser.agent_session_id = None
+                    browser.agent_connection_id = None
                     browser.deadline = None
         for session_id, browser in orphaned:
-            with Session(engine) as session:
-                mark_terminal_agent_disconnected(
-                    session,
-                    session_id=session_id,
-                    credential_id=credential.id,
-                )
-                session.commit()
+            def persist_disconnect():
+                with Session(engine) as session:
+                    mark_terminal_agent_disconnected(
+                        session,
+                        session_id=session_id,
+                        credential_id=credential.id,
+                    )
+                    session.commit()
+            try:
+                await run_blocking_transaction(persist_disconnect)
+            except Exception as exc:
+                log_safe_exception(logger, exc, event="terminal_v2_disconnect_persist_failed",
+                                   level=logging.WARNING, client_id=client_id)
             try:
                 await _send_json(
                     browser.websocket,
@@ -732,7 +760,8 @@ async def _start_v2_browser_session(
         return True
 
     agent_session_id = str(uuid.uuid4())
-    try:
+
+    def prepare():
         with Session(engine) as session:
             credential = session.get(TerminalCredential, conn.credential_id)
             if (
@@ -769,6 +798,18 @@ async def _start_v2_browser_session(
                 expires_at = expires_at.replace(tzinfo=timezone.utc)
             limit_at = time.monotonic() + max(0.0, (expires_at - datetime.now(timezone.utc)).total_seconds())
             session.commit()
+            return payload, limit_at
+    def persist_rejected_start():
+        with Session(engine) as session:
+            mark_browser_terminal_closed(session, session_id=agent_session_id, user_id=int(user.id))
+            session.commit()
+
+    try:
+        payload, limit_at = await run_blocking_transaction(prepare)
+    except asyncio.CancelledError:
+        # The shielded worker may have committed; no orphan root grant.
+        await run_blocking_transaction(persist_rejected_start)
+        raise
     except HTTPException as exc:
         await _send_json(browser.websocket, {"type": "error", "message": str(exc.detail)})
         return True
@@ -780,8 +821,13 @@ async def _start_v2_browser_session(
         await _send_json(browser.websocket, {"type": "error", "message": "Terminalsessionen kunne ikke oprettes."})
         return True
 
+    if DOMAIN_CLIENTS.get(browser.client_id) is not conn:
+        await run_blocking_transaction(persist_rejected_start)
+        await _send_json(browser.websocket, {"type": "error", "message": "Terminal-agenten blev genetableret. Prøv igen."})
+        return True
     browser.protocol = "v2"
     browser.agent_session_id = agent_session_id
+    browser.agent_connection_id = conn.connection_id
     browser.deadline = TerminalDeadline(agent_session_id, time.monotonic() + TERMINAL_IDLE_SECONDS, limit_at)
     browser.agent_close_sent = False
     browser.admin_step_up_failures = 0
@@ -789,15 +835,13 @@ async def _start_v2_browser_session(
     browser.rows = rows
     async with LOCK:
         V2_SESSIONS[agent_session_id] = browser
-    if not await _send_to_domain_agent(browser.client_id, payload):
+    if not await _send_to_domain_agent(browser.client_id, payload, expected_connection=conn):
         async with LOCK:
             if V2_SESSIONS.get(agent_session_id) is browser:
                 V2_SESSIONS.pop(agent_session_id, None)
-        with Session(engine) as session:
-            if browser.user_id is not None:
-                mark_browser_terminal_closed(session, session_id=agent_session_id, user_id=browser.user_id)
-                session.commit()
+        await run_blocking_transaction(persist_rejected_start)
         browser.agent_session_id = None
+        browser.agent_connection_id = None
         browser.deadline = None
         browser.protocol = "pending"
         await _send_json(browser.websocket, {"type": "error", "message": "Kunne ikke sende sessionen til Terminal-agenten."})
@@ -816,7 +860,8 @@ async def _stage_script_v2(browser: BrowserSession, *, filename: str, content_b6
 
     clean_name = "".join(ch for ch in filename if ch.isalnum() or ch in "._-").strip(".-")[:80] or "clipboard.sh"
     agent_session_id = browser.agent_session_id
-    if not agent_session_id:
+    agent_connection_id = browser.agent_connection_id
+    if not agent_session_id or not agent_connection_id:
         await _send_json(browser.websocket, {"type": "error", "message": "Terminalsessionen er ikke aktiv"})
         return False
     remote_path = f"/tmp/clientflow-{agent_session_id[:12]}-{clean_name}"
@@ -835,6 +880,7 @@ async def _stage_script_v2(browser: BrowserSession, *, filename: str, content_b6
         if not await _send_to_domain_agent(
             browser.client_id,
             {"type": "input", "session_id": agent_session_id, "data": piece, "encoding": "utf-8"},
+            expected_connection_id=agent_connection_id,
         ):
             await _send_json(browser.websocket, {"type": "error", "message": "Scriptet kunne ikke stages på klienten."})
             return False
@@ -907,20 +953,50 @@ def _terminal_http_browser_binding(*, token: str, user: User, session: Session) 
     return binding
 
 
+def _terminal_http_scope(
+    *, token: str, user: User, session: Session, client_id: int | None,
+) -> tuple[int, int, str]:
+    """Authorize and close before any relay await; return no ORM objects."""
+    try:
+        binding = _terminal_http_browser_binding(token=token, user=user, session=session)
+        if client_id is not None:
+            client = session.get(TerminalClient, client_id)
+            if (not getattr(user, "is_superadmin", False) or not getattr(user, "is_active", False)
+                    or client is None or client.status != "approved"):
+                raise HTTPException(status_code=404, detail="Terminal-klient ikke fundet")
+        return int(user.id), int(getattr(user, "token_version", 0) or 0), binding
+    finally:
+        session.close()
+
+
+def _terminal_http_active_scope(
+    client_id: int,
+    user: User = Depends(get_current_superadmin_user),
+    token: str = Depends(oauth2_scheme),
+    session: Session = Depends(get_session),
+) -> tuple[int, int, str]:
+    return _terminal_http_scope(token=token, user=user, session=session, client_id=client_id)
+
+
+def _terminal_http_close_scope(
+    user: User = Depends(get_current_superadmin_user),
+    token: str = Depends(oauth2_scheme),
+    session: Session = Depends(get_session),
+) -> tuple[int, int, str]:
+    # Preserve the existing close-only permission if the client was disabled.
+    return _terminal_http_scope(token=token, user=user, session=session, client_id=None)
+
+
 @router.post("/browser/{client_id}/http/open")
 async def terminal_browser_http_open(
     client_id: int,
     body: TerminalHttpRelayOpenBody,
     request: Request,
-    user: User = Depends(get_current_superadmin_user),
-    token: str = Depends(oauth2_scheme),
-    session: Session = Depends(get_session),
+    scope: tuple[int, int, str] = Depends(_terminal_http_active_scope),
 ):
     """Open the HTTPS/443 fallback while reusing the exact WebSocket handler."""
     mode = _normalize_mode(body.mode.value)
-    auth_session_binding = _terminal_http_browser_binding(token=token, user=user, session=session)
-    if not _client_exists_and_accessible(client_id, user):
-        raise HTTPException(status_code=404, detail="Terminal-klient ikke fundet")
+    user_id, user_token_version, auth_session_binding = scope
     headers = {
         "sec-websocket-protocol": f"{body.subprotocol},{body.ticket}",
         "origin": request.headers.get("origin") or "",
@@ -932,8 +1008,8 @@ async def terminal_browser_http_open(
         client_host=(request.client.host if request.client else None),
         scope={
             "kind": "terminal_browser", "client_id": client_id, "mode": mode,
-            "user_id": int(user.id),
-            "user_token_version": int(getattr(user, "token_version", 0) or 0),
+            "user_id": user_id,
+            "user_token_version": user_token_version,
             "auth_session_binding": auth_session_binding,
         },
     )
@@ -943,17 +1019,13 @@ async def terminal_browser_http_open(
 @router.post("/browser/{client_id}/http/{relay_id}/send")
 async def terminal_browser_http_send(
     client_id: int, relay_id: str, body: TerminalHttpRelaySendBody,
-    user: User = Depends(get_current_superadmin_user),
-    token: str = Depends(oauth2_scheme),
-    session: Session = Depends(get_session),
+    scope: tuple[int, int, str] = Depends(_terminal_http_active_scope),
 ):
-    auth_session_binding = _terminal_http_browser_binding(token=token, user=user, session=session)
-    if not _client_exists_and_accessible(client_id, user):
-        raise HTTPException(status_code=404, detail="Terminal-klient ikke fundet")
+    user_id, user_token_version, auth_session_binding = scope
     relay = await get_relay(relay_id)
     require_relay_scope(
-        relay, kind="terminal_browser", client_id=client_id, user_id=int(user.id),
-        user_token_version=int(getattr(user, "token_version", 0) or 0),
+        relay, kind="terminal_browser", client_id=client_id, user_id=user_id,
+        user_token_version=user_token_version,
         auth_session_binding=auth_session_binding,
     )
     raw = json.dumps(body.payload, ensure_ascii=False, separators=(",", ":"))
@@ -966,17 +1038,13 @@ async def terminal_browser_http_send(
 @router.get("/browser/{client_id}/http/{relay_id}/poll")
 async def terminal_browser_http_poll(
     client_id: int, relay_id: str, timeout_seconds: int = Query(default=25, ge=1, le=30),
-    user: User = Depends(get_current_superadmin_user),
-    token: str = Depends(oauth2_scheme),
-    session: Session = Depends(get_session),
+    scope: tuple[int, int, str] = Depends(_terminal_http_active_scope),
 ):
-    auth_session_binding = _terminal_http_browser_binding(token=token, user=user, session=session)
-    if not _client_exists_and_accessible(client_id, user):
-        raise HTTPException(status_code=404, detail="Terminal-klient ikke fundet")
+    user_id, user_token_version, auth_session_binding = scope
     relay = await get_relay(relay_id)
     require_relay_scope(
-        relay, kind="terminal_browser", client_id=client_id, user_id=int(user.id),
-        user_token_version=int(getattr(user, "token_version", 0) or 0),
+        relay, kind="terminal_browser", client_id=client_id, user_id=user_id,
+        user_token_version=user_token_version,
         auth_session_binding=auth_session_binding,
     )
     return {"messages": await relay.poll_to_http(timeout_seconds), "closed": relay.closed}
@@ -984,19 +1052,23 @@ async def terminal_browser_http_poll(
 
 @router.delete("/browser/{client_id}/http/{relay_id}")
 async def terminal_browser_http_close(
-    client_id: int, relay_id: str, user: User = Depends(get_current_superadmin_user),
-    token: str = Depends(oauth2_scheme),
-    session: Session = Depends(get_session),
+    client_id: int, relay_id: str,
+    scope: tuple[int, int, str] = Depends(_terminal_http_close_scope),
 ):
-    auth_session_binding = _terminal_http_browser_binding(token=token, user=user, session=session)
+    user_id, user_token_version, auth_session_binding = scope
     relay = await get_relay(relay_id)
     require_relay_scope(
-        relay, kind="terminal_browser", client_id=client_id, user_id=int(user.id),
-        user_token_version=int(getattr(user, "token_version", 0) or 0),
+        relay, kind="terminal_browser", client_id=client_id, user_id=user_id,
+        user_token_version=user_token_version,
         auth_session_binding=auth_session_binding,
     )
     await close_relay(relay_id, reason="terminal_browser_http_closed")
     return {"ok": True}
+
+
+def _terminal_http_agent_credential(token: str, client_id: int) -> str:
+    with Session(engine) as session:
+        return verify_terminal_agent_token(session, token, client_id=client_id).id
 
 
 @agent_router.post("/clients/{client_id}/http/open")
@@ -1004,13 +1076,12 @@ async def terminal_agent_http_open(
     client_id: int, request: Request, authorization: Optional[str] = Header(default=None),
 ):
     token = _terminal_agent_token_from_header(authorization)
-    with Session(engine) as session:
-        credential = verify_terminal_agent_token(session, token, client_id=client_id)
+    credential_id = await run_blocking_transaction(_terminal_http_agent_credential, token, client_id)
     relay = await create_relay(
         lambda ws: terminal_domain_agent_ws(ws, client_id),
         headers={"authorization": f"Bearer {token}"},
         client_host=(request.client.host if request.client else None),
-        scope={"kind": "terminal_agent", "client_id": client_id, "credential_id": credential.id},
+        scope={"kind": "terminal_agent", "client_id": client_id, "credential_id": credential_id},
     )
     return {"relay_id": relay.relay_id, "transport": "https_long_poll"}
 
@@ -1021,10 +1092,9 @@ async def terminal_agent_http_send(
     authorization: Optional[str] = Header(default=None),
 ):
     token = _terminal_agent_token_from_header(authorization)
-    with Session(engine) as session:
-        credential = verify_terminal_agent_token(session, token, client_id=client_id)
+    credential_id = await run_blocking_transaction(_terminal_http_agent_credential, token, client_id)
     relay = await get_relay(relay_id)
-    require_relay_scope(relay, kind="terminal_agent", client_id=client_id, credential_id=credential.id)
+    require_relay_scope(relay, kind="terminal_agent", client_id=client_id, credential_id=credential_id)
     raw = json.dumps(body.payload, ensure_ascii=False, separators=(",", ":"))
     if len(raw) > MAX_AGENT_MESSAGE_CHARS:
         raise HTTPException(status_code=413, detail="Terminal-agent relay meddelelse er for stor")
@@ -1038,10 +1108,9 @@ async def terminal_agent_http_poll(
     authorization: Optional[str] = Header(default=None),
 ):
     token = _terminal_agent_token_from_header(authorization)
-    with Session(engine) as session:
-        credential = verify_terminal_agent_token(session, token, client_id=client_id)
+    credential_id = await run_blocking_transaction(_terminal_http_agent_credential, token, client_id)
     relay = await get_relay(relay_id)
-    require_relay_scope(relay, kind="terminal_agent", client_id=client_id, credential_id=credential.id)
+    require_relay_scope(relay, kind="terminal_agent", client_id=client_id, credential_id=credential_id)
     return {"messages": await relay.poll_to_http(timeout_seconds), "closed": relay.closed}
 
 
@@ -1059,13 +1128,15 @@ async def terminal_browser_ws(
         return
 
     capability = "terminal_admin" if mode == "admin" else "terminal_user"
-    with Session(engine) as session:
-        user, selected_subprotocol, auth_session_binding = authenticate_terminal_browser_websocket_with_context(
-            websocket,
-            client_id=client_id,
-            capability=capability,
-            session=session,
-        )
+    def authenticate():
+        with Session(engine) as session:
+            return authenticate_terminal_browser_websocket_with_context(
+                websocket,
+                client_id=client_id,
+                capability=capability,
+                session=session,
+            )
+    user, selected_subprotocol, auth_session_binding = await run_blocking_transaction(authenticate)
     if not user:
         await _close_with_reason(websocket, 4401, "Ikke logget ind")
         return
@@ -1079,7 +1150,7 @@ async def terminal_browser_ws(
         await _close_with_reason(websocket, 4401, "Admin-terminal kræver en login-session med sikkerhedsbinding")
         return
 
-    if not _client_exists_and_accessible(client_id, user):
+    if not await run_blocking_transaction(_client_exists_and_accessible, client_id, user):
         await _close_with_reason(websocket, 4404, "Klient ikke fundet eller ingen adgang")
         return
 
@@ -1167,7 +1238,8 @@ async def terminal_browser_ws(
                 if browser.agent_session_id == deadline.session_id and not browser.agent_close_sent:
                     try:
                         browser.agent_close_sent = await asyncio.wait_for(_send_to_domain_agent(
-                            client_id, {"type": "close", "session_id": deadline.session_id}), timeout=3)
+                            client_id, {"type": "close", "session_id": deadline.session_id},
+                            expected_connection_id=browser.agent_connection_id), timeout=3)
                     except asyncio.TimeoutError:
                         pass
                 await _close_with_reason(websocket, code, "Terminalsession afsluttet")
@@ -1182,7 +1254,7 @@ async def terminal_browser_ws(
             if receive_task not in done:
                 if time.monotonic() < next_auth_recheck:
                     continue
-                current_user = _current_terminal_superadmin(browser)
+                current_user = await run_blocking_transaction(lambda: _current_terminal_superadmin(browser))
                 if current_user is None:
                     await _close_with_reason(websocket, 4403, "Superadministrator-sessionen er ikke længere gyldig")
                     return
@@ -1193,7 +1265,7 @@ async def terminal_browser_ws(
             raw = receive_task.result()
             receive_task = asyncio.create_task(websocket.receive_text())
             if time.monotonic() >= next_auth_recheck:
-                current_user = _current_terminal_superadmin(browser)
+                current_user = await run_blocking_transaction(lambda: _current_terminal_superadmin(browser))
                 if current_user is None:
                     await _close_with_reason(websocket, 4403, "Superadministrator-sessionen er ikke længere gyldig")
                     return
@@ -1229,7 +1301,7 @@ async def terminal_browser_ws(
             if msg_type == "open":
                 # Re-check immediately at every PTY open in addition to the bounded
                 # periodic check that also revokes already-running sessions.
-                current_user = _current_terminal_superadmin(browser)
+                current_user = await run_blocking_transaction(lambda: _current_terminal_superadmin(browser))
                 if current_user is None:
                     await _close_with_reason(websocket, 4403, "Superadministrator-sessionen er ikke længere gyldig")
                     return
@@ -1347,6 +1419,7 @@ async def terminal_browser_ws(
                     sent = await _send_to_domain_agent(
                         client_id,
                         {"type": "input", "session_id": browser.agent_session_id, "data": data, "encoding": "utf-8"},
+                        expected_connection_id=browser.agent_connection_id,
                     )
                     deadline = browser.deadline
                     if sent and deadline:
@@ -1366,6 +1439,7 @@ async def terminal_browser_ws(
                     await _send_to_domain_agent(
                         client_id,
                         {"type": "resize", "session_id": browser.agent_session_id, "cols": cols, "rows": rows},
+                        expected_connection_id=browser.agent_connection_id,
                     )
                 else:
                     await _send_json(websocket, {"type": "error", "message": "Terminalsessionen er ikke aktiv"})
@@ -1376,6 +1450,7 @@ async def terminal_browser_ws(
                     browser.agent_close_sent = await _send_to_domain_agent(
                         client_id,
                         {"type": "close", "session_id": browser.agent_session_id},
+                        expected_connection_id=browser.agent_connection_id,
                     )
                 continue
 
@@ -1423,7 +1498,6 @@ async def terminal_browser_ws(
                 pass
         async with LOCK:
             removed_browser = BROWSERS.pop(session_id, None)
-            domain_conn = DOMAIN_CLIENTS.get(client_id)
 
         logger.info(
             "terminal_browser_disconnected client_id=%s session_id=%s connection_type=terminal_browser user_id=%s mode=%s protocol=%s",
@@ -1435,16 +1509,20 @@ async def terminal_browser_ws(
             async with LOCK:
                 if V2_SESSIONS.get(agent_session_id) is removed_browser:
                     V2_SESSIONS.pop(agent_session_id, None)
-            if domain_conn and not removed_browser.agent_close_sent:
-                try:
-                    await _send_json(domain_conn.websocket, {"type": "close", "session_id": agent_session_id})
-                    removed_browser.agent_close_sent = True
-                except Exception:
-                    pass
-            with Session(engine) as session:
-                mark_browser_terminal_closed(session, session_id=agent_session_id, user_id=int(user.id))
-                session.commit()
-            removed_browser.agent_session_id = None
+            if not removed_browser.agent_close_sent:
+                removed_browser.agent_close_sent = await _send_to_domain_agent(
+                    client_id, {"type": "close", "session_id": agent_session_id},
+                    expected_connection_id=removed_browser.agent_connection_id,
+                )
+            def persist_browser_close():
+                with Session(engine) as session:
+                    mark_browser_terminal_closed(session, session_id=agent_session_id, user_id=int(user.id))
+                    session.commit()
+            try:
+                await run_blocking_transaction(persist_browser_close)
+            finally:
+                removed_browser.agent_session_id = None
+                removed_browser.agent_connection_id = None
 
 
 async def _broadcast_status(client_id: int, mode: str) -> None:

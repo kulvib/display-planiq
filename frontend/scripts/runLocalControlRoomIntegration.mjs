@@ -22,6 +22,57 @@ async function until(fn,ms=20000){
   while(performance.now()<end){const v=await fn();if(v)return v;await delay(100);}
   throw Error("Local browser deadline exceeded");
 }
+const chromeRunning=child=>Boolean(child?.pid)&&child.exitCode===null&&child.signalCode===null;
+async function stopFixtureChrome(child,profile){
+  if(chromeRunning(child)){
+    child.kill("SIGTERM");
+    for(let i=0;i<20&&chromeRunning(child);i++)await delay(100);
+    if(chromeRunning(child)){
+      child.kill("SIGKILL");
+      for(let i=0;i<20&&chromeRunning(child);i++)await delay(100);
+    }
+    assert.ok(!chromeRunning(child),"Fixture Chrome did not exit");
+  }
+  await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+}
+async function startFixtureChrome(){
+  // Retry only CI infrastructure startup, before navigation or any fixture
+  // request/evidence. Every actual browser assertion still runs exactly once.
+  const attempts=process.env.GITHUB_ACTIONS==="true"?2:1;
+  for(let attempt=1;attempt<=attempts;attempt++){
+    const profile=await mkdtemp(join(tmpdir(),"planiq-local-control-ci-"));
+    const args=["--headless=new","--disable-dev-shm-usage","--disable-background-networking","--disable-component-update",
+      "--disable-sync","--no-first-run","--no-default-browser-check","--no-proxy-server",
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
+      "--remote-debugging-address=127.0.0.1","--remote-debugging-port=0","--window-size=1280,1200",
+      "--user-data-dir="+profile,"about:blank"];
+    if(process.env.GITHUB_ACTIONS==="true")args.unshift("--no-sandbox");
+    const env=Object.fromEntries(["PATH","HOME","LANG","LC_ALL","TMPDIR"].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
+    let child,launchError,stderr="";
+    try{
+      child=spawn(chrome,args,{stdio:["ignore","ignore","pipe"],env});
+      child.on("error",error=>{launchError=error;});
+      child.stderr.on("data",chunk=>{stderr=(stderr+chunk.toString()).slice(-4096);});
+      const port=await until(async()=>{
+        if(launchError)throw launchError;
+        assert.ok(chromeRunning(child),"Fixture Chrome exited before DevTools readiness");
+        try{
+          const p=Number((await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0]);
+          return Number.isInteger(p)&&p>0&&p<65536?p:false;
+        }catch{return false;}
+      });
+      return {child,profile,port,isRunning:()=>!launchError&&chromeRunning(child)};
+    }catch(error){
+      const detail=String(error?.message||error);
+      console.warn("LOCAL_CONTROL_CHROME_STARTUP_FAILED",JSON.stringify({
+        attempt,exitCode:child?.exitCode??null,signal:child?.signalCode??null,detail,stderr
+      }));
+      await stopFixtureChrome(child,profile);
+      if(attempt===attempts)throw Error("Local Control Room Chrome did not become ready",{cause:error});
+    }
+  }
+  throw Error("Unreachable Chrome startup state");
+}
 function fixture(sequence,stale=false){
   const value=sample(sequence);
   if(sequence===2&&stale)value.projection.control.diagnostics.updated_at=sample().projection.control.diagnostics.updated_at;
@@ -35,7 +86,6 @@ function fixture(sequence,stale=false){
 }
 async function scenario(dist,stale){
   const reads=[],requests=[];
-  const profile=await mkdtemp(join(tmpdir(),"planiq-local-control-ci-"));
   const server=createServer(async(req,res)=>{
     try{
       if(req.method!=="GET"||req.headers.authorization||req.headers.cookie){res.writeHead(403).end();return;}
@@ -54,23 +104,12 @@ async function scenario(dist,stale){
         "X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"}).end(body);
     }catch{res.writeHead(500).end();}
   });
-  let child,peer;
+  let browser,peer;
   try{
     await new Promise((ok,fail)=>{server.once("error",fail);server.listen(0,"127.0.0.1",ok);});
-    const args=["--headless=new","--disable-dev-shm-usage","--disable-background-networking","--disable-component-update",
-      "--disable-sync","--no-first-run","--no-default-browser-check","--no-proxy-server",
-      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
-      "--remote-debugging-address=127.0.0.1","--remote-debugging-port=0","--window-size=1280,1200",
-      "--user-data-dir="+profile,"about:blank"];
-    if(process.env.GITHUB_ACTIONS==="true")args.unshift("--no-sandbox");
-    const env=Object.fromEntries(["PATH","HOME","LANG","LC_ALL","TMPDIR"].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
-    child=spawn(chrome,args,{stdio:"ignore",env});let failed=false;child.on("error",()=>{failed=true;});
-    const port=await until(async()=>{
-      assert.ok(!failed&&child.exitCode===null);
-      try{const p=Number((await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0]);
-        return Number.isInteger(p)&&p>0&&p<65536?p:false;}catch{return false;}
-    });
-    const target=await waitForMachineBrowserTarget(port,()=>!failed&&child.exitCode===null);
+    browser=await startFixtureChrome();
+    const {port,isRunning}=browser;
+    const target=await waitForMachineBrowserTarget(port,isRunning);
     peer=await connectMachineBrowser(target.webSocketDebuggerUrl,port);
     await peer.send("Page.enable");
     await peer.send("Network.enable");
@@ -131,10 +170,11 @@ async function scenario(dist,stale){
       /^\/assets\/[A-Za-z0-9_-]+\.(?:js|css)$/.test(path)));
   }finally{
     peer?.close();
-    if(child&&child.exitCode===null){child.kill("SIGTERM");for(let i=0;i<20&&child.exitCode===null;i++)await delay(100);
-      if(child.exitCode===null)child.kill("SIGKILL");}
-    await new Promise(ok=>{server.close(ok);server.closeAllConnections();});
-    await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+    try{
+      if(browser)await stopFixtureChrome(browser.child,browser.profile);
+    }finally{
+      await new Promise(ok=>{server.close(ok);server.closeAllConnections();});
+    }
   }
 }
 const directory=await mkdtemp(join(tmpdir(),"planiq-local-control-build-"));

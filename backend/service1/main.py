@@ -61,6 +61,7 @@ from .db import (
     begin_database_request_metrics,
     reset_database_request_metrics,
     database_runtime_topology,
+    database_pool_pressure,
 )
 from .models import Client, RefreshToken, User
 from .incident_service import scan_incidents_once, prune_resolved_incidents
@@ -898,6 +899,7 @@ async def request_observability_middleware(request: Request, call_next):
         try:
             response = await call_next(request)
         except SQLAlchemyTimeoutError as exc:
+            logger.warning("database_pool_pressure counters=%s", database_pool_pressure())
             log_unexpected_exception(
                 logger,
                 request,
@@ -971,7 +973,7 @@ class AuthenticatedHLSStaticFiles(StaticFiles):
             return media_capability
         return request.cookies.get("access_token")
 
-    def _check_hls_access(self, request: Request, path: str) -> None:
+    async def _check_hls_access(self, request: Request, path: str) -> None:
         # HLS-filer ligger under /hls/{client_id}/... . Uden numerisk client_id
         # afviser vi i stedet for at expose vilkårlige filer i HLS_DIR.
         client_id_text = (path or "").split("/", 1)[0]
@@ -994,6 +996,10 @@ class AuthenticatedHLSStaticFiles(StaticFiles):
         if _request_uses_cookie_auth(request) and not _request_origin_is_allowed(request):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ugyldig Origin for HLS stream")
 
+        await asyncio.to_thread(self._check_hls_database_access, token, client_id)
+
+    @staticmethod
+    def _check_hls_database_access(token: str, client_id: int) -> None:
         with Session(engine) as session:
             principal = verify_ws_token(token, session)
             if not principal:
@@ -1026,7 +1032,7 @@ class AuthenticatedHLSStaticFiles(StaticFiles):
 
     async def get_response(self, path, scope):
         request = Request(scope)
-        self._check_hls_access(request, path)
+        await self._check_hls_access(request, path)
         parts = path.split("/")
         if len(parts) != 2 or not livestream_media.is_public_hls_filename(parts[1]):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="HLS stream ikke fundet")

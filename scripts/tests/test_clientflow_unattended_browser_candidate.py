@@ -56,6 +56,30 @@ class CandidateTests(unittest.TestCase):
         self.assertFalse(result["promotion_authorized"])
         self.assertEqual(set(result["blockers"]),{summary.COORDINATED_GATE,summary.CONTROL_ROOM_GATE})
 
+    def test_recovery_progresses_in_order_without_creating_pass(self):
+        rows = fixture()
+        coordinated = rows[summary.COORDINATED_GATE]["supporting_evidence"]
+        local = rows[summary.CONTROL_ROOM_GATE]["supporting_evidence"]["local_browser"]
+        coordinated["browser_receipt_matches_server"] = False
+        local["same_document_receipt_reverified"] = False
+        local["coordinated_rd_livestream_control_pair_reverified"] = False
+        for expected, repair in (
+            ("coordinated_receipt_pending", (coordinated, "browser_receipt_matches_server")),
+            ("control_room_receipt_pending", (local, "same_document_receipt_reverified")),
+            ("shared_window_pending", (local, "coordinated_rd_livestream_control_pair_reverified")),
+            ("review_ready", None),
+        ):
+            self.assertEqual(state(rows), expected)
+            result = aggregate(rows, expected)
+            self.assertEqual(summary.aggregate_counts(result)["gate_counts"],
+                             {"pass": 31, "fail": 0, "not_observed": 2})
+            self.assertFalse(result["all_required_checks_passed"])
+            self.assertFalse(result["deployment_authorized"])
+            self.assertFalse(result["promotion_authorized"])
+            if repair is not None:
+                target, key = repair
+                target[key] = True
+
     def test_legacy_or_unverified_receipts_never_claim_candidate(self):
         for key in ("coordinated_browser_receipt_version","bounded_short_tab_switch_reverified",
                     "browser_receipt_matches_server","promotion_authorized"):

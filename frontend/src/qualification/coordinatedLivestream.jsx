@@ -3,7 +3,9 @@
 import React,{useEffect,useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
 import Hls from "hls.js";
-import {createCoordinatedRequestLane,createCoordinatedMediaLoader} from "./coordinatedRequestLane.mjs";
+import {createCoordinatedRequestLane,createCoordinatedMediaLoader,
+  createCoordinatedContactRetry,createCoordinatedRecoveryBudget,isCoordinatedMediaUnavailable
+} from "./coordinatedRequestLane.mjs";
 import useDesktopLivestreamSession from "../pages/clientdetailspage/useDesktopLivestreamSession.js";
 import {createLivestreamViewerLease,createHlsReserveController,
   rememberDesktopLivestreamPresentation} from "../pages/clientdetailspage/livestreamBrowserTiming.mjs";
@@ -47,7 +49,7 @@ async function request(operation,id,source){
 function CoordinatedLivestream(){
   const video=useRef(null),leaseRef=useRef(null),retireRef=useRef(null),frame=useRef(null);
   const [lane]=useState(()=>createCoordinatedRequestLane());
-  const staleRecovery=useRef({key:null,count:0});
+  const [staleRecovery]=useState(()=>createCoordinatedRecoveryBudget());
   const [contact,setContact]=useState(null);
   const [observed,setObserved]=useState(null);
   const [presentation,setPresentation]=useState(null);
@@ -60,6 +62,7 @@ function CoordinatedLivestream(){
   useEffect(()=>{
     if(!active)return undefined;
     let disposed=false,ready=false;
+    const contactRetry=createCoordinatedContactRetry();
     const lease=createLivestreamViewerLease({
       makeId:viewerId,lateSource:"qualification_closed",
       leave:(id,source)=>lane.enqueue("control",()=>request("leave",id,source)).promise
@@ -76,26 +79,28 @@ function CoordinatedLivestream(){
       setObserved(null);
     }
     retireRef.current=retire;
-    function beat(transition=false){
+    function beat(transition=false,fast=false){
       if(disposed||!canView(revision)||document.visibilityState==="hidden"&&!transition)return;
       if(document.visibilityState!=="hidden")lease.activate();
       const source=presenceSource();
       void lease.heartbeat(id=>lane.enqueue("control",()=>{
         if(disposed||!canView(revision))throw Error("Coordinated viewing period ended");
+        if(fast)contactRetry.fastDispatched();
         return request("heartbeat",id,source);
       }).promise,value=>{
         if(disposed||!canView(revision))return;
         ready=value.generation_state==="running";
+        contactRetry.success();
         setContact(value);
         setFailed(false);
-      },()=>{if(!disposed)setFailed(true);},{replace:transition});
+      },()=>{if(!disposed){contactRetry.failure();setFailed(true);}},{replace:transition});
     }
     const change=()=>{beat(true);lane.wake();};
     const focus=()=>beat();
     const pagehide=()=>retire("qualification_closed");
     if(document.visibilityState==="visible")beat();
-    const pendingTimer=window.setInterval(()=>{if(!ready)beat();},3000);
-    const heartbeatTimer=window.setInterval(()=>{if(ready)beat();},25000);
+    const pendingTimer=window.setInterval(()=>{if(contactRetry.fastDue(ready))beat(false,true);},3000);
+    const heartbeatTimer=window.setInterval(()=>{if(contactRetry.regularDue(ready))beat();},25000);
     document.addEventListener("visibilitychange",change);
     window.addEventListener("focus",focus);
     window.addEventListener("pagehide",pagehide);
@@ -130,9 +135,17 @@ function CoordinatedLivestream(){
       initialLiveManifestSize:3,maxBufferLength:12,maxMaxBufferLength:32,backBufferLength:12,
       maxLiveSyncPlaybackRate:1});
     const reserve=createHlsReserveController(element);
-    reserve.bindLiveVisibility(hls,document,Hls.Events.LEVEL_UPDATED,{
-      onFailure:()=>{if(!disposed)setRecovery(value=>value+1);}
-    });
+    const recover=()=>{
+      if(disposed)return false;
+      if(staleRecovery.claim(id+generation+presenceSource(),
+          document.visibilityState==="visible"&&canView(revision))){
+        setRecovery(value=>value+1);
+        return true;
+      }
+      setFailed(true);
+      return false;
+    };
+    reserve.bindLiveVisibility(hls,document,Hls.Events.LEVEL_UPDATED,{onFailure:recover});
     hls.on(Hls.Events.BUFFER_APPENDED,()=>reserve.pump());
     hls.on(Hls.Events.MANIFEST_PARSED,()=>reserve.pump());
     hls.on(Hls.Events.LEVEL_LOADED,(_event,data)=>{
@@ -144,15 +157,9 @@ function CoordinatedLivestream(){
       // A stale local fragment response is not authority to fetch expired
       // bytes. Reopen from a fresh playlist, preserving the same lease and
       // absolute deadline. Other fatal errors remain failures.
-      if(data.details===Hls.ErrorDetails.FRAG_LOAD_ERROR&&data.response?.code===503&&
-          document.visibilityState==="visible"&&canView(revision)){
-        const key=id+generation+presenceSource();
-        if(staleRecovery.current.key!==key)staleRecovery.current={key,count:0};
-        if(staleRecovery.current.count<2){
-          staleRecovery.current.count++;
-          setRecovery(value=>value+1);
-          return;
-        }
+      if(isCoordinatedMediaUnavailable(data,Hls.ErrorDetails)){
+        recover();
+        return;
       }
       setFailed(true);
     });
@@ -184,7 +191,7 @@ function CoordinatedLivestream(){
       element.pause();element.removeAttribute("src");element.load();
       setObserved(null);
     };
-  },[active,running,id,generation,revision,recovery,canView,presenceSource,lane]);
+  },[active,running,id,generation,revision,recovery,canView,presenceSource,lane,staleRecovery]);
 
   const phase=expired?"expired":!active?"inactive":failed?"failed":
     observed?.progressed?"playing":"waiting";

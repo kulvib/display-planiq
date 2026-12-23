@@ -1208,6 +1208,31 @@ def get_current_superadmin_user(
     return user
 
 
+
+def get_current_user_or_client_for_io(
+    principal: Union[User, Client] = Depends(get_current_user_or_client),
+    session: Session = Depends(get_session),
+) -> Union[User, Client]:
+    """Release the read-only auth checkout before independent DB/network I/O.
+
+    Use only with consumers of already loaded principal scalar fields, not
+    endpoints that write through the authentication session. Both dependencies
+    share the request-scoped get_session instance; close is safe again at
+    dependency teardown. No cached authorization or skipped check.
+    """
+    session.close()
+    return principal
+
+
+def get_current_superadmin_user_for_io(
+    user: User = Depends(get_current_superadmin_user),
+    session: Session = Depends(get_session),
+) -> User:
+    """Same read-only boundary, retaining the canonical superadmin checks."""
+    session.close()
+    return user
+
+
 def _current_refresh_row_for_context(request: Request, session: Session, actor: User) -> RefreshToken:
     row_id = getattr(request.state, "refresh_token_row_id", None)
     if not isinstance(row_id, int) or row_id < 1:
