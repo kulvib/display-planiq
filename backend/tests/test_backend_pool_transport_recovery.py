@@ -7,9 +7,11 @@ The exact PostgreSQL/Chromium lanes remain mandatory in CI.
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timezone
 import os
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 import uuid
 
 os.environ.setdefault("ENVIRONMENT", "development")
@@ -18,7 +20,6 @@ os.environ.setdefault("SECRET_KEY", "ci-only-secret-key-with-at-least-thirty-two
 os.environ.setdefault("FRONTEND_URL", "http://localhost:5173")
 os.environ.setdefault("CORS_ALLOW_ORIGINS", "http://localhost:5173")
 
-import httpx
 import pytest
 from fastapi import Depends, FastAPI, HTTPException
 from sqlalchemy import event, text
@@ -30,6 +31,36 @@ from service1.blocking_transaction import run_blocking_transaction
 from service1.models import Client
 from service1.routers import livestream_media, livestream_v2, terminal
 from service1.terminal_v2_models import TerminalClient, TerminalCredential
+
+
+async def _asgi_get(app, url):
+    """Invoke the real ASGI stack without adding an unlocked HTTP client."""
+    parsed = urlsplit(url)
+    messages = []
+    sent = False
+
+    async def receive():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        messages.append(message)
+
+    await app({
+        "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1", "method": "GET", "scheme": "http",
+        "path": parsed.path, "raw_path": parsed.path.encode("ascii"),
+        "query_string": parsed.query.encode("ascii"), "root_path": "",
+        "headers": [(b"host", b"testserver")], "client": ("127.0.0.1", 50000),
+        "server": ("testserver", 80),
+    }, receive, send)
+    starts = [message for message in messages if message["type"] == "http.response.start"]
+    bodies = [message for message in messages if message["type"] == "http.response.body"]
+    assert len(starts) == 1 and bodies and not bodies[-1].get("more_body", False)
+    return starts[0]["status"], json.loads(b"".join(message.get("body", b"") for message in bodies))
 
 
 @pytest.fixture
@@ -102,26 +133,27 @@ def test_terminal_long_poll_releases_only_checkout_before_relay_wait(database, m
             return relay
 
         monkeypatch.setattr(terminal, "get_relay", get_relay)
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                     base_url="http://test") as client:
-            poll = asyncio.create_task(client.get("/terminal/browser/73/http/fixture/poll?timeout_seconds=5"))
-            try:
-                await asyncio.wait_for(entered.wait(), 2)
-                assert engine.pool.checkedout() == 0
-                # A second domain can use the sole connection while terminal waits.
-                def simultaneous_read():
-                    with Session(engine) as session:
-                        return session.get(Client, 73).status
-                assert await run_blocking_transaction(simultaneous_read) == "approved"
-                assert not poll.done()
-            finally:
-                finish.set()
-                result = await asyncio.wait_for(poll, 2)
-            assert result.status_code == 200 and result.json()["messages"] == ["message"]
-            assert checked == [0] and engine.pool.checkedout() == 0
-            # A relay owned by another token version still fails closed.
-            relay.scope["user_token_version"] = 6
-            assert (await client.get("/terminal/browser/73/http/fixture/poll")).status_code == 404
+        path = "/terminal/browser/73/http/fixture/poll?timeout_seconds=5"
+        poll = asyncio.create_task(_asgi_get(app, path))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            assert engine.pool.checkedout() == 0
+            # A second domain can use the sole connection while terminal waits.
+            def simultaneous_read():
+                with Session(engine) as session:
+                    return session.get(Client, 73).status
+            assert await run_blocking_transaction(simultaneous_read) == "approved"
+            assert not poll.done()
+        finally:
+            finish.set()
+            status, body = await asyncio.wait_for(poll, 2)
+        assert status == 200 and body["messages"] == ["message"]
+        assert checked == [0] and engine.pool.checkedout() == 0
+        # A relay owned by another token version still fails closed.
+        relay.scope["user_token_version"] = 6
+        status, _ = await _asgi_get(app, path)
+        assert status == 404
+        assert checked == [0] and engine.pool.checkedout() == 0
     asyncio.run(exercise())
 
 
