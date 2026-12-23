@@ -118,7 +118,7 @@ class LivestreamV2IsolationSourceTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
 
         self.assertIn('const canControlStream = ["superadmin", "admin", "bruger"].includes(role);', frontend)
-        self.assertIn('def _require_browser_control_access(user: object, client_id: str) -> None:', router)
+        self.assertIn('def _require_browser_control_access(user: object, client_id: str) -> Client:', router)
         self.assertIn('require_hls_access(user, client_id)', router)
         self.assertIn('getattr(user, "is_superadmin", False)', router)
         self.assertIn('getattr(user, "is_admin", False)', router)

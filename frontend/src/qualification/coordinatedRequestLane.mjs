@@ -124,3 +124,40 @@ export function createCoordinatedMediaLoader(DefaultLoader,lane){
     getResponseHeader(name){return this.inner.getResponseHeader?.(name)??null;}
   };
 }
+
+
+// Fast retry only after a real failed heartbeat. A persistent outage gets
+// two fast exchanges, then the existing 25-second cadence. Visibility
+// transition heartbeats keep their original required semantics.
+export function createCoordinatedContactRetry(){
+  let failed=false,remaining=0;
+  return {
+    failure(){if(!failed)remaining=2;failed=true;},
+    success(){failed=false;remaining=0;},
+    fastDue(ready){return failed?remaining>0:!ready;},
+    regularDue(ready){return ready||failed;},
+    fastDispatched(){if(failed&&remaining>0)remaining--;},
+  };
+}
+
+// A fresh player is not permission to read denied bytes. Preserve at most
+// two rebuilds in each exact viewer/generation/visibility epoch, including
+// reserve failures and fatal current-manifest/level/fragment local 503s.
+export function createCoordinatedRecoveryBudget(){
+  let epoch=null,used=0;
+  return {
+    claim(key,allowed){
+      if(!allowed)return false;
+      if(epoch!==key){epoch=key;used=0;}
+      if(used===2)return false;
+      used++;
+      return true;
+    },
+  };
+}
+
+export function isCoordinatedMediaUnavailable(data,details){
+  return data?.fatal===true&&data.response?.code===503&&
+    [details.MANIFEST_LOAD_ERROR,details.LEVEL_LOAD_ERROR,details.FRAG_LOAD_ERROR]
+      .some(value=>typeof value==="string"&&value===data.details);
+}

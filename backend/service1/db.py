@@ -11,7 +11,7 @@ import weakref
 from dotenv import load_dotenv
 from sqlalchemy import event
 from sqlalchemy.engine import Engine, make_url
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import QueuePool, StaticPool
 from sqlmodel import Session, create_engine
 
 load_dotenv()
@@ -215,6 +215,20 @@ def classify_database_url(url: str) -> dict[str, object]:
         "driver": parsed.get_driver_name(),
         "provider": "neon" if neon else "other",
         "server_side_pooling": bool(neon_pooler),
+    }
+
+
+
+def database_pool_pressure() -> dict[str, int]:
+    """Local pool counters, no database query, credentials, or timed polling."""
+    pool = engine.pool
+    if not isinstance(pool, QueuePool):
+        return {}
+    return {
+        "capacity": pool.size() + DB_MAX_OVERFLOW,
+        "checked_out": pool.checkedout(),
+        "checked_in": pool.checkedin(),
+        "overflow": max(0, pool.overflow()),
     }
 
 

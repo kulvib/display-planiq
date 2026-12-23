@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from ..audit import add_audit_log, commit_audit_log
-from ..auth import get_current_superadmin_user, verify_password, oauth2_scheme
+from ..auth import get_current_superadmin_user, get_current_superadmin_user_for_io, verify_password, oauth2_scheme
 from ..clientflow_pilot_1245 import _approved_lock, ClientFlowPilot1245Denied
 from ..clientflow_release_readiness import planning_readiness
 from ..clientflow_release_pilot_stage_1246 import staged_pilot_summary, validated_catalog_mode, PilotStageDenied
@@ -857,7 +857,7 @@ async def live_browser_checkpoint(
     request: Request,
     response: Response,
     challenge: str | None = None,
-    user: User = Depends(get_current_superadmin_user),
+    user: User = Depends(get_current_superadmin_user_for_io),
     token: str = Depends(oauth2_scheme),
 ):
     """Bounded live observation; optional server integrity envelope."""
@@ -934,7 +934,7 @@ async def live_browser_checkpoint(
 
 @managed_router.get("/live-browser-order-receipts/{client_id}")
 def live_browser_order_receipts(client_id: int, request: Request, response: Response,
-    user: User = Depends(get_current_superadmin_user), token: str = Depends(oauth2_scheme)):
+    user: User = Depends(get_current_superadmin_user_for_io), token: str = Depends(oauth2_scheme)):
     """Find only this active actor's existing receipts in a read-only snapshot."""
     import os
     from sqlalchemy import text
@@ -1001,7 +1001,7 @@ async def live_browser_receipt(
     body: LiveBrowserReceiptBody,
     request: Request,
     response: Response,
-    user: User = Depends(get_current_superadmin_user),
+    user: User = Depends(get_current_superadmin_user_for_io),
     token: str = Depends(oauth2_scheme),
 ):
     """Record only a separately trusted runner's exact signed observation."""

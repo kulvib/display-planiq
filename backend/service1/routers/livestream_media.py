@@ -15,7 +15,7 @@ from typing import Dict, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from sqlmodel import Session
 
-from ..auth import get_current_user_or_client, principal_is_client, require_client_self_or_user
+from ..auth import get_current_user_or_client_for_io, principal_is_client, require_client_self_or_user
 from ..db import engine
 from ..models import Client
 from ..observability import log_safe_exception
@@ -123,7 +123,7 @@ def _hls_stop_marker_exists(client_id: str) -> bool:
     return os.path.exists(_hls_stop_marker_path(str(client_id)))
 
 
-def require_hls_access(principal, client_id: str) -> None:
+def require_hls_access(principal, client_id: str) -> Client:
     try:
         cid = int(client_id)
     except Exception as exc:
@@ -138,15 +138,15 @@ def require_hls_access(principal, client_id: str) -> None:
             require_client_self_or_user(principal, cid)
             if client.status != "approved":
                 raise HTTPException(status_code=403, detail="Klienten er ikke godkendt")
-            return
+            return client
         if getattr(principal, "is_superadmin", False):
-            return
+            return client
 
         same_org = getattr(principal, "organization_id", None) == getattr(client, "organization_id", None)
         if getattr(principal, "is_admin", False) and same_org:
-            return
+            return client
         if getattr(principal, "role", None) in ("bruger", "viewer") and client.status == "approved" and same_org:
-            return
+            return client
 
     raise HTTPException(status_code=403, detail="Du har ikke adgang til denne HLS stream")
 
@@ -190,7 +190,7 @@ def _guess_target_duration(lines: list[str]) -> Optional[int]:
 
 
 @router.get("/hls/{client_id}/last-segment-info")
-def get_last_segment_info(client_id: str, response: Response, user=Depends(get_current_user_or_client)):
+def get_last_segment_info(client_id: str, response: Response, user=Depends(get_current_user_or_client_for_io)):
     require_hls_access(user, client_id)
     _apply_hls_no_cache(response)
     client_dir = safe_client_dir(client_id)
@@ -262,7 +262,7 @@ def _health_payload(client_id: str) -> dict:
 
 
 @router.get("/hls/{client_id}/health")
-def health_check(client_id: str, response: Response, user=Depends(get_current_user_or_client)):
+def health_check(client_id: str, response: Response, user=Depends(get_current_user_or_client_for_io)):
     require_hls_access(user, client_id)
     _apply_hls_no_cache(response)
     return _health_payload(client_id)

@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ..blocking_transaction import run_blocking_transaction
 
-from ..auth import get_access_token_session_context, get_current_user_or_client, oauth2_scheme
+from ..auth import get_access_token_session_context, get_current_user_or_client_for_io, oauth2_scheme
 from ..db import engine
 from ..livestream_wss_admission import PILOT_CLIENT_ID
 from ..models import Client, User
@@ -108,32 +108,29 @@ class BrowserCommandBody(BaseModel):
     source: Optional[str] = Field(default=None, max_length=120)
 
 
-def _require_active_platform_client(client_id: int) -> None:
-    """Livestream v2 lifecycle is owned by an approved platform Client."""
-    with Session(engine) as session:
-        client = session.get(Client, int(client_id))
-        if (
-            client is None
-            or str(getattr(client, "status", "") or "").lower() != "approved"
-            or getattr(client, "deleted_at", None) is not None
-        ):
-            raise HTTPException(status_code=403, detail="Livestream-klienten er ikke aktiv")
+def _require_active_platform_client(client: Client) -> None:
+    """Check the already authorized inventory row; no second DB lookup."""
+    if (
+        str(getattr(client, "status", "") or "").lower() != "approved"
+        or getattr(client, "deleted_at", None) is not None
+    ):
+        raise HTTPException(status_code=403, detail="Livestream-klienten er ikke aktiv")
 
 
-def _require_browser_control_access(user: object, client_id: str) -> None:
+def _require_browser_control_access(user: object, client_id: str) -> Client:
     """Authorize browser control without granting HLS file-write privileges."""
     # First enforce the ordinary client/org read boundary. The legacy
     # require_hls_access(write=True) boundary is intentionally stricter because
     # it protects segment upload/cleanup and only permits the client agent or a
     # superadmin. Browser start/stop is a control operation instead: the active
     # UI contract permits superadmin, same-org admin and same-org bruger.
-    require_hls_access(user, client_id)
+    client = require_hls_access(user, client_id)
     if (
         getattr(user, "is_superadmin", False)
         or getattr(user, "is_admin", False)
         or getattr(user, "role", None) == "bruger"
     ):
-        return
+        return client
     raise HTTPException(status_code=403, detail="Du har ikke adgang til at styre Livestream")
 
 
@@ -571,11 +568,10 @@ def browser_viewer_heartbeat(
     client_id: str,
     body: ViewerHeartbeatBody,
     response: Response,
-    user=Depends(get_current_user_or_client),
+    user=Depends(get_current_user_or_client_for_io),
     token: str = Depends(oauth2_scheme),
 ):
-    require_hls_access(user, client_id)
-    _require_active_platform_client(int(client_id))
+    _require_active_platform_client(require_hls_access(user, client_id))
     _no_cache(response)
     cid = int(client_id)
     with Session(engine) as session:
@@ -631,7 +627,7 @@ def browser_viewer_leave(
     client_id: str,
     body: ViewerLeaveBody,
     response: Response,
-    user=Depends(get_current_user_or_client),
+    user=Depends(get_current_user_or_client_for_io),
 ):
     require_hls_access(user, client_id)
     _no_cache(response)
@@ -659,10 +655,9 @@ def browser_viewer_leave(
 def browser_viewer_status(
     client_id: str,
     response: Response,
-    user=Depends(get_current_user_or_client),
+    user=Depends(get_current_user_or_client_for_io),
 ):
-    require_hls_access(user, client_id)
-    _require_active_platform_client(int(client_id))
+    _require_active_platform_client(require_hls_access(user, client_id))
     _no_cache(response)
     with Session(engine) as session:
         return {
@@ -679,10 +674,9 @@ def browser_command(
     client_id: str,
     body: BrowserCommandBody,
     response: Response,
-    user=Depends(get_current_user_or_client),
+    user=Depends(get_current_user_or_client_for_io),
 ):
-    _require_browser_control_access(user, client_id)
-    _require_active_platform_client(int(client_id))
+    _require_active_platform_client(_require_browser_control_access(user, client_id))
     _no_cache(response)
     cid = int(client_id)
     action = str(body.action or "").strip().lower()

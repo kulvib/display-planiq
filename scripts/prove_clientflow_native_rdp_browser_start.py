@@ -218,10 +218,11 @@ class CoordinatedFixture:
 
     generation="12345678-1234-4234-8234-123456789abc"
 
-    def __init__(self,folder,*,response_delay=0.0,challenge_short_switch=False,replay_publication=False):
+    def __init__(self,folder,*,response_delay=0.0,challenge_short_switch=False,replay_publication=False,transient_manifest_denial=False):
         self.folder=folder
         self.response_delay=response_delay
         self.replay_publication=replay_publication
+        self.transient_manifest_denial=transient_manifest_denial
         self.response_index=0
         self.profile_stamps=tuple(t for t,_ in PUBLISHED_TAIL_PROFILE)
         if replay_publication:
@@ -233,7 +234,7 @@ class CoordinatedFixture:
         self.lock=threading.Lock()
         self.leases={}
         self.events=[]
-        self.counts=dict.fromkeys(("admit","heartbeat","leave","manifest","segment","close","denied","playlist_rollover_denied","short_switch_rollover_denied","short_switch_current_segment","hidden_media"),0)
+        self.counts=dict.fromkeys(("admit","heartbeat","leave","manifest","segment","close","denied","playlist_rollover_denied","short_switch_rollover_denied","short_switch_current_segment","hidden_media","transient_manifest_denied"),0)
         self.started=None
         self.admitted=False
         self.closed=False
@@ -345,6 +346,12 @@ class CoordinatedFixture:
                 name=value["name"]
                 playlist=self._playlist(now)
                 if name=="index.m3u8":
+                    if self.transient_manifest_denial and not self.counts["transient_manifest_denied"]:
+                        # One bounded synthetic temporary unavailability via
+                        # the exact TLS / local adapter path. It must not
+                        # bypass the current-manifest or lease guards.
+                        self.counts["transient_manifest_denied"]+=1
+                        raise ValueError("Synthetic temporary manifest unavailability")
                     self.counts["manifest"]+=1
                     self.advertised.update(line for line in playlist.splitlines()
                                            if line.startswith(b"g-"))
@@ -682,7 +689,7 @@ async def prove_coordinated(raw):
         # Beyond the captured profile continue with a regular 1s publication
         # and representative 0.72s response delay to complete the lifecycle.
         fixture=CoordinatedFixture(folder,response_delay=.72,challenge_short_switch=True,
-                                   replay_publication=True)
+                                   replay_publication=True,transient_manifest_denial=True)
         print("COORDINATED_CI_REPLAY="+json.dumps({
             "published_window":LOW_LATENCY_SEGMENT_WINDOW,
             "publication_samples":len(PUBLISHED_TAIL_PROFILE),
@@ -810,6 +817,7 @@ async def prove_coordinated(raw):
                 assert fixture.counts["short_switch_rollover_denied"] in {0,1}
                 assert fixture.counts["playlist_rollover_denied"]>=fixture.counts["short_switch_rollover_denied"]
                 assert fixture.counts["hidden_media"]==0, "Hidden viewer issued fresh media requests"
+                assert fixture.counts["transient_manifest_denied"]==1, "Temporary unavailability never exercised"
                 with local_http_lock:
                     assert local_http_peak==1 and local_http_timeouts==0, "Browser local HTTP admission overlapped or timed out"
                 assert not wire.local.failed.is_set()

@@ -705,11 +705,15 @@ def remote_desktop_agent_event(client_id: int, session_id: str, body: AgentEvent
         return {"ok": True, "event_id": event.id}
 
 
+def _rd_agent_credential(token: str, client_id: int):
+    with Session(engine) as session:
+        return verify_remote_desktop_agent_token(session, token, client_id=client_id)
+
+
 async def _authenticate_agent_websocket(websocket: WebSocket, client_id: int):
     try:
         token = _extract_agent_bearer(websocket)
-        with Session(engine) as session:
-            return verify_remote_desktop_agent_token(session, token, client_id=client_id)
+        return await run_blocking_transaction(_rd_agent_credential, token, client_id)
     except HTTPException as exc:
         await _close_with_reason(websocket, 4401 if exc.status_code == 401 else 4403, str(exc.detail))
         return None
@@ -981,8 +985,9 @@ async def _handle_control_agent_message(
         browser.shout_pending = None
         if not forward:
             return
-        current, state = _remote_desktop_browser_auth_state(browser)
-        if current is None or state != "ok" or not current.is_superadmin:
+        current, state = await run_blocking_transaction(lambda: _remote_desktop_browser_auth_state(browser))
+        if (current is None or state != "ok" or not current.is_superadmin
+                or BROWSERS.get(session_id) is not browser or CONTROL_AGENTS.get(client_id) is not channel):
             return
         mapped = (message["ok"] is True and pending.correlated
                   and message.get("mapped_fullscreen") is True)
@@ -1009,10 +1014,12 @@ async def _handle_control_agent_message(
         browser.shout_lifecycle = None
         evidence = browser.shout_evidence
         browser.shout_evidence = None
-        current, state = _remote_desktop_browser_auth_state(browser)
-        if current is None or state != "ok" or not current.is_superadmin:
+        current, state = await run_blocking_transaction(lambda: _remote_desktop_browser_auth_state(browser))
+        if (current is None or state != "ok" or not current.is_superadmin
+                or BROWSERS.get(session_id) is not browser or CONTROL_AGENTS.get(client_id) is not channel):
             return
-        if not _remote_desktop_agent_channel_valid(channel):
+        if (not await run_blocking_transaction(_remote_desktop_agent_channel_valid, channel)
+                or CONTROL_AGENTS.get(client_id) is not channel or BROWSERS.get(session_id) is not browser):
             return
         await asyncio.to_thread(_persist_shout_evidence, browser, pending, evidence)
         if pending.browser_id is not None:
@@ -1039,7 +1046,7 @@ async def _handle_control_agent_message(
             elif not browser.screen_width or not browser.screen_height:
                 if not browser.geometry_fallback_attempted:
                     browser.geometry_fallback_attempted = True
-                    width, height = _configured_resolution(client_id)
+                    width, height = await run_blocking_transaction(lambda: _configured_resolution(client_id))
                     browser.screen_width = width
                     browser.screen_height = height
         if message_type == "frame":
@@ -1568,7 +1575,7 @@ async def coordinated_agent_request(client_id: int, session_id: str, request: Re
             return value
 
         value = json.loads(raw, object_pairs_hook=unique)
-        data, mime = await asyncio.to_thread(_coordinated_agent_operation,
+        data, mime = await run_blocking_transaction(_coordinated_agent_operation,
             client_id, session_id, request.headers.get("x-clientflow-request",""),
             request.headers.get("x-clientflow-qualification",""),
             _extract_agent_bearer(request), value)
@@ -1938,8 +1945,7 @@ async def remote_desktop_agent_http_open(
     if channel not in {"control", "input", "files"}:
         raise HTTPException(status_code=404, detail="Ukendt Remote Desktop relay-kanal")
     token = bearer_token(request.headers.get("authorization"))
-    with Session(engine) as session:
-        credential = verify_remote_desktop_agent_token(session, token, client_id=client_id)
+    credential = await run_blocking_transaction(_rd_agent_credential, token, client_id)
     handler = {"control": remote_desktop_agent_control_ws, "input": remote_desktop_agent_input_ws, "files": remote_desktop_agent_files_ws}[channel]
     relay = await create_relay(
         lambda ws: handler(ws, client_id),
@@ -1957,8 +1963,7 @@ async def remote_desktop_agent_http_send(
     if channel not in {"control", "input", "files"}:
         raise HTTPException(status_code=404, detail="Ukendt Remote Desktop relay-kanal")
     token = bearer_token(request.headers.get("authorization"))
-    with Session(engine) as session:
-        credential = verify_remote_desktop_agent_token(session, token, client_id=client_id)
+    credential = await run_blocking_transaction(_rd_agent_credential, token, client_id)
     relay = await get_relay(relay_id)
     require_relay_scope(relay, kind="rd_agent", client_id=client_id, channel=channel, credential_id=credential.id)
     raw = json.dumps(body.payload, ensure_ascii=False, separators=(",", ":"))
@@ -1978,8 +1983,7 @@ async def remote_desktop_agent_http_poll(
         raise HTTPException(status_code=404, detail="Ukendt Remote Desktop relay-kanal")
     timeout_seconds = min(30, max(1, int(timeout_seconds)))
     token = bearer_token(request.headers.get("authorization"))
-    with Session(engine) as session:
-        credential = verify_remote_desktop_agent_token(session, token, client_id=client_id)
+    credential = await run_blocking_transaction(_rd_agent_credential, token, client_id)
     relay = await get_relay(relay_id)
     require_relay_scope(relay, kind="rd_agent", client_id=client_id, channel=channel, credential_id=credential.id)
     return {"messages": await relay.poll_to_http(timeout_seconds), "closed": relay.closed}
@@ -2001,7 +2005,8 @@ async def remote_desktop_agent_control_ws(websocket: WebSocket, client_id: int):
             timeout = max(0.0, next_auth_recheck - time.monotonic())
             done, _ = await asyncio.wait({receive_task}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
             if receive_task not in done:
-                if not _remote_desktop_agent_channel_valid(channel):
+                if (not await run_blocking_transaction(_remote_desktop_agent_channel_valid, channel)
+                        or CONTROL_AGENTS.get(client_id) is not channel):
                     await _close_with_reason(websocket, 4401, "Remote Desktop credential er ikke længere gyldigt")
                     return
                 next_auth_recheck = time.monotonic() + REMOTE_DESKTOP_AGENT_AUTH_RECHECK_SECONDS
@@ -2009,7 +2014,8 @@ async def remote_desktop_agent_control_ws(websocket: WebSocket, client_id: int):
             raw = receive_task.result()
             receive_task = asyncio.create_task(websocket.receive_text())
             if time.monotonic() >= next_auth_recheck:
-                if not _remote_desktop_agent_channel_valid(channel):
+                if (not await run_blocking_transaction(_remote_desktop_agent_channel_valid, channel)
+                        or CONTROL_AGENTS.get(client_id) is not channel):
                     await _close_with_reason(websocket, 4401, "Remote Desktop credential er ikke længere gyldigt")
                     return
                 next_auth_recheck = time.monotonic() + REMOTE_DESKTOP_AGENT_AUTH_RECHECK_SECONDS
@@ -2054,7 +2060,8 @@ async def remote_desktop_agent_input_ws(websocket: WebSocket, client_id: int):
             timeout = max(0.0, next_auth_recheck - time.monotonic())
             done, _ = await asyncio.wait({receive_task}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
             if receive_task not in done:
-                if not _remote_desktop_agent_channel_valid(channel):
+                if (not await run_blocking_transaction(_remote_desktop_agent_channel_valid, channel)
+                        or INPUT_AGENTS.get(client_id) is not channel):
                     await _close_with_reason(websocket, 4401, "Remote Desktop credential er ikke længere gyldigt")
                     return
                 next_auth_recheck = time.monotonic() + REMOTE_DESKTOP_AGENT_AUTH_RECHECK_SECONDS
@@ -2062,7 +2069,8 @@ async def remote_desktop_agent_input_ws(websocket: WebSocket, client_id: int):
             raw = receive_task.result()
             receive_task = asyncio.create_task(websocket.receive_text())
             if time.monotonic() >= next_auth_recheck:
-                if not _remote_desktop_agent_channel_valid(channel):
+                if (not await run_blocking_transaction(_remote_desktop_agent_channel_valid, channel)
+                        or INPUT_AGENTS.get(client_id) is not channel):
                     await _close_with_reason(websocket, 4401, "Remote Desktop credential er ikke længere gyldigt")
                     return
                 next_auth_recheck = time.monotonic() + REMOTE_DESKTOP_AGENT_AUTH_RECHECK_SECONDS
@@ -2106,7 +2114,8 @@ async def remote_desktop_agent_files_ws(websocket: WebSocket, client_id: int):
             timeout = max(0.0, next_auth_recheck - time.monotonic())
             done, _ = await asyncio.wait({receive_task}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
             if receive_task not in done:
-                if not _remote_desktop_agent_channel_valid(channel):
+                if (not await run_blocking_transaction(_remote_desktop_agent_channel_valid, channel)
+                        or FILE_AGENTS.get(client_id) is not channel):
                     await _close_with_reason(websocket, 4401, "Remote Desktop credential er ikke længere gyldigt")
                     return
                 next_auth_recheck = time.monotonic() + REMOTE_DESKTOP_AGENT_AUTH_RECHECK_SECONDS
@@ -2114,7 +2123,8 @@ async def remote_desktop_agent_files_ws(websocket: WebSocket, client_id: int):
             raw = receive_task.result()
             receive_task = asyncio.create_task(websocket.receive_text())
             if time.monotonic() >= next_auth_recheck:
-                if not _remote_desktop_agent_channel_valid(channel):
+                if (not await run_blocking_transaction(_remote_desktop_agent_channel_valid, channel)
+                        or FILE_AGENTS.get(client_id) is not channel):
                     await _close_with_reason(websocket, 4401, "Remote Desktop credential er ikke længere gyldigt")
                     return
                 next_auth_recheck = time.monotonic() + REMOTE_DESKTOP_AGENT_AUTH_RECHECK_SECONDS
@@ -2402,10 +2412,10 @@ async def _browser_control_message(client_id: int, session_id: str, message: dic
 async def remote_desktop_browser_http_open(
     client_id: int, body: RemoteDesktopHttpBrowserOpenBody, request: Request,
 ):
-    principal = _get_http_user(request)
+    principal = await run_blocking_transaction(_get_http_user, request)
     user = _require_superadmin(principal)
     auth_session_binding = _http_browser_session_binding(request, user)
-    if not _platform_client_accessible(client_id, user):
+    if not await run_blocking_transaction(_platform_client_accessible, client_id, user):
         raise HTTPException(status_code=404, detail="Klient ikke fundet eller ingen adgang")
     relay = await create_relay(
         lambda ws: remote_desktop_browser_ws(ws, client_id),
@@ -2428,7 +2438,7 @@ async def remote_desktop_browser_http_open(
 async def remote_desktop_browser_http_send(
     client_id: int, relay_id: str, body: RemoteDesktopHttpRelaySendBody, request: Request,
 ):
-    user = _require_superadmin(_get_http_user(request))
+    user = _require_superadmin(await run_blocking_transaction(_get_http_user, request))
     auth_session_binding = _http_browser_session_binding(request, user)
     relay = await get_relay(relay_id)
     require_relay_scope(
@@ -2447,7 +2457,7 @@ async def remote_desktop_browser_http_send(
 async def remote_desktop_browser_http_poll(
     client_id: int, relay_id: str, request: Request, timeout_seconds: int = 25,
 ):
-    user = _require_superadmin(_get_http_user(request))
+    user = _require_superadmin(await run_blocking_transaction(_get_http_user, request))
     auth_session_binding = _http_browser_session_binding(request, user)
     relay = await get_relay(relay_id)
     require_relay_scope(
@@ -2461,7 +2471,7 @@ async def remote_desktop_browser_http_poll(
 
 @router.delete("/remote-desktop/browser/{client_id}/http/{relay_id}")
 async def remote_desktop_browser_http_close(client_id: int, relay_id: str, request: Request):
-    user = _require_superadmin(_get_http_user(request))
+    user = _require_superadmin(await run_blocking_transaction(_get_http_user, request))
     auth_session_binding = _http_browser_session_binding(request, user)
     relay = await get_relay(relay_id)
     require_relay_scope(
@@ -2478,10 +2488,12 @@ async def remote_desktop_browser_ws(websocket: WebSocket, client_id: int):
     if not _ws_origin_allowed(websocket):
         await _close_with_reason(websocket, 4403, "Ugyldig WebSocket Origin")
         return
-    with Session(engine) as session:
-        user, selected_subprotocol, auth_session_binding = authenticate_browser_websocket_with_context(
-            websocket, client_id=client_id, capability="remote_desktop", session=session
-        )
+    def authenticate():
+        with Session(engine) as session:
+            return authenticate_browser_websocket_with_context(
+                websocket, client_id=client_id, capability="remote_desktop", session=session
+            )
+    user, selected_subprotocol, auth_session_binding = await run_blocking_transaction(authenticate)
     if not user:
         await _close_with_reason(websocket, 4401, "Ikke logget ind")
         return
@@ -2496,7 +2508,7 @@ async def remote_desktop_browser_ws(websocket: WebSocket, client_id: int):
     if not getattr(user, "is_superadmin", False):
         await _close_with_reason(websocket, 4403, "Kun superadmin må åbne fjernskrivebord")
         return
-    if not _platform_client_accessible(client_id, user):
+    if not await run_blocking_transaction(_platform_client_accessible, client_id, user):
         await _close_with_reason(websocket, 4404, "Klient ikke fundet eller ingen adgang")
         return
     if user.id is None:
@@ -2508,7 +2520,7 @@ async def remote_desktop_browser_ws(websocket: WebSocket, client_id: int):
 
     await websocket.accept(subprotocol=selected_subprotocol)
     session_id = str(uuid.uuid4())
-    try:
+    def authorize():
         with Session(engine) as db:
             rd_session = authorize_remote_desktop_session(
                 db,
@@ -2520,6 +2532,17 @@ async def remote_desktop_browser_ws(websocket: WebSocket, client_id: int):
             )
             db.commit()
             db.refresh(rd_session)
+            return rd_session.expires_at
+    try:
+        expires_at = await run_blocking_transaction(authorize)
+    except asyncio.CancelledError:
+        def retire_cancelled_authorization():
+            with Session(engine) as db:
+                close_remote_desktop_session(db, client_id=client_id, session_id=session_id,
+                    actor_user_id=int(user.id), reason="browser_authorization_cancelled")
+                db.commit()
+        await run_blocking_transaction(retire_cancelled_authorization)
+        raise
     except HTTPException as exc:
         await _close_with_reason(websocket, 4404 if exc.status_code == 404 else 4400, str(exc.detail))
         return
@@ -2532,12 +2555,12 @@ async def remote_desktop_browser_ws(websocket: WebSocket, client_id: int):
         username=user.username,
         user_token_version=int(getattr(user, "token_version", 0) or 0),
         auth_session_binding=auth_session_binding,
-        expires_at=rd_session.expires_at,
+        expires_at=expires_at,
     )
     async with LOCK:
         BROWSERS[session_id] = browser
     await _open_session_on_available_channels(browser)
-    width, height = _configured_resolution(client_id)
+    width, height = await run_blocking_transaction(_configured_resolution, client_id)
     await _send_browser_serialized(browser, {
         "type": "hello",
         "role": "browser",
@@ -2595,7 +2618,7 @@ async def remote_desktop_browser_ws(websocket: WebSocket, client_id: int):
             if receive_task not in done:
                 if time.monotonic() < next_auth_recheck:
                     continue
-                current_user, state = _remote_desktop_browser_auth_state(browser)
+                current_user, state = await run_blocking_transaction(_remote_desktop_browser_auth_state, browser)
                 if current_user is None:
                     close_reason = state
                     await _close_with_reason(websocket, NATIVE_IDLE_CLOSE_CODE if state == "idle_timeout" else 4401 if state == "login_session_invalid" else 4403, "ClientFlow-sessionen er ikke længere gyldig")
@@ -2607,7 +2630,7 @@ async def remote_desktop_browser_ws(websocket: WebSocket, client_id: int):
             raw = receive_task.result()
             receive_task = asyncio.create_task(websocket.receive_text())
             if time.monotonic() >= next_auth_recheck:
-                current_user, state = _remote_desktop_browser_auth_state(browser)
+                current_user, state = await run_blocking_transaction(_remote_desktop_browser_auth_state, browser)
                 if current_user is None:
                     close_reason = state
                     await _close_with_reason(websocket, NATIVE_IDLE_CLOSE_CODE if state == "idle_timeout" else 4401 if state == "login_session_invalid" else 4403, "ClientFlow-sessionen er ikke længere gyldig")
@@ -2709,15 +2732,17 @@ async def remote_desktop_browser_ws(websocket: WebSocket, client_id: int):
         for transfer_id, transfer in list(TRANSFERS.items()):
             if transfer.session_id == session_id:
                 _release_transfer(transfer_id)
-        with Session(engine) as db:
-            close_remote_desktop_session(
-                db,
-                client_id=client_id,
-                session_id=session_id,
-                actor_user_id=browser.user_id,
-                reason=close_reason,
-            )
-            db.commit()
+        def persist_session_close():
+            with Session(engine) as db:
+                close_remote_desktop_session(
+                    db,
+                    client_id=client_id,
+                    session_id=session_id,
+                    actor_user_id=browser.user_id,
+                    reason=close_reason,
+                )
+                db.commit()
+        await run_blocking_transaction(persist_session_close)
 
 
 async def _wait_upload_ack(session_id: str, transfer_id: str, *, timeout: float = 20.0) -> dict[str, Any]:

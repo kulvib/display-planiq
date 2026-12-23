@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {createCoordinatedRequestLane,createCoordinatedMediaLoader} from "../src/qualification/coordinatedRequestLane.mjs";
+import {createCoordinatedRequestLane,createCoordinatedMediaLoader,
+  createCoordinatedContactRetry,createCoordinatedRecoveryBudget,isCoordinatedMediaUnavailable
+} from "../src/qualification/coordinatedRequestLane.mjs";
 
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
@@ -120,4 +122,43 @@ test("transport error releases lane and forwards original rejection",async()=>{
   const good=lane.enqueue("control",()=>42);
   await assert.rejects(failed.promise,e=>e===error);
   assert.equal(await good.promise,42);
+});
+
+
+test("transient media denial may reopen current playlist within the unchanged shared two-rebuild budget",()=>{
+  const details={MANIFEST_LOAD_ERROR:"manifestLoadError",LEVEL_LOAD_ERROR:"levelLoadError",FRAG_LOAD_ERROR:"fragLoadError"};
+  for(const name of Object.values(details)){
+    assert.equal(isCoordinatedMediaUnavailable({fatal:true,details:name,response:{code:503}},details),true);
+    for(const code of [401,403,404,500]){
+      assert.equal(isCoordinatedMediaUnavailable({fatal:true,details:name,response:{code}},details),false);
+    }
+  }
+  assert.equal(isCoordinatedMediaUnavailable({fatal:false,details:details.FRAG_LOAD_ERROR,response:{code:503}},details),false);
+  assert.equal(isCoordinatedMediaUnavailable({fatal:true,details:"mediaError",response:{code:503}},details),false);
+  const budget=createCoordinatedRecoveryBudget();
+  assert.equal(budget.claim("viewer-generation-epoch",false),false);
+  assert.equal(budget.claim("viewer-generation-epoch",true),true);
+  assert.equal(budget.claim("viewer-generation-epoch",true),true);
+  assert.equal(budget.claim("viewer-generation-epoch",true),false);
+  assert.equal(budget.claim("viewer-generation-epoch-2",false),false);
+  assert.equal(budget.claim("viewer-generation-epoch",true),false);
+  assert.equal(budget.claim("viewer-generation-epoch-2",true),true);
+});
+
+test("persistent contact failure allows only two fast actual dispatches then normal cadence",()=>{
+  const retry=createCoordinatedContactRetry();
+  assert.equal(retry.fastDue(false),true);
+  assert.equal(retry.fastDue(true),false);
+  assert.equal(retry.regularDue(false),false);
+  retry.failure();
+  assert.equal(retry.fastDue(true),true);
+  retry.fastDispatched();retry.failure();
+  assert.equal(retry.fastDue(false),true);
+  retry.fastDispatched();retry.failure();
+  assert.equal(retry.fastDue(true),false);
+  assert.equal(retry.fastDue(false),false);
+  assert.equal(retry.regularDue(false),true);
+  retry.failure();assert.equal(retry.fastDue(true),false);
+  retry.success();assert.equal(retry.fastDue(true),false);
+  retry.failure();assert.equal(retry.fastDue(true),true);
 });
