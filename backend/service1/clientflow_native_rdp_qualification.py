@@ -20,8 +20,12 @@ DENIED = (ValueError, RuntimeError, OSError, TypeError, KeyError, AttributeError
 MAX_EVENTS = 32
 
 
-def context(session, client_id, *, runtime_commit, now):
-    return binding(session, client_id, runtime_commit=runtime_commit, now=now, capability=None)
+def context(session, client_id, *, runtime_commit, now, execution=False, observation=None):
+    if execution:
+        require(os.environ.get("RENDER_GIT_COMMIT")==runtime_commit,"Exact running backend required for RD")
+    return binding(session, client_id, runtime_commit=runtime_commit, now=now, capability=None,
+                   **({"execution":True} if execution else {}),
+                   **({"observation":observation} if observation is not None else {}))
 
 
 def _uuid(value):

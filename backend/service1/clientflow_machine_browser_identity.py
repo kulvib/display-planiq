@@ -78,16 +78,19 @@ def live_scope(commit, *, journal=False):
     from . import clientflow_native_rdp_qualification as rd
     from . import clientflow_livestream_browser_qualification as ls
     from .clientflow_operator_browser_checkpoint import epoch_digest
-    from .clientflow_qualification_installation import resolve
+    from .clientflow_qualification_installation import ExecutionObservation
     from .clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
 
     if (not IS_PRODUCTION or os.environ.get("RENDER_GIT_COMMIT") != commit
             or os.environ.get("DATABASE_URL") != machine.DB_URL or engine.dialect.name != "postgresql"):
+        logging.getLogger("uvicorn.error").info("machine_browser_scope_pending phase=runtime")
         raise Pending("Exact runtime unavailable")
     observed = snapshot.read(commit)
     if (observed is None or observed.get("observed_client_count") != 1
             or observed.get("qualification_scope", {}).get("mode") != "reviewed_release_exercise"):
+        logging.getLogger("uvicorn.error").info("machine_browser_scope_pending phase=observer_snapshot")
         raise Pending("Exact qualification observation unavailable")
+    phase="transaction"
     try:
         with engine.connect() as conn, conn.begin():
             conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ " +
@@ -97,6 +100,7 @@ def live_scope(commit, *, journal=False):
             if conn.execute(text("SHOW transaction_read_only")).scalar_one() != ("off" if journal else "on"):
                 raise Pending("Exact transaction mode unavailable")
             with Session(bind=conn, autoflush=False) as session:
+                phase="exercise_scope"
                 policy = machine.current_install_policy()
                 approved = set(session.exec(select(managed.Client.id).where(
                     managed.Client.status == "approved", managed.Client.deleted_at.is_(None)
@@ -109,27 +113,40 @@ def live_scope(commit, *, journal=False):
                     raise Pending("Unique reviewed exercise unavailable")
                 cid = next(iter(selected))
                 if journal:
+                    phase="client_lock"
                     managed.lock_system_client(session, cid)
                 # The repeatable-read snapshot was pinned by the fleet SELECT.
                 # A server report committed during connection/lock setup may
                 # postdate the request arrival but not this sampled snapshot.
                 now = datetime.now(timezone.utc)
-                epoch, exact_policy = resolve(session, cid, execution=True)
-                if (exact_policy.target != policy.target
-                        or exact_policy.target["target_release_id"] != observed["release_id"]
-                        or exact_policy.target["source_commit"] != observed["source_commit"]):
-                    raise Pending("Current release differs")
-                managed.require_quiescent_release_authority(session, now=now)
-                rd_bound = rd.context(session, cid, runtime_commit=commit, now=now)
-                ls_bound = ls.context(session, cid, runtime_commit=commit, now=now, execution=True)
-                if rd_bound is None or ls_bound is None or rd_bound["deployment_id"] != epoch.id:
-                    raise Pending("Current graphical identity unavailable")
-                identity = epoch_digest(rd_bound, ls_bound, exact_policy.revision)
+                with ExecutionObservation(session,cid,commit,now) as observation:
+                    phase="installation"
+                    epoch, exact_policy = observation.installation(session,cid,runtime_commit=commit,
+                                                                     now=now,execution=True)
+                    if (exact_policy.target != policy.target
+                            or exact_policy.target["target_release_id"] != observed["release_id"]
+                            or exact_policy.target["source_commit"] != observed["source_commit"]):
+                        raise Pending("Current release differs")
+                    phase="quiescence"
+                    managed.require_quiescent_release_authority(session, now=now)
+                    phase="rd_identity"
+                    rd_bound = rd.context(session,cid,runtime_commit=commit,now=now,
+                                          execution=True,observation=observation)
+                    phase="livestream_identity"
+                    ls_bound = ls.context(session,cid,runtime_commit=commit,now=now,
+                                          execution=True,observation=observation)
+                    phase="graphical_binding"
+                    if rd_bound is None or ls_bound is None or rd_bound["deployment_id"] != epoch.id:
+                        raise Pending("Current graphical identity unavailable")
+                    identity = epoch_digest(rd_bound, ls_bound, exact_policy.revision)
                 scope = {"runtime_commit": commit, "release_id": exact_policy.target["target_release_id"],
                          "source_commit": exact_policy.target["source_commit"], "client_id": cid,
                          "epoch": identity}
+                phase="scoped_operation"
                 yield session, exact_policy, epoch, rd_bound, scope, now
     except (ValueError, RuntimeError, OSError, TypeError, KeyError, AttributeError) as exc:
+        # Fixed stage only: no IDs, credentials, exception text or projections.
+        logging.getLogger("uvicorn.error").info("machine_browser_scope_pending phase=%s",phase)
         raise Pending("Live exercise unavailable") from exc
 
 

@@ -6,7 +6,7 @@ start/stop command queue. It grants only exact snapshot bytes to the matching
 current Livestream credential. Browser work runs on the reviewed client.
 """
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
@@ -23,7 +23,7 @@ import uuid
 from sqlmodel import select
 
 from . import clientflow_managed_rollout as managed
-from .clientflow_qualification_installation import resolve
+from .clientflow_qualification_installation import ExecutionObservation, resolve
 from .clientflow_machine_recovery_exercise import FIRST_SCOPED_SEQUENCE, qualification_clients
 from .clientflow_rd_qualification_binding import require, utc
 from .clientflow_qualification_summary import PLANNED_DISPLAY_SLEEP
@@ -45,6 +45,9 @@ MAX_TOTAL = 24*1024*1024
 MAX_ATTEMPTS = 3
 JOB_SECONDS = 180
 CLAIM_SECONDS = 60
+# The installed agent waits five seconds for the HTTP claim. Leave time
+# for transaction commit and delivery, without changing its lease.
+CLAIM_RESPONSE_BUDGET_SECONDS = 4
 COOLDOWN_SECONDS = 300
 # A single process-local snapshot for the existing single-machine lane.
 # Never extend the ordinary HLS reader grace or write additional media files.
@@ -148,6 +151,7 @@ class SnapshotMediaCache:
         self._clock = clock
         self._lock = threading.Lock()
         self._entry = None
+        self._claim = None
 
     @staticmethod
     def key(job_id, generation, snap):
@@ -157,6 +161,7 @@ class SnapshotMediaCache:
     def _prune_locked(self):
         if self._entry is not None and self._clock() >= self._entry[1]:
             self._entry = None
+            self._claim = None
 
     def prune(self):
         with self._lock:
@@ -178,6 +183,7 @@ class SnapshotMediaCache:
             self._prune_locked()
             require(self._entry is None, "Another immutable snapshot is active")
             self._entry = (key,self._clock()+ttl,dict(media))
+            self._claim = None
 
     def available(self, job_id, generation, snap):
         key = self.key(job_id,generation,snap)
@@ -193,11 +199,40 @@ class SnapshotMediaCache:
                     and name in self._entry[2], "Exact immutable snapshot retired")
             return self._entry[2][name]
 
+    def remember_claim(self, row, token):
+        """One process-local response recovery; no plaintext credential in SQL."""
+        key = self.key(row.id,row.payload["generation_id"],row.payload["snapshot"])
+        with self._lock:
+            self._prune_locked()
+            if self._entry is not None and self._entry[0]==key:
+                self._claim = (key,token)
+
+    def pending_claim(self, row, *, consume=False):
+        key = self.key(row.id,row.payload["generation_id"],row.payload["snapshot"])
+        with self._lock:
+            self._prune_locked()
+            if (self._claim is None or self._claim[0]!=key
+                    or not isinstance(row.claim_token_digest,str)
+                    or not secrets.compare_digest(row.claim_token_digest,
+                            digest(self._claim[1].encode("ascii")))):
+                return None
+            token = self._claim[1]
+            if consume:
+                self._claim = None
+            return token
+
+    def forget_claim(self, job_id):
+        with self._lock:
+            self._prune_locked()
+            if self._claim is not None and self._claim[0][0]==job_id:
+                self._claim = None
+
     def discard(self, job_id):
         with self._lock:
             self._prune_locked()
             if self._entry is not None and self._entry[0][0]==job_id:
                 self._entry = None
+                self._claim = None
 
 
 _snapshot_media = SnapshotMediaCache()
@@ -475,7 +510,7 @@ def has_active_job(session, client_id):
         LivestreamV2Command.state.in_(ACTIVE)).limit(1)).first() is not None
 
 
-def visual_candidate(session,client_id,*,runtime_commit,now):
+def visual_candidate(session,client_id,*,runtime_commit,now,observation=None):
     """Under the shared client lock, select one eligible, unbound HLS job."""
     from . import livestream_v2 as media
     from scripts.clientflow_qualification_live_runtime import _livestream_publication
@@ -487,6 +522,7 @@ def visual_candidate(session,client_id,*,runtime_commit,now):
         return None
     row=rows[0]
     phase="marker_budget"
+    publication_diagnostic = {}
     try:
         require("visual" not in row.payload and utc(now)+timedelta(seconds=75)<_deadline(row),
                 "Visual browser marker already bound or insufficient budget")
@@ -495,7 +531,8 @@ def visual_candidate(session,client_id,*,runtime_commit,now):
                 and _viewer(session,row).ended_at is None and media.active_viewer_count(session,client_id)==1,
                 "Visual browser viewer unavailable")
         phase="marker_binding"
-        bound=context(session,client_id,runtime_commit=runtime_commit,now=now,execution=True)
+        bound=context(session,client_id,runtime_commit=runtime_commit,now=now,execution=True,
+                      **({"observation":observation} if observation is not None else {}))
         require(bound==row.payload["binding"],"Visual browser binding differs")
         phase="marker_generation"
         generation=media.current_generation(session,client_id)
@@ -504,16 +541,26 @@ def visual_candidate(session,client_id,*,runtime_commit,now):
         phase="marker_geometry"
         status=session.exec(select(LivestreamV2AgentStatus).where(
             LivestreamV2AgentStatus.client_id==client_id)).one_or_none()
-        geometry=capture_geometry(status,generation,now)
+        # The request clock predates the client lock and these SQL reads.
+        # Evaluate fresh server-stamped samples at their actual observation
+        # instant; never add skew tolerance or extend the original job budget.
+        sampled_at=datetime.now(timezone.utc)
+        require(sampled_at>=utc(now),"Marker observation clock regressed")
+        geometry=capture_geometry(status,generation,sampled_at)
+        phase="marker_budget"
+        require(sampled_at+timedelta(seconds=75)<_deadline(row),
+                "Insufficient remaining marker budget")
         phase="marker_publication"
-        _livestream_publication(status,[generation],client_id=client_id,now=now,
-            completed_at=datetime.fromisoformat(bound["installation_completed_at"]))
+        _livestream_publication(status,[generation],client_id=client_id,now=sampled_at,
+            completed_at=datetime.fromisoformat(bound["installation_completed_at"]),
+            diagnostic=publication_diagnostic)
         phase="marker_sequence"
         require(type(generation.last_sequence) is int and generation.last_sequence>=0,
                 "Visual browser sequence floor missing")
     except DENIED:
         logging.getLogger("uvicorn.error").info(
-            "machine_livestream_marker_pending phase=%s",phase)
+            "machine_livestream_marker_pending phase=%s publication=%s",phase,
+            publication_diagnostic.get("phase","not_sampled"))
         return None
     return row,geometry,generation.last_sequence
 
@@ -687,45 +734,70 @@ def _validate_running(session,row,credential,claim,now,*,verify_geometry=True):
     return generation
 
 
-def claim(session,credential,now):
+def claim(session,credential,now,*,request_started=None):
     started=time.monotonic()
+    request_started=started if request_started is None else request_started
     managed.lock_system_client(session,credential.client_id)
     with _phase("job_history"):
         rows = session.exec(select(LivestreamV2Command).where(LivestreamV2Command.client_id==credential.client_id,
-            LivestreamV2Command.command_type==COMMAND,LivestreamV2Command.state==READY).limit(2)).all()
+            LivestreamV2Command.command_type==COMMAND,
+            LivestreamV2Command.state.in_((READY,RUNNING))).limit(2)).all()
         require(len(rows)<=1,"Ambiguous browser qualification jobs")
     if not rows:
         return None
     row=rows[0]
+    replay=row.state==RUNNING
+    # Ordinary polls while a worker is running are cheap. Only a response
+    # lost before the first asset was delivered can be recovered, once.
+    if replay and (row.lease_expires_at is None or utc(now)>=utc(row.lease_expires_at)
+            or not _snapshot_media.pending_claim(row)):
+        return None
     with _phase("active_credential"):
         bound=row.payload["binding"]
         _credential(bound,credential)
     with _phase("active_claim"):
         require(utc(now)<_deadline(row),"Expired browser qualification job")
-    with _phase("active_binding"):
-        require(context(session,row.client_id,runtime_commit=bound["runtime_commit"],now=now,execution=True)==bound,
-                "Changed browser qualification job")
-    from . import livestream_v2 as ls
-    with _phase("active_generation"):
-        generation=ls.current_generation(session,row.client_id)
-        require(generation is not None and generation.id==row.payload["generation_id"]
-                and generation.state=="running" and not ls.explicit_stop_latched(session,row.client_id),
-                "Browser qualification generation changed")
-    with _phase("active_viewer"):
-        require(_viewer(session,row).ended_at is None and ls.active_viewer_count(session,row.client_id)==1,
-                "Qualification viewer no longer exclusive")
-    with _phase("active_geometry"):
-        _require_job_geometry(session,row,generation,now)
-    with _phase("visual_journal"):
-        verify_visual_binding(session,row,now=now,completed_at=now,execution=True)
+    # One locked transaction shares the exact installation and same-boot
+    # observation; Livestream and independent Shout credentials/journals
+    # are still validated separately.
+    with ExecutionObservation(session,row.client_id,bound["runtime_commit"],now) as observation:
+        with _phase("active_binding"):
+            require(context(session,row.client_id,runtime_commit=bound["runtime_commit"],now=now,
+                            execution=True,observation=observation)==bound,"Changed browser qualification job")
+        from . import livestream_v2 as ls
+        with _phase("active_generation"):
+            generation=ls.current_generation(session,row.client_id)
+            require(generation is not None and generation.id==row.payload["generation_id"]
+                    and generation.state=="running" and not ls.explicit_stop_latched(session,row.client_id),
+                    "Browser qualification generation changed")
+        with _phase("active_viewer"):
+            require(_viewer(session,row).ended_at is None and ls.active_viewer_count(session,row.client_id)==1,
+                    "Qualification viewer no longer exclusive")
+        with _phase("active_geometry"):
+            _require_job_geometry(session,row,generation,now)
+        with _phase("visual_journal"):
+            verify_visual_binding(session,row,now=now,completed_at=now,execution=True,observation=observation)
     if not _snapshot_available(row):
         close(session,row,now,reason="snapshot_retired")
         return None
-    expires=min(_deadline(row),utc(now)+timedelta(seconds=CLAIM_SECONDS))
-    # Identity revalidation can use a fresh server observation, never a new lease.
+    expires=(utc(row.lease_expires_at) if replay else
+             min(_deadline(row),utc(now)+timedelta(seconds=CLAIM_SECONDS)))
+    # Do not consume a READY job if the existing HTTP response budget is
+    # already spent. No actual lease or job deadline is extended.
     with _phase("active_claim"):
-        require(utc(now)+timedelta(seconds=time.monotonic()-started)<expires,
+        finished=time.monotonic()
+        require(utc(now)+timedelta(seconds=finished-started)<min(expires,_deadline(row)),
                 "Browser qualification claim unavailable")
+        if finished-request_started>=CLAIM_RESPONSE_BUDGET_SECONDS:
+            logging.getLogger("uvicorn.error").info("machine_browser_claim_pending phase=response_budget")
+            return None
+    header=_header(row)
+    if replay:
+        raw=_snapshot_media.pending_claim(row,consume=True)
+        if raw is None:
+            return None
+        logging.getLogger("uvicorn.error").info("machine_browser_claim_response_recovered")
+        return {"header":header,"claim_token":raw}
     raw=secrets.token_urlsafe(32)
     row.claim_token_digest=digest(raw.encode("ascii"))
     row.lease_expires_at=expires.replace(tzinfo=None)
@@ -733,7 +805,8 @@ def claim(session,credential,now):
     row.attempts=1
     row.updated_at=utc(now).replace(tzinfo=None)
     session.add(row)
-    return {"header":_header(row),"claim_token":raw}
+    _snapshot_media.remember_claim(row,raw)
+    return {"header":header,"claim_token":raw}
 
 def read_asset(session,row,credential,claim_token,name,now,*,asset_root=ASSET_ROOT):
     from .routers.livestream_media import safe_client_dir
@@ -762,6 +835,9 @@ def read_asset(session,row,credential,claim_token,name,now,*,asset_root=ASSET_RO
         finished=utc(now)+timedelta(seconds=time.monotonic()-started)
         require(finished<min(utc(row.lease_expires_at),_deadline(row)),
                 "Browser qualification claim unavailable")
+    # A successfully validated asset request proves receipt of the offer.
+    # Never re-offer a claim after its consumer has started reading.
+    _snapshot_media.forget_claim(row.id)
     return raw
 
 

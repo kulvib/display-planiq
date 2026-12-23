@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createPublicKey, verify, generateKeyPairSync, createHash} from "node:crypto";
-import {AUDIENCE, BASE, canonical, establish, githubToken, boundedJson, validateChallenge, finalizeRead} from "../scripts/machineBrowserIdentity.mjs";
+import {AUDIENCE, BASE, canonical, establish, establishWithRetry, githubToken, boundedJson, validateChallenge, finalizeRead} from "../scripts/machineBrowserIdentity.mjs";
 
 const expected = {commit:"a".repeat(40), source:"b".repeat(40),
   release:"clientflow-1.4.15-seq-1265", runId:"123"};
@@ -108,4 +108,37 @@ test("final receipt signs the actual two response digests and never requests aut
   await assert.rejects(finalizeRead({...args,observation:{...observation,release_surface_rendered:false}}));
   await assert.rejects(finalizeRead({...args,request:async()=>({...result,machine_release_surface_rendered_verified:false})}));
   await assert.rejects(finalizeRead({...args,observation:{...observation,response_sha256:["a".repeat(64)]}}));
+});
+
+
+test("retry only declined initial challenge and keep bounded attempts", async () => {
+  const calls=[], waits=[];
+  const request=async (url, opts)=>{
+    calls.push(url);
+    if(url.endsWith("/challenge") && calls.length===1) return null;
+    if(url.endsWith("/challenge")) return {schema_version:1,nonce:"d".repeat(64),
+      public_key:JSON.parse(opts.body).public_key,run_id:expected.runId,
+      expires_at:Math.floor(Date.now()/1000)+40,scope};
+    return response;
+  };
+  assert.ok(await establishWithRetry({expected,token:"short-token",request},
+    {wait:async ms=>waits.push(ms)}));
+  assert.deepEqual(calls,[BASE+"/challenge",BASE+"/challenge",BASE+"/verify"]);
+  assert.deepEqual(waits,[8000]);
+  let attempts=0;
+  assert.equal(await establishWithRetry({expected,token:"short-token",request:async()=>{attempts++;return null;}},
+    {wait:async()=>{}}),null);
+  assert.equal(attempts,3);
+  calls.length=0;
+  waits.length=0;
+  const uncertain=async (url,opts)=>{
+    calls.push(url);
+    if (url.endsWith("/verify")) return null;
+    return {schema_version:1,nonce:"d".repeat(64),public_key:JSON.parse(opts.body).public_key,
+      run_id:expected.runId,expires_at:Math.floor(Date.now()/1000)+40,scope};
+  };
+  assert.equal(await establishWithRetry({expected,token:"short-token",request:uncertain},
+    {wait:async ms=>waits.push(ms)}),null);
+  assert.deepEqual(calls,[BASE+"/challenge",BASE+"/verify"]);
+  assert.deepEqual(waits,[]);
 });

@@ -430,26 +430,47 @@ def _isolated_identity(domain, row, credentials, *, client_id, boot, version, no
             "binding": binding, "functional_test_verified": False}
 
 
-def _livestream_publication(row, generations, *, client_id, now, completed_at):
+def _livestream_publication(row, generations, *, client_id, now, completed_at, diagnostic=None):
     """Observe real server-accepted manifest progress, not decoded video."""
+    def phase(name):
+        if diagnostic is not None:
+            diagnostic["phase"] = name
+    # Fixed phase diagnostics only. Every original predicate is preserved.
+    phase("generation_count")
     managed.require(len(generations) == 1, "Current generation absent or ambiguous")
     generation = generations[0]
     identity = generation.id
+    phase("generation_identity")
     managed.require(_canonical_boot(identity) and generation.client_id == client_id
-                    and generation.state == "running" and generation.error_code is None
-                    and fresh(generation.created_at, now, float("inf"), not_before=completed_at)
-                    and utc(generation.created_at) <= utc(generation.started_at) <= utc(now)
-                    and fresh(generation.last_manifest_at, now, 45, not_before=generation.created_at)
-                    and fresh(generation.last_upload_at, now, 45, not_before=generation.last_manifest_at)
-                    and _count(generation.last_sequence), "Generation media evidence incomplete")
+                    and generation.state == "running" and generation.error_code is None,
+                    "Generation media evidence incomplete")
+    phase("generation_clock")
+    managed.require(fresh(generation.created_at, now, float("inf"), not_before=completed_at)
+                    and utc(generation.created_at) <= utc(generation.started_at) <= utc(now),
+                    "Generation media evidence incomplete")
+    phase("manifest_clock")
+    managed.require(fresh(generation.last_manifest_at, now, 45, not_before=generation.created_at),
+                    "Generation media evidence incomplete")
+    phase("upload_clock")
+    managed.require(fresh(generation.last_upload_at, now, 45, not_before=generation.last_manifest_at),
+                    "Generation media evidence incomplete")
+    phase("generation_sequence")
+    managed.require(_count(generation.last_sequence), "Generation media evidence incomplete")
+    phase("agent_payload")
     payload = _mapping(row.status_payload)
     producer, uploader = _mapping(payload.get("producer")), _mapping(payload.get("uploader"))
     first, last = uploader.get("manifest_first_sequence"), uploader.get("manifest_last_sequence")
-    managed.require(producer.get("state") == "running" and producer.get("generation_id") == identity
-                    and uploader.get("state") == "uploading"
-                    and uploader.get("manifest_generation_id") == identity
-                    and _count(first) and _count(last) and first < last <= generation.last_sequence,
+    phase("agent_state")
+    managed.require(producer.get("state") == "running" and uploader.get("state") == "uploading",
                     "Producer and uploader do not corroborate published media")
+    phase("agent_generation")
+    managed.require(producer.get("generation_id") == identity
+                    and uploader.get("manifest_generation_id") == identity,
+                    "Producer and uploader do not corroborate published media")
+    phase("agent_sequence")
+    managed.require(_count(first) and _count(last) and first < last <= generation.last_sequence,
+                    "Producer and uploader do not corroborate published media")
+    phase("observed")
     return {"state": "OBSERVED", "generation_id": identity,
             "manifest_reported_at": utc(generation.last_manifest_at).isoformat(),
             "observed_sequence_range": [first, last],

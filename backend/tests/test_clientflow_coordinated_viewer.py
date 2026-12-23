@@ -259,8 +259,10 @@ def test_durable_coordinated_receipt_uses_retired_relay_not_later_cleanup(monkey
         error_code=None,created_at=at(start),started_at=at(start+1),
         last_manifest_at=at(start+2),last_upload_at=at(start+3),last_sequence=3)
         for ident,start in zip(generations,(1,82,182))}
+    transaction=SimpleNamespace(is_active=True)
     session=SimpleNamespace(get=lambda model,key:row if model is lane.RemoteDesktopSession
-                            else generation_rows.get(key),add=added.append)
+                            else generation_rows.get(key),add=added.append,
+                            get_transaction=lambda:transaction)
     monkeypatch.setattr(lane.managed,"lock_system_client",lambda *a:None)
     monkeypatch.setattr(lane.rd,"functional_context",lambda *a,**k:bound)
     monkeypatch.setattr(lane.marker,"context",lambda *a,**k:binding["livestream"])
@@ -670,3 +672,49 @@ def test_coordinated_denied_phase_is_visible_at_warning_without_exception_detail
         "clientflow_coordinated_phase phase=live_lane_binding outcome=denied elapsed_ms=")
     assert "private-test-value" not in caplog.text
     assert caplog.records[0].exc_info is None
+
+
+def test_rotated_manifest_membership_is_exact_viewer_generation_and_time_bounded(monkeypatch,tmp_path):
+    from service1.routers.livestream_media import bind_manifest_generation
+
+    tick=[0.]
+    window=lane.ManifestReadWindow(clock=lambda:tick[0])
+    monkeypatch.setattr(lane,"_manifest_reads",window)
+    generation=str(uuid.uuid4())
+    name=f"g-{generation}-segment-000000001.ts"
+    newer=f"g-{generation}-segment-000000002.ts"
+    unrelated=f"g-{generation}-segment-000000000.ts"
+    def publish(segment,sequence):
+        payload=(f"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n"
+                 f"#EXT-X-MEDIA-SEQUENCE:{sequence}\n#EXTINF:1.0,\n{segment}\n").encode("ascii")
+        (tmp_path/"index.m3u8").write_bytes(bind_manifest_generation(payload,generation))
+    for file in (name,newer,unrelated):
+        (tmp_path/file).write_bytes(b"synthetic-video")
+    publish(name,1)
+    monkeypatch.setattr(lane,"current_lane",lambda *a,**k:None)
+    getter=[viewer()]
+    monkeypatch.setattr(lane,"viewer_rows",lambda *a:getter)
+    monkeypatch.setattr(media,"active_viewer_count",lambda *a:1)
+    monkeypatch.setattr(media,"current_generation",
+        lambda *a:SimpleNamespace(id=generation,state="running"))
+    monkeypatch.setattr(lane,"safe_client_dir",lambda cid:str(tmp_path))
+    job=SimpleNamespace(client_id=3,session_id=SID)
+    lane.read_live_media(None,job,ROOT,"index.m3u8",now=NOW)
+    publish(newer,2)
+    tick[0]=1.
+    assert lane.read_live_media(None,job,ROOT,name,now=NOW)==(b"synthetic-video","video/mp2t")
+    with pytest.raises(ValueError):
+        lane.read_live_media(None,job,ROOT,unrelated,now=NOW)
+    # Another real lane or viewer may not inherit the previous manifest.
+    assert not window.permits((3,SID,CHILD,generation),name)
+    assert not window.permits((3,str(uuid.uuid4()),ROOT,generation),name)
+    assert not window.permits((3,SID,ROOT,str(uuid.uuid4())),name)
+    tick[0]=window.TTL
+    with pytest.raises(ValueError):
+        lane.read_live_media(None,job,ROOT,name,now=NOW)
+    publish(name,1)
+    lane.read_live_media(None,job,ROOT,"index.m3u8",now=NOW)
+    publish(newer,2)
+    window.retire(3,SID,ROOT)
+    with pytest.raises(ValueError):
+        lane.read_live_media(None,job,ROOT,name,now=NOW)

@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 import logging
 import time
+import threading
 from pathlib import Path
 import re
 from types import SimpleNamespace
@@ -61,6 +62,57 @@ RECEIPT_TOLERANCE_SECONDS = 3
 VIEWER = re.compile(r"cf-viewer-v3-([a-f0-9]{32})-([a-f0-9]{32})")
 PRESENCE = re.compile(r"desktop_(visible|hidden):([0-9]{1,9})")
 LEAVE = {"desktop_hidden_timeout", "desktop_absolute_timeout", "qualification_closed"}
+
+
+class ManifestReadWindow:
+    """Small RAM-only map of exact references returned to the owned viewer.
+
+    No media bytes, database rows, authority, or independent time extension.
+    The existing live lane and generation checks remain mandatory on every read.
+    """
+    TTL = 10
+    MAX_KEYS = 8
+    MAX_MANIFESTS = 8
+
+    def __init__(self, clock=time.monotonic):
+        self._clock=clock
+        self._lock=threading.Lock()
+        self._entries={}
+
+    def _prune(self, now):
+        for key, entries in tuple(self._entries.items()):
+            fresh=[(expiry,refs) for expiry,refs in entries if expiry>now]
+            if fresh:
+                self._entries[key]=fresh
+            else:
+                del self._entries[key]
+
+    def remember(self, key, refs):
+        # Caller parsed and validated the exact manifest; retain names only.
+        require(isinstance(refs,set) and len(refs)<=31,"Invalid manifest reader references")
+        with self._lock:
+            now=self._clock()
+            self._prune(now)
+            if key not in self._entries and len(self._entries)>=self.MAX_KEYS:
+                # A finite new lane cannot acquire another lane's history.
+                return
+            entries=self._entries.setdefault(key,[])
+            entries.append((now+self.TTL,frozenset(refs)))
+            del entries[:-self.MAX_MANIFESTS]
+
+    def permits(self, key, name):
+        with self._lock:
+            self._prune(self._clock())
+            return any(name in refs for _,refs in self._entries.get(key,()))
+
+    def retire(self, cid, sid, viewer_id=None):
+        with self._lock:
+            for key in tuple(self._entries):
+                if key[:2]==(cid,sid) and (viewer_id is None or key[2]==viewer_id):
+                    del self._entries[key]
+
+
+_manifest_reads=ManifestReadWindow()
 
 
 def stamp(value):
@@ -359,6 +411,7 @@ def leave(session, job, viewer_id, source, *, now):
     if prior:
         require(len(prior) == 1 and prior[0].details["source"] == source,
                 "Viewer retirement replay differs")
+        _manifest_reads.retire(job.client_id,job.session_id,viewer_id)
         return {"viewer_id": viewer_id, "retired": True}
     require(len(history) <= MAX_TRANSITIONS, "Viewer transition budget exhausted")
     retired = media.viewer_leave(session, client_id=job.client_id,
@@ -369,6 +422,7 @@ def leave(session, job, viewer_id, source, *, now):
     append(session, job.session_id, TRANSITION, {"operation": "leave", "viewer_id": viewer_id,
         "source": source, "generation_id": None}, history,
         now=max(utc(now),utc(retired.ended_at)))
+    _manifest_reads.retire(job.client_id,job.session_id,viewer_id)
     return {"viewer_id": viewer_id, "retired": True}
 
 
@@ -403,14 +457,18 @@ def read_live_media(session, job, viewer_id, name, *, now):
         playlist = marker.read_regular(directory, "index.m3u8", media.MAX_HLS_MANIFEST_BYTES)
         stage = "manifest_generation"
         require(manifest_generation(playlist) == generation.id, "Media generation changed")
+        reader_key=(job.client_id,job.session_id,viewer_id,generation.id)
+        references=media._playlist_references(playlist)
         if name == "index.m3u8":
+            _manifest_reads.remember(reader_key,references)
             return playlist, "application/vnd.apple.mpegurl"
         stage = "media_name"
         require(isinstance(name, str) and re.fullmatch(
             r"g-"+re.escape(generation.id)+r"-(?:segment-[0-9]{9}\.(?:ts|m4s)|init\.mp4)", name),
             "Media name outside current manifest")
         stage = "manifest_membership"
-        require(name.encode("ascii") in playlist, "Media name outside current manifest")
+        require(name in references or _manifest_reads.permits(reader_key,name),
+                "Media name outside current or recently served manifest")
         stage = "media_read"
         raw = marker.read_regular(directory, name, marker.MAX_ITEM)
         # A generation switch during the file read cannot leak retired media.
@@ -429,6 +487,7 @@ def close(session, cid, sid, *, now):
     managed.lock_system_client(session, cid)
     rows = journal(session, sid)
     if not rows or rows[-1].event_type == CLOSE:
+        _manifest_reads.retire(cid,sid)
         return
     binding = rows[0].details["binding"]
     require(binding["rd"]["client_id"] == cid and rd._uuid(sid), "Viewer cleanup identity differs")
@@ -445,6 +504,7 @@ def close(session, cid, sid, *, now):
     # viewer_leave performed by the close operation itself.
     observed_at=max([utc(now),*(utc(row.ended_at) for row in retired)])
     append(session, sid, CLOSE, {"binding": binding}, rows, now=observed_at)
+    _manifest_reads.retire(cid,sid)
 
 
 def verify_trace(rows, *, sid, binding, now, timings=None):
@@ -627,15 +687,17 @@ def record_browser_receipt(session, sid, bound, value, *, now):
     """Persist only after the independent RD proof and owned viewer trace."""
     from .clientflow_qualification_media_overlap import journal as rd_journal
     managed.lock_system_client(session,bound["client_id"])
-    require(rd.functional_context(session,bound["client_id"],runtime_commit=bound["runtime_commit"],
-                now=now,execution=True)==bound,"Current RDP binding differs")
+    with ExecutionObservation(session,bound["client_id"],bound["runtime_commit"],now) as observation:
+        require(rd.functional_context(session,bound["client_id"],runtime_commit=bound["runtime_commit"],
+                    now=now,execution=True,observation=observation)==bound,"Current RDP binding differs")
+        current=marker.context(session,bound["client_id"],runtime_commit=bound["runtime_commit"],
+                               now=now,execution=True,observation=observation)
     transport,proof=rd_journal(session,sid,bound,now=now)
     rows=journal(session,sid)
     require(bool(rows) and not events(session,sid,rd.COORDINATED_BROWSER_PROOF),
             "Missing or duplicate coordinated browser evidence")
     binding=rows[0].details["binding"]
     verified_binding_interval(session,sid,bound,binding,transport,proof,rows)
-    current=marker.context(session,bound["client_id"],runtime_commit=bound["runtime_commit"],now=now)
     require(current==binding["livestream"],"Current Livestream binding differs")
     verify_browser_receipt(value,rows,sid=sid,binding=binding,now=now)
     verify_generation_history(session,value,rows,client_id=bound["client_id"],now=now)

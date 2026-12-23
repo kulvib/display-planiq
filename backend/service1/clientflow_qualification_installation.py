@@ -74,10 +74,12 @@ def resolve(session, client_id, *, execution=False):
 
 
 class ExecutionObservation:
-    """One locked coordinated request, never a reusable qualification receipt.
+    """One exact transaction, never a reusable qualification receipt.
 
-    Installation and same-boot observation are shared; credentials, capabilities,
-    release exercise scope, journals and media eligibility remain independent.
+    Writers hold the reviewed client lock; a reader may use a read-only
+    repeatable-read snapshot. Installation and same-boot observation are
+    shared; credentials, capabilities, release exercise scope, journals and
+    media eligibility remain independent.
     """
     def __init__(self, session, client_id, runtime_commit, now):
         self._session = session

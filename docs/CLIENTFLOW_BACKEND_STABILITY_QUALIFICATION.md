@@ -71,3 +71,53 @@ authority. No release, rollout, promotion, or physical acceptance is implied.
 5. Re-run the complete ordinary runtime observer for client 3 and record exact
    commits, boot, release and both receipts. Only the authoritative observer can
    establish 32/32 excluding calendar; 33/33 also requires the calendar gate.
+
+## Post-655 live follow-up (2026-12-23)
+
+After both Render services were live on
+`c6d5399fc20aec86b9d985e6388256e760c9764d`, the ordinary gates
+regenerated from 26/32 to 28/32 (file and visual Shout), zero FAIL.
+The December 23 earlier 30/32 observation included exact decoded Livestream
+and browser release evidence; it is not carried over as current-commit proof.
+At 17:28:41 UTC the observer still had four pending ordinary gates and the
+separate calendar gate. The three browser jobs closed at 17:09:01
+(`live_same_boot`), 17:15:48 (`claim_expired`, one claim) and 17:24:04
+(`job_deadline`, no claim/visual binding). The second claim's ingress
+response was HTTP 499 after 4,998 ms, matching the installed agent's
+five-second request budget. The third generation accepted more than 100
+manifests and eventually reached sequence 214; the exact historical
+publication predicate that failed cannot be reconstructed from current
+idle agent status. The previous `manifest_membership` denials from the
+coordinated RD/Livestream session remain an independent known issue.
+
+This follow-up preserves all original qualification requirements:
+* Observe publication after the locked reads, not using the older request
+  clock; no freshness tolerance or absolute marker/job duration changes.
+  Report only a fixed failing publication phase, not credential or payload.
+* Share the exact installation and same-boot sample within one transaction
+  for visual admission, browser claim, coordinated receipt and keyless /
+  private Control Room scope; independently revalidate credentials, journals,
+  viewer ownership, media and all authority checks. No cross-request
+  authorization cache.
+* A slow claim returns pending before consuming the READY job. A lost
+  response may be redelivered once from the existing immutable in-memory
+  snapshot, only to the same current credential and exact active job before
+  its first accepted asset request; the same digest, token and original
+  expiry are used, with no second claim write. No retry after expiry, asset
+  delivery, closed viewer or process restart. No client protocol change.
+* The coordinated viewer may read an exact reference from its own recently
+  returned manifest, within a bounded RAM-only ten-second window and the
+  existing disk grace, with the original live lane/current-generation and
+  post-read generation checks. Never serve a foreign/unserved or retired
+  generation. No extra storage retention or database rows.
+* An initially pending GitHub key challenge may retry twice at eight-second
+  intervals on the existing scheduled run. An uncertain one-use verification
+  is never retried. Fixed scope failure phases identify ordinary Releases
+  and private Control Room blockers without retaining projection values.
+
+The existing authenticated ordinary-browser proof authority, bounded
+coordinated and same-document Control Room receipt contracts, 30-second /
+180-second deadlines, release stop and calendar requirements are unchanged.
+Neither the new regressions nor a machine receipt constitute an ordinary PASS.
+Compare actual runtime and database telemetry after the next reviewed
+deployment; do not infer savings or capacity from synthetic tests.
