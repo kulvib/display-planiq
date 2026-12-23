@@ -438,3 +438,80 @@ def test_machine_browser_receipt_client_lock_uses_fresh_postgres_transaction(
         assert session.get(Client, 3).name == ("ci-concurrent-2" if conflicts == 2 else "ci-recorded-once")
         # No aborted or successful attempt may retain the row lock.
         lock_system_client(session, 3)
+
+
+def test_livestream_completion_ack_requires_real_committed_transaction(isolated_postgres,monkeypatch):
+    """A lost HTTP reply after commit is not a second completion.
+
+    Exercise actual PostgreSQL row/viewer writes, rollback, lock and fresh
+    transaction reads. The browser proof producer/installation are simulated;
+    the separate browser boundary tests exercise their exact validation.
+    """
+    from datetime import datetime,timedelta,timezone
+    from types import SimpleNamespace
+    from service1 import clientflow_livestream_browser_qualification as q
+    from service1.livestream_v2_models import LivestreamV2Command,LivestreamV2Viewer
+
+    engine,generation=isolated_postgres
+    SQLModel.metadata.create_all(engine,tables=_fk_tables([LivestreamV2Command,LivestreamV2Viewer]))
+    engine=engine.execution_options(isolation_level="REPEATABLE READ")
+    now=datetime.now(timezone.utc)
+    naive=now.replace(tzinfo=None)
+    jid=str(uuid4())
+    bound={"client_id":3,"credential_id":"ci-credential","token_version":1,"runtime_commit":"a"*40}
+    credential=SimpleNamespace(id="ci-credential",client_id=3,token_version=1,revoked_at=None)
+    claim="ci-test-only-claim"
+    names=["hls.js","frame.mjs","proof.mjs","index.m3u8",*(f"segment-{i:09d}.ts" for i in range(3))]
+    payload={"binding":bound,"generation_id":generation,"nonce":"a"*64,
+        "geometry":{"width":1280,"height":720},"snapshot":{"assets":[q.asset(n,n.encode()) for n in names]}}
+    with Session(engine) as session:
+        row=LivestreamV2Command(id=jid,client_id=3,command_type=q.COMMAND,state=q.RUNNING,
+            attempts=1,payload=payload,created_at=naive-timedelta(seconds=3),
+            lease_expires_at=naive+timedelta(seconds=30),claim_token_digest=q.digest(claim.encode("ascii")))
+        session.add(row)
+        session.add(LivestreamV2Viewer(client_id=3,viewer_id=jid,
+            principal_key="machine-qualification:"+jid,source=q.SOURCE,created_at=naive,last_seen_at=naive))
+        result={"job_id":jid,"nonce":"a"*64,"generation_id":generation,
+            "asset_sha256":q._fingerprint(q._header(row)),"metrics":{
+            "width":1280,"height":720,"marker_frames":3,"nonuniform_frames":3,
+            "presented_frames":4,"decoded_frames":5,"media_advance_ms":300,"object_fit":"contain"}}
+        session.commit()
+    monkeypatch.setattr(q,"_completion_ack",q.CompletionAcknowledgment())
+    monkeypatch.setattr(q,"_snapshot_media",q.SnapshotMediaCache())
+    monkeypatch.setattr(q,"context",lambda *a,**kw:bound)
+    monkeypatch.setattr(q,"_require_job_geometry",lambda *a,**kw:None)
+    monkeypatch.setattr(q.managed,"require_quiescent_release_authority",lambda *a,**kw:None)
+    monkeypatch.setattr(livestream_v2,"explicit_stop_latched",lambda *a:False)
+    monkeypatch.setattr(livestream_v2,"active_viewer_count",lambda *a:1)
+    monkeypatch.setattr(livestream_v2,"current_generation",
+        lambda *a:SimpleNamespace(id=generation,state="running"))
+    proof_checks=[]
+    monkeypatch.setattr(q,"verify_visual_binding",lambda *a,**kw:proof_checks.append(1))
+
+    # First call reaches the end of validation but the transaction aborts.
+    with Session(engine) as session:
+        row=session.get(LivestreamV2Command,jid)
+        q.finish(session,row,credential,claim,now,result=result)
+        session.flush()
+        session.rollback()
+    with Session(engine) as session:
+        row=session.get(LivestreamV2Command,jid)
+        assert row.state==q.RUNNING and row.result is None and q._viewer(session,row).ended_at is None
+        # The cached ticket from the aborted transaction is NOT evidence;
+        # the retried result has to pass full original validation.
+        q.finish(session,row,credential,claim,now,result=result)
+        session.commit()
+    assert len(proof_checks)==2
+
+    # Simulate lost success response, then exact replay in a fresh transaction.
+    with Session(engine) as session:
+        row=session.get(LivestreamV2Command,jid)
+        viewer=q._viewer(session,row)
+        proof=row.result
+        completed=row.completed_at
+        assert row.state==q.VERIFIED and completed==naive and viewer.ended_at==naive
+        q.finish(session,row,credential,claim,now+timedelta(seconds=1),result=result)
+        assert not session.dirty and not session.new
+        assert row.result==proof and row.completed_at==completed and viewer.ended_at==naive
+        session.commit()
+    assert len(proof_checks)==2

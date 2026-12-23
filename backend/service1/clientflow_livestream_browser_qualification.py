@@ -808,16 +808,9 @@ def claim(session,credential,now,*,request_started=None):
     _snapshot_media.remember_claim(row,raw)
     return {"header":header,"claim_token":raw}
 
-def read_asset(session,row,credential,claim_token,name,now,*,asset_root=ASSET_ROOT):
+def _read_exact_asset(row,snap,descriptor,asset_root):
     from .routers.livestream_media import safe_client_dir
-    started=time.monotonic()
-    managed.lock_system_client(session,credential.client_id)
-    session.refresh(row)
-    _validate_running(session,row,credential,claim_token,now)
-    with _phase("asset_descriptor"):
-        snap=row.payload["snapshot"]
-        descriptor=next((x for x in snap["assets"] if x["name"]==name),None)
-        require(descriptor is not None,"Unlisted browser qualification asset")
+    name=descriptor["name"]
     with _phase("asset_read"):
         if name=="index.m3u8":
             raw=snap["playlist"].encode("ascii")
@@ -830,6 +823,10 @@ def read_asset(session,row,credential,claim_token,name,now,*,asset_root=ASSET_RO
             raw=read_regular(Path(safe_client_dir(str(row.client_id))),snap["media"][name],MAX_ITEM)
     with _phase("asset_digest"):
         require(asset(name,raw)==descriptor,"Browser qualification media rotated or changed")
+    return raw
+
+
+def _check_transfer_deadline(row,now,started):
     # A fresh execution observation cannot extend the pre-existing claim/job.
     with _phase("active_claim"):
         finished=utc(now)+timedelta(seconds=time.monotonic()-started)
@@ -838,13 +835,115 @@ def read_asset(session,row,credential,claim_token,name,now,*,asset_root=ASSET_RO
     # A successfully validated asset request proves receipt of the offer.
     # Never re-offer a claim after its consumer has started reading.
     _snapshot_media.forget_claim(row.id)
+
+
+def read_asset(session,row,credential,claim_token,name,now,*,asset_root=ASSET_ROOT):
+    started=time.monotonic()
+    managed.lock_system_client(session,credential.client_id)
+    session.refresh(row)
+    _validate_running(session,row,credential,claim_token,now)
+    with _phase("asset_descriptor"):
+        snap=row.payload["snapshot"]
+        descriptor=next((x for x in snap["assets"] if x["name"]==name),None)
+        require(descriptor is not None,"Unlisted browser qualification asset")
+    raw=_read_exact_asset(row,snap,descriptor,asset_root)
+    _check_transfer_deadline(row,now,started)
     return raw
+
+
+def read_bundle(session,row,credential,claim_token,now,*,asset_root=ASSET_ROOT):
+    """One transaction for the complete ordered, hash-bound snapshot.
+
+    No repeated installation/pool checkout per asset, no new media retention,
+    no authority after the original lease. The caller releases its Session
+    before returning bytes over HTTP.
+    """
+    started=time.monotonic()
+    managed.lock_system_client(session,credential.client_id)
+    session.refresh(row)
+    _validate_running(session,row,credential,claim_token,now)
+    with _phase("asset_descriptor"):
+        snap=row.payload["snapshot"]
+        descriptors=snap["assets"]
+        require(isinstance(descriptors,list) and 7<=len(descriptors)<=9
+                and all(isinstance(item,dict) and set(item)=={"name","size","sha256"}
+                        and isinstance(item["name"],str) and type(item["size"]) is int
+                        and 0<item["size"]<=MAX_ITEM
+                        and isinstance(item["sha256"],str)
+                        and re.fullmatch(r"[a-f0-9]{64}",item["sha256"])
+                        for item in descriptors),"Invalid bundle descriptors")
+        names=[item["name"] for item in descriptors]
+        fixed={"hls.js","frame.mjs","proof.mjs","index.m3u8"}
+        segments=[name for name in names if re.fullmatch(r"segment-[0-9]{9}\.(?:ts|m4s)",name)]
+        require(len(set(names))==len(names) and fixed<=set(names)
+                and 3<=len(segments)<=4
+                and len({name.rsplit(".",1)[1] for name in segments})==1
+                and ("init.mp4" in names)==segments[0].endswith(".m4s")
+                and set(names)==fixed|set(segments)|({"init.mp4"} if "init.mp4" in names else set())
+                and [int(name[8:17]) for name in segments]==list(range(int(segments[0][8:17]),
+                    int(segments[0][8:17])+len(segments)))
+                and sum(item["size"] for item in descriptors)<=MAX_TOTAL,
+                "Invalid exact bundle bounds")
+    data=b"".join(_read_exact_asset(row,snap,item,asset_root) for item in descriptors)
+    _check_transfer_deadline(row,now,started)
+    return data
+
+
+class CompletionAcknowledgment:
+    """One transient digest-only ticket; never a source of qualification.
+
+    An acknowledgment is possible ONLY for the exact independently validated
+    durable VERIFIED row. A rolled-back or failed job cannot be acknowledged.
+    No extra durable rows, token, proof bytes or deadline extension.
+    """
+    def __init__(self):
+        self._lock=threading.Lock()
+        self._entry=None
+
+    def remember(self,row,claim_digest,expires):
+        ticket=(row.id,claim_digest,expires,row.completed_at,
+                digest(json.dumps(row.payload["binding"],sort_keys=True).encode("ascii")),
+                digest(json.dumps(row.result,sort_keys=True).encode("ascii")))
+        with self._lock:
+            self._entry=ticket
+
+    def matches(self,row,claim_token,proof,now):
+        with self._lock:
+            ticket=self._entry
+            if ticket is not None and utc(now)>=ticket[2]:
+                self._entry=None
+                ticket=None
+        return (ticket is not None and row.state==VERIFIED and row.command_type==COMMAND
+                and row.claim_token_digest is None and row.lease_expires_at is None and row.id==ticket[0]
+                and isinstance(claim_token,str)
+                and secrets.compare_digest(ticket[1],digest(claim_token.encode("ascii")))
+                and utc(now)<_deadline(row)
+                and row.completed_at==ticket[3]
+                and digest(json.dumps(row.payload["binding"],sort_keys=True).encode("ascii"))==ticket[4]
+                and proof==row.result
+                and digest(json.dumps(proof,sort_keys=True).encode("ascii"))==ticket[5])
+
+
+_completion_ack=CompletionAcknowledgment()
 
 
 def finish(session,row,credential,claim_token,now,*,result=None):
     started=time.monotonic()
     managed.lock_system_client(session,credential.client_id)
     session.refresh(row)
+    # A retry cannot create a second proof or re-open an ended viewer.
+    # It acknowledges only the exact committed result, current credential
+    # and original claim digest within the unchanged original lease.
+    if row.state==VERIFIED and result is not None:
+        with _phase("active_credential"):
+            _credential(row.payload["binding"],credential)
+        with _phase("result_validation"):
+            proof=validate_result(row,result)
+        with _phase("active_claim"):
+            finished=utc(now)+timedelta(seconds=time.monotonic()-started)
+            require(_completion_ack.matches(row,claim_token,proof,finished),
+                    "Browser qualification acknowledgment unavailable")
+        return
     # A failed job may still close after source geometry changed; success may not.
     _validate_running(session,row,credential,claim_token,now,verify_geometry=result is not None)
     if result is None:
@@ -863,7 +962,13 @@ def finish(session,row,credential,claim_token,now,*,result=None):
         require(finished<min(utc(row.lease_expires_at),_deadline(row)),
                 "Browser qualification claim unavailable")
     with _phase("result_cleanup"):
+        claim_digest=row.claim_token_digest
+        expires=min(utc(row.lease_expires_at),_deadline(row))
         close(session,row,now,success=True,result=proof)
+        # Safe before commit: matches additionally requires the exact durable
+        # VERIFIED state and result, so rollback cannot manufacture an ack.
+        if row.state==VERIFIED:
+            _completion_ack.remember(row,claim_digest,expires)
 
 
 def observe(session,client_id,*,runtime_commit,now,execution=False,observation=None):
