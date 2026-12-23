@@ -391,6 +391,7 @@ def test_result_rejected_after_failed_browser():
 
 def test_coordinated_request_fixed_origin_order_and_bounded_media(monkeypatch):
     from io import BytesIO
+    from email.message import Message
     import json
     transport=SimpleNamespace(credential=SimpleNamespace(backend_url="https://display.example.invalid",client_id=3),
                               access_token=lambda:"secret-agent-token")
@@ -398,7 +399,10 @@ def test_coordinated_request_fixed_origin_order_and_bounded_media(monkeypatch):
     calls=[]
     class Response(BytesIO):
         status=200
-        headers={"Content-Type":"video/mp2t","Content-Length":"5"}
+        chunked=False
+        headers=Message()
+        headers["Content-Type"]="video/mp2t"
+        headers["Content-Length"]="5"
     class Opener:
         def open(self,request,timeout):
             calls.append(request)
@@ -407,6 +411,7 @@ def test_coordinated_request_fixed_origin_order_and_bounded_media(monkeypatch):
             assert request.get_header("Authorization")=="Bearer secret-agent-token"
             assert request.get_header("X-clientflow-request")==RID
             assert request.get_header("X-clientflow-qualification")=="C"*43
+            assert request.get_header("Accept-encoding")=="identity"
             assert json.loads(request.data)==value
             return Response(b"media")
     monkeypatch.setattr(agent,"HTTPSHandler",lambda **kw:None)
@@ -419,9 +424,116 @@ def test_coordinated_request_fixed_origin_order_and_bounded_media(monkeypatch):
         with pytest.raises(ValueError):
             agent.coordinated_request(transport,ctx,order(),bad)
     assert len(calls)==1
-    Response.headers["Content-Length"]=str(8*1024*1024+1)
+    Response.headers.replace_header("Content-Length",str(8*1024*1024+1))
     with pytest.raises(ValueError):
         agent.coordinated_request(transport,ctx,order(),value)
+
+
+def framed_coordinated_response(headers,body,status=200):
+    """Use the real stdlib HTTP decoder, including chunk and EOF handling."""
+    from http.client import HTTPResponse
+    from io import BytesIO
+    raw=(f"HTTP/1.1 {status} Fixture\r\n".encode("ascii")+
+         b"".join(f"{key}: {value}\r\n".encode("ascii") for key,value in headers)+
+         b"\r\n"+body)
+    class Socket:
+        def makefile(self,*args,**kwargs):
+            return BytesIO(raw)
+    response=HTTPResponse(Socket())
+    response.begin()
+    return response
+
+
+@pytest.mark.parametrize("mime,body",[
+    ("application/json",b'{"admitted":true}'),
+    ("application/vnd.apple.mpegurl",b"#EXTM3U\n"),
+    ("video/mp2t",b"fixture-media"),
+    ("video/mp4",b"fixture-fragment"),
+])
+@pytest.mark.parametrize("framing",["content_length","chunked"])
+def test_coordinated_response_accepts_exact_bounded_http_framing(mime,body,framing):
+    headers=[("Content-Type",mime)]
+    if framing=="content_length":
+        headers.append(("Content-Length",str(len(body))))
+        encoded=body
+    else:
+        headers.append(("Transfer-Encoding","chunked"))
+        encoded=b"".join(f"{len(part):x}\r\n".encode("ascii")+part+b"\r\n"
+                         for part in (body[:1],body[1:]))+b"0\r\n\r\n"
+    with framed_coordinated_response(headers,encoded) as response:
+        assert agent.read_coordinated_response(response,mime,len(body))==(body,mime,framing)
+
+
+@pytest.mark.parametrize("headers,body,status,stage",[
+    ([("Content-Length","3")],b"abc",403,"status"),
+    ([("Content-Type","text/html"),("Content-Length","3")],b"abc",200,"duplicate_header"),
+    ([("Content-Encoding","gzip"),("Content-Length","3")],b"abc",200,"content_encoding"),
+    ([("Content-Length","3"),("Content-Length","3")],b"abc",200,"duplicate_header"),
+    ([("Content-Length","3"),("Transfer-Encoding","chunked")],b"3\r\nabc\r\n0\r\n\r\n",200,"framing"),
+    ([("Transfer-Encoding","gzip, chunked")],b"3\r\nabc\r\n0\r\n\r\n",200,"framing"),
+    ([("Transfer-Encoding","chunked"),("Transfer-Encoding","chunked")],b"0\r\n\r\n",200,"duplicate_header"),
+    ([],b"abc",200,"framing"),
+    ([("Content-Length","-1")],b"abc",200,"framing"),
+    ([("Content-Length","0")],b"",200,"size"),
+    ([("Content-Length","4")],b"abcd",200,"size"),
+    ([("Content-Length","3")],b"ab",200,"body_size"),
+    ([("Transfer-Encoding","chunked")],b"0\r\n\r\n",200,"body_size"),
+    ([("Transfer-Encoding","chunked")],b"4\r\nabcd\r\n0\r\n\r\n",200,"body_size"),
+    ([("Transfer-Encoding","chunked")],b"3\r\nab",200,"body_read"),
+    ([("Transfer-Encoding","chunked")],b"3\r\nabc\r\n",200,"body_read"),
+])
+def test_coordinated_response_rejects_ambiguous_or_incomplete_framing(headers,body,status,stage):
+    with framed_coordinated_response([("Content-Type","application/json"),*headers],body,status) as response:
+        with pytest.raises(agent.CoordinatedResponseRejected,match="^"+stage+"$"):
+            agent.read_coordinated_response(response,"application/json",3)
+
+
+def test_coordinated_response_rejects_wrong_mime():
+    with framed_coordinated_response([("Content-Type","text/html"),("Content-Length","3")],b"abc") as response:
+        with pytest.raises(agent.CoordinatedResponseRejected,match="^mime$"):
+            agent.read_coordinated_response(response,"application/json",3)
+
+
+@pytest.mark.parametrize("operation,body",[
+    ("admit",b'{"admitted":1}'),
+    ("admit",b'{"admitted":false}'),
+    ("admit",b'{"admitted":true,"admitted":true}'),
+    ("admit",b'{"closed":true}'),
+    ("close",b'{"closed":true,"extra":null}'),
+    ("close",b'{"closed":true} trailing'),
+])
+def test_coordinated_ack_is_exact_and_never_uses_truthiness(operation,body):
+    with pytest.raises(agent.CoordinatedResponseRejected,match="^ack_schema$"):
+        agent.validate_coordinated_ack(operation,body)
+
+
+@pytest.mark.parametrize("operation,key",[("admit","admitted"),("close","closed")])
+def test_coordinated_request_accepts_chunked_ack_and_logs_content_free_stage(monkeypatch,caplog,
+                                                                              operation,key):
+    import logging
+    transport=SimpleNamespace(credential=SimpleNamespace(backend_url="https://display.example.invalid",client_id=3),
+                              access_token=lambda:"private-agent-token")
+    ctx=SimpleNamespace(check_hostname=True)
+    body=('{"'+key+'":true}').encode("ascii")
+    encoded=f"{len(body):x}\r\n".encode("ascii")+body+b"\r\n0\r\n\r\n"
+    class Opener:
+        def open(self,request,timeout):
+            assert request.full_url==f"https://display.example.invalid/api/remote-desktop-agent/clients/3/native-qualification/{SID}/coordinated"
+            assert request.get_method()=="POST" and timeout==6
+            return framed_coordinated_response([("Content-Type","application/json"),
+                                                ("Transfer-Encoding","chunked")],encoded)
+    monkeypatch.setattr(agent,"HTTPSHandler",lambda **kw:None)
+    monkeypatch.setattr(agent,"build_opener",lambda *args:Opener())
+    monkeypatch.setattr(agent.logger,"propagate",True)
+    with caplog.at_level(logging.INFO,logger=agent.logger.name):
+        assert agent.coordinated_request(transport,ctx,order(),{"operation":operation})==(body,"application/json")
+        encoded=b"7\r\nprivate"
+        with pytest.raises(agent.CoordinatedResponseRejected,match="^body_read$"):
+            agent.coordinated_request(transport,ctx,order(),{"operation":operation})
+    assert f"operation={operation} outcome=complete framing=chunked" in caplog.text
+    assert f"operation={operation} outcome=denied stage=body_read" in caplog.text
+    assert all(value not in caplog.text for value in (SID,RID,"private","display.example.invalid"))
+    assert str(agent.CoordinatedResponseRejected("private"))=="response"
 
 
 def test_coordinated_media_wire_is_separate_from_rdp_frames():
@@ -476,6 +588,30 @@ def test_coordinated_adapter_requires_admission_and_correlates_chunked_responses
         assert not local.coordinated_active and local.coordinated_pending is None
         await local.publish_result({"actual":True})
         assert await sent.get()=={"type":"result","browser":{"actual":True}}
+    asyncio.run(asyncio.wait_for(run(),timeout=5))
+
+
+@pytest.mark.parametrize("operation,key",[("admit","admitted"),("close","closed")])
+def test_coordinated_worker_denies_numeric_ack_without_changing_lane_state(operation,key):
+    async def run():
+        sent=asyncio.Queue()
+        class LocalWire:
+            async def send(self,value): await sent.put(value)
+        local=worker.LocalBrowser(LocalWire(),{}, {})
+        local.connected.set()
+        local.coordinated_active=operation=="close"
+        pending=asyncio.create_task(local.coordinated({"operation":operation}))
+        assert await sent.get()=={"type":"coordinated_request","id":1,"value":{"operation":operation}}
+        raw=('{"'+key+'":1}').encode("ascii")
+        local.coordinated_reply({"type":"coordinated_response","id":1,"size":len(raw),"mime":"application/json"})
+        local.coordinated_reply((b"M",raw))
+        with pytest.raises(ValueError):
+            await pending
+        assert local.coordinated_pending is None
+        assert local.coordinated_active is (operation=="close")
+        if operation=="close":
+            with pytest.raises(ValueError):
+                await local.publish_result({})
     asyncio.run(asyncio.wait_for(run(),timeout=5))
 
 

@@ -7,13 +7,17 @@ network, real GNOME login, machine deployment, release PASS or secret logging.
 """
 import argparse
 import asyncio
+from contextlib import contextmanager, ExitStack
+from datetime import datetime, timedelta, timezone
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -27,6 +31,7 @@ import uuid
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"client/runtime"))
 from clientflow_runtime import native_rdp_qualification_assets as assets  # noqa: E402
+from clientflow_runtime import native_rdp_qualification_agent as agent  # noqa: E402
 from clientflow_runtime import native_rdp_qualification_worker as worker  # noqa: E402
 from clientflow_runtime import native_rdp_qualification_wire as protocol  # noqa: E402
 
@@ -188,8 +193,9 @@ class CoordinatedFixture:
         self.lock=threading.Lock()
         self.leases={}
         self.events=[]
-        self.counts=dict.fromkeys(("heartbeat","leave","manifest","segment","denied"),0)
+        self.counts=dict.fromkeys(("admit","heartbeat","leave","manifest","segment","close","denied"),0)
         self.started=None
+        self.admitted=False
         self.closed=False
 
     def request(self,value):
@@ -204,6 +210,19 @@ class CoordinatedFixture:
         with self.lock:
             assert not self.closed
             operation=value["operation"]
+            if operation=="admit":
+                assert not self.admitted
+                self.admitted=True
+                self.counts["admit"]+=1
+                return b'{"admitted":true}',"application/json"
+            assert self.admitted
+            if operation=="close":
+                assert len(self.leases)==3
+                self.closed=True
+                self.counts["close"]+=1
+                for lease in self.leases.values():
+                    lease["ended"]=True
+                return b'{"closed":true}',"application/json"
             viewer=value["viewer_id"]
             now=time.monotonic()
             if operation=="heartbeat":
@@ -250,12 +269,101 @@ class CoordinatedFixture:
                 return raw,"video/mp2t"
             return json.dumps(result,separators=(",",":")).encode("ascii"),"application/json"
 
-    async def close(self):
-        with self.lock:
-            assert not self.closed and len(self.leases)==3
-            self.closed=True
-            for lease in self.leases.values():
-                lease["ended"]=True
+
+@contextmanager
+def coordinated_https_fixture(fixture,folder,raw):
+    """Loopback-only TLS with real authenticated-agent code and chunked replies.
+
+    The private trust anchor and all authorization values are ephemeral CI
+    fixtures. No production service, user credential or client is contacted.
+    """
+    cert,key=folder/"fixture-cert.pem",folder/"fixture-key.pem"
+    subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes",
+        "-days","1","-subj","/CN=clientflow-ci-fixture",
+        "-addext","subjectAltName=IP:127.0.0.1",
+        "-keyout",str(key),"-out",str(cert)],check=True,timeout=15,
+        stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    server_tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_tls.load_cert_chain(cert,key)
+    client_tls=ssl.create_default_context(cafile=str(cert))
+    assert client_tls.check_hostname and client_tls.verify_mode==ssl.CERT_REQUIRED
+    order={"type":"native_rdp_functional_start","session_id":str(uuid.uuid4()),
+        "request_id":str(uuid.uuid4()),"seed":"a"*64,"browser_grant":"C"*43,
+        "physical_display":{"width":320,"height":180},"asset_size":len(raw),
+        "asset_sha256":hashlib.sha256(raw).hexdigest(),
+        "expires_at":(datetime.now(timezone.utc)+timedelta(seconds=355)).isoformat()}
+    token="ci-fixture-agent-token"
+    path=f"/api/remote-desktop-agent/clients/1/native-qualification/{order['session_id']}/coordinated"
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version="HTTP/1.1"
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(4)
+        def log_message(self,*_args):
+            pass
+        def do_POST(self):
+            self.close_connection=True
+            try:
+                assert self.path==path
+                assert self.headers.get("Host")==f"127.0.0.1:{self.server.server_port}"
+                assert self.headers.get("Authorization")=="Bearer "+token
+                assert self.headers.get("X-ClientFlow-Qualification")==order["browser_grant"]
+                assert self.headers.get("X-ClientFlow-Request")==order["request_id"]
+                assert self.headers.get("Content-Type")=="application/json"
+                assert self.headers.get("Accept-Encoding")=="identity"
+                assert not any(self.headers.get(name) for name in ("Transfer-Encoding","Cookie","Origin"))
+                lengths=self.headers.get_all("Content-Length",[])
+                assert len(lengths)==1 and lengths[0].isascii() and lengths[0].isdecimal()
+                length=int(lengths[0])
+                assert 0<length<=1024
+                body=self.rfile.read(length)
+                assert len(body)==length
+                value=protocol.coordinated_value(json.loads(body,
+                    object_pairs_hook=protocol._pairs,parse_constant=protocol._constant))
+                data,mime=fixture.request(value)
+                assert mime==protocol.coordinated_mime(value)
+                assert type(data) is bytes and 0<len(data)<=(
+                    protocol.MAX_MEDIA if value["operation"]=="media" else 1024)
+            except Exception:
+                self.send_error(403)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type",mime)
+            self.send_header("Transfer-Encoding","chunked")
+            self.send_header("Connection","close")
+            self.send_header("Cache-Control","no-store")
+            self.end_headers()
+            # Deliberately omit Content-Length. Exercise multiple real
+            # transfer chunks even for the short admission acknowledgement.
+            parts=(data[:1],*(data[i:i+16384] for i in range(1,len(data),16384)))
+            for part in parts:
+                if part:
+                    self.wfile.write(f"{len(part):x}\r\n".encode("ascii")+part+b"\r\n")
+            self.wfile.write(b"0\r\n\r\n")
+
+    server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    thread=None
+    try:
+        server.socket=server_tls.wrap_socket(server.socket,server_side=True)
+        transport=types.SimpleNamespace(credential=types.SimpleNamespace(
+            backend_url=f"https://127.0.0.1:{server.server_port}",client_id=1),
+            access_token=lambda:token)
+        thread=threading.Thread(target=server.serve_forever,kwargs={"poll_interval":.1})
+        thread.start()
+        def request(value):
+            return agent.coordinated_request(transport,client_tls,order,value)
+        # The real urllib opener must never route the fixture through a
+        # runner's optional proxy configuration.
+        with patch.dict(os.environ,{"NO_PROXY":"127.0.0.1,localhost",
+                                    "no_proxy":"127.0.0.1,localhost"}):
+            yield request
+    finally:
+        if thread is not None:
+            server.shutdown()
+            thread.join(timeout=3)
+            assert not thread.is_alive()
+        server.server_close()
 
 
 async def prove_coordinated(raw):
@@ -269,7 +377,7 @@ async def prove_coordinated(raw):
     bodies={"/"+key:value for key,value in assets.validate_archive(
         raw,size=len(raw),sha256=hashlib.sha256(raw).hexdigest()).items()}
     bodies["/qualification.html"]=b"<!doctype html><title>CI RD stand-in</title><p>Owned tab</p>"
-    with tempfile.TemporaryDirectory(prefix="clientflow-coordinated-ci-") as directory:
+    with tempfile.TemporaryDirectory(prefix="clientflow-coordinated-ci-") as directory, ExitStack() as stack:
         folder=Path(directory)
         await asyncio.to_thread(subprocess.run,["ffmpeg","-hide_banner","-loglevel","error",
             "-f","lavfi","-i","testsrc2=size=320x180:rate=10","-t","240","-an","-c:v","libx264",
@@ -278,7 +386,8 @@ async def prove_coordinated(raw):
             "-hls_segment_filename",str(folder/"segment-%09d.ts"),str(folder/"all.m3u8")],
             check=True,timeout=60)
         fixture=CoordinatedFixture(folder)
-        server=worker.page_server(bodies,fixture.request)
+        request=stack.enter_context(coordinated_https_fixture(fixture,folder,raw))
+        server=worker.page_server(bodies,request)
         origin=f"http://localhost:{server.server_port}"
         server.ws_origin=f"ws://localhost:{server.server_port}"
         thread=threading.Thread(target=server.serve_forever)
@@ -314,11 +423,19 @@ async def prove_coordinated(raw):
                     observed_geometry.append(True)
                     return source,tree
 
+                assert await asyncio.to_thread(request,{"operation":"admit"})==(
+                    b'{"admitted":true}',"application/json")
+
+                async def retire_viewer():
+                    assert await asyncio.to_thread(request,{"operation":"close"})==(
+                        b'{"closed":true}',"application/json")
+
                 with patch.object(worker,"source_geometry",geometry):
                     result=await worker.coordinated_browser_exercise(rd,profile=profile,
                         rd_url=page_url,rd_identity=identity,viewer_url=viewer_url,rd_source=source,
-                        rd_tree=tree,physical=source,retire_viewer=fixture.close)
+                        rd_tree=tree,physical=source,retire_viewer=retire_viewer)
                 assert len(observed_geometry)==3 and fixture.closed
+                assert fixture.counts["admit"]==fixture.counts["close"]==1
                 assert all(fixture.counts[k]>0 for k in ("heartbeat","leave","manifest","segment"))
                 assert result["video_geometry"]=={"width":320,"height":180}
                 assert result["generations"]==[fixture.generation]*3
@@ -346,6 +463,7 @@ async def prove_coordinated(raw):
             # Fixed aggregate fixture counters only; never export URLs,
             # viewer IDs, media bytes, browser console content or credentials.
             print("COORDINATED_CI_HTTP="+json.dumps(fixture.counts,sort_keys=True),flush=True)
+    print("COORDINATED_REAL_HTTPS_CHUNKED=PASS (verified loopback TLS and exact agent)")
     print("COORDINATED_REAL_PYTHON_WORKER=PASS (synthetic HLS and RD stand-in only; physical qualification=false)")
 
 

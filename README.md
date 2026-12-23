@@ -178,3 +178,14 @@ unattended version-2 machine receipts still require fresh successor-runtime
 observation and separate review before they can satisfy the ordinary gates.
 See the [release runbook](docs/CLIENTFLOW_RELEASE_RUNBOOK.md). This source
 proposal grants no release, installation, promotion or deployment authority.
+
+### I597 — proposed immutable 1272 source
+
+ClientFlow 1.4.22 / 1272 advances the source identity on the I595/I596
+coordinated HTTPS correction branch. Exact prior PR CI passed the real
+loopback TLS/chunked agent-to-Chromium lifecycle with synthetic RD/HLS.
+The closed revision 21 registry and the approved 1271 archive stay unchanged.
+Fresh physical qualification must still establish all 32 ordinary gates
+and the separate calendar gate; neither CI nor historical PASS is a
+substitute. See the [release runbook](docs/CLIENTFLOW_RELEASE_RUNBOOK.md)
+for evidence, automatic build admission and the remaining release interlocks.
