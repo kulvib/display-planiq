@@ -629,7 +629,9 @@ def immutable_running_job(monkeypatch,immutable_media):
     status=SimpleNamespace(status_payload={"capture_geometry":geometry})
     viewer=SimpleNamespace(ended_at=None,end_reason=None)
     saved=[]
+    transaction=SimpleNamespace(is_active=True)
     db=SimpleNamespace(refresh=lambda *_:None,add=saved.append,
+        get_transaction=lambda:transaction,
         exec=lambda *_:SimpleNamespace(one_or_none=lambda:status,all=lambda:[row]))
     cache=q.SnapshotMediaCache(clock=lambda:100.)
     cache.store(row.id,GEN,snap,media,ttl=30)
@@ -874,6 +876,8 @@ def test_visual_execution_revalidation_preserves_original_journal_clock(monkeypa
         result={**result,"job_id":row.id,"asset_sha256":q._fingerprint(q._header(row))}
         q.finish(db,row,credential,claim,now,result=result)
         assert row.state==q.VERIFIED and row.completed_at==now.replace(tzinfo=None)
+    if operation=="claim":
+        assert isinstance(calls[0].pop("observation"),q.ExecutionObservation)
     assert calls==[{"now":now,"completed_at":now,"execution":True}]
 
 
@@ -965,3 +969,92 @@ def test_browser_route_denial_logs_only_fixed_phase(monkeypatch,caplog,operation
     assert state==["rollback"]
     assert f"machine_browser_qualification_{operation}_denied phase={phase if classified else 'unclassified'}" in caplog.text
     assert "private" not in caplog.text
+
+
+@pytest.mark.parametrize("damage", ["none","already_read","foreign_credential","retired","expired"])
+def test_lost_claim_response_reuses_original_token_once_without_new_lease_or_write(
+        monkeypatch, immutable_running_job, damage):
+    db,row,credential,_,now,cache,_,_,_,_=immutable_running_job
+    row.state=q.READY
+    row.claim_token_digest=None
+    row.lease_expires_at=None
+    row.attempts=0
+    writes=[]
+    db.add=writes.append
+    offer=q.claim(db,credential,now)
+    assert offer is not None and writes==[row]
+    lease=row.lease_expires_at
+    if damage=="already_read":
+        q.read_asset(db,row,credential,offer["claim_token"],"index.m3u8",now)
+    if damage=="retired":
+        cache.discard(row.id)
+    if damage=="expired":
+        assert q.claim(db,credential,q.utc(lease)) is None
+        return
+    if damage=="foreign_credential":
+        credential.token_version=2
+        with pytest.raises(q.BrowserQualificationPending) as caught:
+            q.claim(db,credential,now)
+        assert q.pending_phase(caught.value)=="active_credential"
+        return
+    replay=q.claim(db,credential,now)
+    if damage=="none":
+        assert replay==offer
+        assert q.claim(db,credential,now) is None
+    else:
+        assert replay is None
+    assert row.attempts==1 and row.lease_expires_at==lease
+    assert row.state==q.RUNNING and writes==[row]
+
+
+def test_slow_initial_claim_does_not_consume_ready_job(monkeypatch, immutable_running_job):
+    db,row,credential,_,now,_,_,_,_,_=immutable_running_job
+    row.state=q.READY
+    row.claim_token_digest=None
+    row.lease_expires_at=None
+    row.attempts=0
+    elapsed=iter((100.,104.1))
+    monkeypatch.setattr(q,"time",SimpleNamespace(monotonic=lambda:next(elapsed)))
+    assert q.claim(db,credential,now) is None
+    assert row.state==q.READY and row.attempts==0 and row.claim_token_digest is None
+
+
+def test_marker_publication_clock_after_samples_preserves_original_budget(monkeypatch, caplog):
+    from service1 import livestream_v2 as media
+    from scripts import clientflow_qualification_live_runtime as live
+
+    now=datetime.now(timezone.utc)-timedelta(seconds=2)
+    sampled_at=now+timedelta(seconds=1)
+    binding={"client_id":3,"installation_completed_at":(now-timedelta(seconds=60)).isoformat()}
+    row=SimpleNamespace(client_id=3,state=q.WAITING,created_at=now,
+                        payload={"binding":binding,"generation_id":GEN})
+    generation=SimpleNamespace(id=GEN,client_id=3,state="running",error_code=None,
+        created_at=now,started_at=now,last_manifest_at=sampled_at,last_upload_at=sampled_at,last_sequence=9)
+    status=SimpleNamespace(status_payload={"producer":{"state":"running","generation_id":GEN},
+        "uploader":{"state":"uploading","manifest_generation_id":GEN,
+                    "manifest_first_sequence":6,"manifest_last_sequence":9}})
+    db=SimpleNamespace(exec=lambda *_:SimpleNamespace(all=lambda:[row],one_or_none=lambda:status))
+    monkeypatch.setattr(q,"context",lambda *a,**k:binding)
+    monkeypatch.setattr(q,"_viewer",lambda *_:SimpleNamespace(ended_at=None))
+    monkeypatch.setattr(q,"capture_geometry",lambda *a:{"width":1280,"height":540})
+    monkeypatch.setattr(media,"current_generation",lambda *_:generation)
+    monkeypatch.setattr(media,"explicit_stop_latched",lambda *_:False)
+    monkeypatch.setattr(media,"active_viewer_count",lambda *_:1)
+    class Clock:
+        @staticmethod
+        def now(tz): return sampled_at
+        @staticmethod
+        def fromisoformat(value): return datetime.fromisoformat(value)
+    monkeypatch.setattr(q,"datetime",Clock)
+    completed=datetime.fromisoformat(binding["installation_completed_at"])
+    diagnostic={}
+    with pytest.raises(ValueError):
+        live._livestream_publication(status,[generation],client_id=3,now=now,completed_at=completed,
+                                     diagnostic=diagnostic)
+    assert diagnostic["phase"]=="manifest_clock"
+    assert q.visual_candidate(db,3,runtime_commit="a"*40,now=now)==(row,{"width":1280,"height":540},9)
+    # A fresh clock must not extend the unchanged 180-second job budget.
+    row.created_at=now-timedelta(seconds=q.JOB_SECONDS-75-.5)
+    with caplog.at_level("INFO",logger="uvicorn.error"):
+        assert q.visual_candidate(db,3,runtime_commit="a"*40,now=now) is None
+    assert "phase=marker_budget" in caplog.text and row.state==q.WAITING

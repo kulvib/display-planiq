@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 
 from typing import Any, Optional
 import asyncio
@@ -368,11 +369,13 @@ def _browser_job(session,client_id,job_id):
 
 @router.post("/livestream-agent/clients/{client_id}/qualification-browser/claim")
 def browser_qualification_claim(client_id:int,response:Response,authorization:Optional[str]=Header(default=None)):
+    request_started=time.monotonic()
     _no_cache(response)
     with Session(engine) as session:
         credential=require_agent_token(session,authorization,client_id=client_id)
         try:
-            offer=browser_qualification.claim(session,credential,datetime.now(timezone.utc))
+            offer=browser_qualification.claim(session,credential,datetime.now(timezone.utc),
+                                                   request_started=request_started)
             session.commit()
             return {"offer":offer}
         except browser_qualification.DENIED as exc:

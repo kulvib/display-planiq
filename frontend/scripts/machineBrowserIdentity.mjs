@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import {generateKeyPairSync, sign, createHash} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import {join, resolve} from "node:path";
+import {setTimeout as delay} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
 import {runMachineBrowserRead} from "./runMachineBrowserRead.mjs";
 
@@ -101,7 +102,7 @@ export async function githubToken(env, request = boundedJson) {
 
 // Return the scope and in-memory KeyObject only to the caller in this process.
 // No private key, OIDC token, proof or nonce may be logged or persisted.
-export async function establish({expected, token, request = boundedJson}) {
+export async function establish({expected, token, request = boundedJson, onPending = () => {}}) {
   assert.ok(COMMIT.test(expected.commit) && COMMIT.test(expected.source) &&
     RELEASE.test(expected.release) && RUN.test(expected.runId) &&
     typeof token === "string" && token.length > 0 && token.length <= MAX_JSON);
@@ -115,11 +116,11 @@ export async function establish({expected, token, request = boundedJson}) {
       Accept:"application/json", "Content-Type":"application/json"}, body:JSON.stringify(body)}, {pending:true});
   }
   const challenge = await post("/challenge", {public_key:raw});
-  if (challenge === null) return null;
+  if (challenge === null) { onPending("challenge"); return null; }
   validateChallenge(challenge, raw, expected);
   const signature = sign(null, Buffer.concat([DOMAIN, Buffer.from(canonical(challenge), "ascii")]), privateKey).toString("hex");
   const verified = await post("/verify", {nonce:challenge.nonce, signature});
-  if (verified === null) return null;
+  if (verified === null) { onPending("verification"); return null; }
   validateVerification(verified, challenge);
   return {scope:verified.scope, lease:verified.lease, privateKey};
 }
@@ -156,6 +157,19 @@ export async function finalizeRead({verified, observation, token, runId, request
   return true;
 }
 
+// Only a declined initial challenge is safe to retry. Never retry an
+// uncertain one-use verification or extend a server lease. At most three
+// calls over a short bounded interval within the existing scheduled run.
+export async function establishWithRetry(options, {wait = delay} = {}) {
+  for (let attempt=0; attempt<3; attempt++) {
+    let pending;
+    const verified=await establish({...options,onPending:stage=>{pending=stage;}});
+    if (verified || pending !== "challenge" || attempt===2) return verified;
+    await wait(8000);
+  }
+  return null;
+}
+
 async function main(env) {
   assert.ok(env.GITHUB_REPOSITORY === "kulvib/display-planiq" &&
     env.GITHUB_REF === "refs/heads/main" && COMMIT.test(env.GITHUB_SHA) && RUN.test(env.GITHUB_RUN_ID));
@@ -166,7 +180,7 @@ async function main(env) {
   const expected = {commit:env.GITHUB_SHA, release:evidence.release_id, source:evidence.source_commit,
     runId:env.GITHUB_RUN_ID};
   const token = await githubToken(env);
-  const verified = await establish({expected, token});
+  const verified = await establishWithRetry({expected, token});
   if (!verified) {
     console.log("MACHINE_BROWSER_KEY=PENDING");
     return;

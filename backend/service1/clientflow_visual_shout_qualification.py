@@ -195,14 +195,23 @@ def livestream_ready(session, ls_bound, *, now):
 
 
 def reserve(session, client_id, *, credential_id, token_version, runtime_commit, challenge, now):
+    from .clientflow_qualification_installation import ExecutionObservation
     managed.lock_system_client(session,client_id)
-    bound = context(session,client_id,runtime_commit=runtime_commit,now=now,execution=True)
+    with ExecutionObservation(session,client_id,runtime_commit,now) as observation:
+        return _reserve_locked(session,client_id,credential_id=credential_id,token_version=token_version,
+                               runtime_commit=runtime_commit,challenge=challenge,now=now,
+                               observation=observation)
+
+
+def _reserve_locked(session,client_id,*,credential_id,token_version,runtime_commit,challenge,now,observation):
+    bound = context(session,client_id,runtime_commit=runtime_commit,now=now,execution=True,observation=observation)
     if bound is None:
         return None
     require(bound["credential_id"] == credential_id and bound["token_version"] == token_version,
             "Connected visual credential differs")
     managed.require_quiescent_release_authority(session,now=now)
-    if not surface_after(session,client_id,now=now):
+    if not surface_after(session,client_id,now=now,runtime_commit=runtime_commit,
+                         execution=True,observation=observation):
         logging.getLogger("uvicorn.error").info("machine_visual_marker_pending phase=kiosk_surface")
         return None
     if remote_desktop_busy(session, client_id, now=now):
@@ -211,7 +220,8 @@ def reserve(session, client_id, *, credential_id, token_version, runtime_commit,
     naive = utc(now).replace(tzinfo=None)
     from . import clientflow_livestream_browser_qualification as browser
     from . import livestream_v2 as media
-    candidate=browser.visual_candidate(session,client_id,runtime_commit=runtime_commit,now=now)
+    candidate=browser.visual_candidate(session,client_id,runtime_commit=runtime_commit,now=now,
+                                       observation=observation)
     reason=LS_REASON if candidate is not None else REASON
     if reason==REASON and media.active_viewer_count(session,client_id)>0:
         return None  # never overlay an operator's Livestream
