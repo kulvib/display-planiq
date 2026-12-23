@@ -1464,6 +1464,9 @@ def _coordinated_agent_job(session, client_id, session_id, request_id, grant, to
             or not isinstance(grant, str) or re.fullmatch(r"[A-Za-z0-9_-]{43}", grant) is None
             or not secrets.compare_digest(hashlib.sha256(grant.encode("ascii")).hexdigest(),
                                           job.grant_sha256)):
+        # Token verification above has already succeeded. Do not log
+        # unauthenticated attempts, credentials, grant or order identity.
+        logger.warning("clientflow_coordinated_agent_denied stage=order_binding")
         raise ValueError("Coordinated agent order differs")
     return job
 
@@ -1517,8 +1520,15 @@ def _coordinated_agent_operation(client_id, session_id, request_id, grant, token
         else:
             result = lane.read_live_media(session, job, value["viewer_id"], value["name"], now=now)
         if not job.owned():
+            if operation == "media":
+                logger.warning("clientflow_coordinated_media_denied stage=order_retired")
             raise ValueError("Coordinated agent order retired")
-        session.commit()
+        try:
+            session.commit()
+        except Exception:
+            if operation == "media":
+                logger.warning("clientflow_coordinated_media_denied stage=commit")
+            raise
         # Publish only after the actual viewer mutation committed. A media
         # segment read neither creates nor extends a scheduling hint.
         if operation!="media":

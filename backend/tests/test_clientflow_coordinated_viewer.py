@@ -578,3 +578,95 @@ def test_admission_shares_only_locked_execution_observation(monkeypatch):
     with pytest.raises(ValueError, match="Independent decoded marker proof required"):
         lane.admit(session, job, now=NOW)
     assert calls.count("append") == 1
+
+
+@pytest.mark.parametrize("damage,stage", [
+    ("none", None), ("lane", "lane"), ("viewer", "viewer_identity"),
+    ("expired", "viewer_deadline"), ("count", "viewer_count"),
+    ("generation", "running_generation"), ("manifest_missing", "manifest_read"),
+    ("manifest_generation", "manifest_generation"), ("name", "media_name"),
+    ("membership", "manifest_membership"), ("media_missing", "media_read"),
+    ("recheck_missing", "manifest_recheck_read"),
+    ("recheck_generation", "manifest_recheck_generation"),
+])
+def test_media_denials_report_fixed_stage_without_request_data(monkeypatch, tmp_path, caplog, damage, stage):
+    import logging
+    from service1.routers.livestream_media import bind_manifest_generation
+
+    generation = str(uuid.uuid4())
+    other = str(uuid.uuid4())
+    name = f"g-{generation}-segment-000000001.ts"
+    old = f"g-{generation}-segment-000000000.ts"
+    private = "private-test-value"
+    manifest = tmp_path / "index.m3u8"
+    payload = (f"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n"
+               f"#EXT-X-MEDIA-SEQUENCE:1\n#EXTINF:1.0,\n{name}\n").encode("ascii")
+    bound = bind_manifest_generation(payload, generation)
+    changed = bind_manifest_generation(payload, other)
+    if damage != "manifest_missing":
+        manifest.write_bytes(changed if damage == "manifest_generation" else bound)
+    if damage != "media_missing":
+        (tmp_path / name).write_bytes(b"synthetic-video")
+    (tmp_path / old).write_bytes(b"retired-video")
+
+    def lane_guard(*args, **kwargs):
+        if damage == "lane":
+            raise ValueError(private)
+
+    monkeypatch.setattr(lane, "current_lane", lane_guard)
+    row = viewer(ended=0 if damage == "viewer" else None,
+                 created=-200 if damage == "expired" else 0)
+    monkeypatch.setattr(lane, "viewer_rows", lambda *args: [row])
+    monkeypatch.setattr(media, "active_viewer_count", lambda *args: 2 if damage == "count" else 1)
+    monkeypatch.setattr(media, "current_generation", lambda *args: SimpleNamespace(
+        id=generation, state="stopped" if damage == "generation" else "running"))
+    monkeypatch.setattr(lane, "safe_client_dir", lambda cid: str(tmp_path))
+    read = lane.marker.read_regular
+
+    def read_with_rollover(directory, filename, maximum):
+        result = read(directory, filename, maximum)
+        if filename == name:
+            if damage == "recheck_missing":
+                manifest.unlink()
+            elif damage == "recheck_generation":
+                manifest.write_bytes(changed)
+        return result
+
+    monkeypatch.setattr(lane.marker, "read_regular", read_with_rollover)
+    job = SimpleNamespace(client_id=3, session_id=SID)
+    requested = private if damage == "name" else old if damage == "membership" else name
+    with caplog.at_level(logging.WARNING, logger=lane.__name__):
+        if stage is None:
+            assert lane.read_live_media(None, job, ROOT, requested, now=NOW) == (
+                b"synthetic-video", "video/mp2t")
+            assert lane.read_live_media(None, job, ROOT, "index.m3u8", now=NOW) == (
+                bound, "application/vnd.apple.mpegurl")
+        else:
+            with pytest.raises((ValueError, OSError)):
+                lane.read_live_media(None, job, ROOT, requested, now=NOW)
+
+    records = [r for r in caplog.records if "clientflow_coordinated_media_denied" in r.message]
+    if stage is None:
+        assert not records
+    else:
+        assert len(records) == 1
+        assert records[0].levelno == logging.WARNING
+        assert records[0].message.startswith(
+            f"clientflow_coordinated_media_denied kind=media stage={stage} elapsed_ms=")
+        assert not records[0].exc_info
+        assert all(value not in records[0].message for value in (private, ROOT, SID, name, generation))
+
+
+def test_coordinated_denied_phase_is_visible_at_warning_without_exception_details(caplog):
+    import logging
+    error = ValueError("private-test-value")
+    with caplog.at_level(logging.WARNING, logger=lane.__name__):
+        with pytest.raises(ValueError) as caught:
+            with lane._timed("live_lane_binding"):
+                raise error
+    assert caught.value is error
+    assert len(caplog.records) == 1
+    assert caplog.records[0].message.startswith(
+        "clientflow_coordinated_phase phase=live_lane_binding outcome=denied elapsed_ms=")
+    assert "private-test-value" not in caplog.text
+    assert caplog.records[0].exc_info is None
