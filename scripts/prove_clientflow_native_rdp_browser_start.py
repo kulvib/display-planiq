@@ -189,12 +189,15 @@ class CoordinatedFixture:
 
     generation="12345678-1234-4234-8234-123456789abc"
 
-    def __init__(self,folder):
+    def __init__(self,folder,*,response_delay=0.0,challenge_short_switch=False):
         self.folder=folder
+        self.response_delay=response_delay
+        self.challenge_state="waiting" if challenge_short_switch else "disabled"
+        self.advertised=set()
         self.lock=threading.Lock()
         self.leases={}
         self.events=[]
-        self.counts=dict.fromkeys(("admit","heartbeat","leave","manifest","segment","close","denied","playlist_rollover_denied"),0)
+        self.counts=dict.fromkeys(("admit","heartbeat","leave","manifest","segment","close","denied","playlist_rollover_denied","short_switch_rollover_denied"),0)
         self.started=None
         self.admitted=False
         self.closed=False
@@ -247,6 +250,9 @@ class CoordinatedFixture:
                     if lease["ended"]:
                         raise ValueError("Retired fixture viewer")
                     if lease["source"]!=source:
+                        if (self.challenge_state=="waiting" and len(self.leases)==1
+                                and source.startswith("desktop_hidden:")):
+                            self.challenge_state="armed"
                         lease["source"]=source
                         self.events.append((viewer,source,now))
                 result={"viewer_id":viewer,"generation_id":self.generation,"generation_state":"running"}
@@ -266,9 +272,28 @@ class CoordinatedFixture:
                 playlist=self._playlist(now)
                 if name=="index.m3u8":
                     self.counts["manifest"]+=1
+                    self.advertised.update(line for line in playlist.splitlines()
+                                           if line.startswith(b"g-"))
                     return playlist,"application/vnd.apple.mpegurl"
                 match=re.fullmatch("g-"+re.escape(self.generation)+r"-(segment-[0-9]{9}\.ts)",name)
                 assert match is not None
+                if self.challenge_state=="armed" and len(self.leases)==1 and name.encode("ascii") in self.advertised:
+                    # Model a single publication race: the browser has actually
+                    # read this segment in a playlist, and the same generation
+                    # advances before it asks for the bytes. Keep files intact.
+                    # If natural rollover already retired it, no advance is
+                    # needed. Use no more than one 8-segment window.
+                    if name.encode("ascii") in playlist:
+                        base=int(playlist.splitlines()[3].split(b":")[1])
+                        number=int(match[1][8:17])
+                        advance=number+1-base
+                        assert 1<=advance<=8 and number+1<=225
+                        self.started-=advance
+                        playlist=self._playlist(now)
+                    assert name.encode("ascii") not in playlist
+                    assert (self.folder/match[1]).is_file()
+                    self.challenge_state="denied"
+                    self.counts["short_switch_rollover_denied"]+=1
                 # The live server validates a segment against the *current*
                 # manifest, not against one the browser read before a tab
                 # switch. An on-disk segment alone is not media authority.
@@ -332,6 +357,8 @@ def coordinated_https_fixture(fixture,folder,raw):
                 assert len(body)==length
                 value=protocol.coordinated_value(json.loads(body,
                     object_pairs_hook=protocol._pairs,parse_constant=protocol._constant))
+                if value["operation"]!="close" and fixture.response_delay:
+                    time.sleep(fixture.response_delay)
                 data,mime=fixture.request(value)
                 assert mime==protocol.coordinated_mime(value)
                 assert type(data) is bytes and 0<len(data)<=(
@@ -428,6 +455,43 @@ def prove_coordinated_rollover(raw,folder):
     print("COORDINATED_CI_CURRENT_MANIFEST_ROLLOVER=PASS_SYNTHETIC",flush=True)
 
 
+class FixtureWorkerWire:
+    """Synthetic local peer; keep the exact worker serialization and reply checks.
+
+    The physical agent's HTTPS request and real TLS fixture are not mocked.
+    The stand-in only delivers bounded media replies over the in-process wire.
+    """
+    def __init__(self,request):
+        self.request=request
+        self.local=worker.LocalBrowser(self,{}, {})
+        self.local.connected.set()  # explicit CI-only RD stand-in
+        self.task=None
+
+    async def send(self,value):
+        assert set(value)=={"type","id","value"} and value["type"]=="coordinated_request"
+        if self.task is not None:
+            await self.task
+        self.task=asyncio.create_task(self._respond(value["id"],value["value"]))
+
+    async def _respond(self,ident,value):
+        try:
+            raw,mime=await asyncio.to_thread(self.request,value)
+            assert type(raw) is bytes and 0<len(raw)<=(protocol.MAX_MEDIA if value["operation"]=="media" else 1024)
+            assert mime==protocol.coordinated_mime(value)
+        except Exception:
+            self.local.coordinated_reply({"type":"coordinated_error","id":ident})
+            return
+        self.local.coordinated_reply({"type":"coordinated_response","id":ident,
+                                      "size":len(raw),"mime":mime})
+        for offset in range(0,len(raw),protocol.MAX_FRAME):
+            self.local.coordinated_reply((b"M",raw[offset:offset+protocol.MAX_FRAME]))
+
+    async def settle(self):
+        if self.task is not None:
+            await self.task
+        assert self.local.coordinated_pending is None
+
+
 async def prove_coordinated(raw):
     """Run the exact worker routine against synthetic HLS and an owned RD stand-in.
 
@@ -448,9 +512,21 @@ async def prove_coordinated(raw):
             "-hls_segment_filename",str(folder/"segment-%09d.ts"),str(folder/"all.m3u8")],
             check=True,timeout=60)
         await asyncio.to_thread(prove_coordinated_rollover,raw,folder)
-        fixture=CoordinatedFixture(folder)
+        # I603: observed live successful request median was 724 ms (46
+        # HTTP 200 responses); approximate that *constant* server-side cost
+        # without pretending to replay the full live network or DB workload.
+        fixture=CoordinatedFixture(folder,response_delay=.72,challenge_short_switch=True)
         request=stack.enter_context(coordinated_https_fixture(fixture,folder,raw))
-        server=worker.page_server(bodies,request)
+        wire=FixtureWorkerWire(request)
+        loop=asyncio.get_running_loop()
+        def coordinated_http(value):
+            future=asyncio.run_coroutine_threadsafe(wire.local.coordinated(value),loop)
+            try:
+                return future.result(timeout=8)
+            except BaseException:
+                future.cancel()
+                raise
+        server=worker.page_server(bodies,coordinated_http)
         origin=f"http://localhost:{server.server_port}"
         server.ws_origin=f"ws://localhost:{server.server_port}"
         thread=threading.Thread(target=server.serve_forever)
@@ -486,19 +562,30 @@ async def prove_coordinated(raw):
                     observed_geometry.append(True)
                     return source,tree
 
-                assert await asyncio.to_thread(request,{"operation":"admit"})==(
+                assert await wire.local.coordinated({"operation":"admit"})==(
                     b'{"admitted":true}',"application/json")
 
                 async def retire_viewer():
-                    assert await asyncio.to_thread(request,{"operation":"close"})==(
+                    assert await wire.local.coordinated({"operation":"close"})==(
                         b'{"closed":true}',"application/json")
 
-                with patch.object(worker,"source_geometry",geometry):
+                real_phase=worker.startup_phase
+                def observed_phase(phase):
+                    if phase=="coordinated_short_switch_verified":
+                        with fixture.lock:
+                            assert fixture.challenge_state=="denied", "No rollover denial before short-switch observation"
+                    real_phase(phase)
+
+                with patch.object(worker,"source_geometry",geometry), patch.object(worker,"startup_phase",observed_phase):
                     result=await worker.coordinated_browser_exercise(rd,profile=profile,
                         rd_url=page_url,rd_identity=identity,viewer_url=viewer_url,rd_source=source,
                         rd_tree=tree,physical=source,retire_viewer=retire_viewer)
                 assert len(observed_geometry)==3 and fixture.closed
                 assert fixture.counts["admit"]==fixture.counts["close"]==1
+                assert fixture.challenge_state=="denied", "Short switch did not exercise a stale media request"
+                assert fixture.counts["short_switch_rollover_denied"]==1
+                assert fixture.counts["playlist_rollover_denied"]>=1
+                assert not wire.local.failed.is_set()
                 assert all(fixture.counts[k]>0 for k in ("heartbeat","leave","manifest","segment"))
                 assert result["video_geometry"]=={"width":320,"height":180}
                 assert result["generations"]==[fixture.generation]*3
@@ -526,6 +613,7 @@ async def prove_coordinated(raw):
             # Fixed aggregate fixture counters only; never export URLs,
             # viewer IDs, media bytes, browser console content or credentials.
             print("COORDINATED_CI_HTTP="+json.dumps(fixture.counts,sort_keys=True),flush=True)
+            await asyncio.wait_for(wire.settle(),timeout=8)
     print("COORDINATED_REAL_HTTPS_CHUNKED=PASS (verified loopback TLS and exact agent)")
     print("COORDINATED_REAL_PYTHON_WORKER=PASS (synthetic HLS and RD stand-in only; physical qualification=false)")
 
