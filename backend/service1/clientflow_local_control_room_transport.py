@@ -260,7 +260,7 @@ def read(client_id, authorization, sequence, lease, *, commit):
     # resolution, then revalidate inside the exact locked transaction.
     with Session(engine) as session:
         require_shared_agent_context(session, authorization, client_id=client_id, domain="status")
-    with identity.live_scope(commit, journal=True) as (session, policy, _, bound, scope, now):
+    with identity.live_scope(commit, journal=True, journal_client_id=client_id) as (session, policy, _, bound, scope, now):
         try:
             require(scope["client_id"] == client_id)
             actor = require_shared_agent_context(session, authorization, client_id=client_id, domain="status")
@@ -429,7 +429,7 @@ def http_result(client_id, authorization, lease, asset_sha256, result):
         require(isinstance(asset_sha256, str) and DIGEST.fullmatch(asset_sha256))
         with Session(engine) as session:
             require_shared_agent_context(session, authorization, client_id=client_id, domain="status")
-        with identity.live_scope(commit, journal=True) as (session, policy, _, bound, scope, now):
+        with identity.live_scope(commit, journal=True, journal_client_id=client_id) as (session, policy, _, bound, scope, now):
             try:
                 require(scope["client_id"] == client_id)
                 actor = require_shared_agent_context(session, authorization, client_id=client_id, domain="status")

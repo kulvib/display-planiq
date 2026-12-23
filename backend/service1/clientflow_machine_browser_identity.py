@@ -5,7 +5,7 @@ No human user, session cookie, JWT, release grant or PASS is minted. The
 one-use challenge is in memory and invalidated on process restart. Both
 sides of the exchange resolve the actual reviewed physical installation.
 """
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -27,6 +27,7 @@ RUN_ID = re.compile(r"[1-9][0-9]{0,18}")
 TTL_SECONDS = 60
 READ_TTL_SECONDS = 180
 MAX_READS = 2
+JOURNAL_LOCK_ATTEMPTS = 2
 READ_DOMAIN = b"clientflow/machine-browser-read/v1\x00"
 _lock = threading.Lock()
 _pending = None
@@ -66,8 +67,63 @@ def caller(claims, token):
             "expires_at": claims["exp"]}
 
 
+class _ClientLockConflict(Pending):
+    """The pre-write lock hit SQLSTATE 40001, never an uncertain receipt write."""
+
+
+class _JournalScopeMismatch(Denied):
+    """The authenticated client's lock is not the selected exercise scope."""
+
+
+def _lock_journal_client(session, client_id, lock):
+    from sqlalchemy.exc import DBAPIError
+    try:
+        lock(session, client_id)
+    except DBAPIError as exc:
+        # Only PostgreSQL serialization failure at this exact pre-write
+        # operation is retryable. Disconnects, lock/statement timeouts and
+        # errors during journal flush/commit are deliberately excluded.
+        if (not exc.connection_invalidated
+                and (getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)) == "40001"):
+            raise _ClientLockConflict("Journal client lock changed") from exc
+        raise
+
+
 @contextmanager
-def live_scope(commit, *, journal=False):
+def live_scope(commit, *, journal=False, journal_client_id=None, journal_expires_at=None):
+    """Yield exactly one full scope; retry a rolled-back pre-write lock once.
+
+    The client is from the already authenticated Status actor or the
+    verified internal OIDC lease, not an authority from a request body.
+    Reconcile it with the independently selected exercise in every attempt.
+    """
+    if journal:
+        require(type(journal_client_id) is int and 0 < journal_client_id <= 2147483647)
+        require(journal_expires_at is None or type(journal_expires_at) is int)
+    else:
+        require(journal_client_id is None and journal_expires_at is None)
+    for attempt in range(JOURNAL_LOCK_ATTEMPTS if journal else 1):
+        if journal_expires_at is not None and int(time.time()) >= journal_expires_at:
+            raise Pending("Qualification lease expired")
+        with ExitStack() as stack:
+            # Entering a failed context unwinds its Session/transaction/
+            # connection before returning here. No retry may occur after
+            # this scope has been handed off, including on commit failure.
+            try:
+                resolved = stack.enter_context(_live_scope_once(
+                    commit, journal=journal, journal_client_id=journal_client_id))
+            except _ClientLockConflict:
+                if not journal or attempt + 1 >= JOURNAL_LOCK_ATTEMPTS:
+                    logging.getLogger("uvicorn.error").info("machine_browser_scope_pending phase=client_lock_serialization")
+                    raise Pending("Journal lock unavailable") from None
+                logging.getLogger("uvicorn.error").info("machine_browser_journal_lock_retry phase=client_lock_serialization")
+                continue
+            yield resolved
+            return
+
+
+@contextmanager
+def _live_scope_once(commit, *, journal=False, journal_client_id=None):
     """Resolve actual exercise; only receipt finalization may write its journal."""
     from sqlalchemy import text
     from sqlmodel import Session, select
@@ -100,6 +156,13 @@ def live_scope(commit, *, journal=False):
             if conn.execute(text("SHOW transaction_read_only")).scalar_one() != ("off" if journal else "on"):
                 raise Pending("Exact transaction mode unavailable")
             with Session(bind=conn, autoflush=False) as session:
+                # The exact authenticated client is locked before ANY fleet
+                # or exercise SELECT establishes the repeatable-read snapshot.
+                # A conflict at this first row lock still needs a fresh
+                # transaction, never a weakened isolation level.
+                if journal:
+                    phase="client_lock"
+                    _lock_journal_client(session, journal_client_id, managed.lock_system_client)
                 phase="exercise_scope"
                 policy = machine.current_install_policy()
                 approved = set(session.exec(select(managed.Client.id).where(
@@ -112,12 +175,11 @@ def live_scope(commit, *, journal=False):
                 if len(selected) != 1:
                     raise Pending("Unique reviewed exercise unavailable")
                 cid = next(iter(selected))
-                if journal:
-                    phase="client_lock"
-                    managed.lock_system_client(session, cid)
-                # The repeatable-read snapshot was pinned by the fleet SELECT.
-                # A server report committed during connection/lock setup may
-                # postdate the request arrival but not this sampled snapshot.
+                if journal and cid != journal_client_id:
+                    raise _JournalScopeMismatch("Authenticated client is not the reviewed exercise")
+                # The repeatable-read snapshot is pinned by the client lock
+                # for writers or the fleet SELECT for readers. Sample time
+                # after those reads; do not extend any receipt deadline.
                 now = datetime.now(timezone.utc)
                 with ExecutionObservation(session,cid,commit,now) as observation:
                     phase="installation"
@@ -144,6 +206,9 @@ def live_scope(commit, *, journal=False):
                          "epoch": identity}
                 phase="scoped_operation"
                 yield session, exact_policy, epoch, rd_bound, scope, now
+    except (_ClientLockConflict, _JournalScopeMismatch):
+        # Only the pre-write client lock may be retried by live_scope.
+        raise
     except (ValueError, RuntimeError, OSError, TypeError, KeyError, AttributeError) as exc:
         # Fixed stage only: no IDs, credentials, exception text or projections.
         logging.getLogger("uvicorn.error").info("machine_browser_scope_pending phase=%s",phase)
@@ -322,7 +387,9 @@ def finalize(caller_identity, report, signature):
                 and report["response_sha256"] == [read["sha256"] for read in record["reads"]])
         # Consume before persistence. Ambiguous writes cannot be repeated.
         _verified = None
-        with live_scope(caller_identity["runtime_commit"], journal=True) as (session, policy, epoch, _, scope, now):
+        with live_scope(caller_identity["runtime_commit"], journal=True,
+                        journal_client_id=record["scope"]["client_id"],
+                        journal_expires_at=record["lease"]["expires_at"]) as (session, policy, epoch, _, scope, now):
             if scope != record["scope"] or int(time.time()) >= record["lease"]["expires_at"]:
                 raise Pending("Qualification epoch or lease changed")
             from .clientflow_machine_browser_projection import observe_release_surface
