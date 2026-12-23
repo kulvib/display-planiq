@@ -3329,3 +3329,48 @@ CI or the green workflow conclusion alone as a physical PASS.
 
 This source proposal grants no merge, build dispatch, signing, archive,
 registration, promotion, installation, deployment or release authority.
+
+### I600 — exact 1272 recovery and local return review
+
+The immutable 1272 source is 5ce25f886083bd55d34b5b2e7b3aaf2ec1fb223e;
+canonical build 51298540949, compatibility matrix 51300084286, approval
+51302344806, approved archive 51305778140 and independent general audit
+51306187701. Closed registry revision 22 was merged by #652 to
+ca4dbdfe4b0c93e9e22eff1fdeb6b750c467a12b (main CI 51311724346 PASS).
+Both Render services were observed live at that commit. Retain exactly
+1255/1271/1272; ordinary release authority remains closed. Registry raw SHA256:
+34038bcbf6ccf30bb89397b45051e65384d7de617bc2920a662eb7ef85ecf59a.
+Registry fingerprint:
+90be5b39de18fae8c858e1f7659023bfcb858aad255a7f59787d80903ce67975.
+
+I599 operator read-only audit verified all three retained archive identities,
+then stopped at an unlabeled assertion. I599-B verified the two exact retained
+1271/1272 bundle hashes and all four recovery component bytes under a shared
+store lock, using the validated versioned payload root plus client-runtime.
+Original Git guard/unit bytes at both immutable sources match the same SHA256
+values. I599-B also observed database revision 22, no database blockers,
+durable online client 3 on 1271, exact closed 1271 to 1272 policy, and no
+registered recovery exercise for 1272. The earlier failed assertion is not
+proof of archive corruption. All these are point-in-time observations.
+
+Local pair audit 51309771902, job 158505660421, artifact 17651518433:
+ZIP SHA256 4853622e8d0cc194c2dc7b310b36e6adc091fdaae6912b898ac324e2424b4bdb.
+The independently downloaded artifact report matches the successful job log
+exactly. The audit checkout 489126c5ce5aa37c220f55dda46cfb2bb0d74218 and merged
+main ca4dbdfe4b0c93e9e22eff1fdeb6b750c467a12b have identical tree SHA
+6323cce3bcf64aaf3b22fc8ef2779e23b44e0df6. The isolated local pair covers
+1272 to 1270 to 1272 with 1271 as the exact Server predecessor; it is not
+physical rollback, installation or deployment evidence.
+
+Append only the exact recovery and local pair review for 1272. Full applicable
+PR CI must independently reverify both recovery component sets in their
+approved archives. Preserve the existing authenticated machine arm, source
+and target identity, fresh physical qualification, ordinary closed policy,
+attempt limits, existing retention and all historical review pins. Require
+green main CI and separately authorized coordinated deployment. No new
+build, registry change, promotion or ordinary release authorization follows
+from registration. Physical qualification must be observed on 1272; the
+ordinary 32-gate result is tracked separately from the calendar gate within
+the full 33-gate contract. GitHub technical release-chain transition and
+admission automation remain follow-up work; no manual proof is silently
+replaced by these archive reviews.
