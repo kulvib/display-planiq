@@ -3,6 +3,7 @@
 import React,{useEffect,useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
 import Hls from "hls.js";
+import {createCoordinatedRequestLane,createCoordinatedMediaLoader} from "./coordinatedRequestLane.mjs";
 import useDesktopLivestreamSession from "../pages/clientdetailspage/useDesktopLivestreamSession.js";
 import {createLivestreamViewerLease,createHlsReserveController,
   rememberDesktopLivestreamPresentation} from "../pages/clientdetailspage/livestreamBrowserTiming.mjs";
@@ -45,6 +46,8 @@ async function request(operation,id,source){
 
 function CoordinatedLivestream(){
   const video=useRef(null),leaseRef=useRef(null),retireRef=useRef(null),frame=useRef(null);
+  const [lane]=useState(()=>createCoordinatedRequestLane());
+  const staleRecovery=useRef({key:null,count:0});
   const [contact,setContact]=useState(null);
   const [observed,setObserved]=useState(null);
   const [presentation,setPresentation]=useState(null);
@@ -59,7 +62,7 @@ function CoordinatedLivestream(){
     let disposed=false,ready=false;
     const lease=createLivestreamViewerLease({
       makeId:viewerId,lateSource:"qualification_closed",
-      leave:(id,source)=>request("leave",id,source)
+      leave:(id,source)=>lane.enqueue("control",()=>request("leave",id,source)).promise
     });
     leaseRef.current=lease;
     function remember(){
@@ -76,14 +79,18 @@ function CoordinatedLivestream(){
     function beat(transition=false){
       if(disposed||!canView(revision)||document.visibilityState==="hidden"&&!transition)return;
       if(document.visibilityState!=="hidden")lease.activate();
-      void lease.heartbeat(id=>request("heartbeat",id,presenceSource()),value=>{
+      const source=presenceSource();
+      void lease.heartbeat(id=>lane.enqueue("control",()=>{
+        if(disposed||!canView(revision))throw Error("Coordinated viewing period ended");
+        return request("heartbeat",id,source);
+      }).promise,value=>{
         if(disposed||!canView(revision))return;
         ready=value.generation_state==="running";
         setContact(value);
         setFailed(false);
       },()=>{if(!disposed)setFailed(true);},{replace:transition});
     }
-    const change=()=>beat(true);
+    const change=()=>{beat(true);lane.wake();};
     const focus=()=>beat();
     const pagehide=()=>retire("qualification_closed");
     if(document.visibilityState==="visible")beat();
@@ -102,7 +109,7 @@ function CoordinatedLivestream(){
       lease.retire("qualification_closed");
       if(leaseRef.current===lease){leaseRef.current=null;retireRef.current=null;}
     };
-  },[active,revision,canView,viewerId,presenceSource]);
+  },[active,revision,canView,viewerId,presenceSource,lane]);
 
   const id=contact?.viewer_id;
   const generation=contact?.generation_id;
@@ -115,7 +122,11 @@ function CoordinatedLivestream(){
     const observer=bindLivestreamFrameObservation(element,{
       maxFrameAgeMs:LIVE_FRAME_MAX_AGE_MS,onObservation:value=>{if(!disposed)setObserved(value);}
     });
-    const hls=new Hls({enableWorker:true,lowLatencyMode:false,liveSyncDurationCount:3,
+    const defaults=Hls.DefaultConfig;
+    const hls=new Hls({enableWorker:true,lowLatencyMode:false,liveSyncDurationCount:2,
+      loader:createCoordinatedMediaLoader(defaults.loader,lane),
+      fragLoadPolicy:{default:{...defaults.fragLoadPolicy.default,
+        errorRetry:{...defaults.fragLoadPolicy.default.errorRetry,maxNumRetry:0}}},
       initialLiveManifestSize:3,maxBufferLength:12,maxMaxBufferLength:32,backBufferLength:12,
       maxLiveSyncPlaybackRate:1});
     const reserve=createHlsReserveController(element);
@@ -127,19 +138,53 @@ function CoordinatedLivestream(){
     hls.on(Hls.Events.LEVEL_LOADED,(_event,data)=>{
       reserve.setTargetDuration(data?.details?.targetduration);
     });
-    hls.on(Hls.Events.ERROR,(_event,data)=>{if(data?.fatal&&!disposed)setFailed(true);});
+    const mediaUrl="/coordinated/media/"+id+"/index.m3u8";
+    hls.on(Hls.Events.ERROR,(_event,data)=>{
+      if(!data?.fatal||disposed)return;
+      // A stale local fragment response is not authority to fetch expired
+      // bytes. Reopen from a fresh playlist, preserving the same lease and
+      // absolute deadline. Other fatal errors remain failures.
+      if(data.details===Hls.ErrorDetails.FRAG_LOAD_ERROR&&data.response?.code===503&&
+          document.visibilityState==="visible"&&canView(revision)){
+        const key=id+generation+presenceSource();
+        if(staleRecovery.current.key!==key)staleRecovery.current={key,count:0};
+        if(staleRecovery.current.count<2){
+          staleRecovery.current.count++;
+          setRecovery(value=>value+1);
+          return;
+        }
+      }
+      setFailed(true);
+    });
+    // Preserve the viewer/generation and the already decoded buffer while
+    // hidden. Stop background media traffic, not the server viewing period.
+    // The reserve controller observes visibility first and can recover/seek
+    // against a fresh playlist. A healthy warm switch also needs loading on.
+    const visibility=()=>{
+      if(document.visibilityState==="hidden")hls.stopLoad();
+      else if(!hls.loadingEnabled){
+        if(!hls.levels.length)hls.loadSource(mediaUrl);
+        else hls.startLoad(-1);
+      }
+      lane.wake();
+    };
+    document.addEventListener("visibilitychange",visibility);
     hls.on(Hls.Events.MEDIA_ATTACHED,()=>{
-      if(!disposed)hls.loadSource("/coordinated/media/"+id+"/index.m3u8");
+      if(!disposed){
+        hls.loadSource(mediaUrl);
+        if(document.visibilityState==="hidden")hls.stopLoad();
+      }
     });
     element.muted=true;element.playsInline=true;
     hls.attachMedia(element);
     return ()=>{
       disposed=true;
+      document.removeEventListener("visibilitychange",visibility);
       observer.dispose();reserve.dispose();hls.destroy();
       element.pause();element.removeAttribute("src");element.load();
       setObserved(null);
     };
-  },[active,running,id,generation,revision,recovery,canView]);
+  },[active,running,id,generation,revision,recovery,canView,presenceSource,lane]);
 
   const phase=expired?"expired":!active?"inactive":failed?"failed":
     observed?.progressed?"playing":"waiting";

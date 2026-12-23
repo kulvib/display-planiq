@@ -1,0 +1,123 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createCoordinatedRequestLane,createCoordinatedMediaLoader} from "../src/qualification/coordinatedRequestLane.mjs";
+
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
+
+test("one dispatched exchange, control before queued media; FIFO within priority",async()=>{
+  const lane=createCoordinatedRequestLane({visible:()=>true});
+  const first=deferred(),called=[];
+  const one=lane.enqueue("media",()=>{called.push("segment-1");return first.promise;});
+  await tick();
+  const second=lane.enqueue("media",()=>{called.push("segment-2");return 2;});
+  const hidden=lane.enqueue("control",()=>{called.push("hidden");return 3;});
+  const visible=lane.enqueue("control",()=>{called.push("visible");return 4;});
+  await tick();
+  assert.deepEqual(called,["segment-1"]);
+  first.resolve(1);
+  assert.deepEqual(await Promise.all([one.promise,second.promise,hidden.promise,visible.promise]),[1,2,3,4]);
+  assert.deepEqual(called,["segment-1","hidden","visible","segment-2"]);
+});
+
+test("hidden media stays undispatched, controls proceed, queued abort never hits transport",async()=>{
+  let showing=false;
+  const lane=createCoordinatedRequestLane({visible:()=>showing});
+  const called=[];
+  const old=lane.enqueue("media",()=>called.push("old"));
+  const rejected=assert.rejects(old.promise,{name:"AbortError"});
+  const current=lane.enqueue("media",()=>called.push("fresh"));
+  await lane.enqueue("control",()=>called.push("hidden")).promise;
+  assert.equal(old.cancel(),true);
+  await rejected;
+  assert.deepEqual(called,["hidden"]);
+  showing=true;
+  const focus=lane.enqueue("control",()=>called.push("visible"));
+  lane.wake();
+  await Promise.all([focus.promise,current.promise]);
+  assert.deepEqual(called,["hidden","visible","fresh"]);
+});
+
+test("queue bound reserves room for viewer controls",async()=>{
+  const lane=createCoordinatedRequestLane({visible:()=>false});
+  const entries=Array.from({length:4},()=>lane.enqueue("media",()=>assert.fail("Hidden media dispatched")));
+  await assert.rejects(lane.enqueue("media",()=>assert.fail()).promise,/queue full/);
+  assert.equal(await lane.enqueue("control",()=>42).promise,42);
+  for(const entry of entries){
+    const rejected=assert.rejects(entry.promise,{name:"AbortError"});
+    assert.equal(entry.cancel(),true);
+    await rejected;
+  }
+});
+
+class InnerLoader{
+  constructor(){this.stats={aborted:false};this.destroyed=false;}
+  load(context,config,cb){this.config=config;this.context=context;this.cb=cb;}
+  destroy(){this.destroyed=true;}
+}
+const config={loadPolicy:{maxTimeToFirstByteMs:10000,maxLoadTimeMs:120000,errorRetry:{maxNumRetry:4},timeoutRetry:{maxNumRetry:2}}};
+
+test("abort of dispatched media drains exact inner response before heartbeat",async()=>{
+  const lane=createCoordinatedRequestLane({visible:()=>true});
+  const Loader=createCoordinatedMediaLoader(InnerLoader,lane);
+  const old=new Loader({}),next=new Loader({});
+  const calls=[];
+  old.load({url:"old"},config,{onAbort:()=>calls.push("abort"),onSuccess:()=>assert.fail("Retired delivered")});
+  await tick();
+  assert.equal(old.inner.config.loadPolicy.errorRetry,null);
+  assert.equal(old.inner.config.loadPolicy.timeoutRetry,null);
+  assert.equal(config.loadPolicy.errorRetry.maxNumRetry,4);
+  old.abort();old.destroy();
+  assert.equal(old.stats.aborted,true);
+  assert.equal(old.inner.stats.aborted,false);
+  assert.equal(old.inner.destroyed,false);
+  next.load({url:"next"},config,{onSuccess:()=>calls.push("next")});
+  const control=lane.enqueue("control",()=>calls.push("heartbeat"));
+  await tick();
+  assert.deepEqual(calls,["abort"]);
+  assert.equal(next.inner.cb,undefined);
+  old.inner.cb.onSuccess({data:"discarded"},old.inner.stats,{},null);
+  await control.promise;await tick();
+  assert.equal(old.inner.destroyed,true);
+  assert.deepEqual(calls,["abort","heartbeat"]);
+  next.inner.cb.onSuccess({data:"fresh"},next.inner.stats,{},null);
+  await tick();
+  assert.deepEqual(calls,["abort","heartbeat","next"]);
+});
+
+test("queued HLS destruction and inner HTTP failure preserve strict denial",async()=>{
+  const lane=createCoordinatedRequestLane({visible:()=>true});
+  const Loader=createCoordinatedMediaLoader(InnerLoader,lane);
+  const one=new Loader({}),queued=new Loader({});
+  const calls=[];
+  one.load({},config,{onError:error=>calls.push(error.code)});
+  await tick();
+  queued.load({},config,{onSuccess:()=>assert.fail(),onError:()=>assert.fail()});
+  queued.destroy();
+  await tick();
+  assert.equal(queued.inner.cb,undefined);
+  one.inner.cb.onError({code:503,text:"Unavailable"},{},null,one.inner.stats);
+  await tick();
+  assert.deepEqual(calls,[503]);
+  assert.equal(await lane.enqueue("control",()=>true).promise,true);
+});
+
+test("cancel between scheduling and dispatch does not issue HTTP",async()=>{
+  const lane=createCoordinatedRequestLane({visible:()=>true});
+  const Loader=createCoordinatedMediaLoader(InnerLoader,lane);
+  const loader=new Loader({});
+  loader.load({},config,{onSuccess:()=>assert.fail()});
+  queueMicrotask(()=>loader.destroy());
+  await tick();
+  assert.equal(loader.inner.cb,undefined);
+  assert.equal(await lane.enqueue("control",()=>true).promise,true);
+});
+
+test("transport error releases lane and forwards original rejection",async()=>{
+  const lane=createCoordinatedRequestLane({visible:()=>true});
+  const error=new Error("failed");
+  const failed=lane.enqueue("media",()=>{throw error;});
+  const good=lane.enqueue("control",()=>42);
+  await assert.rejects(failed.promise,e=>e===error);
+  assert.equal(await good.promise,42);
+});
