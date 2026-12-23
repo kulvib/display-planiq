@@ -26,6 +26,7 @@ import tempfile
 import threading
 import types
 from unittest.mock import patch
+from urllib.error import HTTPError
 import uuid
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -193,7 +194,7 @@ class CoordinatedFixture:
         self.lock=threading.Lock()
         self.leases={}
         self.events=[]
-        self.counts=dict.fromkeys(("admit","heartbeat","leave","manifest","segment","close","denied"),0)
+        self.counts=dict.fromkeys(("admit","heartbeat","leave","manifest","segment","close","denied","playlist_rollover_denied"),0)
         self.started=None
         self.admitted=False
         self.closed=False
@@ -205,6 +206,14 @@ class CoordinatedFixture:
             with self.lock:
                 self.counts["denied"]+=1
             raise
+
+    def _playlist(self,now):
+        base=min(225,max(0,int(now-self.started)))
+        lines=["#EXTM3U","#EXT-X-VERSION:3","#EXT-X-TARGETDURATION:1",
+               "#EXT-X-MEDIA-SEQUENCE:"+str(base)]
+        for n in range(base,base+8):
+            lines.extend(("#EXTINF:1.0,",f"g-{self.generation}-segment-{n:09d}.ts"))
+        return ("\n".join(lines)+"\n").encode("ascii")
 
     def _request(self,value):
         with self.lock:
@@ -254,16 +263,18 @@ class CoordinatedFixture:
                 if self.leases[viewer]["ended"]:
                     raise ValueError("Retired fixture media")
                 name=value["name"]
+                playlist=self._playlist(now)
                 if name=="index.m3u8":
-                    base=min(225,max(0,int(now-self.started)))
-                    lines=["#EXTM3U","#EXT-X-VERSION:3","#EXT-X-TARGETDURATION:1",
-                           "#EXT-X-MEDIA-SEQUENCE:"+str(base)]
-                    for n in range(base,base+8):
-                        lines.extend(("#EXTINF:1.0,",f"g-{self.generation}-segment-{n:09d}.ts"))
                     self.counts["manifest"]+=1
-                    return ("\n".join(lines)+"\n").encode("ascii"),"application/vnd.apple.mpegurl"
+                    return playlist,"application/vnd.apple.mpegurl"
                 match=re.fullmatch("g-"+re.escape(self.generation)+r"-(segment-[0-9]{9}\.ts)",name)
                 assert match is not None
+                # The live server validates a segment against the *current*
+                # manifest, not against one the browser read before a tab
+                # switch. An on-disk segment alone is not media authority.
+                if name.encode("ascii") not in playlist:
+                    self.counts["playlist_rollover_denied"]+=1
+                    raise ValueError("Fixture media name outside current manifest")
                 raw=(self.folder/match[1]).read_bytes()
                 self.counts["segment"]+=1
                 return raw,"video/mp2t"
@@ -366,6 +377,57 @@ def coordinated_https_fixture(fixture,folder,raw):
         server.server_close()
 
 
+def prove_coordinated_rollover(raw,folder):
+    """Deterministic same-generation rollover over the real TLS agent path.
+
+    This is a fixture conformance check, not a physical browser PASS. It
+    prevents the real Chromium scenario below from silently serving retired
+    playlist entries during its 27.1-second hidden interval.
+    """
+    fixture=CoordinatedFixture(folder)
+    root="cf-viewer-v3-"+"a"*32+"-"+"a"*32
+    child="cf-viewer-v3-"+"a"*32+"-"+"b"*32
+    restart="cf-viewer-v3-"+"c"*32+"-"+"c"*32
+    def media(id,name):
+        return {"operation":"media","viewer_id":id,"name":name}
+    def beat(id):
+        return {"operation":"heartbeat","viewer_id":id,"source":"desktop_visible:1"}
+    with coordinated_https_fixture(fixture,folder,raw) as request:
+        assert request({"operation":"admit"})==(b'{"admitted":true}',"application/json")
+        request(beat(root))
+        early=request(media(root,"index.m3u8"))[0]
+        old=early.decode("ascii").splitlines()[-1]
+        prefix=f"g-{fixture.generation}-"
+        assert re.fullmatch(re.escape(prefix)+r"segment-[0-9]{9}\.ts",old)
+        old_file=folder/old.removeprefix(prefix)
+        expected=old_file.read_bytes()
+        assert request(media(root,old))==(expected,"video/mp2t")
+        with fixture.lock:
+            fixture.started-=27.1
+        current=request(media(root,"index.m3u8"))[0]
+        assert old.encode("ascii") not in current
+        assert old_file.read_bytes()==expected
+        try:
+            request(media(root,old))
+        except HTTPError as exc:
+            assert exc.code==403
+            exc.close()
+        else:
+            raise AssertionError("Fixture improperly served an aged segment")
+        assert fixture.counts["playlist_rollover_denied"]==1
+        # Select the current advertised segment, not a predetermined age.
+        last=current.decode("ascii").splitlines()[-1]
+        assert re.fullmatch("g-"+re.escape(fixture.generation)+r"-segment-[0-9]{9}\.ts",last)
+        assert request(media(root,last))==((folder/last.removeprefix(prefix)).read_bytes(),"video/mp2t")
+        for v in (root,child):
+            if v==child:request(beat(v))
+            request({"operation":"leave","viewer_id":v,"source":"desktop_hidden_timeout"})
+        request(beat(restart))
+        assert request({"operation":"close"})==(b'{"closed":true}',"application/json")
+    assert fixture.closed and all(v["ended"] for v in fixture.leases.values())
+    print("COORDINATED_CI_CURRENT_MANIFEST_ROLLOVER=PASS_SYNTHETIC",flush=True)
+
+
 async def prove_coordinated(raw):
     """Run the exact worker routine against synthetic HLS and an owned RD stand-in.
 
@@ -385,6 +447,7 @@ async def prove_coordinated(raw):
             "-bf","0","-f","hls","-hls_time","1","-hls_list_size","0",
             "-hls_segment_filename",str(folder/"segment-%09d.ts"),str(folder/"all.m3u8")],
             check=True,timeout=60)
+        await asyncio.to_thread(prove_coordinated_rollover,raw,folder)
         fixture=CoordinatedFixture(folder)
         request=stack.enter_context(coordinated_https_fixture(fixture,folder,raw))
         server=worker.page_server(bodies,request)
