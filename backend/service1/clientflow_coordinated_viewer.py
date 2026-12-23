@@ -41,8 +41,11 @@ def _timed(phase, *, always=False):
     finally:
         elapsed = round((time.monotonic() - started) * 1000)
         if always or not ok or elapsed >= 500:
-            logger.info("clientflow_coordinated_phase phase=%s outcome=%s elapsed_ms=%d",
-                        phase, "complete" if ok else "denied", elapsed)
+            # Failed phases must remain visible even with production's
+            # warning-level application logging. No exception text or IDs.
+            log = logger.info if ok else logger.warning
+            log("clientflow_coordinated_phase phase=%s outcome=%s elapsed_ms=%d",
+                phase, "complete" if ok else "denied", elapsed)
 
 
 START = rd.COORDINATED_VIEWER_START
@@ -219,17 +222,21 @@ def _admit_locked(session, job, *, now, observation):
 def current_lane(session, job, *, now):
     with _timed("client_lock"):
         managed.lock_system_client(session, job.client_id)
-    with ExecutionObservation(session, job.client_id, job.bound["runtime_commit"], now) as observation:
-        _, binding = exact_relay(session, job, now=now, observation=observation)
-    managed.require_quiescent_release_authority(session, now=now)
-    rows = journal(session, job.session_id)
-    require(rows and rows[-1].event_type != CLOSE
-            and rows[0].details == {"index": 0, "binding": binding}
-            and utc(now) < stamp(binding["deadline"])
-            and not marker.has_active_job(session, job.client_id)
-            and not media.explicit_stop_latched(session, job.client_id),
-            "Coordinated viewer lane unavailable")
-    exclusive(session, job.client_id, job.session_id, now=now)
+    with _timed("live_lane_binding"):
+        with ExecutionObservation(session, job.client_id, job.bound["runtime_commit"], now) as observation:
+            _, binding = exact_relay(session, job, now=now, observation=observation)
+    with _timed("live_lane_quiescence"):
+        managed.require_quiescent_release_authority(session, now=now)
+    with _timed("live_lane_journal"):
+        rows = journal(session, job.session_id)
+        require(rows and rows[-1].event_type != CLOSE
+                and rows[0].details == {"index": 0, "binding": binding}
+                and utc(now) < stamp(binding["deadline"])
+                and not marker.has_active_job(session, job.client_id)
+                and not media.explicit_stop_latched(session, job.client_id),
+                "Coordinated viewer lane unavailable")
+    with _timed("live_lane_exclusive"):
+        exclusive(session, job.client_id, job.session_id, now=now)
     return binding, rows
 
 
@@ -367,32 +374,55 @@ def leave(session, job, viewer_id, source, *, now):
 
 def read_live_media(session, job, viewer_id, name, *, now):
     """Bounded live read, never an old snapshot or a generic media URL."""
-    current_lane(session, job, now=now)
-    row = next((r for r in viewer_rows(session, job.client_id, job.session_id)
-                if r.viewer_id == viewer_id), None)
-    require(row is not None and row.ended_at is None, "Current machine viewer required")
-    root = next((r for r in viewer_rows(session, job.client_id, job.session_id)
-                 if r.viewer_id == root_id(viewer_id)), None)
-    cutoff, _ = media._desktop_cutoff(row, root, utc(now).replace(tzinfo=None))
-    require(utc(now) < utc(cutoff) and media.active_viewer_count(session, job.client_id) == 1,
-            "Machine viewer expired")
-    generation = media.current_generation(session, job.client_id)
-    require(generation is not None and generation.state == "running"
-            and rd._uuid(generation.id), "Current running media required")
-    directory = Path(safe_client_dir(str(job.client_id)))
-    playlist = marker.read_regular(directory, "index.m3u8", media.MAX_HLS_MANIFEST_BYTES)
-    require(manifest_generation(playlist) == generation.id, "Media generation changed")
-    if name == "index.m3u8":
-        return playlist, "application/vnd.apple.mpegurl"
-    require(isinstance(name, str) and re.fullmatch(
-        r"g-"+re.escape(generation.id)+r"-(?:segment-[0-9]{9}\.(?:ts|m4s)|init\.mp4)", name)
-        and name.encode("ascii") in playlist, "Media name outside current manifest")
-    raw = marker.read_regular(directory, name, marker.MAX_ITEM)
-    # A generation switch during the file read cannot leak retired media.
-    latest = marker.read_regular(directory, "index.m3u8", media.MAX_HLS_MANIFEST_BYTES)
-    require(manifest_generation(latest) == generation.id, "Media changed during read")
-    return raw, "video/mp2t" if name.endswith(".ts") else "video/mp4"
-
+    # This function is reached after the router verifies the agent's order.
+    # Record only a fixed phase on denial. The public HTTP response remains
+    # generic; neither request strings nor exception text reach the log.
+    started = time.monotonic()
+    stage = "lane"
+    kind = "manifest" if name == "index.m3u8" else "media"
+    try:
+        current_lane(session, job, now=now)
+        stage = "viewer_identity"
+        row = next((r for r in viewer_rows(session, job.client_id, job.session_id)
+                    if r.viewer_id == viewer_id), None)
+        require(row is not None and row.ended_at is None, "Current machine viewer required")
+        root = next((r for r in viewer_rows(session, job.client_id, job.session_id)
+                     if r.viewer_id == root_id(viewer_id)), None)
+        stage = "viewer_deadline"
+        cutoff, _ = media._desktop_cutoff(row, root, utc(now).replace(tzinfo=None))
+        require(utc(now) < utc(cutoff), "Machine viewer expired")
+        stage = "viewer_count"
+        require(media.active_viewer_count(session, job.client_id) == 1,
+                "Machine viewer expired")
+        stage = "running_generation"
+        generation = media.current_generation(session, job.client_id)
+        require(generation is not None and generation.state == "running"
+                and rd._uuid(generation.id), "Current running media required")
+        stage = "manifest_read"
+        directory = Path(safe_client_dir(str(job.client_id)))
+        playlist = marker.read_regular(directory, "index.m3u8", media.MAX_HLS_MANIFEST_BYTES)
+        stage = "manifest_generation"
+        require(manifest_generation(playlist) == generation.id, "Media generation changed")
+        if name == "index.m3u8":
+            return playlist, "application/vnd.apple.mpegurl"
+        stage = "media_name"
+        require(isinstance(name, str) and re.fullmatch(
+            r"g-"+re.escape(generation.id)+r"-(?:segment-[0-9]{9}\.(?:ts|m4s)|init\.mp4)", name),
+            "Media name outside current manifest")
+        stage = "manifest_membership"
+        require(name.encode("ascii") in playlist, "Media name outside current manifest")
+        stage = "media_read"
+        raw = marker.read_regular(directory, name, marker.MAX_ITEM)
+        # A generation switch during the file read cannot leak retired media.
+        stage = "manifest_recheck_read"
+        latest = marker.read_regular(directory, "index.m3u8", media.MAX_HLS_MANIFEST_BYTES)
+        stage = "manifest_recheck_generation"
+        require(manifest_generation(latest) == generation.id, "Media changed during read")
+        return raw, "video/mp2t" if name.endswith(".ts") else "video/mp4"
+    except Exception:
+        logger.warning("clientflow_coordinated_media_denied kind=%s stage=%s elapsed_ms=%d",
+                       kind, stage, round((time.monotonic() - started) * 1000))
+        raise
 
 def close(session, cid, sid, *, now):
     """Only retire own identities; callable after relay or binding loss."""
