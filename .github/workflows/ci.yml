@@ -749,5 +749,17 @@ jobs:
           export CHROME_PATH="$(command -v google-chrome)"
           test -x "$CHROME_PATH"
           command -v ffmpeg
-          python scripts/prove_clientflow_native_rdp_browser_start.py --archive "$RUNNER_TEMP/native-rdp-qualification.tar" --coordinated
+          # Isolated processes, profiles and loopback fixtures on this runner.
+          # Require both the original rollover proof and the server read window.
+          ENVIRONMENT=development DATABASE_URL=sqlite:///:memory: PYTHONPATH=backend \
+            SECRET_KEY=ci-only-secret-key-that-is-longer-than-thirty-two-characters \
+            python scripts/prove_clientflow_native_rdp_browser_start.py --archive "$RUNNER_TEMP/native-rdp-qualification.tar" --coordinated --served-window > "$RUNNER_TEMP/window.log" 2>&1 &
+          window_pid=$!
+          strict_status=0
+          python scripts/prove_clientflow_native_rdp_browser_start.py --archive "$RUNNER_TEMP/native-rdp-qualification.tar" --coordinated || strict_status=$?
+          window_status=0
+          wait "$window_pid" || window_status=$?
+          sed 's/^/WINDOW /' "$RUNNER_TEMP/window.log"
+          test "$strict_status" = 0
+          test "$window_status" = 0
 
