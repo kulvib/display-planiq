@@ -369,32 +369,22 @@ def test_machine_cycle_reports_requested_expiry_and_issued_phases(monkeypatch):
     assert cycle.pending_phase(session,row,body)=="rollback_fenced"
 
 
-def test_completed_rotation_only_suppresses_historical_work(monkeypatch):
-    from types import SimpleNamespace
-    import subprocess
-    import json
-    from service1.clientflow_managed_release_registry import load_registry
-    from service1.clientflow_fleet_machine_scope import PROOF_ENV
-    from service1.clientflow_rotation_planning import fingerprint
+def test_historical_registry_never_accepts_a_fleet_completion(monkeypatch):
+    import pytest
     from scripts import clientflow_closed_correction_startup as correction
     from scripts.clientflow_next_rotation_review import runtime_supersession
+    from service1.clientflow_fleet_machine_scope import PROOF_ENV
+    from service1.clientflow_managed_release_registry import load_registry
+    from service1.clientflow_rotation_planning import fingerprint
 
     registry = load_registry()
-    commit = "c" * 40
-    monkeypatch.setenv("RENDER_GIT_COMMIT", commit)
+    assert fingerprint(registry) == correction.OLD
     monkeypatch.delenv(correction.PROOF_ENV, raising=False)
+    monkeypatch.delenv(PROOF_ENV, raising=False)
+    assert runtime_supersession(registry, "c" * 40) is None
     monkeypatch.setenv(PROOF_ENV, fingerprint(registry))
-    report = runtime_supersession(registry, commit)
-    assert report is not None
-    monkeypatch.setattr(main.Path, "is_file", lambda self: True)
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(
-        returncode=0, stdout=json.dumps(report), stderr=""))
-    assert main.observe_next_rotation_once() is True
-    report["deployment_authorized"] = True
-    assert main.observe_next_rotation_once() is False
-    report["deployment_authorized"] = False
-    monkeypatch.delenv(PROOF_ENV)
-    assert main.observe_next_rotation_once() is False
+    with pytest.raises(RuntimeError, match="Unexpected fleet proof"):
+        runtime_supersession(registry, "c" * 40)
 
 
 def test_rollback_log_rechecks_each_result_and_repeats_periodically(monkeypatch):

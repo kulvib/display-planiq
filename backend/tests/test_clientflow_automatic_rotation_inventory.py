@@ -173,3 +173,33 @@ def test_idle_does_not_lock_and_racing_schedule_rechecks_under_lock(monkeypatch)
     assert inventory.maintain_automatic_surveys(session) == "queued"
     queue.assert_called_once()
     assert queue.call_args.kwargs["credentials"] == {3:4}
+
+
+def test_completed_rotation_only_suppresses_historical_work(monkeypatch):
+    from service1 import main
+    import subprocess
+    import json
+    from service1.clientflow_managed_release_registry import load_registry
+    from service1.clientflow_fleet_machine_scope import PROOF_ENV
+    from service1.clientflow_rotation_planning import fingerprint
+    from scripts import clientflow_closed_correction_startup as correction
+    from scripts.clientflow_next_rotation_review import runtime_supersession
+
+    registry = load_registry()
+    commit = "c" * 40
+    monkeypatch.setenv("RENDER_GIT_COMMIT", commit)
+    monkeypatch.delenv(correction.PROOF_ENV, raising=False)
+    monkeypatch.setenv(PROOF_ENV, fingerprint(registry))
+    report = runtime_supersession(registry, commit)
+    assert report is not None
+    check_file = main.Path.is_file
+    monkeypatch.setattr(main.Path, "is_file", lambda path:
+        str(path) == "/opt/display/scripts/clientflow_next_rotation_review.py" or check_file(path))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(
+        returncode=0, stdout=json.dumps(report), stderr=""))
+    assert main.observe_next_rotation_once() is True
+    report["deployment_authorized"] = True
+    assert main.observe_next_rotation_once() is False
+    report["deployment_authorized"] = False
+    monkeypatch.delenv(PROOF_ENV)
+    assert main.observe_next_rotation_once() is False
