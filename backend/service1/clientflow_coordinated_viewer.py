@@ -15,6 +15,7 @@ import re
 from types import SimpleNamespace
 import uuid
 
+from fastapi import HTTPException
 from sqlmodel import select
 
 from . import clientflow_livestream_browser_qualification as marker
@@ -352,6 +353,26 @@ def require_retirement(rows, viewer_id, source, *, now):
     return row
 
 
+def playback_state(client_id, generation):
+    """Running producer is insufficient for the first HLS fetch.
+
+    Reuse the normal starting heartbeat. Do not retain bytes or sleep under
+    the client lock. The independent media read still repeats all checks.
+    """
+    if generation is None or generation.state != "running":
+        return generation.state if generation else None
+    if getattr(generation, "last_manifest_at", None) is None:
+        return "starting"
+    try:
+        playlist = marker.read_regular(Path(safe_client_dir(str(client_id))),
+                                       "index.m3u8", media.MAX_HLS_MANIFEST_BYTES)
+        if manifest_generation(playlist) != generation.id or not media._playlist_references(playlist):
+            return "starting"
+    except (OSError, ValueError, RuntimeError, HTTPException):
+        return "starting"
+    return "running"
+
+
 def heartbeat(session, job, viewer_id, source, *, now):
     _, history = current_lane(session, job, now=now)
     owned = viewer_rows(session, job.client_id, job.session_id)
@@ -376,7 +397,7 @@ def heartbeat(session, job, viewer_id, source, *, now):
             "source": source, "generation_id": generation.id if generation else None},
             history, now=observed_at)
     return {"viewer_id": row.viewer_id, "generation_id": generation.id if generation else None,
-            "generation_state": generation.state if generation else None}
+            "generation_state": playback_state(job.client_id, generation)}
 
 
 # Allow one 60s durable Status report interval and one 15s presence
@@ -505,6 +526,14 @@ def close(session, cid, sid, *, now):
     observed_at=max([utc(now),*(utc(row.ended_at) for row in retired)])
     append(session, sid, CLOSE, {"binding": binding}, rows, now=observed_at)
     _manifest_reads.retire(cid,sid)
+    # This is server chronology only. Never log raw identifiers or
+    # infer that a viewer heartbeat proves a rendered browser frame.
+    if len(retired) < MAX_LEASES:
+        absolute = any(r.event_type == TRANSITION and
+                       r.details.get("source") == "desktop_absolute_timeout" for r in rows)
+        logging.getLogger("uvicorn.error").info(
+            "machine_coordinated_viewer_shortfall viewers=%d absolute_leave=%s",
+            len(retired), absolute)
 
 
 def verify_trace(rows, *, sid, binding, now, timings=None):
@@ -706,6 +735,30 @@ def record_browser_receipt(session, sid, bound, value, *, now):
         details={"binding":binding,"rd_proof_id":proof.id,"receipt":value}))
 
 
+def child_window(value, rows):
+    """Return only the durable resumed interval. Caller verifies the RD journal."""
+    generation = value["generations"][1]
+    events = [row for row in rows if row.event_type == TRANSITION
+              and row.details["viewer_id"] == value["child"]]
+    admitted = [row for row in events if row.details["operation"] == "heartbeat"
+                and row.details["source"].startswith("desktop_visible:")
+                and row.details["generation_id"] == generation]
+    ended = [row for row in events if row.details["operation"] == "leave"
+             and row.details["source"] == "desktop_absolute_timeout"]
+    if admitted and len(ended) == 1:
+        return generation, utc(admitted[0].created_at), utc(ended[0].created_at)
+    return None
+
+
+def contains_pair(window, first, last):
+    if window is None:
+        return False
+    generation, opened, closed = window
+    return (generation == first["media"]["generation_id"] == last["media"]["generation_id"]
+            and opened <= stamp(first["sampled_at"])
+            < stamp(last["media"]["last_manifest_at"]) <= stamp(last["sampled_at"]) <= closed)
+
+
 def control_pair_in_child_window(value, rows, first, last):
     """Correlate independently validated private read metadata, not values.
 
@@ -713,25 +766,10 @@ def control_pair_in_child_window(value, rows, first, last):
     viewer exercise. Such a proof is not invalid; it simply does not prove
     the combined window. Never substitute temporal proximity for identity.
     """
-    child=value["child"]
-    generation=value["generations"][1]
-    if first["media"]["generation_id"]!=generation or last["media"]["generation_id"]!=generation:
-        return False
-    events=[row for row in rows if row.event_type==TRANSITION
-            and row.details["viewer_id"]==child]
-    admitted=[row for row in events if row.details["operation"]=="heartbeat"
-              and row.details["source"].startswith("desktop_visible:")
-              and row.details["generation_id"]==generation]
-    ended=[row for row in events if row.details["operation"]=="leave"
-           and row.details["source"]=="desktop_absolute_timeout"]
-    if not admitted or len(ended)!=1:
-        return False
-    return (utc(admitted[0].created_at)<=stamp(first["sampled_at"])
-            <stamp(last["media"]["last_manifest_at"])<=stamp(last["sampled_at"])
-            <=utc(ended[0].created_at))
+    return contains_pair(child_window(value, rows), first, last)
 
 
-def observe_browser_receipt(session, client_id, functional, *, runtime_commit, now, control_pair=None):
+def observe_browser_receipt(session, client_id, functional, *, runtime_commit, now, control_pair=None, windows=None):
     """Read-only revalidation; never promotes a release by itself."""
     from .clientflow_qualification_media_overlap import journal as rd_journal
     sid=functional.get("session_id")
@@ -760,6 +798,17 @@ def observe_browser_receipt(session, client_id, functional, *, runtime_commit, n
         return None
     result=verify_browser_receipt(value["receipt"],rows,sid=sid,binding=binding,now=now)
     verify_generation_history(session,value["receipt"],rows,client_id=client_id,now=now)
+    if windows is not None and result.get("coordinated_browser_receipt_version") == 2:
+        # Never pass this internal window through HTTP or persist it in a
+        # report. It lives for one client in one repeatable-read transaction.
+        window = child_window(value["receipt"], rows)
+        if window is not None:
+            require(not windows and functional["deployment_id"] == bound["deployment_id"]
+                    and functional["boot_id"] == bound["boot_id"]
+                    and functional["runtime_commit"] == bound["runtime_commit"] == runtime_commit
+                    and functional["credential_id"] == bound["credential_id"]
+                    and bound["client_id"] == client_id, "Functional RD window differs")
+            windows[sid] = window
     if control_pair is not None:
         first,last=control_pair
         result["coordinated_rd_livestream_control_pair_reverified"]=control_pair_in_child_window(

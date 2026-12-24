@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 from urllib.error import HTTPError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -20,6 +21,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from service1.clientflow_qualification_summary import aggregate_counts  # noqa: E402
 
 MAX_JSON = 16000
+SNAPSHOT_BACKOFF = (20, 40)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -54,14 +56,33 @@ def fetch():
     token = read_json(Request(address, headers={"Authorization": "Bearer " + credential,
                                                 "Accept": "application/json"}))["value"]
     require(isinstance(token, str) and 0 < len(token) <= 16384)
+    # Only the read-only, cached observation may be retried. Never replay
+    # a browser challenge, a receipt submission or a different deployment.
+    for attempt in range(len(SNAPSHOT_BACKOFF) + 1):
+        try:
+            return read_json(Request(ENDPOINT, data=b"", method="POST",
+                                     headers={"Authorization": "Bearer " + token,
+                                              "Accept": "application/json"}))
+        except HTTPError as exc:
+            if exc.code != 409:
+                raise
+            with exc:
+                if attempt == len(SNAPSHOT_BACKOFF) or not _refresh_pending(exc):
+                    return None
+        print("LIVE_QUALIFICATION_SNAPSHOT=WAITING_FOR_REFRESH", flush=True)
+        time.sleep(SNAPSHOT_BACKOFF[attempt])
+
+
+def _refresh_pending(response):
+    if response.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+        return False
+    raw = response.read(257)
+    if len(raw) > 256:
+        return False
     try:
-        return read_json(Request(ENDPOINT, data=b"", method="POST",
-                                 headers={"Authorization": "Bearer " + token,
-                                          "Accept": "application/json"}))
-    except HTTPError as exc:
-        if exc.code == 409:
-            return None
-        raise
+        return json.loads(raw.decode("utf-8")) == {"detail": "Fresh qualification observation pending"}
+    except ValueError:
+        return False
 
 
 def validate(result, head):

@@ -230,7 +230,7 @@ def test_generation_publication_is_journaled_without_faking_visibility(monkeypat
                        "source":"desktop_visible:1","generation_id":generation}]
 
 
-@pytest.mark.parametrize("damage",["none","late_lane","wrong_deadline","old_proof","missing_input_completion",
+@pytest.mark.parametrize("damage",["none","v2_window","late_lane","wrong_deadline","old_proof","missing_input_completion",
                                   "wrong_tunnel","wrong_disconnected","foreign_proof","changed_media",
                                   "foreign_generation_client","missing_generation","stale_generation",
                                   "no_publication","timing_disagreement"])
@@ -282,13 +282,31 @@ def test_durable_coordinated_receipt_uses_retired_relay_not_later_cleanup(monkey
     if damage=="stale_generation": generation_rows[generations[0]].created_at=at(-1)
     if damage=="no_publication": generation_rows[generations[0]].last_manifest_at=None
     if damage=="timing_disagreement": value["long_hidden_ms"]=37000
-    if damage not in {"none","foreign_proof","changed_media"}:
+    if damage=="v2_window":
+        bound["credential_id"]="rd-credential"
+        value.update(schema_version=2,short_hidden_ms=27200,
+                     short_hidden_bounds_ms={"minimum":27100,"maximum":27200})
+    if damage not in {"none","foreign_proof","changed_media","v2_window"}:
         with pytest.raises(ValueError):
             lane.record_browser_receipt(session,SID,bound,value,now=at(220))
         assert not added
         return
     lane.record_browser_receipt(session,SID,bound,value,now=at(220))
     assert len(added)==1 and added[0].event_type==lane.rd.COORDINATED_BROWSER_PROOF
+    if damage=="v2_window":
+        functional={**bound,"session_id":SID}
+        windows={}
+        for field in ("deployment_id","boot_id","credential_id","runtime_commit"):
+            with pytest.raises(ValueError):
+                lane.observe_browser_receipt(session,3,{**functional,field:"foreign"},
+                    runtime_commit=bound["runtime_commit"],now=at(221),windows=windows)
+            assert not windows
+        result=lane.observe_browser_receipt(session,3,functional,
+            runtime_commit=bound["runtime_commit"],now=at(221),windows=windows)
+        assert windows == {SID:(generations[1],at(82),at(181))}
+        assert result["bounded_short_tab_switch_reverified"] is True
+        assert result["physical_qualification"] is False
+        return
     if damage=="foreign_proof":
         added[0].details["rd_proof_id"]=str(uuid.uuid4())
         with pytest.raises(ValueError):
@@ -718,3 +736,21 @@ def test_rotated_manifest_membership_is_exact_viewer_generation_and_time_bounded
     window.retire(3,SID,ROOT)
     with pytest.raises(ValueError):
         lane.read_live_media(None,job,ROOT,name,now=NOW)
+
+
+def test_running_requires_live_bound_manifest_before_player_start(monkeypatch, tmp_path):
+    generation = SimpleNamespace(id=str(uuid.uuid4()), state="running", last_manifest_at=None)
+    monkeypatch.setattr(lane, "safe_client_dir", lambda _: str(tmp_path))
+    from service1.routers.livestream_media import bind_manifest_generation
+    assert lane.playback_state(3, None) is None
+    assert lane.playback_state(3, generation) == "starting"
+    generation.last_manifest_at = NOW
+    assert lane.playback_state(3, generation) == "starting"
+    playlist = tmp_path / "index.m3u8"
+    for ident in (str(uuid.uuid4()), generation.id):
+        name = f"g-{ident}-segment-000000001.ts"
+        playlist.write_bytes(bind_manifest_generation(
+            f"#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.0,\n{name}\n".encode(), ident))
+        assert lane.playback_state(3, generation) == ("running" if ident == generation.id else "starting")
+    playlist.unlink()
+    assert lane.playback_state(3, generation) == "starting"

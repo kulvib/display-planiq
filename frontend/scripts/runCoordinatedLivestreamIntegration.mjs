@@ -62,7 +62,7 @@ function journal(id,source,operation){
 const event=(id,source)=>transitions.find(x=>key(x.id,x.source)===key(id,source));
 try{
   await promisify(execFile)("ffmpeg",["-hide_banner","-loglevel","error","-f","lavfi","-i",
-    "testsrc2=size=320x180:rate=10","-t","240","-an","-c:v","libx264","-preset","ultrafast",
+    "testsrc2=size=256x108:rate=10","-vf","scale=2560:1080:flags=neighbor","-t","240","-an","-c:v","libx264","-preset","ultrafast",
     "-pix_fmt","yuv420p","-g","10","-keyint_min","10","-sc_threshold","0","-bf","0","-f","hls",
     "-hls_time","1","-hls_list_size","0","-hls_segment_filename",join(folder,"segment-%09d.ts"),
     join(folder,"all.m3u8")],{timeout:60000});
@@ -155,7 +155,7 @@ try{
         if(!first){first=m;v.requestVideoFrameCallback(check);return;}
         if(m.mediaTime>first.mediaTime&&m.presentedFrames>first.presentedFrames){
           clearTimeout(timer);resolve(document.visibilityState==="visible"&&!v.paused&&
-            v.videoWidth===320&&v.videoHeight===180&&getComputedStyle(v).objectFit==="contain");}
+            v.videoWidth===2560&&v.videoHeight===1080&&getComputedStyle(v).objectFit==="contain");}
         else v.requestVideoFrameCallback(check);
       }
       v.requestVideoFrameCallback(check);
@@ -183,18 +183,20 @@ try{
   await activate(ls,first.id,other);
   const resumed=await playing(root);
   assert.equal(viewerPattern.exec(resumed)[1],viewerPattern.exec(root)[1]);
-  const absolute=await until(()=>event(resumed,"desktop_absolute_timeout"),185000);
-  assert.ok(absolute.at-firstBeat.at>=177000&&absolute.at-firstBeat.at<=184000);
-  await until(async()=>(await state())?.phase==="expired");
+  // The installed worker reads the overlay immediately upon expiry. Do
+  // not hide a teardown race by waiting for a separate HTTP round trip.
+  await until(async()=>(await state())?.phase==="expired",185000);
   const button=await ls.evaluate(`(()=>{const b=document.querySelector('[data-testid="desktop-livestream-restart"]');
     const c=document.querySelector("canvas[aria-hidden=true]");const v=document.getElementById("coordinated-video");
-    if(!b||b.disabled||b.innerText.trim()!=="Start livestream"||!c||c.width!==320||c.height!==180||
+    if(!b||b.disabled||b.innerText.trim()!=="Start livestream"||!c||c.width!==2560||c.height!==1080||
       !v.paused||v.getAttribute("src"))return null;
     const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
   assert.ok(button,"Actual last frame and restart overlay missing");
   await ls.send("Input.dispatchMouseEvent",{type:"mouseMoved",...button});
   await ls.send("Input.dispatchMouseEvent",{type:"mousePressed",...button,button:"left",buttons:1,clickCount:1});
   await ls.send("Input.dispatchMouseEvent",{type:"mouseReleased",...button,button:"left",buttons:0,clickCount:1});
+  const absolute=await until(()=>event(resumed,"desktop_absolute_timeout"),5000);
+  assert.ok(absolute.at-firstBeat.at>=177000&&absolute.at-firstBeat.at<=184000);
   const restarted=await playing(resumed);
   assert.notEqual(viewerPattern.exec(restarted)[1],viewerPattern.exec(root)[1]);
   assert.equal(viewerPattern.exec(restarted)[1],viewerPattern.exec(restarted)[2]);

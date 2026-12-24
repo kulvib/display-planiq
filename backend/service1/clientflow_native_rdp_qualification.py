@@ -215,9 +215,11 @@ def reserve_functional(session, client_id, *, credential_id, token_version, runt
             # subsequent attempt, even if the private Control Room worker
             # never acquired a lease. Retain the proven session; retry only
             # for a still eligible, missing Control Room receipt.
-            proof=coordinated.observe_browser_receipt(session,client_id,prior,
+            windows = {}
+            proof=coordinated.observe_browser_receipt(session,client_id,prior,windows=windows,
                 runtime_commit=runtime_commit,now=now)
             if proof is None or not local.retry_available(session,client_id,
+                    window=windows.get(prior["session_id"]),
                     runtime_commit=runtime_commit,now=now):
                 return None
         media=marker.observe(session,client_id,runtime_commit=runtime_commit,now=now)
