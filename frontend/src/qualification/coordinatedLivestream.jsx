@@ -136,8 +136,9 @@ function CoordinatedLivestream(){
     // reserve can fill without waiting for another production cycle.
     // After an unavailable local load only our bounded recovery may restart.
     const singleAttempt=policy=>({default:{...policy.default,errorRetry:null,timeoutRetry:null}});
+    const Loader=createCoordinatedMediaLoader(defaults.loader,lane);
     const hls=new Hls({enableWorker:true,lowLatencyMode:false,liveSyncDurationCount:3,
-      loader:createCoordinatedMediaLoader(defaults.loader,lane),
+      loader:Loader,
       manifestLoadPolicy:singleAttempt(defaults.manifestLoadPolicy),
       playlistLoadPolicy:singleAttempt(defaults.playlistLoadPolicy),
       fragLoadPolicy:singleAttempt(defaults.fragLoadPolicy),
@@ -161,6 +162,7 @@ function CoordinatedLivestream(){
     hls.on(Hls.Events.BUFFER_APPENDED,()=>reserve.pump());
     hls.on(Hls.Events.MANIFEST_PARSED,()=>reserve.pump());
     hls.on(Hls.Events.LEVEL_LOADED,(_event,data)=>{
+      if(!disposed&&document.visibilityState==="visible")Loader.playlist(data?.details);
       reserve.setTargetDuration(data?.details?.targetduration);
     });
     const mediaUrl="/coordinated/media/"+id+"/index.m3u8";
@@ -180,7 +182,7 @@ function CoordinatedLivestream(){
     // The reserve controller observes visibility first and can recover/seek
     // against a fresh playlist. A healthy warm switch also needs loading on.
     const visibility=()=>{
-      if(document.visibilityState==="hidden")hls.stopLoad();
+      if(document.visibilityState==="hidden"){Loader.reset();hls.stopLoad();}
       else if(!hls.loadingEnabled){
         if(!hls.levels.length)hls.loadSource(mediaUrl);
         else hls.startLoad(-1);
@@ -191,7 +193,7 @@ function CoordinatedLivestream(){
     hls.on(Hls.Events.MEDIA_ATTACHED,()=>{
       if(!disposed){
         hls.loadSource(mediaUrl);
-        if(document.visibilityState==="hidden")hls.stopLoad();
+        if(document.visibilityState==="hidden"){Loader.reset();hls.stopLoad();}
       }
     });
     element.muted=true;element.playsInline=true;

@@ -192,3 +192,63 @@ test("fragment priority uses hls.js context and still drains an aborted request"
   assert.ok(playlist.inner.cb);
   playlist.inner.cb.onSuccess({},playlist.inner.stats,{},null);
 });
+
+test("consume the rest of a live playlist before reloading, with control priority",async()=>{
+  let t=0;
+  const lane=createCoordinatedRequestLane({visible:()=>true});
+  const Loader=createCoordinatedMediaLoader(InnerLoader,lane,{now:()=>t});
+  const calls=[];
+  function load(context){
+    const loader=new Loader({});
+    loader.load(context,config,{onSuccess:()=>calls.push(context.frag?.sn??"level")});
+    return loader;
+  }
+  async function finish(loader){
+    await tick();
+    t+=720;
+    loader.inner.cb.onSuccess({},loader.inner.stats,loader.context,null);
+    await tick();
+  }
+  Loader.playlist({live:true,endSN:14});
+  const first=load({frag:{sn:12}});
+  await tick();
+  const level=load({type:"level"});
+  await finish(first);
+  assert.equal(level.inner.cb,undefined);
+  const next=load({frag:{sn:13}});
+  await lane.enqueue("control",()=>calls.push("heartbeat")).promise;
+  await finish(next);
+  assert.equal(level.inner.cb,undefined);
+  await finish(load({frag:{sn:14}}));
+  await finish(level);
+  assert.deepEqual(calls,[12,"heartbeat",13,14,"level"]);
+});
+
+test("playlist yield expires on idle, player reset, error and elapsed budget",async()=>{
+  for(const reason of ["idle","reset","failure","deadline","cancel"]){
+    let t=0;
+    const lane=createCoordinatedRequestLane({visible:()=>true});
+    const Loader=createCoordinatedMediaLoader(InnerLoader,lane,{now:()=>t});
+    Loader.playlist({live:true,endSN:7});
+    const frag=new Loader({}),level=new Loader({});
+    frag.load({frag:{sn:5}},config,{});
+    await tick();
+    level.load({type:"level"},config,{});
+    t=reason==="deadline"?3201:731;
+    if(reason==="failure")frag.inner.cb.onError({code:503});
+    else frag.inner.cb.onSuccess({},frag.inner.stats,frag.context,null);
+    await tick();
+    if(reason==="idle"||reason==="reset"||reason==="cancel"){
+      assert.equal(level.inner.cb,undefined);
+      if(reason==="idle")t+=161;
+      if(reason==="reset")Loader.reset();
+      if(reason==="cancel")level.destroy();
+      lane.wake();
+      await tick();
+    }
+    if(reason==="cancel")assert.equal(level.inner.cb,undefined);
+    else level.inner.cb.onSuccess({},level.inner.stats,level.context,null);
+    await tick();
+    assert.equal(await lane.enqueue("control",()=>true).promise,true);
+  }
+});

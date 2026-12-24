@@ -3,7 +3,7 @@
 // requests does not spend the worker's eight-second HTTP deadline.
 export function createCoordinatedRequestLane({visible=()=>document.visibilityState==="visible"}={}){
   const queue=[];
-  let active=null,scheduled=false,fragmentFirst=true;
+  let active=null,scheduled=false,fragmentFirst=true,timer=null;
   const abortError=()=>new DOMException("Coordinated request cancelled","AbortError");
   function wake(){
     if(scheduled)return;
@@ -11,12 +11,19 @@ export function createCoordinatedRequestLane({visible=()=>document.visibilitySta
     queueMicrotask(()=>{
       scheduled=false;
       if(active)return;
+      if(timer!==null){clearTimeout(timer);timer=null;}
       let index=queue.findIndex(item=>item.kind==="control");
       if(index<0&&visible()){
-        // Avoid spending the short fragment lifetime behind a playlist
-        // reload. At most one fragment may pass a waiting playlist.
+        // Default to alternating turns unless this player can drain a known level.
         const first=queue.findIndex(item=>item.kind==="media");
-        const fragment=fragmentFirst?queue.findIndex(item=>item.fragment):-1;
+        const hold=first<0?0:queue[first].hold?.()||0;
+        const fragment=fragmentFirst||hold>0?queue.findIndex(item=>item.fragment):-1;
+        // A level reload may already be queued while hls.js is appending
+        // a fragment. Give it a bounded turn to request the next one.
+        if(hold>0&&fragment<0){
+          timer=setTimeout(wake,hold);
+          return;
+        }
         index=fragment<0?first:fragment;
         if(index>=0)fragmentFirst=!queue[index].fragment;
       }
@@ -29,7 +36,7 @@ export function createCoordinatedRequestLane({visible=()=>document.visibilitySta
       });
     });
   }
-  function enqueue(kind,run,{fragment=false}={}){
+  function enqueue(kind,run,{fragment=false,hold}={}){
     if(!["control","media"].includes(kind)||typeof run!=="function")throw TypeError("Invalid coordinated request");
     let item;
     const promise=new Promise((resolve,reject)=>{
@@ -38,7 +45,7 @@ export function createCoordinatedRequestLane({visible=()=>document.visibilitySta
         reject(Error("Coordinated request queue full"));
         return;
       }
-      item={kind,run,resolve,reject,fragment:kind==="media"&&fragment===true};
+      item={kind,run,resolve,reject,hold,fragment:kind==="media"&&fragment===true};
       queue.push(item);
       wake();
     });
@@ -59,8 +66,28 @@ export function createCoordinatedRequestLane({visible=()=>document.visibilitySta
 // has reached the local server. Discard its result but keep the lane occupied
 // until the local HTTP response has drained. Queued, obsolete loads are
 // cancelled before dispatch. Retry scheduling belongs to HLS, not this slot.
-export function createCoordinatedMediaLoader(DefaultLoader,lane){
+export function createCoordinatedMediaLoader(DefaultLoader,lane,{now=()=>performance.now()}={}){
+  // This state belongs to one player only. Consume already advertised
+  // fragments before another round trip competes for the one agent wire.
+  // Never synthesize a URL, retain bytes or override a server refusal.
+  let tail=null,last=null,opened=0,settled=0,served=0;
+  function reset(){
+    tail=null;last=null;served=0;opened=0;settled=0;
+  }
+  function holdLevel(){
+    if(tail===null||last===tail||served>=4)return 0;
+    const t=now();
+    return Math.max(0,Math.min(opened+3200-t,settled+160-t));
+  }
   return class CoordinatedMediaLoader{
+    static playlist(details){
+      reset();
+      if(details?.live&&Number.isSafeInteger(details.endSN)){
+        tail=details.endSN;
+        opened=settled=now();
+      }
+    }
+    static reset(){reset();}
     constructor(config){
       this.inner=new DefaultLoader(config);
       this.stats=this.inner.stats;
@@ -86,6 +113,12 @@ export function createCoordinatedMediaLoader(DefaultLoader,lane){
             this.inner.destroy();
             return;
           }
+          if(name!=="onSuccess")reset();
+          else if(context.frag&&Number.isSafeInteger(context.frag.sn)){
+            last=context.frag.sn;
+            served++;
+            settled=now();
+          }else reset();
           this.callbacks?.[name]?.(...args);
         };
         // One HTTP attempt at a time: an underlying retry must not hold
@@ -104,7 +137,7 @@ export function createCoordinatedMediaLoader(DefaultLoader,lane){
         }catch{
           terminal("onError",[{code:0,text:"Coordinated local load unavailable"},context,null,this.stats]);
         }
-      }),{fragment:Boolean(context.frag)});
+      }),{fragment:Boolean(context.frag),hold:context.type==="level"?holdLevel:undefined});
       void this.ticket.promise.catch(()=>{
         if(this.cancelled||this.finished)return;
         this.finished=true;
