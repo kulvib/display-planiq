@@ -3374,3 +3374,38 @@ ordinary 32-gate result is tracked separately from the calendar gate within
 the full 33-gate contract. GitHub technical release-chain transition and
 admission automation remain follow-up work; no manual proof is silently
 replaced by these archive reviews.
+
+### 1273 recovery and local return review after #659
+
+The 1.4.23 / 1273 source is d88c0ae268b7639a115a840b1d2f5734c349b564.
+Build 51423913734, matrix 51429611562, approval 51433024595, archive
+51434529692 and independent audit 51436578290 precede closed revision 23.
+Main 9d6c88bec1575d04ba0fc5992a544ab35c3e0727 passed CI 51550997676.
+Both Render services were live on that commit on 2026-12-24.
+
+At 09:18:53 UTC a read-only database snapshot showed revision 23, no
+reported release blockers and one online client (3) with durable 1272.
+The closed 1272 to 1273 policy had no registered exercise. At 09:19:56
+UTC the shared-lock inventory verified the retained 1255, 1272 and 1273
+archives. An initial count of all directory entries included a fourth
+entry. The production store verifier confirmed exactly three release TARs.
+Both 1272 and 1273 bundle digests matched the registry. In each version,
+the health guard and stable rollback promote unit matched the corresponding
+original Git bytes beneath the versioned payload root and client-runtime.
+
+Local pair audit 51550025678, job 159319530445, artifact 17752914195,
+ZIP SHA256 5c9c3fb09748c8adf57dd7371fed42de45df4cb49e5caf7eed1af2ee2ef07991.
+The downloaded JSON matches the successful job report. The audit checkout
+07aa1a24664bf16ece0b22e32939705fa0c81c63 and merged main share Git tree
+acb129fde1823ef1609cc2990f9fef593a243dea. The isolated path is 1273 to
+1271 to 1273 with 1272 as the exact Server predecessor.
+
+Require fresh archive verification of both component sets, green PR and
+main CI, and separately authorized coordinated deployment. Keep ordinary
+rollout closed. The existing machine process can select the exact reviewed
+exercise after deployment subject to all live checks, including the
+authenticated arm before activation. Preserve the attempt limits.
+Require fresh physical evidence on 1273 for all 32 ordinary checks and
+the calendar cycle. Recheck coordinated media denials and Control Room
+receipts on the installed client. No archive result counts as physical
+rollback, successful installation or live browser qualification.

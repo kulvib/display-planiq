@@ -198,6 +198,18 @@ REVIEW_PINS = (
         "guard_sha256": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
         "unit_sha256": "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
     },
+    # Closed revision 23. Both retained bundles and their guard and unit
+    # matched the original sources. Recheck both in independent archive CI.
+    {
+        "registry_sha256": "a069fec8856e50eabaa268ed8eaf47e32066b1e6a175eda04652fdaccfc8f96e",
+        "source_release_id": "clientflow-1.4.22-seq-1272",
+        "target_release_id": "clientflow-1.4.23-seq-1273",
+        "source_bundle_sha256": "7c0fb84e6e8a4df1d69d35dac18eeca1faca5fab9900e2947ffe417a9ab61f8e",
+        "target_bundle_sha256": "7b32a40e82b6dcfa58de0d68cdaf8f8cf246141f01f043db960454495263fa6c",
+        "target_source_commit": "d88c0ae268b7639a115a840b1d2f5734c349b564",
+        "guard_sha256": "9472be3c453004a5995293dfed27cc7d9d17d9aaf4058ed4888ab5e695f02156",
+        "unit_sha256": "76fdbccad29ef1a0a4daf478b6377caf3e2451b58acffc544e072c3537bc1ec8",
+    },
 )
 KEYS = {"registry_sha256", "source_release_id", "target_release_id",
         "source_bundle_sha256", "target_bundle_sha256", "target_source_commit",
