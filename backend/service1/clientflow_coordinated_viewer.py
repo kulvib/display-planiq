@@ -673,11 +673,17 @@ def verify_browser_receipt(value, rows, *, sid, binding, now):
         physical=binding["rd"]["physical_display"]
         require(abs(geometry["width"]*physical["height"]-geometry["height"]*physical["width"])
                 <=max(physical.values())*4,"Browser video proportions differ")
-    with _receipt_step("browser_timing"):
-        for field,low,high in (("short_hidden_ms",24000,29999),("long_hidden_ms",29000,37000),
-                               ("absolute_ms",177000,185000)):
-            require(type(value[field]) is int and low<=value[field]<=high
-                    and abs(value[field]-timings[field])<=RECEIPT_TOLERANCE_SECONDS*1000,
+    # Stage names come only from this fixed list. No raw clock, duration,
+    # session identity or client-supplied field name reaches the log.
+    for field, low, high, phase in (
+            ("short_hidden_ms", 24000, 29999, "short_hidden"),
+            ("long_hidden_ms", 29000, 37000, "long_hidden"),
+            ("absolute_ms", 177000, 185000, "absolute")):
+        with _receipt_step(phase + "_range"):
+            require(type(value[field]) is int and low <= value[field] <= high,
+                    "Browser lifecycle duration outside bounds")
+        with _receipt_step(phase + "_skew"):
+            require(abs(value[field] - timings[field]) <= RECEIPT_TOLERANCE_SECONDS * 1000,
                     "Browser lifecycle timing differs from authenticated server chronology")
     result={"browser_receipt_matches_server":True,"physical_qualification":False,
             "promotion_authorized":False,"deployment_authorized":False}

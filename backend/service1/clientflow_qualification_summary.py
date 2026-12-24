@@ -140,13 +140,21 @@ def recovery_gate_state(count, row, scope):
 
 
 UNATTENDED_CANDIDATE_STATES = (
-    "review_ready", "ordinary_path_observed", "prerequisites_pending",
+    "review_ready", "machine_pair_verified", "ordinary_path_observed", "prerequisites_pending",
     "machine_release_pending", "coordinated_receipt_pending",
     "control_room_receipt_pending", "shared_window_pending", "failed",
 )
 COORDINATED_GATE = "livestream_tab_visibility_and_concurrent_remote_desktop"
 CONTROL_ROOM_GATE = "system_network_diagnostics_configuration_updates"
 RELEASE_BROWSER_GATE = "browser_release_administration"
+MACHINE_PAIR_SOURCES = {
+    COORDINATED_GATE: "verified_native_rd_and_coordinated_browser_v2",
+    CONTROL_ROOM_GATE: "verified_control_room_browser_v2_in_resumed_viewer",
+}
+# Recovery remains a separate release-wide exercise. Every other machine
+# prerequisite must be current for the individual observed client.
+PAIR_INSTALLATION_CHECKS = tuple(name for name in MACHINE_REQUIRED
+                                 if name != "authenticated_recovery" and name not in LIVE_REQUIRED)
 UNATTENDED_PREREQUISITES = (*LIVE_REQUIRED, RD_GATE,
     "remote_desktop_pointer_click_drag_scroll_keyboard",
     "remote_desktop_zoom_fullscreen_resolution", "livestream_actual_frames_and_proportions")
@@ -164,6 +172,16 @@ def unattended_browser_candidate(rows):
     coordinated, control, release = (checks[name] for name in
                                      (COORDINATED_GATE, CONTROL_ROOM_GATE, RELEASE_BROWSER_GATE))
     relevant = (*UNATTENDED_PREREQUISITES, COORDINATED_GATE, CONTROL_ROOM_GATE, RELEASE_BROWSER_GATE)
+    if any(checks[name].get("source") in MACHINE_PAIR_SOURCES.values() for name in MACHINE_PAIR_SOURCES):
+        if not (all(checks[name]["state"] == "PASS" and checks[name].get("source") == source
+                    for name, source in MACHINE_PAIR_SOURCES.items())
+                and all(checks[name]["state"] == "PASS"
+                        for name in (*UNATTENDED_PREREQUISITES, RELEASE_BROWSER_GATE, *PAIR_INSTALLATION_CHECKS))
+                and release.get("source") == "authenticated_machine_release_surface_and_closed_order_journal"
+                and browser_evidence_gap(coordinated.get("evidence"), control.get("evidence")) is None
+                and control["evidence"]["local_browser"].get("rendered_before_viewer_expiry") is True):
+            raise ValueError("Invalid paired machine browser observation")
+        return "machine_pair_verified"
     if any(checks[name]["state"] == "FAIL" for name in relevant):
         return "failed"
     if coordinated["state"] == control["state"] == "PASS":
@@ -179,9 +197,16 @@ def unattended_browser_candidate(rows):
     if coordinated["state"] != "NOT_OBSERVED" or control["state"] != "NOT_OBSERVED":
         # A mixed manual/machine result is not an unattended candidate.
         return "prerequisites_pending"
-    support = coordinated.get("supporting_evidence")
-    if (coordinated.get("source") != "authenticated_coordinated_machine_browser_and_rd_journal"
-            or not isinstance(support, dict)
+    if coordinated.get("source") != "authenticated_coordinated_machine_browser_and_rd_journal":
+        return "coordinated_receipt_pending"
+    evidence = (control.get("supporting_evidence")
+                if control.get("source") == "authenticated_control_room_projection_only" else None)
+    return browser_evidence_gap(coordinated.get("supporting_evidence"), evidence) or "review_ready"
+
+
+def browser_evidence_gap(support, evidence):
+    """Check receipt shape only. Identity, authenticated origin and time are checked by the observer."""
+    if (not isinstance(support, dict)
             or type(support.get("coordinated_browser_receipt_version")) is not int
             or support["coordinated_browser_receipt_version"] != 2
             or not all(support.get(k) is True for k in (
@@ -189,11 +214,9 @@ def unattended_browser_candidate(rows):
             or not all(support.get(k) is False for k in (
                 "physical_qualification", "promotion_authorized", "deployment_authorized"))):
         return "coordinated_receipt_pending"
-    evidence = control.get("supporting_evidence")
     local = evidence.get("local_browser") if isinstance(evidence, dict) else None
     projection = evidence.get("projection") if isinstance(evidence, dict) else None
-    if (control.get("source") != "authenticated_control_room_projection_only"
-            or not isinstance(projection, dict)
+    if (not isinstance(projection, dict)
             or not all(projection.get(k) is True for k in (
                 "system_projection_verified", "network_projection_verified", "diagnostics_projection_verified",
                 "configuration_projection_verified", "update_inventory_projection_verified"))
@@ -211,7 +234,7 @@ def unattended_browser_candidate(rows):
             "coordinated_epoch_reverified", "coordinated_rd_livestream_control_pair_reverified",
             "coordinated_bounded_tab_switch_reverified")):
         return "shared_window_pending"
-    return "review_ready"
+    return None
 
 
 def unattended_candidate_counts(value, *, count, checks):
@@ -219,10 +242,12 @@ def unattended_candidate_counts(value, *, count, checks):
     if (not isinstance(value, dict) or set(value) != set(UNATTENDED_CANDIDATE_STATES)
             or any(type(n) is not int or not 0 <= n <= count for n in value.values())
             or sum(value.values()) != count
-            or any(value["review_ready"] > checks[name]["pass"]
+            or any(value["machine_pair_verified"] > checks[name]["pass"]
+                   for name in PAIR_INSTALLATION_CHECKS)
+            or any(value["review_ready"] + value["machine_pair_verified"] > checks[name]["pass"]
                    for name in (*UNATTENDED_PREREQUISITES, RELEASE_BROWSER_GATE))
             or any(value["review_ready"] > checks[name]["not_observed"]
-                   or value["ordinary_path_observed"] > checks[name]["pass"]
+                   or value["ordinary_path_observed"] + value["machine_pair_verified"] > checks[name]["pass"]
                    for name in (COORDINATED_GATE, CONTROL_ROOM_GATE))):
         raise ValueError("Invalid unattended browser candidate coverage")
     return value
@@ -286,7 +311,9 @@ def aggregate_counts(report):
                 or sum(reads.values()) != count):
             raise ValueError("Invalid isolated browser receipt coverage")
     if "unattended_browser_candidate" in report:
-        unattended_candidate_counts(report["unattended_browser_candidate"], count=count, checks=checks)
+        states = unattended_candidate_counts(report["unattended_browser_candidate"], count=count, checks=checks)
+        if states["machine_pair_verified"] > report.get("isolated_browser_read_receipts", {}).get("verified", 0):
+            raise ValueError("Missing independent browser read coverage")
     if (report["blockers"] != sorted(blockers)
             or report["all_required_checks_passed"] is not
                 (count > 0 and gates["pass"] == len(expected))):

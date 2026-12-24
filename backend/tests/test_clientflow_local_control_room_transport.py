@@ -386,6 +386,11 @@ def test_durable_worker_receipt_reverified_after_media_stops(journal, monkeypatc
         assert join(windows)["coordinated_rd_livestream_control_pair_reverified"] is False
     assert join({"rd":window})["coordinated_bounded_tab_switch_reverified"] is True
     assert join({"rd":window})["coordinated_epoch_reverified"] is True
+    assert join({"rd":window})["rendered_before_viewer_expiry"] is False
+    timely = (generation.id, window[1], versioned.created_at)
+    assert join({"rd":timely})["rendered_before_viewer_expiry"] is True
+    late = (generation.id, window[1], versioned.created_at - timedelta(microseconds=1))
+    assert join({"rd":late})["rendered_before_viewer_expiry"] is False
     monkeypatch.setattr(local, "result_rows", lambda *a: [versioned, versioned])
     with pytest.raises(identity.Denied):
         join({"rd":window})

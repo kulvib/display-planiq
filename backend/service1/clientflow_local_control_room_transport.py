@@ -656,4 +656,7 @@ def observe(session, client_id, *, runtime_commit, now, functional=None, windows
             if verified.get("local_control_receipt_version") == 2:
                 verified["coordinated_bounded_tab_switch_reverified"] = linked
                 verified["coordinated_epoch_reverified"] = window is not None
+                # Both renderings and browser cleanup precede the verified
+                # worker result. A late submission cannot prove this window.
+                verified["rendered_before_viewer_expiry"] = linked and utc(row.created_at) <= window[2]
     return selected

@@ -21,6 +21,8 @@ from scripts.clientflow_qualification_live_runtime import observe_live_runtime
 from scripts import clientflow_qualification_release_administration as release_admin
 from service1.clientflow_qualification_summary import (
     FUNCTIONAL_REQUIRED, MACHINE_REQUIRED, CALENDAR_DIAGNOSTIC_STATES,
+    CONTROL_ROOM_GATE, COORDINATED_GATE, MACHINE_PAIR_SOURCES, RELEASE_BROWSER_GATE,
+    PAIR_INSTALLATION_CHECKS, UNATTENDED_PREREQUISITES, browser_evidence_gap,
 )
 from service1.clientflow_qualification_summary import LIVE_REQUIRED as LIVE_REQUIRED
 
@@ -170,6 +172,60 @@ def observe_fleet_qualification(session, client_ids, *, expected_runtime_commit,
     return [_observe_client(session, cid, registry=registry, database=database,
         expected_runtime_commit=expected_runtime_commit, store_verified=store_verified,
         now=now, source_ci=source_ci, release_admin_reader=read_release_admin) for cid in sorted(client_ids)]
+
+
+def _evaluate_browser_pair(rows, *, client_id, policy, runtime, functional, windows):
+    """Join independently verified journals from one client in this observation.
+
+    Only _observe_client builds these rows and the transient child interval.
+    An aggregate, a previous review or a submitted flag is never an input.
+    Return both replacements together or retain the original independent states.
+    """
+    checks = {row["check"]: row for row in rows}
+    coordinated, control, release = (checks[name] for name in
+                                     (COORDINATED_GATE, CONTROL_ROOM_GATE, RELEASE_BROWSER_GATE))
+    session_id = functional.get("session_id") if functional else None
+    if (policy.enabled is not False or not session_id
+            or set(windows) != {session_id} or not windows[session_id]
+            or coordinated["state"] != "NOT_OBSERVED" or control["state"] != "NOT_OBSERVED"
+            or coordinated["source"] != "authenticated_coordinated_machine_browser_and_rd_journal"
+            or control["source"] != "authenticated_control_room_projection_only"
+            or release["source"] != "authenticated_machine_release_surface_and_closed_order_journal"
+            or any(checks[name]["state"] != "PASS" for name in
+                   (*UNATTENDED_PREREQUISITES, RELEASE_BROWSER_GATE, *PAIR_INSTALLATION_CHECKS))):
+        return rows
+    viewer, room = coordinated.get("supporting_evidence"), control.get("supporting_evidence")
+    if browser_evidence_gap(viewer, room) is not None:
+        return rows
+    local = room["local_browser"]
+    release_proof = release["evidence"]
+    machine = release_proof["machine_browser"]
+    frames = checks["livestream_actual_frames_and_proportions"]["evidence"]
+    boot = checks["live_domains_same_boot"]["evidence"]["boot_id"]
+    # The independent marker exercise has its own generation. Only the
+    # private reads must match the resumed generation, verified in observe().
+    if (not boot or not functional.get("deployment_id") or not functional.get("credential_id")
+            or any(proof.get("runtime_commit") != runtime or proof.get("boot_id") != boot
+                   or proof.get("deployment_id") != functional["deployment_id"]
+                   for proof in (functional, frames, machine, local))
+            or any(proof.get("client_id") != client_id or proof.get("revision") != policy.revision
+                   or proof.get("source_commit") != policy.target["source_commit"]
+                   or proof.get("release_id") != policy.target["target_release_id"]
+                   for proof in (machine, local))
+            or not all(functional.get(key) is True for key in (
+                "encrypted_bidirectional_transport_observed", "rdp_login_verified",
+                "input_verified", "browser_pixels_verified", "physical_cleanup_verified"))
+            or frames.get("configured_browser_surface_observed_after_marker") is not True
+            or release_proof.get("shared_release_browser_surface_verified") is not True
+            or release_proof.get("machine_order_history_verified") is not True
+            or release_proof.get("human_order_receipt_used") is not False
+            or local.get("rendered_before_viewer_expiry") is not True):
+        return rows
+    # Preserve the non-authorizing original receipts. Neither the projection
+    # nor either browser result alone can satisfy a functional requirement.
+    return [_entry(row["check"], "PASS", MACHINE_PAIR_SOURCES[row["check"]],
+                   evidence=row["supporting_evidence"])
+            if row["check"] in MACHINE_PAIR_SOURCES else row for row in rows]
 
 
 def _observe_client(session, client_id, *, registry, database, expected_runtime_commit,
@@ -471,10 +527,8 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                     checks.append(_entry(name,"PASS","trusted_live_control_room_rendering_and_current_runtime",
                         evidence={"projection":proof,"browser":browser_receipt}))
                 else:
-                    # Revalidate the independent local result after its
-                    # browser and media session have retired. It remains
-                    # supporting evidence until the final coordinated gate
-                    # contract is integrated; no flag-only PASS.
+                    # Revalidate after retirement. Keep the independent
+                    # projection pending until the paired evaluation below.
                     from service1 import clientflow_local_control_room_transport as local_control
                     local_browser = None
                     if proof:
@@ -517,6 +571,9 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
         rd_row["diagnostic"] = rd_reason
     managed.require(tuple(row["check"] for row in checks) == MACHINE_REQUIRED + FUNCTIONAL_REQUIRED,
                     "Machine qualification coverage differs")
+    if browser_receipt is None and not browser_receipt_failed and coordinated_windows:
+        checks = _evaluate_browser_pair(checks, client_id=client_id, policy=policy,
+            runtime=expected_runtime_commit, functional=rd_functional, windows=coordinated_windows)
     blockers = [row["check"] for row in checks if row["state"] != "PASS"]
     report = {
         "schema_version": SCHEMA_VERSION,

@@ -156,3 +156,32 @@ class CandidateTests(unittest.TestCase):
             broken["unattended_browser_candidate"].update(change)
             with self.assertRaises(ValueError):
                 summary.aggregate_counts(broken)
+
+    def test_verified_machine_pair_requires_both_sources_and_independent_read_coverage(self):
+        rows = fixture()
+        rows[summary.CALENDAR_GATE]["state"] = "NOT_OBSERVED"
+        for name, source in summary.MACHINE_PAIR_SOURCES.items():
+            row = rows[name]
+            row.update(state="PASS", source=source, evidence=row.pop("supporting_evidence"))
+        with self.assertRaises(ValueError):
+            state(rows)
+        rows[summary.CONTROL_ROOM_GATE]["evidence"]["local_browser"]["rendered_before_viewer_expiry"] = True
+        assert state(rows) == "machine_pair_verified"
+        report = aggregate(rows, state(rows))
+        with self.assertRaises(ValueError):
+            summary.aggregate_counts(report)
+        report["isolated_browser_read_receipts"] = {"verified":1, "not_observed":0, "unavailable":0}
+        assert summary.aggregate_counts(report)["gate_counts"] == {"pass":32, "fail":0, "not_observed":1}
+        for name in (*summary.PAIR_INSTALLATION_CHECKS, *summary.UNATTENDED_PREREQUISITES,
+                     summary.RELEASE_BROWSER_GATE, *summary.MACHINE_PAIR_SOURCES):
+            broken = deepcopy(rows)
+            broken[name]["state"] = "NOT_OBSERVED"
+            with self.assertRaises(ValueError):
+                state(broken)
+            partial = aggregate(broken, "machine_pair_verified")
+            partial["isolated_browser_read_receipts"] = report["isolated_browser_read_receipts"]
+            with self.assertRaises(ValueError):
+                summary.aggregate_counts(partial)
+        rows[summary.CONTROL_ROOM_GATE]["source"] = "trusted_live_control_room_rendering_and_current_runtime"
+        with self.assertRaises(ValueError):
+            state(rows)

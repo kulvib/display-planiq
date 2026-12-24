@@ -602,7 +602,8 @@ def test_control_room_requires_exact_current_signed_browser_values_and_refresh(m
     assert state(gate)=="FAIL"
 
 
-def test_machine_release_browser_requires_exact_shared_surface_and_both_physical_cycles(monkeypatch, observed):
+@pytest.fixture
+def machine_release_browser(monkeypatch, observed):
     from types import SimpleNamespace
     from service1 import clientflow_qualification_installation as installation
     from service1 import clientflow_operator_browser_receipt as human
@@ -638,6 +639,13 @@ def test_machine_release_browser_requires_exact_shared_surface_and_both_physical
           "machine_order_history_rendered_verified","machine_release_surface_rendered_verified"),True),
         **dict.fromkeys(("browser_qualification","physical_qualification","promotion_authorized",
                          "deployment_authorized"),False)}
+    monkeypatch.setattr(machine,"observe",lambda *a,**k:receipt)
+    return machine, receipt, cycles, projection, live
+
+
+def test_machine_release_browser_requires_exact_shared_surface_and_both_physical_cycles(
+        monkeypatch, machine_release_browser):
+    machine, receipt, cycles, projection, live = machine_release_browser
     def gate():
         result=run()
         assert result["promotion_authorized"] is False
@@ -667,3 +675,128 @@ def test_documented_gate_index_matches_canonical_order():
     names = re.findall(r"^\| `([a-z_]+)` \|", path.read_text(encoding="utf-8"), flags=re.M)
     assert tuple(names) == MACHINE_REQUIRED + FUNCTIONAL_REQUIRED
     assert len(names) == len(set(names)) == 33
+
+
+@pytest.fixture
+def paired_browser(monkeypatch, machine_release_browser, observed):
+    """Synthetic verifier outputs. Exercise the real join, counts and report boundaries."""
+    from types import SimpleNamespace
+    from datetime import timedelta
+    from scripts import clientflow_qualification_control_room as control
+    from service1 import clientflow_coordinated_viewer as lane
+    from service1 import clientflow_native_rdp_qualification as rd
+    from service1 import clientflow_livestream_browser_qualification as ls
+    from service1 import clientflow_local_control_room_transport as local
+    from service1 import clientflow_file_qualification as files
+    from service1 import clientflow_terminal_qualification as terminal
+    from service1 import clientflow_visual_shout_qualification as visual
+    policy, _ = observed
+    _, receipt, _, _, live = machine_release_browser
+    current = {key: receipt[key] for key in ("runtime_commit", "deployment_id", "boot_id")}
+    functional = {**current, "session_id": "rd-session", "credential_id": "rd-credential",
+        **dict.fromkeys(("encrypted_bidirectional_transport_observed", "rdp_login_verified",
+            "input_verified", "browser_pixels_verified", "physical_cleanup_verified"), True)}
+    frames = {**current, **dict.fromkeys(("actual_browser_frames_verified", "native_proportions_verified",
+        "expected_content_verified", "nonuniform_browser_frames_verified",
+        "configured_browser_surface_observed_after_marker"), True)}
+    viewer = {"coordinated_browser_receipt_version": 2, "browser_receipt_matches_server": True,
+        "bounded_short_tab_switch_reverified": True, "physical_qualification": False,
+        "deployment_authorized": False, "promotion_authorized": False}
+    projection = dict.fromkeys(("system_projection_verified","network_projection_verified",
+        "diagnostics_projection_verified","configuration_projection_verified",
+        "update_inventory_projection_verified"), True)
+    room = {**current, "client_id": 3, "release_id": receipt["release_id"],
+        "source_commit": receipt["source_commit"], "revision": policy.revision,
+        "local_control_receipt_version": 2, **dict.fromkeys(local.RESULT_FALSE, False),
+        **dict.fromkeys(("local_control_read_pair_reverified", "local_control_worker_result_reverified",
+            "exact_projection_digests_verified", "media_history_reverified",
+            "rendered_domain_pair_receipt_reverified", "same_document_receipt_reverified",
+            "coordinated_epoch_reverified", "coordinated_rd_livestream_control_pair_reverified",
+            "coordinated_bounded_tab_switch_reverified", "rendered_before_viewer_expiry"), True)}
+    now = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    windows = {"rd-session": ("child-generation", now-timedelta(seconds=130), now-timedelta(seconds=30))}
+    def read_viewer(*args, **kwargs):
+        kwargs["windows"].update(windows)
+        return viewer
+    def read_room(*args, **kwargs):
+        assert kwargs["functional"] is functional and kwargs["windows"] == windows
+        return room
+    monkeypatch.setattr(rd, "observe_functional", lambda *a, **k: functional)
+    monkeypatch.setattr(ls, "observe", lambda *a, **k: frames)
+    monkeypatch.setattr(lane, "observe_browser_receipt", read_viewer)
+    monkeypatch.setattr(control, "observe", lambda *a, **k: projection)
+    monkeypatch.setattr(local, "observe", read_room)
+    # Keep unrelated checks independently supplied so the aggregate can prove
+    # calendar isolation and unchanged authority even at full test coverage.
+    for module in (files, terminal, visual):
+        monkeypatch.setattr(module, "observe", lambda *a, **k: {"synthetic": True})
+    monkeypatch.setattr(qualification, "matches_source_observation", lambda *a: True)
+    monkeypatch.setattr(qualification, "observe_recovery_inventory", lambda *a: {
+        "candidate_count": 1, "rejected_by_stage": {}, "proofs": [{
+            "kind": "incoming_failed_update", "deployment_id": "test", "client_id": 3,
+            "failed_release_id": receipt["release_id"], "failed_bundle_sha256": policy.target["bundle_sha256"],
+            "restored_release_id": "previous", "restored_bundle_sha256": "b"*64,
+            "policy_revision": policy.revision}]})
+    live[1]["evidence"] = {"browser_document": {"surface": {"browser_compositor_pixels_verified": True}}}
+    return SimpleNamespace(room=room, frames=frames, functional=functional, viewer=viewer,
+                           windows=windows, live=live, receipt=receipt, projection=projection)
+
+
+@pytest.mark.parametrize("calendar_state", ["NOT_OBSERVED", "FAIL", "PASS"])
+def test_joint_observation_counts_both_gates_and_preserves_calendar(paired_browser, calendar_state):
+    from service1 import clientflow_qualification_summary as summary
+    from scripts import clientflow_qualification_runtime_observer as runtime
+    paired_browser.live[0]["evidence"]["calendar_qualification"] = {
+        "state": calendar_state, "evidence": {"synthetic": True}}
+    report = run()
+    assert len(report["checks"]) == 33
+    assert report["blockers"] == ([] if calendar_state == "PASS" else [summary.CALENDAR_GATE])
+    assert report["all_required_checks_passed"] is (calendar_state == "PASS")
+    assert not any(report[k] for k in ("promotion_authorized", "deployment_authorized",
+        "rotation_authorized", "deletion_authorized", "human_attestation_created"))
+    projected = runtime.summarize(report, runtime_commit="c"*40, release=report["release"])
+    assert projected["unattended_browser_candidate"] == "machine_pair_verified"
+    assert projected["checks"][summary.CALENDAR_GATE] == calendar_state
+    assert "rd-session" not in json.dumps(projected) and "child-generation" not in json.dumps(projected)
+    for row in report["checks"]:
+        if row["check"] in summary.MACHINE_PAIR_SOURCES:
+            assert row["source"] == summary.MACHINE_PAIR_SOURCES[row["check"]]
+            assert row["state"] == "PASS" and "supporting_evidence" not in row
+
+
+@pytest.mark.parametrize("component,key,value", [
+    ("functional","physical_cleanup_verified",False), ("functional","browser_pixels_verified",False),
+    ("functional","session_id","other"), ("functional","credential_id",None),
+    ("functional","runtime_commit","f"*40), ("frames","boot_id","other"),
+    ("frames","deployment_id","other"), ("frames","expected_content_verified",False),
+    ("frames","configured_browser_surface_observed_after_marker",False),
+    ("viewer","coordinated_browser_receipt_version",1), ("viewer","bounded_short_tab_switch_reverified",1),
+    ("viewer","physical_qualification",True), ("room","client_id",4),
+    ("room","source_commit","a"*40), ("room","revision",-1), ("room","release_id","other"),
+    ("room","boot_id","other"), ("room","runtime_commit","e"*40),
+    ("room","local_control_receipt_version",1), ("room","same_document_receipt_reverified",False),
+    ("room","rendered_before_viewer_expiry",False), ("room","coordinated_epoch_reverified",False),
+    ("room","coordinated_rd_livestream_control_pair_reverified",False),
+    ("room","deployment_authorized",True), ("projection","update_inventory_projection_verified",False),
+    ("receipt","isolated_automatic_refresh_verified",False), ("receipt","promotion_authorized",True),
+])
+def test_machine_pair_never_gives_partial_credit(paired_browser, component, key, value):
+    getattr(paired_browser, component)[key] = value
+    assert set(qualification.MACHINE_PAIR_SOURCES) <= set(run()["blockers"])
+
+
+def test_detached_support_and_invalid_operator_journal_cannot_fall_back(paired_browser, monkeypatch):
+    from service1 import clientflow_operator_browser_receipt as human
+    from service1 import clientflow_qualification_summary as summary
+    original = paired_browser.windows.copy()
+    paired_browser.windows.clear()
+    report = run()
+    assert summary.unattended_browser_candidate(report["checks"]) == "review_ready"
+    assert set(summary.MACHINE_PAIR_SOURCES) <= set(report["blockers"])
+    paired_browser.windows.update(original)
+    assert set(summary.MACHINE_PAIR_SOURCES) <= set(run(store=False)["blockers"])
+    def invalid(*a, **k):
+        raise ValueError("Invalid signed receipt")
+    monkeypatch.setattr(human, "observe", invalid)
+    rows = {r["check"]:r for r in run()["checks"]}
+    assert all(rows[name]["state"] == "FAIL" for name in summary.MACHINE_PAIR_SOURCES)
