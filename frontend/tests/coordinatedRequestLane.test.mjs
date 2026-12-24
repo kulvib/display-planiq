@@ -252,3 +252,34 @@ test("playlist yield expires on idle, player reset, error and elapsed budget",as
     assert.equal(await lane.enqueue("control",()=>true).promise,true);
   }
 });
+
+test("only proven rollover cancels an unavailable buffered fragment, with no wire retry",async()=>{
+  for(const reason of ["rolled","listed","wrong-stream","gap","reset","unprimed","forbidden","failed-again"]){
+    const lane=createCoordinatedRequestLane({visible:()=>true});
+    const mediaPrefix="http://localhost:333/coordinated/media/test/g-test-segment-";
+    const Loader=createCoordinatedMediaLoader(InnerLoader,lane,{mediaPrefix});
+    if(reason!=="unprimed")Loader.buffered();
+    let attempts=0;
+    const seen=[];
+    async function deny(sn,code=503){
+      const f=new Loader({});
+      f.load({frag:{sn},url:mediaPrefix+sn+".ts"},config,{
+        onSuccess:()=>assert.fail(),onAbort:()=>seen.push("abort"),onError:e=>seen.push(e.code)});
+      await tick();
+      attempts++;
+      f.inner.cb.onError({code});
+      await tick();
+    }
+    await deny(1,reason==="forbidden"?403:503);
+    if(reason==="reset")Loader.reset();
+    const startSN=reason==="listed"?1:2;
+    const fragments=[0,1,2].map(i=>({sn:startSN+i,url:mediaPrefix+(startSN+i)+".ts"}));
+    if(reason==="wrong-stream")fragments[1].url="other";
+    if(reason==="gap")fragments[2].sn++;
+    Loader.playlist({live:true,startSN,endSN:startSN+2,fragments});
+    if(reason==="failed-again")await deny(2);
+    assert.deepEqual(seen,reason==="failed-again"?["abort",503]:
+      reason==="reset"||reason==="rolled"?["abort"]:[reason==="forbidden"?403:503]);
+    assert.equal(attempts,reason==="failed-again"?2:1);
+  }
+});

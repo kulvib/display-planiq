@@ -66,13 +66,40 @@ export function createCoordinatedRequestLane({visible=()=>document.visibilitySta
 // has reached the local server. Discard its result but keep the lane occupied
 // until the local HTTP response has drained. Queued, obsolete loads are
 // cancelled before dispatch. Retry scheduling belongs to HLS, not this slot.
-export function createCoordinatedMediaLoader(DefaultLoader,lane,{now=()=>performance.now()}={}){
+export function createCoordinatedMediaLoader(DefaultLoader,lane,{now=()=>performance.now(),mediaPrefix=null}={}){
   // This state belongs to one player only. Consume already advertised
   // fragments before another round trip competes for the one agent wire.
   // Never synthesize a URL, retain bytes or override a server refusal.
   let tail=null,last=null,opened=0,settled=0,served=0;
   function reset(){
     tail=null;last=null;served=0;opened=0;settled=0;
+  }
+  // Only an already buffered stream can discard a retired fragment.
+  // Wait for the next ordinary level response, never request a retry.
+  let buffered=false,pending=null;
+  function takePending(){
+    const prior=pending;
+    pending=null;
+    if(prior)clearTimeout(prior.timer);
+    return prior;
+  }
+  function finishPending(details){
+    const prior=takePending();
+    if(!prior)return;
+    const {loader,args}=prior;
+    const {frag,url}=loader.context;
+    const list=details?.fragments;
+    if(details?.live===true&&Array.isArray(list)&&list.length>=3&&
+        Number.isSafeInteger(details.startSN)&&details.startSN>frag.sn&&
+        list[0].sn===details.startSN&&list.every((item,i)=>
+          item.sn===details.startSN+i&&typeof item.url==="string"&&
+          item.url.startsWith(mediaPrefix)&&item.url!==url)){
+      // The playlist has moved past the failed fragment. Discard its
+      // request, keep the MediaSource and let HLS pick a current fragment.
+      // No successful-load callback or substitute bytes are produced.
+      loader.stats.aborted=true;
+      loader.callbacks?.onAbort?.(loader.stats,loader.context,null);
+    }else loader.callbacks?.onError?.(...args);
   }
   function holdLevel(){
     if(tail===null||last===tail||served>=4)return 0;
@@ -82,12 +109,18 @@ export function createCoordinatedMediaLoader(DefaultLoader,lane,{now=()=>perform
   return class CoordinatedMediaLoader{
     static playlist(details){
       reset();
+      finishPending(details);
       if(details?.live&&Number.isSafeInteger(details.endSN)){
         tail=details.endSN;
         opened=settled=now();
       }
     }
-    static reset(){reset();}
+    static buffered(){buffered=true;}
+    static reset(){
+      reset();
+      buffered=false;
+      pending?.loader.abort();
+    }
     constructor(config){
       this.inner=new DefaultLoader(config);
       this.stats=this.inner.stats;
@@ -111,6 +144,14 @@ export function createCoordinatedMediaLoader(DefaultLoader,lane,{now=()=>perform
           resolve();
           if(this.cancelled){
             this.inner.destroy();
+            return;
+          }
+          if(name==="onError"&&args[0]?.code===503&&buffered&&!pending&&
+              mediaPrefix&&context.url?.startsWith(mediaPrefix)&&
+              Number.isSafeInteger(context.frag?.sn)&&!context.part){
+            reset();
+            buffered=false;
+            pending={loader:this,args,timer:setTimeout(()=>finishPending(null),4000)};
             return;
           }
           if(name!=="onSuccess")reset();
@@ -147,13 +188,15 @@ export function createCoordinatedMediaLoader(DefaultLoader,lane,{now=()=>perform
     cancel(notify){
       if(this.cancelled)return;
       this.cancelled=true;
+      const waiting=pending?.loader===this;
+      if(waiting)takePending();
       const callbacks=this.callbacks,context=this.context;
       this.callbacks=null;
       const queued=this.ticket?.cancel();
       if(queued||!this.started||this.finished)this.inner.destroy();
       // Keep the underlying stats untouched while its response drains:
       // hls.js XhrLoader ignores ready-state events when stats.aborted is true.
-      if(notify&&!this.finished){
+      if(notify&&(!this.finished||waiting)){
         this.stats={...this.stats,aborted:true};
         callbacks?.onAbort?.(this.stats,context,null);
       }

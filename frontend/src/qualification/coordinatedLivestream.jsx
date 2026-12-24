@@ -136,7 +136,10 @@ function CoordinatedLivestream(){
     // reserve can fill without waiting for another production cycle.
     // After an unavailable local load only our bounded recovery may restart.
     const singleAttempt=policy=>({default:{...policy.default,errorRetry:null,timeoutRetry:null}});
-    const Loader=createCoordinatedMediaLoader(defaults.loader,lane);
+    const mediaRoot="/coordinated/media/"+id+"/";
+    const Loader=createCoordinatedMediaLoader(defaults.loader,lane,{
+      mediaPrefix:location.origin+mediaRoot+"g-"+generation+"-segment-"
+    });
     const hls=new Hls({enableWorker:true,lowLatencyMode:false,liveSyncDurationCount:3,
       loader:Loader,
       manifestLoadPolicy:singleAttempt(defaults.manifestLoadPolicy),
@@ -161,11 +164,14 @@ function CoordinatedLivestream(){
     reserve.bindLiveVisibility(hls,document,Hls.Events.LEVEL_UPDATED,{onFailure:recover});
     hls.on(Hls.Events.BUFFER_APPENDED,()=>reserve.pump());
     hls.on(Hls.Events.MANIFEST_PARSED,()=>reserve.pump());
-    hls.on(Hls.Events.LEVEL_LOADED,(_event,data)=>{
+    hls.on(Hls.Events.FRAG_BUFFERED,()=>{
+      if(!disposed&&document.visibilityState==="visible")Loader.buffered();
+    });
+    hls.on(Hls.Events.LEVEL_UPDATED,(_event,data)=>{
       if(!disposed&&document.visibilityState==="visible")Loader.playlist(data?.details);
       reserve.setTargetDuration(data?.details?.targetduration);
     });
-    const mediaUrl="/coordinated/media/"+id+"/index.m3u8";
+    const mediaUrl=mediaRoot+"index.m3u8";
     hls.on(Hls.Events.ERROR,(_event,data)=>{
       if(!data?.fatal||disposed)return;
       // A stale local fragment response is not authority to fetch expired
@@ -201,7 +207,7 @@ function CoordinatedLivestream(){
     return ()=>{
       disposed=true;
       document.removeEventListener("visibilitychange",visibility);
-      observer.dispose();reserve.dispose();hls.destroy();
+      observer.dispose();reserve.dispose();hls.destroy();Loader.reset();
       element.pause();element.removeAttribute("src");element.load();
       setObserved(null);
     };
