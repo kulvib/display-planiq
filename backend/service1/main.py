@@ -346,12 +346,11 @@ def observe_next_rotation_once() -> bool:
             return False
         report = json.loads(result.stdout)
         if isinstance(report, dict) and report.get("mode") == "historical_next_rotation_superseded":
-            from scripts import clientflow_closed_correction_startup as correction
             from .clientflow_managed_release_registry import load_registry
-            from scripts.clientflow_next_rotation_review import superseded_observation
-            expected = superseded_observation(load_registry(), runtime_commit=deployed,
-                proof=os.environ.get(correction.PROOF_ENV))
-            if expected is None or report != expected:
+            from scripts.clientflow_next_rotation_review import runtime_supersession
+            expected = runtime_supersession(load_registry(), deployed)
+            if (expected is None or report != expected or report.get("activation_authorized") is not False
+                    or report.get("deployment_authorized") is not False):
                 return False
             release_logger.info("next_rotation_observation_superseded runtime=%s previous=%s current=%s",
                 deployed, report["superseded_release_id"], report["current_release_id"])
@@ -374,7 +373,7 @@ def observe_next_rotation_once() -> bool:
             release_logger.info("next_rotation_observation_ready plan=%s runtime=%s activation_authorized=false",
                         report["plan_sha256"], deployed)
         return True
-    except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+    except (ValueError, KeyError, RuntimeError, TypeError, OSError, subprocess.SubprocessError):
         release_logger.info("next_rotation_observation_pending runtime=%s reason=observer_unavailable", deployed)
         return False
 
@@ -471,13 +470,11 @@ def observe_machine_qualification_once() -> None:
                                 deployed, rid, scope["approved_fleet_count"], counts["observed_clients"])
         rollback = report.get("rollback_observation")
         if rollback is not None:
-            from .clientflow_machine_rollback_summary import log_summary
+            from .clientflow_machine_rollback_summary import log_observation
             try:
-                candidates = log_summary(rollback)
+                log_observation(release_logger, deployed, rid, rollback)
             except (ValueError, TypeError, KeyError):
                 return
-            release_logger.info("machine_rollback_observation runtime=%s release=%s state=%s candidates=%s rollback_authorized=false",
-                                deployed, rid, rollback["state"], candidates)
     except (ValueError, KeyError, OSError, subprocess.SubprocessError):
         release_logger.info("machine_qualification_observation_pending runtime=%s", deployed)
 

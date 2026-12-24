@@ -367,3 +367,84 @@ def test_machine_cycle_reports_requested_expiry_and_issued_phases(monkeypatch):
     assert cycle.pending_phase(session,row,body)=="rollback_wait_expired_client"
     monkeypatch.setattr(cycle.prep,"_status",lambda *a:{"state":"prepared","execution":{"state":"fenced"}})
     assert cycle.pending_phase(session,row,body)=="rollback_fenced"
+
+
+def test_completed_rotation_only_suppresses_historical_work(monkeypatch):
+    from types import SimpleNamespace
+    import subprocess
+    import json
+    from service1.clientflow_managed_release_registry import load_registry
+    from service1.clientflow_fleet_machine_scope import PROOF_ENV
+    from service1.clientflow_rotation_planning import fingerprint
+    from scripts import clientflow_closed_correction_startup as correction
+    from scripts.clientflow_next_rotation_review import runtime_supersession
+
+    registry = load_registry()
+    commit = "c" * 40
+    monkeypatch.setenv("RENDER_GIT_COMMIT", commit)
+    monkeypatch.delenv(correction.PROOF_ENV, raising=False)
+    monkeypatch.setenv(PROOF_ENV, fingerprint(registry))
+    report = runtime_supersession(registry, commit)
+    assert report is not None
+    monkeypatch.setattr(main.Path, "is_file", lambda self: True)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(
+        returncode=0, stdout=json.dumps(report), stderr=""))
+    assert main.observe_next_rotation_once() is True
+    report["deployment_authorized"] = True
+    assert main.observe_next_rotation_once() is False
+    report["deployment_authorized"] = False
+    monkeypatch.delenv(PROOF_ENV)
+    assert main.observe_next_rotation_once() is False
+
+
+def test_rollback_log_rechecks_each_result_and_repeats_periodically(monkeypatch):
+    import pytest
+    from service1 import clientflow_machine_rollback_summary as summary
+    from unittest.mock import Mock
+    log = Mock()
+    clock = [1]
+    monkeypatch.setattr(summary, "_last", None)
+    monkeypatch.setattr(summary, "monotonic", lambda: clock[0])
+    candidate = {"sequence": 1272, "source": "server", "local_reported": False, "blockers": []}
+    report = {"state": "observed", "candidates": [candidate],
+              "rollback_authorized": False, "reinstall_authorized": False}
+    def show():
+        summary.log_observation(log, "c" * 40, "clientflow-1.4.23-seq-1273", report)
+
+    show()
+    show()
+    assert log.info.call_count == 1
+    report["rollback_authorized"] = True
+    with pytest.raises(ValueError):
+        show()
+    report["rollback_authorized"] = False
+    candidate["local_reported"] = True
+    show()
+    assert log.info.call_count == 2 and log.info.call_args.args[-1] == 1
+    clock[0] += 1800
+    show()
+    assert log.info.call_count == 3
+    candidate["blockers"].append("signer_not_verified")
+    show()
+    assert log.info.call_count == 4
+
+
+def test_database_outage_rolls_back_before_inventory_retry(monkeypatch):
+    from unittest.mock import Mock, MagicMock
+    from sqlalchemy.exc import OperationalError
+    from service1 import clientflow_rotation_inventory as inventory
+
+    sessions = [MagicMock(), MagicMock()]
+    for session in sessions:
+        session.__enter__.return_value = session
+    monkeypatch.setattr(main, "Session", Mock(side_effect=sessions))
+    schedule = Mock(side_effect=[OperationalError("unavailable", {}, OSError()), {"clients": []}])
+    monkeypatch.setattr(inventory, "maintain_automatic_surveys", schedule)
+    main.maintain_release_inventory_once()
+    sessions[0].rollback.assert_called_once()
+    sessions[0].commit.assert_not_called()
+    sessions[0].__exit__.assert_called_once()
+    assert schedule.call_count == 1
+    main.maintain_release_inventory_once()
+    sessions[1].commit.assert_called_once()
+    assert schedule.call_count == 2

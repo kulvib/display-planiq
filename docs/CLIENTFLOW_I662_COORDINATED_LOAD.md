@@ -28,3 +28,32 @@ Both Python replays are mandatory. One rejects expired segments immediately and 
 The disposable single-node PostgreSQL container runs two read-only guard loops and concurrent health probes under a half-CPU limit. Compare statement counts to the ordinary path. This tests query budget and contention on fixture data only. It cannot establish production throughput or cost savings.
 
 After review, merge only with green PR CI. Wait for green main CI and operator deployment of both services on the same revision. Verify the physical client identity and fresh signed evidence on that revision. Check the post-expiry restart, final coordinated receipt, Control Room and calendar independently. Retain every existing release and qualification gate. Do not carry a total across revisions, reset attempts or upgrade the plan.
+
+## Release maintenance on the same single node
+
+The historical 1255 to 1256 observer reached promotion history fourteen times
+from 12:55 to 14:29 UTC on 24 December, despite a completed fleet startup.
+Only an exact reviewed successor, its closed registry, the correction base and
+the matching root startup proof can supersede this historical check. The API
+reconstructs the report before retiring the periodic task for this lifespan.
+The independent current-store verification, installation and rollback workers
+and all 33 live checks continue. An unknown registry or failed startup proof
+cannot establish completion.
+
+A scheduling read can defer work only. It reads selected columns and a JSON
+timestamp, without hydrating full inventories or locking idle clients. Before
+queueing, read again under ordered client and control locks with the original
+authority and channel checks. A completed local retirement invalidates prior
+surveys. Full evidence collection still validates the complete latest batch.
+Check deployment and event history with at most two queries per batch, using
+each client's own timestamp if cutoffs differ. Output the full validated
+rollback list on changes and after 30 minutes, counting repeats separately.
+Do not cache authorization, gate results or commands.
+
+The isolated half-CPU smoke test runs the concurrent guards, API probes and a
+PostgreSQL reader with an intentional, local statement timeout. Require a
+successful fresh transaction and the same two history statements for 1, 100
+and 1,000 absent fixture IDs. This measures statement counts, not physical
+fleet throughput. Keep the existing temporary HTTP 503 playback tests and
+persistent single-node restart proof. No new service, retention grant, change
+to the three-release store or client installation is included.

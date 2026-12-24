@@ -62,8 +62,10 @@ def _aware(value):
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
-def _fleet(session, *, lock=False):
-    query = select(Client).order_by(Client.id).limit(MAX_CLIENTS + 1)
+def _fleet(session, *, lock=False, schedule=False):
+    query = (select(Client.id, Client.status, Client.deleted_at, Client.organization_id,
+                    Client.last_boot_id) if schedule else select(Client))
+    query = query.order_by(Client.id).limit(MAX_CLIENTS + 1)
     if lock:
         query = query.with_for_update()
     rows = session.exec(query).all()
@@ -73,8 +75,11 @@ def _fleet(session, *, lock=False):
     return {row.id: row for row in rows}
 
 
-def _credential_map(session, ids):
-    rows = session.exec(select(ClientDomainCredential).where(
+def _credential_map(session, ids, *, schedule=False):
+    query = (select(ClientDomainCredential.id, ClientDomainCredential.client_id,
+                    ClientDomainCredential.domain, ClientDomainCredential.revoked_at,
+                    ClientDomainCredential.token_version) if schedule else select(ClientDomainCredential))
+    rows = session.exec(query.where(
         ClientDomainCredential.client_id.in_(list(ids)),
         ClientDomainCredential.domain == "system",
         ClientDomainCredential.revoked_at.is_(None))).all()
@@ -116,15 +121,30 @@ def _survey_scope_allowed(row, registry):
             and registry["active"]["enabled"] is False)
 
 
-def _rows(session, survey_id):
+def _rows(session, survey_id, *, schedule=False):
     _uuid(survey_id)
-    rows = session.exec(select(ClientCommand).where(ClientCommand.domain == "system",
+    # Never hydrate the full per-release inventories for a timer decision.
+    # Both scheduling passes use column rows, so no ORM identity cached by
+    # the advisory pass can mask a concurrent change under the locks.
+    query = (select(ClientCommand.id, ClientCommand.client_id, ClientCommand.domain,
+                    ClientCommand.command_type, ClientCommand.schema_version, ClientCommand.payload,
+                    ClientCommand.status, ClientCommand.expires_at, ClientCommand.requested_at,
+                    ClientCommand.completed_at,
+                    ClientCommand.result["survey"]["report"]["observed_at"].as_string().label("survey_time"))
+             if schedule else select(ClientCommand))
+    rows = session.exec(query.where(ClientCommand.domain == "system",
         ClientCommand.command_type == ACTION, ClientCommand.idempotency_key.like(ROTATION_PREFIX + "%"),
         ClientCommand.payload["survey_id"].as_string() == survey_id)
         .order_by(ClientCommand.client_id).limit(MAX_CLIENTS + 1)).all()
     require(len(rows) <= MAX_CLIENTS and len({row.client_id for row in rows}) == len(rows),
             "Ambiguous rotation survey batch")
     return {row.client_id: row for row in rows}
+
+
+def _observed_at(row):
+    if hasattr(row, "survey_time"):
+        return datetime.fromisoformat(row.survey_time)
+    return datetime.fromisoformat(row.result["survey"]["report"]["observed_at"])
 
 
 def _public_batch(survey_id, rows, *, now):
@@ -135,7 +155,7 @@ def _public_batch(survey_id, rows, *, now):
             state = "expired"
         elif state == "succeeded":
             try:
-                observed = datetime.fromisoformat(row.result["survey"]["report"]["observed_at"])
+                observed = _observed_at(row)
                 if (observed.tzinfo is None or row.completed_at is None
                         or not _aware(now)-timedelta(minutes=10) <= observed <= _aware(now)+timedelta(seconds=30)
                         or not _aware(now)-timedelta(minutes=10) <= _aware(row.completed_at) <= _aware(now)+timedelta(seconds=30)):
@@ -211,8 +231,7 @@ def _automatic_refresh_due(rows, clients, credentials, *, registry_fingerprint, 
                                registry_fingerprint=registry_fingerprint)
                for cid, row in rows.items()):
         return True
-    oldest = min(min(_aware(row.completed_at), _aware(datetime.fromisoformat(
-        row.result["survey"]["report"]["observed_at"]))) for row in rows.values())
+    oldest = min(min(_aware(row.completed_at), _aware(_observed_at(row))) for row in rows.values())
     return _aware(now) - oldest >= AUTO_REFRESH_AFTER
 
 
@@ -228,22 +247,51 @@ def _closed_observation_binding(active, control):
 
 def release_changed_since_survey(session, client_id, requested_at):
     """A closed rollback can change installation without a new deployment row."""
-    from .clientflow_update_models import ClientFlowDeployment, ClientFlowDeploymentEvent
-    if session.exec(select(ClientFlowDeployment.id).where(
-            ClientFlowDeployment.client_id == client_id,
-            ClientFlowDeployment.requested_at >= requested_at).limit(1)).first() is not None:
+    return _history_changed(session, {client_id: requested_at})
+
+
+def _history_changed(session, requests):
+    """At most two indexed existence checks for the entire survey.
+
+    Normally one request timestamp covers the fleet. Keep the precise
+    per-client boundary even for a historical batch with mixed timestamps.
+    """
+    from sqlalchemy import case
+    from .clientflow_update_models import ClientFlowDeployment as Deployment, ClientFlowDeploymentEvent as Event
+    require(0 < len(requests) <= MAX_CLIENTS, "Invalid release history scope")
+    earliest = min(requests.values())
+    scope = Deployment.client_id.in_(list(requests))
+    def since(column):
+        if all(value == earliest for value in requests.values()):
+            return column >= earliest
+        return (column >= earliest) & (column >= case(requests, value=Deployment.client_id))
+
+    if session.exec(select(Deployment.id).where(
+            scope, since(Deployment.requested_at)).limit(1)).first() is not None:
         return True
-    # Ignore ordinary heartbeat/diagnostic observations; invalidate on any
-    # rollback order, terminal update or rollback installation/cleanup result.
-    return session.exec(select(ClientFlowDeploymentEvent.id).join(ClientFlowDeployment,
-        ClientFlowDeployment.id == ClientFlowDeploymentEvent.deployment_id).where(
-        ClientFlowDeployment.client_id == client_id,
-        ClientFlowDeploymentEvent.received_at >= requested_at,
-        ClientFlowDeploymentEvent.event_type.in_((
+    # Heartbeats never invalidate inventory. A reconciled retirement does.
+    return session.exec(select(Event.id).join(Deployment,
+        Deployment.id == Event.deployment_id).where(
+        scope, since(Event.received_at), Event.event_type.in_((
             "succeeded", "failed", "cancelled", "rolled_back", "recovery_failed",
             "managed_rollback_preparation_requested", "managed_rollback_execution_closed",
-            "managed_rollback_cancellation_acknowledged",
+            "managed_rollback_cancellation_acknowledged", "managed_local_retention_reconciled",
         ))).limit(1)).first() is not None
+
+
+def _schedule_due(session, clients, credentials, pin, now):
+    try:
+        survey_id = latest_survey_id(session, source_registry_fingerprint=pin)
+    except ValueError:
+        return True
+    rows = _rows(session, survey_id, schedule=True)
+    require(bool(rows), "Latest survey batch missing")
+    if _automatic_refresh_due(rows, clients, credentials, registry_fingerprint=pin, now=now):
+        return True
+    if (_aware(now) - max(_aware(row.requested_at) for row in rows.values()) < AUTO_RETRY_AFTER
+            or not _public_batch(survey_id, rows, now=now)["all_reported"]):
+        return False
+    return _history_changed(session, {cid: row.requested_at for cid, row in rows.items()})
 
 
 def maintain_automatic_surveys(session):
@@ -264,7 +312,14 @@ def maintain_automatic_surveys(session):
     control = session.get(ClientFlowReleaseControl, 1)
     if not _closed_observation_binding(active, control):
         return None
-    clients = _fleet(session, lock=True)
+    pin = fingerprint(registry)
+    # An unlocked read can only postpone work until the next regular tick.
+    # No command, lock, wakeup or accepted evidence on the idle path.
+    clients = _fleet(session, schedule=True)
+    credentials = _credential_map(session, clients, schedule=True)
+    if not _schedule_due(session, clients, credentials, pin, utcnow()):
+        return None
+    clients = _fleet(session, lock=True, schedule=True)
     control = session.exec(select(ClientFlowReleaseControl).where(
         ClientFlowReleaseControl.id == 1).execution_options(populate_existing=True)
         .with_for_update()).one_or_none()
@@ -273,26 +328,9 @@ def maintain_automatic_surveys(session):
     require(_closed_observation_binding(active, control)
             and snapshot["target_release_id"] == control.stable_release_id,
             "Exact closed standard required")
-    pin = fingerprint(registry)
-    credentials = _credential_map(session, clients)
+    credentials = _credential_map(session, clients, schedule=True)
     now = utcnow()
-    try:
-        survey_id = latest_survey_id(session, source_registry_fingerprint=pin)
-    except ValueError:
-        rows = {}
-    else:
-        rows = _rows(session, survey_id)
-        require(bool(rows), "Latest survey batch missing")
-    due = _automatic_refresh_due(rows, clients, credentials, registry_fingerprint=pin, now=now)
-    if not due:
-        # A newer deployment invalidates even a young successful receipt.
-        # Respect the retry interval and never replace a pending batch.
-        if (not rows or not _public_batch(survey_id, rows, now=now)["all_reported"]
-                or _aware(now) - max(_aware(row.requested_at) for row in rows.values()) < AUTO_RETRY_AFTER):
-            return None
-        due = any(release_changed_since_survey(session, cid, row.requested_at)
-                  for cid, row in rows.items())
-    if not due:
+    if not _schedule_due(session, clients, credentials, pin, now):
         return None
     return _queue_locked_surveys(session, survey_id=str(uuid.uuid4()),
         expected_registry_fingerprint=pin, actor_user_id=None,
@@ -454,12 +492,12 @@ def latest_batch_status(session, *, source_registry_fingerprint):
 
 def latest_survey_id(session, *, source_registry_fingerprint):
     """Never select an older convenient success behind a newer failed batch."""
-    row = session.exec(select(ClientCommand).where(ClientCommand.domain == "system",
+    payload = session.exec(select(ClientCommand.payload).where(ClientCommand.domain == "system",
         ClientCommand.command_type == ACTION, ClientCommand.idempotency_key.like(ROTATION_PREFIX + "%"),
         ClientCommand.payload["registry_fingerprint"].as_string() == _hash(source_registry_fingerprint))
         .order_by(ClientCommand.requested_at.desc(), ClientCommand.id.desc()).limit(1)).first()
-    require(row is not None and isinstance(row.payload, dict), "Fresh authenticated rotation survey missing")
-    return _uuid(row.payload.get("survey_id"))
+    require(isinstance(payload, dict), "Fresh authenticated rotation survey missing")
+    return _uuid(payload.get("survey_id"))
 
 
 def collect_authenticated_survey_reports(session, registry, database, *, survey_id,
@@ -494,11 +532,10 @@ def collect_authenticated_survey_reports(session, registry, database, *, survey_
                 and type(result["authenticated_token_version"]) is int
                 and result["authenticated_token_version"] == credential.token_version,
                 "Rotation survey receipt is missing, stale or no longer authenticated")
-        # A newer deployment may have raised the monotonic floor even when
-        # it failed and the active version is unchanged. Never reuse that survey.
-        require(not release_changed_since_survey(session, cid, row.requested_at),
-            "Deployment history changed after rotation survey request")
         surveys[cid] = _validated_report(registry, row, result["survey"], now=now)
+    # A failed deployment can raise the floor even if the active release is unchanged.
+    require(not _history_changed(session, {cid: row.requested_at for cid, row in rows.items()}),
+            "Deployment history changed after rotation survey request")
     return reconcile_rotation_surveys(registry, database, surveys, now=_aware(now)), surveys
 
 

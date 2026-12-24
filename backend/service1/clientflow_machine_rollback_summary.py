@@ -1,5 +1,8 @@
 """Bounded machine rollback observation logging; no runtime or script dependencies."""
 
+from threading import Lock
+from time import monotonic
+
 STATES = frozenset({"waiting_installation", "waiting_quiescence", "waiting_inventory",
                     "unverified", "observed"})
 BLOCKERS = frozenset({"source_protocol_closed", "exact_pair_not_reviewed",
@@ -29,3 +32,27 @@ def log_summary(report):
     return ";".join(str(row["sequence"])+":"+row["source"]+":"+(",".join(row["blockers"]) or "none")
                     for row in rows) or "none"
 
+
+# Only the latest validated diagnostic is retained, never authorization or
+# evidence. The full qualification result continues to be published every time.
+_log_lock = Lock()
+_last = None
+_REPEAT_SECONDS = 1800
+
+
+def log_observation(logger, runtime, release, report):
+    global _last
+    candidates = log_summary(report)
+    # local_reported can change even when the preferred source stays server.
+    local = tuple(item["local_reported"] for item in report["candidates"])
+    key = (runtime, release, report["state"], candidates, local)
+    with _log_lock:
+        now = monotonic()
+        if _last and _last[0] == key and 0 <= now - _last[1] < _REPEAT_SECONDS:
+            _last = (key, _last[1], _last[2] + 1)
+            return
+        repeats = _last[2] if _last else 0
+        _last = (key, now, 0)
+    logger.info("machine_rollback_observation runtime=%s release=%s state=%s candidates=%s "
+                "rollback_authorized=false local_matches=%s previous_repeats=%s",
+                runtime, release, report["state"], candidates, sum(local), repeats)

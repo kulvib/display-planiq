@@ -334,3 +334,44 @@ def test_exact_corrective_runtime_marks_only_historical_observer_superseded():
             observer.superseded_observation(registry, runtime_commit="a"*40, proof=proof)
     with pytest.raises(RuntimeError):
         observer.superseded_observation(registry, runtime_commit="main", proof=correction.NEW)
+
+
+def test_fleet_supersession_requires_exact_completed_chain_and_runtime(monkeypatch):
+    from service1.clientflow_fleet_review_chain import reviewed_chain
+    from service1.clientflow_fleet_machine_scope import PROOF_ENV
+    from scripts import clientflow_closed_correction_startup as correction
+    from service1.clientflow_rotation_planning import fingerprint
+
+    chain = reviewed_chain()
+    registry = chain[-1]["review"]["registry_draft"]
+    pin = fingerprint(registry)
+    commit = "b" * 40
+    monkeypatch.delenv(correction.PROOF_ENV, raising=False)
+    monkeypatch.delenv(PROOF_ENV, raising=False)
+    with pytest.raises(RuntimeError):
+        observer.runtime_supersession(registry, commit)
+    # A previous receipt is not a completion proof for this registry.
+    monkeypatch.setenv(PROOF_ENV, fingerprint(chain[-1]["predecessor"]))
+    with pytest.raises(RuntimeError):
+        observer.runtime_supersession(registry, commit)
+    monkeypatch.setenv(PROOF_ENV, pin)
+    result = observer.runtime_supersession(registry, commit)
+    assert result == {"mode": "historical_next_rotation_superseded", "runtime_commit": commit,
+        "registry_sha256": pin, "superseded_release_id": "clientflow-1.4.6-seq-1256",
+        "current_release_id": registry["active"]["target_release_id"],
+        "activation_authorized": False, "deployment_authorized": False}
+    with pytest.raises(RuntimeError):
+        observer.runtime_supersession(registry, "main")
+    monkeypatch.setenv(correction.PROOF_ENV, correction.NEW)
+    with pytest.raises(RuntimeError):
+        observer.runtime_supersession(registry, commit)
+    monkeypatch.delenv(correction.PROOF_ENV)
+    altered = deepcopy(registry)
+    altered["active"]["enabled"] = True
+    monkeypatch.setenv(PROOF_ENV, fingerprint(altered))
+    with pytest.raises((ValueError, RuntimeError)):
+        observer.runtime_supersession(altered, commit)
+    monkeypatch.delenv(PROOF_ENV)
+    draft, _ = archive.load_next_rotation_draft()
+    for current in (draft["old_registry"], draft["new_registry"]):
+        assert observer.runtime_supersession(current, commit) is None

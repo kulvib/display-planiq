@@ -120,20 +120,48 @@ class RotationObservationPending(RuntimeError):
         super().__init__(stage)
 
 
-def superseded_observation(registry, *, runtime_commit, proof):
-    """Report applicability, not a new verification or authority grant."""
+def superseded_observation(registry, *, runtime_commit, proof, fleet_proof=None):
+    """Classify only the historical 1256 observer, never the active store.
+
+    The root entrypoint clears both proof variables before startup and
+    exports the fleet fingerprint only after completion, never on restore.
+    Reconstruct this decision in the parent as well as the subprocess.
+    """
     from scripts import clientflow_closed_correction_startup as correction
-    if fingerprint(registry) != correction.NEW:
+    from service1.clientflow_fleet_review_chain import (
+        base_registry, is_chain_extension, reviewed_entry_for,
+    )
+    pin = fingerprint(registry)
+    if pin == correction.NEW:
+        require(proof == pin and fleet_proof is None, "Exact completed corrective runtime required")
+    elif is_chain_extension(registry):
+        require(fleet_proof == pin and proof is None and fingerprint(base_registry()) == correction.NEW,
+                "Exact completed fleet runtime required")
+        entry = reviewed_entry_for(pin)
+        review = entry["review"]
+        require(review["registry_draft"] == registry and registry["active"]["enabled"] is False
+                and review["incoming"]["target_release_id"] == registry["active"]["target_release_id"],
+                "Reviewed fleet successor differs")
+    else:
+        require(fleet_proof is None, "Unexpected fleet proof")
         return None
-    _, review, _ = correction.reviewed_scope()
-    require(registry == review["registry_draft"] and proof == correction.NEW,
-            "Exact completed corrective runtime required")
+    _, correction_review, _ = correction.reviewed_scope()
+    require(correction_review["registry_draft"] == (registry if pin == correction.NEW else base_registry()),
+            "Corrective chain base differs")
     require(isinstance(runtime_commit, str) and re.fullmatch(r"[a-f0-9]{40}", runtime_commit),
             "Exact deployed source required")
     return {"mode": "historical_next_rotation_superseded", "runtime_commit": runtime_commit,
-            "registry_sha256": correction.NEW, "superseded_release_id": review["engineering_source"]["target_release_id"],
-            "current_release_id": review["incoming"]["target_release_id"],
+            "registry_sha256": pin,
+            "superseded_release_id": correction_review["engineering_source"]["target_release_id"],
+            "current_release_id": registry["active"]["target_release_id"],
             "activation_authorized": False, "deployment_authorized": False}
+
+
+def runtime_supersession(registry, runtime_commit):
+    from scripts import clientflow_closed_correction_startup as correction
+    from service1.clientflow_fleet_machine_scope import PROOF_ENV as fleet_env
+    return superseded_observation(registry, runtime_commit=runtime_commit,
+        proof=os.environ.get(correction.PROOF_ENV), fleet_proof=os.environ.get(fleet_env))
 
 
 def observe_runtime():
@@ -153,16 +181,15 @@ def observe_runtime():
             and Path("/run/display-postgres").is_dir()
             and re.fullmatch(r"[a-f0-9]{40}", deployed), "Expected deployed single-node runtime")
     try:
-        from scripts import clientflow_closed_correction_startup as correction
         registry = managed.load_registry()
-        superseded = superseded_observation(registry, runtime_commit=deployed,
-            proof=os.environ.get(correction.PROOF_ENV))
+        superseded = runtime_supersession(registry, deployed)
         if superseded is not None:
             return superseded
         draft, _ = load_next_rotation_draft()
         pinned, _, _, _ = reviewed_next_transition()
         require(pinned == {**draft, "activation_enabled": True}, "Restore-only startup pin differs")
         post_rotation = registry == draft["new_registry"]
+        require(post_rotation or registry == draft["old_registry"], "Unknown rotation registry")
     except Exception as exc:
         raise RotationObservationPending("source_pin") from exc
     try:
