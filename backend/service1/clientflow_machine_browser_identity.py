@@ -225,6 +225,29 @@ def _live(caller_identity):
     return current_scope(caller_identity["runtime_commit"])
 
 
+def begin_observer_refresh():
+    """Atomically exclude a new signed read while invalidating a snapshot.
+
+    issue, verify, both reads and finalize use this exact lock. Never hold it
+    during the observer subprocess. An expired challenge or lease cannot
+    postpone work. An abandoned client has only its original lifetime.
+    """
+    from . import clientflow_qualification_evidence_snapshot as snapshot
+    if not _lock.acquire(blocking=False):
+        return False
+    try:
+        now = int(time.time())
+        if ((_pending is not None and _pending["document"]["expires_at"] > now)
+                or (_verified is not None and _verified["lease"]["expires_at"] > now)):
+            return False
+        # A concurrent issue after unlocking will find no snapshot and
+        # cannot establish a scope until a complete new report is published.
+        snapshot.clear()
+        return True
+    finally:
+        _lock.release()
+
+
 def issue(caller_identity, public_key):
     global _pending, _verified
     require(isinstance(public_key, str) and DIGEST.fullmatch(public_key))

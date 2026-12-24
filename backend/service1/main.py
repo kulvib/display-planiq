@@ -346,12 +346,11 @@ def observe_next_rotation_once() -> bool:
             return False
         report = json.loads(result.stdout)
         if isinstance(report, dict) and report.get("mode") == "historical_next_rotation_superseded":
-            from scripts import clientflow_closed_correction_startup as correction
             from .clientflow_managed_release_registry import load_registry
-            from scripts.clientflow_next_rotation_review import superseded_observation
-            expected = superseded_observation(load_registry(), runtime_commit=deployed,
-                proof=os.environ.get(correction.PROOF_ENV))
-            if expected is None or report != expected:
+            from scripts.clientflow_next_rotation_review import runtime_supersession
+            expected = runtime_supersession(load_registry(), deployed)
+            if (expected is None or report != expected or report.get("activation_authorized") is not False
+                    or report.get("deployment_authorized") is not False):
                 return False
             release_logger.info("next_rotation_observation_superseded runtime=%s previous=%s current=%s",
                 deployed, report["superseded_release_id"], report["current_release_id"])
@@ -374,7 +373,7 @@ def observe_next_rotation_once() -> bool:
             release_logger.info("next_rotation_observation_ready plan=%s runtime=%s activation_authorized=false",
                         report["plan_sha256"], deployed)
         return True
-    except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+    except (ValueError, KeyError, RuntimeError, TypeError, OSError, subprocess.SubprocessError):
         release_logger.info("next_rotation_observation_pending runtime=%s reason=observer_unavailable", deployed)
         return False
 
@@ -388,7 +387,13 @@ def observe_machine_qualification_once() -> None:
     from time import monotonic
     from . import clientflow_qualification_evidence_snapshot as snapshot
     started = monotonic()
-    snapshot.clear()  # Never serve an older observation after a failed refresh.
+    from .clientflow_machine_browser_identity import begin_observer_refresh
+    if not begin_observer_refresh():
+        # Coalesce rather than reissuing a consumed signature or doing a
+        # second DB scan. The next normal maintenance pass tries again.
+        snapshot.request_refresh()
+        logging.getLogger("uvicorn.error").info("machine_observation_deferred reason=signed_browser")
+        return
     release_logger = logging.getLogger("uvicorn.error")
     script = Path("/opt/display/scripts/clientflow_qualification_runtime_observer.py")
     deployed = os.environ.get("RENDER_GIT_COMMIT", "")
@@ -465,13 +470,11 @@ def observe_machine_qualification_once() -> None:
                                 deployed, rid, scope["approved_fleet_count"], counts["observed_clients"])
         rollback = report.get("rollback_observation")
         if rollback is not None:
-            from .clientflow_machine_rollback_summary import log_summary
+            from .clientflow_machine_rollback_summary import log_observation
             try:
-                candidates = log_summary(rollback)
+                log_observation(release_logger, deployed, rid, rollback)
             except (ValueError, TypeError, KeyError):
                 return
-            release_logger.info("machine_rollback_observation runtime=%s release=%s state=%s candidates=%s rollback_authorized=false",
-                                deployed, rid, rollback["state"], candidates)
     except (ValueError, KeyError, OSError, subprocess.SubprocessError):
         release_logger.info("machine_qualification_observation_pending runtime=%s", deployed)
 
@@ -568,7 +571,7 @@ def attempt_machine_rollback_cycle_once() -> None:
         release_logger.info("machine_rollback_cycle_pending runtime=%s reason=coordinator_unavailable", deployed)
 
 
-async def release_inventory_maintenance_loop() -> None:
+async def release_inventory_maintenance_loop(workload: asyncio.Lock) -> None:
     scans = 0
     observed = False
     while True:
@@ -579,22 +582,27 @@ async def release_inventory_maintenance_loop() -> None:
             from .routers.terminal import terminal_qualification_tick
             from .routers.remote_desktop_v2 import file_qualification_tick
             await asyncio.gather(terminal_qualification_tick(), file_qualification_tick())
-            if not observed and (scans == 2 or scans % 5 == 0):
-                observed = await asyncio.to_thread(observe_next_rotation_once)
-            # The historical post-rotation inventory may no longer match after
-            # installation or recovery. The independent read-only qualifier must
-            # still observe the new actual state after an API restart.
-            periodic = scans == 2 or scans % 5 == 0
-            if periodic:
-                await asyncio.to_thread(attempt_machine_install_once)
-                await asyncio.to_thread(attempt_machine_rollback_cycle_once)
-            # Advance the independent read-only measurement on the next normal
-            # maintenance pass after committed evidence. The same serial loop
-            # bounds load; periodic observation remains the loss/restart fallback.
-            from .clientflow_qualification_evidence_snapshot import take_refresh_request
-            requested = take_refresh_request()
-            if periodic or requested:
-                await asyncio.to_thread(observe_machine_qualification_once)
+            # Wait outside all SQL transactions. One FIFO slot per service
+            # lifespan covers the CPU-heavy subprocess and the full physical
+            # RD attempt including closure. Leave inventory, file/terminal
+            # ticks and the independent Status channel outside the slot.
+            async with workload:
+                if not observed and (scans == 2 or scans % 5 == 0):
+                    observed = await asyncio.to_thread(observe_next_rotation_once)
+                # The historical post-rotation inventory may no longer match after
+                # installation or recovery. The independent read-only qualifier must
+                # still observe the new actual state after an API restart.
+                periodic = scans == 2 or scans % 5 == 0
+                if periodic:
+                    await asyncio.to_thread(attempt_machine_install_once)
+                    await asyncio.to_thread(attempt_machine_rollback_cycle_once)
+                # Advance the independent read-only measurement on the next normal
+                # maintenance pass after committed evidence. The same serial loop
+                # bounds load; periodic observation remains the loss/restart fallback.
+                from .clientflow_qualification_evidence_snapshot import take_refresh_request
+                requested = take_refresh_request()
+                if periodic or requested:
+                    await asyncio.to_thread(observe_machine_qualification_once)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -654,12 +662,14 @@ async def visual_qualification_loop(marker_wakeup: asyncio.Event) -> None:
                 type(exc).__name__)
 
 
-async def functional_rdp_qualification_loop() -> None:
+async def functional_rdp_qualification_loop(workload: asyncio.Lock) -> None:
     while True:
         try:
             await asyncio.sleep(30)
             from .routers.remote_desktop_v2 import functional_qualification_tick
-            await functional_qualification_tick()
+            # No job, lease, deadline or attempt is allocated while waiting.
+            async with workload:
+                await functional_qualification_tick()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -724,11 +734,12 @@ async def lifespan(app: FastAPI):
     cleanup_task = asyncio.create_task(refresh_token_cleanup_loop())
     season_task = asyncio.create_task(season_maintenance_loop())
     incident_task = asyncio.create_task(operational_incident_loop())
-    release_inventory_task = asyncio.create_task(release_inventory_maintenance_loop())
+    workload = asyncio.Lock()
+    release_inventory_task = asyncio.create_task(release_inventory_maintenance_loop(workload))
     marker_wakeup = asyncio.Event()
     browser_qualification_task = asyncio.create_task(browser_qualification_loop(marker_wakeup))
     visual_qualification_task = asyncio.create_task(visual_qualification_loop(marker_wakeup))
-    functional_rdp_task = asyncio.create_task(functional_rdp_qualification_loop())
+    functional_rdp_task = asyncio.create_task(functional_rdp_qualification_loop(workload))
     try:
         yield
     finally:

@@ -632,12 +632,14 @@ def test_media_denials_report_fixed_stage_without_request_data(monkeypatch, tmp_
     def lane_guard(*args, **kwargs):
         if damage == "lane":
             raise ValueError(private)
+        return (2 if damage == "count" else 1), []
 
     monkeypatch.setattr(lane, "current_lane", lane_guard)
     row = viewer(ended=0 if damage == "viewer" else None,
                  created=-200 if damage == "expired" else 0)
-    monkeypatch.setattr(lane, "viewer_rows", lambda *args: [row])
-    monkeypatch.setattr(media, "active_viewer_count", lambda *args: 2 if damage == "count" else 1)
+    inventories = []
+    monkeypatch.setattr(lane, "viewer_rows", lambda *args: inventories.append(1) or [row])
+    monkeypatch.setattr(media, "active_viewer_count", lambda *args: pytest.fail("duplicate count"))
     monkeypatch.setattr(media, "current_generation", lambda *args: SimpleNamespace(
         id=generation, state="stopped" if damage == "generation" else "running"))
     monkeypatch.setattr(lane, "safe_client_dir", lambda cid: str(tmp_path))
@@ -661,6 +663,7 @@ def test_media_denials_report_fixed_stage_without_request_data(monkeypatch, tmp_
                 b"synthetic-video", "video/mp2t")
             assert lane.read_live_media(None, job, ROOT, "index.m3u8", now=NOW) == (
                 bound, "application/vnd.apple.mpegurl")
+            assert inventories == [1, 1]
         else:
             with pytest.raises((ValueError, OSError)):
                 lane.read_live_media(None, job, ROOT, requested, now=NOW)
@@ -709,7 +712,7 @@ def test_rotated_manifest_membership_is_exact_viewer_generation_and_time_bounded
     for file in (name,newer,unrelated):
         (tmp_path/file).write_bytes(b"synthetic-video")
     publish(name,1)
-    monkeypatch.setattr(lane,"current_lane",lambda *a,**k:None)
+    monkeypatch.setattr(lane,"current_lane",lambda *a,**k:(1, []))
     getter=[viewer()]
     monkeypatch.setattr(lane,"viewer_rows",lambda *a:getter)
     monkeypatch.setattr(media,"active_viewer_count",lambda *a:1)
@@ -754,3 +757,119 @@ def test_running_requires_live_bound_manifest_before_player_start(monkeypatch, t
         assert lane.playback_state(3, generation) == ("running" if ident == generation.id else "starting")
     playlist.unlink()
     assert lane.playback_state(3, generation) == "starting"
+
+
+def test_live_lane_checks_one_inventory_per_request(monkeypatch):
+    from contextlib import nullcontext
+    calls = []
+    job = SimpleNamespace(client_id=3, session_id=SID, bound={"runtime_commit":"c"*40})
+    session = SimpleNamespace(exec=lambda stmt: SimpleNamespace(first=lambda: None))
+    monkeypatch.setattr(lane.managed, "lock_system_client", lambda *a: calls.append("lock"))
+    monkeypatch.setattr(lane, "ExecutionObservation", lambda *a: nullcontext())
+    monkeypatch.setattr(lane, "exact_relay", lambda *a, **k: (None, BINDING))
+    monkeypatch.setattr(lane.managed, "require_quiescent_release_authority",
+                        lambda *a, **k: calls.append(("batch", k["batch"])))
+    monkeypatch.setattr(lane, "journal", lambda *a: trace()[:2])
+    monkeypatch.setattr(lane.marker, "has_active_job", lambda *a: False)
+    monkeypatch.setattr(media, "explicit_stop_latched", lambda *a: False)
+    monkeypatch.setattr(media, "active_viewer_count", lambda *a: calls.append("count") or 1)
+    monkeypatch.setattr(media, "ephemeral_viewer_keys", lambda *a, **k: set())
+    assert lane.current_lane(session, job, now=NOW)[0] == 1
+    assert calls == ["lock", ("batch", True), "count"]
+    monkeypatch.setattr(media, "ephemeral_viewer_keys", lambda *a, **k: {("other", "foreign")})
+    with pytest.raises(ValueError, match="Foreign Livestream"):
+        lane.current_lane(session, job, now=NOW)
+    assert calls == ["lock", ("batch", True), "count"] * 2
+
+
+@pytest.mark.parametrize("blocked", [None, *range(10)])
+def test_batched_quiescence_checks_every_blocker_in_one_query(monkeypatch, blocked):
+    from service1 import clientflow_retention_reservation as retention
+    from sqlalchemy.dialects import postgresql
+    order = []
+    monkeypatch.setattr(retention, "require_no_pending", lambda *_: order.append("retention"))
+
+    def execute(query):
+        if not order or order[-1] != "retention":
+            order.append("recovery")
+            return SimpleNamespace(all=lambda: [])
+        sql = str(query.compile(dialect=postgresql.dialect()))
+        assert sql.count("EXISTS (SELECT") >= 10
+        assert len(query.selected_columns) == 10
+        order.append("checks")
+        return SimpleNamespace(one=lambda: tuple(i == blocked for i in range(10)))
+
+    def run():
+        lane.managed.require_quiescent_release_authority(SimpleNamespace(exec=execute), now=NOW, batch=True)
+
+    if blocked is None:
+        run()
+        assert order == ["retention", "checks", "recovery"]
+    else:
+        with pytest.raises(lane.managed.ManagedRolloutDenied):
+            run()
+        assert order == ["retention", "checks"]
+
+
+@pytest.mark.parametrize("first", ["rd", "maintenance"])
+def test_periodic_work_never_overlaps_a_live_exercise(monkeypatch, first):
+    import asyncio
+    from service1 import main, clientflow_qualification_evidence_snapshot as snapshot
+    from service1.routers import remote_desktop_v2, terminal
+
+    async def simulate():
+        order = []
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        queued = asyncio.Event()
+        workload = asyncio.Lock()
+
+        async def hold(name):
+            order.append(name)
+            if name == first:
+                entered.set()
+                await release.wait()
+            order.append(name+" done")
+
+        async def rd():
+            await hold("rd")
+
+        async def noop():
+            pass
+
+        async def run(fn):
+            if fn is main.observe_machine_qualification_once:
+                await hold("maintenance")
+            else:
+                assert fn is main.maintain_release_inventory_once
+
+        seen = set()
+        async def tick(seconds):
+            if seconds in seen:
+                raise asyncio.CancelledError
+            seen.add(seconds)
+            if len(seen) == 2:
+                queued.set()
+
+        monkeypatch.setattr(main, "asyncio", SimpleNamespace(
+            sleep=tick, gather=asyncio.gather, to_thread=run, CancelledError=asyncio.CancelledError))
+        monkeypatch.setattr(remote_desktop_v2, "functional_qualification_tick", rd)
+        monkeypatch.setattr(remote_desktop_v2, "file_qualification_tick", noop)
+        monkeypatch.setattr(terminal, "terminal_qualification_tick", noop)
+        monkeypatch.setattr(snapshot, "_refresh_requested", True)
+        tasks = {"rd":main.functional_rdp_qualification_loop,
+                 "maintenance":main.release_inventory_maintenance_loop}
+        second = next(k for k in tasks if k != first)
+        a = asyncio.create_task(tasks[first](workload))
+        await entered.wait()
+        b = asyncio.create_task(tasks[second](workload))
+        await queued.wait()
+        await asyncio.sleep(0)
+        assert order == [first]
+        release.set()
+        results = await asyncio.gather(a, b, return_exceptions=True)
+        assert all(isinstance(exc, asyncio.CancelledError) for exc in results)
+        assert order == [first, first+" done", second, second+" done"]
+        assert not workload.locked() and not snapshot.take_refresh_request()
+
+    asyncio.run(asyncio.wait_for(simulate(), 5))

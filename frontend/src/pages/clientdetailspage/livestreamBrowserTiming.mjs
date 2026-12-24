@@ -66,7 +66,7 @@ export function hlsHttpTransportLabel(url, base) {
   } catch { return null; }
 }
 
-export function createHlsReserveController(video, { onReady = () => {}, onBuffering = () => {}, onTapRequired = () => {}, onSnapshot = () => {}, now = () => performance.now() } = {}) {
+export function createHlsReserveController(video, { recoverDisjointRefill = false, onReady = () => {}, onBuffering = () => {}, onTapRequired = () => {}, onSnapshot = () => {}, now = () => performance.now() } = {}) {
   let duration = 2;
   let segments = 2;
   let phase = "priming";
@@ -135,8 +135,30 @@ export function createHlsReserveController(video, { onReady = () => {}, onBuffer
     if (disposed || liveRecoveryHeld || hidden()) return false;
     if (phase === "playing") { regulate(); publish(); return false; }
     publish();
-    if (pending || blocked || video.seeking || video.readyState < 2) return false;
-    if (!enough(buffer())) return false;
+    if (pending || blocked || video.seeking) return false;
+    const current = buffer();
+    if (!enough(current)) {
+      // A paused playhead cannot cross a missing segment by itself. Move
+      // forward only after an underrun, and only to a separate range that
+      // already meets the complete adaptive reserve on its own. The seeked
+      // event must pass the normal gate again before play() can run.
+      if (recoverDisjointRefill && phase === "refilling" && video.paused) {
+        try {
+          const ranges = video.buffered;
+          const after = current?.end ?? video.currentTime;
+          for (let i = ranges.length - 1; i >= 0; i--) {
+            const start = ranges.start(i);
+            const end = ranges.end(i);
+            if (start > after + 0.05 && Number.isFinite(end) && end - start >= minimum()) {
+              video.currentTime = end - minimum();
+              break;
+            }
+          }
+        } catch { /* MediaSource detached during teardown. */ }
+      }
+      return false;
+    }
+    if (video.readyState < 2) return false;
     if (!ready) {
       ready = true;
       onReady();

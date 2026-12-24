@@ -231,6 +231,9 @@ class CoordinatedFixture:
         self.short_switch_visible=False
         self.short_switch_finished=False
         self.advertised=set()
+        self.reader=None
+        self.reader_session=str(uuid.uuid4())
+        self.served_history_hits=0
         self.lock=threading.Lock()
         self.leases={}
         self.events=[]
@@ -295,6 +298,8 @@ class CoordinatedFixture:
                 assert len(self.leases)==3
                 self.closed=True
                 self.counts["close"]+=1
+                if self.reader is not None:
+                    self.reader.retire(1,self.reader_session)
                 for lease in self.leases.values():
                     lease["ended"]=True
                 return b'{"closed":true}',"application/json"
@@ -336,6 +341,8 @@ class CoordinatedFixture:
                     lease["ended"]=True
                     self.events.append((viewer,value["source"],now))
                 result={"viewer_id":viewer,"retired":True}
+                if self.reader is not None:
+                    self.reader.retire(1,self.reader_session,viewer)
                 self.counts["leave"]+=1
             else:
                 assert operation=="media" and self.started is not None
@@ -345,6 +352,7 @@ class CoordinatedFixture:
                     self.counts["hidden_media"]+=1
                 name=value["name"]
                 playlist=self._playlist(now)
+                reader_key=(1,self.reader_session,viewer,self.generation)
                 if name=="index.m3u8":
                     if self.transient_manifest_denial and not self.counts["transient_manifest_denied"]:
                         # One bounded synthetic temporary unavailability via
@@ -353,12 +361,15 @@ class CoordinatedFixture:
                         self.counts["transient_manifest_denied"]+=1
                         raise ValueError("Synthetic temporary manifest unavailability")
                     self.counts["manifest"]+=1
+                    if self.reader is not None:
+                        self.reader.remember(reader_key,{line.decode("ascii") for line in
+                            playlist.splitlines() if line.startswith(b"g-")})
                     self.advertised.update(line for line in playlist.splitlines()
                                            if line.startswith(b"g-"))
                     return playlist,"application/vnd.apple.mpegurl"
                 match=re.fullmatch("g-"+re.escape(self.generation)+r"-(segment-[0-9]{9}\.ts)",name)
                 assert match is not None
-                if (self.challenge_state=="armed" and len(self.leases)==1
+                if (self.reader is None and self.challenge_state=="armed" and len(self.leases)==1
                         and name.encode("ascii") in self.advertised
                         and (not self.replay_publication or name.encode("ascii") not in playlist)):
                     # The empirical profile must naturally roll over the
@@ -380,12 +391,14 @@ class CoordinatedFixture:
                     assert (self.folder/match[1]).is_file()
                     self.challenge_state="denied"
                     self.counts["short_switch_rollover_denied"]+=1
-                # The live server validates a segment against the *current*
-                # manifest, not against one the browser read before a tab
-                # switch. An on-disk segment alone is not media authority.
+                # Always run the strict current-playlist proof. The separate
+                # process with a served window additionally exercises the
+                # exact server reader with this viewer and generation.
                 if name.encode("ascii") not in playlist:
-                    self.counts["playlist_rollover_denied"]+=1
-                    raise ValueError("Fixture media name outside current manifest")
+                    if self.reader is None or not self.reader.permits(reader_key,name):
+                        self.counts["playlist_rollover_denied"]+=1
+                        raise ValueError("Fixture media name outside current manifest")
+                    self.served_history_hits+=1
                 raw=(self.folder/match[1]).read_bytes()
                 self.counts["segment"]+=1
                 if self.short_switch_visible:
@@ -661,7 +674,7 @@ class FixtureWorkerWire:
         assert self.local.coordinated_pending is None
 
 
-async def prove_coordinated(raw):
+async def prove_coordinated(raw,*,served_window=False):
     """Run the exact worker routine against synthetic HLS and an owned RD stand-in.
 
     The real RDP WASM startup proof remains a separate mandatory CI step.
@@ -690,6 +703,9 @@ async def prove_coordinated(raw):
         # and representative 0.72s response delay to complete the lifecycle.
         fixture=CoordinatedFixture(folder,response_delay=.72,challenge_short_switch=True,
                                    replay_publication=True,transient_manifest_denial=True)
+        if served_window:
+            from service1.clientflow_coordinated_viewer import ManifestReadWindow
+            fixture.reader=ManifestReadWindow()
         print("COORDINATED_CI_REPLAY="+json.dumps({
             "published_window":LOW_LATENCY_SEGMENT_WINDOW,
             "publication_samples":len(PUBLISHED_TAIL_PROFILE),
@@ -772,8 +788,15 @@ async def prove_coordinated(raw):
                     assert await wire.local.coordinated({"operation":"close"})==(
                         b'{"closed":true}',"application/json")
 
+                progress=[]
+                resumed_at=None
                 real_phase=worker.startup_phase
                 def observed_phase(phase):
+                    nonlocal resumed_at
+                    if phase=="coordinated_resumed":
+                        resumed_at=time.monotonic()
+                    if phase=="coordinated_absolute_expiry_verified":
+                        resumed_at=None
                     if phase=="coordinated_short_switch_verified":
                         with fixture.lock:
                             # The deterministic rollover probe above still
@@ -803,7 +826,10 @@ async def prove_coordinated(raw):
                     result=await real_rpc(peer,ident,method,combined)
                     value=result.get("result",{}).get("value")
                     if isinstance(value,dict) and set(value)=={"state","detail"}:
-                        trace.add("video",sample=compact_media_sample(value["detail"]))
+                        sample=compact_media_sample(value["detail"])
+                        trace.add("video",sample=sample)
+                        if resumed_at is not None and sample:
+                            progress.append((time.monotonic()-resumed_at,sample))
                         result["result"]["value"]=value["state"]
                     return result
 
@@ -816,6 +842,34 @@ async def prove_coordinated(raw):
                 assert fixture.short_switch_finished and fixture.counts["short_switch_current_segment"]>=1
                 assert fixture.counts["short_switch_rollover_denied"] in {0,1}
                 assert fixture.counts["playlist_rollover_denied"]>=fixture.counts["short_switch_rollover_denied"]
+                # Both the strict and server-window replay must recover.
+                if served_window:
+                    assert fixture.served_history_hits>0
+                assert progress
+                advances=[]
+                for (at,a),(bt,b) in zip(progress,progress[1:]):
+                    if (bt-at<2.5 and a["visible"] and b["visible"] and not b["paused"]
+                            and b["phase"]=="playing" and b["time"]>a["time"]
+                            and b["frames"]-b["dropped"]>a["frames"]-a["dropped"]):
+                        advances.append(bt)
+                duration=progress[-1][0]
+                times=[0,*advances,duration]
+                gap=max(b-a for a,b in zip(times,times[1:]))
+                label="COORDINATED_SERVED_WINDOW" if served_window else "COORDINATED_STRICT_WINDOW"
+                print(f"{label} hits={fixture.served_history_hits} "
+                      f"advances={len(advances)} duration={duration:.1f} longest_gap={gap:.1f}",flush=True)
+                assert duration>60 and advances and gap<22, "No sustained progress in resumed replay"
+                # After the variable-latency burst the agent takes about
+                # 720 ms per exchange. A frozen child and a working restart
+                # must never qualify as a sustained playback regression pass.
+                tail_start=duration-40
+                late=[t for t in advances if t>=tail_start]
+                bounds=[tail_start,*late,duration]
+                tail_gap=max(b-a for a,b in zip(bounds,bounds[1:]))
+                print(f"COORDINATED_STEADY_PROGRESS advances={len(late)} "
+                      f"seconds=40 longest_gap={tail_gap:.1f}",flush=True)
+                assert len(advances)>=duration*0.5, "Insufficient playback during the burst replay"
+                assert len(late)>=30 and tail_gap<6, "Playback did not stabilize after the burst"
                 assert fixture.counts["hidden_media"]==0, "Hidden viewer issued fresh media requests"
                 assert fixture.counts["transient_manifest_denied"]==1, "Temporary unavailability never exercised"
                 with local_http_lock:
@@ -873,12 +927,13 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--archive",required=True,type=Path)
     parser.add_argument("--coordinated",action="store_true")
+    parser.add_argument("--served-window",action="store_true")
     args=parser.parse_args()
     with args.archive.open("rb") as stream:
         raw=stream.read(assets.MAX_ARCHIVE+1)
     if not 0<len(raw)<=assets.MAX_ARCHIVE:
         raise SystemExit("Qualification archive size differs")
     if args.coordinated:
-        asyncio.run(asyncio.wait_for(prove_coordinated(raw),timeout=450))
+        asyncio.run(asyncio.wait_for(prove_coordinated(raw,served_window=args.served_window),timeout=450))
     else:
         asyncio.run(asyncio.wait_for(prove(raw),timeout=160))
