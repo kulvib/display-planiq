@@ -22,6 +22,7 @@ const GEN="12345678-1234-4234-8234-123456789abc";
 const viewerPattern=/^cf-viewer-v3-([a-f0-9]{32})-([a-f0-9]{32})$/;
 const transitions=[],leases=new Map();
 let deniedFragment=false,refreshed=false,startingBeats=0;
+let midFailureAt=0,midRefresh=false;
 let invalid=null,started=0,child,ls,other,server;
 const key=(id,source)=>id+" "+source;
 async function until(fn,ms=20000){
@@ -107,6 +108,15 @@ try{
       if(m){
         const lease=leases.get(m[1]);
         if(!lease||lease.ended){reply(res,409,"text/plain","");return;}
+        if(leases.size===2&&m[3]&&!midFailureAt&&performance.now()-started>100000){
+          midFailureAt=performance.now();
+          await delay(6000);
+          reply(res,503,"text/plain","");return;
+        }
+        if(leases.size===2&&midFailureAt){
+          if(m[2]==="index.m3u8")midRefresh=true;
+          if(m[3])assert.ok(midRefresh,"resumed fragment replayed before refresh");
+        }
         if(leases.size===3){
           assert.equal(startingBeats,2);
           if(m[3]&&!deniedFragment){
@@ -160,11 +170,11 @@ try{
   const surface='[data-testid="coordinated-livestream"]';
   const state=()=>ls.evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(surface)});
     return e?{phase:e.dataset.phase,id:e.dataset.viewerId,generation:e.dataset.generationId}:null;})()`);
-  async function playing(previous=null){
+  async function playing(previous=null,timeout=22000){
     const value=await until(async()=>{
       const v=await state();
       return v?.phase==="playing"&&v.id&&v.id!==previous&&v.generation===GEN?v:false;
-    },22000);
+    },timeout);
     const proof=await ls.evaluate(`new Promise(resolve=>{
       const v=document.getElementById("coordinated-video");let first=null;
       const timer=setTimeout(()=>resolve(false),4000);
@@ -186,10 +196,10 @@ try{
   const initialHide=performance.now();
   await activate(other,target.targetId,ls);
   const hidden=await until(()=>transitions.find(x=>x.id===root&&x.source.startsWith("desktop_hidden:")),5000);
-  await delay(Math.max(0,26000-(performance.now()-initialHide)));
+  await delay(Math.max(0,28000-(performance.now()-initialHide)));
   await activate(ls,first.id,other);
   const returned=await until(()=>transitions.find(x=>x.id===root&&x.at>hidden.at&&x.source.startsWith("desktop_visible:")),5000);
-  assert.ok(returned.at-hidden.at>=24000&&returned.at-hidden.at<30000);
+  assert.ok(returned.at-hidden.at>=27000&&returned.at-hidden.at<30000);
   assert.equal(await playing(),root);
   assert.ok(!leases.get(root).ended);
   await activate(other,target.targetId,ls);
@@ -200,6 +210,14 @@ try{
   await activate(ls,first.id,other);
   const resumed=await playing(root);
   assert.equal(viewerPattern.exec(resumed)[1],viewerPattern.exec(root)[1]);
+  // Check real frames well into the resumed window. An HTTP heartbeat,
+  // frozen last frame or playback immediately after restart is insufficient.
+  for(const offset of [90000,112000,132000,152000,166000]){
+    await delay(Math.max(0,started+offset-performance.now()));
+    assert.equal(await playing(null,6000),resumed);
+    if(offset>100000)assert.ok(midFailureAt&&midRefresh);
+  }
+  console.log("COORDINATED_RESUMED_PROGRESS=PASS (five frame checks including recovery)");
   // The installed worker reads the overlay immediately upon expiry. Do
   // not hide a teardown race by waiting for a separate HTTP round trip.
   await until(async()=>(await state())?.phase==="expired",185000);

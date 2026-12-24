@@ -55,6 +55,7 @@ function CoordinatedLivestream(){
   const [observed,setObserved]=useState(null);
   const [restartFrame,setRestartFrame]=useState(null);
   const [recovery,setRecovery]=useState(0);
+  const [contactFailed,setContactFailed]=useState(false);
   const [failed,setFailed]=useState(false);
   const desktop=useDesktopLivestreamSession(true,"coordinated",true,
     reason=>retireRef.current?.(reason));
@@ -91,8 +92,9 @@ function CoordinatedLivestream(){
         ready=value.generation_state==="running";
         contactRetry.success();
         setContact(value);
-        setFailed(false);
-      },()=>{if(!disposed){contactRetry.failure();setFailed(true);}},{replace:transition});
+        // A live lease does not prove that the media player recovered.
+        setContactFailed(false);
+      },()=>{if(!disposed){contactRetry.failure();setContactFailed(true);}},{replace:transition});
     }
     const change=()=>{beat(true);lane.wake();};
     const focus=()=>beat();
@@ -122,6 +124,7 @@ function CoordinatedLivestream(){
   // commit. Retire the video in that commit, before any passive effect.
   useLayoutEffect(()=>{
     if(!active||!running||!id||!generation||!canView(revision))return undefined;
+    setFailed(false); // New player instance, not a periodic heartbeat.
     if(!Hls.isSupported()){setFailed(true);return undefined;}
     const element=video.current;
     let disposed=false;
@@ -202,7 +205,7 @@ function CoordinatedLivestream(){
     };
   },[active,running,id,generation,revision,recovery,canView,presenceSource,lane,staleRecovery]);
 
-  const phase=expired?"expired":!active?"inactive":failed?"failed":
+  const phase=expired?"expired":!active?"inactive":(contactFailed||failed)?"failed":
     observed?.progressed?"playing":"waiting";
   return <main data-testid="coordinated-livestream" data-phase={phase}
     data-viewer-id={active&&id||""} data-generation-id={active&&generation||""}

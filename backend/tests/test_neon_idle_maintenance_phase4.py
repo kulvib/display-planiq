@@ -154,8 +154,10 @@ def _qualification_maintenance_events(monkeypatch, *, notifications=(), during_o
     monkeypatch.setattr(main, "attempt_machine_install_once", lambda: events.append(("installation", scans)))
     monkeypatch.setattr(main, "attempt_machine_rollback_cycle_once", lambda: events.append(("rollback_cycle", scans)))
     monkeypatch.setattr(main, "observe_machine_qualification_once", observe)
+    workload = asyncio.Lock()
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(main.release_inventory_maintenance_loop())
+        asyncio.run(main.release_inventory_maintenance_loop(workload))
+    assert not workload.locked()
     assert [scan for kind, scan in events if kind == "inventory"] == [1, 2, 3, 4, 5]
     assert [scan for kind, scan in events if kind == "terminal"] == [1, 2, 3, 4, 5]
     assert [scan for kind, scan in events if kind == "file"] == [1, 2, 3, 4, 5]
