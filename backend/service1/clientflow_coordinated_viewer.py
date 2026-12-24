@@ -6,7 +6,7 @@ must own the existing authenticated live relay, and the same client lock
 serializes every actual viewer mutation with ordinary Livestream operations.
 """
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import logging
 import time
 import threading
@@ -613,6 +613,24 @@ def validate_short_hidden_bounds(value, short_hidden_ms, server_short_ms):
             "Bounded browser hidden interval differs from authenticated server chronology")
 
 
+class ReceiptRejected(ValueError):
+    """Only internal, fixed phase names may reach the service log."""
+
+    def __init__(self, stage):
+        super().__init__("Coordinated receipt rejected")
+        self.stage = stage
+
+
+@contextmanager
+def _receipt_step(stage):
+    try:
+        yield
+    except ReceiptRejected:
+        raise
+    except Exception as exc:
+        raise ReceiptRejected(stage) from exc
+
+
 def verify_browser_receipt(value, rows, *, sid, binding, now):
     """Correlate the owned browser receipt with the independent server trace.
 
@@ -620,7 +638,8 @@ def verify_browser_receipt(value, rows, *, sid, binding, now):
     current installation and functional RDP proof must be checked separately.
     """
     timings={}
-    verify_trace(rows,sid=sid,binding=binding,now=now,timings=timings)
+    with _receipt_step("viewer_trace"):
+        verify_trace(rows,sid=sid,binding=binding,now=now,timings=timings)
     legacy_fields={"root","child","restart","generations",
         "video_geometry","short_hidden_ms","long_hidden_ms","absolute_ms"}
     require(isinstance(value,dict),"Exact coordinated browser receipt required")
@@ -630,31 +649,36 @@ def verify_browser_receipt(value, rows, *, sid, binding, now):
          and set(value)==legacy_fields|{"schema_version","short_hidden_bounds_ms"}),
         "Exact coordinated browser receipt required")
     if version==2:
-        validate_short_hidden_bounds(value["short_hidden_bounds_ms"],value["short_hidden_ms"],
-                                     timings["short_hidden_ms"])
-    root,child,restart=(value[k] for k in ("root","child","restart"))
-    require(root_id(root)==root and root_id(child)==root and child!=root
-            and root_id(restart)==restart and restart!=root,"Browser viewer identity differs")
-    receipts=[r.details for r in rows if r.event_type==TRANSITION and r.details["operation"]=="heartbeat"]
-    generations=value["generations"]
-    require(isinstance(generations,list) and len(generations)==3
-            and all(rd._uuid(g) for g in generations)
-            and all(any(r["viewer_id"]==identity and r["generation_id"]==generation
-                        for r in receipts) for identity,generation in zip((root,child,restart),generations)),
-            "Browser generation not in authenticated viewer journal")
-    geometry=value["video_geometry"]
-    require(isinstance(geometry,dict) and set(geometry)=={"width","height"}
-            and all(type(v) is int and 16<=v<=8192 for v in geometry.values())
-            and geometry["width"]*geometry["height"]<=32*1024*1024,
-            "Browser video geometry differs")
-    physical=binding["rd"]["physical_display"]
-    require(abs(geometry["width"]*physical["height"]-geometry["height"]*physical["width"])
-            <=max(physical.values())*4,"Browser video proportions differ")
-    for field,low,high in (("short_hidden_ms",24000,29999),("long_hidden_ms",29000,37000),
-                           ("absolute_ms",177000,185000)):
-        require(type(value[field]) is int and low<=value[field]<=high
-                and abs(value[field]-timings[field])<=RECEIPT_TOLERANCE_SECONDS*1000,
-                "Browser lifecycle timing differs from authenticated server chronology")
+        with _receipt_step("short_switch"):
+            validate_short_hidden_bounds(value["short_hidden_bounds_ms"],value["short_hidden_ms"],
+                                         timings["short_hidden_ms"])
+    with _receipt_step("viewer_identity"):
+        root,child,restart=(value[k] for k in ("root","child","restart"))
+        require(root_id(root)==root and root_id(child)==root and child!=root
+                and root_id(restart)==restart and restart!=root,"Browser viewer identity differs")
+    with _receipt_step("browser_generations"):
+        receipts=[r.details for r in rows if r.event_type==TRANSITION and r.details["operation"]=="heartbeat"]
+        generations=value["generations"]
+        require(isinstance(generations,list) and len(generations)==3
+                and all(rd._uuid(g) for g in generations)
+                and all(any(r["viewer_id"]==identity and r["generation_id"]==generation
+                            for r in receipts) for identity,generation in zip((root,child,restart),generations)),
+                "Browser generation not in authenticated viewer journal")
+    with _receipt_step("video_geometry"):
+        geometry=value["video_geometry"]
+        require(isinstance(geometry,dict) and set(geometry)=={"width","height"}
+                and all(type(v) is int and 16<=v<=8192 for v in geometry.values())
+                and geometry["width"]*geometry["height"]<=32*1024*1024,
+                "Browser video geometry differs")
+        physical=binding["rd"]["physical_display"]
+        require(abs(geometry["width"]*physical["height"]-geometry["height"]*physical["width"])
+                <=max(physical.values())*4,"Browser video proportions differ")
+    with _receipt_step("browser_timing"):
+        for field,low,high in (("short_hidden_ms",24000,29999),("long_hidden_ms",29000,37000),
+                               ("absolute_ms",177000,185000)):
+            require(type(value[field]) is int and low<=value[field]<=high
+                    and abs(value[field]-timings[field])<=RECEIPT_TOLERANCE_SECONDS*1000,
+                    "Browser lifecycle timing differs from authenticated server chronology")
     result={"browser_receipt_matches_server":True,"physical_qualification":False,
             "promotion_authorized":False,"deployment_authorized":False}
     if version==2:
@@ -705,39 +729,69 @@ def verify_generation_history(session, value, rows, *, client_id, now):
                     "created_at","started_at","last_manifest_at","last_upload_at"))
                 and type(generation.last_sequence) is int and generation.last_sequence>=0,
                 "Coordinated media publication history unavailable")
-        require(admitted<=utc(generation.created_at)<=utc(generation.started_at)<=closed
-                and utc(generation.started_at)<=utc(generation.last_manifest_at)
-                    <=utc(generation.last_upload_at)<=utc(now),
-                "Coordinated media publication chronology differs")
+        with _receipt_step("publication_chronology"):
+            require(admitted<=utc(generation.created_at)<=utc(generation.started_at)<=closed
+                    and utc(generation.started_at)<=utc(generation.last_manifest_at)
+                        <=utc(generation.last_upload_at),
+                    "Coordinated media publication chronology differs")
+        with _receipt_step("upload_cutoff"):
+            require(utc(generation.last_upload_at) <= utc(now),
+                    "Coordinated media publication chronology differs")
         # At least one real viewer heartbeat named this generation inside
         # the lane. Do not equate later publication alone with playback.
-        require(any(r.event_type==TRANSITION and r.details["operation"]=="heartbeat"
-                    and r.details["generation_id"]==ident
-                    and utc(generation.created_at)<=utc(r.created_at)<=closed for r in rows),
-                "Coordinated generation not observed inside viewer lane")
+        with _receipt_step("generation_heartbeat"):
+            require(any(r.event_type==TRANSITION and r.details["operation"]=="heartbeat"
+                        and r.details["generation_id"]==ident
+                        and utc(generation.created_at)<=utc(r.created_at)<=closed for r in rows),
+                    "Coordinated generation not observed inside viewer lane")
+
+
+def _receipt_time():
+    return datetime.now(timezone.utc)
 
 
 def record_browser_receipt(session, sid, bound, value, *, now):
-    """Persist only after the independent RD proof and owned viewer trace."""
+    """Store a completed exercise, never extend the retired relay.
+
+    The caller samples now before entering this transaction. It remains
+    the upper bound for the already completed RD and viewer journals.
+    Media publication also takes the Client row lock. After waiting for
+    that lock, use a fresh server clock for the live state we can now see.
+    """
     from .clientflow_qualification_media_overlap import journal as rd_journal
-    managed.lock_system_client(session,bound["client_id"])
-    with ExecutionObservation(session,bound["client_id"],bound["runtime_commit"],now) as observation:
-        require(rd.functional_context(session,bound["client_id"],runtime_commit=bound["runtime_commit"],
-                    now=now,execution=True,observation=observation)==bound,"Current RDP binding differs")
-        current=marker.context(session,bound["client_id"],runtime_commit=bound["runtime_commit"],
-                               now=now,execution=True,observation=observation)
-    transport,proof=rd_journal(session,sid,bound,now=now)
-    rows=journal(session,sid)
-    require(bool(rows) and not events(session,sid,rd.COORDINATED_BROWSER_PROOF),
-            "Missing or duplicate coordinated browser evidence")
-    binding=rows[0].details["binding"]
-    verified_binding_interval(session,sid,bound,binding,transport,proof,rows)
-    require(current==binding["livestream"],"Current Livestream binding differs")
-    verify_browser_receipt(value,rows,sid=sid,binding=binding,now=now)
-    verify_generation_history(session,value,rows,client_id=bound["client_id"],now=now)
-    session.add(RemoteDesktopSessionEvent(id=str(uuid.uuid4()),remote_desktop_session_id=sid,
-        event_type=rd.COORDINATED_BROWSER_PROOF,created_at=utc(now).replace(tzinfo=None),
-        details={"binding":binding,"rd_proof_id":proof.id,"receipt":value}))
+
+    with _receipt_step("client_lock"):
+        managed.lock_system_client(session, bound["client_id"])
+    with _receipt_step("observation_clock"):
+        observed_at = _receipt_time()
+        require(observed_at >= utc(now), "Server observation clock regressed")
+    with _receipt_step("rd_identity"):
+        with ExecutionObservation(session, bound["client_id"], bound["runtime_commit"], observed_at) as observation:
+            require(rd.functional_context(session, bound["client_id"], runtime_commit=bound["runtime_commit"],
+                    now=observed_at, execution=True, observation=observation) == bound, "Current RDP binding differs")
+            with _receipt_step("livestream_identity"):
+                current = marker.context(session, bound["client_id"], runtime_commit=bound["runtime_commit"],
+                                         now=observed_at, execution=True, observation=observation)
+    with _receipt_step("rd_journal"):
+        transport, proof = rd_journal(session, sid, bound, now=now)
+    with _receipt_step("viewer_journal"):
+        rows = journal(session, sid)
+        require(bool(rows), "Missing coordinated viewer evidence")
+        binding = rows[0].details["binding"]
+    with _receipt_step("duplicate"):
+        require(not events(session, sid, rd.COORDINATED_BROWSER_PROOF), "Duplicate coordinated browser evidence")
+    with _receipt_step("relay_interval"):
+        verified_binding_interval(session, sid, bound, binding, transport, proof, rows)
+    with _receipt_step("livestream_binding"):
+        require(current == binding["livestream"], "Current Livestream binding differs")
+    with _receipt_step("browser_receipt"):
+        verify_browser_receipt(value, rows, sid=sid, binding=binding, now=now)
+    with _receipt_step("generation_history"):
+        verify_generation_history(session, value, rows, client_id=bound["client_id"], now=observed_at)
+    with _receipt_step("journal_insert"):
+        session.add(RemoteDesktopSessionEvent(id=str(uuid.uuid4()), remote_desktop_session_id=sid,
+            event_type=rd.COORDINATED_BROWSER_PROOF, created_at=observed_at.replace(tzinfo=None),
+            details={"binding": binding, "rd_proof_id": proof.id, "receipt": value}))
 
 
 def child_window(value, rows):

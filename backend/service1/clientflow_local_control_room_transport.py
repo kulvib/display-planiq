@@ -616,7 +616,17 @@ def observe(session, client_id, *, runtime_commit, now, functional=None, windows
             windows = {}
             coordinated.observe_browser_receipt(session, client_id, functional,
                 runtime_commit=runtime_commit, now=now, windows=windows)
-        window = windows.get(functional["session_id"])
+        # Match the independent private read to the exact RD installation
+        # and credential before joining on the resumed media interval.
+        if windows:
+            require(set(windows) == {functional["session_id"]}
+                    and rd_bound["client_id"] == client_id == local_scope["client_id"]
+                    and functional["deployment_id"] == epoch.id == rd_bound["deployment_id"]
+                    and functional["runtime_commit"] == runtime_commit == rd_bound["runtime_commit"]
+                    and functional["boot_id"] == rd_bound["boot_id"]
+                    and functional["credential_id"] == rd_bound["credential_id"]
+                    and rd_bound["release_id"] == local_scope["release_id"])
+            window = windows[functional["session_id"]]
     _, sha = read_archive()
     journal = journal_rows(session, local_scope)
     issued, completed = history(journal, local_scope, now)
@@ -645,4 +655,5 @@ def observe(session, client_id, *, runtime_commit, now, functional=None, windows
             verified["coordinated_rd_livestream_control_pair_reverified"] = linked
             if verified.get("local_control_receipt_version") == 2:
                 verified["coordinated_bounded_tab_switch_reverified"] = linked
+                verified["coordinated_epoch_reverified"] = window is not None
     return selected

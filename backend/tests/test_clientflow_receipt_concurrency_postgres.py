@@ -515,3 +515,113 @@ def test_livestream_completion_ack_requires_real_committed_transaction(isolated_
         assert row.result==proof and row.completed_at==completed and viewer.ended_at==naive
         session.commit()
     assert len(proof_checks)==2
+
+
+def test_coordinated_receipt_waits_for_real_media_upload(isolated_postgres, monkeypatch, tmp_path):
+    """I663: the uploader owns Client first. Prove the wait in PostgreSQL.
+
+    Use a synthetic RD identity and completed exercise. Keep the actual HLS
+    writer, viewer journal, browser checks, generation lookup, unique receipt
+    check, commit and read-back. No test receipt leaves the disposable schema.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from service1 import clientflow_coordinated_viewer as lane
+    from service1 import clientflow_qualification_media_overlap as overlap
+    from service1.remote_desktop_v2_models import RemoteDesktopClient
+    from tests import test_clientflow_coordinated_viewer as fixture
+
+    engine, generation = isolated_postgres
+    configure_routes(monkeypatch, engine, tmp_path)
+    SQLModel.metadata.create_all(engine, tables=_fk_tables([lane.RemoteDesktopSessionEvent]))
+    epoch = datetime.now(timezone.utc) - timedelta(seconds=220)
+    sid = fixture.SID
+    bound = {key: "synthetic-" + key for key in overlap.SHARED}
+    bound.update(client_id=3, credential_id="synthetic-rd", runtime_commit="a"*40,
+                 physical_display={"width": 2560, "height": 1080})
+    transport = SimpleNamespace(id=str(uuid4()), created_at=epoch)
+    retired = epoch + timedelta(seconds=197)
+    proof = SimpleNamespace(id=str(uuid4()), created_at=epoch + timedelta(seconds=210),
+        details={"transport_retired_at": retired.isoformat(), "result": {"input_completed": {}}})
+    binding = {"rd": bound, "livestream": {k: bound[k] for k in overlap.SHARED},
+               "tunnel_id": transport.id, "deadline": (epoch + timedelta(seconds=360)).isoformat()}
+    value = {"schema_version": 2, "root": fixture.ROOT, "child": fixture.CHILD,
+             "restart": fixture.RESTART, "generations": [generation]*3,
+             "video_geometry": {"width": 1280, "height": 540}, "short_hidden_ms": 27200,
+             "short_hidden_bounds_ms": {"minimum": 27100, "maximum": 27200},
+             "long_hidden_ms": 30000, "absolute_ms": 180000}
+    naive = epoch.replace(tzinfo=None)
+    with Session(engine) as db:
+        db.add(RemoteDesktopClient(id=3, status="approved", created_at=naive))
+        db.flush()
+        db.add(lane.RemoteDesktopSession(id=sid, client_id=3, status="disconnected",
+            created_at=naive, expires_at=naive+timedelta(seconds=360),
+            disconnected_at=retired.replace(tzinfo=None)))
+        db.flush()
+        media = db.get(LivestreamV2Generation, generation)
+        media.created_at = naive + timedelta(seconds=1)
+        media.started_at = naive + timedelta(seconds=2)
+        media.last_manifest_at = media.last_upload_at = naive + timedelta(seconds=194)
+        media.last_sequence = 194
+        for row in fixture.trace():
+            if row.event_type in (lane.START, lane.CLOSE):
+                row.details["binding"] = binding
+            elif row.details["operation"] == "heartbeat":
+                row.details["generation_id"] = generation
+            db.add(lane.RemoteDesktopSessionEvent(id=str(uuid4()), remote_desktop_session_id=sid,
+                created_at=naive+(row.created_at-fixture.NOW), event_type=row.event_type, details=row.details))
+        db.commit()
+
+    monkeypatch.setattr(lane.rd, "functional_context", lambda *a, **k: bound)
+    monkeypatch.setattr(lane.marker, "context", lambda *a, **k: binding["livestream"])
+    monkeypatch.setattr(overlap, "journal", lambda *a, **k: (transport, proof))
+    pending = threading.Event()
+    entered = []
+
+    def store():
+        with Session(engine) as db:
+            pid = db.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            received = datetime.now(timezone.utc)
+            entered.append((pid, received))
+            pending.set()
+            lane.record_browser_receipt(db, sid, bound, value, now=received)
+            db.commit()
+
+    payload = b"synthetic initialization segment"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with Session(engine) as uploader:
+            lock_system_client(uploader, 3)
+            owner = uploader.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            future = pool.submit(store)
+            assert pending.wait(3)
+            pid, received = entered[0]
+            deadline = time.monotonic() + 3
+            while owner not in uploader.execute(text("SELECT pg_blocking_pids(:pid)"), {"pid": pid}).scalar_one():
+                assert time.monotonic() < deadline, "receipt never waited for uploader"
+                time.sleep(0.01)
+            livestream_v2.write_hls_file(uploader, client_id=3, generation_id=generation,
+                filename="init.mp4", payload=payload, sha256=hashlib.sha256(payload).hexdigest(), sequence=195)
+            uploader.commit()
+        future.result(timeout=8)
+
+    with Session(engine) as db:
+        uploaded = lane.utc(db.get(LivestreamV2Generation, generation).last_upload_at)
+        rows = lane.journal(db, sid)
+        assert received < uploaded
+        with pytest.raises(lane.ReceiptRejected) as denied:
+            lane.verify_generation_history(db, value, rows, client_id=3, now=received)
+        assert denied.value.stage == "upload_cutoff"
+        saved, = lane.events(db, sid, lane.rd.COORDINATED_BROWSER_PROOF)
+        assert uploaded <= lane.utc(saved.created_at) <= datetime.now(timezone.utc)
+        assert saved.details["receipt"] == value
+        windows = {}
+        evidence = lane.observe_browser_receipt(db, 3, dict(bound, session_id=sid),
+            runtime_commit=bound["runtime_commit"], now=datetime.now(timezone.utc), windows=windows)
+        assert evidence["bounded_short_tab_switch_reverified"] is True
+        assert evidence["physical_qualification"] is False
+        assert windows == {sid: (generation, epoch+timedelta(seconds=82), epoch+timedelta(seconds=181))}
+        with pytest.raises(lane.ReceiptRejected) as duplicate:
+            lane.record_browser_receipt(db, sid, bound, value, now=datetime.now(timezone.utc))
+        assert duplicate.value.stage == "duplicate"
+        db.rollback()

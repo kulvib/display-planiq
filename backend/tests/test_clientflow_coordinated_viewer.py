@@ -236,6 +236,7 @@ def test_generation_publication_is_journaled_without_faking_visibility(monkeypat
                                   "no_publication","timing_disagreement"])
 def test_durable_coordinated_receipt_uses_retired_relay_not_later_cleanup(monkeypatch,damage):
     from service1 import clientflow_qualification_media_overlap as overlap
+    monkeypatch.setattr(lane, "_receipt_time", lambda: at(220))
     bound={k:"exact-"+k for k in overlap.SHARED}
     bound.update(client_id=3,runtime_commit="c"*40,
                  physical_display={"width":2560,"height":1080})
@@ -873,3 +874,75 @@ def test_periodic_work_never_overlaps_a_live_exercise(monkeypatch, first):
         assert not workload.locked() and not snapshot.take_refresh_request()
 
     asyncio.run(asyncio.wait_for(simulate(), 5))
+
+
+def test_receipt_rejects_clock_regression_before_identity_reads(monkeypatch):
+    locked = []
+    monkeypatch.setattr(lane.managed, "lock_system_client", lambda db, cid: locked.append(cid))
+    monkeypatch.setattr(lane, "_receipt_time", lambda: NOW - timedelta(microseconds=1))
+    with pytest.raises(lane.ReceiptRejected) as denied:
+        lane.record_browser_receipt(None, SID, {"client_id": 3}, {}, now=NOW)
+    assert locked == [3] and denied.value.stage == "observation_clock"
+
+
+@pytest.mark.parametrize("stage", [
+    "browser_missing", "client_lock", "completion_authority", "commit", "recorded",
+])
+def test_optional_receipt_diagnostics_follow_commit_and_never_log_payload(monkeypatch, caplog, stage):
+    from service1.routers import remote_desktop_v2 as broker
+    from service1 import clientflow_qualification_evidence_snapshot as snapshot
+
+    marker = "sensitive-test-only"
+    commits = []
+    refreshed = []
+
+    class Transaction:
+        def __init__(self, _engine):
+            self.name = "browser" if commits else "rd"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def commit(self):
+            if self.name == "browser" and stage == "commit":
+                raise RuntimeError(marker)
+            commits.append(self.name)
+
+    def verify_rd(db, sid, bound, result, **kw):
+        assert result["browser"] == {"presentation": {}}
+        assert db.name == "rd"
+
+    def lock(*args):
+        raise RuntimeError(marker)
+
+    def check_receipt(db, sid, bound, value, *, now):
+        assert commits == ["rd"] and db.name == "browser" and value == {"private": marker}
+
+    monkeypatch.setattr(broker, "Session", Transaction)
+    monkeypatch.setattr(lane.rd, "record_functional_success", verify_rd)
+    monkeypatch.setattr(snapshot, "request_refresh", lambda: refreshed.append(True))
+    if stage == "client_lock":
+        monkeypatch.setattr(lane.managed, "lock_system_client", lock)
+    else:
+        monkeypatch.setattr(lane, "record_browser_receipt", check_receipt)
+    job = SimpleNamespace(session_id=SID, bound={"client_id": 3}, transport_retired_at=NOW,
+        media_first=None, media_last=None, channel=SimpleNamespace(credential_id=marker, token_version=1),
+        completion_owned=lambda: not commits or stage != "completion_authority")
+    browser = {"presentation": {}}
+    if stage != "browser_missing":
+        browser["coordinated"] = {"private": marker}
+    with caplog.at_level("INFO"):
+        broker._persist_functional_qualification(job, {"browser": browser})
+    messages = [record.getMessage() for record in caplog.records
+                if "machine_coordinated_browser_" in record.getMessage()]
+    if stage == "recorded":
+        assert commits == ["rd", "browser"]
+        assert messages == ["machine_coordinated_browser_recorded"]
+    else:
+        assert commits == ["rd"]
+        assert messages == ["machine_coordinated_browser_pending stage=" + stage]
+    assert refreshed == [True]
+    assert marker not in caplog.text and SID not in caplog.text

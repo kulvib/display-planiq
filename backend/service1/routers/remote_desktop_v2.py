@@ -1665,17 +1665,28 @@ def _persist_functional_qualification(job, result):
         if not job.completion_owned():
             raise ValueError("Functional completion authority retired")
         session.commit()
-    if coordinated is not None:
+    if coordinated is None:
+        logger.warning("machine_coordinated_browser_pending stage=browser_missing")
+    else:
         from .. import clientflow_coordinated_viewer as lane
+        stage = "transaction"
         try:
             with Session(engine) as session:
-                lane.record_browser_receipt(session,job.session_id,job.bound,coordinated,
+                lane.record_browser_receipt(session, job.session_id, job.bound, coordinated,
                                             now=datetime.now(timezone.utc))
+                stage = "completion_authority"
                 if not job.completion_owned():
                     raise ValueError("Coordinated completion authority retired")
+                stage = "commit"
                 session.commit()
         except Exception as exc:
-            logger.info("machine_coordinated_browser_pending reason=%s",type(exc).__name__)
+            # One content-free reason per attempt. Never log the exception
+            # text, request body, identifiers or raw browser observations.
+            if isinstance(exc, lane.ReceiptRejected):
+                stage = exc.stage
+            logger.warning("machine_coordinated_browser_pending stage=%s", stage)
+        else:
+            logging.getLogger("uvicorn.error").info("machine_coordinated_browser_recorded")
     # Persist optional media overlap only after the independent verified RD
     # proof is committed. A failed observation cannot undo that proof.
     if job.media_first is not None and job.media_last is not None:

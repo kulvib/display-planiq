@@ -159,6 +159,8 @@ def unattended_browser_candidate(rows):
     accept an external candidate flag or reuse another client's receipts.
     """
     checks = {row["check"]: row for row in rows}
+    if len(checks) != len(rows) or set(checks) != set(MACHINE_REQUIRED + FUNCTIONAL_REQUIRED):
+        raise ValueError("Incomplete or duplicate browser qualification checks")
     coordinated, control, release = (checks[name] for name in
                                      (COORDINATED_GATE, CONTROL_ROOM_GATE, RELEASE_BROWSER_GATE))
     relevant = (*UNATTENDED_PREREQUISITES, COORDINATED_GATE, CONTROL_ROOM_GATE, RELEASE_BROWSER_GATE)
@@ -206,7 +208,8 @@ def unattended_browser_candidate(rows):
                 "browser_qualification", "physical_qualification", "promotion_authorized", "deployment_authorized"))):
         return "control_room_receipt_pending"
     if not all(local.get(k) is True for k in (
-            "coordinated_rd_livestream_control_pair_reverified", "coordinated_bounded_tab_switch_reverified")):
+            "coordinated_epoch_reverified", "coordinated_rd_livestream_control_pair_reverified",
+            "coordinated_bounded_tab_switch_reverified")):
         return "shared_window_pending"
     return "review_ready"
 
