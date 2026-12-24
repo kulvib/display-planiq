@@ -366,17 +366,26 @@ def test_durable_worker_receipt_reverified_after_media_stops(journal, monkeypatc
     monkeypatch.setattr(assets, "read_archive", lambda: (b"archive", "e"*64))
     monkeypatch.setattr(local, "current_observation_scope", lambda *a, **k: (
         SCOPE, SimpleNamespace(id="deployment", completed_at=NOW-timedelta(seconds=10)),
-        SimpleNamespace(revision=1), {"boot_id":"boot"}))
+        SimpleNamespace(revision=1), {**SCOPE, "boot_id":"boot", "deployment_id":"deployment",
+                                      "credential_id":"rd-credential"}))
     monkeypatch.setattr(local, "result_rows", lambda *a: [versioned])
     monkeypatch.setattr(lane, "observe_browser_receipt", lambda *a, **k: pytest.fail("second RD scan"))
-    def join(windows):
+    functional = {"session_id": "rd", "deployment_id": "deployment", "boot_id": "boot",
+                  "runtime_commit": SCOPE["runtime_commit"], "credential_id": "rd-credential"}
+    def join(windows, **changes):
         return local.observe(session, 3, runtime_commit=SCOPE["runtime_commit"], now=current,
-                             functional={"session_id":"rd"}, windows=windows)
+                             functional={**functional, **changes}, windows=windows)
     window = (generation.id, NOW-timedelta(seconds=1), end+timedelta(seconds=1))
-    for windows in ({}, {"other":window}, {"rd":("wrong",window[1],window[2])},
+    for field in functional:
+        with pytest.raises(identity.Denied):
+            join({"rd":window}, **{field:"different"})
+    with pytest.raises(identity.Denied):
+        join({"rd":window, "other":window})
+    for windows in ({}, {"rd":("wrong",window[1],window[2])},
                     {"rd":(generation.id,window[1],end-timedelta(seconds=1))}):
         assert join(windows)["coordinated_rd_livestream_control_pair_reverified"] is False
     assert join({"rd":window})["coordinated_bounded_tab_switch_reverified"] is True
+    assert join({"rd":window})["coordinated_epoch_reverified"] is True
     monkeypatch.setattr(local, "result_rows", lambda *a: [versioned, versioned])
     with pytest.raises(identity.Denied):
         join({"rd":window})

@@ -24,7 +24,7 @@ def fixture():
                 "local_control_read_pair_reverified", "local_control_worker_result_reverified",
                 "exact_projection_digests_verified", "media_history_reverified",
                 "rendered_domain_pair_receipt_reverified", "same_document_receipt_reverified",
-                "coordinated_rd_livestream_control_pair_reverified", "coordinated_bounded_tab_switch_reverified"), True),
+                "coordinated_epoch_reverified", "coordinated_rd_livestream_control_pair_reverified", "coordinated_bounded_tab_switch_reverified"), True),
                 "browser_qualification": False, "physical_qualification": False,
                 "promotion_authorized": False, "deployment_authorized": False}})
     return rows
@@ -93,8 +93,8 @@ class CandidateTests(unittest.TestCase):
             rows[summary.CONTROL_ROOM_GATE]["supporting_evidence"]["local_browser"].pop(key)
             self.assertEqual(state(rows),"control_room_receipt_pending")
 
-    def test_same_window_requires_both_reverified_facts(self):
-        for key in ("coordinated_rd_livestream_control_pair_reverified",
+    def test_same_window_requires_epoch_pair_and_switch(self):
+        for key in ("coordinated_epoch_reverified", "coordinated_rd_livestream_control_pair_reverified",
                     "coordinated_bounded_tab_switch_reverified"):
             rows=fixture()
             rows[summary.CONTROL_ROOM_GATE]["supporting_evidence"]["local_browser"][key]=False
@@ -129,6 +129,19 @@ class CandidateTests(unittest.TestCase):
         rows[summary.CONTROL_ROOM_GATE]["state"]="PASS"
         self.assertEqual(state(rows),"ordinary_path_observed")
         self.assertEqual(summary.aggregate_counts(aggregate(rows,state(rows)))["gate_counts"]["pass"],33)
+
+    def test_review_preserves_all_three_unobserved_gates_including_calendar(self):
+        rows = fixture()
+        rows[summary.CALENDAR_GATE]["state"] = "NOT_OBSERVED"
+        before = deepcopy(rows)
+        self.assertEqual(state(rows), "review_ready")
+        result = summary.aggregate_counts(aggregate(rows, state(rows)))
+        self.assertEqual(result["gate_counts"], {"pass": 30, "fail": 0, "not_observed": 3})
+        self.assertEqual(before, rows)
+        values = list(rows.values())
+        for broken in (values[:-1], values + [values[0]], values[:-1] + [values[0]]):
+            with self.assertRaises(ValueError):
+                summary.unattended_browser_candidate(broken)
 
     def test_bad_coverage_cannot_claim_review_ready(self):
         for name in (*summary.UNATTENDED_PREREQUISITES,summary.RELEASE_BROWSER_GATE,
