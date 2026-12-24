@@ -828,7 +828,7 @@ async def prove_coordinated(raw,*,served_window=False):
                     if isinstance(value,dict) and set(value)=={"state","detail"}:
                         sample=compact_media_sample(value["detail"])
                         trace.add("video",sample=sample)
-                        if served_window and resumed_at is not None and sample:
+                        if resumed_at is not None and sample:
                             progress.append((time.monotonic()-resumed_at,sample))
                         result["result"]["value"]=value["state"]
                     return result
@@ -842,22 +842,34 @@ async def prove_coordinated(raw,*,served_window=False):
                 assert fixture.short_switch_finished and fixture.counts["short_switch_current_segment"]>=1
                 assert fixture.counts["short_switch_rollover_denied"] in {0,1}
                 assert fixture.counts["playlist_rollover_denied"]>=fixture.counts["short_switch_rollover_denied"]
+                # Both the strict and server-window replay must recover.
                 if served_window:
-                    # Independent of the restart proof, require real advances
-                    # throughout the resumed interval, including the final part.
-                    assert fixture.served_history_hits>0 and progress
-                    advances=[]
-                    for (at,a),(bt,b) in zip(progress,progress[1:]):
-                        if (bt-at<2.5 and a["visible"] and b["visible"] and not b["paused"]
-                                and b["phase"]=="playing" and b["time"]>a["time"]
-                                and b["frames"]-b["dropped"]>a["frames"]-a["dropped"]):
-                            advances.append(bt)
-                    duration=progress[-1][0]
-                    times=[0,*advances,duration]
-                    gap=max(b-a for a,b in zip(times,times[1:]))
-                    print(f"COORDINATED_SERVED_WINDOW hits={fixture.served_history_hits} "
-                          f"advances={len(advances)} duration={duration:.1f} longest_gap={gap:.1f}",flush=True)
-                    assert duration>60 and advances and gap<22, "No sustained progress in resumed replay"
+                    assert fixture.served_history_hits>0
+                assert progress
+                advances=[]
+                for (at,a),(bt,b) in zip(progress,progress[1:]):
+                    if (bt-at<2.5 and a["visible"] and b["visible"] and not b["paused"]
+                            and b["phase"]=="playing" and b["time"]>a["time"]
+                            and b["frames"]-b["dropped"]>a["frames"]-a["dropped"]):
+                        advances.append(bt)
+                duration=progress[-1][0]
+                times=[0,*advances,duration]
+                gap=max(b-a for a,b in zip(times,times[1:]))
+                label="COORDINATED_SERVED_WINDOW" if served_window else "COORDINATED_STRICT_WINDOW"
+                print(f"{label} hits={fixture.served_history_hits} "
+                      f"advances={len(advances)} duration={duration:.1f} longest_gap={gap:.1f}",flush=True)
+                assert duration>60 and advances and gap<22, "No sustained progress in resumed replay"
+                # After the variable-latency burst the agent takes about
+                # 720 ms per exchange. A frozen child and a working restart
+                # must never qualify as a sustained playback regression pass.
+                tail_start=duration-40
+                late=[t for t in advances if t>=tail_start]
+                bounds=[tail_start,*late,duration]
+                tail_gap=max(b-a for a,b in zip(bounds,bounds[1:]))
+                print(f"COORDINATED_STEADY_PROGRESS advances={len(late)} "
+                      f"seconds=40 longest_gap={tail_gap:.1f}",flush=True)
+                assert len(advances)>=duration*0.5, "Insufficient playback during the burst replay"
+                assert len(late)>=30 and tail_gap<6, "Playback did not stabilize after the burst"
                 assert fixture.counts["hidden_media"]==0, "Hidden viewer issued fresh media requests"
                 assert fixture.counts["transient_manifest_denied"]==1, "Temporary unavailability never exercised"
                 with local_http_lock:

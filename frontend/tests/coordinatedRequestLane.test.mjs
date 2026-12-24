@@ -283,3 +283,55 @@ test("only proven rollover cancels an unavailable buffered fragment, with no wir
     assert.equal(attempts,reason==="failed-again"?2:1);
   }
 });
+
+test("do not transport a queued fragment retired during an in-flight playlist",async()=>{
+  const lane=createCoordinatedRequestLane({visible:()=>true});
+  const mediaPrefix="http://localhost:333/coordinated/media/fixture/g-generation-segment-";
+  const Loader=createCoordinatedMediaLoader(InnerLoader,lane,{mediaPrefix});
+  const level=new Loader({}),fragment=new Loader({});
+  const fragments=[9,10,11].map(sn=>({sn,url:mediaPrefix+sn+".ts"}));
+  Loader.buffered();
+  level.load({type:"level"},config,{onSuccess:()=>Loader.playlist({live:true,startSN:9,endSN:11,fragments})});
+  await tick();
+  let aborted=0;
+  fragment.load({frag:{sn:8},url:mediaPrefix+"8.ts"},config,{onAbort:()=>aborted++});
+  level.inner.cb.onSuccess({},level.inner.stats,level.context,null);
+  await tick();
+  assert.equal(aborted,1);
+  assert.equal(fragment.inner.cb,undefined);
+  assert.equal(await lane.enqueue("control",()=>true).promise,true);
+});
+
+test("resumed playback cannot get stranded before a discontinuity or add disjoint reserves",async()=>{
+  const {createHlsReserveController}=await import("../src/pages/clientdetailspage/livestreamBrowserTiming.mjs");
+  for(const enabled of [false,true]){
+    const handlers=new Map();
+    const video={currentTime:1,paused:true,readyState:4,seeking:false,plays:0,ranges:[[1,6]],
+      get buffered(){return {length:this.ranges.length,start:i=>this.ranges[i][0],end:i=>this.ranges[i][1]};},
+      play(){this.plays++;this.paused=false;return Promise.resolve();},
+      pause(){this.paused=true;},addEventListener:(name,fn)=>handlers.set(name,fn),
+      removeEventListener:name=>handlers.delete(name)};
+    const gate=createHlsReserveController(video,enabled?{recoverDisjointRefill:true}:{});
+    gate.setTargetDuration(1);
+    await tick();
+    assert.equal(video.plays,1);
+    video.currentTime=5.878;
+    handlers.get("waiting")();
+    assert.ok(video.paused);
+    assert.equal(gate.snapshot().requiredSeconds,2.5);
+    video.ranges=[[1,8],[9,11],[12,14]];
+    gate.pump();
+    assert.equal(video.currentTime,5.878);
+    video.ranges=[[1,8],[9,19]];
+    video.seeking=true;gate.pump();
+    assert.equal(video.currentTime,5.878);
+    video.seeking=false;gate.pump();
+    assert.equal(video.currentTime,enabled?16.5:5.878);
+    assert.equal(video.plays,1);
+    handlers.get("seeked")();
+    await tick();
+    assert.equal(video.plays,enabled?2:1);
+    assert.equal(gate.snapshot().requiredSeconds,2.5);
+    gate.dispose();
+  }
+});

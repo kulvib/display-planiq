@@ -147,7 +147,7 @@ function CoordinatedLivestream(){
       fragLoadPolicy:singleAttempt(defaults.fragLoadPolicy),
       initialLiveManifestSize:3,maxBufferLength:12,maxMaxBufferLength:32,backBufferLength:12,
       maxLiveSyncPlaybackRate:1});
-    const reserve=createHlsReserveController(element);
+    const reserve=createHlsReserveController(element,{recoverDisjointRefill:true});
     let recovering=false;
     const recover=()=>{
       if(disposed)return false;

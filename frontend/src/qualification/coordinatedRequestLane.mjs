@@ -76,24 +76,27 @@ export function createCoordinatedMediaLoader(DefaultLoader,lane,{now=()=>perform
   }
   // Only an already buffered stream can discard a retired fragment.
   // Wait for the next ordinary level response, never request a retry.
-  let buffered=false,pending=null;
+  let buffered=false,pending=null,latest=null;
   function takePending(){
     const prior=pending;
     pending=null;
     if(prior)clearTimeout(prior.timer);
     return prior;
   }
+  function superseded(context,details){
+    const {frag,url}=context;
+    const list=details?.fragments;
+    return mediaPrefix&&url?.startsWith(mediaPrefix)&&Number.isSafeInteger(frag?.sn)&&
+      !context.part&&details?.live===true&&Array.isArray(list)&&list.length>=3&&
+      Number.isSafeInteger(details.startSN)&&details.startSN>frag.sn&&
+      list.every((item,i)=>item.sn===details.startSN+i&&typeof item.url==="string"&&
+          item.url.startsWith(mediaPrefix)&&item.url!==url);
+  }
   function finishPending(details){
     const prior=takePending();
     if(!prior)return;
     const {loader,args}=prior;
-    const {frag,url}=loader.context;
-    const list=details?.fragments;
-    if(details?.live===true&&Array.isArray(list)&&list.length>=3&&
-        Number.isSafeInteger(details.startSN)&&details.startSN>frag.sn&&
-        list[0].sn===details.startSN&&list.every((item,i)=>
-          item.sn===details.startSN+i&&typeof item.url==="string"&&
-          item.url.startsWith(mediaPrefix)&&item.url!==url)){
+    if(superseded(loader.context,details)){
       // The playlist has moved past the failed fragment. Discard its
       // request, keep the MediaSource and let HLS pick a current fragment.
       // No successful-load callback or substitute bytes are produced.
@@ -109,6 +112,7 @@ export function createCoordinatedMediaLoader(DefaultLoader,lane,{now=()=>perform
   return class CoordinatedMediaLoader{
     static playlist(details){
       reset();
+      latest=details;
       finishPending(details);
       if(details?.live&&Number.isSafeInteger(details.endSN)){
         tail=details.endSN;
@@ -119,6 +123,7 @@ export function createCoordinatedMediaLoader(DefaultLoader,lane,{now=()=>perform
     static reset(){
       reset();
       buffered=false;
+      latest=null;
       pending?.loader.abort();
     }
     constructor(config){
@@ -137,6 +142,15 @@ export function createCoordinatedMediaLoader(DefaultLoader,lane,{now=()=>perform
       this.callbacks=callbacks;
       this.ticket=lane.enqueue("media",()=>new Promise(resolve=>{
         if(this.cancelled){resolve();return;}
+        // A queued fragment may have aged out during a slow level request.
+        // Never put it on the wire after the replacement list proves this.
+        if(buffered&&superseded(context,latest)){
+          this.finished=true;
+          this.stats.aborted=true;
+          resolve();
+          this.callbacks?.onAbort?.(this.stats,context,null);
+          return;
+        }
         this.started=true;
         const terminal=(name,args)=>{
           if(this.finished)return;
