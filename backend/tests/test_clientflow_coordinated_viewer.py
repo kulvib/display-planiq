@@ -183,7 +183,7 @@ def test_agent_route_dispatch_never_returns_internal_binding(monkeypatch):
     assert committed==[True,True,True]
 
 
-@pytest.mark.parametrize("damage",["none","foreign_generation","foreign_root","short","long","absolute","geometry","forged_actor"])
+@pytest.mark.parametrize("damage",["none","foreign_generation","foreign_root","short","long","absolute","geometry","forged_actor","short_skew","long_skew","absolute_skew"])
 def test_browser_receipt_is_correlated_but_not_physical_authority(damage):
     binding=deepcopy(BINDING)
     binding["rd"]["physical_display"]={"width":2560,"height":1080}
@@ -198,6 +198,9 @@ def test_browser_receipt_is_correlated_but_not_physical_authority(damage):
         "long_hidden_ms":30000,"absolute_ms":180000}
     if damage=="foreign_generation": value["generations"][1]=str(uuid.uuid4())
     if damage=="foreign_root": value["root"]=RESTART
+    if damage=="short_skew": rows[2].created_at=at(17)
+    if damage=="long_skew": value["long_hidden_ms"]=33001
+    if damage=="absolute_skew": value["absolute_ms"]=183001
     if damage=="short": value["short_hidden_ms"]=30000
     if damage=="long": value["long_hidden_ms"]=28000
     if damage=="absolute": value["absolute_ms"]=170000
@@ -208,8 +211,14 @@ def test_browser_receipt_is_correlated_but_not_physical_authority(damage):
         assert result=={"browser_receipt_matches_server":True,"physical_qualification":False,
                         "promotion_authorized":False,"deployment_authorized":False}
     else:
-        with pytest.raises(ValueError):
+        with pytest.raises(lane.ReceiptRejected) as denied:
             lane.verify_browser_receipt(value,rows,sid=SID,binding=binding,now=at(200))
+        expected = {"short":"short_hidden_range", "long":"long_hidden_range",
+                    "absolute":"absolute_range", "short_skew":"short_hidden_skew",
+                    "long_skew":"long_hidden_skew", "absolute_skew":"absolute_skew"}
+        if damage in expected:
+            assert denied.value.stage == expected[damage]
+            assert str(denied.value) == "Coordinated receipt rejected"
 
 
 def test_generation_publication_is_journaled_without_faking_visibility(monkeypatch):

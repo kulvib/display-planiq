@@ -57,11 +57,11 @@ is an index of the actual predicate and producer, not a second gate engine.
 | `remote_desktop_pointer_click_drag_scroll_keyboard` | `clientflow_native_rdp_qualification.observe_functional` | Same independent functional journal and actual pointer/click/drag/scroll/keyboard exercise; cannot use transport or ordinary connected flag alone. |
 | `remote_desktop_zoom_fullscreen_resolution` | `clientflow_native_rdp_qualification.observe_functional` | Same independent functional journal; actual zoom/fullscreen/resolution and geometry checks. |
 | `livestream_actual_frames_and_proportions` | `clientflow_livestream_browser_qualification.observe` | Actual browser frames, native proportions, nonuniform decoded frames and independently bound expected visual content all True. Publication or unmarked decoded content alone NOT_OBSERVED. |
-| `livestream_tab_visibility_and_concurrent_remote_desktop` | `clientflow_operator_browser_receipt.observe / automated_qualification` | Independent functional RD plus trusted ordinary browser receipt, same runtime/deployment/boot, actual playback/tab visibility and simultaneous ordinary native RD. Concurrent publication alone NOT_OBSERVED. |
+| `livestream_tab_visibility_and_concurrent_remote_desktop` | `clientflow_operator_browser_receipt.observe / automated_qualification` | Independent functional RD plus trusted ordinary browser playback, tab visibility and simultaneous native RD on the same runtime, deployment and boot, or the complete I664 joint functional proof. Concurrent publication alone stays NOT_OBSERVED. |
 | `terminal_round_trip` | `clientflow_terminal_qualification.observe` | Authenticated current standard PTY challenge round-trip. |
 | `file_transfer_round_trip` | `clientflow_file_qualification.observe` | Authenticated current private file area round-trip. |
 | `shout_out_round_trip` | `clientflow_visual_shout_qualification.observe` | Actual authenticated compositor Shout and restored browser surface; overlay lifecycle alone NOT_OBSERVED. |
-| `system_network_diagnostics_configuration_updates` | `qualification_control_room.observe / clientflow_operator_browser_receipt.observe` | All live gates PASS; exact current projection independently verifies five domains; trusted ordinary rendered values and automatic refresh on same deployment, boot and runtime. |
+| `system_network_diagnostics_configuration_updates` | `qualification_control_room.observe / clientflow_operator_browser_receipt.observe / automated_qualification` | All live checks, the independently verified current five-domain projection and trusted ordinary rendering with automatic refresh on the same installation, boot and runtime, or the complete I664 joint functional proof including the same live and projection checks. |
 | `browser_release_administration` | `qualification_release_administration.compare_projection / machine_browser_proof` | Closed exact release/version projection and both authenticated cycles; either trusted ordinary rendered/refresh/history receipt or independent v4 machine shared Releases proof (not a human receipt). First nine machine gates must PASS. |
 | `selected_server_rollback` | `qualification_reentry.observe_cycles` | Verified closed authenticated Server rollback and matching return journal. |
 | `selected_local_rollback` | `qualification_reentry.observe_cycles` | Verified closed authenticated Local rollback and matching return journal. |
@@ -252,3 +252,12 @@ checks must also PASS. This diagnostic is not an alternative PASS path;
 it deliberately leaves both ordinary browser gates NOT_OBSERVED until
 the remaining equivalence and authority review is separately approved.
 Legacy supporting proofs remain readable, but cannot claim review-ready.
+
+
+## I664 · Paired machine proof for two functional checks
+
+The [functional and authority review](CLIENTFLOW_I664_BROWSER_QUALIFICATION.md)
+defines an alternative for exactly the two rows above. It supersedes the
+I569-F diagnostic-only boundary for a fresh, complete machine pair. The
+`review_ready` diagnostic itself has no authority. The ordinary signed
+browser path and the separate calendar and release conditions are unchanged.
