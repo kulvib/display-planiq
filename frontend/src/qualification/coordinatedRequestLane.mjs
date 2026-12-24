@@ -76,7 +76,16 @@ export function createCoordinatedMediaLoader(DefaultLoader,lane,{now=()=>perform
   }
   // Only an already buffered stream can discard a retired fragment.
   // Wait for the next ordinary level response, never request a retry.
-  let buffered=false,pending=null,latest=null;
+  let buffered=false,pending=null,latest=null,successor=null;
+  function advertised(context,details){
+    const list=details?.fragments;
+    const sn=context.frag?.sn;
+    return mediaPrefix&&context.url?.startsWith(mediaPrefix)&&!context.part&&
+      details?.live===true&&Number.isSafeInteger(sn)&&Number.isSafeInteger(details.startSN)&&
+      Array.isArray(list)&&list.length>=3&&details.endSN===details.startSN+list.length-1&&
+      list.every((item,i)=>item.sn===details.startSN+i&&typeof item.url==="string"&&
+          item.url.startsWith(mediaPrefix))&&list[sn-details.startSN]?.url===context.url;
+  }
   function takePending(){
     const prior=pending;
     pending=null;
@@ -100,6 +109,10 @@ export function createCoordinatedMediaLoader(DefaultLoader,lane,{now=()=>perform
       // The playlist has moved past the failed fragment. Discard its
       // request, keep the MediaSource and let HLS pick a current fragment.
       // No successful-load callback or substitute bytes are produced.
+      // Two successive advertised fragments may expire while the serial
+      // wire drains. Only a primed, advertised first load can nominate
+      // its exact replacement playlist, and only for one fragment.
+      successor=prior.primedAndListed?details:null;
       loader.stats.aborted=true;
       loader.callbacks?.onAbort?.(loader.stats,loader.context,null);
     }else loader.callbacks?.onError?.(...args);
@@ -112,6 +125,7 @@ export function createCoordinatedMediaLoader(DefaultLoader,lane,{now=()=>perform
   return class CoordinatedMediaLoader{
     static playlist(details){
       reset();
+      successor=null;
       latest=details;
       finishPending(details);
       if(details?.live&&Number.isSafeInteger(details.endSN)){
@@ -119,11 +133,12 @@ export function createCoordinatedMediaLoader(DefaultLoader,lane,{now=()=>perform
         opened=settled=now();
       }
     }
-    static buffered(){buffered=true;}
+    static buffered(){buffered=true;successor=null;}
     static reset(){
       reset();
       buffered=false;
       latest=null;
+      successor=null;
       pending?.loader.abort();
     }
     constructor(config){
@@ -151,6 +166,10 @@ export function createCoordinatedMediaLoader(DefaultLoader,lane,{now=()=>perform
           this.callbacks?.onAbort?.(this.stats,context,null);
           return;
         }
+        // Consume on dispatch, not enqueue. Never replay a denied URL.
+        const listed=Boolean(advertised(context,latest));
+        const following=listed&&successor===latest?latest:null;
+        if(context.frag)successor=null;
         this.started=true;
         const terminal=(name,args)=>{
           if(this.finished)return;
@@ -160,12 +179,14 @@ export function createCoordinatedMediaLoader(DefaultLoader,lane,{now=()=>perform
             this.inner.destroy();
             return;
           }
-          if(name==="onError"&&args[0]?.code===503&&buffered&&!pending&&
+          if(name==="onError"&&args[0]?.code===503&&
+              (buffered||(following!==null&&following===latest))&&!pending&&
               mediaPrefix&&context.url?.startsWith(mediaPrefix)&&
               Number.isSafeInteger(context.frag?.sn)&&!context.part){
             reset();
+            const primedAndListed=buffered&&listed;
             buffered=false;
-            pending={loader:this,args,timer:setTimeout(()=>finishPending(null),4000)};
+            pending={loader:this,args,primedAndListed,timer:setTimeout(()=>finishPending(null),4000)};
             return;
           }
           if(name!=="onSuccess")reset();

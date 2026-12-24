@@ -57,3 +57,19 @@ and 1,000 absent fixture IDs. This measures statement counts, not physical
 fleet throughput. Keep the existing temporary HTTP 503 playback tests and
 persistent single-node restart proof. No new service, retention grant, change
 to the three-release store or client installation is included.
+
+## Consecutive playlist rollover
+
+The strict replay on ad62d8da stalled for 85.2 seconds. It had consecutive
+expired segment responses, a player rebuild and another consecutive pair
+during the latency burst. A first proven cancellation consumed the buffered
+flag, so the second denial could surface immediately despite a new playlist.
+A deterministic loader test reproduces this branch.
+
+Only after a buffered, explicitly listed fragment is proven retired may
+the next fragment from that exact replacement playlist await its own
+ordinary refresh. Its URL and sequence must match. Require independent
+same-stream advancement past each rejected fragment. A third failure
+without new buffered media is forwarded, as are 403 responses. A reset
+or intervening playlist invalidates the handoff. No new transport requests,
+timeout changes, successful-load substitutions or extra player rebuilds.

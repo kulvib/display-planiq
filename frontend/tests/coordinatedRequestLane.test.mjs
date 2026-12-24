@@ -335,3 +335,53 @@ test("resumed playback cannot get stranded before a discontinuity or add disjoin
     gate.dispose();
   }
 });
+
+test("two successive advertised fragments can both expire before a buffered player catches up",async()=>{
+  for(const reason of ["advanced","listed","wrong-stream","wrong-url","reset","unrelated","forbidden","replaced"]){
+    const lane=createCoordinatedRequestLane({visible:()=>true});
+    const mediaPrefix="http://localhost:333/coordinated/media/fixture/g-generation-segment-";
+    const Loader=createCoordinatedMediaLoader(InnerLoader,lane,{mediaPrefix});
+    const url=sn=>mediaPrefix+sn+".ts";
+    const calls=[],seen=[];
+    function level(startSN,foreign=false){
+      const fragments=Array.from({length:4},(_,i)=>({sn:startSN+i,url:url(startSN+i)}));
+      if(foreign)fragments[1].url="other";
+      Loader.playlist({live:true,startSN,endSN:startSN+3,fragments});
+    }
+    async function deny(sn,code=503,address=url(sn)){
+      const loader=new Loader({});
+      loader.load({frag:{sn},url:address},config,{
+        onSuccess:()=>assert.fail("no media delivered"),
+        onAbort:()=>seen.push("abort"),onError:e=>seen.push(e.code)});
+      await tick();
+      calls.push(sn);
+      loader.inner.cb.onError({code});
+      await tick();
+    }
+    level(82);
+    Loader.buffered();
+    await deny(82);
+    level(83);
+    assert.deepEqual(seen,["abort"]);
+    if(reason==="reset")Loader.reset();
+    if(reason==="replaced")level(83);
+    const second=reason==="unrelated"?88:83;
+    const code=reason==="forbidden"?403:503;
+    await deny(second,code,reason==="wrong-url"?url(87):url(second));
+    if(["advanced","listed","wrong-stream"].includes(reason))assert.deepEqual(seen,["abort"]);
+    else assert.deepEqual(seen,["abort",code]);
+    level(reason==="listed"?83:89,reason==="wrong-stream");
+    if(reason==="advanced"){
+      assert.deepEqual(seen,["abort","abort"]);
+      // No new buffer since the first rejection. A third failure must
+      // reach the error handler even if the playlist later advances.
+      await deny(89);
+      assert.deepEqual(seen,["abort","abort",503]);
+      assert.deepEqual(calls,[82,83,89]);
+    }else{
+      assert.deepEqual(seen,["abort",code]);
+      assert.deepEqual(calls,[82,second]);
+    }
+    Loader.reset();
+  }
+});
