@@ -162,3 +162,33 @@ test("persistent contact failure allows only two fast actual dispatches then nor
   retry.success();assert.equal(retry.fastDue(true),false);
   retry.failure();assert.equal(retry.fastDue(true),true);
 });
+
+test("one fragment may overtake a playlist but never a retirement or a second playlist turn",async()=>{
+  const lane=createCoordinatedRequestLane({visible:()=>true});
+  const calls=[];
+  const run=name=>()=>calls.push(name);
+  await Promise.all([
+    lane.enqueue("media",run("playlist")).promise,
+    lane.enqueue("media",run("one"),{fragment:true}).promise,
+    lane.enqueue("media",run("two"),{fragment:true}).promise,
+    lane.enqueue("media",run("reload")).promise,
+    lane.enqueue("control",run("leave")).promise,
+  ]);
+  assert.deepEqual(calls,["leave","one","playlist","two","reload"]);
+});
+
+test("fragment priority uses hls.js context and still drains an aborted request",async()=>{
+  const lane=createCoordinatedRequestLane({visible:()=>true});
+  const Loader=createCoordinatedMediaLoader(InnerLoader,lane);
+  const playlist=new Loader({}),fragment=new Loader({});
+  playlist.load({type:"level"},config,{});
+  fragment.load({frag:{sn:3}},config,{onSuccess:()=>assert.fail()});
+  await tick();
+  assert.ok(fragment.inner.cb);
+  fragment.destroy();await tick();
+  assert.equal(playlist.inner.cb,undefined);
+  fragment.inner.cb.onSuccess({},fragment.inner.stats,{},null);
+  await tick();
+  assert.ok(playlist.inner.cb);
+  playlist.inner.cb.onSuccess({},playlist.inner.stats,{},null);
+});

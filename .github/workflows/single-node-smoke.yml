@@ -413,6 +413,16 @@ jobs:
           assert json.loads(pathlib.Path(sys.argv[1]).read_text()) == json.loads(sys.argv[2])
           print("DISPLAY_BROWSER_ZIP_ISOLATED_RESTORE_PASS (synthetic fixture only)")
           PY
+      - name: Exercise concurrent read-only release guards and API under half a CPU
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only the existing disposable test API and its socket-local PostgreSQL.
+          docker update --cpus=0.5 display-single-node-ci >/dev/null
+          test "$(docker inspect --format '{{.HostConfig.NanoCpus}}' display-single-node-ci)" = 500000000
+          timeout 90s docker exec -i -u display_app -e DISPLAY_HALF_CPU_CI=1 \
+            -e DATABASE_URL='postgresql:///display?host=/run/display-postgres' \
+            display-single-node-ci python -B - < scripts/clientflow_half_cpu_smoke.py
       - name: Delete 62B throwaway restore data (always)
         if: always()
         run: |

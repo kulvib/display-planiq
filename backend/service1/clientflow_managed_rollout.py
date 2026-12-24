@@ -239,7 +239,7 @@ def review_activation(session):
         "offline_local_dependency_attested": False}
 
 
-def require_quiescent_release_authority(session, *, now):
+def require_quiescent_release_authority(session, *, now, batch=False):
     """No outstanding deployment, install, legacy wave or rollback authority."""
     from sqlalchemy import exists
     from .clientflow_release_admin_models import ClientFlowRolloutTarget, ClientFlowRolloutWave
@@ -278,8 +278,16 @@ def require_quiescent_release_authority(session, *, now):
              ClientCommand.status.in_(tuple(SYSTEM_ACTIVE_STATUSES)), ClientCommand.expires_at > utcnow()),
          "Aktiv System-handling"),
     ]
-    for query, reason in checks:
-        require(session.exec(query.limit(1)).first() is None, reason)
+    if batch:
+        # One statement for the ten negative predicates on the locked
+        # coordinated path. EXISTS stops at the first blocker per predicate.
+        # Keep the original denial order, retention check and recovery audit.
+        flags = session.exec(select(*(query.exists() for query, _ in checks))).one()
+        for blocked, (_, reason) in zip(flags, checks, strict=True):
+            require(blocked is False, reason)
+    else:
+        for query, reason in checks:
+            require(session.exec(query.limit(1)).first() is None, reason)
     from .clientflow_local_repair import require_completed
     failures = session.exec(select(ClientFlowDeployment).where(
         ClientFlowDeployment.state == "recovery_failed").limit(1001)).all()

@@ -224,7 +224,13 @@ def test_final_receipt_binds_actual_server_responses_and_original_oidc(scope, mo
         proof = key.sign(identity.READ_DOMAIN+identity.canonical(signed)).hex()
         return identity.read_projection(HEAD,lease["id"],sequence,proof)
 
+    from service1 import clientflow_qualification_evidence_snapshot as snapshot
+    cleared = []
+    monkeypatch.setattr(snapshot, "clear", lambda: cleared.append(True))
     first = read(1)
+    # Reproduce the maintenance pass between the two one-use signed reads.
+    assert identity.begin_observer_refresh() is False
+    assert not cleared and identity._verified["next_sequence"] == 2
     report = {"schema_version":4,"scope":dict(scope),"run_id":actor["run_id"],
               "lease_sha256":sha256(lease["id"].encode("ascii")).hexdigest(),
               "response_sha256":[sha256(JSONResponse(first).body).hexdigest(),"f"*64],
@@ -239,6 +245,7 @@ def test_final_receipt_binds_actual_server_responses_and_original_oidc(scope, mo
     with pytest.raises(identity.Denied):
         finalize()
     second = read(2)
+    assert identity.begin_observer_refresh() is False and not cleared
     with pytest.raises(identity.Denied):
         finalize()
     report["response_sha256"][1] = sha256(JSONResponse(second).body).hexdigest()
@@ -248,6 +255,8 @@ def test_final_receipt_binds_actual_server_responses_and_original_oidc(scope, mo
         identity.finalize(actor,report,"0"*128)
     assert not recorded
     result = finalize()
+    assert identity.begin_observer_refresh() is True and cleared == [True]
+    assert len(recorded) == 1
     assert result["isolated_browser_read_receipt_verified"] is True
     assert result["isolated_automatic_refresh_verified"] is True
     assert result["machine_order_history_rendered_verified"] is True
@@ -357,3 +366,35 @@ def test_journal_lock_classifies_only_definite_serialization_failure(code, inval
         raise error
     with pytest.raises(identity._ClientLockConflict if retryable else DBAPIError):
         identity._lock_journal_client(object(), 3, lock)
+
+
+def test_observation_never_clears_during_challenge_or_transaction(scope, monkeypatch):
+    from service1 import clientflow_qualification_evidence_snapshot as snapshot
+    from service1 import main
+    cleared = []
+    monkeypatch.setattr(snapshot, "_refresh_requested", False)
+    monkeypatch.setattr(snapshot, "clear", lambda: cleared.append(True))
+    with identity._lock:
+        main.observe_machine_qualification_once()
+        assert snapshot.take_refresh_request() is True
+    actor = caller()
+    key, public = new_key()
+    doc = identity.issue(actor, public)
+    main.observe_machine_qualification_once()
+    main.observe_machine_qualification_once()
+    assert snapshot.take_refresh_request() is True
+    assert snapshot.take_refresh_request() is False
+    assert cleared == []
+    lease = identity.verify(actor, doc["nonce"], signature(key, doc))["lease"]
+    monkeypatch.setattr(time, "time", lambda: lease["expires_at"])
+    assert identity.begin_observer_refresh() and cleared == [True]
+
+
+def test_unused_challenge_cannot_hold_expired_snapshot(scope, monkeypatch):
+    from service1 import clientflow_qualification_evidence_snapshot as snapshot
+    monkeypatch.setattr(snapshot, "_snapshot", object())
+    _, public = new_key()
+    doc = identity.issue(caller(), public)
+    assert identity.begin_observer_refresh() is False
+    monkeypatch.setattr(time, "time", lambda: doc["expires_at"])
+    assert identity.begin_observer_refresh() and snapshot._snapshot is None

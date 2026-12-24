@@ -129,17 +129,25 @@ function CoordinatedLivestream(){
       maxFrameAgeMs:LIVE_FRAME_MAX_AGE_MS,onObservation:value=>{if(!disposed)setObserved(value);}
     });
     const defaults=Hls.DefaultConfig;
-    const hls=new Hls({enableWorker:true,lowLatencyMode:false,liveSyncDurationCount:2,
+    // Start three segments behind the live edge so the existing two-segment
+    // reserve can fill without waiting for another production cycle.
+    // After an unavailable local load only our bounded recovery may restart.
+    const singleAttempt=policy=>({default:{...policy.default,errorRetry:null,timeoutRetry:null}});
+    const hls=new Hls({enableWorker:true,lowLatencyMode:false,liveSyncDurationCount:3,
       loader:createCoordinatedMediaLoader(defaults.loader,lane),
-      fragLoadPolicy:{default:{...defaults.fragLoadPolicy.default,
-        errorRetry:{...defaults.fragLoadPolicy.default.errorRetry,maxNumRetry:0}}},
+      manifestLoadPolicy:singleAttempt(defaults.manifestLoadPolicy),
+      playlistLoadPolicy:singleAttempt(defaults.playlistLoadPolicy),
+      fragLoadPolicy:singleAttempt(defaults.fragLoadPolicy),
       initialLiveManifestSize:3,maxBufferLength:12,maxMaxBufferLength:32,backBufferLength:12,
       maxLiveSyncPlaybackRate:1});
     const reserve=createHlsReserveController(element);
+    let recovering=false;
     const recover=()=>{
       if(disposed)return false;
+      if(recovering)return true;
       if(staleRecovery.claim(id+generation+presenceSource(),
           document.visibilityState==="visible"&&canView(revision))){
+        recovering=true;
         setRecovery(value=>value+1);
         return true;
       }

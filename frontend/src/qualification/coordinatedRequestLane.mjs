@@ -3,7 +3,7 @@
 // requests does not spend the worker's eight-second HTTP deadline.
 export function createCoordinatedRequestLane({visible=()=>document.visibilityState==="visible"}={}){
   const queue=[];
-  let active=null,scheduled=false;
+  let active=null,scheduled=false,fragmentFirst=true;
   const abortError=()=>new DOMException("Coordinated request cancelled","AbortError");
   function wake(){
     if(scheduled)return;
@@ -12,7 +12,14 @@ export function createCoordinatedRequestLane({visible=()=>document.visibilitySta
       scheduled=false;
       if(active)return;
       let index=queue.findIndex(item=>item.kind==="control");
-      if(index<0&&visible())index=queue.findIndex(item=>item.kind==="media");
+      if(index<0&&visible()){
+        // Avoid spending the short fragment lifetime behind a playlist
+        // reload. At most one fragment may pass a waiting playlist.
+        const first=queue.findIndex(item=>item.kind==="media");
+        const fragment=fragmentFirst?queue.findIndex(item=>item.fragment):-1;
+        index=fragment<0?first:fragment;
+        if(index>=0)fragmentFirst=!queue[index].fragment;
+      }
       if(index<0)return;
       const item=queue.splice(index,1)[0];
       active=item;
@@ -22,7 +29,7 @@ export function createCoordinatedRequestLane({visible=()=>document.visibilitySta
       });
     });
   }
-  function enqueue(kind,run){
+  function enqueue(kind,run,{fragment=false}={}){
     if(!["control","media"].includes(kind)||typeof run!=="function")throw TypeError("Invalid coordinated request");
     let item;
     const promise=new Promise((resolve,reject)=>{
@@ -31,7 +38,7 @@ export function createCoordinatedRequestLane({visible=()=>document.visibilitySta
         reject(Error("Coordinated request queue full"));
         return;
       }
-      item={kind,run,resolve,reject};
+      item={kind,run,resolve,reject,fragment:kind==="media"&&fragment===true};
       queue.push(item);
       wake();
     });
@@ -97,7 +104,7 @@ export function createCoordinatedMediaLoader(DefaultLoader,lane){
         }catch{
           terminal("onError",[{code:0,text:"Coordinated local load unavailable"},context,null,this.stats]);
         }
-      }));
+      }),{fragment:Boolean(context.frag)});
       void this.ticket.promise.catch(()=>{
         if(this.cancelled||this.finished)return;
         this.finished=true;

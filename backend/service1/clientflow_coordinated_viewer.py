@@ -45,7 +45,10 @@ def _timed(phase, *, always=False):
         if always or not ok or elapsed >= 500:
             # Failed phases must remain visible even with production's
             # warning-level application logging. No exception text or IDs.
-            log = logger.info if ok else logger.warning
+            # Surface slow stages on the deployed log level without a
+            # per-fragment log stream or any request identifiers.
+            log = logging.getLogger("uvicorn.error").info if ok and elapsed >= 1500 else (
+                logger.info if ok else logger.warning)
             log("clientflow_coordinated_phase phase=%s outcome=%s elapsed_ms=%d",
                 phase, "complete" if ok else "denied", elapsed)
 
@@ -225,7 +228,7 @@ def exact_relay(session, job, *, now, observation=None):
 def exclusive(session, cid, sid, *, now):
     # Check both durable and ephemeral viewer identities; never subtract an
     # unknown viewer from an aggregate count or stop an operator's stream.
-    media.active_viewer_count(session, cid)
+    count = media.active_viewer_count(session, cid)
     own = principal_key(sid)
     foreign = session.exec(select(LivestreamV2Viewer.id).where(
         LivestreamV2Viewer.client_id == cid,
@@ -235,6 +238,7 @@ def exclusive(session, cid, sid, *, now):
     require(foreign is None and all(key == own for _, key in media.ephemeral_viewer_keys(
         cid, lease_seconds=media.VIEWER_LEASE_SECONDS, now=utc(now).replace(tzinfo=None))),
         "Foreign Livestream viewer present")
+    return count
 
 
 def admit(session, job, *, now):
@@ -279,7 +283,7 @@ def current_lane(session, job, *, now):
         with ExecutionObservation(session, job.client_id, job.bound["runtime_commit"], now) as observation:
             _, binding = exact_relay(session, job, now=now, observation=observation)
     with _timed("live_lane_quiescence"):
-        managed.require_quiescent_release_authority(session, now=now)
+        managed.require_quiescent_release_authority(session, now=now, batch=True)
     with _timed("live_lane_journal"):
         rows = journal(session, job.session_id)
         require(rows and rows[-1].event_type != CLOSE
@@ -289,8 +293,8 @@ def current_lane(session, job, *, now):
                 and not media.explicit_stop_latched(session, job.client_id),
                 "Coordinated viewer lane unavailable")
     with _timed("live_lane_exclusive"):
-        exclusive(session, job.client_id, job.session_id, now=now)
-    return binding, rows
+        count = exclusive(session, job.client_id, job.session_id, now=now)
+    return count, rows
 
 
 def admit_identity(rows, viewer_id, source, *, now):
@@ -456,18 +460,19 @@ def read_live_media(session, job, viewer_id, name, *, now):
     stage = "lane"
     kind = "manifest" if name == "index.m3u8" else "media"
     try:
-        current_lane(session, job, now=now)
+        count, _ = current_lane(session, job, now=now)
         stage = "viewer_identity"
-        row = next((r for r in viewer_rows(session, job.client_id, job.session_id)
+        owned = viewer_rows(session, job.client_id, job.session_id)
+        row = next((r for r in owned
                     if r.viewer_id == viewer_id), None)
         require(row is not None and row.ended_at is None, "Current machine viewer required")
-        root = next((r for r in viewer_rows(session, job.client_id, job.session_id)
+        root = next((r for r in owned
                      if r.viewer_id == root_id(viewer_id)), None)
         stage = "viewer_deadline"
         cutoff, _ = media._desktop_cutoff(row, root, utc(now).replace(tzinfo=None))
         require(utc(now) < utc(cutoff), "Machine viewer expired")
         stage = "viewer_count"
-        require(media.active_viewer_count(session, job.client_id) == 1,
+        require(count == 1,
                 "Machine viewer expired")
         stage = "running_generation"
         generation = media.current_generation(session, job.client_id)
