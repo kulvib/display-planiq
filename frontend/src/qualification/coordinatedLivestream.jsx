@@ -1,16 +1,17 @@
 // Isolated build entry, not a production route or human login.
 // The actual agent owns every credential and the dedicated local adapter.
-import React,{useEffect,useRef,useState} from "react";
+import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
 import Hls from "hls.js";
 import {createCoordinatedRequestLane,createCoordinatedMediaLoader,
   createCoordinatedContactRetry,createCoordinatedRecoveryBudget,isCoordinatedMediaUnavailable
 } from "./coordinatedRequestLane.mjs";
 import useDesktopLivestreamSession from "../pages/clientdetailspage/useDesktopLivestreamSession.js";
-import {createLivestreamViewerLease,createHlsReserveController,
-  rememberDesktopLivestreamPresentation} from "../pages/clientdetailspage/livestreamBrowserTiming.mjs";
+import {createLivestreamViewerLease,createHlsReserveController} from "../pages/clientdetailspage/livestreamBrowserTiming.mjs";
 import {bindLivestreamFrameObservation,LIVE_FRAME_MAX_AGE_MS} from "../pages/clientdetailspage/livestreamFrameObservation.mjs";
 import DesktopLivestreamRestartOverlay from "../pages/clientdetailspage/DesktopLivestreamRestartOverlay.jsx";
+
+import {captureRestartFrame} from "./coordinatedRestart.mjs";
 
 const VIEWER=/^cf-viewer-v3-[a-f0-9]{32}-[a-f0-9]{32}$/;
 const GENERATION=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -47,12 +48,12 @@ async function request(operation,id,source){
 }
 
 function CoordinatedLivestream(){
-  const video=useRef(null),leaseRef=useRef(null),retireRef=useRef(null),frame=useRef(null);
+  const video=useRef(null),leaseRef=useRef(null),retireRef=useRef(null);
   const [lane]=useState(()=>createCoordinatedRequestLane());
   const [staleRecovery]=useState(()=>createCoordinatedRecoveryBudget());
   const [contact,setContact]=useState(null);
   const [observed,setObserved]=useState(null);
-  const [presentation,setPresentation]=useState(null);
+  const [restartFrame,setRestartFrame]=useState(null);
   const [recovery,setRecovery]=useState(0);
   const [failed,setFailed]=useState(false);
   const desktop=useDesktopLivestreamSession(true,"coordinated",true,
@@ -68,12 +69,10 @@ function CoordinatedLivestream(){
       leave:(id,source)=>lane.enqueue("control",()=>request("leave",id,source)).promise
     });
     leaseRef.current=lease;
-    function remember(){
-      const next=rememberDesktopLivestreamPresentation(video.current,frame.current);
-      if(next){frame.current=next;setPresentation(next);}
-    }
     function retire(reason){
-      remember();
+      // Capture the actual final decoded frame before tearing down hls.js.
+      // Never reuse a frame from the first lease or a previous viewing period.
+      setRestartFrame(reason==="desktop_absolute_timeout"?captureRestartFrame(video.current):null);
       lease.retire(LEAVE.has(reason)?reason:"qualification_closed");
       setContact(null);
       setObserved(null);
@@ -119,7 +118,9 @@ function CoordinatedLivestream(){
   const id=contact?.viewer_id;
   const generation=contact?.generation_id;
   const running=contact?.generation_state==="running";
-  useEffect(()=>{
+  // An external CDP reader can observe the expired DOM immediately after
+  // commit. Retire the video in that commit, before any passive effect.
+  useLayoutEffect(()=>{
     if(!active||!running||!id||!generation||!canView(revision))return undefined;
     if(!Hls.isSupported()){setFailed(true);return undefined;}
     const element=video.current;
@@ -200,8 +201,8 @@ function CoordinatedLivestream(){
     style={{position:"relative",width:"100vw",height:"100vh",background:"#000",overflow:"hidden"}}>
     <video id="coordinated-video" ref={video} muted playsInline
       style={{width:"100%",height:"100%",objectFit:"contain"}}/>
-    {expired&&<DesktopLivestreamRestartOverlay frame={presentation?.frame??null}
-      onRestart={()=>{if(restart()){setFailed(false);setContact(null);setObserved(null);}}}/>}
+    {expired&&<DesktopLivestreamRestartOverlay frame={restartFrame}
+      onRestart={()=>{if(restart()){setRestartFrame(null);setFailed(false);setContact(null);setObserved(null);}}}/>}
   </main>;
 }
 if(localDocument()){

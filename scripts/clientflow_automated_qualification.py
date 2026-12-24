@@ -264,6 +264,9 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                 runtime_commit=expected_runtime_commit,now=now)
         except operator_browser.DENIED:
             browser_receipt_failed = True
+    # At most one verified v2 window from this client, session and observation.
+    # No second RD history scan while evaluating the private browser pair.
+    coordinated_windows = {}
     for name in FUNCTIONAL_REQUIRED[1:]:
         if name in {"selected_server_rollback", "selected_local_rollback", "forward_reinstall_after_selected_rollback"}:
             kind = {"selected_server_rollback": "server", "selected_local_rollback": "local"}.get(name)
@@ -365,7 +368,7 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
             from service1 import clientflow_coordinated_viewer as coordinated
             from service1 import clientflow_qualification_media_overlap as overlap
             try:
-                local=coordinated.observe_browser_receipt(session,client_id,rd_functional,
+                local=coordinated.observe_browser_receipt(session,client_id,rd_functional,windows=coordinated_windows,
                     runtime_commit=expected_runtime_commit,now=now)
                 if local is not None:
                     # An isolated machine exercise is not the independent
@@ -478,7 +481,7 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                         try:
                             local_browser = local_control.observe(session, client_id,
                                 runtime_commit=expected_runtime_commit, now=now,
-                                functional=rd_functional)
+                                functional=rd_functional, windows=coordinated_windows)
                         except (ValueError, RuntimeError, OSError, TypeError, KeyError, AttributeError):
                             checks.append(_entry(name,"FAIL","authenticated_local_control_room_journal"))
                             continue

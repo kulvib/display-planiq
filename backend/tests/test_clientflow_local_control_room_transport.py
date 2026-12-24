@@ -319,7 +319,7 @@ def test_completed_read_without_result_can_retry_only_within_original_budget(jou
         local.deliver(None, sample(1, at), 1, None, now=at)
 
 
-def test_durable_worker_receipt_reverified_after_media_stops(journal):
+def test_durable_worker_receipt_reverified_after_media_stops(journal, monkeypatch):
     from copy import deepcopy
     from service1.livestream_v2_models import LivestreamV2Generation
 
@@ -361,6 +361,25 @@ def test_durable_worker_receipt_reverified_after_media_stops(journal):
     assert proof_v2["rendered_domain_pair_receipt_reverified"] is True
     assert proof_v2["same_document_receipt_reverified"] is True
     assert proof_v2["physical_qualification"] is False
+    from service1 import clientflow_local_control_room_assets as assets
+    from service1 import clientflow_coordinated_viewer as lane
+    monkeypatch.setattr(assets, "read_archive", lambda: (b"archive", "e"*64))
+    monkeypatch.setattr(local, "current_observation_scope", lambda *a, **k: (
+        SCOPE, SimpleNamespace(id="deployment", completed_at=NOW-timedelta(seconds=10)),
+        SimpleNamespace(revision=1), {"boot_id":"boot"}))
+    monkeypatch.setattr(local, "result_rows", lambda *a: [versioned])
+    monkeypatch.setattr(lane, "observe_browser_receipt", lambda *a, **k: pytest.fail("second RD scan"))
+    def join(windows):
+        return local.observe(session, 3, runtime_commit=SCOPE["runtime_commit"], now=current,
+                             functional={"session_id":"rd"}, windows=windows)
+    window = (generation.id, NOW-timedelta(seconds=1), end+timedelta(seconds=1))
+    for windows in ({}, {"other":window}, {"rd":("wrong",window[1],window[2])},
+                    {"rd":(generation.id,window[1],end-timedelta(seconds=1))}):
+        assert join(windows)["coordinated_rd_livestream_control_pair_reverified"] is False
+    assert join({"rd":window})["coordinated_bounded_tab_switch_reverified"] is True
+    monkeypatch.setattr(local, "result_rows", lambda *a: [versioned, versioned])
+    with pytest.raises(identity.Denied):
+        join({"rd":window})
     versioned.details["result"]["last_domains"]["network"] = False
     with pytest.raises(identity.Denied):
         verify(versioned)
@@ -500,3 +519,42 @@ def test_worker_result_refresh_is_requested_only_after_successful_scope_commit(m
             local.http_result(3, "Bearer fixture", "1"*64, "e"*64, result)
         assert exc.value.status_code == (403 if stage == "denied" else 503)
         assert events == ["validated"]
+
+
+def test_orphaned_control_result_needs_new_generation_live_child_and_cooldown(journal, monkeypatch):
+    from service1.routers import remote_desktop_v2 as broker
+    end = NOW + timedelta(seconds=60)
+    lease = local.deliver(None, sample(1), 1, None, now=NOW)["lease"]
+    local.deliver(None, sample(2, end), 2, lease, now=end)
+    old = SimpleNamespace(details=journal[-1].details.copy())
+    monkeypatch.setattr(local, "result_rows", lambda *args: [old])
+    allowed = False
+    monkeypatch.setattr(broker, "coordinated_control_read_ready", lambda cid: allowed and cid == 3)
+
+    def start(seconds, generation):
+        now = NOW + timedelta(seconds=seconds)
+        value = sample(1, now)
+        value["media"]["generation_id"] = generation
+        return local.deliver(None, value, 1, None, now=now)["lease"]
+
+    with pytest.raises(identity.Pending):
+        start(480, "new")
+    allowed = True
+    with pytest.raises(identity.Pending):
+        start(479, "new")
+    with pytest.raises(identity.Pending):
+        start(480, "fixture-generation")
+    assert len(journal) == 2
+    assert start(480, "new") != lease
+    assert len(journal) == 3
+    assert journal[0].details["first"]["media"]["generation_id"] == "fixture-generation"
+
+
+def test_reject_duplicate_and_unbound_control_retries():
+    issued = {"a": {"media": {"generation_id": "first"}}}
+    row = SimpleNamespace(details={"lease_sha256": "a", "first": issued["a"]})
+    assert local.distinct_attempt([row], issued, {"a"}, "second")
+    assert not local.distinct_attempt([row], issued, {"a"}, "first")
+    assert not local.distinct_attempt([row, row], issued, {"a"}, "second")
+    assert not local.distinct_attempt([row], issued, set(), "second")
+    assert not local.distinct_attempt([row], {}, {"a"}, "second")

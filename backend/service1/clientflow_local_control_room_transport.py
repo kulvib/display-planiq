@@ -235,12 +235,22 @@ def deliver(session, response, sequence, lease, *, now):
     issued, completed = history(journal_rows(session, scope), scope, now)
     if sequence == 1:
         require(lease is None)
-        if len(issued) >= MAX_ATTEMPTS or (completed and result_rows(session, scope)):
+        if len(issued) >= MAX_ATTEMPTS:
             raise identity.Pending("Local read attempts unavailable")
         if issued:
             newest = max(stamp(v["sampled_at"]) for v in issued.values())
             if utc(now) < newest + timedelta(seconds=LEASE_SECONDS + COOLDOWN_SECONDS):
                 raise identity.Pending("Local read cooldown")
+        if completed:
+            previous = result_rows(session, scope)
+            if previous:
+                # A child can retire without completing its RD restart. A
+                # later child must use its own media and its own read pair.
+                from .routers.remote_desktop_v2 import coordinated_control_read_ready
+                generation = current["media"]["generation_id"]
+                if (not coordinated_control_read_ready(scope["client_id"])
+                        or not distinct_attempt(previous, issued, completed, generation)):
+                    raise identity.Pending("Control Room generation already observed")
         lease = secrets.token_hex(32)
         record(session, scope, lease_digest(lease), current, now=now)
     else:
@@ -371,7 +381,29 @@ def result_rows(session, scope):
         AuditLog.action == RESULT_ACTION, AuditLog.entity_type == ENTITY,
         AuditLog.entity_id == scope["client_id"],
         AuditLog.details["scope"]["epoch"].as_string() == scope["epoch"]
-    ).order_by(AuditLog.id.desc()).limit(2)).all()
+    ).order_by(AuditLog.id.desc()).limit(MAX_ATTEMPTS + 1)).all()
+
+
+def distinct_attempt(rows, issued, completed, generation):
+    """Only previously completed leases for different generations may coexist."""
+    if len(rows) >= MAX_ATTEMPTS:
+        return False
+    keys = set()
+    seen = {generation}
+    for row in rows:
+        details = getattr(row, "details", None)
+        if not isinstance(details, dict):
+            return False
+        key = details.get("lease_sha256")
+        if (not isinstance(key, str) or key not in completed or key in keys
+                or key not in issued or details.get("first") != issued[key]):
+            return False
+        previous = issued[key]["media"]["generation_id"]
+        if previous in seen:
+            return False
+        keys.add(key)
+        seen.add(previous)
+    return True
 
 
 def verify_result_pair(result, first, last):
@@ -403,7 +435,10 @@ def accept_worker_result(session, scope, lease, asset_sha256, result, *, now):
     existing = session.exec(select(AuditLog.id).where(
         AuditLog.action == RESULT_ACTION, AuditLog.entity_type == ENTITY,
         AuditLog.entity_id == scope["client_id"],
-        AuditLog.details["scope"]["epoch"].as_string() == scope["epoch"]).limit(1)).first()
+        AuditLog.details["scope"]["epoch"].as_string() == scope["epoch"],
+        (AuditLog.details["lease_sha256"].as_string() == key) |
+        (AuditLog.details["first"]["media"]["generation_id"].as_string() ==
+         issued[key]["media"]["generation_id"])).limit(1)).first()
     require(existing is None)
     _, actual_digest = read_archive()
     require(secrets.compare_digest(asset_sha256, actual_digest))
@@ -458,7 +493,7 @@ def http_result(client_id, authorization, lease, asset_sha256, result):
                         headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
 
 
-def verify_result_row(session, row, scope, *, now, completed_at, asset_sha256):
+def verify_result_row(session, row, scope, *, now, completed_at, asset_sha256, read_history=None):
     """Independently re-read the server-owned read pair and media history."""
     from .livestream_v2_models import LivestreamV2Generation
 
@@ -473,8 +508,11 @@ def verify_result_row(session, row, scope, *, now, completed_at, asset_sha256):
             and isinstance(value["lease_sha256"], str) and DIGEST.fullmatch(value["lease_sha256"])
             and isinstance(value["asset_sha256"], str)
             and secrets.compare_digest(value["asset_sha256"], asset_sha256))
-    rows = journal_rows(session, scope)
-    issued, completed = history(rows, scope, now)
+    if read_history is None:
+        rows = journal_rows(session, scope)
+        issued, completed = history(rows, scope, now)
+    else:
+        rows, issued, completed = read_history
     key = value["lease_sha256"]
     require(key in issued and key in completed and value["first"] == issued[key])
     pair = [r.details for r in rows if r.details["stage"] == "read_pair"
@@ -543,23 +581,24 @@ def current_observation_scope(session, client_id, *, runtime_commit, now):
     return local_scope, epoch, policy, rd_bound
 
 
-def retry_available(session, client_id, *, runtime_commit, now):
+def retry_available(session, client_id, *, runtime_commit, now, window=None):
     """Only allow a missing result with an actual eligible durable read budget."""
     current=current_observation_scope(session,client_id,runtime_commit=runtime_commit,now=now)
     if current is None:
         return False
     scope,_,_,_=current
     rows=result_rows(session,scope)
-    require(len(rows)<=1)
-    if rows:
+    if rows and window is None:
         return False
-    issued,_=history(journal_rows(session,scope),scope,now)
+    issued,completed=history(journal_rows(session,scope),scope,now)
+    if rows and not distinct_attempt(rows, issued, completed, window[0]):
+        return False
     return len(issued)<MAX_ATTEMPTS and (not issued or utc(now)>=
         max(stamp(v["sampled_at"]) for v in issued.values())+
         timedelta(seconds=LEASE_SECONDS+COOLDOWN_SECONDS))
 
 
-def observe(session, client_id, *, runtime_commit, now, functional=None):
+def observe(session, client_id, *, runtime_commit, now, functional=None, windows=None):
     """Read-only current-epoch supporting evidence, no snapshot recursion."""
     from .clientflow_local_control_room_assets import read_archive
     current=current_observation_scope(session,client_id,runtime_commit=runtime_commit,now=now)
@@ -567,25 +606,43 @@ def observe(session, client_id, *, runtime_commit, now, functional=None):
         return None
     local_scope,epoch,policy,rd_bound=current
     rows = result_rows(session, local_scope)
-    require(len(rows) <= 1)
+    require(len(rows) <= MAX_ATTEMPTS)
     if not rows:
         return None
+    from . import clientflow_coordinated_viewer as coordinated
+    window = None
+    if functional is not None:
+        if windows is None:
+            windows = {}
+            coordinated.observe_browser_receipt(session, client_id, functional,
+                runtime_commit=runtime_commit, now=now, windows=windows)
+        window = windows.get(functional["session_id"])
     _, sha = read_archive()
-    verified = verify_result_row(session, rows[0], local_scope, now=now,
-                                 completed_at=epoch.completed_at, asset_sha256=sha)
-    if verified is not None:
+    journal = journal_rows(session, local_scope)
+    issued, completed = history(journal, local_scope, now)
+    # Verify all retained rows. Never search backwards for convenient
+    # evidence or combine a newer RD run with an older browser session.
+    seen_keys, seen_generations = set(), set()
+    selected = None
+    for index, row in enumerate(rows):
+        verified = verify_result_row(session, row, local_scope, now=now,
+            completed_at=epoch.completed_at, asset_sha256=sha,
+            read_history=(journal, issued, completed))
+        value = row.details
+        key = value["lease_sha256"]
+        first, last = value["first"], value["last"]
+        generation = first["media"]["generation_id"]
+        require(key not in seen_keys and generation not in seen_generations)
+        seen_keys.add(key)
+        seen_generations.add(generation)
+        if index or verified is None:
+            continue
+        selected = verified
         verified.update(deployment_id=epoch.id, boot_id=rd_bound["boot_id"], revision=policy.revision,
                         source_commit=local_scope["source_commit"])
         if functional is not None:
-            from . import clientflow_coordinated_viewer as coordinated
-            value=rows[0].details
-            linked=coordinated.observe_browser_receipt(session,client_id,functional,
-                runtime_commit=runtime_commit,now=now,control_pair=(value["first"],value["last"]))
-            verified["coordinated_rd_livestream_control_pair_reverified"]=bool(
-                linked and linked.get("coordinated_rd_livestream_control_pair_reverified") is True)
+            linked = coordinated.contains_pair(window, first, last)
+            verified["coordinated_rd_livestream_control_pair_reverified"] = linked
             if verified.get("local_control_receipt_version") == 2:
-                verified["coordinated_bounded_tab_switch_reverified"]=bool(
-                    linked and linked.get("coordinated_browser_receipt_version") == 2
-                    and linked.get("bounded_short_tab_switch_reverified") is True
-                    and verified["coordinated_rd_livestream_control_pair_reverified"])
-    return verified
+                verified["coordinated_bounded_tab_switch_reverified"] = linked
+    return selected
