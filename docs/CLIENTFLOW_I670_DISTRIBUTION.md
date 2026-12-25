@@ -52,7 +52,17 @@ The read-only archive job reuses the four existing predecessor downloads and ret
 
 The guest invokes the reviewed preparation code with a separate interpreter. No live agent endpoint or remote privileged command is added. An immutable old client cannot receive this new code merely by changing backend policy. Delivery to such a client still needs an independently trusted, reviewed bootstrap and its own end-to-end qualification. Retain the ordinary order and reconnect guard. No ordinary support exception, intermediate release or downgrade is implied.
 
-## Disposable lab
+## I673 · Networkless Ubuntu archive reboot
+
+The [archive reboot workflow](../.github/workflows/clientflow-lab-reboot.yml) uses standard public GitHub-hosted Linux runners only. There is no scheduled run, paid runner, external storage or connection to a client. GitHub [lists standard public runner capacity](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) and [does not guarantee nested virtualization](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners). Require an actual KVM device and API, memory, CPU and scratch checks at runtime. Missing capacity, a changed base or partial evidence blocks this exercise. Use only a temporary account ACL for the runner when needed. The guest process runs without sudo.
+
+Each of the four lanes verifies the [dated Canonical Ubuntu 26.04 amd64 image](https://cloud-images.ubuntu.com/releases/resolute/release-20260927/SHA256SUMS) before QEMU inspects it. An independent GitHub read step retrieves only the approved target and that lane's predecessors. The reviewed source export and NoCloud seed contain no operator credentials. Each case gets private UEFI variable storage, a disposable writable overlay, two read-only release disks and a new request. QEMU uses no NIC or writable host share. One case runs per lane at a time. Destroy the overlay on exit. Never use a field disk or the browser VM.
+
+The guest supervisor checks virtualization, OS, isolation, request and disk identities. An unprivileged user stages an archived predecessor in a private layout. Its initial active link and ID 424242 are fixtures. Exercise native or assisted staging, kill the staging worker at the durable boundary and require the original seal. The historical transaction renders real definitions with synthetic identifiers. A deliberately failed process probe triggers its automatic rollback, followed by an exact retry. After the Ubuntu guest reboots, use the installed target interpreter and original seal verifier. Require matching state, identity and seal, distinct boot IDs and a healthy target process.
+
+Review all four lane summaries for the same commit, 22 unique source IDs, 4 assisted paths and 18 native paths. The sanitized ARCHIVE_REBOOT_OBSERVED records bind each result to its inputs. This protocol tests archive transactions across actual guest restarts. It does not exercise the enrolled ClientFlow service graph or issue authenticated backend orders. Its results cannot be collected as full guest proofs or change the 33 live checks. A failed lane or an absent observation cannot be counted. Run the independent enrolled lab below for full unit health and authenticated delivery.
+
+## Disposable lab with enrolled services
 
 Use a dedicated non-root Linux x86-64 KVM account with QEMU and qemu-img installed, four or more logical CPUs and a private mode-0700 lab directory. Reserve 4 GiB guest RAM, over 6 GiB free scratch and enough space for the inputs. Keep the existing qualification VM, its credentials and Viborg1 untouched. Use only separately reviewed synthetic images. Never clone a field enrollment. No image, release, key or result belongs in Git.
 

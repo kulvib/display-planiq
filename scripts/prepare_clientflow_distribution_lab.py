@@ -23,6 +23,8 @@ FILES = {
     "backend/requirements.lock.txt",
     "scripts/clientflow_distribution_vm.py",
     "scripts/clientflow_distribution_guest.py",
+    "scripts/clientflow_lab_guest.py",
+    "scripts/clientflow_lab_transaction.py",
     "scripts/clientflow_legacy_preparation.py",
     "scripts/clientflow_isolated_authority.py",
     "scripts/clientflow_isolated_client.py",

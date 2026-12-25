@@ -1,0 +1,112 @@
+"""Disposable archive tests have no live or enrolled-machine authority."""
+
+from pathlib import Path
+import subprocess
+import uuid
+
+import pytest
+import yaml
+
+from scripts import clientflow_lab_reboot as lab
+from scripts import clientflow_lab_guest as guest
+from scripts import prepare_clientflow_distribution_lab as kit
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def request(plan, sid):
+    return dict(
+        protocol=lab.PROTOCOL,
+        nonce="1" * 64,
+        uuid=str(uuid.uuid4()),
+        edge=plan.edge(sid),
+        preparation=lab.vm.preparation(plan, sid),
+        image_sha256=lab.SHA,
+        kit_sha256="2" * 64,
+    )
+
+
+def test_matrix_has_no_optional_or_duplicated_edges():
+    plan = lab.matrix()
+    groups = [lab.sources(plan, lane) for lane in range(lab.LANES)]
+    assert [len(g) for g in groups] == [6, 6, 5, 5]
+    assert set(sum(groups, [])) == set(plan.sources)
+    for group in groups:
+        assert sum(lab.vm.preparation(plan, s) == lab.vm.ASSISTED for s in group) == 1
+    for lane in (-1, True, 4):
+        with pytest.raises(ValueError):
+            lab.sources(plan, lane)
+
+
+def test_guest_proof_cannot_be_substituted_or_promoted():
+    plan = lab.matrix()
+    req = request(plan, lab.sources(plan, 0)[0])
+    data = dict(
+        request_sha256=lab.fingerprint(req),
+        boot=str(uuid.uuid4()),
+        reboot=str(uuid.uuid4()),
+        identity_sha256="3" * 64,
+        state_sha256="4" * 64,
+        seal="5" * 64,
+    )
+    seen = set()
+    case = lab.validate(data, req, seen)
+    assert case["preparation"] == lab.vm.ASSISTED and not any(case[k] for k in lab.DENIALS)
+    with pytest.raises(ValueError):
+        lab.validate(data, req, seen)
+    with pytest.raises(ValueError):
+        lab.vm.validate_request(req)
+    for bad in [
+        dict(seal=""),
+        dict(boot=data["reboot"]),
+        dict(request_sha256="0" * 64),
+        dict(counts_as_live=True),
+        dict(state_sha256=None),
+    ]:
+        with pytest.raises(ValueError):
+            lab.validate(dict(data, **bad), req, set())
+    for bad in [
+        dict(image_sha256="f" * 64),
+        dict(preparation="native_preparation"),
+        dict(protocol=lab.vm.PROTOCOL),
+        dict(edge=dict(req["edge"], policy_revision=0)),
+    ]:
+        with pytest.raises(ValueError):
+            guest.check_request(dict(req, **bad))
+
+
+def test_seed_and_disk_boundaries(tmp_path):
+    plan = lab.matrix()
+    req = request(plan, lab.sources(plan, 0)[-1])
+    cmd = lab.command(tmp_path, req, tmp_path)
+    assert cmd[cmd.index("-nic") + 1] == "none"
+    assert cmd[cmd.index("-machine") + 1] == "q35,accel=kvm"
+    assert cmd[cmd.index("-monitor") + 1] == "none"
+    for role in ("cf-source", "cf-target", "cf-seed"):
+        (drive,) = [item for item in cmd if item.endswith("serial=" + role)]
+        assert "readonly=on" in drive and "format=raw" in drive
+    assert not any(word in " ".join(cmd) for word in ("hostfwd", "-virtfs", "-netdev", "/opt/clientflow/"))
+    assert kit.allowed("scripts/clientflow_lab_guest.py") and kit.allowed(
+        "scripts/clientflow_lab_transaction.py"
+    )
+    assert not kit.allowed("scripts/clientflow_lab_reboot.py")
+    assert not kit.allowed(".env")
+    subprocess.run(["bash", "-n"], input=lab.USER_DATA.encode(), check=True)
+    assert "sha256sum --check" in lab.USER_DATA and "ConditionVirtualization=kvm" in lab.USER_DATA
+
+
+def test_reboot_job_limits_access_and_expense():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/clientflow-lab-reboot.yml").read_text())
+    job = workflow["jobs"]["archive"]
+    assert workflow["permissions"] == {"contents": "read", "actions": "read"}
+    assert set(workflow["on"]) == {"pull_request", "workflow_dispatch"}
+    assert job["runs-on"] == "ubuntu-24.04"
+    assert "repository.visibility == 'public'" in job["if"]
+    assert "pull_request.head.repo.full_name == github.repository" in job["if"]
+    assert job["strategy"]["matrix"]["lane"] == list(range(lab.LANES))
+    checkout, prepare, fetch, replay = job["steps"]
+    assert checkout["with"]["persist-credentials"] is False
+    assert "test -c /dev/kvm" in prepare["run"]
+    assert "env" not in replay and "env" not in prepare and set(fetch["env"]) == {"GH_TOKEN"}
+    assert " inputs " in fetch["run"] and " replay " in replay["run"]
+    assert "sudo" not in replay["run"] and "sudo" not in fetch["run"]

@@ -1,0 +1,61 @@
+name: ClientFlow disposable archive reboot
+
+"on":
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/clientflow-lab-reboot.yml'
+      - 'scripts/clientflow_lab_*.py'
+      - 'scripts/tests/test_clientflow_lab_reboot.py'
+      - 'scripts/prepare_clientflow_distribution_lab.py'
+      - 'scripts/clientflow_legacy_preparation.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: archive-reboot-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  archive:
+    if: >-
+      github.repository == 'kulvib/display-planiq' &&
+      github.event.repository.visibility == 'public' &&
+      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: true
+      matrix:
+        lane: [0, 1, 2, 3]
+    env:
+      LANE: ${{ matrix.lane }}
+    steps:
+      - name: Checkout exact review without persistent credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Inspect ephemeral host and prepare pinned offline media
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(nproc)" -ge 4
+          test -c /dev/kvm || { echo 'KVM device unavailable on this runner'; exit 3; }
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends --no-upgrade acl genisoimage ovmf qemu-system-x86 qemu-utils
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+          fi
+          mkdir -m 700 "$RUNNER_TEMP/cf-lab"
+          python3 -IB scripts/clientflow_lab_reboot.py prepare "$RUNNER_TEMP/cf-lab" "$LANE"
+      - name: Verify the approved GitHub assets for this lane
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB scripts/clientflow_lab_reboot.py inputs "$RUNNER_TEMP/cf-lab" "$LANE"
+      - name: Exercise one disposable guest at a time without repository credentials
+        run: python3 -IB scripts/clientflow_lab_reboot.py replay "$RUNNER_TEMP/cf-lab" "$LANE"
