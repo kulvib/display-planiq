@@ -378,7 +378,7 @@ def observe_next_rotation_once() -> bool:
         return False
 
 
-def observe_machine_qualification_once() -> None:
+def observe_machine_qualification_once() -> bool | None:
     """Bounded independent observation; do not turn an observer into authority."""
     import json
     import re
@@ -475,6 +475,7 @@ def observe_machine_qualification_once() -> None:
                 log_observation(release_logger, deployed, rid, rollback)
             except (ValueError, TypeError, KeyError):
                 return
+        return tracks["full_observation_pass"] is True
     except (ValueError, KeyError, OSError, subprocess.SubprocessError):
         release_logger.info("machine_qualification_observation_pending runtime=%s", deployed)
 
@@ -602,7 +603,12 @@ async def release_inventory_maintenance_loop(workload: asyncio.Lock) -> None:
                 from .clientflow_qualification_evidence_snapshot import take_refresh_request
                 requested = take_refresh_request()
                 if periodic or requested:
-                    await asyncio.to_thread(observe_machine_qualification_once)
+                    complete = await asyncio.to_thread(observe_machine_qualification_once)
+                    if complete is True:
+                        # The observer supplies no evidence or identity to the writer.
+                        # Stay in the existing FIFO slot, never open another polling loop.
+                        from .clientflow_machine_acceptance import attempt_once
+                        await asyncio.to_thread(attempt_once)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

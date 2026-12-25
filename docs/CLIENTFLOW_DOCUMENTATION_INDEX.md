@@ -1,5 +1,7 @@
 # ClientFlow documentation index and consolidation audit
 
+[I667 · Machine acceptance and closed promotion review](CLIENTFLOW_I667_MACHINE_ACCEPTANCE.md) — Current 1273 evidence and operating procedure. The inventory below remains a dated snapshot.
+
 I335, 2026-12-14. Snapshot: initial #624 HEAD `016a67620987c1236d7657ef06821134c084ced3`, base main `925e8721833a6cee7588f1e0a725bf468b66183c`. Navigational index and source audit, not a release approval or replacement gate engine. Inventory contains all 384 tracked .md/.txt paths at that snapshot, including fixtures and dependency manifests. This index itself is new. Grouping by role/path is triage, not a claim that every historical file was read line by line or can safely be deleted.
 
 ## Start here

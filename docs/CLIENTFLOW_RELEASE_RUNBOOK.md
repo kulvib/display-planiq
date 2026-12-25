@@ -1,5 +1,7 @@
 # ClientFlow release runbook — current operational workflow
 
+[I667 · Machine acceptance and closed promotion review](CLIENTFLOW_I667_MACHINE_ACCEPTANCE.md) — For the current 1273 evidence, failure handling and read-only closed catalog review, follow this procedure after live qualification.
+
 Status: 2026-12-14, I335 documentation review for draft 1267; historical I309 gate index preserved; engineering workflow
 originated at 69F-I49. This is the current step-by-step entry point for
 engineering releases; the [mandatory compatibility policy](CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md)
