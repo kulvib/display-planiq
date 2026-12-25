@@ -83,7 +83,9 @@ def test_seed_and_disk_boundaries(tmp_path):
     assert cmd[cmd.index("-machine") + 1] == "q35,accel=kvm"
     assert cmd[cmd.index("-monitor") + 1] == "none"
     for role in ("cf-source", "cf-target", "cf-seed"):
-        (drive,) = [item for item in cmd if item.endswith("serial=" + role)]
+        (drive,) = [item for item in cmd if "id=" + role + "," in item]
+        assert "if=none" in drive and "serial=" not in drive
+        assert f"virtio-blk-pci,drive={role},serial={role}" in cmd
         assert "readonly=on" in drive and "format=raw" in drive
     assert not any(word in " ".join(cmd) for word in ("hostfwd", "-virtfs", "-netdev", "/opt/clientflow/"))
     assert kit.allowed("scripts/clientflow_lab_guest.py") and kit.allowed(

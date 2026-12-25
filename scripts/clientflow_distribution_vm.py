@@ -175,6 +175,17 @@ def validate_result(data, request):
     }
 
 
+def readonly_media(path, role):
+    require(role in {"cf-source", "cf-target", "cf-seed"}, "Unknown guest medium")
+    # Modern QEMU assigns the serial number to the device, never the raw format.
+    return [
+        "-drive",
+        f"file={path},if=none,id={role},format=raw,readonly=on",
+        "-device",
+        f"virtio-blk-pci,drive={role},serial={role}",
+    ]
+
+
 def command(overlay, target, result, request_file, machine_uuid):
     # All paths are under our temporary directory. No guest NIC, shell,
     # SSH port, shared writable host directory or host device passthrough.
@@ -204,8 +215,7 @@ def command(overlay, target, result, request_file, machine_uuid):
         machine_uuid,
         "-drive",
         f"file={overlay},if=virtio,format=qcow2,cache=none",
-        "-drive",
-        f"file={target},if=virtio,format=raw,readonly=on,serial=cf-target",
+        *readonly_media(target, "cf-target"),
         "-fw_cfg",
         f"name=opt/planiq/distribution,file={request_file}",
         "-device",

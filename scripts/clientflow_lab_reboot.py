@@ -116,6 +116,7 @@ def prepare(directory):
     with open("/dev/kvm", "r+b", buffering=0) as kvm:
         require(fcntl.ioctl(kvm, 0xAE00, 0) == 12, "Invalid KVM API")
     print("LAB_HOST_KVM_API=12", flush=True)
+    probe_devices(directory)
     cloud = directory / IMAGE
     require(not os.path.lexists(cloud), "Unexpected image")
     subprocess.run(
@@ -190,13 +191,44 @@ def command(work, req, media):
         f"if=pflash,unit=0,format=raw,readonly=on,file={FIRMWARE}",
         "-drive",
         f"if=pflash,unit=1,format=raw,file={work / 'vars.fd'}",
-        "-drive",
-        f"file={media / (source + '.tar')},if=virtio,format=raw,readonly=on,serial=cf-source",
-        "-drive",
-        f"file={work / 'seed.iso'},if=virtio,format=raw,readonly=on,serial=cf-seed",
+        *vm.readonly_media(media / (source + ".tar"), "cf-source"),
+        *vm.readonly_media(work / "seed.iso", "cf-seed"),
         "-device",
         "virtio-rng-pci",
     ]
+
+
+def probe_devices(directory):
+    """Require QEMU to instantiate the exact devices on blank disks before fetching releases."""
+    plan = matrix()
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        work = Path(tmp)
+        req = dict(edge=plan.edge(next(iter(plan.sources))), uuid=str(uuid.uuid4()))
+        shutil.copyfile(VARS, work / "vars.fd")
+        (work / "request").write_bytes(b"probe")
+        for snap in req["edge"]["source"], req["edge"]["target"]:
+            (work / (snap["target_release_id"] + ".tar")).write_bytes(bytes(4096))
+        (work / "seed.iso").write_bytes(bytes(4096))
+        subprocess.run(
+            [vm.IMAGE_TOOL, "create", "-q", "-f", "qcow2", str(work / "disk.qcow2"), "1M"],
+            check=True,
+            timeout=10,
+        )
+        # Local stdin only, no guest instructions and no management port.
+        commands = [dict(execute=name) for name in ("qmp_capabilities", "query-status", "quit")]
+        raw = subprocess.check_output(
+            command(work, req, work) + ["-S", "-qmp", "stdio"],
+            input=b"".join(json.dumps(c).encode() + b"\n" for c in commands),
+            timeout=30,
+            env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+        )
+        responses = [json.loads(line) for line in raw.splitlines()]
+        require(
+            not any("error" in r for r in responses)
+            and any(r.get("return", {}).get("status") == "prelaunch" for r in responses),
+            "Guest device preflight failed",
+        )
+        print("LAB_DEVICES=prelaunch", flush=True)
 
 
 def validate(proof, req, seen):
