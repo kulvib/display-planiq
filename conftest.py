@@ -37,11 +37,30 @@ HISTORICAL = frozenset((
 ))
 
 
+@pytest.fixture
+def prior_closed_standard(monkeypatch, tmp_path):
+    """Archived source for tests that exercise the pre-promotion state."""
+    import hashlib
+    from service1 import clientflow_closed_selection as closed, clientflow_releases as releases
+
+    old = ROOT / "backend/service1/clientflow_release_catalog_1255_closed.stage.json"
+    assert hashlib.sha256(old.read_bytes()).hexdigest() == "12a014761926a19b844c4b8f6541cb2b6fd3731ee2517ec38fee5102b006abf4"
+    with monkeypatch.context() as scoped:
+        scoped.setattr(releases, "CATALOG_PATH", old)
+        scoped.setattr(closed, "FILE", tmp_path / "pre-promotion-no-selection.json")
+        releases.load_catalog.cache_clear()
+        try:
+            yield
+        finally:
+            releases.load_catalog.cache_clear()
+
+
 @pytest.fixture(autouse=True)
 def exact_historical_1256_registry(request, monkeypatch):
     if request.node.path.relative_to(ROOT).as_posix() not in HISTORICAL:
         yield
         return
+    request.getfixturevalue("prior_closed_standard")
     from service1 import clientflow_managed_release_registry as registry
     from service1.clientflow_rotation_planning import fingerprint
     old = ROOT / "scripts/tests/fixtures/clientflow_69f_1256_closed_registry.json"

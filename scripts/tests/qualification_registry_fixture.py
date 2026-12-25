@@ -175,8 +175,16 @@ def historical_1258_build_registry_bytes():
     return raw
 
 
+def closed_1255_catalog_bytes():
+    raw = (Path(__file__).resolve().parents[2] / "backend/service1/clientflow_release_catalog_1255_closed.stage.json").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == "12a014761926a19b844c4b8f6541cb2b6fd3731ee2517ec38fee5102b006abf4"
+    return raw
+
+
 def historical_1258_source_bytes(name):
     """Return exact historical build inputs, never substitute newer pinned bytes."""
+    if name == "backend/service1/clientflow_release_catalog.json":
+        return closed_1255_catalog_bytes()
     if name == "client/VERSION":
         return b"1.4.8\n"
     if name == "client/release/release-input.json":
@@ -199,6 +207,8 @@ def historical_1258_source_bytes(name):
 
 def historical_1259_source_bytes(name):
     """Read exact pinned revision-8 build inputs; no substitution of revision 9."""
+    if name == "backend/service1/clientflow_release_catalog.json":
+        return closed_1255_catalog_bytes()
     if name == "client/VERSION":
         raw = b"1.4.9\n"
         assert hashlib.sha256(raw).hexdigest() == "c7ec5b917108bf8f2189f99515c56d2437598fa77f6e65f0cb72e9e1de693d56"

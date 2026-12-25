@@ -300,7 +300,20 @@ def review_successor(root=ROOT, *, get=api, fetch=download):
         require(promoted == closed_managed_catalog(deployed, ORDINARY_CANDIDATE_ID),
                 "Closed 1255 catalogue differs from reviewed registry")
         allowed_catalogs.append(promoted)
-    require(live_catalog in allowed_catalogs, "Live catalogue differs from reviewed closed standards")
+    # Check the operator pair against the actual registry, never its reduced
+    # historical projection. This audit grants no control or order authority.
+    selection_path = "backend/service1/clientflow_closed_selection.json"
+    if (root / selection_path).exists() or (root / selection_path).is_symlink():
+        pinned_json(root, selection_path, "ad9631668eb7a9895b47ee1ec44d13e523a587abab7e67f418322af88c03e66a")
+        selected = pinned_json(root, "backend/service1/clientflow_release_catalog.json",
+                               "bcf02e857debbc9279455a1833c50cef897899dc597d933c1da290245d93cf7d")
+        actual = load_registry()
+        require(actual["active"]["enabled"] is False
+                and actual["active"]["target_release_id"] == "clientflow-1.4.23-seq-1273"
+                and selected == live_catalog == closed_managed_catalog(actual, actual["active"]["target_release_id"]),
+                "Closed selection and reviewed registry differ")
+    else:
+        require(live_catalog in allowed_catalogs, "Live catalogue differs from reviewed closed standards")
     # Catalog and compatibility remain closed; independently verify the
     # candidate plus every prior registration before using any snapshot.
     inventory_registry = deepcopy(current)

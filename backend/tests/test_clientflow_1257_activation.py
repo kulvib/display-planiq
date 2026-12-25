@@ -13,7 +13,7 @@ from service1.clientflow_rotation_planning import fingerprint
 
 
 @pytest.fixture(autouse=True)
-def exact_historical_1257_registry(monkeypatch):
+def exact_historical_1257_registry(monkeypatch, prior_closed_standard):
     from service1 import clientflow_managed_release_registry as registry
     from service1.clientflow_fleet_review_chain import BASE, BASE_SHA256
     registry._load.cache_clear()

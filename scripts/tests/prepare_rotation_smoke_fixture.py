@@ -87,7 +87,11 @@ def main():
     historic_catalog = (root / "backend/service1/clientflow_release_catalog_1252_closed.stage.json").read_bytes()
     assert sha(historic_catalog) == "5637e0c5de50c0310da4a2b4a3af150156a3903c452acdd5da2883e26e968c9c"
     assert sha((root / "backend/service1/clientflow_release_catalog_1254_closed.stage.json").read_bytes()) == "cb3785ea4e347f023f169207496b39f34babb09556880947a8294b11eb108757"
-    assert sha((root / catalog).read_bytes()) == "12a014761926a19b844c4b8f6541cb2b6fd3731ee2517ec38fee5102b006abf4"
+    assert sha((root / "backend/service1/clientflow_release_catalog_1255_closed.stage.json").read_bytes()) == "12a014761926a19b844c4b8f6541cb2b6fd3731ee2517ec38fee5102b006abf4"
+    assert sha((root / catalog).read_bytes()) == "bcf02e857debbc9279455a1833c50cef897899dc597d933c1da290245d93cf7d"
+    selection = "backend/service1/clientflow_closed_selection.json"
+    selected = (root / selection).read_bytes()
+    assert sha(selected) == "ad9631668eb7a9895b47ee1ec44d13e523a587abab7e67f418322af88c03e66a"
     contents = {
         catalog: historic_catalog,
         registry: old,
@@ -115,6 +119,8 @@ def main():
     (root / general).unlink()
     manifest = replace_once(manifest, (sha(next_raw) + "  " + next_review + "\n").encode(), b"")
     (root / next_review).unlink()
+    manifest = replace_once(manifest, (sha(selected) + "  " + selection + "\n").encode(), b"")
+    (root / selection).unlink()
     manifest_path.write_bytes(manifest)
     print("DISPLAY_HISTORICAL_SMOKE_SOURCE_FIXTURE=READY")
 

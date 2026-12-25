@@ -126,7 +126,14 @@ def test_default_audit_verifies_pending_candidate_as_well_as_retained(monkeypatc
     assert not result["deletion_authorized"]
 
 
-def test_actual_1254_successor_review_uses_all_five_verified_snapshots(monkeypatch):
+def test_actual_1254_successor_review_uses_all_five_verified_snapshots(monkeypatch, tmp_path):
+    import shutil
+    # Match the historical registry fixture with its exact on-disk selector.
+    source = tmp_path / "backend/service1"
+    shutil.copytree(audit.ROOT / "backend/service1", source)
+    (source / "clientflow_closed_selection.json").unlink()
+    shutil.copyfile(source / "clientflow_release_catalog_1255_closed.stage.json",
+                    source / "clientflow_release_catalog.json")
     from scripts.tests.qualification_registry_fixture import pre_rotation_registry
     registry = pre_rotation_registry()
     candidate = audit.pinned_json(audit.ROOT, audit.SUCCESSOR_FILE, audit.SUCCESSOR_SHA256)
@@ -139,7 +146,7 @@ def test_actual_1254_successor_review_uses_all_five_verified_snapshots(monkeypat
         seen.append(row["snapshot"]["target_release_id"])
         return {"downloaded_bytes_verified": True, "snapshot": row["snapshot"]}
     monkeypatch.setattr(audit, "verify_one", verify)
-    result = audit.review_successor()
+    result = audit.review_successor(tmp_path)
     assert seen == [r["snapshot"]["target_release_id"] for r in rows]
     assert result["proposal"]["registry"]["retained_release_ids"] == [
         "clientflow-1.4.1-seq-1251", audit.STABLE, audit.INCOMING]
@@ -158,7 +165,7 @@ def test_actual_1254_successor_review_uses_all_five_verified_snapshots(monkeypat
                 "snapshot": row["snapshot"]}
     monkeypatch.setattr(audit, "verify_one", missing)
     with pytest.raises(audit.ArchiveDenied, match="Incomplete independent archive"):
-        audit.review_successor()
+        audit.review_successor(tmp_path)
 
 
 def test_successor_record_is_pinned_and_matches_closed_active_registry(tmp_path):

@@ -32,3 +32,22 @@ This is the pre-change baseline. All times are Copenhagen time. The implementati
 ## Audit follow-up
 
 [Issue 614](https://github.com/kulvib/display-planiq/issues/614) tracks automatic gate evidence. [Issue 613](https://github.com/kulvib/display-planiq/issues/613) tracks final documentation and operational sign-off on the actual deployed version. Verify after deployment and keep the historical incident references, live fleet gaps, offline/reconnect evidence and outstanding release decisions visible. Mixed fleets of 1, 100 and 200 registrations in regression tests exercise review bounds only. They provide no field capacity measurement.
+
+## I669-D · Closed 1273 selection for Git review, 25 December 2026
+
+The operator recorded the review and separately authorized this closed change on [main 72d02847](https://github.com/kulvib/display-planiq/commit/72d02847c50b0398924cf30858f330ef69751228). Both shell operations left control at 1255 revision 23. The proposed transition selects the existing 1.4.23 bundle at revision 24. The registry and installed order stay at revision 23.
+
+| Input | Exact binding |
+| --- | --- |
+| Technical decision | `72f7d3d63132df1f0da45f8564a73a14487e67650fc5dd959352f0cc75810f84` |
+| Review | `8328ce7ac0cdfdb5dea6b96756cc65789f6edae61f9957740929e60d8543f96a` |
+| Proposal | `880a9299bbf59bfe0cfea1d2fb262c42d6bee0414d49a869805c10bc5fd33ccd` |
+| Authorization | `c563e4141ef623c8f2dde5770ceb83823473ffa394605aa1ce56eae96a3aca5f` |
+| Isolated matrix | [Run 51801164899](https://github.com/kulvib/display-planiq/actions/runs/51801164899), attempt 1, job 160144494255, artifact 17855765387, digest `sha256:87f1c15f4d081b71ab30f69bc64575a9143b3bfda89d107fd90487c06eaaa436`, expiry 2027-01-24 14:40:04 UTC. 22 updates and 22 recoveries. |
+| Pre-change runtime | [CI](https://github.com/kulvib/display-planiq/actions/runs/51800617210), [signed browser run](https://github.com/kulvib/display-planiq/actions/runs/51805506983), Viborg1 observer at 17:07:30 CET with 33 PASS, 0 FAIL, 0 missing. |
+
+Only 1272 has live update and recovery evidence. Keep both distribution blockers above. No new package, ordinary update, installation, rollback, fleet opening or deployment is approved by this selection.
+
+After separate merge approval, verify main CI and the relevant workflows before a separately approved Render deployment. Check both commits. At backend startup require `DISPLAY_CLOSED_PROMOTION=BOUND` and the single `DISPLAY_FLEET_SUCCESSOR=COMPLETE` proof for the unchanged registry. Verify the exact completion audit, 1273 revision 24 and closed switches. A failed startup or lost acknowledgment requires the recovery procedure above.
+
+Check fresh browser evidence and all 33 gates on the new runtime. The projection must show the new stable identity and control revision while the browser receipt continues to identify the installed policy. The acceptance worker checks the bound receipt and leaves the original technical decision intact. Record the new observation separately. This section documents the pre-deployment review only.

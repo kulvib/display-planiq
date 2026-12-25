@@ -11,6 +11,13 @@ from scripts import prune_clientflow_release_retention as cleanup
 from scripts.clientflow_1244_transition_policy import ClientFlow1244ResetDenied
 
 
+@pytest.fixture(autouse=True)
+def historical_cleanup_catalog(prior_closed_standard, monkeypatch):
+    # The standalone pruner reads a separate path from the service loader.
+    from service1 import clientflow_releases
+    monkeypatch.setattr(cleanup, "CATALOG_PATH", clientflow_releases.CATALOG_PATH)
+
+
 def store(tmp_path: Path) -> Path:
     root = tmp_path / "store"
     root.mkdir(mode=0o700)

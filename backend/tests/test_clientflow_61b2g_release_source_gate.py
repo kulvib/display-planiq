@@ -431,11 +431,13 @@ def test_original_1256_build_base_remains_verifiable_only_in_historical_fixture(
 def _stage_corrected_source(root):
     from clientflow_69f_candidate_contract import CORRECTED_PINS
     from scripts.tests.qualification_registry_fixture import (
-        historical_1257_build_registry_bytes, historical_1256_1257_transaction_bytes,
+        closed_1255_catalog_bytes, historical_1257_build_registry_bytes, historical_1256_1257_transaction_bytes,
         historical_1256_1259_controller_bytes,
     )
     for name in (*CORRECTED_PINS, 'client/VERSION', 'client/release/release-input.json'):
-        raw = (historical_1257_build_registry_bytes()
+        raw = (closed_1255_catalog_bytes()
+               if name == 'backend/service1/clientflow_release_catalog.json'
+               else historical_1257_build_registry_bytes()
                if name == 'backend/service1/clientflow_managed_release_registry.json'
                else historical_1256_1257_transaction_bytes()
                if name == 'client/release/lib/clientflow_release/transaction.py'
