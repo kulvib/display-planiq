@@ -1,5 +1,6 @@
 """Disposable archive tests have no live or enrolled-machine authority."""
 
+import json
 from pathlib import Path
 import subprocess
 import uuid
@@ -138,3 +139,41 @@ def test_read_only_seed_pins_both_archives_and_never_takes_a_folder(tmp_path, mo
     for role in ("source", "target"):
         assert role + ".tar=" + str(media / (req["edge"][role]["target_release_id"] + ".tar")) in cmd
     assert "@SHA@" not in (tmp_path / "user-data").read_text()
+
+
+def test_progress_is_bound_and_two_boot_records_must_match(tmp_path):
+    plan = lab.matrix()
+    req = request(plan, lab.sources(plan, 0)[0])
+    path = tmp_path / "proof"
+    proof = dict(identity_sha256="a" * 64, state_sha256="b" * 64, seal="c" * 64)
+    frames = [
+        dict(request_sha256=lab.fingerprint(req), stage=name, **fields)
+        for name, fields in zip(
+            lab.PROGRESS, [dict(boot=str(uuid.uuid4())), {}, proof, dict(boot=str(uuid.uuid4())), proof]
+        )
+    ]
+
+    def write(rows):
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+    write(frames)
+    assert (
+        lab.validate(lab.read_progress(path, req, complete=True), req, set())["proof"]["seal"]
+        == proof["seal"]
+    )
+    for rows in [
+        frames[:-1],
+        frames[::-1],
+        frames + [frames[-1]],
+        frames[:-1] + [dict(frames[-1], seal="0" * 64)],
+        [dict(frames[0], request_sha256="0" * 64)],
+    ]:
+        write(rows)
+        with pytest.raises(ValueError):
+            lab.read_progress(path, req, complete=True)
+    write(frames[:2])
+    with path.open("ab") as f:
+        f.write(b'{"sta')
+    assert len(lab.read_progress(path, req)) == 2
+    with pytest.raises(ValueError):
+        lab.read_progress(path, req, complete=True)

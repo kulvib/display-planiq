@@ -58,7 +58,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -IB scripts/clientflow_lab_reboot.py inputs "$RUNNER_TEMP/cf-lab" "$LANE"
-      - name: Exercise one disposable guest at a time without repository credentials
+      - name: Exercise resource-bounded disposable guests without repository credentials
         run: |
           getfacl -p /dev/kvm
           sg kvm -c 'python3 -IB scripts/clientflow_lab_reboot.py replay "$RUNNER_TEMP/cf-lab" "$LANE"'

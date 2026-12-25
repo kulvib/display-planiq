@@ -7,6 +7,7 @@ these observations into that protocol or use them to approve a field client.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -71,8 +72,7 @@ Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStartPre=/usr/sbin/modprobe qemu_fw_cfg
 ExecStartPre=/usr/bin/udevadm settle --timeout=30
 ExecStart=/usr/bin/python3 -IB /opt/cf-lab/scripts/clientflow_lab_guest.py
-StandardOutput=tty
-TTYPath=/dev/ttyS0
+StandardOutput=journal+console
 StandardError=inherit
 NoNewPrivileges=yes
 UMask=0077
@@ -317,6 +317,55 @@ def diagnostics(path):
     )
 
 
+PROGRESS = ["prepare", "verified_media", "committed", "rebooted", "verified_reboot"]
+
+
+def read_progress(path, req, *, complete=False):
+    if not path.exists() and not complete:
+        return []
+    require(
+        path.is_file() and not path.is_symlink() and path.stat().st_size <= 8192,
+        "Unexpected guest report file",
+    )
+    raw = path.read_bytes()
+    lines = raw.split(b"\n")
+    tail = lines.pop()
+    require(not complete or not tail, "Truncated report")
+    frames = []
+    for i, line in enumerate(lines):
+        data = json.loads(line, object_pairs_hook=vm.unique_pairs)
+        require(data.pop("request_sha256") == fingerprint(req), "Unbound progress")
+        stage = data.pop("stage")
+        if stage == "failed":
+            require(
+                data["phase"] in ("prepare", "rebooted")
+                and data["code"].isalpha()
+                and len(data["code"]) < 64
+                and type(data["line"]) is int,
+                "Unknown diagnostic",
+            )
+            print(
+                "GUEST_TRACE",
+                json.dumps({k: data[k] for k in ("frames", "exceptions", "steps")}, ensure_ascii=True)[:1400],
+                flush=True,
+            )
+            raise RuntimeError(f"Guest {data['phase']} failed: {data['code']} line {data['line']}")
+        require(i < len(PROGRESS) and stage == PROGRESS[i], "Unexpected guest progress")
+        frames.append(data)
+    if not complete:
+        return frames
+    require(len(frames) == len(PROGRESS), "Missing guest progress")
+    start, media, before, end, after = frames
+    require(
+        set(start) == set(end) == {"boot"}
+        and media == {}
+        and before == after
+        and set(before) == {"state_sha256", "identity_sha256", "seal"},
+        "State changed across boots",
+    )
+    return dict(request_sha256=fingerprint(req), boot=start["boot"], reboot=end["boot"], **before)
+
+
 def execute(directory, plan, sid, kit_sha, seen):
     require(shutil.disk_usage(directory).free > 6 * 1024**3, "Insufficient scratch")
     req = dict(
@@ -359,6 +408,7 @@ def execute(directory, plan, sid, kit_sha, seen):
                 stdin=subprocess.DEVNULL,
             ) as proc:
                 start = time.monotonic()
+                reported = 0
                 try:
                     while proc.poll() is None:
                         elapsed = time.monotonic() - start
@@ -367,25 +417,41 @@ def execute(directory, plan, sid, kit_sha, seen):
                             not console.exists() or console.stat().st_size <= 4 * 1024**2,
                             "Excessive guest output",
                         )
-                        if elapsed > 210:
-                            require(
-                                console.is_file() and b"CF_RUNNING_prepare" in console.read_bytes(),
-                                "Guest startup deadline",
-                            )
-                        require(elapsed < 1000, "Guest deadline")
+                        frames = read_progress(work / "proof", req)
+                        while reported < len(frames):
+                            print("LAB_PROGRESS", sid, PROGRESS[reported], round(elapsed), flush=True)
+                            reported += 1
+                        require(elapsed < 360 or frames, "No boot receipt before guest deadline")
+                        require(elapsed < 1320, "Guest deadline")
                         time.sleep(2)
                     require(proc.returncode == 0, "Guest process failed")
                 finally:
                     if proc.poll() is None:
                         proc.kill()
-            proof = vm.read_json(work / "proof", 4096)
-            if set(proof) == {"request_sha256", "failed"} and proof["request_sha256"] == fingerprint(req):
-                require(proof["failed"] in ("prepare", "rebooted"), "Invalid phase")
-                raise ValueError("Guest failed during " + proof["failed"])
+            proof = read_progress(work / "proof", req, complete=True)
             return validate(proof, req, seen)
         except Exception:
             diagnostics(work / "console")
             raise
+
+
+def batch_width(started, directory):
+    if not started or shutil.disk_usage(directory).free <= 30 * 1024**3:
+        return 1
+    memory = Path("/proc/meminfo")
+    kib = (
+        next(
+            (
+                int(line.split()[1])
+                for line in memory.read_text().splitlines()
+                if line.startswith("MemAvailable:")
+            ),
+            0,
+        )
+        if memory.is_file()
+        else 0
+    )
+    return 2 if kib >= 11 * 1024**2 and len(os.sched_getaffinity(0)) >= 4 else 1
 
 
 def replay(directory, lane):
@@ -397,7 +463,8 @@ def replay(directory, lane):
     digest = hashlib.sha256(kit.read_bytes()).hexdigest()
     info = vm.verified_file(kit, digest)
     seen = set()
-    for sid in selected:
+
+    def one(sid):
         require_host(directory)
         print("LAB_START=" + sid, flush=True)
         for snapshot in (plan.sources[sid], plan.target):
@@ -406,10 +473,21 @@ def replay(directory, lane):
                 snapshot["bundle_sha256"],
                 size=snapshot["bundle_size"],
             )
-        case = execute(directory, plan, sid, digest, seen)
+        case = execute(directory, plan, sid, digest, set())
         vm.unchanged(cloud, directory / IMAGE)
         vm.unchanged(info, kit)
-        print("ARCHIVE_REBOOT_OBSERVED=" + json.dumps(case, sort_keys=True), flush=True)
+        return case
+
+    # Start conservatively. Only overlap two independent 2-vCPU guests after
+    # a full case has returned and both RAM and scratch are still available.
+    pending = list(selected)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        while pending:
+            width = batch_width(bool(seen), directory)
+            batch, pending = pending[:width], pending[width:]
+            for case in pool.map(one, batch):
+                require(case == validate(case["proof"], case["request"], seen), "Repeated lane observation")
+                print("ARCHIVE_REBOOT_OBSERVED=" + json.dumps(case, sort_keys=True), flush=True)
     print(json.dumps(dict(lane=lane, observed=selected, total_required=len(plan.sources), **DENIALS)))
 
 

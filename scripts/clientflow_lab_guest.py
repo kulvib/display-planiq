@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import signal
 import stat
 import subprocess
@@ -188,11 +189,17 @@ def check_media(path, snap):
         )
 
 
+def emit(req, stage, **fields):
+    message = dict(request_sha256=fingerprint(req), stage=stage, **fields)
+    CHANNEL.write_bytes(json.dumps(message, sort_keys=True).encode() + b"\n")
+
+
 def supervise():
     print("CF_SUPERVISOR", flush=True)
     req = boundary()
     current = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     phase = "rebooted" if BEFORE.exists() else "prepare"
+    emit(req, phase, boot=current)
     try:
         if phase == "prepare":
             WORK.mkdir(mode=0o700)
@@ -200,12 +207,14 @@ def supervise():
             for name in ("source", "target"):
                 print("CF_PHASE_" + name, flush=True)
                 check_media(ROOT / (name + ".tar"), req["edge"][name])
+            emit(req, "verified_media")
         print("CF_RUNNING_" + phase, flush=True)
         result = subprocess.run(
             ["/usr/bin/python3", "-IB", str(Path(__file__).resolve()), phase],
             input=json.dumps(req).encode(),
             env=ENV,
             stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             timeout=810,
             user=65534,
             group=65534,
@@ -225,21 +234,34 @@ def supervise():
                 json.dump(dict(evidence, boot=current), f)
                 f.flush()
                 os.fsync(f.fileno())
+            emit(req, "committed", **proof)
             subprocess.run(["systemctl", "reboot", "--no-block"], check=True, timeout=20)
             return
         before = json.loads(BEFORE.read_bytes())
         first = before.pop("boot")
         require(before == evidence and current != first, "Changed state or missing reboot")
-        message = dict(evidence, boot=first, reboot=current)
+        emit(req, "verified_reboot", **proof)
     except Exception as error:
         import traceback
 
+        stderr = (getattr(error, "stderr", None) or b"").decode(errors="replace")
+        frames = re.findall(r'File "[^"]*/([a-zA-Z0-9_]+\.py)", line (\d+)', stderr)
+        classes = re.findall(r"\b([A-Za-z]+Error|RegistryDenied):", stderr)
+        phases = re.findall(r"CF_PHASE_(source|stage|recover|rebooted)", stderr)
         traceback.print_exc()
         print("CF_PROOF_ERROR_" + type(error).__name__, flush=True)
-        CHANNEL.write_bytes(json.dumps(dict(request_sha256=fingerprint(req), failed=phase)).encode())
+        emit(
+            req,
+            "failed",
+            phase=phase,
+            code=type(error).__name__,
+            frames=frames[-14:],
+            exceptions=classes[-8:],
+            steps=phases[-5:],
+            line=traceback.extract_tb(error.__traceback__)[-1].lineno,
+        )
         subprocess.run(["systemctl", "poweroff", "--no-block"], check=True, timeout=20)
         raise
-    CHANNEL.write_bytes(json.dumps(message).encode())
     subprocess.run(["systemctl", "poweroff", "--no-block"], check=True, timeout=20)
 
 
