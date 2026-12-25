@@ -29,7 +29,7 @@ NOW = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
 
 
 @pytest.fixture
-def case():
+def case(prior_closed_standard):
     p = formal.managed.current_policy()
     r = formal.managed.load_registry()
     matrix = acceptance.verified_compatibility(r, p)
@@ -572,6 +572,8 @@ def test_closed_commit_is_atomic_and_recoverable(inputs, monkeypatch, tmp_path):
             assert _control_row(db.connection()) == before
             assert closed.event(db, p, closed.COMPLETION, label) is None
             assert promotion.apply_locked(db, closed.selection(), now=NOW) == proof
+        # A new runtime may suppress duplicate work only with the bound receipt.
+        assert worker._already_observed(engine, p, "f"*40) is True
         with Session(engine) as db, db.begin():
             assert promotion.apply_locked(db, selected, now=NOW+timedelta(days=2)) == proof
             assert _control_row(db.connection()) == after
@@ -582,6 +584,8 @@ def test_closed_commit_is_atomic_and_recoverable(inputs, monkeypatch, tmp_path):
             db.execute(text("DELETE FROM audit_logs WHERE action=:action"), {"action": closed.COMPLETION})
             with pytest.raises(ValueError, match="Missing matching completion"):
                 promotion.apply_locked(db, selected, now=NOW)
+        with pytest.raises(ValueError, match="Missing exact closed transition"):
+            worker._already_observed(engine, p, "f"*40)
     finally:
         engine.dispose()
 

@@ -331,7 +331,9 @@ def execute(fd, *, mode):
                    str(startup.ROOT / "scripts/clientflow_rotation_startup.py"), WORKER]
         if selected_closed is not None:
             _closed_startup(fd, owner, review, plan, selected_closed, command, request)
-            print("DISPLAY_CLOSED_PROMOTION=BOUND")
+            # The shell accepts exactly one registry proof on stdout.
+            print("DISPLAY_CLOSED_PROMOTION=BOUND", file=sys.stderr)
+            print("DISPLAY_FLEET_SUCCESSOR=COMPLETE:" + plan["proposed_registry_fingerprint"])
             return
         from scripts import clientflow_chain_retirement_startup as retirement
         if not (restoring or completed or resuming):

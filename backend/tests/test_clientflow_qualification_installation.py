@@ -10,7 +10,7 @@ from service1 import clientflow_qualification_evidence as recovery
 
 
 @pytest.fixture
-def setup(monkeypatch):
+def setup(monkeypatch, prior_closed_standard):
     now = datetime.now(timezone.utc)
     policy = SimpleNamespace(enabled=False)
     original = SimpleNamespace(id="success", client_id=19, state="succeeded",

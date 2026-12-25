@@ -58,8 +58,8 @@ def test_active_standard_is_exact_and_historical_catalog_remains_closed():
     assert catalog["releases"][0]["min_current_version"] == catalog["releases"][0]["max_current_version"] == "1.4.0"
     assert catalog["releases"][0]["rollback_allowed"] is False
     from service1.clientflow_managed_release_registry import load_registry, closed_managed_catalog
-    assert releases.load_catalog() == closed_managed_catalog(load_registry(), "clientflow-1.4.5-seq-1255")
-    assert source.verified_mode(ROOT) == "closed_1255_standard"
+    assert releases.load_catalog() == closed_managed_catalog(load_registry(), "clientflow-1.4.23-seq-1273")
+    assert source.verified_mode(ROOT) == "closed_reviewed_managed"
     assert source.projected_stable_1245(ROOT)["catalog_sequence"] == 1245
     with pytest.raises(pilot.Pilot1251Denied):
         standard.validate_closed_standard_catalog(pilot.closed_baseline_catalog())
@@ -232,6 +232,8 @@ def test_closed_1252_source_gate_preserves_history_and_rejects_modified_catalog(
 
 def test_closed_1255_source_gate_pins_current_selector_and_history(tmp_path):
     shutil.copytree(ROOT / "backend/service1", tmp_path / "backend/service1")
+    shutil.copyfile(tmp_path / "backend/service1/clientflow_release_catalog_1255_closed.stage.json",
+                    tmp_path / source.ACTIVE_PATH)
     assert source.verified_mode(tmp_path) == "closed_1255_standard"
     for name in (source.ACTIVE_PATH, "backend/service1/clientflow_release_catalog_1254_closed.stage.json",
                  "backend/service1/clientflow_release_catalog_1255_closed.stage.json", "backend/service1/clientflow_1255_successor_approval.json"):

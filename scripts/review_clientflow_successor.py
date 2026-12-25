@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -96,7 +97,13 @@ def compile_review(*, evidence=None, registry=None, archive_reference=None, cata
     survey = obs["survey"]
     for key in ("installed", "installed_high_water"):
         survey[key] = {int(cid): value for cid, value in survey[key].items()}
-    catalog = json.loads((ROOT / "backend/service1/clientflow_release_catalog.json").read_bytes()) if catalog is None else catalog
+    if catalog is None:
+        # Archived planning evidence belongs to its original stable catalog.
+        # The live general review supplies its actual catalog explicitly.
+        raw = (ROOT / "backend/service1/clientflow_release_catalog_1255_closed.stage.json").read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == "12a014761926a19b844c4b8f6541cb2b6fd3731ee2517ec38fee5102b006abf4",
+                "Original successor catalog changed")
+        catalog = json.loads(raw)
     plan = compile_closed_successor(registry, catalog=catalog, control=obs["control"],
         candidate=candidate, archive_rows=refs + [incoming], database=db,
         verified_render=obs["verified_render"], survey=survey,

@@ -126,8 +126,12 @@ def compile_review(*, fresh_report=None, registry=None, archive_reference=None, 
     survey = deepcopy(observation["survey"])
     for key in ("installed", "installed_high_water"):
         survey[key] = {int(cid): value for cid, value in survey[key].items()}
-    catalog = (json.loads((ROOT / "backend/service1/clientflow_release_catalog.json").read_bytes())
-               if catalog is None else catalog)
+    if catalog is None:
+        # This compiler replays only the immutable 1256 -> 1257 correction.
+        raw = (ROOT / "backend/service1/clientflow_release_catalog_1255_closed.stage.json").read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == "12a014761926a19b844c4b8f6541cb2b6fd3731ee2517ec38fee5102b006abf4",
+                "Original correction catalog changed")
+        catalog = json.loads(raw)
     plan = compile_closed_correction(registry, catalog=catalog, control=observation["control"],
         candidate=candidate, archive_rows=refs + [observed[RID]], database=db,
         verified_render=observation["verified_render"], survey=survey,

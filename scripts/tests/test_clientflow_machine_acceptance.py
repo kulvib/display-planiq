@@ -40,7 +40,7 @@ def seal(report):
 
 
 @pytest.fixture
-def case():
+def case(prior_closed_standard):
     policy = a.managed.current_policy()
     target = policy.target
     epoch = SimpleNamespace(client_id=7, id="installation-1", completed_at=NOW - timedelta(days=1))

@@ -208,7 +208,10 @@ def verified_mode(repo: Path) -> str:
     # registry, not a growing list of version-specific source branches.
     if type(active.get("catalog_sequence")) is int and active["catalog_sequence"] > 1255:
         try:
-            from clientflow_general_candidate_contract import reviewed_predecessor, closed_catalog
+            if __package__:
+                from .clientflow_general_candidate_contract import reviewed_predecessor, closed_catalog
+            else:
+                from clientflow_general_candidate_contract import reviewed_predecessor, closed_catalog
             registry, _ = reviewed_predecessor(repo)
             closed_catalog(repo, registry)
             _, historical_sha = _strict_json(repo, STAGE_1248_PATH)

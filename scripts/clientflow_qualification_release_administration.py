@@ -27,7 +27,14 @@ def reader(session):
         catalog = load_catalog()
         if catalog.get("managed_closed_standard") is not True:
             return None
-        return _managed_standard_status(session, catalog)
+        projected = _managed_standard_status(session, catalog)
+        if projected["stable_release_id"] == projected["managed_rollout"]["target_release_id"]:
+            from service1 import clientflow_managed_rollout as managed
+            from service1.clientflow_closed_selection import require_observed_control
+            control = require_observed_control(session, managed.current_policy())
+            require(control.stable_release_id == projected["stable_release_id"]
+                    and control.revision == projected["revision"])
+        return projected
     return read
 
 
@@ -35,6 +42,11 @@ def compare_projection(projected, policy, *, client_id, completed_at, now):
     if projected is None:
         return None
     require(type(client_id) is int and client_id > 0 and policy.enabled is False)
+    # The control advances on closed promotion. The installed order and its
+    # signed browser evidence remain on the original registry revision.
+    promoted = projected["stable_release_id"] == policy.target["target_release_id"]
+    if promoted:
+        require(projected["stable_version"] == policy.target["target_version"])
     require(projected["phase"] == "standard_baseline"
             and projected["managed_catalog"] is True
             and projected["closed_standard_transition_pending"] is False
@@ -43,7 +55,8 @@ def compare_projection(projected, policy, *, client_id, completed_at, now):
             and all(projected[key] is False for key in ("cutover_enabled", "fleet_open",
                 "authorization_active", "standard_order_review_available",
                 "successor_pilot_review_available", "fresh_install_open", "rollback_available"))
-            and projected["revision"] == policy.revision)
+            and type(projected["revision"]) is int
+            and projected["revision"] == policy.revision + (1 if promoted else 0))
     stable = projected["available_releases"]
     require(isinstance(stable, list) and len(stable) == 1
             and stable[0]["release_id"] == projected["stable_release_id"]
