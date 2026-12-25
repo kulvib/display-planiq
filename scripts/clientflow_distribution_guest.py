@@ -23,7 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "backend"), str(ROOT / "client/release/lib")]
 from scripts.clientflow_distribution_vm import PORT, validate_request, validate_result, unique_pairs
 from service1.clientflow_distribution import DIGEST
-from service1.clientflow_distribution_seals import checked_record
+from scripts import clientflow_legacy_preparation as bridge
+from scripts.clientflow_legacy_preparation import checked_library
 from service1.clientflow_rotation_planning import fingerprint
 from service1.clientflow_managed_release_registry import require
 
@@ -78,21 +79,59 @@ def isolated_request():
     return data
 
 
-def checked_library(root, snapshot):
-    library = root / "release/lib"
-    expected = library / "clientflow_release/transaction.py"
-    require(
-        expected.resolve(strict=True) == expected
-        and expected.is_file()
-        and expected.stat().st_size <= 1024**2
-        and hashlib.sha256(expected.read_bytes()).hexdigest()
-        == checked_record(snapshot)["transaction_sha256"],
-        "Unexpected transaction implementation",
+def assisted(request, operation, artifact=None):
+    """Use a separate, reviewed interpreter without importing over historical modules."""
+    data = {"request": request, "operation": operation, "artifact": str(artifact) if artifact else None}
+    result = subprocess.run(
+        [
+            "/opt/clientflow-distribution-lab/venv/bin/python",
+            "-IB",
+            str(Path(__file__).resolve()),
+            "--assisted",
+        ],
+        input=json.dumps(data).encode(),
+        timeout=480,
+        check=True,
+        stdout=subprocess.PIPE,
+        env={
+            "PATH": "/usr/sbin:/usr/bin:/bin",
+            "LC_ALL": "C.UTF-8",
+            "PIP_CONFIG_FILE": os.devnull,
+            "PIP_NO_INDEX": "1",
+        },
     )
-    return library
+    receipt = result.stdout.decode("ascii").strip()
+    require(DIGEST.fullmatch(receipt), "Unexpected preparation result")
+    return receipt
 
 
-def prepared_receipt(tx, target):
+def assisted_worker(request, data):
+    require(
+        request == data["request"] and request["preparation"] == bridge.ASSISTED,
+        "Unexpected assisted request",
+    )
+    from clientflow_release import transaction as tx
+
+    params = (tx.Layout(), request["edge"], data["operation"])
+    if data["artifact"] is None:
+        return bridge.verify(*params)
+    artifact = Path(data["artifact"])
+    require(
+        artifact.resolve(strict=True) == artifact
+        and artifact.parent.parent == STATE
+        and artifact.name == data["operation"] + ".tar"
+        and artifact.stat().st_uid == 0
+        and artifact.parent.stat().st_uid == 0
+        and not artifact.parent.stat().st_mode & 0o077,
+        "Expected isolated operation download",
+    )
+    return bridge.prepare(*params, artifact)
+
+
+def prepared_receipt(tx, request, operation):
+    if request["preparation"] == bridge.ASSISTED:
+        return assisted(request, operation)
+    target = request["edge"]["target"]
     layout = tx.Layout()
     rid = target["target_release_id"]
     state = tx.load_state(layout)
@@ -137,16 +176,22 @@ def check_state(tx, snapshot, high_water):
     return state
 
 
-def interrupt_stage(tx, artifact, target, operation):
+def interrupt_stage(tx, artifact, request, operation):
     """Kill a single-threaded historical staging worker at the durable boundary."""
+    target = request["edge"]["target"]
     tid = target["target_release_id"]
     pid = os.fork()
     if pid == 0:
         try:
             tx.install_coordinator.claim(owner="update_clientflow", operation_id=operation)
-            staged = tx.stage_bundle(artifact, release_id=tid, expected_bundle_sha256=target["bundle_sha256"])
-            if staged["status"] == "staged":
-                os.kill(os.getpid(), signal.SIGKILL)
+            if request["preparation"] == bridge.ASSISTED:
+                assisted(request, operation, artifact)
+            else:
+                staged = tx.stage_bundle(
+                    artifact, release_id=tid, expected_bundle_sha256=target["bundle_sha256"]
+                )
+                require(staged["status"] == "staged", "Expected fresh native preparation")
+            os.kill(os.getpid(), signal.SIGKILL)
         finally:
             os._exit(1)
     _, status = os.waitpid(pid, 0)
@@ -181,8 +226,8 @@ def transaction(config):
     for attempt in range(2):
         artifact = Path(probe.download(attempt))
         if attempt == 0:
-            interrupt_stage(tx, artifact, target, probe.operation)
-            original_seal = prepared_receipt(tx, target)
+            interrupt_stage(tx, artifact, request, probe.operation)
+            original_seal = prepared_receipt(tx, request, probe.operation)
             with RECEIPT.open("x") as stream:
                 json.dump({"request_sha256": fingerprint(request), "seal": original_seal}, stream)
                 stream.flush()
@@ -198,7 +243,10 @@ def transaction(config):
         tx.install_coordinator.claim(owner="update_clientflow", operation_id=probe.operation)
         stage = tx.stage_bundle(artifact, release_id=tid, expected_bundle_sha256=target["bundle_sha256"])
         require(stage["status"] == "already_staged", "Unexpected stage")
-        require(prepared_receipt(tx, target) == original_seal, "Restaging changed the preparation seal")
+        require(
+            prepared_receipt(tx, request, probe.operation) == original_seal,
+            "Restaging changed the preparation seal",
+        )
         probe.report("staged")
         if not attempt:
             # Only the target fails. Recovery runs the actual source unit.
@@ -230,6 +278,7 @@ def transaction(config):
                 == last["error"]
                 == ("TransactionError" if source["target_release_sequence"] < 1254 else "HealthCheckError")
                 and state["installed"][sid] == previous
+                and state["installed"][tid]["prepared_runtime_sha256"] == original_seal
                 and (
                     source["target_release_sequence"] < 1254
                     or failure["failed_units"] == ["clientflow-status-agent.service"]
@@ -316,6 +365,7 @@ def exercise(request):
         )
         result = {
             "request": request,
+            "preparation": request["preparation"],
             "prepared_runtime_sha256": receipt["seal"],
             "exchange": exchange.evidence(),
             "boot": boot(),
@@ -368,7 +418,9 @@ def finish(request):
 if __name__ == "__main__":
     os.umask(0o077)
     request = isolated_request()
-    if sys.argv[1:] == ["--historical"]:
+    if sys.argv[1:] == ["--assisted"]:
+        print(assisted_worker(request, json.load(sys.stdin)))
+    elif sys.argv[1:] == ["--historical"]:
         transaction(json.load(sys.stdin))
     else:
         require(

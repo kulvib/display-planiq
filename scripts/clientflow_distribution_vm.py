@@ -26,6 +26,7 @@ from service1.clientflow_distribution import DIGEST, NO_GRANT, matrix
 from service1.clientflow_managed_release_registry import require
 from service1.clientflow_rotation_planning import fingerprint
 from service1.clientflow_distribution_seals import review_matrix
+from scripts.clientflow_legacy_preparation import preparation, ASSISTED
 
 QEMU = "/usr/bin/qemu-system-x86_64"
 IMAGE_TOOL = "/usr/bin/qemu-img"
@@ -38,7 +39,7 @@ EVENTS = [
     "activation_started",
     "succeeded",
 ]
-PROTOCOL = "clientflow-disposable-systemd-v2"
+PROTOCOL = "clientflow-disposable-systemd-v3"
 PORT = "org.planiq.distribution"
 MAX_RESULT = 32768
 
@@ -47,6 +48,11 @@ def runner_digest():
     files = (
         "scripts/clientflow_distribution_vm.py",
         "scripts/clientflow_distribution_guest.py",
+        "scripts/clientflow_legacy_preparation.py",
+        "backend/service1/clientflow_distribution_1273.json",
+        "client/release/lib/clientflow_release/transaction.py",
+        "client/release/lib/clientflow_release/runtime_prepare.py",
+        "client/release/lib/clientflow_release/install_coordinator.py",
         "scripts/clientflow_isolated_authority.py",
         "scripts/clientflow_isolated_client.py",
         "scripts/distribution-lab/clientflow-disposable-proof.service",
@@ -75,7 +81,7 @@ def read_json(path, limit):
 
 def validate_request(request):
     require(
-        set(request) == {"edge", "uuid", "protocol", "nonce", "image_sha256", "runner_sha256"}
+        set(request) == {"edge", "preparation", "uuid", "protocol", "nonce", "image_sha256", "runner_sha256"}
         and request["runner_sha256"] == runner_digest()
         and request["protocol"] == PROTOCOL
         and DIGEST.fullmatch(request["nonce"])
@@ -86,7 +92,8 @@ def validate_request(request):
     plan = matrix()
     sid = request["edge"]["source"]["target_release_id"]
     require(
-        fingerprint(request["edge"]) == fingerprint(plan.edge(sid)) and review_matrix(plan)[sid] is None,
+        fingerprint(request["edge"]) == fingerprint(plan.edge(sid))
+        and request["preparation"] == preparation(plan, sid),
         "Unreviewed or incompatible source",
     )
 
@@ -98,6 +105,7 @@ def validate_result(data, request):
         and set(data)
         == {
             "request",
+            "preparation",
             "boot",
             "reboot",
             "active",
@@ -110,6 +118,7 @@ def validate_result(data, request):
             "prepared_runtime_sha256",
             "services",
         }
+        and data["preparation"] == request["preparation"]
         and fingerprint(data["request"]) == fingerprint(request),
         "Unexpected test result",
     )
@@ -155,6 +164,7 @@ def validate_result(data, request):
     )
     return {
         "source": data["restored"],
+        "preparation": request["preparation"],
         "edge_sha256": fingerprint(edge),
         "result_sha256": fingerprint(data),
         "image_sha256": request["image_sha256"],
@@ -211,6 +221,7 @@ def verified_file(path, digest, *, size=None):
     info = path.lstat()
     require(
         stat.S_ISREG(info.st_mode)
+        and info.st_size > 0
         and info.st_nlink == 1
         and not info.st_mode & 0o022
         and (size is None or info.st_size == size)
@@ -240,6 +251,7 @@ def execute(base, target, edge, image_sha, scratch):
     request = {
         "protocol": PROTOCOL,
         "edge": edge,
+        "preparation": preparation(matrix(), sid),
         "nonce": secrets.token_hex(32),
         "uuid": str(uuid.uuid4()),
         "image_sha256": image_sha,
@@ -381,17 +393,31 @@ def host_blockers():
         failures.append("kvm_unavailable")
     if (os.cpu_count() or 0) < 4:
         failures.append("insufficient_cpu")
+    memory = Path("/proc/meminfo")
+    available = (
+        next(
+            (
+                int(line.split()[1])
+                for line in memory.read_text().splitlines()
+                if line.startswith("MemAvailable:")
+            ),
+            0,
+        )
+        if memory.is_file()
+        else 0
+    )
+    if available <= 4 * 1024**2:
+        failures.append("insufficient_available_memory")
     for tool in (QEMU, IMAGE_TOOL):
         if not os.access(tool, os.X_OK):
             failures.append(Path(tool).name + "_unavailable")
     return failures
 
 
-def run(directory, images, *, selected=None, resume=False):
-    plan = matrix()
-    require(not host_blockers(), "Dedicated non-root KVM account and tools required")
+def check_directory(directory):
     require(
-        directory.is_absolute()
+        directory.is_dir()
+        and directory.is_absolute()
         and directory.resolve(strict=True) == directory
         and directory.stat().st_uid == os.geteuid()
         and not directory.stat().st_mode & 0o077
@@ -400,9 +426,51 @@ def run(directory, images, *, selected=None, resume=False):
         and "," not in str(directory),
         "Use a private, separate lab directory",
     )
+
+
+def preflight(directory, images):
+    """Check all independent inputs once without creating a lock, overlay or result."""
+    plan = matrix()
+    failures = host_blockers()
+    check_directory(directory)
+    if shutil.disk_usage(directory).free <= 6 * 1024**3:
+        failures.append("insufficient_scratch")
+    try:
+        check_images(plan, images)
+    except (ValueError, TypeError):
+        failures.append("invalid_image_map")
+        images = {}
+    missing, invalid = [], []
+    for sid in [plan.target_id, *plan.sources]:
+        target = sid == plan.target_id
+        path = directory / (sid + (".tar" if target else ".raw"))
+        if not os.path.lexists(path) or (not target and sid not in images):
+            missing.append(sid)
+            continue
+        try:
+            if target:
+                verified_file(path, plan.target["bundle_sha256"], size=plan.target["bundle_size"])
+            else:
+                verified_file(path, images[sid])
+        except (OSError, ValueError):
+            invalid.append(sid)
+    return dict(
+        host_blockers=failures,
+        missing_inputs=missing,
+        invalid_inputs=invalid,
+        ready_for_lab=not (failures or missing or invalid),
+        runner_sha256=runner_digest(),
+        **summary(plan, [], []),
+    )
+
+
+def run(directory, images, *, selected=None, resume=False):
+    plan = matrix()
+    require(not host_blockers(), "Dedicated non-root KVM account and tools required")
+    check_directory(directory)
     sources = [selected] if selected else list(plan.sources)
-    blocked = check_images(plan, images, selected)
-    cache = directory / "results-v2"
+    check_images(plan, images, selected)
+    cache = directory / "results-v3"
     if resume:
         cache.mkdir(mode=0o700, exist_ok=True)
         require(
@@ -422,8 +490,8 @@ def run(directory, images, *, selected=None, resume=False):
         # Validate all existing results before paying for another guest.
         pending = []
         for sid in sources:
-            if blocked[sid]:
-                failed.append({"source": sid, "error": blocked[sid]})
+            if sid not in images:
+                failed.append({"source": sid, "error": "missing_reviewed_image"})
                 continue
             case = previous_case(cache, plan, sid, images) if resume else None
             if case is None:
@@ -460,12 +528,14 @@ def summary(plan, completed, failed):
         "required": len(plan.sources),
         "vm_matrix_complete": (
             not failed
-            and not any(review_matrix(plan).values())
+            and all(c["preparation"] == preparation(plan, c["source"]) for c in completed)
             and len(completed) == len(plan.sources)
             and {c["source"] for c in completed} == set(plan.sources)
         ),
         "missing_sources": sorted(set(plan.sources) - {c["source"] for c in completed}),
-        "preparation_blockers": {sid: v for sid, v in review_matrix(plan).items() if v},
+        "assisted_sources": sorted(c["source"] for c in completed if c["preparation"] == ASSISTED),
+        "direct_forward_certified": False,
+        "native_preparation_blockers": {sid: v for sid, v in review_matrix(plan).items() if v},
         "counts_as_live": False,
         **NO_GRANT,
     }
@@ -474,6 +544,7 @@ def summary(plan, completed, failed):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lab", type=Path)
+    parser.add_argument("--preflight", action="store_true", help="Verify inputs without guest execution")
     parser.add_argument("--source")
     parser.add_argument(
         "--resume", action="store_true", help="Recheck and save private per-source checkpoints"
@@ -485,6 +556,12 @@ def main():
     parser.add_argument("--images", type=Path, help="Reviewed raw image SHA-256 map")
     args = parser.parse_args()
     plan = matrix()
+    if args.preflight:
+        if not args.lab or not args.images or args.source or args.collect or args.resume or args.check_host:
+            parser.error("--preflight requires only --lab and --images")
+        report = preflight(args.lab, read_json(args.images, 65536))
+        print(json.dumps(report, sort_keys=True))
+        return 0 if report["ready_for_lab"] else 3
     if args.check_host:
         if args.lab or args.images or args.source or args.collect or args.resume:
             parser.error("--check-host runs alone")
@@ -508,11 +585,13 @@ def main():
                 {
                     "protocol": PROTOCOL,
                     "target": plan.target_id,
+                    "runner_sha256": runner_digest(),
                     "sources": [
                         {
                             "id": sid,
                             "binding": fingerprint(plan.edge(sid)),
-                            "preparation_blocker": blockers[sid],
+                            "preparation": preparation(plan, sid),
+                            "native_preparation_blocker": blockers[sid],
                         }
                         for sid in plan.sources
                     ],

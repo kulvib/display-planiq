@@ -278,6 +278,7 @@ def test_retention_and_server_precedence():
 def lab_fixture(plan, source):
     request = dict(
         protocol=vm.PROTOCOL,
+        preparation=vm.preparation(plan, source),
         runner_sha256=vm.runner_digest(),
         uuid=str(uuid.uuid4()),
         edge=plan.edge(source),
@@ -296,6 +297,7 @@ def lab_fixture(plan, source):
     )
     result = dict(
         request=request,
+        preparation=request["preparation"],
         boot=str(uuid.uuid4()),
         reboot=str(uuid.uuid4()),
         active=plan.target_id,
@@ -420,8 +422,11 @@ def test_blocked_paths_remain_in_matrix_and_cannot_reenter_after_reconnect():
         if status[sid]:
             with pytest.raises(ValueError, match=MISSING):
                 require_supported_preparation(policy)
+            req = lab_fixture(plan, sid)["request"]
+            assert req["preparation"] == vm.ASSISTED
+            vm.validate_request(req)
             with pytest.raises(ValueError):
-                vm.validate_request(lab_fixture(plan, sid)["request"])
+                vm.validate_request(dict(req, preparation="native_preparation"))
             args = dict(organization_id=1, release_id=sid)
             result = fleet.preview_fleet(
                 plan,
@@ -512,3 +517,102 @@ def test_resume_runs_once_then_rechecks_each_result_without_starting_guests(tmp_
     with pytest.raises(ValueError):
         vm.run(tmp_path, {sid: "a" * 64}, selected=sid, resume=True)
     assert calls == [plan.edge(sid)]
+
+
+def test_assisted_lab_cannot_claim_native_or_ordinary_qualification(tmp_path):
+    plan = dist.matrix()
+    images, paths = {}, []
+    for sid in plan.sources:
+        data = lab_fixture(plan, sid)
+        req = data["request"]
+        other = "native_preparation" if req["preparation"] == vm.ASSISTED else vm.ASSISTED
+        with pytest.raises(ValueError):
+            vm.validate_request(dict(req, preparation=other))
+        with pytest.raises(ValueError):
+            vm.validate_result(dict(data, preparation=other), req)
+        case = dict(vm.validate_result(data, req), proof=data)
+        vm.checkpoint(tmp_path, plan, case)
+        images[sid] = req["image_sha256"]
+        paths.append(tmp_path / (sid + ".json"))
+    result = vm.collect(paths, images)
+    assert result["vm_matrix_complete"] and result["required"] == 22
+    assert len(result["assisted_sources"]) == 4
+    assert result["assisted_sources"] == sorted(result["native_preparation_blockers"])
+    assert not result["counts_as_live"] and not result["direct_forward_certified"]
+    assert not any(result[k] for k in dist.NO_GRANT)
+
+
+def test_preflight_separates_absent_and_corrupt_inputs_without_writes(tmp_path, monkeypatch):
+    plan = dist.matrix()
+    images = {sid: fingerprint(sid) for sid in plan.sources}
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr(vm, "host_blockers", lambda: ["kvm_unavailable"])
+    first, second = list(images)[:2]
+    base = tmp_path / (first + ".raw")
+    base.write_bytes(b"bad")
+    link = tmp_path / (second + ".raw")
+    link.symlink_to(base)
+    result = vm.preflight(tmp_path, images)
+    assert not result["ready_for_lab"] and "kvm_unavailable" in result["host_blockers"]
+    assert result["invalid_inputs"] == [first, second]
+    assert set(result["missing_inputs"]) == (set(plan.sources) - {first, second}) | {plan.target_id}
+    assert set(tmp_path.iterdir()) == {link, base}
+    tmp_path.chmod(0o755)
+    with pytest.raises(ValueError):
+        vm.preflight(tmp_path, images)
+
+
+def test_legacy_requires_exact_operation_and_never_adopts_an_existing_tree(tmp_path, monkeypatch):
+    from scripts import clientflow_legacy_preparation as bridge
+
+    monkeypatch.syspath_prepend(str(vm.ROOT / "client/release/lib"))
+    from clientflow_release import transaction as tx
+
+    plan = dist.matrix()
+    sid = next(s for s in plan.sources if vm.preparation(plan, s) == vm.ASSISTED)
+    native = next(s for s in plan.sources if vm.preparation(plan, s) != vm.ASSISTED)
+    operation = str(uuid.uuid4())
+    tmp_path.chmod(0o700)
+    layout = tx.Layout(tmp_path)
+    edge = plan.edge(sid)
+    with pytest.raises(ValueError, match="legacy edge"):
+        bridge.context(layout, plan.edge(native), operation)
+    with pytest.raises(ValueError, match="legacy edge"):
+        bridge.context(layout, dict(edge, policy_revision=0), operation)
+    tx.install_coordinator.claim(
+        owner="update_clientflow",
+        operation_id=operation,
+        root=layout.path("/var/lib/clientflow/install-coordinator"),
+    )
+    with pytest.raises(ValueError, match="operation binding"):
+        bridge.context(layout, edge, str(uuid.uuid4()))
+    artifact = tmp_path / "synthetic"
+    with artifact.open("xb") as handle:
+        handle.truncate(plan.target["bundle_size"])
+    artifact.chmod(0o600)
+    state = tx._initial_state()
+    state["highest_release_sequence"] = edge["source"]["target_release_sequence"]
+    monkeypatch.setattr(bridge, "context", lambda *a: (tx, state))
+    monkeypatch.setattr(tx, "stage_bundle", lambda *a, **k: pytest.fail("Attempted to adopt existing bytes"))
+    orphan = layout.releases / plan.target_id
+    orphan.mkdir(parents=True)
+    with pytest.raises(ValueError, match="Fresh preparation"):
+        bridge.prepare(layout, edge, operation, artifact)
+    orphan.rmdir()
+    state["installed"][plan.target_id] = {}
+    with pytest.raises(ValueError, match="Fresh preparation"):
+        bridge.prepare(layout, edge, operation, artifact)
+
+
+def test_offline_legacy_proof_gets_no_repository_credential():
+    import yaml
+
+    workflow = yaml.safe_load((vm.ROOT / ".github/workflows/release-archive-audit.yml").read_text())
+    steps = workflow["jobs"]["verify"]["steps"]
+    fetch, replay = [
+        step for step in steps if "verify_clientflow_legacy_preparation.py" in step.get("run", "")
+    ]
+    assert "download" in fetch["run"] and list(fetch["env"]) == ["GH_TOKEN"]
+    assert "env" not in replay and "replay" in replay["run"] and "clientflow-runtime-proof" in replay["run"]
+    assert steps[0]["with"]["persist-credentials"] is False
+    assert workflow["permissions"] == {"contents": "read", "actions": "read"}

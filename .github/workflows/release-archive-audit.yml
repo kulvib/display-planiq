@@ -7,6 +7,11 @@ name: ClientFlow managed archive byte audit
     paths:
       - '.github/workflows/release-archive-audit.yml'
       - 'scripts/verify_clientflow_managed_archive.py'
+      - 'scripts/clientflow_legacy_preparation.py'
+      - 'scripts/prepare_clientflow_distribution_lab.py'
+      - 'scripts/verify_clientflow_legacy_preparation.py'
+      - 'backend/service1/clientflow_distribution_1273.json'
+      - 'backend/service1/clientflow_distribution_seals.py'
       - 'scripts/verify_clientflow_historical_archive_receipts.py'
       - 'scripts/tests/test_clientflow_historical_archive_receipts.py'
       - 'scripts/evidence/clientflow_historical_archive_receipts_20261209.json'
@@ -102,6 +107,17 @@ jobs:
           CLIENTFLOW_ARCHIVE_READ_TOKEN: ${{ github.token }}
           PYTHONPATH: backend
         run: python3 scripts/verify_clientflow_live_archive.py --historical-1254-review
+      - name: Check disposable VM code export without installing or starting a guest
+        run: |
+          lab="$(mktemp -d)"
+          trap 'rm -f "$lab/guest.tar" && rmdir "$lab"' EXIT
+          python3 -IB scripts/prepare_clientflow_distribution_lab.py --output "$lab/guest.tar"
+      - name: Fetch only the approved target for legacy preparation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB scripts/verify_clientflow_legacy_preparation.py download --directory "$RUNNER_TEMP/legacy-final"
+      - name: Verify original receipts through four historical updaters without credentials
+        run: python3 -IB scripts/verify_clientflow_legacy_preparation.py replay --directory "$RUNNER_TEMP/legacy-final" --sources "$RUNNER_TEMP/clientflow-runtime-proof"
 
   verify-next-rotation:
     name: Verify exact 1256 successor and all required rotation and historical qualification archives
