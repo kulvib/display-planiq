@@ -2737,7 +2737,16 @@ def test_selected_rollback_inventory_is_not_rotation_authority(environment, monk
     checked = inventory.read_inventory(session, **args)
     assert checked["state"] == "succeeded" and not checked["rollback_authorized"]
     assert [r["release_id"] for r in checked["versions"]] == [predecessor["target_release_id"]]
-    assert checked["versions"][0]["preferred_source"] == "local"
+    version = checked["versions"][0]
+    assert predecessor["target_release_id"] in registry["retained_release_ids"]
+    assert version["local_reported"] is True and version["server_status"] == "absent"
+    assert version["preferred_source"] is None and version["order_available"] is False
+    assert version["order_blockers"] == ["server_not_verified"]
+    # Re-read the same authenticated inventory after server recovery.
+    monkeypatch.setattr(inventory, "_server_status", lambda row: "verified" if row["snapshot"] == predecessor else "absent")
+    refreshed = inventory.read_inventory(session, **args)
+    assert refreshed["versions"][0]["preferred_source"] == "server"
+    assert refreshed["rollback_authorized"] is False
     assert survey.latest_batch_status(session, source_registry_fingerprint=survey.fingerprint(registry)) is None
     with pytest.raises(ValueError, match="scope differs"):
         inventory.read_inventory(session, **{**args, "actor_user_id": 999})

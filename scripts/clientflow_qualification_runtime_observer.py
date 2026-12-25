@@ -198,10 +198,10 @@ def observe_runtime(*, distribution=False):
                             scope = {"mode": "reviewed_release_exercise", "approved_fleet_count": len(clients)}
                             clients = exercise.qualification_clients(session, policy, clients)
                     observed_at = datetime.now(timezone.utc)
-                    reports = [summarize(report, runtime_commit=deployed, release=policy.target)
-                        for report in observe_fleet_qualification(session, clients,
-                            expected_runtime_commit=deployed, store_verified=True,
-                            now=observed_at, source_ci=ci)]
+                    rows, database, read_release_admin = observe_fleet_qualification(
+                        session, clients, expected_runtime_commit=deployed, store_verified=True,
+                        now=observed_at, source_ci=ci, include_snapshot=True)
+                    reports = [summarize(row, runtime_commit=deployed, release=policy.target) for row in rows]
                     from service1.clientflow_operator_order_receipts import observe_historical_coverage
                     browser_readiness = observe_historical_coverage(session, clients, now=observed_at)
                     from service1.clientflow_machine_browser_read_receipt import observe as observe_isolated_read
@@ -216,18 +216,16 @@ def observe_runtime(*, distribution=False):
                             isolated_reads["verified" if result is not None else "not_observed"] += 1
                     # A single-client diagnostic remains optional; fleet-wide
                     # authenticated cycle results are included in the aggregate checks.
-                    extra = {}
-                    if distribution:
-                        from scripts.audit_clientflow_managed_retention import collect_database
-                        from service1.clientflow_distribution import after_promotion, distribution_report
-                        audit = {"database": collect_database(session, registry, now=observed_at)}
-                        extra["audit"] = audit
+                    audit = {"database": database}
                     rollback = (observe_rollback(session, next(iter(clients)), policy, registry,
-                        verified_store=verified, now=observed_at, **extra)
+                        verified_store=verified, now=observed_at, audit=audit)
                         if len(clients) == 1 else None)
                     if distribution:
+                        from service1.clientflow_distribution import after_promotion, distribution_report
+                        if not clients or read_release_admin is None:
+                            raise ValueError("Missing monitored client")
                         coverage = after_promotion(session, policy, registry, exercise=clients,
-                                                   audit=audit, rollback=rollback, now=observed_at)
+                            audit=audit, rollback=rollback, projection=read_release_admin(), now=observed_at)
         original, current = os.fstat(fd), root.stat(follow_symlinks=False)
         if (original.st_dev, original.st_ino) != (current.st_dev, current.st_ino):
             raise ValueError("Store changed")

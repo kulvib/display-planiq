@@ -266,12 +266,11 @@ def review_local(plan, inventory, rollback, *, complete):
     )
 
 
-def after_promotion(session, policy, registry, *, exercise, audit, rollback, now):
+def after_promotion(session, policy, registry, *, exercise, audit, rollback, projection, now):
     """Opt-in, same snapshot as the observer. No additional periodic queries."""
     from . import clientflow_managed_rollout as managed
     from .clientflow_closed_selection import require_observed_control, selection
     from .clientflow_machine_acceptance import verified_compatibility
-    from .routers.clientflow_release_administration import _managed_standard_status
     from .clientflow_distribution_fleet import preview_fleet
     from scripts.clientflow_formal_review import observed_edge
 
@@ -280,7 +279,6 @@ def after_promotion(session, policy, registry, *, exercise, audit, rollback, now
     control = require_observed_control(session, primary)
     plan = compile_matrix(registry, read_release_security_policy())
     catalog = managed.load_catalog()
-    projection = _managed_standard_status(session, catalog)
     verify_mode(plan, control=control.model_dump(), catalog=catalog, projection=projection, ordinary=False)
     reviewed = verified_compatibility(registry, primary)
     require(

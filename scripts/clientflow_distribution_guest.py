@@ -88,8 +88,18 @@ def check_state(tx, snapshot, high_water):
         and tx._read_active_release_id(layout) == rid
         and state["active_release_id"] == rid
         and state["activation_intent"] is None
-        and state["installed"][rid]["bundle_sha256"] == snapshot["bundle_sha256"]
-        and state["installed"][rid]["release_approval_reference"] == snapshot["release_approval_reference"]
+        and all(
+            state["installed"][rid][k] == snapshot[k]
+            for k in (
+                "bundle_sha256",
+                "bundle_size",
+                "release_candidate_sha256",
+                "source_commit",
+                "release_approval_reference",
+            )
+        )
+        and state["installed"][rid]["version"] == snapshot["target_version"]
+        and state["installed"][rid]["release_sequence"] == snapshot["target_release_sequence"]
         and state["highest_release_sequence"] == high_water,
         "Activation identity differs",
     )
@@ -165,7 +175,7 @@ def transaction(config):
             subprocess.run(["/usr/bin/systemctl", "daemon-reload"], timeout=30, check=True)
         probe.report("activation_started")
         try:
-            tx.activate_release(
+            activation = tx.activate_release(
                 tid,
                 expected_release_approval_reference=target["release_approval_reference"],
                 expected_update_deployment_id=probe.operation,
@@ -178,11 +188,16 @@ def transaction(config):
             failure = last["activation_failure"]
             require(
                 last["event"] == "automatic_rollback_completed"
+                and last["failed_release_id"] == tid
+                and last["restored_release_id"] == sid
                 and failure["step"] == "health_check"
+                and failure["error_type"]
+                == last["error"]
+                == ("TransactionError" if source["target_release_sequence"] < 1254 else "HealthCheckError")
                 and state["installed"][sid] == previous
                 and (
                     source["target_release_sequence"] < 1254
-                    or "clientflow-status-agent.service" in failure["failed_units"]
+                    or failure["failed_units"] == ["clientflow-status-agent.service"]
                 )
                 and identity() == original,
                 "Unexpected fault or incomplete recovery",
@@ -192,10 +207,11 @@ def transaction(config):
             DROP.unlink()
             subprocess.run(["/usr/bin/systemctl", "daemon-reload"], timeout=30, check=True)
         else:
-            require(attempt == 1, "Fault was not observed")
+            require(attempt == 1 and activation["status"] == "active", "Fault or activation was not observed")
             state = check_state(tx, target, sequence)
             require(
                 state["previous_release_id"] == sid
+                and state["history"][-1]["event"] == "activated"
                 and state["installed"][sid] == previous
                 and state["staged_release_id"] is None
                 and identity() == original,
@@ -284,7 +300,16 @@ def finish(request):
     from clientflow_release import transaction as tx
 
     require(Path(tx.__file__).resolve().is_relative_to(library), "Expected target verifier")
-    check_state(tx, target, target["target_release_sequence"])
+    state = check_state(tx, target, target["target_release_sequence"])
+    require(
+        state["staged_release_id"] is None
+        and state["previous_release_id"] == result["restored"]
+        and state["installed"][result["restored"]]["bundle_sha256"]
+        == request["edge"]["source"]["bundle_sha256"]
+        and tx.install_coordinator.snapshot() is None
+        and not DROP.exists(),
+        "Incomplete reboot recovery",
+    )
     result["reboot"] = boot()
     result["services"].append("rebooted")
     validate_result(result, request)

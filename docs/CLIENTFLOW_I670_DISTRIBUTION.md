@@ -17,7 +17,7 @@
 
 ## Read-only review on the deployed backend
 
-Run once from the verified application commit as part of the existing operational review. The observer checks exact store bytes under the shared lock and reuses the same PostgreSQL read-only transaction. It performs no queue operations. The periodic observer remains unchanged.
+Run once from the verified application commit as part of the existing operational review. The observer checks exact store bytes under the shared lock and reuses the same PostgreSQL read-only transaction. It performs no queue operations. The periodic observer and rollback checks share one inventory per transaction. The reporting cadence and 33 checks are unchanged.
 
 ```sh
 cd /opt/display

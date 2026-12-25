@@ -690,7 +690,10 @@ def authorize_creation(session, *, snapshot, client_id, requested_by_user_id, al
     lock_system_client(session, client_id)
     require_control(session, policy, lock=True)
     policy = policy_for_source(expected_source_version, policy)
-    client = require_client(session, client_id, policy, **({"queue_offline": True} if queue_offline else {}))
+    if queue_offline:
+        client = require_client(session, client_id, policy, queue_offline=True)
+    else:
+        client = require_client(session, client_id, policy)
     require((expected_organization_id is None or (type(expected_organization_id) is int and expected_organization_id > 0))
             and client.organization_id == expected_organization_id, "Bestillingens organisation er ændret")
     result = authorization_payload(policy)

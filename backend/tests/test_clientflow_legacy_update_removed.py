@@ -76,7 +76,11 @@ def test_b1_clientflow_and_ubuntu_updates_are_mutually_exclusive() -> None:
     assert "active_system_command(session, client_id) is None" in guard
     assert "active_deployment(session, client_id=client_id, for_update=lock) is None" in guard
     assert 'presence.is_online and presence.agent_version == policy.source["target_version"]' in guard
-    assert authorize.index("lock_system_client(session, client_id)") < authorize.index("client = require_client(session, client_id, policy)")
+    for call in ("client = require_client(session, client_id, policy)",
+                 "client = require_client(session, client_id, policy, queue_offline=True)"):
+        assert authorize.index("lock_system_client(session, client_id)") < authorize.index(
+            "require_control(session, policy, lock=True)") < authorize.index(call)
+    assert "require_no_pending(session, client_id=client_id)" in guard
     assert "require_control(session, policy, lock=True)" in authorize
     assert "managed_authority=managed.MANAGED_AUTHORITY" in standard
 

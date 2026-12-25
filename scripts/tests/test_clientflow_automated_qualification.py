@@ -171,8 +171,9 @@ def test_fleet_observation_collects_full_inventory_once(monkeypatch, count):
 
     monkeypatch.setattr(qualification, "collect_database", collect)
     monkeypatch.setattr(qualification, "_observe_client", observe)
-    reports = qualification.observe_fleet_qualification(session, clients[::-1],
-        expected_runtime_commit="c" * 40, store_verified=True, now=now)
+    reports, shared, reader = qualification.observe_fleet_qualification(session, clients[::-1],
+        expected_runtime_commit="c" * 40, store_verified=True, now=now, include_snapshot=True)
+    assert shared is database and callable(reader)
     assert calls == [(session, registry, now)]
     assert observed_clients == clients
     assert [row["client_id"] for row in reports] == clients

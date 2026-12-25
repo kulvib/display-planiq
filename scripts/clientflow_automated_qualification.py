@@ -150,12 +150,14 @@ def observe_machine_qualification(session, client_id, *, expected_runtime_commit
 
 
 def observe_fleet_qualification(session, client_ids, *, expected_runtime_commit,
-                                store_verified, now=None, source_ci=None):
+                                store_verified, now=None, source_ci=None, include_snapshot=False):
     """One bounded inventory per consistent transaction, never a cached admission.
 
     The caller owns the read-only repeatable-read transaction and verified
     shared store lock. Every selected client still runs every individual gate.
     No request-provided inventory, cross-transaction cache, or PASS override.
+    The runtime observer can consume the inventory and the lazy reader in
+    this same transaction. Never serialize them into a qualification report.
     """
     from service1.clientflow_fleet_successor_planning import MAX_REVIEW_CLIENTS
     now = now or datetime.now(timezone.utc)
@@ -165,13 +167,14 @@ def observe_fleet_qualification(session, client_ids, *, expected_runtime_commit,
                     and len(set(client_ids)) == len(client_ids),
                     "Invalid bounded qualification client scope")
     if not client_ids:
-        return []
+        return ([], None, None) if include_snapshot else []
     registry = managed.load_registry()
     database = collect_database(session, registry, now=now)
     read_release_admin = release_admin.reader(session)
-    return [_observe_client(session, cid, registry=registry, database=database,
+    reports = [_observe_client(session, cid, registry=registry, database=database,
         expected_runtime_commit=expected_runtime_commit, store_verified=store_verified,
         now=now, source_ci=source_ci, release_admin_reader=read_release_admin) for cid in sorted(client_ids)]
+    return (reports, database, read_release_admin) if include_snapshot else reports
 
 
 def _evaluate_browser_pair(rows, *, client_id, policy, runtime, functional, windows):
