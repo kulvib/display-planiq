@@ -42,6 +42,9 @@ def preview_fleet(plan, clients, *, verified_sources, active, selected, now):
         and len(active) <= MAX_ACTIVE,
         "Ambiguous scope",
     )
+    from .clientflow_distribution_seals import review_matrix
+
+    preparation = review_matrix(plan)
     slots = MAX_ACTIVE - len(active)
     result = {}
     for cid in sorted(selected, key=lambda i: (utc(selected[i]["requested_at"]), i)):
@@ -67,6 +70,8 @@ def preview_fleet(plan, clients, *, verified_sources, active, selected, now):
             state = "source_changed"
         elif current["busy"] is not False:
             state = "conflict"
+        elif preparation[source]:
+            state = preparation[source]
         elif source not in verified_sources:
             state = "unverified_edge"
         elif current["online"] is False:

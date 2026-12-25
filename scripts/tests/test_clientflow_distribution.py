@@ -275,23 +275,22 @@ def test_retention_and_server_precedence():
         assert result["blockers"] and not result["deletion_authorized"] and not result["review_candidates"]
 
 
-def test_guest_proof_binds_source_target_fault_downloads_and_reboot(tmp_path):
-    plan = dist.matrix()
-    source = next(iter(plan.sources))
+def lab_fixture(plan, source):
     request = dict(
         protocol=vm.PROTOCOL,
+        runner_sha256=vm.runner_digest(),
         uuid=str(uuid.uuid4()),
         edge=plan.edge(source),
-        image_sha256="b" * 64,
-        nonce="c" * 64,
+        image_sha256=fingerprint([source, "image"]),
+        nonce=fingerprint([source, "nonce"]),
     )
     exchange = dict(
         source=source,
         source_sha256=plan.sources[source]["bundle_sha256"],
         target=plan.target_id,
         target_sha256=plan.target["bundle_sha256"],
-        journal_sha256="d" * 64,
-        credential_sha256="e" * 64,
+        journal_sha256=fingerprint([source, "journal"]),
+        credential_sha256=fingerprint([source, "credential"]),
         authenticated_downloads=2,
         events=vm.EVENTS,
     )
@@ -305,9 +304,19 @@ def test_guest_proof_binds_source_target_fault_downloads_and_reboot(tmp_path):
         failure="health_check",
         high_water=1273,
         identity_sha256="a" * 64,
+        prepared_runtime_sha256=fingerprint([source, "prepared"]),
         exchange=exchange,
         services=["source", "restored", "target", "rebooted"],
     )
+    return result
+
+
+def test_guest_proof_binds_source_target_fault_downloads_and_reboot(tmp_path):
+    plan = dist.matrix()
+    source = list(plan.sources)[-1]
+    result = lab_fixture(plan, source)
+    exchange = result["exchange"]
+    request = result["request"]
     case = dict(vm.validate_result(result, request), proof=result)
     assert case["source"] == source
     batch = tmp_path / "report.json"
@@ -322,6 +331,8 @@ def test_guest_proof_binds_source_target_fault_downloads_and_reboot(tmp_path):
         vm.collect([batch, batch], images)
     for change in (
         dict(interruption=None),
+        dict(prepared_runtime_sha256=""),
+        dict(high_water=1273.0),
         dict(reboot=result["boot"]),
         dict(high_water=1272),
         dict(services=[]),
@@ -390,3 +401,114 @@ def test_authenticated_local_rollback_dependency_survives_retention():
     rollback["candidates"].append(dict(source="local", sequence=1272))
     with pytest.raises(ValueError):
         dist.review_local(plan, inventory, rollback, complete=True)
+
+
+def test_blocked_paths_remain_in_matrix_and_cannot_reenter_after_reconnect():
+    from service1.clientflow_distribution_seals import MISSING, review_matrix, require_supported_preparation
+
+    plan = dist.matrix()
+    status = review_matrix(plan)
+    assert len(status) == 22
+    assert {plan.sources[s]["target_release_sequence"] for s in status if status[s]} == {
+        1250,
+        1251,
+        1252,
+        1254,
+    }
+    for sid, snap in plan.sources.items():
+        policy = SimpleNamespace(target=plan.target, source=snap)
+        if status[sid]:
+            with pytest.raises(ValueError, match=MISSING):
+                require_supported_preparation(policy)
+            with pytest.raises(ValueError):
+                vm.validate_request(lab_fixture(plan, sid)["request"])
+            args = dict(organization_id=1, release_id=sid)
+            result = fleet.preview_fleet(
+                plan,
+                {1: dict(args, online=True, evidence="durable_installation", busy=False)},
+                verified_sources={sid},
+                active=set(),
+                selected={1: dict(args, requested_at=NOW)},
+                now=NOW,
+            )
+            assert result["clients"] == {1: MISSING}
+        else:
+            require_supported_preparation(policy)
+    policy.source = dict(snap, source_commit="0" * 40)
+    with pytest.raises(ValueError):
+        require_supported_preparation(policy)
+
+
+def test_pinned_target_verifier_rejects_missing_and_changed_receipts():
+    from scripts import audit_clientflow_distribution_seals as audit
+
+    target = dist.matrix().target
+    raw = (audit.ROOT / audit.MODULE).read_bytes()
+    assert audit.inspect_producer(target, raw)
+    with pytest.raises(ValueError):
+        audit.inspect_producer(target, raw + b" ")
+    assert audit.verify_consumer(target) == ["seal_missing", "seal_mismatch", "matching_fixture_accepted"]
+
+
+def test_no_outdated_runner_or_duplicate_json_keys(tmp_path):
+    path = tmp_path / "map"
+    path.write_text('{"one":1,"one":2}')
+    with pytest.raises(ValueError):
+        vm.read_json(path, 4096)
+    with pytest.raises(ValueError):
+        vm.read_json(path, 1)
+    plan = dist.matrix()
+    req = lab_fixture(plan, list(plan.sources)[-1])["request"]
+    for change in (dict(protocol="clientflow-disposable-systemd-v1"), dict(runner_sha256="0" * 64)):
+        with pytest.raises(ValueError):
+            vm.validate_request(dict(req, **change))
+
+
+def test_all_eligible_checkpoint_reuse_cannot_shrink_denominator(tmp_path):
+    plan = dist.matrix()
+    images = {sid: fingerprint([sid, "image"]) for sid, v in vm.review_matrix(plan).items() if not v}
+    assert len(images) == 18
+    files = []
+    for sid in images:
+        data = lab_fixture(plan, sid)
+        case = dict(vm.validate_result(data, data["request"]), proof=data)
+        vm.checkpoint(tmp_path, plan, case)
+        assert vm.previous_case(tmp_path, plan, sid, images) == case
+        with pytest.raises(FileExistsError):
+            vm.checkpoint(tmp_path, plan, case)
+        files.append(tmp_path / (sid + ".json"))
+    result = vm.collect(files, images)
+    assert len(result["completed"]) == 18 and result["required"] == 22
+    assert len(result["missing_sources"]) == 4 and not result["vm_matrix_complete"]
+    assert not result["counts_as_live"] and not any(result[k] for k in dist.NO_GRANT)
+    broken = json.loads(files[-1].read_bytes())
+    broken["completed"][0]["proof"]["prepared_runtime_sha256"] = "f" * 64
+    files[-1].write_text(json.dumps(broken))
+    with pytest.raises(ValueError):
+        vm.previous_case(tmp_path, plan, sid, images)
+    with pytest.raises(ValueError):
+        vm.collect(files, images)
+
+
+def test_resume_runs_once_then_rechecks_each_result_without_starting_guests(tmp_path, monkeypatch):
+    plan = dist.matrix()
+    sid = list(plan.sources)[-1]
+    images = {sid: fingerprint([sid, "image"])}
+    calls = []
+
+    def execute(base, target, edge, digest, scratch):
+        calls.append(edge)
+        data = lab_fixture(plan, sid)
+        return dict(vm.validate_result(data, data["request"]), proof=data)
+
+    target = tmp_path / (plan.target_id + ".tar")
+    target.write_bytes(b"fixture")
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr(vm, "host_blockers", lambda: [])
+    monkeypatch.setattr(vm, "verified_file", lambda path, *a, **k: path.stat())
+    monkeypatch.setattr(vm, "execute", execute)
+    result = vm.run(tmp_path, images, selected=sid, resume=True)
+    assert vm.run(tmp_path, images, selected=sid, resume=True) == result
+    with pytest.raises(ValueError):
+        vm.run(tmp_path, {sid: "a" * 64}, selected=sid, resume=True)
+    assert calls == [plan.edge(sid)]

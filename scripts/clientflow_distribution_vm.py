@@ -25,6 +25,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "backend")]
 from service1.clientflow_distribution import DIGEST, NO_GRANT, matrix
 from service1.clientflow_managed_release_registry import require
 from service1.clientflow_rotation_planning import fingerprint
+from service1.clientflow_distribution_seals import review_matrix
 
 QEMU = "/usr/bin/qemu-system-x86_64"
 IMAGE_TOOL = "/usr/bin/qemu-img"
@@ -37,20 +38,61 @@ EVENTS = [
     "activation_started",
     "succeeded",
 ]
-PROTOCOL = "clientflow-disposable-systemd-v1"
+PROTOCOL = "clientflow-disposable-systemd-v2"
 PORT = "org.planiq.distribution"
 MAX_RESULT = 32768
 
 
-def validate_result(data, request):
+def runner_digest():
+    files = (
+        "scripts/clientflow_distribution_vm.py",
+        "scripts/clientflow_distribution_guest.py",
+        "scripts/clientflow_isolated_authority.py",
+        "scripts/clientflow_isolated_client.py",
+        "scripts/distribution-lab/clientflow-disposable-proof.service",
+        "backend/service1/clientflow_distribution.py",
+        "backend/service1/clientflow_distribution_seals.py",
+        "backend/requirements.lock.txt",
+    )
+    return fingerprint({p: hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for p in files})
+
+
+def unique_pairs(items):
+    result = {}
+    for key, value in items:
+        require(key not in result, "Duplicate input key")
+        result[key] = value
+    return result
+
+
+def read_json(path, limit):
+    require(not path.is_symlink() and path.is_file(), "Expected plain file")
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    require(0 < len(raw) <= limit, "Empty or oversized input")
+    return json.loads(raw, object_pairs_hook=unique_pairs)
+
+
+def validate_request(request):
     require(
-        set(request) == {"edge", "uuid", "protocol", "nonce", "image_sha256"}
+        set(request) == {"edge", "uuid", "protocol", "nonce", "image_sha256", "runner_sha256"}
+        and request["runner_sha256"] == runner_digest()
         and request["protocol"] == PROTOCOL
         and DIGEST.fullmatch(request["nonce"])
         and DIGEST.fullmatch(request["image_sha256"])
         and str(uuid.UUID(request["uuid"])) == request["uuid"],
-        "Malformed request",
+        "Malformed or outdated request",
     )
+    plan = matrix()
+    sid = request["edge"]["source"]["target_release_id"]
+    require(
+        fingerprint(request["edge"]) == fingerprint(plan.edge(sid)) and review_matrix(plan)[sid] is None,
+        "Unreviewed or incompatible source",
+    )
+
+
+def validate_result(data, request):
+    validate_request(request)
     require(
         isinstance(data, dict)
         and set(data)
@@ -65,6 +107,7 @@ def validate_result(data, request):
             "interruption",
             "failure",
             "identity_sha256",
+            "prepared_runtime_sha256",
             "services",
         }
         and fingerprint(data["request"]) == fingerprint(request),
@@ -80,6 +123,8 @@ def validate_result(data, request):
         and data["restored"] == source["target_release_id"]
         and data["high_water"] == target["target_release_sequence"]
         and DIGEST.fullmatch(data["identity_sha256"])
+        and DIGEST.fullmatch(data["prepared_runtime_sha256"])
+        and type(data["high_water"]) is int
         and data["services"] == ["source", "restored", "target", "rebooted"]
         and data["interruption"] == "staged_sigkill_resumed"
         and data["failure"] == "health_check",
@@ -102,6 +147,7 @@ def validate_result(data, request):
         and exchange["target"] == data["active"]
         and exchange["source_sha256"] == source["bundle_sha256"]
         and exchange["target_sha256"] == target["bundle_sha256"]
+        and type(exchange["authenticated_downloads"]) is int
         and exchange["authenticated_downloads"] == 2
         and exchange["events"] == EVENTS
         and all(DIGEST.fullmatch(exchange[key]) for key in ("credential_sha256", "journal_sha256")),
@@ -197,7 +243,9 @@ def execute(base, target, edge, image_sha, scratch):
         "nonce": secrets.token_hex(32),
         "uuid": str(uuid.uuid4()),
         "image_sha256": image_sha,
+        "runner_sha256": runner_digest(),
     }
+    validate_request(request)
     with tempfile.TemporaryDirectory(dir=scratch, prefix="case-") as work:
         directory = Path(work)
         disk, output, config = (directory / n for n in ("root.qcow2", "proof", "request"))
@@ -217,7 +265,14 @@ def execute(base, target, edge, image_sha, scratch):
         )
         unchanged(info, base)
         require(0 < output.stat().st_size <= MAX_RESULT, "Missing or excessive guest proof: " + sid)
-        payload = json.loads(output.read_bytes())
+        payload = read_json(output, MAX_RESULT)
+        if isinstance(payload, dict) and set(payload) == {"stage", "request_sha256"}:
+            require(
+                payload["request_sha256"] == fingerprint(request)
+                and payload["stage"] in ("exercise", "reboot_verification"),
+                "Unbound guest failure",
+            )
+            raise GuestFailure(payload["stage"])
         case = validate_result(payload, request)
         # Keep the actual sanitized evidence, never a count without its inputs.
         return {**case, "proof": payload}
@@ -237,52 +292,104 @@ def append_case(completed, case):
     completed.append(case)
 
 
-def collect(paths, images):
-    """Revalidate batches against the reviewed map. Treat even a full set as diagnostic."""
-    plan = matrix()
+class GuestFailure(ValueError):
+    pass
+
+
+def check_images(plan, images, selected=None):
+    blocked = review_matrix(plan)
+    eligible = {rid for rid, reason in blocked.items() if not reason}
+    required = {selected} if selected is not None else eligible
     require(
-        0 < len(paths) <= len(plan.sources)
-        and set(images) == set(plan.sources)
+        type(images) is dict
+        and required <= set(images) <= set(plan.sources)
+        and all(isinstance(digest, str) and DIGEST.fullmatch(digest) for digest in images.values())
         and len(set(images.values())) == len(images),
         "Unexpected lab inventory",
     )
+    return blocked
+
+
+def revalidate(plan, images, case):
+    proof = case["proof"]
+    request = proof["request"]
+    sid = case["source"]
+    require(
+        sid in images
+        and request["edge"] == plan.edge(sid)
+        and request["image_sha256"] == images[sid]
+        and fingerprint(case) == fingerprint({**validate_result(proof, request), "proof": proof}),
+        "Unbound batch result",
+    )
+
+
+def collect(paths, images):
+    """Combine disjoint passing cases without allowing a partial or forged total."""
+    plan = matrix()
+    check_images(plan, images)
+    require(0 < len(paths) <= len(plan.sources), "Unexpected batch count")
     completed = []
     for path in paths:
+        report = read_json(path, 2 * MAX_RESULT * len(plan.sources))
+        cases = report["completed"]
         require(
-            path.is_file() and path.stat().st_size <= 2 * MAX_RESULT * len(plan.sources), "Oversized batch"
-        )
-        report = json.loads(path.read_bytes())
-        require(
-            report["protocol"] == PROTOCOL
-            and report["target"] == plan.target_id
-            and report["registry_sha256"] == plan.registry_sha256
-            and report["failed"] == []
-            and report["counts_as_live"] is False
-            and all(report[k] is False for k in NO_GRANT)
-            and 0 < len(report["completed"]) <= len(plan.sources),
+            type(cases) is list
+            and 0 < len(cases) <= len(plan.sources)
+            and fingerprint(report) == fingerprint(summary(plan, cases, [])),
             "Incomplete batch",
         )
-        for case in report["completed"]:
-            data = case["proof"]
-            request = data["request"]
-            sid = case["source"]
-            require(
-                sid in images
-                and request["edge"] == plan.edge(sid)
-                and request["image_sha256"] == images[sid]
-                and case == {**validate_result(data, request), "proof": data},
-                "Unbound batch result",
-            )
+        for case in cases:
+            revalidate(plan, images, case)
             append_case(completed, case)
     return summary(plan, completed, [])
 
 
-def run(directory, images, *, selected=None):
-    plan = matrix()
+def checkpoint(directory, plan, case):
+    """Publish a complete result without replacing an earlier observation."""
+    path = directory / (case["source"] + ".json")
+    with tempfile.NamedTemporaryFile(dir=directory, mode="w") as tmp:
+        json.dump(summary(plan, [case], []), tmp, sort_keys=True)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        os.link(tmp.name, path)
+        fd = os.open(directory, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def previous_case(directory, plan, sid, images):
+    path = directory / (sid + ".json")
+    if not os.path.lexists(path):
+        return None
+    data = read_json(path, MAX_RESULT * 2)
+    (case,) = data["completed"]
     require(
-        os.geteuid() != 0 and os.access("/dev/kvm", os.R_OK | os.W_OK) and os.cpu_count() >= 4,
-        "Dedicated non-root KVM account required",
+        case["source"] == sid and fingerprint(data) == fingerprint(summary(plan, [case], [])),
+        "Changed checkpoint",
     )
+    revalidate(plan, images, case)
+    return case
+
+
+def host_blockers():
+    failures = []
+    if os.geteuid() == 0:
+        failures.append("dedicated_nonroot_account_required")
+    if not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        failures.append("kvm_unavailable")
+    if (os.cpu_count() or 0) < 4:
+        failures.append("insufficient_cpu")
+    for tool in (QEMU, IMAGE_TOOL):
+        if not os.access(tool, os.X_OK):
+            failures.append(Path(tool).name + "_unavailable")
+    return failures
+
+
+def run(directory, images, *, selected=None, resume=False):
+    plan = matrix()
+    require(not host_blockers(), "Dedicated non-root KVM account and tools required")
     require(
         directory.is_absolute()
         and directory.resolve(strict=True) == directory
@@ -294,12 +401,17 @@ def run(directory, images, *, selected=None):
         "Use a private, separate lab directory",
     )
     sources = [selected] if selected else list(plan.sources)
-    require(
-        set(sources) == set(images)
-        and set(images) <= set(plan.sources)
-        and len(set(images.values())) == len(images),
-        "Unexpected guest inventory",
-    )
+    blocked = check_images(plan, images, selected)
+    cache = directory / "results-v2"
+    if resume:
+        cache.mkdir(mode=0o700, exist_ok=True)
+        require(
+            not cache.is_symlink()
+            and cache.is_dir()
+            and cache.stat().st_uid == os.geteuid()
+            and not cache.stat().st_mode & 0o077,
+            "Unsafe checkpoint directory",
+        )
     target = directory / (plan.target_id + ".tar")
     completed, failed = [], []
     with os.fdopen(
@@ -307,13 +419,34 @@ def run(directory, images, *, selected=None):
     ) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         original = verified_file(target, plan.target["bundle_sha256"], size=plan.target["bundle_size"])
+        # Validate all existing results before paying for another guest.
+        pending = []
         for sid in sources:
+            if blocked[sid]:
+                failed.append({"source": sid, "error": blocked[sid]})
+                continue
+            case = previous_case(cache, plan, sid, images) if resume else None
+            if case is None:
+                pending.append(sid)
+            else:
+                append_case(completed, case)
+        for sid in pending:
             try:
                 case = execute(directory / (sid + ".raw"), target, plan.edge(sid), images[sid], directory)
+                unchanged(original, target)
                 append_case(completed, case)
             except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
-                failed.append({"source": sid, "error": type(error).__name__})
+                failed.append(
+                    {
+                        "source": sid,
+                        "error": str(error) if isinstance(error, GuestFailure) else type(error).__name__,
+                    }
+                )
+            else:
+                if resume:
+                    checkpoint(cache, plan, case)
             unchanged(original, target)
+        unchanged(original, target)
     return summary(plan, completed, failed)
 
 
@@ -325,7 +458,14 @@ def summary(plan, completed, failed):
         "completed": completed,
         "failed": failed,
         "required": len(plan.sources),
-        "vm_matrix_complete": len(completed) == len(plan.sources),
+        "vm_matrix_complete": (
+            not failed
+            and not any(review_matrix(plan).values())
+            and len(completed) == len(plan.sources)
+            and {c["source"] for c in completed} == set(plan.sources)
+        ),
+        "missing_sources": sorted(set(plan.sources) - {c["source"] for c in completed}),
+        "preparation_blockers": {sid: v for sid, v in review_matrix(plan).items() if v},
         "counts_as_live": False,
         **NO_GRANT,
     }
@@ -335,23 +475,47 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lab", type=Path)
     parser.add_argument("--source")
+    parser.add_argument(
+        "--resume", action="store_true", help="Recheck and save private per-source checkpoints"
+    )
+    parser.add_argument(
+        "--check-host", action="store_true", help="Inspect prerequisites without launching guests"
+    )
     parser.add_argument("--collect", type=Path, nargs="+")
     parser.add_argument("--images", type=Path, help="Reviewed raw image SHA-256 map")
     args = parser.parse_args()
     plan = matrix()
+    if args.check_host:
+        if args.lab or args.images or args.source or args.collect or args.resume:
+            parser.error("--check-host runs alone")
+        missing = host_blockers()
+        print(
+            json.dumps({"host_blockers": missing, "runner_sha256": runner_digest(), **summary(plan, [], [])})
+        )
+        return 3 if missing else 0
+    if args.resume and (not args.lab or not args.images):
+        parser.error("--resume requires --lab and --images")
     if args.collect:
         if args.lab or args.source or not args.images or args.images.stat().st_size > 65536:
             parser.error("Use --collect with the complete reviewed --images map only")
-        report = collect(args.collect, json.loads(args.images.read_bytes()))
+        report = collect(args.collect, read_json(args.images, 65536))
         print(json.dumps(report, sort_keys=True))
         return 0 if report["vm_matrix_complete"] else 3
     if args.lab is None and args.images is None and args.source is None:
+        blockers = review_matrix(plan)
         print(
             json.dumps(
                 {
                     "protocol": PROTOCOL,
                     "target": plan.target_id,
-                    "sources": [{"id": sid, "binding": fingerprint(plan.edge(sid))} for sid in plan.sources],
+                    "sources": [
+                        {
+                            "id": sid,
+                            "binding": fingerprint(plan.edge(sid)),
+                            "preparation_blocker": blockers[sid],
+                        }
+                        for sid in plan.sources
+                    ],
                     **NO_GRANT,
                 }
             )
@@ -359,7 +523,7 @@ def main():
         return 0
     if not args.lab or not args.images or args.images.stat().st_size > 65536:
         parser.error("Provide a bounded image map and a private lab directory")
-    result = run(args.lab, json.loads(args.images.read_bytes()), selected=args.source)
+    result = run(args.lab, read_json(args.images, 65536), selected=args.source, resume=args.resume)
     print(json.dumps(result, sort_keys=True))
     return int(bool(result["failed"]))
 

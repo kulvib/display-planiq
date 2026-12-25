@@ -21,14 +21,17 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "backend"), str(ROOT / "client/release/lib")]
-from scripts.clientflow_distribution_vm import PORT, PROTOCOL, validate_result
-from service1.clientflow_distribution import DIGEST, matrix
+from scripts.clientflow_distribution_vm import PORT, validate_request, validate_result, unique_pairs
+from service1.clientflow_distribution import DIGEST
+from service1.clientflow_distribution_seals import checked_record
+from service1.clientflow_rotation_planning import fingerprint
 from service1.clientflow_managed_release_registry import require
 
 INSTALL = Path("/opt/clientflow")
 ID = Path("/etc/clientflow/identity.json")
 STATE = Path("/var/lib/clientflow-disposable-proof")
 RESULT = STATE / "before-reboot.json"
+RECEIPT = STATE / "stage-receipt.json"
 FW = Path("/sys/firmware/qemu_fw_cfg/by_name/opt/planiq/distribution/raw")
 CHANNEL = Path("/dev/virtio-ports") / PORT
 MEDIA = Path("/dev/disk/by-id/virtio-cf-target")
@@ -65,18 +68,44 @@ def isolated_request():
     )
     raw = FW.read_bytes()
     require(len(raw) <= 16384, "Oversized request")
-    data = json.loads(raw)
+    data = json.loads(raw, object_pairs_hook=unique_pairs)
+    validate_request(data)
     require(
-        set(data) == {"edge", "uuid", "protocol", "nonce", "image_sha256"}
-        and data["protocol"] == PROTOCOL
-        and DIGEST.fullmatch(data["nonce"])
-        and DIGEST.fullmatch(data["image_sha256"])
-        and data["uuid"] == Path("/sys/class/dmi/id/product_uuid").read_text().strip().lower()
-        and data["edge"] == matrix().edge(data["edge"]["source"]["target_release_id"]),
+        data["uuid"] == Path("/sys/class/dmi/id/product_uuid").read_text().strip().lower(),
         "Guest source or request differs",
     )
     identity()
     return data
+
+
+def checked_library(root, snapshot):
+    library = root / "release/lib"
+    expected = library / "clientflow_release/transaction.py"
+    require(
+        expected.resolve(strict=True) == expected
+        and expected.is_file()
+        and expected.stat().st_size <= 1024**2
+        and hashlib.sha256(expected.read_bytes()).hexdigest()
+        == checked_record(snapshot)["transaction_sha256"],
+        "Unexpected transaction implementation",
+    )
+    return library
+
+
+def prepared_receipt(tx, target):
+    layout = tx.Layout()
+    rid = target["target_release_id"]
+    state = tx.load_state(layout)
+    record = state["installed"][rid]
+    receipt = record["prepared_runtime_sha256"]
+    require(
+        state["staged_release_id"] == rid
+        and record["bundle_sha256"] == target["bundle_sha256"]
+        and DIGEST.fullmatch(receipt),
+        "Missing original preparation receipt",
+    )
+    tx._verify_prepared_runtime_seal(layout.releases / rid, record, required=True)
+    return receipt
 
 
 def check_state(tx, snapshot, high_water):
@@ -134,7 +163,7 @@ def transaction(config):
     source, target = (request["edge"][k] for k in ("source", "target"))
     sid, tid = source["target_release_id"], target["target_release_id"]
     root = INSTALL / "releases" / sid
-    library = root / "release/lib"
+    library = checked_library(root, source)
     sys.path.insert(0, str(library))
     from clientflow_release import transaction as tx
 
@@ -153,6 +182,11 @@ def transaction(config):
         artifact = Path(probe.download(attempt))
         if attempt == 0:
             interrupt_stage(tx, artifact, target, probe.operation)
+            original_seal = prepared_receipt(tx, target)
+            with RECEIPT.open("x") as stream:
+                json.dump({"request_sha256": fingerprint(request), "seal": original_seal}, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
             interrupted = check_state(tx, source, sequence)
             require(
                 interrupted["staged_release_id"] == tid
@@ -164,6 +198,7 @@ def transaction(config):
         tx.install_coordinator.claim(owner="update_clientflow", operation_id=probe.operation)
         stage = tx.stage_bundle(artifact, release_id=tid, expected_bundle_sha256=target["bundle_sha256"])
         require(stage["status"] == "already_staged", "Unexpected stage")
+        require(prepared_receipt(tx, target) == original_seal, "Restaging changed the preparation seal")
         probe.report("staged")
         if not attempt:
             # Only the target fails. Recovery runs the actual source unit.
@@ -217,6 +252,10 @@ def transaction(config):
                 and identity() == original,
                 "Retry differs",
             )
+            require(
+                state["installed"][tid]["prepared_runtime_sha256"] == original_seal,
+                "Activation changed the preparation seal",
+            )
             probe.report("succeeded")
         tx.install_coordinator.release(owner="update_clientflow", operation_id=probe.operation)
         artifact.unlink()
@@ -235,6 +274,7 @@ def exercise(request):
     sid = source["target_release_id"]
     root = INSTALL / "releases" / sid
     require((INSTALL / "active").resolve(strict=True) == root and root.is_dir(), "Wrong image")
+    checked_library(root, source)
     before = identity()
     with tempfile.TemporaryDirectory(dir=STATE) as folder:
         work = Path(folder)
@@ -269,8 +309,14 @@ def exercise(request):
                     "PIP_NO_INDEX": "1",
                 },
             )
+        receipt = json.loads(RECEIPT.read_bytes(), object_pairs_hook=unique_pairs)
+        require(
+            receipt["request_sha256"] == fingerprint(request) and DIGEST.fullmatch(receipt["seal"]),
+            "Missing staging evidence",
+        )
         result = {
             "request": request,
+            "prepared_runtime_sha256": receipt["seal"],
             "exchange": exchange.evidence(),
             "boot": boot(),
             "active": target["target_release_id"],
@@ -295,7 +341,7 @@ def finish(request):
         "Reboot or identity not verified",
     )
     target = request["edge"]["target"]
-    library = INSTALL / "releases" / target["target_release_id"] / "release/lib"
+    library = checked_library(INSTALL / "releases" / target["target_release_id"], target)
     sys.path.insert(0, str(library))
     from clientflow_release import transaction as tx
 
@@ -303,6 +349,8 @@ def finish(request):
     state = check_state(tx, target, target["target_release_sequence"])
     require(
         state["staged_release_id"] is None
+        and state["installed"][target["target_release_id"]]["prepared_runtime_sha256"]
+        == result["prepared_runtime_sha256"]
         and state["previous_release_id"] == result["restored"]
         and state["installed"][result["restored"]]["bundle_sha256"]
         == request["edge"]["source"]["bundle_sha256"]
@@ -331,7 +379,19 @@ if __name__ == "__main__":
             and not STATE.stat().st_mode & 0o077,
             "Unsafe state",
         )
-        if RESULT.exists():
-            finish(request)
-        else:
-            exercise(request)
+        stage = "reboot_verification" if RESULT.exists() else "exercise"
+        try:
+            if stage == "reboot_verification":
+                finish(request)
+            else:
+                exercise(request)
+        except Exception:
+            # Only inside the already verified, isolated test guest. Never
+            # export credentials, a traceback or arbitrary exception content.
+            try:
+                CHANNEL.write_bytes(
+                    json.dumps({"stage": stage, "request_sha256": fingerprint(request)}).encode()
+                )
+            finally:
+                subprocess.run(["/usr/bin/systemctl", "poweroff"], check=True, timeout=30)
+            raise

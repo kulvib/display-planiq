@@ -618,6 +618,9 @@ def require_client(session, client_id, policy, *, lock=True, queue_offline=False
     from .clientflow_deployments import active_deployment, unacknowledged_recovery_failure
     from .clientflow_retention_reservation import require_no_pending
     require_no_pending(session, client_id=client_id)
+    if policy.enabled:
+        from .clientflow_distribution_seals import require_supported_preparation
+        require_supported_preparation(policy)
     require_transition_security(policy)
     client = session.get(Client, client_id)
     require(client is not None, "Klient findes ikke")
@@ -859,6 +862,8 @@ def admit_queued_deployment(session, deployment, credential_id):
     from .clientflow_deployments import utcnow
     if not order_window(session, deployment, now=utcnow()):
         return False
+    from .clientflow_distribution_seals import require_supported_preparation
+    require_supported_preparation(policy)
     from .clientflow_retention_reservation import require_no_pending
     require_no_pending(session, client_id=deployment.client_id)
     if active_system_command(session, deployment.client_id) is not None:

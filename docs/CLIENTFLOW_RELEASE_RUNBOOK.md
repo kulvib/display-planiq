@@ -1,6 +1,6 @@
 # ClientFlow release runbook — current operational workflow
 
-See [I670 · Distribution qualification](CLIENTFLOW_I670_DISTRIBUTION.md) for the post-promotion review, disposable lab and remaining release gates.
+See [I670 · Distribution qualification](CLIENTFLOW_I670_DISTRIBUTION.md) for the post-promotion review, disposable lab and remaining release gates. The [preparation audit](CLIENTFLOW_I670_DISTRIBUTION.md#i671--preparation-evidence-at-the-reboot-boundary) identifies missing original runtime receipts on 1250–1252 and 1254 when targeting 1273. All 22 supported sources remain required.
 
 See [I669 · Isolated compatibility and closed promotion](CLIENTFLOW_I669_CLOSED_PROMOTION.md) for the 1273 evidence, new archive protocol, separate operator decisions and restart procedure.
 

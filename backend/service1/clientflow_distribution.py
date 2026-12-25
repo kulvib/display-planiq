@@ -316,6 +316,12 @@ def after_promotion(session, policy, registry, *, exercise, audit, rollback, pro
             if proof is not None:
                 observations[cid] = proof
     coverage = direct_coverage(plan, observations)
+    from .clientflow_distribution_seals import review_matrix
+
+    preparation = review_matrix(plan)
+    for row in coverage["paths"]:
+        row["preparation_blocker"] = preparation[row["source"]]
+    reasons.update(reason for reason in preparation.values() if reason)
     inventory = audit.get("inventory")
     local = None
     if inventory is not None:
@@ -351,6 +357,7 @@ def after_promotion(session, policy, registry, *, exercise, audit, rollback, pro
         **coverage,
         "target": plan.target_id,
         "preparation_count": reviewed["preparation_count"],
+        "post_reboot_receipt_blocked": sorted(sid for sid, reason in preparation.items() if reason),
         "retained_server": sorted(plan.retained),
         "local_retention": local,
         "fleet_preview": preview["counts"],
