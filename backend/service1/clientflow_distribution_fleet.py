@@ -88,13 +88,18 @@ def preview_fleet(plan, clients, *, verified_sources, active, selected, now):
 def retention(plan, *, active, previous, inventory, protected, complete):
     """Compute candidates only. Never prune ambiguous, unsigned or in-use local data."""
     known = {**plan.sources, plan.target_id: plan.target}
-    pinned = {active, previous, *protected}
+    pinned = {active, *protected}
+    if previous is not None:
+        pinned.add(previous)
     blockers = []
     if (
         complete is not True
         or active == previous
+        or (previous is None and set(inventory) != {active})
         or not pinned <= inventory.keys()
-        or any(rid not in known or known[rid]["bundle_sha256"] != digest for rid, digest in inventory.items())
+        or any(
+            rid not in known or known[rid]["bundle_sha256"] != digest for rid, digest in inventory.items()
+        )
     ):
         blockers.append("incomplete_or_unknown_inventory")
     if len(pinned) > PERMANENT:
@@ -141,3 +146,32 @@ def order_window(session, deployment, *, now):
         session, deployment_id=deployment.id, reason="Den ubegyndte opdatering udløb efter 24 timer."
     )
     return False
+
+
+def server_rotation(plan, required):
+    """Preview the next slot under the current exact three-release contract."""
+    from .clientflow_rollback_pair_policy import REVIEWED_SERVER_PAIRS
+
+    snapshots = {**plan.sources, plan.target_id: plan.target}
+    require(
+        len(plan.retained) == PERMANENT
+        and plan.target_id in plan.retained
+        and plan.retained <= snapshots.keys()
+        and set(required) <= plan.retained,
+        "Incomplete server inventory",
+    )
+    ordered = sorted(plan.retained, key=lambda rid: snapshots[rid]["target_release_sequence"])
+    require(ordered[-1] == plan.target_id, "Current target is not the newest retained release")
+    hashes = {snapshots[rid]["bundle_sha256"]: rid for rid in ordered}
+    dependencies = {
+        hashes[dest] for active, dest in REVIEWED_SERVER_PAIRS if active in hashes and dest in hashes
+    }
+    pinned = {plan.target_id, *required, *dependencies}
+    return dict(
+        permanent_limit=PERMANENT,
+        retained=ordered,
+        protected=sorted(pinned),
+        oldest_required=ordered[0] in pinned,
+        rotation_authorized=False,
+        deletion_authorized=False,
+    )

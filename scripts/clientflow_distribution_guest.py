@@ -33,6 +33,7 @@ ID = Path("/etc/clientflow/identity.json")
 STATE = Path("/var/lib/clientflow-disposable-proof")
 RESULT = STATE / "before-reboot.json"
 RECEIPT = STATE / "stage-receipt.json"
+GRAPHS = STATE / "observed-units.json"
 FW = Path("/sys/firmware/qemu_fw_cfg/by_name/opt/planiq/distribution/raw")
 CHANNEL = Path("/dev/virtio-ports") / PORT
 MEDIA = Path("/dev/disk/by-id/virtio-cf-target")
@@ -45,7 +46,9 @@ def boot():
 
 def identity():
     require(
-        not ID.is_symlink() and ID.stat().st_uid == 0 and json.loads(ID.read_bytes())["client_id"] == 424242,
+        not ID.is_symlink()
+        and ID.stat().st_uid == 0
+        and json.loads(ID.read_bytes())["client_id"] == 424242,
         "Expected lab enrollment",
     )
     return hashlib.sha256(ID.read_bytes()).hexdigest()
@@ -64,7 +67,8 @@ def isolated_request():
         and Path("/etc/clientflow-disposable-lab").read_bytes() == b"isolated-424242\n"
         and stat.S_ISCHR(CHANNEL.stat().st_mode)
         and MEDIA.is_block_device()
-        and subprocess.check_output(["/usr/sbin/blockdev", "--getro", str(MEDIA)], timeout=5).strip() == b"1",
+        and subprocess.check_output(["/usr/sbin/blockdev", "--getro", str(MEDIA)], timeout=5).strip()
+        == b"1",
         "Wrong guest boundary",
     )
     raw = FW.read_bytes()
@@ -147,7 +151,63 @@ def prepared_receipt(tx, request, operation):
     return receipt
 
 
-def check_state(tx, snapshot, high_water):
+def enrolled_graph(tx, layout, rid):
+    """Record the exact required active set after the archive's systemd health check."""
+    services, sockets = tx._expected_active_units(layout.releases / rid)
+    names = services + sockets
+    require(
+        services
+        and sockets
+        and "clientflow-status-agent.service" in services
+        and len(names) == len(set(names)) <= 256,
+        "Incomplete required unit graph",
+    )
+    units = {}
+    for name in names:
+        path = layout.unit_root / name
+        info = path.lstat()
+        require(
+            path.name == name
+            and name.startswith("clientflow")
+            and stat.S_ISREG(info.st_mode)
+            and info.st_uid == 0
+            and not info.st_mode & 0o022
+            and 0 < info.st_size <= 131072,
+            "Invalid active unit definition",
+        )
+        raw = path.read_bytes()
+        require(b"@CLIENTFLOW_" not in raw, "Unresolved active unit")
+        units[name] = hashlib.sha256(raw).hexdigest()
+    from clientflow_release.constants import DOMAIN_NAMES
+
+    credentials = {}
+    for domain in DOMAIN_NAMES:
+        path = layout.path("/etc/clientflow/credentials") / (domain + ".json")
+        require(path.lstat().st_uid == 0, "Wrong enrollment owner")
+        row = tx.load_secure_json(path, max_bytes=16384, forbidden_mode_bits=0o077)
+        require(
+            row["domain"] == domain
+            and row["client_id"] == 424242
+            and row["credential_id"]
+            and row["client_secret"],
+            "Missing enrollment",
+        )
+        credentials[domain] = row["credential_id"]
+    require(
+        len(set(credentials.values())) == 6
+        and credentials["terminal"] == tx.load_secure_json(ID)["terminal_credential_id"],
+        "Incomplete enrolled domains",
+    )
+    return dict(
+        release_id=rid,
+        services=len(services),
+        sockets=len(sockets),
+        units_sha256=fingerprint(units),
+        enrollment_sha256=fingerprint(credentials),
+    )
+
+
+def check_state(tx, snapshot, high_water, graphs):
     layout = tx.Layout()
     rid = snapshot["target_release_id"]
     state = tx.load_state(layout)
@@ -173,6 +233,7 @@ def check_state(tx, snapshot, high_water):
     )
     # Real systemd checks and historical tree validation, no monkeypatching.
     tx._health_check(layout, rid, timeout=120)
+    graphs.append(enrolled_graph(tx, layout, rid))
     return state
 
 
@@ -217,7 +278,8 @@ def transaction(config):
         and Path(sys.prefix).resolve() == (root / "runtime").resolve(),
         "Unexpected runtime",
     )
-    before = check_state(tx, source, source["target_release_sequence"])
+    graphs = []
+    before = check_state(tx, source, source["target_release_sequence"], graphs)
     require(before["staged_release_id"] is None and tid not in before["installed"], "Dirty source")
     previous = before["installed"][sid]
     original = identity()
@@ -232,7 +294,7 @@ def transaction(config):
                 json.dump({"request_sha256": fingerprint(request), "seal": original_seal}, stream)
                 stream.flush()
                 os.fsync(stream.fileno())
-            interrupted = check_state(tx, source, sequence)
+            interrupted = check_state(tx, source, sequence, graphs)
             require(
                 interrupted["staged_release_id"] == tid
                 and interrupted["installed"][sid] == previous
@@ -266,7 +328,7 @@ def transaction(config):
         except tx.TransactionError:
             if attempt:
                 raise
-            state = check_state(tx, source, sequence)
+            state = check_state(tx, source, sequence, graphs)
             last = state["history"][-1]
             failure = last["activation_failure"]
             require(
@@ -291,8 +353,10 @@ def transaction(config):
             DROP.unlink()
             subprocess.run(["/usr/bin/systemctl", "daemon-reload"], timeout=30, check=True)
         else:
-            require(attempt == 1 and activation["status"] == "active", "Fault or activation was not observed")
-            state = check_state(tx, target, sequence)
+            require(
+                attempt == 1 and activation["status"] == "active", "Fault or activation was not observed"
+            )
+            state = check_state(tx, target, sequence, graphs)
             require(
                 state["previous_release_id"] == sid
                 and state["history"][-1]["event"] == "activated"
@@ -308,6 +372,10 @@ def transaction(config):
             probe.report("succeeded")
         tx.install_coordinator.release(owner="update_clientflow", operation_id=probe.operation)
         artifact.unlink()
+    with GRAPHS.open("x") as stream:
+        json.dump({"request_sha256": fingerprint(request), "graphs": graphs}, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
 def exercise(request):
@@ -347,7 +415,13 @@ def exercise(request):
                 settings=settings,
             )
             subprocess.run(
-                [str(root / "runtime/bin/python"), "-I", "-B", str(Path(__file__).resolve()), "--historical"],
+                [
+                    str(root / "runtime/bin/python"),
+                    "-I",
+                    "-B",
+                    str(Path(__file__).resolve()),
+                    "--historical",
+                ],
                 input=json.dumps(config).encode(),
                 timeout=1350,
                 check=True,
@@ -363,10 +437,13 @@ def exercise(request):
             receipt["request_sha256"] == fingerprint(request) and DIGEST.fullmatch(receipt["seal"]),
             "Missing staging evidence",
         )
+        observations = json.loads(GRAPHS.read_bytes(), object_pairs_hook=unique_pairs)
+        require(observations["request_sha256"] == fingerprint(request), "Unbound service observations")
         result = {
             "request": request,
             "preparation": request["preparation"],
             "prepared_runtime_sha256": receipt["seal"],
+            "graphs": observations["graphs"],
             "exchange": exchange.evidence(),
             "boot": boot(),
             "active": target["target_release_id"],
@@ -387,7 +464,9 @@ def exercise(request):
 def finish(request):
     result = json.loads(RESULT.read_bytes())
     require(
-        result["request"] == request and result["boot"] != boot() and result["identity_sha256"] == identity(),
+        result["request"] == request
+        and result["boot"] != boot()
+        and result["identity_sha256"] == identity(),
         "Reboot or identity not verified",
     )
     target = request["edge"]["target"]
@@ -396,7 +475,7 @@ def finish(request):
     from clientflow_release import transaction as tx
 
     require(Path(tx.__file__).resolve().is_relative_to(library), "Expected target verifier")
-    state = check_state(tx, target, target["target_release_sequence"])
+    state = check_state(tx, target, target["target_release_sequence"], result["graphs"])
     require(
         state["staged_release_id"] is None
         and state["installed"][target["target_release_id"]]["prepared_runtime_sha256"]

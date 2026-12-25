@@ -309,6 +309,16 @@ def lab_fixture(plan, source):
         prepared_runtime_sha256=fingerprint([source, "prepared"]),
         exchange=exchange,
         services=["source", "restored", "target", "rebooted"],
+        graphs=[
+            dict(
+                release_id=rid,
+                services=12,
+                sockets=8,
+                units_sha256=fingerprint(rid),
+                enrollment_sha256=fingerprint([source, "enrolled"]),
+            )
+            for rid in (source, source, source, plan.target_id, plan.target_id)
+        ],
     )
     return result
 
@@ -593,7 +603,9 @@ def test_legacy_requires_exact_operation_and_never_adopts_an_existing_tree(tmp_p
     state = tx._initial_state()
     state["highest_release_sequence"] = edge["source"]["target_release_sequence"]
     monkeypatch.setattr(bridge, "context", lambda *a: (tx, state))
-    monkeypatch.setattr(tx, "stage_bundle", lambda *a, **k: pytest.fail("Attempted to adopt existing bytes"))
+    monkeypatch.setattr(
+        tx, "stage_bundle", lambda *a, **k: pytest.fail("Attempted to adopt existing bytes")
+    )
     orphan = layout.releases / plan.target_id
     orphan.mkdir(parents=True)
     with pytest.raises(ValueError, match="Fresh preparation"):
@@ -616,3 +628,79 @@ def test_offline_legacy_proof_gets_no_repository_credential():
     assert "env" not in replay and "replay" in replay["run"] and "clientflow-runtime-proof" in replay["run"]
     assert steps[0]["with"]["persist-credentials"] is False
     assert workflow["permissions"] == {"contents": "read", "actions": "read"}
+
+
+@pytest.mark.parametrize(
+    "index,key,bad",
+    [
+        (0, "services", True),
+        (1, "sockets", 0),
+        (2, "units_sha256", "b" * 64),
+        (3, "release_id", "unknown"),
+        (4, "units_sha256", "a" * 64),
+        (4, "enrollment_sha256", "0" * 64),
+    ],
+)
+def test_enrolled_graph_is_mandatory_across_update_recovery_and_boot(index, key, bad):
+    plan = dist.matrix()
+    data = lab_fixture(plan, next(iter(plan.sources)))
+    data["graphs"][index][key] = bad
+    with pytest.raises(ValueError):
+        vm.validate_result(data, data["request"])
+
+
+def test_clean_install_retention_never_guesses_a_predecessor():
+    plan = dist.matrix()
+    inv = {plan.target_id: plan.target["bundle_sha256"]}
+    args = dict(active=plan.target_id, previous=None, inventory=inv, protected=set(), complete=True)
+    result = fleet.retention(plan, **args)
+    assert result["keep"] == [plan.target_id] and not result["blockers"]
+    sid = next(iter(plan.sources))
+    inv[sid] = plan.sources[sid]["bundle_sha256"]
+    result = fleet.retention(plan, **args)
+    assert result["blockers"] and not result["review_candidates"]
+
+
+def test_server_rotation_protects_active_dependencies_and_reviewed_pairs(monkeypatch):
+    from service1 import clientflow_rollback_pair_policy as pairs
+
+    plan = dist.matrix()
+    observed = fleet.server_rotation(plan, [])
+    assert observed["permanent_limit"] == 3 and not observed["oldest_required"]
+    oldest = observed["retained"][0]
+    assert fleet.server_rotation(plan, [oldest])["oldest_required"]
+    monkeypatch.setattr(
+        pairs,
+        "REVIEWED_SERVER_PAIRS",
+        frozenset({(plan.target["bundle_sha256"], plan.sources[oldest]["bundle_sha256"])}),
+    )
+    protected = fleet.server_rotation(plan, [])
+    assert protected["oldest_required"] and not protected["deletion_authorized"]
+    with pytest.raises(ValueError):
+        fleet.server_rotation(plan, ["unknown"])
+
+
+def test_closed_review_recomputes_each_deficit_and_rejects_replaced_paths():
+    plan = dist.matrix()
+    report = observation(plan)
+    report["observed_at"] = datetime.now(timezone.utc).isoformat()
+    coverage = dict(
+        dist.direct_coverage(plan, {3: proof(list(plan.sources)[-1], 3)}),
+        target=plan.target_id,
+        registry_sha256=plan.registry_sha256,
+        security_sha256=plan.security_sha256,
+        revision=plan.revision + 1,
+        blockers=[],
+    )
+    result = dist.distribution_report(report, coverage, RUNTIME)
+    assert not result["production_authorized"]
+    assert all(len(v) == 21 for v in result["outstanding_sources"].values())
+    assert "missing_authenticated_direct_updates" in result["blockers"]
+    for change in (
+        dict(authenticated_update_count=True),
+        dict(live_recovery_count=22),
+        dict(paths=coverage["paths"][:-1]),
+        dict(paths=coverage["paths"][:1] * 22),
+    ):
+        with pytest.raises(ValueError):
+            dist.distribution_report(report, {**coverage, **change}, RUNTIME)

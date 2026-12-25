@@ -96,6 +96,25 @@ def exercise(request, phase):
         manifest = tx.load_secure_json(root / "release-manifest.json", forbidden_mode_bits=0o022)
         tx._verify_live_runtime_seal(layout, tid, manifest)
         require(probe(layout, tid, target["target_version"], False), "Reboot probe failed")
+        # Use the actual target trust store. No signing material belongs in CI.
+        try:
+            tx.rollback_release(
+                layout=layout,
+                release_id=sid,
+                reason="Disposable unsigned request",
+                expected_release_approval_reference=source["release_approval_reference"],
+            )
+        except tx.TransactionError as error:
+            require(
+                isinstance(error.__cause__, tx.RollbackPermitError)
+                and str(error.__cause__) == "Rollback kræver særskilt centralt signeret tilladelse"
+                and tx.load_state(layout) == state
+                and tx._read_active_release_id(layout) == tid
+                and tx.install_coordinator.snapshot(root=coordination) is None,
+                "Unexpected rollback rejection or mutation",
+            )
+        else:
+            raise ValueError("Unsigned rollback was accepted")
         return
 
     require(

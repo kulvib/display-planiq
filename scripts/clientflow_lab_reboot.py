@@ -23,7 +23,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "backend")]
 from scripts import clientflow_distribution_vm as vm
-from scripts.clientflow_lab_guest import PROTOCOL, SHA, check_request
+from scripts.clientflow_lab_guest import PROTOCOL, SHA, check_request, proof_fields
 from scripts.prepare_clientflow_distribution_lab import build
 from service1.clientflow_distribution import matrix, DIGEST, NO_GRANT
 from service1.clientflow_managed_release_registry import require
@@ -265,11 +265,8 @@ def probe_devices(directory):
 def validate(proof, req, seen):
     sid = check_request(req)
     require(
-        set(proof) == {"request_sha256", "state_sha256", "identity_sha256", "seal", "boot", "reboot"}
-        and all(
-            isinstance(proof[k], str) and DIGEST.fullmatch(proof[k])
-            for k in ("seal", "state_sha256", "identity_sha256")
-        )
+        set(proof) == {"request_sha256", "boot", "reboot"} | proof_fields(req)
+        and all(isinstance(proof[k], str) and DIGEST.fullmatch(proof[k]) for k in proof_fields(req))
         and proof["request_sha256"] == fingerprint(req)
         and all(str(uuid.UUID(proof[k])) == proof[k] for k in ("boot", "reboot"))
         and proof["boot"] != proof["reboot"]
@@ -346,7 +343,9 @@ def read_progress(path, req, *, complete=False):
             )
             print(
                 "GUEST_TRACE",
-                json.dumps({k: data[k] for k in ("frames", "exceptions", "steps")}, ensure_ascii=True)[:1400],
+                json.dumps({k: data[k] for k in ("frames", "exceptions", "steps")}, ensure_ascii=True)[
+                    :1400
+                ],
                 flush=True,
             )
             raise RuntimeError(f"Guest {data['phase']} failed: {data['code']} line {data['line']}")
@@ -360,7 +359,7 @@ def read_progress(path, req, *, complete=False):
         set(start) == set(end) == {"boot"}
         and media == {}
         and before == after
-        and set(before) == {"state_sha256", "identity_sha256", "seal"},
+        and set(before) == proof_fields(req),
         "State changed across boots",
     )
     return dict(request_sha256=fingerprint(req), boot=start["boot"], reboot=end["boot"], **before)
@@ -504,7 +503,9 @@ if __name__ == "__main__":
         inputs(args.directory, args.lane)
     else:
         require(
-            not any(os.environ.get(k) for k in ("GH_TOKEN", "GITHUB_TOKEN", "CLIENTFLOW_ARCHIVE_READ_TOKEN")),
+            not any(
+                os.environ.get(k) for k in ("GH_TOKEN", "GITHUB_TOKEN", "CLIENTFLOW_ARCHIVE_READ_TOKEN")
+            ),
             "Repository credentials in lab",
         )
         if args.phase == "prepare":

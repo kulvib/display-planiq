@@ -718,3 +718,20 @@ def test_selected_managed_local_rollback_requires_exact_signed_claim(tmp_path, m
     assert after["used_rollback_permits"][opid] == PREVIOUS
     assert intermediate in after["installed"]
     assert install_coordinator.snapshot(root=root) == prep._binding(operation)
+
+
+def test_installer_cli_forwards_exact_permit_to_transaction(tmp_path, monkeypatch):
+    from clientflow_release import cli
+
+    layout, calls, payload, sign = setup(tmp_path, monkeypatch)
+    args = ["rollback", "--root", str(layout.root), "--release-id", PREVIOUS,
+            "--expected-release-approval-reference", APPROVAL, "--reason", REASON]
+    before = transaction.load_state(layout)
+    with pytest.raises(transaction.TransactionError):
+        cli.main(args)
+    assert transaction.load_state(layout) == before and not calls
+    assert cli.main([*args, "--permit-file", str(sign())]) == 0
+    state = transaction.load_state(layout)
+    assert state["used_rollback_permits"] == {payload["permit_id"]: PREVIOUS}
+    assert state["active_release_id"] == PREVIOUS
+    assert state["highest_release_sequence"] == before["highest_release_sequence"]

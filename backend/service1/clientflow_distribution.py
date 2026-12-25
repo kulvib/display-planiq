@@ -78,7 +78,8 @@ def compile_matrix(registry, security):
         )
         snapshots[rid] = snapshot
     require(
-        target_id in snapshots and target_id in registry["retained_release_ids"], "Missing registered target"
+        target_id in snapshots and target_id in registry["retained_release_ids"],
+        "Missing registered target",
     )
     target = snapshots.pop(target_id)
     edges = [e for e in registry["transitions"] if e["revision"] == active["revision"]]
@@ -220,6 +221,8 @@ def verify_mode(plan, *, control, catalog, projection, ordinary, approved_revisi
         stable["release_id"] == shown["release_id"] == plan.target_id
         and stable["status"] == shown["status"] == "stable"
         and stable["version"] == shown["version"] == target["target_version"]
+        and stable["release_sequence"] == target["target_release_sequence"]
+        and stable["install_modes"] == ["in_place_update"]
         and stable["installable"] is False
         and stable["update_allowed"] is ordinary
         and shown["deployment_authorized"] is ordinary
@@ -271,7 +274,7 @@ def after_promotion(session, policy, registry, *, exercise, audit, rollback, pro
     from . import clientflow_managed_rollout as managed
     from .clientflow_closed_selection import require_observed_control, selection
     from .clientflow_machine_acceptance import verified_compatibility
-    from .clientflow_distribution_fleet import preview_fleet
+    from .clientflow_distribution_fleet import preview_fleet, server_rotation
     from scripts.clientflow_formal_review import observed_edge
 
     primary = managed.current_policy()
@@ -299,8 +302,11 @@ def after_promotion(session, policy, registry, *, exercise, audit, rollback, pro
         and set(fleet["required_artifacts"]) <= plan.retained,
         "Incomplete inventory",
     )
+    server = server_rotation(plan, fleet["required_artifacts"])
     observations = {}
     reasons = set(fleet["blockers"])
+    if server["oldest_required"]:
+        reasons.add("next_rotation_would_remove_required_package")
     for cid, item in clients.items():
         if (
             item["evidence"] != "durable_installation"
@@ -359,6 +365,9 @@ def after_promotion(session, policy, registry, *, exercise, audit, rollback, pro
         "preparation_count": reviewed["preparation_count"],
         "post_reboot_receipt_blocked": sorted(sid for sid, reason in preparation.items() if reason),
         "retained_server": sorted(plan.retained),
+        "server_rotation": server,
+        "catalog_sha256": fingerprint(catalog),
+        "compatibility_review_sha256": reviewed["review_sha256"],
         "local_retention": local,
         "fleet_preview": preview["counts"],
         "revision": control.revision,
@@ -381,7 +390,34 @@ def distribution_report(report, coverage, runtime):
         "Review changed during observation",
     )
     counts = verify_observation(plan, report, runtime=runtime, now=datetime.now(timezone.utc))
+    paths = coverage["paths"]
+    require(
+        len(paths) == len(plan.sources) == coverage["required_sources"]
+        and {row["source"] for row in paths} == set(plan.sources)
+        and all(
+            row["edge_sha256"] == fingerprint(plan.edge(row["source"]))
+            and row["retained"] is (row["source"] in plan.retained)
+            and type(row["authenticated_update"]) is bool
+            and type(row["authenticated_recovery"]) is bool
+            and (not row["authenticated_recovery"] or row["authenticated_update"])
+            for row in paths
+        ),
+        "Incomplete or inconsistent compatibility paths",
+    )
     blockers = set(coverage["blockers"])
+    outstanding = {}
+    for key, total, reason in (
+        ("authenticated_update", "authenticated_update_count", "missing_authenticated_direct_updates"),
+        ("authenticated_recovery", "live_recovery_count", "incomplete_live_recovery_coverage"),
+    ):
+        missing = sorted(r["source"] for r in paths if not r[key])
+        require(
+            type(coverage[total]) is int and coverage[total] == len(paths) - len(missing),
+            "Inconsistent coverage total",
+        )
+        outstanding[key] = missing
+        if missing:
+            blockers.add(reason)
     if counts["gate_counts"]["pass"] != 33:
         blockers.add("qualification_incomplete")
     rollback = report.get("rollback_observation") or {}
@@ -397,6 +433,9 @@ def distribution_report(report, coverage, runtime):
     return {
         **coverage,
         "runtime": runtime,
+        "outstanding_sources": outstanding,
+        "observation_mode": "closed_standard",
+        "production_authorized": False,
         "observed_at": report["observed_at"],
         "gate_counts": counts["gate_counts"],
         "qualification_blockers": report["blockers"],

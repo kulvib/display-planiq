@@ -177,3 +177,25 @@ def test_progress_is_bound_and_two_boot_records_must_match(tmp_path):
     assert len(lab.read_progress(path, req)) == 2
     with pytest.raises(ValueError):
         lab.read_progress(path, req, complete=True)
+
+
+def test_only_latest_predecessor_carries_the_independent_clean_install():
+    plan = lab.matrix()
+    requests = [request(plan, sid) for sid in plan.sources]
+    (req,) = [r for r in requests if "fresh_install_sha256" in guest.proof_fields(r)]
+    assert req["edge"]["source"]["target_release_sequence"] == 1272
+    data = dict(
+        request_sha256=lab.fingerprint(req),
+        boot=str(uuid.uuid4()),
+        reboot=str(uuid.uuid4()),
+        identity_sha256="3" * 64,
+        state_sha256="4" * 64,
+        seal="5" * 64,
+    )
+    with pytest.raises(ValueError):
+        lab.validate(data, req, set())
+    with pytest.raises(ValueError):
+        lab.validate(dict(data, fresh_install_sha256=True), req, set())
+    case = lab.validate(dict(data, fresh_install_sha256="6" * 64), req, set())
+    assert not case["fresh_install_authorized"] and not case["enrolled_services_verified"]
+    assert kit.allowed("scripts/clientflow_lab_install.py")

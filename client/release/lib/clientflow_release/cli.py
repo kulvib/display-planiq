@@ -1120,23 +1120,39 @@ def install_fresh(args: argparse.Namespace) -> dict:
         request_ca_file = layout.path(stored_ca_path) if stored_ca_path else None
         _persist_updater_tls_ca(layout, stored_ca_path)
 
-    if install_state.get("status") != "enrollment_completed":
+    # A retry after persisting credentials has no in-memory claim response.
+    # Bind the durable identity to the idempotent backend completion receipt
+    # before publishing metadata, including resumes from older journals.
+    client_id = _secure_json(etc_root / "identity.json").get("client_id")
+    if type(client_id) is not int or client_id <= 0:
+        raise RuntimeError("Fresh install mangler gyldig klientidentitet")
+    if install_state.get("status") != "enrollment_completed" or "completed_client_id" not in install_state:
         print("[INSTALL] Afslutter consuming fresh-install transaction hos backend...", flush=True)
-        complete(
+        receipt = complete(
             backend_url=backend_url,
             install_id=install_id,
             seed=seed,
             fresh_install_binding=binding,
             ca_file=request_ca_file,
         )
+        if (
+            receipt.get("ok") is not True
+            or receipt.get("install_id") != install_id
+            or type(receipt.get("client_id")) is not int
+            or receipt["client_id"] != client_id
+        ):
+            raise RuntimeError("Enrollment-kvittering matcher ikke installationen")
+        install_state["completed_client_id"] = client_id
         install_state["status"] = "enrollment_completed"
         atomic_write_json(state_path, install_state, mode=0o600)
 
+    if type(install_state["completed_client_id"]) is not int or install_state["completed_client_id"] != client_id:
+        raise RuntimeError("Gemt enrollment-kvittering matcher ikke installationen")
     install_stable_updater_host(release_id, layout=layout)
     _validate_inactive_install(layout, release_id)
     _write_public_client_metadata(
         layout,
-        client_id=int(response["client_id"]),
+        client_id=client_id,
         client_name=client_name,
         locality=locality,
     )
@@ -1326,6 +1342,7 @@ def main(argv: list[str] | None = None) -> int:
             release_id=args.release_id,
             expected_release_approval_reference=args.expected_release_approval_reference,
             reason=args.reason,
+            permit_file=args.permit_file,
             layout=_layout(args.root),
         )
     elif args.operation == "status":

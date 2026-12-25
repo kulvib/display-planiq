@@ -32,7 +32,7 @@ ENV = dict(
     PATH="/usr/sbin:/usr/bin:/sbin:/bin", LANG="C.UTF-8", PIP_CONFIG_FILE="/dev/null", PIP_NO_INDEX="1"
 )
 SHA = "8800651811af9a85465ad1d552add729947bb16488dddb4a9b5305a3d97332b2"
-PROTOCOL = "clientflow-archive-reboot-v1"
+PROTOCOL = "clientflow-archive-reboot-v2"
 
 
 def check_request(req):
@@ -49,6 +49,14 @@ def check_request(req):
         "Unexpected lab request",
     )
     return sid
+
+
+def proof_fields(req):
+    # One independent clean installation per matrix, alongside the 1272 case.
+    fields = {"seal", "state_sha256", "identity_sha256"}
+    if req["edge"]["source"]["target_release_sequence"] == 1272:
+        fields.add("fresh_install_sha256")
+    return fields
 
 
 def archive_user(req, phase):
@@ -137,11 +145,59 @@ def archive_user(req, phase):
     state = tx.load_state(layout)
     seal = state["installed"][tid]["prepared_runtime_sha256"]
     require(DIGEST.fullmatch(seal) and (phase == "rebooted" or seal == initial), "Original seal changed")
-    return dict(
+    result = dict(
         seal=seal,
         state_sha256=fingerprint(state),
-        identity_sha256=hashlib.sha256(layout.path("/etc/clientflow/identity.json").read_bytes()).hexdigest(),
+        identity_sha256=hashlib.sha256(
+            layout.path("/etc/clientflow/identity.json").read_bytes()
+        ).hexdigest(),
     )
+
+    if "fresh_install_sha256" in proof_fields(req):
+        from clientflow_release.builder import _create_installer_pyz
+
+        print("CF_PHASE_fresh", file=sys.stderr, flush=True)
+        # Rebuild from the read-only export on each boot. Never execute a
+        # cached installer supplied by the previous boot.
+        package = WORK / ("installer-" + phase + ".pyz")
+        require(not os.path.lexists(package), "Unexpected installer")
+        _create_installer_pyz(ROOT, package, epoch=315532800)
+        receipt = (
+            subprocess.check_output(
+                ["/usr/bin/python3", "-IB", str(Path(__file__).resolve()), "fresh", phase],
+                input=json.dumps(req).encode(),
+                timeout=360,
+                env=ENV,
+                cwd=WORK,
+            )
+            .decode()
+            .strip()
+        )
+        require(DIGEST.fullmatch(receipt), "Invalid fresh proof")
+        result["fresh_install_sha256"] = fingerprint(
+            [hashlib.sha256(package.read_bytes()).hexdigest(), receipt]
+        )
+    return result
+
+
+def packaged_install(req, phase):
+    import runpy
+
+    check_request(req)
+    require(
+        phase in ("prepare", "rebooted")
+        and os.geteuid() == 65534
+        and Path.cwd() == WORK
+        and "fresh_install_sha256" in proof_fields(req),
+        "Wrong installer scenario",
+    )
+    package = WORK / ("installer-" + phase + ".pyz")
+    sys.path.insert(0, str(package))
+    from scripts.clientflow_lab_install import cli, exercise
+
+    require(Path(cli.__file__) == package / "clientflow_release/cli.py", "Expected packaged CLI")
+    probe = runpy.run_path(str(ROOT / "scripts/clientflow_isolated_client.py"))["runtime_health"]
+    return exercise(WORK, req["edge"]["target"], ROOT / "target.tar", phase, probe)
 
 
 def boundary():
@@ -224,8 +280,7 @@ def supervise():
         )
         proof = json.loads(result.stdout, object_pairs_hook=unique_pairs)
         require(
-            set(proof) == {"seal", "state_sha256", "identity_sha256"}
-            and all(DIGEST.fullmatch(v) for v in proof.values()),
+            set(proof) == proof_fields(req) and all(DIGEST.fullmatch(v) for v in proof.values()),
             "Malformed observation",
         )
         evidence = dict(request_sha256=fingerprint(req), **proof)
@@ -247,7 +302,7 @@ def supervise():
         stderr = (getattr(error, "stderr", None) or b"").decode(errors="replace")
         frames = re.findall(r'File "[^"]*/([a-zA-Z0-9_]+\.py)", line (\d+)', stderr)
         classes = re.findall(r"\b([A-Za-z]+Error|RegistryDenied):", stderr)
-        phases = re.findall(r"CF_PHASE_(source|stage|recover|rebooted)", stderr)
+        phases = re.findall(r"CF_PHASE_(source|stage|recover|rebooted|fresh)", stderr)
         traceback.print_exc()
         print("CF_PROOF_ERROR_" + type(error).__name__, flush=True)
         emit(
@@ -269,5 +324,7 @@ if __name__ == "__main__":
     os.umask(0o077)
     if len(sys.argv) == 1:
         supervise()
+    elif len(sys.argv) == 3 and sys.argv[1] == "fresh":
+        print(packaged_install(json.load(sys.stdin), sys.argv[2]))
     else:
         print(json.dumps(archive_user(json.load(sys.stdin), sys.argv[1])))

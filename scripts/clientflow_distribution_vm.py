@@ -39,7 +39,7 @@ EVENTS = [
     "activation_started",
     "succeeded",
 ]
-PROTOCOL = "clientflow-disposable-systemd-v3"
+PROTOCOL = "clientflow-disposable-systemd-v4"
 PORT = "org.planiq.distribution"
 MAX_RESULT = 32768
 
@@ -81,7 +81,8 @@ def read_json(path, limit):
 
 def validate_request(request):
     require(
-        set(request) == {"edge", "preparation", "uuid", "protocol", "nonce", "image_sha256", "runner_sha256"}
+        set(request)
+        == {"edge", "preparation", "uuid", "protocol", "nonce", "image_sha256", "runner_sha256"}
         and request["runner_sha256"] == runner_digest()
         and request["protocol"] == PROTOCOL
         and DIGEST.fullmatch(request["nonce"])
@@ -117,6 +118,7 @@ def validate_result(data, request):
             "identity_sha256",
             "prepared_runtime_sha256",
             "services",
+            "graphs",
         }
         and data["preparation"] == request["preparation"]
         and fingerprint(data["request"]) == fingerprint(request),
@@ -138,6 +140,27 @@ def validate_result(data, request):
         and data["interruption"] == "staged_sigkill_resumed"
         and data["failure"] == "health_check",
         "Missing recovery, service or reboot evidence",
+    )
+    graphs = data["graphs"]
+    require(type(graphs) is list and len(graphs) == 5, "Missing enrolled observations")
+    for row, snap in zip(graphs, (source, source, source, target, target), strict=True):
+        require(
+            isinstance(row, dict)
+            and set(row) == {"release_id", "services", "sockets", "units_sha256", "enrollment_sha256"}
+            and row["release_id"] == snap["target_release_id"]
+            and all(type(row[k]) is int and 0 < row[k] <= 256 for k in ("services", "sockets"))
+            and row["services"] + row["sockets"] <= 256
+            and all(
+                isinstance(row[k], str) and DIGEST.fullmatch(row[k])
+                for k in ("units_sha256", "enrollment_sha256")
+            ),
+            "Invalid enrolled service graph",
+        )
+    require(
+        graphs[0] == graphs[1] == graphs[2]
+        and graphs[3] == graphs[4]
+        and graphs[0]["enrollment_sha256"] == graphs[3]["enrollment_sha256"],
+        "Service graph or enrollment changed during recovery",
     )
     exchange = data["exchange"]
     require(
@@ -480,7 +503,7 @@ def run(directory, images, *, selected=None, resume=False):
     check_directory(directory)
     sources = [selected] if selected else list(plan.sources)
     check_images(plan, images, selected)
-    cache = directory / "results-v3"
+    cache = directory / "results-v4"
     if resume:
         cache.mkdir(mode=0o700, exist_ok=True)
         require(
@@ -577,7 +600,9 @@ def main():
             parser.error("--check-host runs alone")
         missing = host_blockers()
         print(
-            json.dumps({"host_blockers": missing, "runner_sha256": runner_digest(), **summary(plan, [], [])})
+            json.dumps(
+                {"host_blockers": missing, "runner_sha256": runner_digest(), **summary(plan, [], [])}
+            )
         )
         return 3 if missing else 0
     if args.resume and (not args.lab or not args.images):

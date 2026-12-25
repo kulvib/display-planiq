@@ -24,6 +24,7 @@ FILES = {
     "scripts/clientflow_distribution_vm.py",
     "scripts/clientflow_distribution_guest.py",
     "scripts/clientflow_lab_guest.py",
+    "scripts/clientflow_lab_install.py",
     "scripts/clientflow_lab_transaction.py",
     "scripts/clientflow_legacy_preparation.py",
     "scripts/clientflow_isolated_authority.py",
@@ -32,6 +33,8 @@ FILES = {
 }
 REQUIRED = FILES | {
     "backend/service1/clientflow_distribution.py",
+    "backend/service1/clientflow_fresh_install_auth.py",
+    "client/release/lib/clientflow_release/cli.py",
     "backend/service1/clientflow_distribution_1273.json",
     "backend/service1/clientflow_managed_release_registry.json",
     "backend/service1/clientflow_release_security_policy.json",

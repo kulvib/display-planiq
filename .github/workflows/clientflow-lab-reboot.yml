@@ -6,6 +6,9 @@ name: ClientFlow disposable archive reboot
     paths:
       - '.github/workflows/clientflow-lab-reboot.yml'
       - 'scripts/clientflow_lab_*.py'
+      - 'client/release/lib/clientflow_release/cli.py'
+      - 'client/release/lib/clientflow_release/enrollment.py'
+      - 'backend/service1/clientflow_fresh_install_auth.py'
       - 'scripts/tests/test_clientflow_lab_reboot.py'
       - 'scripts/prepare_clientflow_distribution_lab.py'
       - 'scripts/clientflow_legacy_preparation.py'
