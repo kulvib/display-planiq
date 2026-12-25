@@ -25,20 +25,31 @@ from scripts.reconcile_clientflow_1251_store import STORE  # noqa: E402
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--activation", action="store_true")
     modes.add_argument("--promotion", action="store_true")
     modes.add_argument("--machine-promotion", action="store_true",
                        help="Independently reverify the machine decision and preview a closed catalog")
+    modes.add_argument("--formal-review", action="store_true",
+                       help="Reverify I667 and evaluate approved archives and live direct upgrades")
+    modes.add_argument("--prepare-closed-change", action="store_true",
+                       help="Reverify an exact formal review and print a non-authorizing change")
+    modes.add_argument("--record-closed-review", action="store_true",
+                       help="Record an explicit operator review of the proposed Git change only")
+    parser.add_argument("--expected-review-sha256")
     modes.add_argument("--apply-promotion", action="store_true")
     parser.add_argument("--confirm-dependency-review", action="store_true")
     parser.add_argument("--expected-acceptance-id")
     parser.add_argument("--expected-revision", type=int)
     args = parser.parse_args()
-    require(args.apply_promotion == args.confirm_dependency_review
-            and args.apply_promotion == bool(args.expected_acceptance_id)
-            and args.apply_promotion == (args.expected_revision is not None),
+    exact_review = args.prepare_closed_change or args.record_closed_review
+    require(exact_review == (args.expected_review_sha256 is not None)
+            and (not exact_review or args.expected_revision is not None),
+            "EXACT_REVIEW_AND_REVISION_REQUIRED")
+    require((args.apply_promotion or args.record_closed_review) == args.confirm_dependency_review
+            and args.apply_promotion == (args.expected_acceptance_id is not None)
+            and (args.apply_promotion or exact_review) == (args.expected_revision is not None),
             "EXPLICIT_PROMOTION_ATTESTATION_REQUIRED")
     require(ROOT == Path("/opt/display") and os.environ.get("CLIENTFLOW_RELEASE_ARTIFACT_DIR") == str(STORE),
             "WRONG_RENDER_SOURCE_OR_STORE")
@@ -46,6 +57,25 @@ def main():
     require(engine.dialect.name == "postgresql" and engine.url.database == "display"
             and engine.url.query.get("host") == "/run/display-postgres"
             and engine.url.host is None, "WRONG_LOCAL_DATABASE")
+    if args.record_closed_review:
+        from scripts.clientflow_machine_acceptance import run
+        result = run(write=False, formal=True, operator=(args.expected_review_sha256, args.expected_revision))
+        print(json.dumps(result, sort_keys=True, allow_nan=False), flush=True)
+        print("CLOSED_REVIEW=RECORDED CONTROL_CHANGED=NO PROMOTION_AUTHORIZED=NO", flush=True)
+        return 0
+    if args.formal_review or args.prepare_closed_change:
+        from scripts.clientflow_machine_acceptance import run
+        from scripts.clientflow_formal_review import prepare_closed_change
+        result = run(write=False, formal=True)
+        if args.prepare_closed_change:
+            result = prepare_closed_change(result, expected_review=args.expected_review_sha256,
+                                           expected_revision=args.expected_revision)
+        print(json.dumps(result, sort_keys=True, allow_nan=False), flush=True)
+        if args.formal_review and not result["closed_review_ready"]:
+            print("FORMAL_REVIEW=BLOCKED PROMOTION_AUTHORIZED=NO", flush=True)
+            return 3
+        print("FORMAL_REVIEW=VERIFIED_ONLY PROMOTION_AUTHORIZED=NO", flush=True)
+        return 0
     if args.machine_promotion:
         from scripts.clientflow_machine_acceptance import run
         result = run(write=False)

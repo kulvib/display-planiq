@@ -155,7 +155,8 @@ try:
     state["staged_release_id"] = None
     layout.active.symlink_to("releases/" + sid)
     transaction.save_state(layout, state)
-    reject(candidate, tid, target["candidate_sha256"])
+    if candidate:  # Approved TAR replay has no unsigned candidate.
+        reject(candidate, tid, target["candidate_sha256"])
     reject(test_bundle, tid, "0" * 64)
     result = stage(test_bundle, tid, target["test_bundle_sha256"])
     require(result["status"] == "staged" and result["release_sequence"] == target_seq,
@@ -337,7 +338,7 @@ try:
         "source_release_id": sid, "candidate_sha256": target["candidate_sha256"],
         "test_bundle_sha256": target["test_bundle_sha256"],
         "staging_transaction_verified": True, "idempotency_verified": True,
-        "unsigned_stage_denied": True, "wrong_hash_denied": True,
+        "unsigned_stage_denied": bool(candidate), "wrong_hash_denied": True,
         "predecessor_preserved": True, "high_water_verified": True,
         "historical_runtime_seal_present": sealed,
         "isolated_activation_transaction_verified": True,

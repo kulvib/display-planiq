@@ -1,5 +1,7 @@
 # ClientFlow release runbook — current operational workflow
 
+See [I668 · Formal release review](CLIENTFLOW_I668_FORMAL_REVIEW.md) for the 1273 technical decision, approved archive replay and remaining distribution requirements.
+
 [I667 · Machine acceptance and closed promotion review](CLIENTFLOW_I667_MACHINE_ACCEPTANCE.md) — For the current 1273 evidence, failure handling and read-only closed catalog review, follow this procedure after live qualification.
 
 Status: 2026-12-14, I335 documentation review for draft 1267; historical I309 gate index preserved; engineering workflow

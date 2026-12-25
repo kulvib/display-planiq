@@ -1,0 +1,76 @@
+name: ClientFlow approved direct archive replay
+
+"on":
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: clientflow-approved-direct-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  replay:
+    name: Replay approved direct archives
+    if: >-
+      github.repository == 'kulvib/display-planiq' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.head_sha == github.sha))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout exact main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check scope and canonical CI
+        id: scope
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+            git rev-parse --verify HEAD^ >/dev/null
+            if git diff --quiet HEAD^ HEAD -- .github/workflows/release-approved-direct.yml \
+                scripts/verify_clientflow_direct_candidate.py scripts/clientflow_approved_direct.py \
+                backend/service1/clientflow_{managed_release_registry,release_security_policy}.json; then
+              echo 'No approved archive input changed'
+              exit 0
+            fi
+          fi
+          python3 -c 'from scripts.clientflow_qualification_source_ci import observe_source_ci; import os; observe_source_ci(os.environ["GITHUB_SHA"])'
+          echo 'required=true' >> "$GITHUB_OUTPUT"
+
+      - name: Verify registered GitHub archives
+        if: steps.scope.outputs.required == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/clientflow_approved_direct.py --download
+
+      - name: Execute each historical updater against the approved target
+        if: steps.scope.outputs.required == 'true'
+        id: replay
+        run: python3 -B scripts/clientflow_approved_direct.py --replay
+
+      - name: Preserve exact transaction evidence
+        if: steps.scope.outputs.required == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: approved-direct-${{ github.run_attempt }}-${{ steps.replay.outputs.binding }}
+          path: ${{ runner.temp }}/approved-direct.json
+          if-no-files-found: error
+          retention-days: 30
