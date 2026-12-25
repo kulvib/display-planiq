@@ -186,7 +186,7 @@ def readonly_media(path, role):
     ]
 
 
-def command(overlay, target, result, request_file, machine_uuid):
+def command(overlay, target, result, request_file, machine_uuid, *, medium="cf-target"):
     # All paths are under our temporary directory. No guest NIC, shell,
     # SSH port, shared writable host directory or host device passthrough.
     return [
@@ -215,7 +215,7 @@ def command(overlay, target, result, request_file, machine_uuid):
         machine_uuid,
         "-drive",
         f"file={overlay},if=virtio,format=qcow2,cache=none",
-        *readonly_media(target, "cf-target"),
+        *readonly_media(target, medium),
         "-fw_cfg",
         f"name=opt/planiq/distribution,file={request_file}",
         "-device",

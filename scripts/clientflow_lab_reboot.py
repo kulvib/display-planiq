@@ -45,6 +45,7 @@ DENIALS = dict(
 USER_DATA = """#!/bin/bash
 set -euo pipefail
 umask 022
+trap 'echo "CF_SEED_ERROR_$LINENO" >/dev/ttyS0; systemctl poweroff --no-block' ERR
 echo CF_CLOUD_INIT >/dev/ttyS0
 test "$(systemd-detect-virt --vm)" = kvm
 test ! -e /opt/clientflow
@@ -55,6 +56,8 @@ mkdir -m 755 /opt/cf-lab /run/cf-seed
 mount -o ro,nosuid,nodev,noexec /dev/disk/by-label/cidata /run/cf-seed
 echo '@SHA@  /run/cf-seed/kit.tar' | sha256sum --check
 tar --no-same-owner -xf /run/cf-seed/kit.tar -C /opt/cf-lab
+install -m 0444 /run/cf-seed/source.tar /opt/cf-lab/source.tar
+install -m 0444 /run/cf-seed/target.tar /opt/cf-lab/target.tar
 umount /run/cf-seed
 echo '@SHA@' > /opt/cf-lab/kit.sha256
 cat >/etc/systemd/system/cf-archive-proof.service <<'UNIT'
@@ -177,9 +180,11 @@ def prepare(directory):
     return build(directory / "kit.tar")
 
 
-def make_seed(work, req, kit):
+def make_seed(work, req, kit, media):
     data = work / "user-data"
     meta = work / "meta-data"
+    network = work / "network-config"
+    network.write_text("version: 2\nethernets: {}\n")
     data.write_text(USER_DATA.replace("@SHA@", req["kit_sha256"]))
     meta.write_text("instance-id: cf-" + req["uuid"] + "\nlocal-hostname: cf-lab\n")
     subprocess.run(
@@ -187,6 +192,7 @@ def make_seed(work, req, kit):
             "genisoimage",
             "-quiet",
             "-R",
+            "-graft-points",
             "-J",
             "-V",
             "cidata",
@@ -195,16 +201,25 @@ def make_seed(work, req, kit):
             str(data),
             str(meta),
             str(kit),
+            str(network),
+            *[
+                name + ".tar=" + str(media / (req["edge"][name]["target_release_id"] + ".tar"))
+                for name in ("source", "target")
+            ],
         ],
         check=True,
         timeout=30,
     )
 
 
-def command(work, req, media):
-    source, target = (req["edge"][k]["target_release_id"] for k in ("source", "target"))
+def command(work, req):
     cmd = vm.command(
-        work / "disk.qcow2", media / (target + ".tar"), work / "proof", work / "request", req["uuid"]
+        work / "disk.qcow2",
+        work / "seed.iso",
+        work / "proof",
+        work / "request",
+        req["uuid"],
+        medium="cf-seed",
     )
     cmd[cmd.index("-serial") + 1] = "file:" + str(work / "console")
     return cmd + [
@@ -212,8 +227,6 @@ def command(work, req, media):
         f"if=pflash,unit=0,format=raw,readonly=on,file={FIRMWARE}",
         "-drive",
         f"if=pflash,unit=1,format=raw,file={work / 'vars.fd'}",
-        *vm.readonly_media(media / (source + ".tar"), "cf-source"),
-        *vm.readonly_media(work / "seed.iso", "cf-seed"),
         "-device",
         "virtio-rng-pci",
     ]
@@ -221,14 +234,11 @@ def command(work, req, media):
 
 def probe_devices(directory):
     """Require QEMU to instantiate the exact devices on blank disks before fetching releases."""
-    plan = matrix()
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         work = Path(tmp)
-        req = dict(edge=plan.edge(next(iter(plan.sources))), uuid=str(uuid.uuid4()))
+        req = dict(uuid=str(uuid.uuid4()))
         shutil.copyfile(VARS, work / "vars.fd")
         (work / "request").write_bytes(b"probe")
-        for snap in req["edge"]["source"], req["edge"]["target"]:
-            (work / (snap["target_release_id"] + ".tar")).write_bytes(bytes(4096))
         (work / "seed.iso").write_bytes(bytes(4096))
         subprocess.run(
             [vm.IMAGE_TOOL, "create", "-q", "-f", "qcow2", str(work / "disk.qcow2"), "1M"],
@@ -238,7 +248,7 @@ def probe_devices(directory):
         # Local stdin only, no guest instructions and no management port.
         commands = [dict(execute=name) for name in ("qmp_capabilities", "query-status", "quit")]
         raw = subprocess.check_output(
-            command(work, req, work) + ["-S", "-qmp", "stdio"],
+            command(work, req) + ["-S", "-qmp", "stdio"],
             input=b"".join(json.dumps(c).encode() + b"\n" for c in commands),
             timeout=30,
             env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
@@ -290,11 +300,19 @@ def diagnostics(path):
         "Kernel panic",
         "No bootable",
     )
+    stages = re.findall(r"CF_(?:SEED_ERROR_|PROOF_ERROR_|PHASE_)[a-zA-Z0-9_]{1,60}", data)
     lines = re.findall(r'File "[^"]*/([a-zA-Z0-9_]+\.py)", line (\d+)', data)
     errors = re.findall(r"\b([A-Za-z]+Error|RegistryDenied):", data)
     print(
         "GUEST_DIAGNOSTICS",
-        json.dumps(dict(markers=[m for m in markers if m in data], frames=lines[-15:], errors=errors[-8:])),
+        json.dumps(
+            dict(
+                markers=[m for m in markers if m in data],
+                stages=stages[-15:],
+                frames=lines[-15:],
+                errors=errors[-8:],
+            )
+        ),
         flush=True,
     )
 
@@ -315,7 +333,7 @@ def execute(directory, plan, sid, kit_sha, seen):
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         work = Path(tmp)
         (work / "request").write_text(json.dumps(req))
-        make_seed(work, req, directory / "kit.tar")
+        make_seed(work, req, directory / "kit.tar", media)
         shutil.copyfile(VARS, work / "vars.fd")
         subprocess.run(
             [
@@ -336,7 +354,7 @@ def execute(directory, plan, sid, kit_sha, seen):
         )
         try:
             with subprocess.Popen(
-                command(work, req, media),
+                command(work, req),
                 env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
                 stdin=subprocess.DEVNULL,
             ) as proc:

@@ -86,6 +86,7 @@ def archive_user(req, phase):
         bridge.checked_library(root, target)
 
     def invoke(what, expected=0):
+        print("CF_PHASE_" + what, file=sys.stderr, flush=True)
         proc = subprocess.run(
             [
                 str(root / "runtime/bin/python"),
@@ -169,25 +170,22 @@ def boundary():
     return req
 
 
-def copy_media(name, snap):
-    src = Path("/dev/disk/by-id/virtio-cf-" + name)
+def check_media(path, snap):
+    info = path.lstat()
     require(
-        src.is_block_device()
-        and subprocess.check_output(["blockdev", "--getro", str(src)], timeout=5).strip() == b"1",
-        "Expected read-only media",
+        stat.S_ISREG(info.st_mode)
+        and info.st_uid == 0
+        and info.st_nlink == 1
+        and not info.st_mode & 0o222
+        and info.st_size == snap["bundle_size"],
+        "Unexpected archive metadata",
     )
-    dest = ROOT / (name + ".tar")
-    digest = hashlib.sha256()
-    remaining = snap["bundle_size"]
-    with src.open("rb") as file, dest.open("xb") as out:
-        while remaining:
-            chunk = file.read(min(remaining, 1024**2))
-            require(chunk, "Truncated media")
-            digest.update(chunk)
-            out.write(chunk)
-            remaining -= len(chunk)
-        require(not file.read(1) and digest.hexdigest() == snap["bundle_sha256"], "Unexpected media")
-    dest.chmod(0o444)
+    with path.open("rb") as f:
+        require(
+            os.path.samestat(info, os.fstat(f.fileno()))
+            and hashlib.file_digest(f, "sha256").hexdigest() == snap["bundle_sha256"],
+            "Unexpected archive bytes",
+        )
 
 
 def supervise():
@@ -200,7 +198,8 @@ def supervise():
             WORK.mkdir(mode=0o700)
             os.chown(WORK, 65534, 65534)
             for name in ("source", "target"):
-                copy_media(name, req["edge"][name])
+                print("CF_PHASE_" + name, flush=True)
+                check_media(ROOT / (name + ".tar"), req["edge"][name])
         print("CF_RUNNING_" + phase, flush=True)
         result = subprocess.run(
             ["/usr/bin/python3", "-IB", str(Path(__file__).resolve()), phase],
@@ -232,7 +231,11 @@ def supervise():
         first = before.pop("boot")
         require(before == evidence and current != first, "Changed state or missing reboot")
         message = dict(evidence, boot=first, reboot=current)
-    except Exception:
+    except Exception as error:
+        import traceback
+
+        traceback.print_exc()
+        print("CF_PROOF_ERROR_" + type(error).__name__, flush=True)
         CHANNEL.write_bytes(json.dumps(dict(request_sha256=fingerprint(req), failed=phase)).encode())
         subprocess.run(["systemctl", "poweroff", "--no-block"], check=True, timeout=20)
         raise

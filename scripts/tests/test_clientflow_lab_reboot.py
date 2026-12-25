@@ -78,15 +78,18 @@ def test_guest_proof_cannot_be_substituted_or_promoted():
 def test_seed_and_disk_boundaries(tmp_path):
     plan = lab.matrix()
     req = request(plan, lab.sources(plan, 0)[-1])
-    cmd = lab.command(tmp_path, req, tmp_path)
+    cmd = lab.command(tmp_path, req)
     assert cmd[cmd.index("-nic") + 1] == "none"
     assert cmd[cmd.index("-machine") + 1] == "q35,accel=kvm"
     assert cmd[cmd.index("-monitor") + 1] == "none"
     for role in ("cf-source", "cf-target", "cf-seed"):
+        cmd = lab.vm.readonly_media(tmp_path / "probe", role)
         (drive,) = [item for item in cmd if "id=" + role + "," in item]
         assert "if=none" in drive and "serial=" not in drive
         assert f"virtio-blk-pci,drive={role},serial={role}" in cmd
         assert "readonly=on" in drive and "format=raw" in drive
+    cmd = lab.command(tmp_path, req)
+    assert sum("serial=cf-seed" in item for item in cmd) == 1
     assert not any(word in " ".join(cmd) for word in ("hostfwd", "-virtfs", "-netdev", "/opt/clientflow/"))
     assert kit.allowed("scripts/clientflow_lab_guest.py") and kit.allowed(
         "scripts/clientflow_lab_transaction.py"
@@ -121,3 +124,17 @@ def test_capacity_is_rechecked_and_persistent_denials_are_specific(tmp_path, mon
     lab.require_host(tmp_path)
     with pytest.raises(RuntimeError, match="insufficient_available_memory"):
         lab.require_host(tmp_path)
+
+
+def test_read_only_seed_pins_both_archives_and_never_takes_a_folder(tmp_path, monkeypatch):
+    plan = lab.matrix()
+    req = request(plan, lab.sources(plan, 0)[0])
+    calls = []
+    monkeypatch.setattr(lab.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    media = tmp_path / "archives"
+    lab.make_seed(tmp_path, req, tmp_path / "kit.tar", media)
+    (cmd,) = calls
+    assert "-graft-points" in cmd and str(media) not in cmd
+    for role in ("source", "target"):
+        assert role + ".tar=" + str(media / (req["edge"][role]["target_release_id"] + ".tar")) in cmd
+    assert "@SHA@" not in (tmp_path / "user-data").read_text()
