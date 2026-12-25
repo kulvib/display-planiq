@@ -1,5 +1,7 @@
 # I668 · ClientFlow 1.4.23 / 1273 release review
 
+See [I669 · Isolated compatibility and closed promotion](CLIENTFLOW_I669_CLOSED_PROMOTION.md) for the 1273 evidence, new archive protocol, separate operator decisions and restart procedure.
+
 ## Decision boundary
 
 Viborg1 passed all 33 live checks on the I667 deployment. The backend recorded technical acceptance. The standard remains closed at 1255, revision 23. A closed 1273 catalog at revision 24 is a proposal. No ordinary distribution, change to release control, human attestation or deployment is approved here.

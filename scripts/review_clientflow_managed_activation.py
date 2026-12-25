@@ -37,13 +37,19 @@ def main():
                        help="Reverify an exact formal review and print a non-authorizing change")
     modes.add_argument("--record-closed-review", action="store_true",
                        help="Record an explicit operator review of the proposed Git change only")
+    modes.add_argument("--authorize-closed-promotion", action="store_true",
+                       help="Authorize only the previously recorded proposal for a separate Git change")
+    parser.add_argument("--expected-proposal-sha256")
+    parser.add_argument("--confirm-closed-promotion", action="store_true")
     parser.add_argument("--expected-review-sha256")
     modes.add_argument("--apply-promotion", action="store_true")
     parser.add_argument("--confirm-dependency-review", action="store_true")
     parser.add_argument("--expected-acceptance-id")
     parser.add_argument("--expected-revision", type=int)
     args = parser.parse_args()
-    exact_review = args.prepare_closed_change or args.record_closed_review
+    exact_review = args.prepare_closed_change or args.record_closed_review or args.authorize_closed_promotion
+    require(args.authorize_closed_promotion == args.confirm_closed_promotion
+            == (args.expected_proposal_sha256 is not None), "SEPARATE_CLOSED_AUTHORIZATION_REQUIRED")
     require(exact_review == (args.expected_review_sha256 is not None)
             and (not exact_review or args.expected_revision is not None),
             "EXACT_REVIEW_AND_REVISION_REQUIRED")
@@ -57,6 +63,13 @@ def main():
     require(engine.dialect.name == "postgresql" and engine.url.database == "display"
             and engine.url.query.get("host") == "/run/display-postgres"
             and engine.url.host is None, "WRONG_LOCAL_DATABASE")
+    if args.authorize_closed_promotion:
+        from scripts.clientflow_machine_acceptance import run
+        result = run(write=False, formal=True, operator=(args.expected_review_sha256, args.expected_revision,
+                                                        args.expected_proposal_sha256))
+        print(json.dumps(result, sort_keys=True, allow_nan=False), flush=True)
+        print("CLOSED_ONLY=AUTHORIZED GIT_CHANGE_REQUIRED=YES CONTROL_CHANGED=NO DISTRIBUTION=NO", flush=True)
+        return 0
     if args.record_closed_review:
         from scripts.clientflow_machine_acceptance import run
         result = run(write=False, formal=True, operator=(args.expected_review_sha256, args.expected_revision))

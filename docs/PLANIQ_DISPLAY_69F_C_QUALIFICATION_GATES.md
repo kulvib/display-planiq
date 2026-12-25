@@ -1,5 +1,7 @@
 # 69F — current 33-gate qualification contract and historical 69F-C note
 
+See [I669 · Isolated compatibility and closed promotion](CLIENTFLOW_I669_CLOSED_PROMOTION.md) for the 1273 evidence, new archive protocol, separate operator decisions and restart procedure.
+
 See [I668 · Formal release review](CLIENTFLOW_I668_FORMAL_REVIEW.md) for the 1273 technical decision, approved archive replay and remaining distribution requirements.
 
 [I667 · Machine acceptance and closed promotion review](CLIENTFLOW_I667_MACHINE_ACCEPTANCE.md) — All 33 checks including the scheduled calendar cycle remain mandatory. A successful observation schedules independent verification.
@@ -39,7 +41,7 @@ is an index of the actual predicate and producer, not a second gate engine.
 | Gate | Independent verifier | PASS requirement / proof boundary |
 | --- | --- | --- |
 | `closed_order_policy` | `automated_qualification._observe_client` | Exact current registered policy has enabled=False. |
-| `exact_source_control_binding` | `managed.require_control_binding` | Exact DB release control and catalog bind to reviewed policy. |
+| `exact_source_control_binding` | `clientflow_closed_selection.require_observed_control` | Require the original source binding or verify the exact closed successor catalog, control, Git selection, authorization and committed transition. The order gate remains source-only. |
 | `release_security_policy` | `managed.require_transition_security` | Current security floor, revocation and transition security are satisfied for the exact policy. |
 | `quiescent_release_authority` | `managed.require_quiescent_release_authority` | Existing authority inventory is quiescent at the observation time. |
 | `installation_and_recovery_interlocks` | `managed.require_managed_interlocks` | Existing managed install and recovery interlocks verified. |

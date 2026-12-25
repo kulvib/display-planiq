@@ -251,11 +251,12 @@ def _observe_client(session, client_id, *, registry, database, expected_runtime_
                     and len(expected_runtime_commit) == 40
                     and all(c in "0123456789abcdef" for c in expected_runtime_commit),
                     "Exact running server commit required")
+    from service1.clientflow_closed_selection import require_observed_control
     checks = [
         _verify("closed_order_policy", "pinned_release_registry",
                 lambda: _assert(policy.enabled is False)),
         _verify("exact_source_control_binding", "database_control_and_catalog",
-                lambda: managed.require_control_binding(session, policy)),
+                lambda: require_observed_control(session, policy)),
         _verify("release_security_policy", "central_release_security_policy",
                 lambda: managed.require_transition_security(policy)),
         _verify("quiescent_release_authority", "database_authority_inventory",
