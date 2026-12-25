@@ -1,5 +1,7 @@
 # ClientFlow mandatory release compatibility and operations policy
 
+[I667 · Machine acceptance and closed promotion review](CLIENTFLOW_I667_MACHINE_ACCEPTANCE.md) — The reviewed 1273 matrix covers 22 preparation paths. Ordinary direct upgrades remain uncertified.
+
 Operator-approved development requirement — 2026-12-01.
 
 This policy applies to all future ordinary ClientFlow releases and to changes in the backend, frontend, updater, package format, runtime inputs, platform contracts and database that can affect deployed clients. It supersedes historical *target design* descriptions where they conflict. It does not rewrite approved release metadata, attest unperformed tests, authorize a deployment, remove an existing executable safety gate or certify an untested transition.

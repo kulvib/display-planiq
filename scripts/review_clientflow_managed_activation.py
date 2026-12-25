@@ -29,6 +29,8 @@ def main():
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--activation", action="store_true")
     modes.add_argument("--promotion", action="store_true")
+    modes.add_argument("--machine-promotion", action="store_true",
+                       help="Independently reverify the machine decision and preview a closed catalog")
     modes.add_argument("--apply-promotion", action="store_true")
     parser.add_argument("--confirm-dependency-review", action="store_true")
     parser.add_argument("--expected-acceptance-id")
@@ -44,6 +46,12 @@ def main():
     require(engine.dialect.name == "postgresql" and engine.url.database == "display"
             and engine.url.query.get("host") == "/run/display-postgres"
             and engine.url.host is None, "WRONG_LOCAL_DATABASE")
+    if args.machine_promotion:
+        from scripts.clientflow_machine_acceptance import run
+        result = run(write=False)
+        print(json.dumps(result, sort_keys=True, allow_nan=False), flush=True)
+        print("MACHINE_PROMOTION_REVIEW=VERIFIED_ONLY DEPLOYMENT_AUTHORIZED=NO", flush=True)
+        return 0
     with Session(engine) as session, session.begin():
         session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ WRITE" if args.apply_promotion
                              else "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
