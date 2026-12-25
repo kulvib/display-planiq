@@ -102,12 +102,33 @@ def inputs(directory, lane):
     approved.fetch(directory / "media", batch, refs)
 
 
+def require_host(directory):
+    for attempt in range(4):
+        blockers = vm.host_blockers()
+        print(
+            "LAB_CAPACITY="
+            + json.dumps(
+                dict(
+                    blockers=blockers,
+                    uid=os.geteuid(),
+                    gid=os.getegid(),
+                    cpus=os.cpu_count(),
+                    scratch=shutil.disk_usage(directory).free,
+                )
+            ),
+            flush=True,
+        )
+        if not blockers:
+            return
+        if attempt < 3:
+            time.sleep(5)
+    raise RuntimeError("Unavailable runner resources: " + ", ".join(blockers))
+
+
 def prepare(directory):
+    require_host(directory)
     require(
-        not vm.host_blockers()
-        and FIRMWARE.is_file()
-        and VARS.is_file()
-        and shutil.disk_usage(directory).free > 10 * 1024**3,
+        FIRMWARE.is_file() and VARS.is_file() and shutil.disk_usage(directory).free > 10 * 1024**3,
         "Missing KVM capacity or tools",
     )
     # KVM_GET_API_VERSION on the real device. Do not silently use emulation.
@@ -352,13 +373,14 @@ def execute(directory, plan, sid, kit_sha, seen):
 def replay(directory, lane):
     plan = matrix()
     selected = sources(plan, lane)
-    require(not vm.host_blockers(), "Missing runner capabilities")
+    require_host(directory)
     cloud = vm.verified_file(directory / IMAGE, SHA)
     kit = directory / "kit.tar"
     digest = hashlib.sha256(kit.read_bytes()).hexdigest()
     info = vm.verified_file(kit, digest)
     seen = set()
     for sid in selected:
+        require_host(directory)
         print("LAB_START=" + sid, flush=True)
         for snapshot in (plan.sources[sid], plan.target):
             vm.verified_file(

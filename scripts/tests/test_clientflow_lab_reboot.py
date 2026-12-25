@@ -112,3 +112,12 @@ def test_reboot_job_limits_access_and_expense():
     assert "env" not in replay and "env" not in prepare and set(fetch["env"]) == {"GH_TOKEN"}
     assert " inputs " in fetch["run"] and " replay " in replay["run"]
     assert "sudo" not in replay["run"] and "sudo" not in fetch["run"]
+
+
+def test_capacity_is_rechecked_and_persistent_denials_are_specific(tmp_path, monkeypatch):
+    conditions = iter([["kvm_unavailable"], []] + [["insufficient_available_memory"]] * 4)
+    monkeypatch.setattr(lab.vm, "host_blockers", lambda: next(conditions))
+    monkeypatch.setattr(lab.time, "sleep", lambda seconds: None)
+    lab.require_host(tmp_path)
+    with pytest.raises(RuntimeError, match="insufficient_available_memory"):
+        lab.require_host(tmp_path)

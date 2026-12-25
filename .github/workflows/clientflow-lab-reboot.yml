@@ -48,14 +48,17 @@ jobs:
           test -c /dev/kvm || { echo 'KVM device unavailable on this runner'; exit 3; }
           sudo apt-get -q update
           sudo apt-get install -y --no-install-recommends --no-upgrade acl genisoimage ovmf qemu-system-x86 qemu-utils
-          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
-            sudo setfacl -m "u:$(id -u):rw" /dev/kvm
-          fi
+          # Device ACLs can be lost when the runner refreshes the KVM device.
+          # The system group is confined to this ephemeral job VM.
+          sudo usermod -aG kvm "$(id -un)"
+          getfacl -p /dev/kvm
           mkdir -m 700 "$RUNNER_TEMP/cf-lab"
-          python3 -IB scripts/clientflow_lab_reboot.py prepare "$RUNNER_TEMP/cf-lab" "$LANE"
+          sg kvm -c 'python3 -IB scripts/clientflow_lab_reboot.py prepare "$RUNNER_TEMP/cf-lab" "$LANE"'
       - name: Verify the approved GitHub assets for this lane
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -IB scripts/clientflow_lab_reboot.py inputs "$RUNNER_TEMP/cf-lab" "$LANE"
       - name: Exercise one disposable guest at a time without repository credentials
-        run: python3 -IB scripts/clientflow_lab_reboot.py replay "$RUNNER_TEMP/cf-lab" "$LANE"
+        run: |
+          getfacl -p /dev/kvm
+          sg kvm -c 'python3 -IB scripts/clientflow_lab_reboot.py replay "$RUNNER_TEMP/cf-lab" "$LANE"'
